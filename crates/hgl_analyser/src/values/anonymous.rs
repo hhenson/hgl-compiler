@@ -196,7 +196,7 @@ impl Typer<'_> {
         direct_call: Option<(Location, &[Argument])>,
     ) -> (Option<AnonymousDefinition>, bool, bool) {
         // CTRL-5: a return belongs to this function alone.
-        let keyed = self.check_capability_captures(function);
+        let keyed = self.callback_keys(function);
         let record_keys = !keyed.is_empty() && self.results.capture_key_reads.is_none();
         if record_keys {
             self.results.capture_key_reads = Some(Vec::new());
@@ -273,7 +273,7 @@ impl Typer<'_> {
                             flow::result_is_live(typer, body, known, &scope.immediate_calls)
                         })
                     });
-            typer.check_keyed_captures(keyed, capture_keys_before);
+            typer.check_callback_keys(keyed, capture_keys_before);
             if record_keys {
                 typer.results.finish_capture_keys(&mark.results);
             }

@@ -317,14 +317,14 @@ impl CallbackEvidence {
                     Some(FittedAlternative {
                         pattern,
                         rule,
-                        bindings: rule.fit(pattern, actual)?,
+                        inferred: rule.fit(pattern, actual)?,
                     })
                 })
                 .collect();
             let mut joined: Vec<MemberReading<'_>> = Vec::new();
             for reading in readings {
                 for alternative in &alternatives {
-                    let ty = selected_type(&alternative.bindings, rule.target);
+                    let ty = selected_type(&alternative.inferred, rule.target);
                     if reading
                         .ty
                         .as_ref()
@@ -582,7 +582,7 @@ impl EnclosingBindings {
 struct FittedAlternative<'a> {
     pattern: &'a Type,
     rule: &'a ArgumentPatterns,
-    bindings: Vec<Option<Argument>>,
+    inferred: Vec<Option<Argument>>,
 }
 
 /// One argument reading supplies a type or leaves the callback's type open.
@@ -632,7 +632,7 @@ impl MemberReading<'_> {
                 .rule
                 .generics
                 .iter()
-                .zip(&alternative.bindings)
+                .zip(&alternative.inferred)
                 // The synthetic last variable belongs to this argument's
                 // callback parameter. Only the enclosing generics are shared.
                 .take(alternative.rule.target)
@@ -646,8 +646,8 @@ impl MemberReading<'_> {
             .zip(&other.patterns)
             .fold(Specific::Same, |order, (one, two)| {
                 order.and(alternative_specificity(
-                    (one.pattern, &one.rule.generics, &one.bindings),
-                    (two.pattern, &two.rule.generics, &two.bindings),
+                    (one.pattern, &one.rule.generics, &one.inferred),
+                    (two.pattern, &two.rule.generics, &two.inferred),
                 ))
             })
     }
@@ -822,8 +822,8 @@ fn search_readings<'a>(
     false
 }
 
-fn selected_type(bindings: &[Option<Argument>], target: usize) -> Option<&Type> {
-    match &bindings[target] {
+fn selected_type(inferred: &[Option<Argument>], target: usize) -> Option<&Type> {
+    match &inferred[target] {
         Some(Argument::Type(ty)) => Some(ty),
         _ => None,
     }

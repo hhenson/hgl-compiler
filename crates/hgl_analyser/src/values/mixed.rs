@@ -147,6 +147,31 @@ impl Typer<'_> {
             .retain()
             .construction()
     }
+    /// TIME-8: keep only the sites of possible keys while the callback
+    /// is typed. The capability reader moves in C4.
+    pub(super) fn callback_keys(
+        &mut self,
+        function: &SourceUse,
+    ) -> Vec<(Site, crate::hir::LocalId)> {
+        self.check_capability_captures(&self.dispatch_node(function))
+            .into_iter()
+            .map(|(name, local)| (self.written_site(&name), local))
+            .collect()
+    }
+
+    /// TIME-8: the capability reader now has the committed key roles.
+    pub(super) fn check_callback_keys(
+        &mut self,
+        keys: Vec<(Site, crate::hir::LocalId)>,
+        start: usize,
+    ) {
+        let names = keys
+            .into_iter()
+            .map(|(site, local)| (self.written_node(site).clone(), local))
+            .collect();
+        self.check_keyed_captures(names, start);
+    }
+
     /// FN-7: the statement reader moves in C4.
     pub(super) fn check_callback_body(
         &mut self,

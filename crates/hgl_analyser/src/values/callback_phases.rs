@@ -302,7 +302,6 @@ impl<'a> CaptureScopes<'a> {
                 (origin.form.is_scope() && scope.index() == i).then_some(scope)
             })
             .collect();
-        let mut writes = HashMap::<Location, Vec<OriginId>>::new();
         let mut references = Vec::new();
         // UNIT-10: name resolution keys the reference, including a
         // callee constructed at the same site as its application.
@@ -317,23 +316,24 @@ impl<'a> CaptureScopes<'a> {
             };
             let origin = body.origin(site);
             references.push((origin.source_order, *at, *kind));
-            if *kind == LocalKind::Var {
-                writes
-                    .entry(*at)
-                    .or_default()
-                    .push(origin.enclosing_scope.unwrap_or(body.at));
-            }
         }
         // A lowered edge may precede its written operand. The order in
         // which free slots are tried must follow the source.
         references.sort_by_key(|r| r.0);
-        Self {
+        let mut scopes = Self {
             body,
             file,
             outer,
             references,
-            writes,
+            writes: HashMap::new(),
+        };
+        if scopes.references.iter().any(|r| r.2 == LocalKind::Var) {
+            for (target, usage) in typer.env.program.variable_uses(owner) {
+                let scope = scopes.report_scope(usage);
+                scopes.writes.entry(target).or_default().push(scope);
+            }
         }
+        scopes
     }
 
     fn location(&self, scope: OriginId) -> Location {

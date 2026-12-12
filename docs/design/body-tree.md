@@ -348,6 +348,16 @@ C2 removes the four C1 call adapters. `constant_queries` now returns the use dir
 | C4 | `mixed.rs` adapts expression and endpoint dispatch, statement budgets, constant reads, names and arguments. `expressions.rs` still supplies `literal_use`, `read_local_use` and query operand dispatch. |
 | C5 | `tables.rs` projects field defaults and cold queries with `project_operand`. It joins deferred locations to declaration uses and returns GEN-17 annotations and call arguments in publication order within one owner. |
 
+### Slice 5, C3 record
+
+Family 6 reads the symbol identity, left and right operands and ordered configuration inputs from the application. EXPR-10 retains a configuration even when recovery left it empty. EXPR-13 keeps evaluation in written order. The logical chain reader respects grouping and the scalar short circuit. A deferred list can identify its application through its origin.
+
+Family 7 reads conditions, quantifiers and requirement calls in their original owners. A missing condition is an insertion site and cannot supply a predicate. GEN-3 distinguishes a written type name from a reference to a value. The temporary table join returns annotations in publication order and leaves a test's nested declarations to their own checks.
+
+Family 8 reads lambda parameters, results and captures by use. When an open graph fails, the capture search finds the outermost statement or arrow containing each diagnostic's primary span. It follows local initializers and possible writes, keeping the resolution order of variable uses. Each trial charges that scope's stored written-node count. Exhaustion reports at that same scope, including a return that uses a callback bound earlier.
+
+The twelve readers join the syntax check. The adapters for operator invocation, requirement checking and callback signatures leave `mixed.rs`. C4 still supplies expression, statement, capability, endpoint and evaluation dispatch. In particular, `callback_keys` and `check_callback_keys` carry only sites and locals across a callback body read. `check_callback_body` delegates statement typing. `gives_trace_use` and `compare_trace_uses` delegate trace checks. The remaining dispatch sites in `expressions.rs`, `node.rs` and `statements.rs` pass body uses into the converted readers. C5 owns the temporary location joins in `tables.rs`.
+
 ### Acceptance evidence
 
 **Mechanical boundary.** A check lists the converted files and grows with each slice. It fails if a listed file names `SyntaxNode` or `SyntaxKind`, uses rowan, the parser’s AST or its tokens directly, or reaches them through a renamed import or a re-export. After slice 7 the list is **all Rust in `crates/hgl_analyser`, tests included, except the builder module**, and the check requires zero matches; beyond today’s allowed line it allows only what #1443 gives `tests/`, listed line by line. Test fixtures enter through the builder. `documentation/` keeps no rowan reader (#1557). Slice 7 also runs analysis with the parse handles unreachable from every pass after building, and exercises `hgl_doc`’s extraction and the driver’s run-config replacement through the four accessors, which stay until #1043.
