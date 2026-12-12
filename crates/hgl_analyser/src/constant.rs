@@ -64,7 +64,7 @@ use hgl_lexer::literal::{
 use hgl_source::FileId;
 
 use crate::body::terms::{
-    Head, Input, Literal, NameKey, Operand, Predicate, Primitive, Role, TypeConstructor,
+    CoreName, Head, Input, Literal, NameKey, Operand, Predicate, Primitive, Role, TypeConstructor,
 };
 use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenRole, TokenSite, Use, WrittenForm};
@@ -1275,7 +1275,7 @@ pub(crate) fn is_unevaluated_type_query_use(
             ) if !crate::read::is_type_form(walk::form(body, child)) => return false,
             // The key of an index, and the key a pack membership tests.
             (
-                Head::Identity("getitem_"),
+                Head::Identity(CoreName::GetItem),
                 Some(Input {
                     role: Role::Operand(Operand::Key),
                     ..
@@ -2239,7 +2239,7 @@ fn operands<'b>(at: At<'b>) -> Result<(At<'b>, At<'b>, BinaryOperator), Fault> {
         return Err(Fault::Reported);
     };
     let operator = match head {
-        Head::Identity(identity) => binary_operator(identity),
+        Head::Identity(CoreName::Binary(operator)) => Some(*operator),
         _ => None,
     }
     .ok_or(Fault::NotConstant)?;
@@ -2504,28 +2504,6 @@ fn widened(read: Typed) -> Typed {
     }
 }
 
-/// The operator a binary operation's Core identity is (the generics
-/// chapter: "Syntax binds these core identities").
-fn binary_operator(identity: &str) -> Option<BinaryOperator> {
-    Some(match identity {
-        "add_" => BinaryOperator::Add,
-        "sub_" => BinaryOperator::Subtract,
-        "mul_" => BinaryOperator::Multiply,
-        "div_" => BinaryOperator::Divide,
-        "floordiv_" => BinaryOperator::FloorDivide,
-        "mod_" => BinaryOperator::Modulo,
-        "eq_" => BinaryOperator::Equal,
-        "ne_" => BinaryOperator::NotEqual,
-        "lt_" => BinaryOperator::Less,
-        "le_" => BinaryOperator::LessEqual,
-        "gt_" => BinaryOperator::Greater,
-        "ge_" => BinaryOperator::GreaterEqual,
-        "compare_" => BinaryOperator::Compare,
-        "and_" => BinaryOperator::And,
-        "or_" => BinaryOperator::Or,
-        _ => return None,
-    })
-}
 /// The type of `left op right`, from its operands' (OPS-1, NUM-1,
 /// TEN-1). `None` where that is not known.
 fn binary_type(

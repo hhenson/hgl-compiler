@@ -695,7 +695,10 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
 
 /// The default `generic` is written with, `3` of `const N: i64 = 3`: the
 /// value after its `=`, when one is written (GEN-2).
-fn generic_default(body: &OwnerBody, generic: &crate::types::GenericParameter) -> Option<Use> {
+pub(crate) fn generic_default(
+    body: &OwnerBody,
+    generic: &crate::types::GenericParameter,
+) -> Option<Use> {
     let written = body.declaration.generics.iter().find(|written| {
         body.origin(written.at)
             .tokens

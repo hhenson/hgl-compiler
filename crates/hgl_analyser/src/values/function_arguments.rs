@@ -11,7 +11,6 @@ use super::callback_evidence::{
 use super::candidates::{
     CallbackOption, CallbackOptionSource, CallbackRequest, Chosen, Given, Key, Wanted, in_instance,
 };
-use super::constants::generic_default;
 use super::dependent_packs::PackTypes;
 use super::fit::{accepts_float, is_integer_literal, open, whole};
 use super::forwarded_packs::spread_operands;
@@ -19,6 +18,7 @@ use super::inference::{
     ExplicitGenerics, infer, mentions, pack_bounds, tuple_pack_bindings, type_pack, unsaid,
 };
 use super::law_calls::CallbackLawInput;
+use super::mixed::generic_default;
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{
@@ -736,7 +736,7 @@ impl<'a> Typer<'a> {
                 {
                     CallbackOptionSource::Written(node)
                 } else if explicit.defaulted.contains(&index)
-                    && let Some(node) = generic_default(declared.syntax.syntax_node(), parameter)
+                    && let Some(node) = generic_default(self.env.program, declared, parameter)
                 {
                     CallbackOptionSource::Default {
                         file: declared.at.file,

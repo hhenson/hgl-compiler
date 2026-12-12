@@ -8,13 +8,13 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::arguments::{Assigned, Slot, Takes};
 use super::candidates::typed_by_place;
-use super::constants::{constant_text, generic_default};
 use super::control::value_of_branch;
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::evals::{publications, trace_input_type, trace_pack_type};
 use super::expressions::{has_ordered_block, takes_its_type, written_null};
 use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
 use super::forms::Taken;
+use super::mixed::{constant_text, generic_default};
 use super::{Fact, Typer};
 use crate::constant::Fault;
 pub(super) use crate::declared::mentions;
@@ -589,7 +589,7 @@ impl<'a> Typer<'a> {
             let GenericKind::Value(declared) = &generic.kind else {
                 continue;
             };
-            let Some(default) = generic_default(declaration.syntax.syntax_node(), generic) else {
+            let Some(default) = generic_default(self.env.program, declaration, generic) else {
                 continue;
             };
             // GEN-18 is evaluated against the static function argument
@@ -1442,7 +1442,7 @@ impl<'a> Typer<'a> {
             // expected. Each is read again below as the place's type,
             // once the parameters are found. One that reported
             // something is read once.
-            let by_place = typed_by_place(node);
+            let by_place = typed_by_place(self.env.program, node);
             let again = (by_place || !whole(&value.ty))
                 && !(*defer_endpoint_child && matches!(read_as, Type::Endpoint(_)))
                 && self.results.diagnostics.len() == reported

@@ -393,7 +393,7 @@ impl<'a> Typer<'a> {
             .collect();
         if input && !entries.is_empty() {
             self.input_read(pack, at, super::children::read_whole_all_valid(&element));
-            self.signal_read(pack, at, Some((&element, node)));
+            self.signal_read(pack, at, Some((&element, &node.text().to_string())));
         }
         // CTRL-15: a graph composes a pass for each fitted entry. The
         // pack's membership is fixed before any of its connections tick.

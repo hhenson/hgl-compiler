@@ -49,7 +49,12 @@ impl<'a> Typer<'a> {
                 )
                 .with_note("a result's types come from the `result<T, E>` its place expects"),
             );
-            if let Some(form) = self.result_form(&name, &list, expected, ExpressionFit::Value) {
+            if let Some(form) = self.result_form(
+                &crate::body::TokenSite::of(&name),
+                self.operand_node(node),
+                expected,
+                ExpressionFit::Value,
+            ) {
                 return form;
             }
         }
@@ -645,10 +650,14 @@ impl<'a> Typer<'a> {
                         self.pack_input_read(
                             input,
                             Some(key.clone()),
-                            &value,
+                            self.operand_node(&value),
                             super::children::read_whole_all_valid(&entry.ty),
                         );
-                        self.signal_read(input, entry.at, Some((&entry.ty, &value)));
+                        self.signal_read(
+                            input,
+                            entry.at,
+                            Some((&entry.ty, &value.text().to_string())),
+                        );
                     }
                     entry
                 };

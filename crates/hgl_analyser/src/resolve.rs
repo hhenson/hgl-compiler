@@ -130,7 +130,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
 
 /// Whether an owner acknowledges a warning by its code (ERR-10): one of
 /// its `@suppress_warning("code")` annotations names it.
-fn suppresses_warning(body: &OwnerBody, code: &str) -> bool {
+pub(crate) fn suppresses_warning(body: &OwnerBody, code: &str) -> bool {
     body.declaration
         .annotations
         .iter()
@@ -1251,7 +1251,10 @@ impl Resolver<'_> {
             }
             Head::Identity(identity) => {
                 self.inputs(inputs, within);
-                if *identity == "lt_" && form == WrittenForm::Binary {
+                if *identity
+                    == crate::body::terms::CoreName::Binary(crate::hir::BinaryOperator::Less)
+                    && form == WrittenForm::Binary
+                {
                     self.check_application(term, inputs);
                 }
             }

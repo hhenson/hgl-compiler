@@ -214,7 +214,8 @@ fn integer_range(
         let site = body.term_site(reached.term);
         let origin = body.origin(site);
         let Term::Apply {
-            head: Head::Identity("neg_"),
+            head:
+                Head::Identity(crate::body::terms::CoreName::Unary(crate::hir::UnaryOperator::Negate)),
             inputs,
         } = body.term(reached.term)
         else {

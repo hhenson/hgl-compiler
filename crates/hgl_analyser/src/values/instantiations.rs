@@ -24,9 +24,9 @@ use crate::types::{
     Signature, Type,
 };
 
-use super::constants::generic_default;
 use super::fit::whole;
 use super::inference::{infer, placed};
+use super::mixed::generic_default;
 use super::{Typer, tables};
 
 /// Populates [`Module::instantiation_requests`] for every module in `program`
@@ -519,7 +519,7 @@ fn bind_candidate_generics(
         let GenericKind::Value(declared) = &generic.kind else {
             continue;
         };
-        let Some(default) = generic_default(candidate.syntax.syntax_node(), generic) else {
+        let Some(default) = generic_default(typer.env.program, candidate, generic) else {
             continue;
         };
         if crate::syntax::law_predicate(typer.env.program, &default).is_some() {

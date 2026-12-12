@@ -1400,7 +1400,10 @@ fn settled_type(
                     } else if let Some(typer) = typer.as_deref_mut()
                         && let Some(node) = contextual_member(typer, tail)
                     {
-                        resolve_contextual_tail(entry, typer.implied_member(&node, Some(element)));
+                        resolve_contextual_tail(
+                            entry,
+                            typer.implied_member(typer.operand_node(&node), Some(element)),
+                        );
                     }
                 }
             }

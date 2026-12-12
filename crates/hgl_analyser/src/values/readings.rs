@@ -447,7 +447,7 @@ impl<'a> Typer<'a> {
         if self.modes.graph
             || self.modes.type_query
             || !matches!(node.kind(), SyntaxKind::BinaryExpr | SyntaxKind::CallExpr)
-            || super::braces::contains_braced_literal(node)
+            || super::braces::contains_braced_literal(self.operand_node(node))
         {
             return None;
         }

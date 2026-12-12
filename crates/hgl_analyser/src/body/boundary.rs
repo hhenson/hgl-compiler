@@ -61,6 +61,18 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values.rs",
     "values/modes.rs",
     "values/fit.rs",
+    // Slice 5 (#1441), C1: literals, results and aggregates.
+    "values/written.rs",
+    "values/braces.rs",
+    "values/constants.rs",
+    "values/deltas.rs",
+    "values/collection_constants.rs",
+    "values/results.rs",
+    "values/sizes.rs",
+    "values/members.rs",
+    "values/attribute_reads.rs",
+    "values/children.rs",
+    "values/candidates/sequence_readings.rs",
 ];
 
 /// The `WrittenForm::` reads of each converted file's code, counted by
@@ -103,6 +115,18 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values.rs", 2),
     ("values/modes.rs", 0),
     ("values/fit.rs", 0),
+    // Slice 5 (#1441), C1: literals, results and aggregates.
+    ("values/written.rs", 2),
+    ("values/braces.rs", 0),
+    ("values/constants.rs", 2),
+    ("values/deltas.rs", 0),
+    ("values/collection_constants.rs", 0),
+    ("values/results.rs", 0),
+    ("values/sizes.rs", 0),
+    ("values/members.rs", 1),
+    ("values/attribute_reads.rs", 0),
+    ("values/children.rs", 0),
+    ("values/candidates/sequence_readings.rs", 0),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.

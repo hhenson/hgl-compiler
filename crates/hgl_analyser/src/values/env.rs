@@ -116,16 +116,13 @@ impl<'a> Env<'a> {
 
     /// The immutable tree shared by lexical and instance reads.
     pub(super) fn tree(&self) -> &'a crate::body::Built {
-        self.program
-            .body_tree
-            .as_deref()
-            .expect("typing has a body store")
+        self.program.typing_tree()
     }
 
     /// The declaration, statement, or cold-query occurrence being read.
     pub(super) fn read_root(&self) -> crate::body::Site {
         self.query_root.unwrap_or_else(|| {
-            let owner = self.declaration.owner.expect("a declaration has an owner");
+            let owner = self.declaration.typing_owner();
             crate::body::Site {
                 owner,
                 origin: self.tree().store.owner(owner).at,

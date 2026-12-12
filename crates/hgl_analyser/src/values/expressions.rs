@@ -191,133 +191,134 @@ impl<'a> Typer<'a> {
             return self.read_literal_part(node, &lifted, fit);
         }
         let at = self.at(node);
-        let (kind, ty) =
-            match node.kind() {
-                SyntaxKind::Literal => self.literal(node, expected),
-                SyntaxKind::TypeOfExpr => {
-                    let (ty, _) = self.type_query_operand(node);
-                    (
-                        ExprKind::Literal(Value::Type(Box::new(ty))),
-                        Type::TypeValue,
-                    )
+        let (kind, ty) = match node.kind() {
+            SyntaxKind::Literal => self.literal(node, expected),
+            SyntaxKind::TypeOfExpr => {
+                let (ty, _) = self.type_query_operand(node);
+                (
+                    ExprKind::Literal(Value::Type(Box::new(ty))),
+                    Type::TypeValue,
+                )
+            }
+            SyntaxKind::NameExpr => return self.name(node),
+            // "Parentheses select grouping" (EXPR-1): the expression
+            // inside, where it stands.
+            SyntaxKind::ParenExpr => {
+                if let Some(inner) = node.children().next() {
+                    return self.expression_with_fit(&inner, expected, value_use, fit);
                 }
-                SyntaxKind::NameExpr => return self.name(node),
-                // "Parentheses select grouping" (EXPR-1): the expression
-                // inside, where it stands.
-                SyntaxKind::ParenExpr => {
-                    if let Some(inner) = node.children().next() {
-                        return self.expression_with_fit(&inner, expected, value_use, fit);
+                (ExprKind::Unread, Type::Unknown)
+            }
+            SyntaxKind::TupleExpr | SyntaxKind::SequencePair => self.tuple(node, expected, fit),
+            SyntaxKind::SequenceExpr => self.sequence(node, expected, fit),
+            SyntaxKind::SetExpr => {
+                let context =
+                    not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
+                let (kind, ty) = self.sequence(node, context, fit);
+                let ty = match ty {
+                    Type::List { element, .. } => {
+                        let set = Type::Set(element);
+                        self.check_collection_constants(self.operand_node(node).entries(), &set);
+                        self.check_inferred_key(&set, at);
+                        set
                     }
+                    other => other,
+                };
+                (kind, ty)
+            }
+            SyntaxKind::KeyedExpr => self.keyed_literal(node, not_null(expected), fit),
+            SyntaxKind::ListComprehension => self.list_comprehension(node, expected, fit),
+            SyntaxKind::PackComprehension => {
+                self.check_pack_comprehension(node);
+                (ExprKind::Unread, Type::Unknown)
+            }
+            SyntaxKind::PackKeyMembership => self.pack_key_membership(node),
+            SyntaxKind::UnaryExpr => self.unary(node, expected),
+            SyntaxKind::BinaryExpr => self.binary(node, expected),
+            SyntaxKind::CallExpr => self.call(node, expected, value_use.is_used(), fit),
+            SyntaxKind::TypedConstructor => self.typed_constructor(node, expected),
+            SyntaxKind::DeltaConstructor => self.delta_constructor(self.operand_node(node)),
+            SyntaxKind::UndecidedConstructor => {
+                // GEN-14: the resolver decided what the node is. One
+                // that is comparisons is for a later part.
+                let constructor = self
+                    .env
+                    .module
+                    .decisions
+                    .iter()
+                    .any(|decision| decision.at == at && decision.constructor == Some(true));
+                if constructor {
+                    self.typed_constructor(node, expected)
+                } else {
                     (ExprKind::Unread, Type::Unknown)
                 }
-                SyntaxKind::TupleExpr | SyntaxKind::SequencePair => self.tuple(node, expected, fit),
-                SyntaxKind::SequenceExpr => self.sequence(node, expected, fit),
-                SyntaxKind::SetExpr => {
-                    let context =
-                        not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
-                    let (kind, ty) = self.sequence(node, context, fit);
-                    let ty = match ty {
-                        Type::List { element, .. } => {
-                            let set = Type::Set(element);
-                            self.check_collection_constants(node.children(), &set);
-                            self.check_inferred_key(&set, at);
-                            set
-                        }
-                        other => other,
-                    };
-                    (kind, ty)
-                }
-                SyntaxKind::KeyedExpr => self.keyed_literal(node, not_null(expected), fit),
-                SyntaxKind::ListComprehension => self.list_comprehension(node, expected, fit),
-                SyntaxKind::PackComprehension => {
-                    self.check_pack_comprehension(node);
-                    (ExprKind::Unread, Type::Unknown)
-                }
-                SyntaxKind::PackKeyMembership => self.pack_key_membership(node),
-                SyntaxKind::UnaryExpr => self.unary(node, expected),
-                SyntaxKind::BinaryExpr => self.binary(node, expected),
-                SyntaxKind::CallExpr => self.call(node, expected, value_use.is_used(), fit),
-                SyntaxKind::TypedConstructor => self.typed_constructor(node, expected),
-                SyntaxKind::DeltaConstructor => self.delta_constructor(node),
-                SyntaxKind::UndecidedConstructor => {
-                    // GEN-14: the resolver decided what the node is. One
-                    // that is comparisons is for a later part.
-                    let constructor =
-                        self.env.module.decisions.iter().any(|decision| {
-                            decision.at == at && decision.constructor == Some(true)
-                        });
-                    if constructor {
-                        self.typed_constructor(node, expected)
-                    } else {
-                        (ExprKind::Unread, Type::Unknown)
-                    }
-                }
-                SyntaxKind::MemberExpr => self.member(node),
-                SyntaxKind::TypeCall => self.type_call(node),
-                // The body has its own scope and result (FN-7, FN-14).
-                // The function itself has no general callable type.
-                SyntaxKind::FnExpr => {
-                    let parameters = self.anonymous_parameters(node);
-                    let result = child(node, SyntaxKind::ReturnType)
-                        .and_then(|annotation| self.anonymous_type(&annotation))
-                        .unwrap_or(Type::Unknown);
-                    self.anonymous_body(node, parameters, &result);
-                    (ExprKind::Unread, Type::Unknown)
-                }
-                SyntaxKind::ImpliedMember => self.implied_member(node, expected),
-                SyntaxKind::IndexExpr => self.index(node),
-                // TST-3: an eval stands among a named test's own
-                // statements, not in a helper or anonymous function.
-                // TST-17: "beside `eval` it writes `run call` (RUN-3),
-                // whose value is the run's output as an eval's is."
-                SyntaxKind::EvalExpr | SyntaxKind::RunExpr
-                    if self.env.testing() && self.env.anonymous.is_none() =>
-                {
-                    self.eval(node)
-                }
-                SyntaxKind::EvalExpr | SyntaxKind::RunExpr => self.run_outside_own_statements(node),
-                // A block or an `if` whose value is used.
-                SyntaxKind::Block | SyntaxKind::IfExpr => {
-                    let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
-                    // CTRL-10: "A block whose last statement is an
-                    // expression has that expression's value and type; any
-                    // other block has none."
-                    if value_use == ValueUse::Required && matches!(outcome, Outcome::Nothing) {
-                        self.results.diagnostics.emit(error(
-                            Category::Type,
-                            codes::TYPE_MISMATCH,
-                            at,
-                            "this has no value: a block's value is its last statement, when that \
+            }
+            SyntaxKind::MemberExpr => self.member(self.operand_node(node)),
+            SyntaxKind::TypeCall => self.type_call(self.operand_node(node)),
+            // The body has its own scope and result (FN-7, FN-14).
+            // The function itself has no general callable type.
+            SyntaxKind::FnExpr => {
+                let parameters = self.anonymous_parameters(node);
+                let result = child(node, SyntaxKind::ReturnType)
+                    .and_then(|annotation| self.anonymous_type(&annotation))
+                    .unwrap_or(Type::Unknown);
+                self.anonymous_body(node, parameters, &result);
+                (ExprKind::Unread, Type::Unknown)
+            }
+            SyntaxKind::ImpliedMember => self.implied_member(self.operand_node(node), expected),
+            SyntaxKind::IndexExpr => self.index(self.operand_node(node)),
+            // TST-3: an eval stands among a named test's own
+            // statements, not in a helper or anonymous function.
+            // TST-17: "beside `eval` it writes `run call` (RUN-3),
+            // whose value is the run's output as an eval's is."
+            SyntaxKind::EvalExpr | SyntaxKind::RunExpr
+                if self.env.testing() && self.env.anonymous.is_none() =>
+            {
+                self.eval(node)
+            }
+            SyntaxKind::EvalExpr | SyntaxKind::RunExpr => self.run_outside_own_statements(node),
+            // A block or an `if` whose value is used.
+            SyntaxKind::Block | SyntaxKind::IfExpr => {
+                let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
+                // CTRL-10: "A block whose last statement is an
+                // expression has that expression's value and type; any
+                // other block has none."
+                if value_use == ValueUse::Required && matches!(outcome, Outcome::Nothing) {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        at,
+                        "this has no value: a block's value is its last statement, when that \
                          is an expression"
-                                .to_string(),
-                            "CTRL-10",
-                        ));
-                    }
-                    // TYPE-14: what is null alone is of the type its place
-                    // expects, and rejects where nothing gives it one.
-                    if matches!(outcome, Outcome::Null) {
-                        let mut value = value;
-                        match expected {
-                            Some(expected) if !open(expected) => {
-                                value.ty = nullable(expected.clone());
-                            }
-                            Some(_) => {}
-                            None => self.results.diagnostics.emit(error(
-                                Category::Type,
-                                codes::NULL_CONTEXT,
-                                at,
-                                "this is null when its condition does not hold, and nothing here \
-                             gives that a type: write the type"
-                                    .to_string(),
-                                "TYPE-14",
-                            )),
+                            .to_string(),
+                        "CTRL-10",
+                    ));
+                }
+                // TYPE-14: what is null alone is of the type its place
+                // expects, and rejects where nothing gives it one.
+                if matches!(outcome, Outcome::Null) {
+                    let mut value = value;
+                    match expected {
+                        Some(expected) if !open(expected) => {
+                            value.ty = nullable(expected.clone());
                         }
-                        return value;
+                        Some(_) => {}
+                        None => self.results.diagnostics.emit(error(
+                            Category::Type,
+                            codes::NULL_CONTEXT,
+                            at,
+                            "this is null when its condition does not hold, and nothing here \
+                             gives that a type: write the type"
+                                .to_string(),
+                            "TYPE-14",
+                        )),
                     }
                     return value;
                 }
-                _ => (ExprKind::Unread, Type::Unknown),
-            };
+                return value;
+            }
+            _ => (ExprKind::Unread, Type::Unknown),
+        };
         if matches!(kind, ExprKind::Unread) && node.kind() != SyntaxKind::FnExpr {
             self.forget();
         }
@@ -332,7 +333,7 @@ impl<'a> Typer<'a> {
         };
         // TIME-1: a read in a hook of a temporal input's child.
         if matches!(node.kind(), SyntaxKind::IndexExpr | SyntaxKind::MemberExpr) {
-            return self.child_read(node, value);
+            return self.child_read(self.operand_node(node), value);
         }
         value
     }
@@ -811,7 +812,7 @@ impl<'a> Typer<'a> {
             && let Type::Endpoint(payload) = &self.flow.locals[local].ty
         {
             let value = self.child_read(
-                node,
+                self.operand_node(node),
                 Expr {
                     kind: ExprKind::BoundChild(local),
                     ty: (**payload).clone(),
@@ -841,8 +842,8 @@ impl<'a> Typer<'a> {
             // TIME-1: where a child is read, `parts[1]`, the read is the
             // child's, judged where the child is (`child_read`); and a
             // child named as an endpoint, `valid(parts[1])`, is not read.
-            let child =
-                self.reads_children() && self.continues_chain(node, &self.flow.locals[local].ty);
+            let child = self.reads_children()
+                && self.continues_chain(self.operand_node(node), &self.flow.locals[local].ty);
             if !child && self.modes.naming != Some(at) {
                 // FN-16: "A `ref` parameter and its children ... are
                 // endpoints, not values". A child of one is reported where
@@ -1222,7 +1223,15 @@ impl<'a> Typer<'a> {
             .collect();
         if let Some(ty @ Type::Dict { .. }) = expected {
             self.check_collection_constants(
-                items.iter().filter_map(|pair| pair.children().next()),
+                items
+                    .iter()
+                    // EXPR-9: during recovery a non-pair contributes
+                    // its first written child, which can be a callee.
+                    .filter_map(|item| item.children().next())
+                    .filter_map(|child| self.use_in_read(&child))
+                    .map(|(owner, used)| self.env.program.operand_use(owner, used))
+                    .collect::<Vec<_>>()
+                    .into_iter(),
                 ty,
             );
         }
@@ -1389,7 +1398,8 @@ impl<'a> Typer<'a> {
                 })
                 .collect();
             if matches!(expected, Type::Set(_)) {
-                self.check_collection_constants(items.iter().cloned(), expected);
+                let entries: Vec<_> = items.iter().map(|item| self.operand_node(item)).collect();
+                self.check_collection_constants(entries.into_iter(), expected);
             }
             // TYPE-10: "Size participates in identity." A list of a
             // size that is known has that many entries.
@@ -1867,5 +1877,24 @@ pub(super) fn result_constructor(call: &SyntaxNode) -> Option<bool> {
         "ok" => Some(true),
         "err" => Some(false),
         _ => None,
+    }
+}
+
+impl Typer<'_> {
+    /// Dispatch a contextual component through the same EXPR-5 reader.
+    pub(super) fn literal_use(
+        &mut self,
+        value: super::Written<'_>,
+        ty: &Type,
+        fit: ExpressionFit,
+    ) -> Expr {
+        self.read_literal_part(&self.written_node(value.site()).clone(), ty, fit)
+    }
+}
+
+impl Typer<'_> {
+    /// A concrete pack entry reads the local bound at this use.
+    pub(super) fn read_local_use(&mut self, local: LocalId, value: super::Written<'_>) -> Expr {
+        self.read_local(local, &self.written_node(value.site()).clone())
     }
 }

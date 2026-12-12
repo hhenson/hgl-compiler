@@ -3,17 +3,21 @@
 //! takes from its place is `forms`'s.
 //! Part of the typing pass ([`super`]).
 
+use super::Written;
+use crate::body::{
+    Term, TokenSite,
+    terms::{Head, Literal, NameKey},
+    walk,
+};
 use hgl_diagnostics::{Category, Location};
 use hgl_lexer::literal::decode_string;
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
-use super::calls::arguments_of;
 use super::expressions::ExpressionFit;
 use super::fit::{not_null, nullable, open, whole};
 use super::{BOOL, CapturedOutput, Fact, Typer};
 use crate::hir::{ErrorPart, Expr, ExprKind, ValueCategory};
+use crate::program::Binding;
 use crate::program::{LocalKind, Program};
-use crate::syntax::{child, name_token, tokens};
 use crate::types::{Scalar, Type};
 use crate::{codes, error};
 
@@ -80,24 +84,24 @@ impl<'a> Typer<'a> {
     /// one (ERR-13): `ok`, `err`, `is_ok`, `is_err` or `capture`.
     pub(super) fn result_form(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        application: Written<'a>,
         expected: Option<&Type>,
         fit: ExpressionFit,
     ) -> Option<(ExprKind, Type)> {
-        if crate::RESULT_FORMS.contains(&name.text())
-            && let Some(unread) = self.unread_pack_call(list)
+        if crate::RESULT_FORMS.contains(&name.text.as_ref())
+            && let Some(unread) = self.unread_pack_application(application)
         {
             return Some(unread);
         }
-        Some(match name.text() {
-            "ok" => self.tagged(true, name, list, expected, fit),
-            "err" => self.tagged(false, name, list, expected, fit),
-            "is_ok" => self.tag_test(true, name, list),
-            "is_err" => self.tag_test(false, name, list),
+        Some(match name.text.as_ref() {
+            "ok" => self.tagged(true, name, application, expected, fit),
+            "err" => self.tagged(false, name, application, expected, fit),
+            "is_ok" => self.tag_test(true, name, application),
+            "is_err" => self.tag_test(false, name, application),
             "capture" => {
-                self.reject_configuration(name, list);
-                self.capture(name, list)
+                self.reject_options(name, application);
+                self.capture(application)
             }
             _ => return None,
         })
@@ -109,18 +113,21 @@ impl<'a> Typer<'a> {
     /// itself.
     pub(super) fn one_argument(
         &mut self,
-        form: &SyntaxToken,
-        list: &SyntaxNode,
+        form: &TokenSite,
+        application: Written<'a>,
         rule: &'static str,
-    ) -> Option<SyntaxNode> {
-        self.reject_configuration(form, list);
-        let mut arguments = arguments_of(list).into_iter();
+    ) -> Option<Written<'a>> {
+        self.reject_options(form, application);
+        let mut arguments = application.arguments();
         let Some((label, first)) = arguments.next() else {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
-                Location::new(self.env.file, form.span()),
-                format!("`{}` is given nothing: it takes one value", form.text()),
+                Location::new(self.env.file, form.span),
+                format!(
+                    "`{}` is given nothing: it takes one value",
+                    form.text.as_ref()
+                ),
                 rule,
             ));
             return None;
@@ -129,11 +136,11 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::ARGUMENT_UNKNOWN,
-                Location::new(self.env.file, label.span()),
+                Location::new(self.env.file, label.span),
                 format!(
                     "`{}` takes its value by position, and `{}` names no parameter of it",
-                    form.text(),
-                    label.text()
+                    form.text.as_ref(),
+                    label.text.as_ref()
                 ),
                 rule,
             ));
@@ -142,11 +149,14 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_UNEXPECTED,
-                self.at(&surplus),
-                format!("`{}` takes one value, and this is one more", form.text()),
+                surplus.at(),
+                format!(
+                    "`{}` takes one value, and this is one more",
+                    form.text.as_ref()
+                ),
                 rule,
             ));
-            self.expression(&surplus, Some(&Type::Unknown));
+            self.expression_use(surplus, Some(&Type::Unknown));
         }
         Some(first)
     }
@@ -162,12 +172,12 @@ impl<'a> Typer<'a> {
     fn tagged(
         &mut self,
         success: bool,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        application: Written<'a>,
         expected: Option<&Type>,
         fit: ExpressionFit,
     ) -> (ExprKind, Type) {
-        let argument = self.one_argument(name, list, "ERR-2");
+        let argument = self.one_argument(name, application, "ERR-2");
         // The result the place expects: of `result<T, E>?`, the result.
         let Some(result @ Type::Result { value, error }) = not_null(expected) else {
             // A place whose type is not known has been reported, or is
@@ -178,11 +188,11 @@ impl<'a> Typer<'a> {
                     error(
                         Category::Type,
                         codes::RESULT_CONTEXT_TYPE,
-                        Location::new(self.env.file, name.span()),
+                        Location::new(self.env.file, name.span),
                         format!(
                             "`{}` takes both its types from the `result<T, E>` its place \
                              expects, and this place expects none",
-                            name.text()
+                            name.text.as_ref()
                         ),
                         "ERR-2",
                     )
@@ -190,7 +200,7 @@ impl<'a> Typer<'a> {
                 );
             }
             if let Some(argument) = argument {
-                self.expression(&argument, Some(&Type::Unknown));
+                self.expression_use(argument, Some(&Type::Unknown));
             }
             return (ExprKind::Unread, Type::Unknown);
         };
@@ -205,12 +215,12 @@ impl<'a> Typer<'a> {
         };
         let (side, what) = tagged_side(success, value, error);
         let payload = if complete {
-            let payload = self.read_literal_part(&argument, side, fit);
+            let payload = self.literal_use(argument, side, fit);
             self.fit_literal_part(payload, side, what, fit)
         } else {
             // GEN-2 and ERR-2: keep the payload in the scope that read it
             // when another constructor field can still settle this result.
-            self.expression(&argument, Some(&Type::Unknown))
+            self.expression_use(argument, Some(&Type::Unknown))
         };
         let kind = ExprKind::Tagged {
             success,
@@ -225,13 +235,13 @@ impl<'a> Typer<'a> {
     fn tag_test(
         &mut self,
         success: bool,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        application: Written<'a>,
     ) -> (ExprKind, Type) {
-        let Some(argument) = self.one_argument(name, list, "ERR-3") else {
+        let Some(argument) = self.one_argument(name, application, "ERR-3") else {
             return (ExprKind::Unread, BOOL);
         };
-        let value = self.expression(&argument, None);
+        let value = self.expression_use(argument, None);
         self.check_tag_test(success, &value.ty, value.at);
         let kind = ExprKind::TagTest {
             success,
@@ -404,43 +414,49 @@ impl<'a> Typer<'a> {
     ///
     /// The other calls of a type's name, `str(value)`, `bytes(value)`
     /// and `any(value)`, are conversions, and are for a later part.
-    pub(super) fn type_call(&mut self, node: &SyntaxNode) -> (ExprKind, Type) {
-        let word = tokens(node).next();
-        let list = child(node, SyntaxKind::ArgList);
-        let (Some(word), Some(list)) = (word, list) else {
+    pub(super) fn type_call(&mut self, node: Written<'a>) -> (ExprKind, Type) {
+        let Term::Apply {
+            head: Head::Callable(callee),
+            ..
+        } = node.term()
+        else {
             return (ExprKind::Unread, Type::Unknown);
         };
-        if word.kind() != SyntaxKind::KwError {
-            return self.unread_call(&list);
+        if !matches!(node.to(*callee).term(), Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "error")
+        {
+            return self.unread_application(node);
         }
+        let Some(word) = walk::tokens(node.body(), node.used).next() else {
+            return (ExprKind::Unread, Type::Unknown);
+        };
         let [(text, message_place), (optional, code_place)] = error_fields();
         let mut message: Option<Expr> = None;
         let mut code: Option<Expr> = None;
-        for (label, value) in arguments_of(&list) {
+        for (label, value) in node.arguments() {
             let Some(label) = label else {
                 // "Each given by its name".
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::ARGUMENT_UNEXPECTED,
-                    self.at(&value),
+                    value.at(),
                     "`error` takes `message` and `code`, each by its name".to_string(),
                     "ERR-4",
                 ));
-                self.expression(&value, Some(&Type::Unknown));
+                self.expression_use(value, Some(&Type::Unknown));
                 continue;
             };
-            let (slot, ty, what) = match label.text() {
+            let (slot, ty, what) = match label.text.as_ref() {
                 "message" => (&mut message, &text, message_place),
                 "code" => (&mut code, &optional, code_place),
                 other => {
                     self.results.diagnostics.emit(error(
                         Category::Name,
                         codes::ARGUMENT_UNKNOWN,
-                        Location::new(self.env.file, label.span()),
+                        Location::new(self.env.file, label.span),
                         format!("`error` takes `message` and `code`, and no `{other}`"),
                         "ERR-4",
                     ));
-                    self.expression(&value, Some(&Type::Unknown));
+                    self.expression_use(value, Some(&Type::Unknown));
                     continue;
                 }
             };
@@ -448,20 +464,20 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
-                    Location::new(self.env.file, label.span()),
-                    format!("`{}` is given twice", label.text()),
+                    Location::new(self.env.file, label.span),
+                    format!("`{}` is given twice", label.text.as_ref()),
                     "ERR-4",
                 ));
-                self.expression(&value, Some(&Type::Unknown));
+                self.expression_use(value, Some(&Type::Unknown));
                 continue;
             }
             // A second `&mut self` use: the slot is filled after the
             // value is read.
-            let filled = label.text() == "message";
+            let filled = label.text.as_ref() == "message";
             if !filled {
-                self.check_written_code(&value);
+                self.check_written_code(value);
             }
-            let value = self.expression(&value, Some(ty));
+            let value = self.expression_use(value, Some(ty));
             let value = self.fit(value, ty, what);
             if filled {
                 message = Some(value);
@@ -473,7 +489,7 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_MISSING,
-                Location::new(self.env.file, word.span()),
+                Location::new(self.env.file, word.span),
                 "`error` is given no `message`: an error owns one".to_string(),
                 "ERR-4",
             ));
@@ -489,13 +505,14 @@ impl<'a> Typer<'a> {
     /// ERR-16: "A `code` argument of `error(...)` written as a string
     /// literal is an accepted code of the module it is written in
     /// (`error_code.unknown`)". A code given any other way is not checked.
-    fn check_written_code(&mut self, value: &SyntaxNode) {
-        if value.kind() != SyntaxKind::Literal {
+    fn check_written_code(&mut self, value: Written<'a>) {
+        // ERR-16: parentheses or computed strings are not literal codes.
+        if !matches!(value.term(), Term::Atom(Literal::String(_))) {
             return;
         }
-        let Some(code) = tokens(value)
-            .find(|token| token.kind() == SyntaxKind::Str)
-            .and_then(|token| decode_string(token.text()).ok())
+        let Some(code) = walk::tokens(value.body(), value.used)
+            .find(|token| token.is_string())
+            .and_then(|token| decode_string(&token.text).ok())
         else {
             return;
         };
@@ -506,7 +523,7 @@ impl<'a> Typer<'a> {
             error(
                 Category::Name,
                 codes::ERROR_CODE_UNKNOWN,
-                self.at(value),
+                value.at(),
                 format!("`{code}` is no accepted code of this module"),
                 "ERR-16",
             )
@@ -524,13 +541,9 @@ impl<'a> Typer<'a> {
     /// call's are (EXPR-2, FN-4, GEN-5). In a value function or a hook
     /// it rejects (`capture.phase`) ... Capture of wiring-time scalar
     /// work rejects (`capture.phase`)."
-    fn capture(&mut self, name: &SyntaxToken, list: &SyntaxNode) -> (ExprKind, Type) {
+    fn capture(&mut self, application: Written<'a>) -> (ExprKind, Type) {
         // The primary location is the call: `capture` to its `)`.
-        let at = list
-            .parent()
-            .map_or(Location::new(self.env.file, name.span()), |call| {
-                self.at(&call)
-            });
+        let at = application.at();
         if !self.modes.graph {
             // TST-3: a test's statements outside an `eval` or a `run`
             // are value code.
@@ -555,10 +568,10 @@ impl<'a> Typer<'a> {
                 )
                 .with_note("a graph captures a temporal call: `let seen = capture(node, input)`"),
             );
-            return self.unread_call(list);
+            return self.unread_application(application);
         }
         // "It names a callable": the first argument, by position.
-        let first = arguments_of(list).into_iter().next();
+        let first = application.arguments().next();
         let Some((label, callable)) = first else {
             self.results.diagnostics.emit(error(
                 Category::Type,
@@ -569,46 +582,50 @@ impl<'a> Typer<'a> {
             ));
             return (ExprKind::Unread, Type::Unknown);
         };
-        let named = (label.is_none() && callable.kind() == SyntaxKind::NameExpr)
-            .then(|| name_token(&callable))
+        let named = (label.is_none() && matches!(callable.term(), Term::Ref(NameKey::Lexical(_))))
+            .then(|| callable.name())
             .flatten();
         let Some(callee) = named else {
             self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::CAPTURE_PHASE,
-                self.at(&callable),
+                callable.at(),
                 "`capture` names the callable it covers, and this is no name".to_string(),
                 "ERR-7",
             ));
-            return self.unread_call(list);
+            return self.unread_application(application);
         };
-        let Some(found) = self.declarations(&callee) else {
+        let Some(Binding::Declarations {
+            module,
+            declarations,
+        }) = self.env.program.binding_of(callable.owner, callable.used)
+        else {
             // A local or a parameter is no callable. A name nothing
             // binds is left for the prelude, and is not judged.
-            if self.local_of(&callable).is_some() {
+            if self.local_use(callable).is_some() {
                 self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::CAPTURE_PHASE,
-                    self.at(&callable),
+                    callable.at(),
                     format!(
                         "`capture` names the callable it covers, and `{}` is none",
-                        callee.text()
+                        callee.text.as_ref()
                     ),
                     "ERR-7",
                 ));
             }
             return self.with_position(
                 |modes| &mut modes.callable,
-                Some(self.written_site(&callable)),
-                |typer| typer.unread_call(list),
+                Some(callable.site()),
+                |typer| typer.unread_application(application),
             );
         };
-        // The call it names, read as that call is: from the same list,
+        // The call it names, read as that call is: from the same application,
         // less the name.
         let (kind, ty) = self.with_position(
             |modes| &mut modes.callable,
-            Some(self.written_site(&callable)),
-            |typer| typer.call_named(&callee, list, found, None, None),
+            Some(callable.site()),
+            |typer| typer.call_captured(callable, application, (*module, declarations)),
         );
         // The call is held to what any call in a graph is: a `const`
         // parameter is given no connection (FN-3).
@@ -625,17 +642,17 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::CAPTURE_PHASE,
-                self.at(&callable),
+                callable.at(),
                 format!(
                     "`capture` names the callable it covers, and `{}` is a struct: a \
                      construction is no temporal call",
-                    callee.text()
+                    callee.text.as_ref()
                 ),
                 "ERR-7",
             ));
             return (ExprKind::Unread, Type::Unknown);
         }
-        self.check_capture_phase(&call, self.category(&call), Some(callee.text()));
+        self.check_capture_phase(&call, self.category(&call), Some(callee.text.as_ref()));
         (ExprKind::Capture(Box::new(call)), Type::Unknown)
     }
 
@@ -676,9 +693,8 @@ impl<'a> Typer<'a> {
 
     /// The callable named by a capture whose phase is checked in an instance.
     fn capture_name(&self, call: &Expr) -> Option<String> {
-        let list = child(&self.syntax_of(call)?, SyntaxKind::ArgList)?;
-        let (_, callable) = arguments_of(&list).into_iter().next()?;
-        Some(name_token(&callable)?.text().to_owned())
+        let (_, callable) = self.operation_at(call.at)?.arguments().next()?;
+        Some(callable.name()?.text.to_string())
     }
 
     /// `seen.value` or `seen.error` (ERR-7): "`.value` retains the
@@ -688,11 +704,11 @@ impl<'a> Typer<'a> {
     pub(super) fn captured(
         &mut self,
         base: Expr,
-        name: &SyntaxToken,
+        name: &TokenSite,
         output: CapturedOutput,
     ) -> (ExprKind, Type) {
-        let at = Location::new(self.env.file, name.span());
-        let (failure, ty) = match (name.text(), output) {
+        let at = Location::new(self.env.file, name.span);
+        let (failure, ty) = match (name.text.as_ref(), output) {
             ("error", _) => (true, Type::Error),
             ("value", CapturedOutput::Of(ty)) => (false, ty),
             ("value", CapturedOutput::None) => {

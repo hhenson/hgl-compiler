@@ -117,10 +117,35 @@ fn index_sites(locations: impl Iterator<Item = Location>) -> Vec<Site> {
 
 /// The lexical records in the declaration or default at `at`.
 pub(super) fn sites_in(sites: &[Site], at: Location) -> &[Site] {
+    #[cfg(test)]
+    crate::lookup::LEXICAL_LOOKUPS.set(crate::lookup::LEXICAL_LOOKUPS.get() + 1);
     let Location { file, span } = at;
     let start = sites.partition_point(|(position, _)| *position < (file, span.start));
     let end = sites.partition_point(|(position, _)| *position < (file, span.end));
     &sites[start..end]
+}
+
+/// FN-7, GEN-8: use the two existing sorted indexes to restrict
+/// dependency evidence to this discarded lambda, even in a large module.
+pub(super) fn lambda_sites<'a>(
+    program: &'a Program,
+    module: usize,
+    lambda: super::Written<'_>,
+) -> (
+    impl Iterator<Item = &'a crate::types::WrittenType>,
+    impl Iterator<Item = &'a CallArguments>,
+) {
+    let sites = &program.instance_sites[module];
+    let unit = &program.modules[module];
+    let at = lambda.at();
+    (
+        sites_in(&sites.written, at)
+            .iter()
+            .map(|&(_, i)| &unit.written[i]),
+        sites_in(&sites.calls, at)
+            .iter()
+            .map(|&(_, i)| &unit.call_arguments[i]),
+    )
 }
 
 /// The lexical records of a GEN-7 instance after substitution.
@@ -157,18 +182,31 @@ impl Projected<'_> {
     }
 }
 
+/// UNIT-7: a default reads only its own annotations and applications,
+/// with the enclosing owner's bindings.
+pub(super) enum Projection<'a> {
+    /// A full generic instance.
+    Body(OwnerId),
+    /// One omitted argument of a generic instance.
+    Default(super::Written<'a>),
+}
+
 /// Project only this owner's lexical records, in the table's original order.
 pub(super) fn project_instance<'a>(
     program: &'a Program,
     module: usize,
-    id: OwnerId,
+    scope: Projection<'_>,
     map: &[(Location, &Argument)],
     pack_types: &PackTypes,
     branches: &[Span],
     project: &dyn Fn(&Type) -> Type,
-) -> Option<Projected<'a>> {
+) -> Projected<'a> {
     let owner = &program.modules[module];
-    let store = &program.body_tree.as_ref()?.store;
+    let store = &program.typing_tree().store;
+    let id = match scope {
+        Projection::Body(id) => id,
+        Projection::Default(value) => value.owner,
+    };
     let body = store.owner(id);
     let file = store.files[body.key.file as usize].file;
     let at = Location::new(file, body.origin(body.at).span);
@@ -183,8 +221,13 @@ pub(super) fn project_instance<'a>(
         .iter()
         .map(|&(at, index)| (at, &owner.uses[index].binding))
         .collect();
+    let region = match scope {
+        Projection::Body(_) => at,
+        Projection::Default(value) => value.at(),
+    };
     let absent: Vec<_> = map
         .iter()
+        .filter(|_| matches!(scope, Projection::Body(_)))
         .filter_map(|(at, argument)| matches!(argument, Argument::NoResult).then_some(*at))
         .collect();
     let needs_absent_type = |ty: &Type| {
@@ -207,7 +250,7 @@ pub(super) fn project_instance<'a>(
         project(ty)
     };
     let mut absent_type_uses = HashMap::new();
-    let projected: Vec<_> = sites_in(&sites.written, at)
+    let projected: Vec<_> = sites_in(&sites.written, region)
         .iter()
         .map(|&(key, index)| {
             let written = &owner.written[index];
@@ -217,7 +260,7 @@ pub(super) fn project_instance<'a>(
             (key, project_written(key, written.at, &written.ty))
         })
         .collect();
-    let projected_calls: Vec<_> = sites_in(&sites.calls, at)
+    let projected_calls: Vec<_> = sites_in(&sites.calls, region)
         .iter()
         .map(|&(at_key, index)| {
             let call = &owner.call_arguments[index];
@@ -253,11 +296,88 @@ pub(super) fn project_instance<'a>(
             )
         })
         .collect();
-    Some(Projected {
+    Projected {
         bindings,
         annotations: projected,
         arguments: projected_calls,
         absent_type_uses,
         guarded_pack_faults,
+    }
+}
+
+/// TYPE-5: project only the field's own annotations and calls. A nested
+/// default can still consult the enclosing module's other lexical entries.
+pub(super) fn field_default<R>(
+    owner: &Module,
+    initialized: super::Written<'_>,
+    map: &[(Location, &Argument)],
+    read: impl FnOnce(Tables<'_>) -> R,
+) -> R {
+    let (bindings, mut written, mut calls) = tables(owner);
+    let span = initialized.span();
+    let within =
+        |(file, start)| file == initialized.at().file && (span.start..span.end).contains(&start);
+    // A written type or call argument in the expression can refer to
+    // the struct's generic parameters, just as its local values can.
+    let types: Vec<_> = written
+        .iter()
+        .filter(|&(&at, _)| within(at))
+        .map(|(&at, ty)| (at, crate::declared::substitute_within(ty, map)))
+        .collect();
+    written.extend(types.iter().map(|(at, ty)| (*at, ty)));
+    let applied_calls: Vec<_> = calls
+        .iter()
+        .filter(|&(&at, _)| within(at))
+        .map(|(&at, call)| {
+            (
+                at,
+                CallArguments {
+                    at: call.at,
+                    arguments: call
+                        .arguments
+                        .iter()
+                        .map(|(at, argument)| (*at, crate::instance::placed(argument, map)))
+                        .collect(),
+                },
+            )
+        })
+        .collect();
+    calls.extend(applied_calls.iter().map(|(at, call)| (*at, call)));
+
+    read(Tables {
+        bindings: &bindings,
+        written: &written,
+        calls: &calls,
+        selecting: &RefCell::new(Vec::new()),
     })
+}
+
+impl Module {
+    /// All recorded annotations, in publication order, for whole-module checks.
+    pub(super) fn annotations(&self) -> impl Iterator<Item = &crate::types::WrittenType> {
+        self.written.iter()
+    }
+}
+
+impl Program {
+    /// GEN-7: annotations inside one body use, in publication order.
+    /// The temporary index (#1442) orders by position, so restore the
+    /// table order before the first size fault selects a report.
+    pub(super) fn annotations_in(
+        &self,
+        owner: OwnerId,
+        used: crate::body::Use,
+    ) -> impl Iterator<Item = &crate::types::WrittenType> {
+        let body = self.operand_use(owner, used);
+        let module = super::required(self.module_by_header[body.body().key.file as usize]);
+        let unit = &self.modules[module];
+        let at = body.at();
+        let mut indices: Vec<_> = sites_in(&self.instance_sites[module].written, at)
+            .iter()
+            .map(|&(_, index)| index)
+            .filter(|&index| unit.written[index].at.span.end <= at.span.end)
+            .collect();
+        indices.sort_unstable();
+        indices.into_iter().map(|index| &unit.written[index])
+    }
 }

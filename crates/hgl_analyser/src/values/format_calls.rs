@@ -181,10 +181,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 tests.push((position, body));
             }
         }
-        let store_owners = super::store_stand_ins(
-            program.body_tree.as_ref().expect("typing has a body store"),
-            module,
-        );
+        let store_owners = super::store_stand_ins(program.typing_tree(), module);
         let store = match (&module.store_body, store_owners.is_empty()) {
             (Some(body), false) => retry(body, &store_owners, &empty),
             _ => None,

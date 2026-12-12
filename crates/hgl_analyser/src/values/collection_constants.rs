@@ -4,17 +4,17 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
+use super::Written;
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::SyntaxNode;
 
 use super::Typer;
 use crate::types::{ConstantValue, Type};
 use crate::{codes, error};
 
 impl Typer<'_> {
-    pub(super) fn check_collection_constants(
+    pub(super) fn check_collection_constants<'a>(
         &mut self,
-        nodes: impl Iterator<Item = SyntaxNode>,
+        nodes: impl Iterator<Item = Written<'a>>,
         collection: &Type,
     ) {
         let (ty, code, message) = match collection {
@@ -33,10 +33,10 @@ impl Typer<'_> {
         let mut known = HashMap::new();
         let mut symbolic: Vec<(ConstantValue, Location)> = Vec::new();
         for node in nodes {
-            let Ok(value) = self.read_constant(&node, Some(ty)) else {
+            let Ok(value) = self.read_value(node, Some(ty)) else {
                 continue;
             };
-            let at = self.at(&node);
+            let at = node.at();
             let first = if let Some(key) = value.key() {
                 match known.entry(key) {
                     Entry::Occupied(entry) => Some(*entry.get()),

@@ -41,9 +41,7 @@ pub(crate) fn query_type_of(
     file: FileId,
     (owner, used): (crate::body::OwnerId, crate::body::Use),
 ) -> QueryType {
-    let Some(tree) = program.body_tree.as_ref() else {
-        return QueryType::Unresolved;
-    };
+    let tree = program.typing_tree();
     match tree.bridge.node_of_use(&tree.store, owner, used) {
         Some(node) => query_type(program, file, node),
         None => QueryType::Unresolved,
@@ -201,14 +199,14 @@ fn query_type_with_bindings_inner(
         selecting: &selecting,
     };
     let query_root = if declaration.owner.is_none() {
-        let tree = program.body_tree.as_ref().expect("typing has a body store");
-        let Some(site) =
-            tree.bridge
-                .site_in_file(&tree.store, module.files[file_index].header, query)
-        else {
-            return QueryType::Unresolved;
-        };
-        Some(site)
+        let tree = program.typing_tree();
+        let site = tree
+            .bridge
+            .site_in_file(&tree.store, module.files[file_index].header, query);
+        // TYPE-18: even outside a declaration a cold query must belong
+        // to a written owner. Check that premise on recovered files too.
+        debug_assert!(site.is_some(), "ownerless cold query at {at:?}");
+        Some(super::required(site))
     } else {
         None
     };
@@ -1143,5 +1141,36 @@ impl Program {
                 _ => None,
             }
         })
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// Remember TYPE-18 queries before a deferred constant is evaluated.
+    pub(super) fn constant_queries(&mut self, expr_at: Location) -> Option<super::Written<'a>> {
+        let node = if let Some(node) = self.node_at(expr_at) {
+            self.remember_type_queries_in(&node);
+            node
+        } else if let Some((_, _, node)) = find_node(self.env.program, expr_at) {
+            let mut queries = Vec::new();
+            outermost_type_queries(&node, &mut queries);
+            for query in &queries {
+                let query_at = Location::new(expr_at.file, query.span());
+                if self.constants.remembered_type(query_at).is_none() {
+                    let result = query_type_into(
+                        self.env.program,
+                        expr_at.file,
+                        query,
+                        Some(self.results.diagnostics),
+                    );
+                    let previous = self.constants.remember_type(query_at, result);
+                    self.type_query_locations.push((query_at, previous));
+                }
+            }
+            node
+        } else {
+            return None;
+        };
+        let (owner, _, used) = crate::syntax::use_of(self.env.program, expr_at.file, &node)?;
+        Some(self.env.program.operand_use(owner, used))
     }
 }

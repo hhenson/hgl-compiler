@@ -229,7 +229,7 @@ pub(crate) fn name_node_for_span(root: &SyntaxNode, span: Span) -> Option<Syntax
 // "Mixed readers").
 
 /// The owner `node` is written in, its body and the use it lowered to.
-fn written_use<'p>(
+pub(crate) fn written_use<'p>(
     program: &'p crate::Program,
     node: &SyntaxNode,
 ) -> Option<(
@@ -238,7 +238,7 @@ fn written_use<'p>(
     crate::body::Use,
 )> {
     let tree = program.body_tree.as_ref()?;
-    let (owner, used) = tree.bridge.locate_node(node)?;
+    let (owner, used) = tree.bridge.locate_node(&tree.store, node)?;
     Some((owner, tree.store.owner(owner), used))
 }
 
@@ -282,7 +282,7 @@ pub(crate) fn law_default_parameter(
 
 /// Locate a constant in the requested input. Two headers can share a
 /// parsed tree (#1469), even when UNIT-14 discards one application.
-fn use_of<'p>(
+pub(crate) fn use_of<'p>(
     program: &'p crate::Program,
     file: hgl_source::FileId,
     node: &SyntaxNode,
@@ -306,7 +306,7 @@ fn use_of<'p>(
     Some((
         owner,
         tree.store.owner(owner),
-        tree.bridge.use_of(owner, node)?,
+        tree.bridge.use_of(&tree.store, owner, node)?,
     ))
 }
 

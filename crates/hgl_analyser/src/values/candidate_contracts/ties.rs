@@ -22,10 +22,10 @@ use crate::types::{
     Scalar, Signature, Type,
 };
 use crate::values::candidates::{Chosen, Given, Key, Wanted};
-use crate::values::constants::default_at;
 use crate::values::expressions::written_null;
 use crate::values::fit::{open, whole};
 use crate::values::inference::infer;
+use crate::values::mixed::default_at;
 use crate::values::operators::{from_place, public_inputs};
 use crate::values::{Candidate, Tables, Typer, tables};
 use crate::{TestCandidateScope, codes, warning};
@@ -369,7 +369,7 @@ fn witness_ties<'a>(
                         let prefix = &positional[..arity];
                         let shared = shared_configuration(
                             public,
-                            declaration.syntax.syntax_node(),
+                            (program, declaration),
                             left.2,
                             right.2,
                             prefix,
@@ -387,7 +387,7 @@ fn witness_ties<'a>(
                             &mut typer,
                             operator,
                             public,
-                            declaration.syntax.syntax_node(),
+                            (program, declaration),
                             &matching,
                             *left,
                             *right,
@@ -476,7 +476,7 @@ fn parameter_allows_omission(
     parameter: &Parameter,
     nullable: bool,
     public_option: Option<&Parameter>,
-    syntax: &SyntaxNode,
+    syntax: (&Program, &crate::program::Declaration),
 ) -> bool {
     // FN-18: a non-nullable public configuration parameter without a default
     // is always required by the operator itself (`missing_configuration`).
@@ -492,7 +492,7 @@ fn parameter_allows_omission(
             public.has_default
                 // GEN-6: a written public null cannot fill a narrowed required slot.
                 && (!matches!(public.ty, Type::Nullable(_))
-                    || default_at(syntax, public)
+                    || default_at(syntax.0, syntax.1, public)
                         .is_none_or(|default| !written_null(&default)))
         })
 }
@@ -546,7 +546,7 @@ fn parameter_is_nullable(
 #[allow(clippy::too_many_arguments)]
 fn shared_configuration<'a>(
     public: &Signature,
-    syntax: &SyntaxNode,
+    syntax: (&Program, &crate::program::Declaration),
     left: &'a Signature,
     right: &Signature,
     positional: &[Type],
@@ -622,7 +622,7 @@ fn test_configuration_assignment<'a, 't>(
     typer: &mut Typer<'t>,
     operator: OperatorRef,
     public: &Signature,
-    syntax: &SyntaxNode,
+    syntax: (&Program, &crate::program::Declaration),
     matching: &[Candidate<'t>],
     left: Candidate<'a>,
     right: Candidate<'a>,
@@ -742,7 +742,7 @@ fn search_configuration_ties<'a, 't>(
     typer: &mut Typer<'t>,
     operator: OperatorRef,
     public: &Signature,
-    syntax: &SyntaxNode,
+    syntax: (&Program, &crate::program::Declaration),
     matching: &[Candidate<'t>],
     left: Candidate<'a>,
     right: Candidate<'a>,
@@ -848,7 +848,7 @@ fn option_inert_for_public(public: &Signature, name: &str, witness_ty: &Type) ->
 fn option_inert_for_candidate(
     signature: &Signature,
     public: &Signature,
-    syntax: &SyntaxNode,
+    syntax: (&Program, &crate::program::Declaration),
     name: &str,
     witness_ty: &Type,
     supplied: bool,
@@ -963,7 +963,7 @@ fn fixed_generic_omission_inert(
 #[allow(clippy::too_many_arguments)]
 fn blocking_clause(
     public: &Signature,
-    syntax: &SyntaxNode,
+    syntax: (&Program, &crate::program::Declaration),
     left: &Signature,
     right: &Signature,
     blockers: &[&Signature],
