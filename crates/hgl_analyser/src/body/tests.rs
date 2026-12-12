@@ -1681,6 +1681,29 @@ fn a_parse_handle_debugs_without_its_node() {
     assert!(!declaration.contains('@'), "{declaration}");
 }
 
+/// UNIT-10, GEN-8: missing facts are optional. A use without its store
+/// breaks the typing invariant before either lookup can return a fact.
+#[test]
+fn lexical_lookups_require_the_store() {
+    let owner = super::OwnerId(0);
+    let used = super::Use {
+        term: super::TermId(0),
+        at: super::OriginId(0),
+    };
+    assert!(
+        std::panic::catch_unwind(|| {
+            crate::Program::default().binding_of(owner, used);
+        })
+        .is_err()
+    );
+    assert!(
+        std::panic::catch_unwind(|| {
+            crate::Program::default().written_of(owner, used);
+        })
+        .is_err()
+    );
+}
+
 /// Include runnable fences and Core, keeping diagnostics in publication order.
 fn typed_diagnostics(source: &str) -> Diagnostics {
     let mut sources = SourceMap::new();
@@ -1863,6 +1886,14 @@ mod dependent_indices {
             "    let f = fn(p: T?) => p[0]\n",
             "    return 0\n",
             "}\n",
+            "const fn grouped_unused<T>(src: T?) -> i64 {\n",
+            "    let f = (fn(i: i64) => src[i])\n",
+            "    return 0\n",
+            "}\n",
+            "const fn grouped_statement<T>(src: T?) -> i64 {\n",
+            "    (fn(i: i64) => src[i])\n",
+            "    return 0\n",
+            "}\n",
             "const fn unused_captured<T>(src: T?) -> i64 {\n",
             "    let f = fn(i: i64) => src[i]\n",
             "    return 0\n",
@@ -1899,6 +1930,8 @@ mod dependent_indices {
             "passed_arg",
             "typed_param",
             "unused_captured",
+            "grouped_unused",
+            "grouped_statement",
             "retained_dependent",
             "graph_close",
             "graph_passed",

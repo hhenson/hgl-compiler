@@ -358,3 +358,26 @@ impl Module {
         self.written.iter()
     }
 }
+
+impl Program {
+    /// GEN-7: annotations inside one body use, in publication order.
+    /// The temporary index (#1442) orders by position, so restore the
+    /// table order before the first size fault selects a report.
+    pub(super) fn annotations_in(
+        &self,
+        owner: OwnerId,
+        used: crate::body::Use,
+    ) -> impl Iterator<Item = &crate::types::WrittenType> {
+        let body = self.operand_use(owner, used);
+        let module = super::required(self.module_by_header[body.body().key.file as usize]);
+        let unit = &self.modules[module];
+        let at = body.at();
+        let mut indices: Vec<_> = sites_in(&self.instance_sites[module].written, at)
+            .iter()
+            .map(|&(_, index)| index)
+            .filter(|&index| unit.written[index].at.span.end <= at.span.end)
+            .collect();
+        indices.sort_unstable();
+        indices.into_iter().map(|index| &unit.written[index])
+    }
+}

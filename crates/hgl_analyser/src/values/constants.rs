@@ -1061,7 +1061,9 @@ pub(super) fn check_default_names(
         let mut visited = 0;
         for site in walk::written(default.body(), [default.used])
             .into_iter()
-            .skip(1)
+            // FN-17: skip the default itself. A group has no term
+            // of its own, so its inner call remains a descendant.
+            .filter(|part| part.site != default.site().origin)
             .filter_map(|part| default.body().use_at(part.site))
             .map(|used| default.to(used))
             .filter(|node| match node.term() {

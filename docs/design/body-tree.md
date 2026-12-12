@@ -325,6 +325,15 @@ The literal, result and aggregate readers share `values/written.rs`. Each operan
 
 The builder records abstract declarations and lowers Core identities to `CoreName` (#1556). The direct member and index readers still produce `Member` and `Index` HIR. Constant tuple positions are evaluated at the index use. An omitted parameter projects only its own type and call records in the defining environment. Calls, deferred type queries and expression dispatch still cross the bridge until their families move.
 
+The remaining adapters outside `values/mixed.rs` are listed by the slice that removes their temporary joins.
+
+| Slice | File | Adapters |
+| --- | --- | --- |
+| C2 | `calls.rs` | `unread_application`, `application`, `unread_pack_application`, `call_captured` |
+| C2 | `type_queries.rs` | `constant_queries` |
+| C4 | `expressions.rs` | `literal_use`, `read_local_use` |
+| C5 | `tables.rs` | `field_default`, `annotations` (module-wide applied sizes), `annotations_in` (one body in publication order), `lambda_sites` (discarded callback evidence) |
+
 ### Acceptance evidence
 
 **Mechanical boundary.** A check lists the converted files and grows with each slice. It fails if a listed file names `SyntaxNode` or `SyntaxKind`, uses rowan, the parser’s AST or its tokens directly, or reaches them through a renamed import or a re-export. After slice 7 the list is **all Rust in `crates/hgl_analyser`, tests included, except the builder module**, and the check requires zero matches; beyond today’s allowed line it allows only what #1443 gives `tests/`, listed line by line. Test fixtures enter through the builder. `documentation/` keeps no rowan reader (#1557). Slice 7 also runs analysis with the parse handles unreachable from every pass after building, and exercises `hgl_doc`’s extraction and the driver’s run-config replacement through the four accessors, which stay until #1043.

@@ -145,6 +145,13 @@ struct AnonymousIndexContext<'a> {
 
 impl AnonymousIndexContext<'_> {
     fn scan(&self, node: Written<'_>) -> bool {
+        // EXPR-1, FN-7: a discarded lambda points to its own site,
+        // inside both an expression statement and any parentheses.
+        let used = node.own().used;
+        let node = node.to(crate::body::Use {
+            at: node.body().term_site(used.term),
+            ..used
+        });
         match node.term() {
             Term::Apply {
                 head: Head::Primitive(Primitive::TypeQuery),

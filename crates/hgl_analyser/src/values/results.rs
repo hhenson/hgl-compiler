@@ -693,7 +693,7 @@ impl<'a> Typer<'a> {
 
     /// The callable named by a capture whose phase is checked in an instance.
     fn capture_name(&self, call: &Expr) -> Option<String> {
-        let (_, callable) = self.operand_at(call.at)?.arguments().next()?;
+        let (_, callable) = self.operation_at(call.at)?.arguments().next()?;
         Some(callable.name()?.text.to_string())
     }
 

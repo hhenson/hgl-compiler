@@ -190,7 +190,7 @@ fn required<T>(entry: Option<T>) -> T {
 
 impl Program {
     /// The one store and bridge shared by all typing reads of this program.
-    fn typing_tree(&self) -> &Rc<Built> {
+    pub(crate) fn typing_tree(&self) -> &Rc<Built> {
         required(self.body_tree.as_ref())
     }
 }

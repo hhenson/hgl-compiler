@@ -1225,7 +1225,11 @@ impl<'a> Typer<'a> {
             self.check_collection_constants(
                 items
                     .iter()
-                    .filter_map(|pair| self.operand_node(pair).entries().next())
+                    // EXPR-9: during recovery a non-pair contributes
+                    // its first written child, which can be a callee.
+                    .filter_map(|item| item.children().next())
+                    .filter_map(|child| self.use_in_read(&child))
+                    .map(|(owner, used)| self.env.program.operand_use(owner, used))
                     .collect::<Vec<_>>()
                     .into_iter(),
                 ty,

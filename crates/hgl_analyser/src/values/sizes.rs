@@ -617,12 +617,7 @@ fn body_types(
     let declared = unit.declarations.get(declaration)?;
     let owner = declared.typing_owner();
     let root = program.typing_tree().store.owner(owner).root(Slot::Body)?;
-    let body = program.operand_use(owner, root);
-    let written = unit.annotations().filter(move |written| {
-        written.at.file == declared.at.file
-            && body.span().start <= written.at.span.start
-            && written.at.span.end <= body.span().end
-    });
+    let written = program.annotations_in(owner, root);
     Some((own, written))
 }
 

@@ -245,7 +245,7 @@ impl Typer<'_> {
     /// A structural entry has children of its own (FN-19, TIME-1).
     /// Use the input's endpoint type before any hook payload projection.
     fn packed_child_root(&self, value: &Expr) -> Option<(ChildOrigin, Location)> {
-        let written = self.operand_at(value.at)?;
+        let written = self.operation_at(value.at)?;
         let root = written.operand(Operand::Base)?.ungrouped();
         let input = self.local_use(root)?;
         let (key, ty) = match &value.kind {
@@ -305,7 +305,7 @@ impl Typer<'_> {
             ExprKind::PackEntry { pack, key } => self.packed_input_type(*pack, Some(key)),
             ExprKind::DeferredPackRead => {
                 let base = self
-                    .operand_at(value.at)?
+                    .operation_at(value.at)?
                     .operand(Operand::Base)?
                     .ungrouped();
                 self.packed_input_type(self.local_use(base)?, None)
