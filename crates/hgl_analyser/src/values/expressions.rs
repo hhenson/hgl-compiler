@@ -253,7 +253,7 @@ impl<'a> Typer<'a> {
                     (ExprKind::Unread, Type::Unknown)
                 }
             }
-            SyntaxKind::MemberExpr => self.member(node),
+            SyntaxKind::MemberExpr => self.member(self.operand_node(node)),
             SyntaxKind::TypeCall => self.type_call(self.operand_node(node)),
             // The body has its own scope and result (FN-7, FN-14).
             // The function itself has no general callable type.
@@ -265,8 +265,8 @@ impl<'a> Typer<'a> {
                 self.anonymous_body(node, parameters, &result);
                 (ExprKind::Unread, Type::Unknown)
             }
-            SyntaxKind::ImpliedMember => self.implied_member(node, expected),
-            SyntaxKind::IndexExpr => self.index(node),
+            SyntaxKind::ImpliedMember => self.implied_member(self.operand_node(node), expected),
+            SyntaxKind::IndexExpr => self.index(self.operand_node(node)),
             // TST-3: an eval stands among a named test's own
             // statements, not in a helper or anonymous function.
             // TST-17: "beside `eval` it writes `run call` (RUN-3),
@@ -333,7 +333,7 @@ impl<'a> Typer<'a> {
         };
         // TIME-1: a read in a hook of a temporal input's child.
         if matches!(node.kind(), SyntaxKind::IndexExpr | SyntaxKind::MemberExpr) {
-            return self.child_read(node, value);
+            return self.child_read(self.operand_node(node), value);
         }
         value
     }
@@ -812,7 +812,7 @@ impl<'a> Typer<'a> {
             && let Type::Endpoint(payload) = &self.flow.locals[local].ty
         {
             let value = self.child_read(
-                node,
+                self.operand_node(node),
                 Expr {
                     kind: ExprKind::BoundChild(local),
                     ty: (**payload).clone(),
@@ -842,8 +842,8 @@ impl<'a> Typer<'a> {
             // TIME-1: where a child is read, `parts[1]`, the read is the
             // child's, judged where the child is (`child_read`); and a
             // child named as an endpoint, `valid(parts[1])`, is not read.
-            let child =
-                self.reads_children() && self.continues_chain(node, &self.flow.locals[local].ty);
+            let child = self.reads_children()
+                && self.continues_chain(self.operand_node(node), &self.flow.locals[local].ty);
             if !child && self.modes.naming != Some(at) {
                 // FN-16: "A `ref` parameter and its children ... are
                 // endpoints, not values". A child of one is reported where
@@ -1885,5 +1885,12 @@ impl Typer<'_> {
         fit: ExpressionFit,
     ) -> Expr {
         self.read_literal_part(&self.written_node(value.site()).clone(), ty, fit)
+    }
+}
+
+impl Typer<'_> {
+    /// A concrete pack entry reads the local bound at this use.
+    pub(super) fn read_local_use(&mut self, local: LocalId, value: super::Written<'_>) -> Expr {
+        self.read_local(local, &self.written_node(value.site()).clone())
     }
 }

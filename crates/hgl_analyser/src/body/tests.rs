@@ -1680,3 +1680,201 @@ fn a_parse_handle_debugs_without_its_node() {
     );
     assert!(!declaration.contains('@'), "{declaration}");
 }
+
+// EXPR-7: cross-file and discarded lambda fixtures need the parser.
+mod dependent_indices {
+    use hgl_diagnostics::Diagnostics;
+    use hgl_parser::{Entry, HasSpan, Limits, parse};
+    use hgl_source::SourceMap;
+
+    use crate::values::has_dependent_index;
+    use crate::{ParsedFile, Program, analyse};
+
+    fn contains_span(outer: hgl_source::Span, inner: hgl_source::Span) -> bool {
+        outer.start <= inner.start && inner.end <= outer.end
+    }
+
+    fn analyse_module(source: &str) -> Program {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources.add("m.hgl", source).unwrap();
+        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+        let tree = parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::SourceFile,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics)
+    }
+
+    fn dependent_index_for(program: &Program, name: &str) -> bool {
+        let unit = &program.modules[0];
+        let position = unit
+            .declarations
+            .iter()
+            .position(|declaration| declaration.name == name)
+            .unwrap_or_else(|| panic!("missing declaration `{name}`"));
+        let body = unit.bodies[position]
+            .as_ref()
+            .unwrap_or_else(|| panic!("missing body for `{name}`"));
+        has_dependent_index(program, (0, position), body)
+    }
+
+    #[test]
+    fn anonymous_dependent_index_detection_stays_narrow() {
+        let program = analyse_module(concat!(
+            "module m\n",
+            "operator build<T>() -> T\n",
+            "impl const fn build<T>() -> bool requires T == bool => false\n",
+            "const fn make_opt<T>() -> T? => null\n",
+            "const fn apply_one(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "const fn close_over<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
+            "const fn passed_arg<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
+            "const fn typed_param<T>(x: T) -> i64 {\n",
+            "    let f = fn(p: T?) => p[0]\n",
+            "    return 0\n",
+            "}\n",
+            "const fn unused_captured<T>(src: T?) -> i64 {\n",
+            "    let f = fn(i: i64) => src[i]\n",
+            "    return 0\n",
+            "}\n",
+            "const fn retained_dependent<T>(src: T?) -> i64 => apply_one(fn(i: i64) => src[i], 0)\n",
+            "fn graph_close<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
+            "fn graph_passed<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
+            "fn graph_nested<T>(src: T?) -> i64 => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
+            "fn call_produced_operator<T>(i: i64) -> i64 requires T == bool => (fn() -> i64 => build<T>()[i])()\n",
+            "const fn call_produced_nullable<T>() -> i64 => (fn() -> i64 => make_opt<T>()[0])()\n",
+            "const fn unrelated_concrete<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
+            "fn graph_concrete<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
+            "const fn concrete_generic_call<T>(x: T) -> i64 => (fn() -> i64 => make_opt<list<i64>>()[0])()\n",
+            "const fn concrete_with_inner_typeof<T>(xs: list<i64>) -> i64 => (fn(i: i64) -> i64 {\n",
+            "    let _t = type(make_opt<T>())\n",
+            "    return xs[i]\n",
+            "})(0)\n",
+            "const fn retained_concrete<T>(x: T, xs: list<i64>) -> i64 => apply_one(fn(i: i64) => xs[i], 0)\n",
+            "const fn static_bad<T>(x: T) -> i64 => (fn(b: bool) => b[0])(true)\n",
+            "const fn no_index<T>(src: T?) -> i64 => (fn(i: i64) => i)(0)\n",
+            "const fn unused_concrete<T>(x: T, xs: list<i64>) -> i64 {\n",
+            "    let f = fn(i: i64) => xs[i]\n",
+            "    return 0\n",
+            "}\n",
+            "const fn unused_untyped<T>(x: T) -> i64 {\n",
+            "    let f = fn(p) => p[0]\n",
+            "    return 0\n",
+            "}\n",
+            "const fn cold_typeof<T>(src: T?) -> Type => type((fn(i: i64) => src[i])(0))\n",
+        ));
+
+        for expected_true in [
+            "close_over",
+            "passed_arg",
+            "typed_param",
+            "unused_captured",
+            "retained_dependent",
+            "graph_close",
+            "graph_passed",
+            "graph_nested",
+            "call_produced_operator",
+            "call_produced_nullable",
+        ] {
+            assert!(
+                dependent_index_for(&program, expected_true),
+                "`{expected_true}` should need dependent-index rechecking"
+            );
+        }
+        for expected_false in [
+            "unrelated_concrete",
+            "graph_concrete",
+            "concrete_generic_call",
+            "concrete_with_inner_typeof",
+            "retained_concrete",
+            "static_bad",
+            "no_index",
+            "unused_concrete",
+            "unused_untyped",
+            "cold_typeof",
+        ] {
+            assert!(
+                !dependent_index_for(&program, expected_false),
+                "`{expected_false}` should NOT trigger dependent-index rechecking"
+            );
+        }
+    }
+
+    #[test]
+    fn anonymous_written_type_check_ignores_other_files_in_same_module() {
+        let file_a = concat!(
+            "module m\n",
+            "const fn concrete_anon<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
+        );
+        let file_b = concat!(
+            "module m part extra\n",
+            "const fn f<T>() -> T? => null\n",
+            "const fn g<T>(a: T?) -> T? => f<T>()\n",
+        );
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let parsed: Vec<ParsedFile> = [("a.hgl", file_a), ("b.hgl", file_b)]
+            .into_iter()
+            .map(|(name, text)| {
+                let file = sources.add(name, text).unwrap();
+                let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+                let tree = parse(
+                    &sources,
+                    file,
+                    &tokens,
+                    Entry::SourceFile,
+                    Limits::default(),
+                    &mut diagnostics,
+                );
+                ParsedFile::new(file, tree.syntax())
+            })
+            .collect();
+        let program = analyse(&parsed, &mut diagnostics);
+        assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
+        let unit = &program.modules[0];
+        let position = unit
+            .declarations
+            .iter()
+            .position(|declaration| declaration.name == "concrete_anon")
+            .unwrap();
+        let declared = &unit.declarations[position];
+        let fn_span = declared
+            .syntax
+            .syntax_node()
+            .descendants()
+            .find(|node| node.kind() == hgl_parser::SyntaxKind::FnExpr)
+            .unwrap()
+            .span();
+        // Verify another file in the same module has both a generic written type
+        // and explicit generic call arguments whose byte offsets fall inside
+        // `concrete_anon`'s `FnExpr` span.
+        assert!(
+            unit.written.iter().any(|written| {
+                written.at.file != declared.at.file
+                    && contains_span(fn_span, written.at.span)
+                    && crate::declared::names_parameter(&written.ty)
+            }),
+            "test setup must place another file's generic written type within `fn_span`"
+        );
+        assert!(
+            unit.call_arguments.iter().any(|call| {
+                call.at.file != declared.at.file
+                    && contains_span(fn_span, call.at.span)
+                    && call.arguments.iter().any(|(_, argument)| {
+                        matches!(
+                            argument,
+                            crate::types::Argument::Type(ty)
+                                if crate::declared::names_parameter(ty)
+                        )
+                    })
+            }),
+            "test setup must place another file's generic call arguments within `fn_span`"
+        );
+        let body = unit.bodies[position].as_ref().unwrap();
+        assert!(!has_dependent_index(&program, (0, position), body));
+    }
+}

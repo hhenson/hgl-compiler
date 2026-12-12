@@ -1,70 +1,35 @@
 //! Compare the list and set readings an operator's admitted candidates
 //! supply to the same written sequence (EXPR-9, GEN-5, WRITE-7).
 
-use super::{
-    AdmissionOptions, Candidate, Given, Place, Typer, Wanted, not_null, parameter_type, ungrouped,
-    value_of_branch,
+use super::{AdmissionOptions, Candidate, Given, Place, Typer, Wanted, not_null, parameter_type};
+use crate::body::{
+    Term,
+    terms::{Aggregate, CollectionMode, Literal},
 };
 use crate::hir::TypePackArgument;
 use crate::program::{OperatorRef, Program};
-use crate::syntax::child;
 use crate::types::{Signature, Type};
+use crate::values::Written;
 use crate::values::requirements::each_member_sets;
+use crate::values::results::tagged_side;
 use crate::values::selection::Specific;
-use crate::values::{calls::arguments_of, expressions::result_constructor, results::tagged_side};
 use crate::{codes, warning};
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
-
-/// ERR-2: the single positional payload uses the side selected by the tag.
-fn tagged_payload(call: &SyntaxNode) -> Option<(bool, SyntaxNode)> {
-    let success = result_constructor(call)?;
-    let list = child(call, SyntaxKind::ArgList)?;
-    let mut arguments = arguments_of(&list).into_iter();
-    let (name, payload) = arguments.next()?;
-    (name.is_none() && arguments.next().is_none()).then_some((success, payload))
-}
 
 /// Only the argument's result and its elements take the expected reading.
 /// Calls, statements and conditions establish their own operand contexts.
-pub(in crate::values) fn contains_sequence(node: &SyntaxNode) -> bool {
-    let node = ungrouped(node.clone());
-    match node.kind() {
-        SyntaxKind::SequenceExpr => {
-            if node
-                .children()
-                .any(|entry| entry.kind() == SyntaxKind::SequencePair)
-            {
-                node.children()
-                    .flat_map(|pair| pair.children())
-                    .any(|part| contains_sequence(&part))
-            } else {
-                !node
-                    .children()
-                    .any(|entry| entry.kind() == SyntaxKind::Hole)
-            }
+pub(in crate::values) fn contains_sequence(node: Written<'_>) -> bool {
+    let node = node.ungrouped();
+    match node.aggregate() {
+        Some(Aggregate::Sequence) if !node.entries().any(Written::pair) => !node
+            .entries()
+            .any(|entry| matches!(entry.term(), Term::Atom(Literal::Absent))),
+        Some(_) => node.entries().any(contains_sequence),
+        None => {
+            node.tagged_payload()
+                .is_some_and(|(_, payload)| contains_sequence(payload))
+                || node.contextual_values().any(contains_sequence)
         }
-        SyntaxKind::CallExpr => {
-            tagged_payload(&node).is_some_and(|(_, payload)| contains_sequence(&payload))
-        }
-        // EXPR-17: only the entry takes the expected element type.
-        SyntaxKind::ListComprehension => node
-            .children()
-            .nth(1)
-            .is_some_and(|entry| contains_sequence(&entry)),
-        SyntaxKind::SetExpr | SyntaxKind::TupleExpr => {
-            node.children().any(|entry| contains_sequence(&entry))
-        }
-        SyntaxKind::KeyedExpr => node
-            .children()
-            .flat_map(|pair| pair.children())
-            .any(|part| contains_sequence(&part)),
-        SyntaxKind::Block => value_of_branch(&node).is_some_and(|value| contains_sequence(&value)),
-        SyntaxKind::IfExpr => node
-            .children()
-            .skip(1)
-            .any(|branch| contains_sequence(&branch)),
-        _ => false,
     }
 }
 
@@ -81,7 +46,7 @@ pub(super) fn may_compete(
     candidates.len() > 1
         && given
             .iter()
-            .any(|arg| arg.by_place && contains_sequence(&arg.node))
+            .any(|arg| arg.by_place && arg.operand(program).is_some_and(contains_sequence))
         && (candidates.iter().any(|(_, _, signature)| {
             signature
                 .parameters
@@ -142,17 +107,22 @@ impl<'g, 's> CandidateGroup<'g, 's> {
     /// before this arrangement can count as a type fit (GEN-5).
     pub(super) fn fits_reading(
         &self,
+        program: &Program,
         given: &[Given],
         bound: &[Place],
         signature: &Signature,
         packs: &[TypePackArgument],
     ) -> bool {
         self.required.is_empty()
-            || compare(self.required, &readings(given, bound, signature, packs)) == Specific::Same
+            || compare(
+                self.required,
+                &readings(program, given, bound, signature, packs),
+            ) == Specific::Same
     }
 }
 
 fn readings(
+    program: &Program,
     given: &[Given],
     bound: &[Place],
     signature: &Signature,
@@ -162,77 +132,73 @@ fn readings(
     for (arg, &place) in given.iter().zip(bound) {
         if arg.by_place
             && let Some(ty) = parameter_type(signature, packs, place)
+            && let Some(node) = arg.operand(program)
         {
-            collect(arg.value.at.file, &arg.node, ty, &mut result);
+            collect(node, ty, &mut result);
         }
     }
     result
 }
 
-fn collect(file: hgl_source::FileId, node: &SyntaxNode, ty: &Type, out: &mut Vec<Reading>) {
-    let node = ungrouped(node.clone());
+fn collect(node: Written<'_>, ty: &Type, out: &mut Vec<Reading>) {
+    let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
-    match (node.kind(), ty) {
-        (SyntaxKind::SequenceExpr, Type::List { element, .. } | Type::Set(element)) => {
+    match (node.aggregate(), ty) {
+        (Some(Aggregate::Sequence), Type::List { element, .. } | Type::Set(element)) => {
             if node
-                .children()
-                .any(|entry| entry.kind() == SyntaxKind::Hole)
+                .entries()
+                .any(|entry| matches!(entry.term(), Term::Atom(Literal::Absent)))
             {
                 return;
             }
-            // A colon entry uses a tuple in its list context. Its children
-            // can still contain a disputed bracket, but the outer list cannot.
-            if !node
-                .children()
-                .any(|entry| entry.kind() == SyntaxKind::SequencePair)
-            {
+            // EXPR-9: a colon entry fixes the outer choice, but its parts can compete.
+            if !node.entries().any(Written::pair) {
                 out.push(Reading {
-                    at: Location::new(file, node.span()),
+                    at: node.at(),
                     ty: ty.clone(),
                 });
             }
-            for entry in node.children() {
-                collect(file, &entry, element, out);
+            for entry in node.entries() {
+                collect(entry, element, out);
             }
         }
-        (SyntaxKind::SetExpr, Type::Set(element)) => {
-            for entry in node.children() {
-                collect(file, &entry, element, out);
+        (Some(Aggregate::Braces), Type::Set(element)) if !node.keyed() => {
+            for entry in node.entries() {
+                collect(entry, element, out);
             }
         }
-        (SyntaxKind::SequenceExpr | SyntaxKind::KeyedExpr, Type::Dict { key, value }) => {
-            for pair in node
-                .children()
-                .filter(|entry| entry.kind() == SyntaxKind::SequencePair)
-            {
-                for (part, ty) in pair.children().zip([key.as_ref(), value.as_ref()]) {
-                    collect(file, &part, ty, out);
+        (Some(Aggregate::Sequence | Aggregate::Braces), Type::Dict { key, value }) => {
+            for pair in node.entries().filter(|e| e.pair()) {
+                for (part, ty) in pair.entries().zip([key.as_ref(), value.as_ref()]) {
+                    collect(part, ty, out);
                 }
             }
         }
-        (SyntaxKind::ListComprehension, Type::List { element, .. }) => {
-            if let Some(entry) = node.children().nth(1) {
-                collect(file, &entry, element, out);
+        (Some(Aggregate::Product), Type::Tuple(elements)) => {
+            for (entry, ty) in node.entries().zip(elements) {
+                collect(entry, ty, out);
             }
         }
-        (SyntaxKind::CallExpr, Type::Result { value, error }) => {
-            if let Some((success, payload)) = tagged_payload(&node) {
-                collect(file, &payload, tagged_side(success, value, error).0, out);
+        (None, _) => {
+            if let Type::Result { value, error } = ty
+                && let Some((success, payload)) = node.tagged_payload()
+            {
+                collect(payload, tagged_side(success, value, error).0, out);
             }
-        }
-        (SyntaxKind::TupleExpr | SyntaxKind::SequencePair, Type::Tuple(elements)) => {
-            for (entry, ty) in node.children().zip(elements) {
-                collect(file, &entry, ty, out);
-            }
-        }
-        (SyntaxKind::Block, _) => {
-            if let Some(value) = value_of_branch(&node) {
-                collect(file, &value, ty, out);
-            }
-        }
-        (SyntaxKind::IfExpr, _) => {
-            for branch in node.children().skip(1) {
-                collect(file, &branch, ty, out);
+            let expected = if let Term::Iterate {
+                collect: CollectionMode::List,
+                ..
+            } = node.term()
+            {
+                let Type::List { element, .. } = ty else {
+                    return;
+                };
+                element.as_ref()
+            } else {
+                ty
+            };
+            for part in node.contextual_values() {
+                collect(part, expected, out);
             }
         }
         _ => {}
@@ -241,11 +207,19 @@ fn collect(file: hgl_source::FileId, node: &SyntaxNode, ty: &Type, out: &mut Vec
 
 /// GEN-8: a public collection pattern determines the list/set reading at
 /// its literal sites. The candidate can still take a more precise extent.
-pub(super) fn compatible(given: &Given, public: &Type, candidate: &Type) -> bool {
+pub(super) fn compatible(
+    program: &Program,
+    given: &Given,
+    public: &Type,
+    candidate: &Type,
+) -> bool {
+    let Some(node) = given.operand(program) else {
+        return true;
+    };
     let mut required = Vec::new();
     let mut supplied = Vec::new();
-    collect(given.value.at.file, &given.node, public, &mut required);
-    collect(given.value.at.file, &given.node, candidate, &mut supplied);
+    collect(node, public, &mut required);
+    collect(node, candidate, &mut supplied);
     compare(&required, &supplied) == Specific::Same
 }
 
@@ -287,8 +261,13 @@ impl<'a> Typer<'a> {
             );
             unknown |= pending;
             for chosen in choices {
-                let interpretation =
-                    readings(given, &chosen.bound, &chosen.taken, &chosen.type_packs);
+                let interpretation = readings(
+                    self.env.program,
+                    given,
+                    &chosen.bound,
+                    &chosen.taken,
+                    &chosen.type_packs,
+                );
                 viable.push((chosen, interpretation));
             }
         }
@@ -360,18 +339,27 @@ impl<'a> Typer<'a> {
             self.admit_reading(operator, group, given, wanted, options);
         if let [chosen] = selected.as_mut_slice()
             && !pending
-            && !crate::syntax::suppresses_warning(
-                self.env.declaration.syntax.syntax_node(),
+            && !crate::resolve::suppresses_warning(
+                self.env
+                    .tree()
+                    .store
+                    .owner(self.env.declaration.typing_owner()),
                 codes::OPERATOR_SEQUENCE_READING,
             )
         {
-            for reading in readings(given, &chosen.bound, &chosen.taken, &chosen.type_packs)
-                .into_iter()
-                .filter(|r| !r.set())
+            for reading in readings(
+                self.env.program,
+                given,
+                &chosen.bound,
+                &chosen.taken,
+                &chosen.type_packs,
+            )
+            .into_iter()
+            .filter(|r| !r.set())
             {
                 if let Some((_, set)) = admitted_sets.iter().find(|(at, _)| *at == reading.at) {
                     let literal = self
-                        .node_at(reading.at)
+                        .operand_at(reading.at)
                         .map(|node| node.text().to_string())
                         .unwrap_or_default();
                     chosen.sequence_warnings.push(warning(

@@ -3,19 +3,20 @@
 //! constants (CTRL-15). Part of the typing pass ([`super`]); the member
 //! itself is read as [`super::members`] reads `x.name`.
 
-use hgl_parser::{SyntaxKind, SyntaxNode, SyntaxToken};
+use super::Written;
+use crate::body::{
+    TokenSite,
+    terms::{CoreName, Role},
+};
 
 use super::Typer;
 use super::members::has_members;
 use crate::hir::ExprKind;
 use crate::program::DeclarationKind;
-use crate::syntax::ungrouped;
+
 use crate::types::{ConstantValue, Detail, Scalar, Signature, Type};
 
-/// The name of core's identity for a member read (GEN-19).
-const GETATTR: &str = "getattr_";
-
-impl Typer<'_> {
+impl<'a> Typer<'a> {
     /// GEN-19: "`getattr_(x, name)` written with a name that is a
     /// constant (CTRL-15) is the read `x.name` and binds as that read
     /// does." The call names core's `getattr_` with its two arguments, and
@@ -27,7 +28,7 @@ impl Typer<'_> {
     /// language reads, which a program's own candidate can serve.
     pub(super) fn constant_member_read(
         &mut self,
-        list: &SyntaxNode,
+        call: Written<'a>,
         (module, declarations): (usize, &[usize]),
     ) -> Option<(ExprKind, Type)> {
         let program = self.env.program;
@@ -36,21 +37,22 @@ impl Typer<'_> {
         }
         let declaration = declarations.iter().copied().find(|&declaration| {
             let declared = &program.modules[module].declarations[declaration];
-            declared.kind == DeclarationKind::Operator && declared.name == GETATTR
+            declared.kind == DeclarationKind::Operator
+                && declared.name == CoreName::GetAttr.to_string()
         })?;
         let Some(Detail::Callable(public)) = program.modules[module].details.get(declaration)
         else {
             return None;
         };
-        let (value, name) = self.member_read_operands(list, public)?;
-        let at = self.at(&name);
+        let (value, name) = self.member_read_operands(call, public)?;
+        let at = name.at();
         if let Ok(ConstantValue::Str(field)) =
-            self.read_constant(&name, Some(&Type::Scalar(Scalar::Str)))
+            self.read_value(name, Some(&Type::Scalar(Scalar::Str)))
         {
             // The value is read once to learn its type. The read is
             // taken back when the language has no member of it to read.
             let mark = self.mark();
-            let base = self.expression(&value, None);
+            let base = self.expression_use(value, None);
             if language_member(&base.ty) {
                 return Some(self.member_of(base, &field, at));
             }
@@ -66,14 +68,14 @@ impl Typer<'_> {
         // CTRL-15, GEN-7: in a generic body the loop's passes are composed
         // only in each instance, which reads the name as its constant. Here
         // the read of the value looped over is that pass's field value.
-        let local = self.local_of(&ungrouped(name))?;
+        let local = self.local_use(name.ungrouped())?;
         let (over, item) = self
             .flow
             .field_names
             .iter()
             .find(|(bound, ..)| *bound == local)
             .map(|(_, over, item)| (over.clone(), item.clone()))?;
-        let base = self.expression(&value, None);
+        let base = self.expression_use(value, None);
         let ty = match item {
             Some(item) if base.ty == over => item,
             _ => Type::Unknown,
@@ -100,24 +102,25 @@ impl Typer<'_> {
     /// shape, which the operator's own reading reports.
     fn member_read_operands(
         &self,
-        list: &SyntaxNode,
+        call: Written<'a>,
         public: &Signature,
-    ) -> Option<(SyntaxNode, SyntaxNode)> {
-        if list
-            .children()
-            .any(|argument| argument.kind() == SyntaxKind::PackSpreadArg)
+    ) -> Option<(Written<'a>, Written<'a>)> {
+        if call
+            .inputs()
+            .iter()
+            .any(|input| matches!(input.role, Role::Spread | Role::Configuration(_)))
         {
             return None;
         }
-        let entries = self.call_entries(list);
-        if entries.len() != 2 || entries.iter().any(|(brace, ..)| *brace) {
+        let entries: Vec<_> = self.supplied(call).collect();
+        if entries.len() != 2 {
             return None;
         }
-        let mut slots: [Option<SyntaxNode>; 2] = [None, None];
-        for (position, (_, label, value)) in entries.into_iter().enumerate() {
+        let mut slots: [Option<Written<'a>>; 2] = [None, None];
+        for (position, (label, value)) in entries.into_iter().enumerate() {
             let slot = match label {
                 None => position,
-                Some(label) => position_of(public, &label)?,
+                Some(label) => position_of(public, label)?,
             };
             if slots.get(slot)?.is_some() {
                 return None;
@@ -132,11 +135,11 @@ impl Typer<'_> {
 }
 
 /// The place of the public parameter a named argument gives.
-fn position_of(public: &Signature, label: &SyntaxToken) -> Option<usize> {
+fn position_of(public: &Signature, label: &TokenSite) -> Option<usize> {
     public
         .parameters
         .iter()
-        .position(|parameter| parameter.name == label.text())
+        .position(|parameter| parameter.name == label.text.as_ref())
 }
 
 /// True when the language reads a member of a value of `ty` itself: a

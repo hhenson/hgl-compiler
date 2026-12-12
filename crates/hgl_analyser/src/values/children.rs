@@ -17,8 +17,13 @@
 //! A child's `delta_value` is an endpoint operation on it, and is judged
 //! where the operation is read ([`Typer::child_operation`]).
 
+use super::Written;
+use crate::body::{
+    Term,
+    terms::{CoreName, Head, Operand},
+    walk,
+};
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::{SyntaxKind, SyntaxNode};
 
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable, window_value};
 use super::node::RefRead;
@@ -27,7 +32,7 @@ use crate::hir::{
     EndpointOperation, Expr, ExprKind, Hook, LabelValue, LocalId, PackEndpointSelection, PackKey,
     ValueCategory,
 };
-use crate::syntax::{tokens, ungrouped};
+
 use crate::types::{ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -240,10 +245,9 @@ impl Typer<'_> {
     /// A structural entry has children of its own (FN-19, TIME-1).
     /// Use the input's endpoint type before any hook payload projection.
     fn packed_child_root(&self, value: &Expr) -> Option<(ChildOrigin, Location)> {
-        let written = self.syntax_of(value)?;
-        let mut parts = written.children();
-        let root = ungrouped(parts.next()?);
-        let input = self.local_of(&root)?;
+        let written = self.operand_at(value.at)?;
+        let root = written.operand(Operand::Base)?.ungrouped();
+        let input = self.local_use(root)?;
         let (key, ty) = match &value.kind {
             ExprKind::PackEntry { pack, key } => {
                 (key.clone(), self.packed_input_type(*pack, Some(key))?)
@@ -252,7 +256,7 @@ impl Typer<'_> {
                 // A homogeneous pack can already expose its child shape
                 // where the declaration is read, before any call.
                 let ty = self.packed_input_type(input, None)?;
-                let index = self.read_constant(&parts.next()?, None).ok()?;
+                let index = self.read_value(written.operand(Operand::Key)?, None).ok()?;
                 let key = match index {
                     ConstantValue::Int(position) => {
                         PackKey::Position(usize::try_from(position).ok()?)
@@ -271,7 +275,7 @@ impl Typer<'_> {
                     entry: Some(key),
                     steps: Some(Vec::new()),
                 },
-                self.at(&root),
+                root.at(),
             )
         })
     }
@@ -300,8 +304,11 @@ impl Typer<'_> {
         match &value.kind {
             ExprKind::PackEntry { pack, key } => self.packed_input_type(*pack, Some(key)),
             ExprKind::DeferredPackRead => {
-                let base = ungrouped(self.syntax_of(value)?.children().next()?);
-                self.packed_input_type(self.local_of(&base)?, None)
+                let base = self
+                    .operand_at(value.at)?
+                    .operand(Operand::Base)?
+                    .ungrouped();
+                self.packed_input_type(self.local_use(base)?, None)
             }
             _ => None,
         }
@@ -465,8 +472,8 @@ impl Typer<'_> {
             Type::Dict { key, .. } => (**key).clone(),
             _ => Type::Scalar(Scalar::I64),
         };
-        let written = self.syntax_of(index)?;
-        let value = self.read_constant(&written, Some(&key)).ok()?;
+        let written = self.operand_at(index.at)?;
+        let value = self.read_value(written, Some(&key)).ok()?;
         match super::label(self.env.program, &value, &key)? {
             LabelValue::Int(value) => Some(Step::Position(value)),
             key if matches!(of, Type::Dict { .. }) => Some(Step::Key(key)),
@@ -478,15 +485,15 @@ impl Typer<'_> {
     /// read from: `parts` of `parts[1]`, `quote` of `quote.bid`. What is
     /// read is then the child, and that read is judged where the child
     /// is (`child_read`): the collection is not read whole.
-    pub(super) fn continues_chain(&self, node: &SyntaxNode, ty: &Type) -> bool {
+    pub(super) fn continues_chain(&self, node: Written<'_>, ty: &Type) -> bool {
         let Some(parent) = following_projection(node) else {
             return false;
         };
-        match parent.kind() {
-            SyntaxKind::IndexExpr => {
+        match parent.projection() {
+            Some(CoreName::GetItem) => {
                 matches!(ty, Type::List { .. } | Type::Tuple(_) | Type::Dict { .. })
             }
-            SyntaxKind::MemberExpr => {
+            Some(CoreName::GetAttr) => {
                 let Type::Named {
                     module,
                     declaration,
@@ -502,9 +509,13 @@ impl Typer<'_> {
                     return false;
                 };
                 // The member's name is the last token (LEX-9).
-                tokens(&parent).last().is_some_and(|name| {
-                    read.members.iter().any(|member| member.name == name.text())
-                })
+                walk::tokens(parent.body(), parent.used)
+                    .last()
+                    .is_some_and(|name| {
+                        read.members
+                            .iter()
+                            .any(|member| member.name == name.text.as_ref())
+                    })
             }
             _ => false,
         }
@@ -520,7 +531,7 @@ impl Typer<'_> {
     /// [`ExprKind::CheckedChild`] records. TIME-4: "A child's guard is a
     /// test of `all_valid` of its input, or of `valid` of the child as
     /// the read names it, `valid(parts[1])` for `parts[1]`".
-    pub(super) fn child_read(&mut self, node: &SyntaxNode, value: Expr) -> Expr {
+    pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
         if !self.reads_children() || self.continues_chain(node, &value.ty) {
             return value;
         }
@@ -593,9 +604,9 @@ impl Typer<'_> {
     /// its own `all_valid` admits (TIME-1: "`return rows[0]`, for `rows:
     /// list<Quote, 2>`, requires `all_valid(rows[0])`, which
     /// `all_valid(rows)`, one level deep, does not give").
-    fn admit_child(&mut self, path: ChildPath, node: &SyntaxNode, at: Location, whole: bool) {
+    fn admit_child(&mut self, path: ChildPath, node: Written<'_>, at: Location, whole: bool) {
         let written = node.text().to_string();
-        let parent = node.children().next();
+        let parent = node.operand(Operand::Base);
         let all_valid_parent = parent.as_ref().map_or_else(
             || "`all_valid` of its parent".to_string(),
             |base| format!("`all_valid({})`", base.text()),
@@ -683,7 +694,7 @@ impl Typer<'_> {
     ///
     /// The child is named and not read: an index in it is read, as any
     /// value is.
-    pub(super) fn child_endpoint(&mut self, node: &SyntaxNode) -> Option<Option<Expr>> {
+    pub(super) fn child_endpoint(&mut self, node: Written<'_>) -> Option<Option<Expr>> {
         self.read_child_endpoint(node, false, false)
     }
 
@@ -691,33 +702,30 @@ impl Typer<'_> {
     /// on projections whose selected entry's shape is unknown (GEN-7).
     pub(super) fn read_child_endpoint(
         &mut self,
-        node: &SyntaxNode,
+        node: Written<'_>,
         defer_child: bool,
         borrow_pack_entry: bool,
     ) -> Option<Option<Expr>> {
-        let named = super::endpoint_argument(node);
-        let mut root = named.clone();
-        while matches!(
-            root.kind(),
-            SyntaxKind::IndexExpr | SyntaxKind::MemberExpr | SyntaxKind::ParenExpr
-        ) {
-            root = root.children().next()?;
+        let named = node.ungrouped();
+        let mut root = named;
+        while root.projection().is_some() {
+            root = root.operand(Operand::Base)?.ungrouped();
         }
-        if root.kind() != SyntaxKind::NameExpr {
+        if !matches!(root.term(), Term::Ref(_)) {
             return None;
         }
-        let local = self.local_of(&root)?;
-        let projection = matches!(named.kind(), SyntaxKind::IndexExpr | SyntaxKind::MemberExpr);
+        let local = self.local_use(root)?;
+        let projection = named.projection().is_some();
         if !self.flow.bound_children.contains_key(&local)
             && !(projection && self.is_temporal_input(local))
         {
             return None;
         }
-        let naming = Some(self.at(&root));
+        let naming = Some(root.at());
         let child = self.with_position(
             |modes| &mut modes.naming,
             naming,
-            |typer| typer.expression(&named, None),
+            |typer| typer.expression_use(named, None),
         );
         let has_child = self.child_of(&child).is_some()
             || (borrow_pack_entry
@@ -740,7 +748,7 @@ impl Typer<'_> {
         &mut self,
         operation: EndpointOperation,
         at: Location,
-        given: &SyntaxNode,
+        given: Written<'_>,
         found: Option<Expr>,
         reported: usize,
     ) -> (ExprKind, Type) {
@@ -756,7 +764,7 @@ impl Typer<'_> {
                     error(
                         Category::Phase,
                         codes::ENDPOINT_ARGUMENT,
-                        self.at(given),
+                        given.at(),
                         format!(
                             "`{}` takes a temporal input of `{}`, or a child of one: an \
                              element, a field or an entry of a list, a tuple, a struct or a \
@@ -806,7 +814,7 @@ impl Typer<'_> {
         if operation == EndpointOperation::DeltaValue
             && let Some(input) = reference
         {
-            let written = super::endpoint_argument(given).text().to_string();
+            let written = given.ungrouped().text().to_string();
             self.ref_read(input, Some(&written), RefRead::Delta, child.at);
             return (
                 ExprKind::ChildEndpoint {
@@ -822,8 +830,8 @@ impl Typer<'_> {
         if operation == EndpointOperation::DeltaValue
             && let Some(path) = self.tested_child(&child)
         {
-            let named = super::endpoint_argument(given);
-            self.admit_child(path, &named, child.at, false);
+            let named = given.ungrouped();
+            self.admit_child(path, named, child.at, false);
         }
         let ty = match operation {
             // END-3: "`delta_value(x)` returns what `x` published this
@@ -903,18 +911,24 @@ impl Typer<'_> {
 }
 
 /// The next field or index whose base is `node`, through grouping (EXPR-1).
-pub(super) fn following_projection(node: &SyntaxNode) -> Option<SyntaxNode> {
-    let mut current = node.clone();
-    let mut parent = node.parent()?;
-    while parent.kind() == SyntaxKind::ParenExpr {
-        current = parent;
-        parent = current.parent()?;
+pub(super) fn following_projection(node: Written<'_>) -> Option<Written<'_>> {
+    let (parent, _) = node.body().parents.parent(node.used.term)?;
+    let parent = node.to(parent);
+    parent.projection()?;
+    (parent.operand(Operand::Base)?.used.term == node.used.term).then_some(parent)
+}
+
+impl Written<'_> {
+    /// EXPR-7, GEN-19: a direct projection keeps its own reader.
+    fn projection(self) -> Option<CoreName> {
+        match self.term() {
+            Term::Apply {
+                head: Head::Identity(identity @ (CoreName::GetItem | CoreName::GetAttr)),
+                ..
+            } => Some(*identity),
+            _ => None,
+        }
     }
-    (matches!(
-        parent.kind(),
-        SyntaxKind::IndexExpr | SyntaxKind::MemberExpr
-    ) && parent.children().next().as_ref() == Some(&current))
-    .then_some(parent)
 }
 
 /// What a test of `valid` or `all_valid` of a child proves where it

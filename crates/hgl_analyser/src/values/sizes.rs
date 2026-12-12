@@ -14,22 +14,47 @@
 //! Local graph annotations are checked against the body scope as they
 //! are read.
 
+use super::Written;
+use crate::body::{
+    OwnerRole, Slot, Term,
+    terms::{Aggregate, Head, Literal, Primitive, ReadMode, TypeConstructor},
+    walk,
+};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
 use super::{Typer, inference::mentions};
 use crate::constant::Fault as ConstantFault;
 use crate::declared::substitute_within;
 use crate::hir::ValueCategory;
 use crate::program::Program;
-use crate::syntax::{is_type, type_child};
+
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type, WrittenType,
 };
 use crate::{codes, error};
 
-fn is_type_node(kind: SyntaxKind) -> bool {
-    is_type(kind) || matches!(kind, SyntaxKind::FunctionType | SyntaxKind::PackType)
+impl<'a> Written<'a> {
+    fn constructor(self) -> Option<TypeConstructor> {
+        match self.term() {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(kind)),
+                ..
+            } => Some(*kind),
+            _ => None,
+        }
+    }
+
+    /// TYPE-10, TYPE-11: type arguments and extents share generic slots.
+    /// A missing expression and an unbounded list supply no value to check.
+    fn extents(self) -> impl Iterator<Item = Self> {
+        self.inputs().iter().filter_map(move |input| {
+            let value = self.child_use(input.value)?;
+            (input.mode != ReadMode::Type
+                && !matches!(value.term(), Term::Gap { .. })
+                && value.constructor() != Some(TypeConstructor::Pack))
+            .then_some(value)
+        })
+    }
 }
 
 impl Typer<'_> {
@@ -38,134 +63,139 @@ impl Typer<'_> {
     /// unsupported operator pairing (`duration // i64`, TYPE-11 / OPS-1), and
     /// checks the resulting type against TYPE-10 / TYPE-11.
     pub(super) fn check_declaration_size_expressions(&mut self) {
-        let syntax = self.env.declaration.syntax.syntax_node().clone();
-        let is_header_type = |node: &SyntaxNode| is_type_node(node.kind());
-        match syntax.kind() {
-            SyntaxKind::ConstantDecl => {
-                if let Some(ty) = type_child(&syntax) {
-                    self.check_type_size_expressions(&ty, true);
+        let owner = self.env.declaration.typing_owner();
+        let body = self.env.tree().store.owner(owner);
+        let role = body.declaration.role;
+        let mut roots = body
+            .roots
+            .iter()
+            .filter(|(slot, _)| match role {
+                OwnerRole::Constant => matches!(slot, Slot::Type),
+                OwnerRole::Instantiate => true,
+                OwnerRole::Struct => matches!(
+                    slot,
+                    Slot::GenericType(_)
+                        | Slot::GenericDefault(_)
+                        | Slot::Base(_)
+                        | Slot::Requires
+                        | Slot::MemberType(_)
+                ),
+                OwnerRole::NativeType => matches!(slot, Slot::MemberType(_)),
+                OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction => matches!(
+                    slot,
+                    Slot::GenericType(_)
+                        | Slot::ConfigType(_)
+                        | Slot::ParamType(_)
+                        | Slot::Result
+                        | Slot::Requires
+                        | Slot::PropertyDomain(_)
+                ),
+                _ => false,
+            })
+            .peekable();
+        // The stack visits the children of one container last to first.
+        // A struct's generics and bases each occupy a single such container.
+        while let Some(&(slot, root)) = roots.next() {
+            let mut group = vec![self.env.program.operand_use(owner, root)];
+            while let Some(&&(next, used)) = roots.peek() {
+                if role != OwnerRole::Instantiate
+                    && !(role == OwnerRole::Struct
+                        && matches!(
+                            (slot, next),
+                            (
+                                Slot::GenericType(_) | Slot::GenericDefault(_),
+                                Slot::GenericType(_) | Slot::GenericDefault(_)
+                            ) | (Slot::Base(_), Slot::Base(_))
+                        ))
+                {
+                    break;
                 }
+                roots.next();
+                group.push(self.env.program.operand_use(owner, used));
             }
-            SyntaxKind::InstantiateDecl => {
-                self.check_size_expressions(&syntax, true, true);
-            }
-            SyntaxKind::StructDecl => {
-                for part in syntax.children() {
-                    match part.kind() {
-                        SyntaxKind::GenericParams
-                        | SyntaxKind::StructBases
-                        | SyntaxKind::RequiresClause => {
-                            self.check_type_size_expressions(&part, true);
-                        }
-                        SyntaxKind::StructMember => {
-                            for child in part.children().filter(is_header_type) {
-                                self.check_type_size_expressions(&child, true);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            SyntaxKind::NativeTypeDecl => {
-                for part in syntax.children() {
-                    if part.kind() == SyntaxKind::NativeProperty {
-                        for child in part.children().filter(is_header_type) {
-                            self.check_type_size_expressions(&child, true);
-                        }
-                    }
-                }
-            }
-            SyntaxKind::FnDecl | SyntaxKind::OperatorDecl | SyntaxKind::NativeFnDecl => {
-                for part in syntax.children() {
-                    match part.kind() {
-                        SyntaxKind::GenericParams
-                        | SyntaxKind::ConfigParamList
-                        | SyntaxKind::ParamList => {
-                            for param in part.children() {
-                                for child in param.children().filter(is_header_type) {
-                                    self.check_type_size_expressions(&child, true);
-                                }
-                            }
-                        }
-                        SyntaxKind::ReturnType | SyntaxKind::RequiresClause => {
-                            self.check_type_size_expressions(&part, true);
-                        }
-                        SyntaxKind::OperatorProperties => {
-                            for domain in part.children().filter(is_header_type) {
-                                self.check_type_size_expressions(&domain, true);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
+            self.check_size_expressions(group, true, role == OwnerRole::Instantiate);
         }
     }
 
-    /// TYPE-10, TYPE-11: check the exact annotation selected by the typer.
-    /// Constructor heads are expressions and have no annotation here.
+    /// TYPE-10, TYPE-11: check annotations, leaving constructor expressions
+    /// to the reader of their explicit arguments.
     pub(super) fn check_written_size_expressions_at(
         &mut self,
         owner: crate::body::OwnerId,
         used: crate::body::Use,
     ) {
-        let tree = self.env.tree();
-        if let Some(node) = tree.bridge.node_of_use(&tree.store, owner, used)
-            && is_type_node(node.kind())
+        let node = self.env.program.operand_use(owner, used);
+        if node.constructor().is_some()
+            || matches!(
+                node.term(),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Specialize),
+                    ..
+                }
+            )
         {
-            self.check_type_size_expressions(node, false);
+            self.check_size_expressions(vec![node], false, false);
         }
     }
 
     /// Checks a generic type argument at the occurrence selected by the typer.
     pub(super) fn check_type_size_at(&mut self, site: crate::body::Site) {
-        self.check_type_size_expressions(&self.written_node(site).clone(), false);
-    }
-
-    /// Walks `root` for `rolling_window` and `list` size expressions that need
-    /// expression/operator checking and feeds resolved types into TYPE-10/TYPE-11.
-    pub(super) fn check_type_size_expressions(&mut self, root: &SyntaxNode, in_header: bool) {
-        self.check_size_expressions(root, in_header, false);
+        if let Some(node) = self.env.program.at_site(site) {
+            self.check_size_expressions(vec![node], false, false);
+        }
     }
 
     fn check_size_expressions(
         &mut self,
-        root: &SyntaxNode,
+        mut nodes: Vec<Written<'_>>,
         in_header: bool,
         visit_type_queries: bool,
     ) {
-        let mut nodes = vec![root.clone()];
         while let Some(node) = nodes.pop() {
-            if !visit_type_queries && node.kind() == SyntaxKind::TypeOfExpr {
+            if !visit_type_queries
+                && matches!(
+                    node.term(),
+                    Term::Apply {
+                        head: Head::Primitive(Primitive::TypeQuery),
+                        ..
+                    }
+                )
+            {
                 continue;
             }
-            match node.kind() {
-                SyntaxKind::ListType => {
-                    self.check_list_size_expression(&node, in_header);
-                    nodes.extend(node.children().filter(|part| is_type_node(part.kind())));
+            match node.constructor() {
+                Some(TypeConstructor::List) => self.check_list_size_expression(node, in_header),
+                Some(TypeConstructor::RollingWindow) => {
+                    self.check_window_size_expressions(node, in_header)
                 }
-                SyntaxKind::RollingWindowType => {
-                    self.check_window_size_expressions(&node, in_header);
-                    nodes.extend(node.children().filter(|part| is_type_node(part.kind())));
+                _ => {
+                    nodes.extend(
+                        node.term()
+                            .edges()
+                            .into_iter()
+                            .map(|(_, used)| node.to(used)),
+                    );
+                    continue;
                 }
-                _ => nodes.extend(node.children()),
             }
+            nodes.extend(
+                node.inputs()
+                    .iter()
+                    .filter(|input| input.mode == ReadMode::Type)
+                    .map(|input| node.to(input.value)),
+            );
         }
     }
 
     /// Checks one `list<T, size>` size expression when `read` could not give
     /// it a type, enforcing `i64` (TYPE-10) on the resolved expression type.
-    fn check_list_size_expression(&mut self, node: &SyntaxNode, in_header: bool) {
-        let Some(size) = node.children().find(|part| {
-            !is_type_node(part.kind())
-                && !matches!(part.kind(), SyntaxKind::Error | SyntaxKind::UnboundedSize)
-        }) else {
+    fn check_list_size_expression(&mut self, node: Written<'_>, in_header: bool) {
+        let Some(size) = node.extents().next() else {
             return;
         };
         let count = Type::Scalar(Scalar::I64);
         let Some(ResolvedSize::Evaluated(ty)) =
-            self.resolve_size_expression(&size, Some(&count), in_header)
+            self.resolve_size_expression(size, Some(&count), in_header)
         else {
             return;
         };
@@ -173,7 +203,7 @@ impl Typer<'_> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::LIST_SIZE,
-                self.at(&size),
+                size.at(),
                 format!("a list's size is a count, and this is {wrong}"),
                 "TYPE-10",
             ));
@@ -183,21 +213,18 @@ impl Typer<'_> {
     /// Checks `rolling_window<V, max, min>` size expressions when `read` could
     /// not give one a type, enforcing `i64` or `duration` and kind agreement
     /// between maximum and minimum (TYPE-11).
-    fn check_window_size_expressions(&mut self, node: &SyntaxNode, in_header: bool) {
-        let mut sizes = node
-            .children()
-            .filter(|part| !is_type(part.kind()) && part.kind() != SyntaxKind::Error);
+    fn check_window_size_expressions(&mut self, node: Written<'_>, in_header: bool) {
+        let mut sizes = node.extents();
         let Some(max_node) = sizes.next() else {
             return;
         };
         let min_node = sizes.next();
-        let max_resolved = self.resolve_size_expression(&max_node, None, in_header);
-        let min_resolved = min_node
-            .as_ref()
-            .and_then(|min| self.resolve_size_expression(min, None, in_header));
+        let max_resolved = self.resolve_size_expression(max_node, None, in_header);
+        let min_resolved =
+            min_node.and_then(|min| self.resolve_size_expression(min, None, in_header));
 
         let check_kind = |this: &mut Self,
-                          size_node: &SyntaxNode,
+                          size_node: Written<'_>,
                           resolved: Option<&ResolvedSize>|
          -> Option<WindowSizeKind> {
             let resolved = resolved?;
@@ -210,7 +237,7 @@ impl Typer<'_> {
                     this.results.diagnostics.emit(error(
                         Category::Type,
                         codes::ROLLING_WINDOW_SIZE_KIND,
-                        this.at(size_node),
+                        size_node.at(),
                         format!(
                             "a window's size is a tick count or a duration, and this is {wrong}"
                         ),
@@ -226,11 +253,11 @@ impl Typer<'_> {
             })
         };
 
-        let max_kind = check_kind(self, &max_node, max_resolved.as_ref());
+        let max_kind = check_kind(self, max_node, max_resolved.as_ref());
         let Some(min_node) = min_node else {
             return;
         };
-        let min_kind = check_kind(self, &min_node, min_resolved.as_ref());
+        let min_kind = check_kind(self, min_node, min_resolved.as_ref());
         // The constant reader has already reported the kinds of the sizes
         // it could value; only a size this pass resolved says something
         // new here.
@@ -253,7 +280,7 @@ impl Typer<'_> {
                 error(
                     Category::Type,
                     codes::ROLLING_WINDOW_SIZE_KIND,
-                    self.at(&min_node),
+                    min_node.at(),
                     format!(
                         "a window's sizes are of one kind: the maximum is {} and the minimum is {}",
                         max_kind.describe(),
@@ -261,7 +288,7 @@ impl Typer<'_> {
                     ),
                     "TYPE-11",
                 )
-                .with_related(self.at(&max_node), "the maximum"),
+                .with_related(max_node.at(), "the maximum"),
             );
         }
     }
@@ -273,18 +300,25 @@ impl Typer<'_> {
     /// type gives its kind, while it is no constant).
     fn resolve_size_expression(
         &mut self,
-        size: &SyntaxNode,
+        size: Written<'_>,
         expected: Option<&Type>,
         in_header: bool,
     ) -> Option<ResolvedSize> {
-        if matches!(
-            size.kind(),
-            SyntaxKind::SequenceExpr | SyntaxKind::ImpliedMember | SyntaxKind::TypeOfExpr
-        ) || super::expressions::written_null(size)
+        if (size.used.at == size.body().term_site(size.used.term)
+            && matches!(
+                size.term(),
+                Term::Apply {
+                    head: Head::Primitive(
+                        Primitive::Aggregate(Aggregate::Sequence) | Primitive::TypeQuery
+                    ),
+                    ..
+                } | Term::Atom(Literal::Member(_))
+            ))
+            || size.null()
         {
             return None;
         }
-        match self.typed_in(self.env.file, size, expected) {
+        match self.typed_value(size, expected) {
             Err(ConstantFault::Reported) => return None,
             Ok(read) => {
                 if !read.defers_to_expected_operator(expected)
@@ -301,14 +335,14 @@ impl Typer<'_> {
             if in_header {
                 this.modes.graph = false;
             }
-            let expr = this.expression(size, place);
+            let expr = this.expression_use(size, place);
             let is_connection = was_graph && this.category(&expr) == ValueCategory::Connection;
             this.modes.graph = was_graph;
             let has_lambda = !in_header
                 && was_graph
-                && size
-                    .descendants()
-                    .any(|node| node.kind() == SyntaxKind::FnExpr);
+                && walk::reached(size.body(), [size.used])
+                    .iter()
+                    .any(|part| matches!(size.body().term(part.term), Term::Lambda { .. }));
             let lambda_phase_only = has_lambda
                 && this.results.diagnostics.len() > mark.results.diagnostics
                 && this.results.diagnostics.as_slice()[mark.results.diagnostics..]
@@ -362,26 +396,30 @@ impl Typer<'_> {
     /// TYPE-10 and TIME-2: an annotation in a graph cannot take a
     /// connection as its fixed list size. The type pass cannot classify
     /// the expression until the body has assigned categories to locals.
-    pub(super) fn reject_connection_list_size(&mut self, annotation: &SyntaxNode) -> bool {
+    pub(super) fn reject_connection_list_size(&mut self, annotation: Written<'_>) -> bool {
         let count = Type::Scalar(Scalar::I64);
-        let mut types = vec![annotation.clone()];
+        let mut types = vec![annotation];
         while let Some(ty) = types.pop() {
             types.extend(
-                ty.children().filter(|child| {
-                    is_type(child.kind()) || child.kind() == SyntaxKind::GenericArgs
-                }),
+                ty.inputs()
+                    .iter()
+                    .filter(|input| input.mode == ReadMode::Type)
+                    .map(|input| ty.to(input.value))
+                    .filter(|part| {
+                        !matches!(
+                            part.constructor(),
+                            Some(TypeConstructor::Function(_) | TypeConstructor::Pack)
+                        )
+                    }),
             );
-            if ty.kind() != SyntaxKind::ListType {
+            if ty.constructor() != Some(TypeConstructor::List) {
                 continue;
             }
-            let Some(size) = ty
-                .children()
-                .find(|child| !is_type(child.kind()) && child.kind() != SyntaxKind::Error)
-            else {
+            let Some(size) = ty.extents().next() else {
                 continue;
             };
             if !matches!(
-                self.read_constant(&size, Some(&count)),
+                self.read_value(size, Some(&count)),
                 Err(crate::constant::Fault::NotConstant)
             ) {
                 continue;
@@ -389,7 +427,7 @@ impl Typer<'_> {
             // Query the category without leaving a runtime read in the
             // body. The annotation itself is still read as a type.
             let mark = self.mark();
-            let value = self.expression(&size, Some(&count));
+            let value = self.expression_use(size, Some(&count));
             let category = self.category(&value);
             self.take_back(mark, false);
             // An instance can give this extent a concrete callback or operator.
@@ -400,7 +438,7 @@ impl Typer<'_> {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::LIST_SIZE,
-                    self.at(&size),
+                    size.at(),
                     "a list's size is a compile-time count, and this is a connection".to_string(),
                     "TYPE-10",
                 ));
@@ -478,7 +516,7 @@ impl Fault {
 /// each type written.
 pub(super) fn applied_sizes(program: &Program, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
-        for written in &module.written {
+        for written in module.annotations() {
             let mut applications = Vec::new();
             applications_in(&written.ty, &mut applications);
             for application in applications {
@@ -559,16 +597,13 @@ fn body_types(
         return None;
     }
     let declared = unit.declarations.get(declaration)?;
-    let body = declared
-        .syntax
-        .syntax_node()
-        .children()
-        .find(|child| matches!(child.kind(), SyntaxKind::Block | SyntaxKind::ArrowBody))?
-        .span();
-    let written = unit.written.iter().filter(move |written| {
+    let owner = declared.typing_owner();
+    let root = program.typing_tree().store.owner(owner).root(Slot::Body)?;
+    let body = program.operand_use(owner, root);
+    let written = unit.annotations().filter(move |written| {
         written.at.file == declared.at.file
-            && body.start <= written.at.span.start
-            && written.at.span.end <= body.end
+            && body.span().start <= written.at.span.start
+            && written.at.span.end <= body.span().end
     });
     Some((own, written))
 }

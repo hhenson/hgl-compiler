@@ -15,7 +15,9 @@ use crate::program::Program;
 #[derive(Clone, Copy)]
 pub(super) struct Written<'a> {
     store: &'a BodyStore,
+    /// The containing declaration or other owner.
     pub(super) owner: OwnerId,
+    /// The term and the origin of this edge.
     pub(super) used: Use,
 }
 
@@ -58,6 +60,7 @@ impl<'a> Typer<'a> {
 }
 
 impl<'a> Written<'a> {
+    /// The owner whose term and origin indices this operand uses.
     pub(super) fn body(self) -> &'a OwnerBody {
         self.store.owner(self.owner)
     }
@@ -67,18 +70,22 @@ impl<'a> Written<'a> {
         Self { used, ..self }
     }
 
+    /// Skip the wrapper retaining extra children after recovery.
     pub(super) fn own(self) -> Self {
         self.to(walk::own(self.body(), self.used))
     }
 
+    /// Select the enclosed expression through transparent grouping (EXPR-1).
     pub(super) fn ungrouped(self) -> Self {
         self.to(walk::ungrouped(self.body(), self.used))
     }
 
+    /// The operation at this use, common to all its groups.
     pub(super) fn term(self) -> &'a Term {
         self.body().term(self.own().used.term)
     }
 
+    /// The exact written occurrence including parentheses.
     pub(super) fn site(self) -> Site {
         Site {
             owner: self.owner,
@@ -86,10 +93,12 @@ impl<'a> Written<'a> {
         }
     }
 
+    /// The range used in source reports.
     pub(super) fn span(self) -> Span {
         self.store.origin(self.site()).span
     }
 
+    /// The location in the file of this owner.
     pub(super) fn at(self) -> Location {
         Location::new(
             self.store.files[self.body().key.file as usize].file,
@@ -104,10 +113,12 @@ impl<'a> Written<'a> {
         &file.source.text()[span.start as usize..span.end as usize]
     }
 
+    /// The identifier written here, including a qualified reference.
     pub(super) fn name(self) -> Option<&'a TokenSite> {
         walk::name(self.body(), self.used)
     }
 
+    /// Ordered inputs of an application, empty for other terms.
     pub(super) fn inputs(self) -> &'a [Input] {
         match self.term() {
             Term::Apply { inputs, .. } => inputs,
@@ -115,6 +126,7 @@ impl<'a> Written<'a> {
         }
     }
 
+    /// Read a named operand of a primitive or Core identity.
     pub(super) fn operand(self, slot: Operand) -> Option<Self> {
         let input = self
             .inputs()
@@ -149,6 +161,7 @@ impl<'a> Written<'a> {
         })
     }
 
+    /// The construction shared by the contextual collection readers.
     pub(super) fn aggregate(self) -> Option<Aggregate> {
         match self.term() {
             Term::Apply {
@@ -168,12 +181,14 @@ impl<'a> Written<'a> {
                 .is_some_and(|i| i.role == Role::Operand(Operand::Key))
     }
 
+    /// The written components of an aggregate, in order.
     pub(super) fn entries(self) -> impl Iterator<Item = Self> {
         self.inputs()
             .iter()
             .filter_map(move |input| self.child_use(input.value))
     }
 
+    /// A null literal through grouping (TYPE-14).
     pub(super) fn null(self) -> bool {
         matches!(self.ungrouped().term(), Term::Atom(Literal::Null))
     }

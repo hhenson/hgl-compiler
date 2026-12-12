@@ -782,12 +782,12 @@ impl<'a> Typer<'a> {
         &mut self,
         pack: LocalId,
         key: Option<hir::PackKey>,
-        written: &SyntaxNode,
+        written: super::Written<'_>,
         needs_all_valid: bool,
     ) {
         self.input_payload_read(
             pack,
-            self.at(written),
+            written.at(),
             needs_all_valid,
             Some((key, written.text().to_string())),
         );
@@ -1126,7 +1126,7 @@ impl<'a> Typer<'a> {
         let at = self.at(node);
         let named = endpoint_argument(node);
         let reported = self.results.diagnostics.len();
-        let endpoint = match self.child_endpoint(&named) {
+        let endpoint = match self.child_endpoint(self.operand_node(&named)) {
             Some(found) => found.map(|child| {
                 let ty = child.ty.clone();
                 Expr {
@@ -1262,7 +1262,7 @@ impl<'a> Typer<'a> {
         &mut self,
         local: LocalId,
         at: Location,
-        entry: Option<(&Type, &SyntaxNode)>,
+        entry: Option<(&Type, &str)>,
     ) {
         let ty = entry.map_or(&self.flow.locals[local].ty, |(ty, _)| ty);
         let hook = matches!(self.modes.hook, Some(Hook::When | Hook::Stop));
@@ -1275,7 +1275,7 @@ impl<'a> Typer<'a> {
             return;
         }
         let name = match entry {
-            Some((_, written)) => written.text().to_string(),
+            Some((_, written)) => written.to_string(),
             None => self.flow.locals[local].name.clone(),
         };
         let diagnostic = error(

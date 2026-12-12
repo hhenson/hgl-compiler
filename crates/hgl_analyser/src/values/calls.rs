@@ -621,7 +621,9 @@ impl<'a> Typer<'a> {
         }
         // GEN-19: with a constant name, core's `getattr_` is the read
         // `x.name`, whatever candidates the operator has.
-        if let Some(read) = self.constant_member_read(&list, (module, declarations)) {
+        if let Some(read) =
+            self.constant_member_read(self.operand_node(node), (module, declarations))
+        {
             return read;
         }
         self.call_named(&name, &list, (module, declarations), expected, None)
@@ -2762,6 +2764,44 @@ pub(super) fn count_anonymous_read() {
     tests::ANONYMOUS_READS.with(|count| count.set(count.get() + 1));
 }
 
+impl Typer<'_> {
+    /// Keep recovery of unread operands with the call reader until C2.
+    pub(super) fn unread_application(&mut self, call: super::Written<'_>) -> (ExprKind, Type) {
+        let Some(list) = child(self.written_node(call.site()), SyntaxKind::ArgList) else {
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        self.unread_call(&list)
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// Recover the application owning a list while ordinary calls still pass lists.
+    pub(super) fn application(&self, list: &SyntaxNode) -> super::Written<'a> {
+        self.operand_node(&super::required(list.parent()))
+    }
+
+    /// Forwarded packs are checked before the call's result form.
+    pub(super) fn unread_pack_application(
+        &mut self,
+        call: super::Written<'_>,
+    ) -> Option<(ExprKind, Type)> {
+        let list = child(self.written_node(call.site()), SyntaxKind::ArgList)?;
+        self.unread_pack_call(&list)
+    }
+
+    /// Dispatch the named call inside a capture (ERR-7).
+    pub(super) fn call_captured(
+        &mut self,
+        callable: super::Written<'_>,
+        call: super::Written<'_>,
+        found: (usize, &[usize]),
+    ) -> (ExprKind, Type) {
+        let name = super::required(name_token(self.written_node(callable.site())));
+        let list = super::required(child(self.written_node(call.site()), SyntaxKind::ArgList));
+        self.call_named(&name, &list, found, None, None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -3255,43 +3295,5 @@ mod tests {
         // `pick(quantity)` and `accept(v)` each re-probe once when `quantity`
         // flips from `Value` (probe) to `Connection` (commit, changing `v: i64 -> str`).
         assert_eq!((roots, probes), (1, 5));
-    }
-}
-
-impl Typer<'_> {
-    /// Keep recovery of unread operands with the call reader until C2.
-    pub(super) fn unread_application(&mut self, call: super::Written<'_>) -> (ExprKind, Type) {
-        let Some(list) = child(self.written_node(call.site()), SyntaxKind::ArgList) else {
-            return (ExprKind::Unread, Type::Unknown);
-        };
-        self.unread_call(&list)
-    }
-}
-
-impl<'a> Typer<'a> {
-    /// Recover the application owning a list while ordinary calls still pass lists.
-    pub(super) fn application(&self, list: &SyntaxNode) -> super::Written<'a> {
-        self.operand_node(&super::required(list.parent()))
-    }
-
-    /// Forwarded packs are checked before the call's result form.
-    pub(super) fn unread_pack_application(
-        &mut self,
-        call: super::Written<'_>,
-    ) -> Option<(ExprKind, Type)> {
-        let list = child(self.written_node(call.site()), SyntaxKind::ArgList)?;
-        self.unread_pack_call(&list)
-    }
-
-    /// Dispatch the named call inside a capture (ERR-7).
-    pub(super) fn call_captured(
-        &mut self,
-        callable: super::Written<'_>,
-        call: super::Written<'_>,
-        found: (usize, &[usize]),
-    ) -> (ExprKind, Type) {
-        let name = super::required(name_token(self.written_node(callable.site())));
-        let list = super::required(child(self.written_node(call.site()), SyntaxKind::ArgList));
-        self.call_named(&name, &list, found, None, None)
     }
 }

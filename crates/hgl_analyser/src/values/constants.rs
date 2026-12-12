@@ -92,7 +92,14 @@ impl<'a> Typer<'a> {
                 let Some(identity) = property.default else {
                     continue;
                 };
-                let identity = self.env.program.operand_use(owner, identity);
+                let Some(identity) = self
+                    .env
+                    .program
+                    .operand_use(owner, identity)
+                    .child_use(identity)
+                else {
+                    continue;
+                };
                 for index in clause.domain.clone() {
                     let Some(domain) = body.root(Slot::PropertyDomain(index)) else {
                         continue;
@@ -122,7 +129,12 @@ impl<'a> Typer<'a> {
     pub(super) fn constant(mut self, expected: &Type) -> Option<DefaultExpr> {
         let owner = self.env.declaration.typing_owner();
         let value = self.env.tree().store.owner(owner).root(Slot::Value)?;
-        let written = self.env.program.operand_use(owner, value);
+        // UNIT-13: an unfinished declaration can have only an insertion site.
+        let written = self
+            .env
+            .program
+            .operand_use(owner, value)
+            .child_use(value)?;
         // A type that is no ordinary value type has been reported
         // (TYPE-12), and the expression is then held to none.
         let expected = if shaped(expected) {

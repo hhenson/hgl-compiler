@@ -5,22 +5,27 @@
 
 use std::collections::HashSet;
 
+use super::Written;
+use crate::body::{
+    Term, TokenSite,
+    terms::{CoreName, Head, NameKey, Operand, Primitive},
+    walk,
+};
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
-use hgl_source::{FileId, Span};
+use hgl_source::Span;
 
 use super::dependent_packs::MemberFault;
 use super::fit::{field_value_type, hook_payload_type, is_atomic_field, not_null, open, whole};
 use super::forms::received_type;
 use super::forwarded_packs::BoundPack;
 use super::inference::{fixed, placed, type_pack};
-use super::mixed::constant_text;
+
 use super::results::{captured_output, proof_binding};
 use super::{Fact, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
-use crate::program::{DeclarationKind, Module, Program};
-use crate::syntax::{child, name_token, tokens, ungrouped};
+use crate::program::{Binding, DeclarationKind, Program};
+
 use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -113,14 +118,15 @@ pub(crate) fn has_dependent_index(
     // parameter via capture, written type, explicit generic call arguments in
     // the declaration's file, or direct-call argument.
     let context = AnonymousIndexContext {
-        unit,
-        file,
+        program,
         own,
         unread_spans,
         unread_dependent_calls,
         dependent_locals,
     };
-    context.scan(declared.syntax.syntax_node())
+    let owner = declared.typing_owner();
+    let tree = program.typing_tree().store.owner(owner);
+    walk::roots(tree).any(|root| context.scan(program.operand_use(owner, root)))
 }
 
 fn contains_span(outer: Span, inner: Span) -> bool {
@@ -128,8 +134,7 @@ fn contains_span(outer: Span, inner: Span) -> bool {
 }
 
 struct AnonymousIndexContext<'a> {
-    unit: &'a Module,
-    file: FileId,
+    program: &'a Program,
     own: Vec<Location>,
     unread_spans: Vec<Span>,
     unread_dependent_calls: Vec<Span>,
@@ -137,145 +142,105 @@ struct AnonymousIndexContext<'a> {
 }
 
 impl AnonymousIndexContext<'_> {
-    fn scan(&self, node: &SyntaxNode) -> bool {
-        if node.kind() == SyntaxKind::TypeOfExpr {
-            return false;
-        }
-        if node.kind() == SyntaxKind::FnExpr {
-            let span = node.span();
-            let discarded = self
-                .unread_spans
-                .iter()
-                .any(|&outer| contains_span(outer, span));
-            if discarded && self.anonymous_has_dependent_index(node) {
-                return true;
-            }
-        }
-        node.children().any(|part| self.scan(&part))
-    }
-
-    fn anonymous_has_dependent_index(&self, function: &SyntaxNode) -> bool {
-        let span = function.span();
-        let mut has_index = false;
-        let mut captures_dependent = false;
-        let mut shadowed = HashSet::new();
-        let mut typeof_spans = Vec::new();
-        scan_anonymous_body(
-            function,
-            &self.dependent_locals,
-            &mut shadowed,
-            &mut has_index,
-            &mut captures_dependent,
-            &mut typeof_spans,
-        );
-        if !has_index {
-            return false;
-        }
-        if captures_dependent {
-            return true;
-        }
-        if self
-            .unread_dependent_calls
-            .iter()
-            .any(|&outer| contains_span(outer, span))
-        {
-            return true;
-        }
-        let in_typeof = |inner: Span| {
-            typeof_spans
-                .iter()
-                .any(|&outer| contains_span(outer, inner))
-        };
-        let type_depends = |ty: &Type| {
-            crate::declared::names_parameter(ty) || crate::declared::mentions(ty, &self.own)
-        };
-        let has_written = self.unit.written.iter().any(|written| {
-            written.at.file == self.file
-                && contains_span(span, written.at.span)
-                && !in_typeof(written.at.span)
-                && type_depends(&written.ty)
-        });
-        if has_written {
-            return true;
-        }
-        self.unit.call_arguments.iter().any(|call| {
-            call.at.file == self.file
-                && contains_span(span, call.at.span)
-                && !in_typeof(call.at.span)
-                && call.arguments.iter().any(|(_, argument)| match argument {
-                    Argument::Type(ty) => type_depends(ty),
-                    Argument::Constant(constant) => constant.value.names_one_of(&self.own),
-                    Argument::NoResult => false,
-                })
-        })
-    }
-}
-
-fn scan_anonymous_body(
-    node: &SyntaxNode,
-    dependent_locals: &HashSet<&str>,
-    shadowed: &mut HashSet<String>,
-    has_index: &mut bool,
-    captures_dependent: &mut bool,
-    typeof_spans: &mut Vec<Span>,
-) {
-    match node.kind() {
-        SyntaxKind::TypeOfExpr => {
-            typeof_spans.push(node.span());
-            return;
-        }
-        SyntaxKind::IndexExpr => *has_index = true,
-        SyntaxKind::NameExpr => {
-            if let Some(name) = name_token(node)
-                && dependent_locals.contains(name.text())
-                && !shadowed.contains(name.text())
+    fn scan(&self, node: Written<'_>) -> bool {
+        match node.term() {
+            Term::Apply {
+                head: Head::Primitive(Primitive::TypeQuery),
+                ..
+            } => return false,
+            Term::Lambda { .. }
+                if self
+                    .unread_spans
+                    .iter()
+                    .any(|&outer| contains_span(outer, node.span())) =>
             {
-                *captures_dependent = true;
-            }
-        }
-        SyntaxKind::FnExpr => {
-            let mut added = Vec::new();
-            for parameter in child(node, SyntaxKind::ParamList)
-                .into_iter()
-                .flat_map(|list| list.children())
-                .filter(|part| part.kind() == SyntaxKind::LambdaParam)
-            {
-                if let Some(ident) =
-                    tokens(&parameter).find(|token| token.kind() == SyntaxKind::Ident)
+                let mut evidence = IndexEvidence::default();
+                self.scan_anonymous_body(node, &mut HashSet::new(), &mut evidence);
+                if evidence.index
+                    && (evidence.dependent
+                        || self
+                            .unread_dependent_calls
+                            .iter()
+                            .any(|&outer| contains_span(outer, node.span())))
                 {
-                    let name = ident.text().to_owned();
-                    if shadowed.insert(name.clone()) {
-                        added.push(name);
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        node.term()
+            .edges()
+            .into_iter()
+            .any(|(_, part)| self.scan(node.to(part)))
+    }
+
+    /// FN-7: include captures and the annotations and explicit arguments
+    /// inside this lambda. TYPE-18 operands are cold.
+    fn scan_anonymous_body<'p>(
+        &self,
+        node: Written<'p>,
+        shadowed: &mut HashSet<&'p str>,
+        evidence: &mut IndexEvidence,
+    ) {
+        let mut added = Vec::new();
+        match node.term() {
+            Term::Apply {
+                head: Head::Primitive(Primitive::TypeQuery),
+                ..
+            } => return,
+            Term::Apply {
+                head: Head::Identity(CoreName::GetItem),
+                ..
+            } => evidence.index = true,
+            Term::Ref(NameKey::Lexical(_)) => {
+                // FN-7: only a name expression captures, not a type name.
+                if walk::form(node.body(), node.ungrouped().used) == crate::body::WrittenForm::Name
+                    && let Some(name) = node.ungrouped().name()
+                    && self.dependent_locals.contains(name.text.as_ref())
+                    && !shadowed.contains(name.text.as_ref())
+                {
+                    evidence.dependent = true;
+                }
+            }
+            Term::Lambda { params, .. } => {
+                for name in params.iter().filter_map(|param| param.name.as_ref()) {
+                    if shadowed.insert(&name.text) {
+                        added.push(name.text.as_ref());
                     }
                 }
             }
-            for part in node.children() {
-                scan_anonymous_body(
-                    &part,
-                    dependent_locals,
-                    shadowed,
-                    has_index,
-                    captures_dependent,
-                    typeof_spans,
-                );
-            }
-            for name in added {
-                shadowed.remove(&name);
-            }
-            return;
+            _ => {}
         }
-        _ => {}
+        let depends = |ty: &Type| {
+            crate::declared::names_parameter(ty) || crate::declared::mentions(ty, &self.own)
+        };
+        evidence.dependent |= self
+            .program
+            .written_of(node.owner, node.used)
+            .is_some_and(|written| depends(&written.ty))
+            || self
+                .program
+                .call_of(node.owner, node.used)
+                .is_some_and(|call| {
+                    call.arguments.iter().any(|(_, argument)| match argument {
+                        Argument::Type(ty) => depends(ty),
+                        Argument::Constant(constant) => constant.value.names_one_of(&self.own),
+                        Argument::NoResult => false,
+                    })
+                });
+        for (_, part) in node.term().edges() {
+            self.scan_anonymous_body(node.to(part), shadowed, evidence);
+        }
+        for name in added {
+            shadowed.remove(name);
+        }
     }
-    for part in node.children() {
-        scan_anonymous_body(
-            &part,
-            dependent_locals,
-            shadowed,
-            has_index,
-            captures_dependent,
-            typeof_spans,
-        );
-    }
+}
+
+#[derive(Default)]
+struct IndexEvidence {
+    index: bool,
+    dependent: bool,
 }
 
 /// Unwraps transparent value wrappers (TYPE-9, ERR-12, ERR-15) to the
@@ -296,23 +261,29 @@ impl<'a> Typer<'a> {
     /// `base.member`: a member of an enum, or a field of a struct
     /// value. A result and a `T?` are read for the T they hold (ERR-12,
     /// ERR-15). Any other base is for a later part.
-    pub(super) fn member(&mut self, node: &SyntaxNode) -> (ExprKind, Type) {
+    pub(super) fn member(&mut self, node: Written<'_>) -> (ExprKind, Type) {
         // The member's name is the last token: any word (LEX-9).
-        let (Some(base), Some(name)) = (node.children().next(), tokens(node).last()) else {
+        let (Some(base), Some(name)) = (
+            node.operand(Operand::Base),
+            walk::tokens(node.body(), node.used).last(),
+        ) else {
             return (ExprKind::Unread, Type::Unknown);
         };
         let program = self.env.program;
         // `Side.buy`: the base names an enum.
-        if base.kind() == SyntaxKind::NameExpr
-            && let Some(enum_name) = name_token(&base)
-            && let Some((module, declarations)) = self.declarations(&enum_name)
+        if matches!(base.term(), Term::Ref(NameKey::Lexical(_)))
+            && base.name().is_some()
+            && let Some(Binding::Declarations {
+                module,
+                declarations,
+            }) = program.binding_of(base.owner, base.used)
             && let Some(&declaration) = declarations.iter().find(|&&declaration| {
-                program.modules[module].declarations[declaration].kind == DeclarationKind::Enum
+                program.modules[*module].declarations[declaration].kind == DeclarationKind::Enum
             })
         {
-            return self.enum_member(&name, module, declaration);
+            return self.enum_member(name, *module, declaration);
         }
-        let base = self.expression(&base, None);
+        let base = self.expression_use(base, None);
         // ERR-7: a capture is "read through two connections".
         let captured = match &base.kind {
             ExprKind::Local(local) | ExprKind::DeferredPresent(local) => {
@@ -322,10 +293,10 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         if let Some(output) = captured {
-            return self.captured(base, &crate::body::TokenSite::of(&name), output);
+            return self.captured(base, name, output);
         }
-        let at = Location::new(self.env.file, name.span());
-        self.member_of(base, name.text(), at)
+        let at = Location::new(self.env.file, name.span);
+        self.member_of(base, name.text.as_ref(), at)
     }
 
     /// `base.name` with `base` already read: the projection, or one left
@@ -587,7 +558,7 @@ impl<'a> Typer<'a> {
     /// The member `name` of the enum `declaration` of `module`.
     fn enum_member(
         &mut self,
-        name: &SyntaxToken,
+        name: &TokenSite,
         module: usize,
         declaration: usize,
     ) -> (ExprKind, Type) {
@@ -604,7 +575,7 @@ impl<'a> Typer<'a> {
             Some(Detail::Enum(read)) => read
                 .members
                 .iter()
-                .position(|member| member.name == name.text()),
+                .position(|member| member.name == name.text.as_ref()),
             _ => None,
         };
         match member {
@@ -621,8 +592,8 @@ impl<'a> Typer<'a> {
                     error(
                         Category::Name,
                         codes::MEMBER_UNKNOWN,
-                        Location::new(self.env.file, name.span()),
-                        format!("`{}` has no member `{}`", declared.name, name.text()),
+                        Location::new(self.env.file, name.span),
+                        format!("`{}` has no member `{}`", declared.name, name.text.as_ref()),
                         "TYPE-7",
                     )
                     .with_related(declared.at, "declared here"),
@@ -637,10 +608,10 @@ impl<'a> Typer<'a> {
     /// position expects and rejects where none is."
     pub(super) fn implied_member(
         &mut self,
-        node: &SyntaxNode,
+        node: Written<'_>,
         expected: Option<&Type>,
     ) -> (ExprKind, Type) {
-        let Some(name) = tokens(node).last() else {
+        let Some(name) = walk::tokens(node.body(), node.used).last() else {
             return (ExprKind::Unread, Type::Unknown);
         };
         match not_null(expected) {
@@ -651,7 +622,7 @@ impl<'a> Typer<'a> {
             }) if self.env.program.modules[*module].declarations[*declaration].kind
                 == DeclarationKind::Enum =>
             {
-                self.enum_member(&name, *module, *declaration)
+                self.enum_member(name, *module, *declaration)
             }
             // What the place expects is not known.
             Some(expected) if open(expected) => (ExprKind::Unread, Type::Unknown),
@@ -663,10 +634,10 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::ENUM_CONTEXT,
-                    self.at(node),
+                    node.at(),
                     format!(
                         "`.{}` is a member of the enum its place expects, and {place}",
-                        name.text()
+                        name.text.as_ref()
                     ),
                     "TYPE-7",
                 ));
@@ -679,25 +650,25 @@ impl<'a> Typer<'a> {
     /// dictionary has for a key (EXPR-7; ERR-6: "Ordinary/atomic
     /// dictionary brackets ... are strict point-in-time reads"), or a
     /// pack entry under a constant key (FN-19).
-    pub(super) fn index(&mut self, node: &SyntaxNode) -> (ExprKind, Type) {
-        let mut parts = node.children();
-        let (Some(base), Some(index)) = (parts.next(), parts.next()) else {
+    pub(super) fn index(&mut self, node: Written<'_>) -> (ExprKind, Type) {
+        let (Some(base), Some(index)) = (node.operand(Operand::Base), node.operand(Operand::Key))
+        else {
             return (ExprKind::Unread, Type::Unknown);
         };
-        let root = ungrouped(base.clone());
-        if let Some(named) = self.local_of(&root).filter(|&local| self.names_pack(local)) {
+        let root = base.ungrouped();
+        if let Some(named) = self.local_use(root).filter(|&local| self.names_pack(local)) {
             let pack = self.pack_origin(named);
             if self.flow.bound_packs.contains_key(&pack) {
-                return self.bound_pack_entry(pack, named, node, &index);
+                return self.bound_pack_entry(pack, named, node, index);
             }
-            let (kind, ty) = self.pack_entry(pack, named, &index);
-            let at = self.at(node);
+            let (kind, ty) = self.pack_entry(pack, named, index);
+            let at = node.at();
             let input = self.is_temporal_input(pack);
             let child = self.reads_children() && self.continues_chain(node, &ty);
             if !matches!(kind, ExprKind::Unread)
                 && input
                 && !child
-                && self.modes.naming != Some(self.at(&root))
+                && self.modes.naming != Some(root.at())
             {
                 // FN-19 selects one input. In a hook its payload has
                 // the same admission and lifecycle requirements (TIME-1,
@@ -730,7 +701,7 @@ impl<'a> Typer<'a> {
                         super::children::read_whole_all_valid(&ty),
                     );
                 }
-                self.signal_read(pack, at, Some((&ty, node)));
+                self.signal_read(pack, at, Some((&ty, node.text())));
             }
             let ty = if input && self.modes.hook.is_some() {
                 hook_payload_type(&ty)
@@ -739,7 +710,7 @@ impl<'a> Typer<'a> {
             };
             return (kind, ty);
         }
-        let base = self.expression(&base, None);
+        let base = self.expression_use(base, None);
         // ERR-15, ERR-12: what an index is read from expects the T: a
         // result's, and a nullable list's, tuple's or dictionary's.
         let base = self.received(base, index_collection);
@@ -748,7 +719,7 @@ impl<'a> Typer<'a> {
             Type::List { .. } | Type::Dict { .. } => {
                 let (expected, place) =
                     index_operand(&base.ty).expect("a list or dictionary index");
-                let index = self.expression(&index, Some(expected));
+                let index = self.expression_use(index, Some(expected));
                 let ty = index_result(&base.ty, None)
                     .cloned()
                     .unwrap_or(Type::Unknown);
@@ -756,11 +727,14 @@ impl<'a> Typer<'a> {
             }
             Type::Tuple(_) => {
                 let (integer, place) = index_operand(&base.ty).expect("a tuple index");
-                let mut value = self.expression(&index, Some(integer));
-                let ty = self.tuple_index(&base.ty, &mut value, Some(&index), true);
+                let mut value = self.expression_use(index, Some(integer));
+                let ty = self.tuple_index(&base.ty, &mut value, Some(index), true);
                 (self.fit(value, integer, place), ty)
             }
-            _ => (self.expression(&index, Some(&Type::Unknown)), Type::Unknown),
+            _ => (
+                self.expression_use(index, Some(&Type::Unknown)),
+                Type::Unknown,
+            ),
         };
         let kind = ExprKind::Index {
             base: Box::new(base),
@@ -771,7 +745,7 @@ impl<'a> Typer<'a> {
 
     /// FN-19 and GEN-17: read an entry under a compile-time key. A
     /// specialization supplies the pack's actual keys and fitted types.
-    fn pack_entry(&mut self, pack: usize, named: usize, index: &SyntaxNode) -> (ExprKind, Type) {
+    fn pack_entry(&mut self, pack: usize, named: usize, index: Written<'_>) -> (ExprKind, Type) {
         let (wanted, key) = match self.pack_entry_key(index) {
             PackEntryKey::Known(wanted, key) => (wanted, key),
             PackEntryKey::Deferred => return self.deferred_pack_entry(pack),
@@ -789,7 +763,7 @@ impl<'a> Typer<'a> {
         });
         let Some(entry) = entry else {
             self.pack_member_fault(
-                self.at(index),
+                index.at(),
                 &MemberFault::Missing {
                     pack: self.flow.locals[named].name.clone(),
                     key,
@@ -811,8 +785,8 @@ impl<'a> Typer<'a> {
         &mut self,
         pack: usize,
         named: usize,
-        node: &SyntaxNode,
-        index: &SyntaxNode,
+        node: Written<'_>,
+        index: Written<'_>,
     ) -> (ExprKind, Type) {
         let (wanted, key) = match self.pack_entry_key(index) {
             PackEntryKey::Known(wanted, key) => (wanted, key),
@@ -828,11 +802,11 @@ impl<'a> Typer<'a> {
                 .find_map(|(entry, local)| (*entry == key).then_some(*local))
         });
         if let Some(local) = local {
-            let value = self.read_local(local, node);
+            let value = self.read_local_use(local, node);
             (value.kind, value.ty)
         } else {
             self.pack_member_fault(
-                self.at(index),
+                index.at(),
                 &MemberFault::Missing {
                     pack: self.flow.locals[named].name.clone(),
                     key,
@@ -842,10 +816,10 @@ impl<'a> Typer<'a> {
         }
     }
 
-    fn pack_entry_key(&mut self, index: &SyntaxNode) -> PackEntryKey {
-        let at = self.at(index);
-        let text = constant_text(index);
-        let source = match self.typed_in(self.env.file, index, None) {
+    fn pack_entry_key(&mut self, index: Written<'_>) -> PackEntryKey {
+        let at = index.at();
+        let text = index.text().trim().to_owned();
+        let source = match self.typed_value(index, None) {
             Ok(read)
                 if read.ty().is_none_or(|ty| {
                     !whole(ty) || matches!(ty, Type::Scalar(Scalar::Str | Scalar::I64))
@@ -918,16 +892,14 @@ impl<'a> Typer<'a> {
 
     /// A graph range's constant binding can be part of an FN-19 key
     /// (CTRL-16). The ordinary expression reader still checks its type.
-    fn range_pack_key(&mut self, index: &SyntaxNode) -> bool {
-        if !index.descendants().any(|part| {
-            part.kind() == SyntaxKind::NameExpr
-                && self
-                    .local_of(&part)
-                    .is_some_and(|local| self.flow.unrolled_range_bindings.contains(&local))
+    fn range_pack_key(&mut self, index: Written<'_>) -> bool {
+        if !walk::references(index.body(), index.used).any(|part| {
+            self.local_use(index.to(part))
+                .is_some_and(|local| self.flow.unrolled_range_bindings.contains(&local))
         }) {
             return false;
         }
-        let value = self.expression(index, None);
+        let value = self.expression_use(index, None);
         matches!(value.ty, Type::Scalar(Scalar::Str | Scalar::I64))
             && self.is_fixed(&value, &self.flow.unrolled_range_bindings)
     }
@@ -978,7 +950,7 @@ impl<'a> Typer<'a> {
         &mut self,
         base: &Type,
         index: &mut Expr,
-        written: Option<&SyntaxNode>,
+        written: Option<Written<'_>>,
         report: bool,
     ) -> Type {
         let Type::Tuple(elements) = base else {
@@ -992,10 +964,9 @@ impl<'a> Typer<'a> {
         let found = match index.kind {
             ExprKind::Literal(Value::Int(position)) => Ok(ConstantValue::Int(position)),
             _ => written
-                .cloned()
-                .or_else(|| self.syntax_of(index))
+                .or_else(|| self.operand_at(index.at))
                 .map_or(Err(Fault::Reported), |node| {
-                    self.read_constant(&node, Some(integer))
+                    self.read_value(node, Some(integer))
                 }),
         };
         match found {
@@ -1128,198 +1099,4 @@ pub(super) fn has_members(ty: &Type) -> bool {
             | Type::ErrorContext
             | Type::Delta(_)
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use hgl_diagnostics::Diagnostics;
-    use hgl_parser::{Entry, HasSpan, Limits, parse};
-    use hgl_source::SourceMap;
-
-    use super::has_dependent_index;
-    use crate::{ParsedFile, Program, analyse};
-
-    fn analyse_module(source: &str) -> Program {
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let file = sources.add("m.hgl", source).unwrap();
-        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-        let tree = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics)
-    }
-
-    fn dependent_index_for(program: &Program, name: &str) -> bool {
-        let unit = &program.modules[0];
-        let position = unit
-            .declarations
-            .iter()
-            .position(|declaration| declaration.name == name)
-            .unwrap_or_else(|| panic!("missing declaration `{name}`"));
-        let body = unit.bodies[position]
-            .as_ref()
-            .unwrap_or_else(|| panic!("missing body for `{name}`"));
-        has_dependent_index(program, (0, position), body)
-    }
-
-    #[test]
-    fn anonymous_dependent_index_detection_stays_narrow() {
-        let program = analyse_module(concat!(
-            "module m\n",
-            "operator build<T>() -> T\n",
-            "impl const fn build<T>() -> bool requires T == bool => false\n",
-            "const fn make_opt<T>() -> T? => null\n",
-            "const fn apply_one(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
-            "const fn close_over<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
-            "const fn passed_arg<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
-            "const fn typed_param<T>(x: T) -> i64 {\n",
-            "    let f = fn(p: T?) => p[0]\n",
-            "    return 0\n",
-            "}\n",
-            "const fn unused_captured<T>(src: T?) -> i64 {\n",
-            "    let f = fn(i: i64) => src[i]\n",
-            "    return 0\n",
-            "}\n",
-            "const fn retained_dependent<T>(src: T?) -> i64 => apply_one(fn(i: i64) => src[i], 0)\n",
-            "fn graph_close<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
-            "fn graph_passed<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
-            "fn graph_nested<T>(src: T?) -> i64 => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
-            "fn call_produced_operator<T>(i: i64) -> i64 requires T == bool => (fn() -> i64 => build<T>()[i])()\n",
-            "const fn call_produced_nullable<T>() -> i64 => (fn() -> i64 => make_opt<T>()[0])()\n",
-            "const fn unrelated_concrete<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
-            "fn graph_concrete<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
-            "const fn concrete_generic_call<T>(x: T) -> i64 => (fn() -> i64 => make_opt<list<i64>>()[0])()\n",
-            "const fn concrete_with_inner_typeof<T>(xs: list<i64>) -> i64 => (fn(i: i64) -> i64 {\n",
-            "    let _t = type(make_opt<T>())\n",
-            "    return xs[i]\n",
-            "})(0)\n",
-            "const fn retained_concrete<T>(x: T, xs: list<i64>) -> i64 => apply_one(fn(i: i64) => xs[i], 0)\n",
-            "const fn static_bad<T>(x: T) -> i64 => (fn(b: bool) => b[0])(true)\n",
-            "const fn no_index<T>(src: T?) -> i64 => (fn(i: i64) => i)(0)\n",
-            "const fn unused_concrete<T>(x: T, xs: list<i64>) -> i64 {\n",
-            "    let f = fn(i: i64) => xs[i]\n",
-            "    return 0\n",
-            "}\n",
-            "const fn unused_untyped<T>(x: T) -> i64 {\n",
-            "    let f = fn(p) => p[0]\n",
-            "    return 0\n",
-            "}\n",
-            "const fn cold_typeof<T>(src: T?) -> Type => type((fn(i: i64) => src[i])(0))\n",
-        ));
-
-        for expected_true in [
-            "close_over",
-            "passed_arg",
-            "typed_param",
-            "unused_captured",
-            "retained_dependent",
-            "graph_close",
-            "graph_passed",
-            "graph_nested",
-            "call_produced_operator",
-            "call_produced_nullable",
-        ] {
-            assert!(
-                dependent_index_for(&program, expected_true),
-                "`{expected_true}` should need dependent-index rechecking"
-            );
-        }
-        for expected_false in [
-            "unrelated_concrete",
-            "graph_concrete",
-            "concrete_generic_call",
-            "concrete_with_inner_typeof",
-            "retained_concrete",
-            "static_bad",
-            "no_index",
-            "unused_concrete",
-            "unused_untyped",
-            "cold_typeof",
-        ] {
-            assert!(
-                !dependent_index_for(&program, expected_false),
-                "`{expected_false}` should NOT trigger dependent-index rechecking"
-            );
-        }
-    }
-
-    #[test]
-    fn anonymous_written_type_check_ignores_other_files_in_same_module() {
-        let file_a = concat!(
-            "module m\n",
-            "const fn concrete_anon<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
-        );
-        let file_b = concat!(
-            "module m part extra\n",
-            "const fn f<T>() -> T? => null\n",
-            "const fn g<T>(a: T?) -> T? => f<T>()\n",
-        );
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let parsed: Vec<ParsedFile> = [("a.hgl", file_a), ("b.hgl", file_b)]
-            .into_iter()
-            .map(|(name, text)| {
-                let file = sources.add(name, text).unwrap();
-                let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-                let tree = parse(
-                    &sources,
-                    file,
-                    &tokens,
-                    Entry::SourceFile,
-                    Limits::default(),
-                    &mut diagnostics,
-                );
-                ParsedFile::new(file, tree.syntax())
-            })
-            .collect();
-        let program = analyse(&parsed, &mut diagnostics);
-        assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
-        let unit = &program.modules[0];
-        let position = unit
-            .declarations
-            .iter()
-            .position(|declaration| declaration.name == "concrete_anon")
-            .unwrap();
-        let declared = &unit.declarations[position];
-        let fn_span = declared
-            .syntax
-            .syntax_node()
-            .descendants()
-            .find(|node| node.kind() == hgl_parser::SyntaxKind::FnExpr)
-            .unwrap()
-            .span();
-        // Verify another file in the same module has both a generic written type
-        // and explicit generic call arguments whose byte offsets fall inside
-        // `concrete_anon`'s `FnExpr` span.
-        assert!(
-            unit.written.iter().any(|written| {
-                written.at.file != declared.at.file
-                    && super::contains_span(fn_span, written.at.span)
-                    && crate::declared::names_parameter(&written.ty)
-            }),
-            "test setup must place another file's generic written type within `fn_span`"
-        );
-        assert!(
-            unit.call_arguments.iter().any(|call| {
-                call.at.file != declared.at.file
-                    && super::contains_span(fn_span, call.at.span)
-                    && call.arguments.iter().any(|(_, argument)| {
-                        matches!(
-                            argument,
-                            crate::types::Argument::Type(ty)
-                                if crate::declared::names_parameter(ty)
-                        )
-                    })
-            }),
-            "test setup must place another file's generic call arguments within `fn_span`"
-        );
-        let body = unit.bodies[position].as_ref().unwrap();
-        assert!(!has_dependent_index(&program, (0, position), body));
-    }
 }

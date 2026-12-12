@@ -160,7 +160,9 @@ impl Projected<'_> {
 /// UNIT-7: a default reads only its own annotations and applications,
 /// with the enclosing owner's bindings.
 pub(super) enum Projection<'a> {
+    /// A full generic instance.
     Body(OwnerId),
+    /// One omitted argument of a generic instance.
     Default(super::Written<'a>),
 }
 
@@ -323,4 +325,11 @@ pub(super) fn field_default<R>(
         calls: &calls,
         selecting: &RefCell::new(Vec::new()),
     })
+}
+
+impl Module {
+    /// All recorded annotations, in publication order, for whole-module checks.
+    pub(super) fn annotations(&self) -> impl Iterator<Item = &crate::types::WrittenType> {
+        self.written.iter()
+    }
 }

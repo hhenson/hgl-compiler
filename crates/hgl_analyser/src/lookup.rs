@@ -52,6 +52,19 @@ impl Program {
         self.module_of(owner)?.binding_of(owner, reference)
     }
 
+    /// GEN-8: explicit arguments recorded before any instance projection.
+    pub(crate) fn call_of(
+        &self,
+        owner: OwnerId,
+        used: Use,
+    ) -> Option<&crate::types::CallArguments> {
+        let key = self.body_tree.as_ref()?.store.written_key(owner, used);
+        self.module_of(owner)?
+            .call_arguments
+            .iter()
+            .find(|entry| (entry.at.file, entry.at.span.start) == key)
+    }
+
     /// The type recorded by the written-type pass, before projection.
     pub(crate) fn written_of(&self, owner: OwnerId, used: Use) -> Option<&WrittenType> {
         let key = self.body_tree.as_ref()?.store.written_key(owner, used);
