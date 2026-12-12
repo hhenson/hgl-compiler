@@ -44,7 +44,7 @@ thread_local! {
 impl Program {
     /// UNIT-1: an owner's file header identifies its assembled module,
     /// including when a constant leads a reader across module boundaries.
-    fn module_of(&self, owner: OwnerId) -> Option<&Module> {
+    pub(crate) fn module_of(&self, owner: OwnerId) -> Option<&Module> {
         let header = self.typing_tree().store.owner(owner).key.file as usize;
         self.modules.get(self.module_by_header[header]?)
     }

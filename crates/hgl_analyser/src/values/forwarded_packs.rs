@@ -4,7 +4,7 @@
 
 use crate::body::{
     Term,
-    terms::{CoreName, Head, Operand, Policy, Predicate, Primitive, Role},
+    terms::{CoreName, Head, Match, Operand, Policy, Predicate, Primitive, Role},
 };
 use crate::values::{SourceUse, operands::ungrouped};
 use std::collections::{HashMap, HashSet};
@@ -512,8 +512,10 @@ impl<'a> Typer<'a> {
     /// The pack's condition chain reads fixed values only (FN-19). A
     /// condition that depends on a pack pass stays symbolic here.
     fn check_pack_conditions(&mut self, mut entry: SourceUse) {
-        while entry.conditional() {
-            if let Some(condition) = entry.parts().next()
+        while let Term::Select { arms, .. } = entry.term()
+            && let Some(Match::Boolean(test)) = arms.first().map(|arm| &arm.test)
+        {
+            if let Some(condition) = entry.view().child_use(*test).map(|test| test.retain())
                 && self.reads_runtime_binding(&condition)
             {
                 self.results.diagnostics.emit(error(
@@ -524,10 +526,12 @@ impl<'a> Typer<'a> {
                     "FN-19",
                 ));
             }
-            let Some(next) = entry.parts().find(SourceUse::conditional) else {
+            // CTRL-1: only the default arm continues an else-if chain.
+            // The guard can itself be a conditional.
+            let Some(next) = arms.iter().find(|arm| matches!(arm.test, Match::Default)) else {
                 break;
             };
-            entry = next;
+            entry = entry.to(next.body);
         }
     }
 

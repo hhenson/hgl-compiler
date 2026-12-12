@@ -194,3 +194,29 @@ fn a_duration_known_only_as_the_program_runs_is_accepted() {
     ]);
     assert!(local.summary().is_empty(), "{}", local.report);
 }
+
+/// TIME-8: preserve the qualified-name lookup during #1441. Change
+/// this expectation when #1623 starts checking the exported constant.
+#[test]
+fn qualified_wake_duration_keeps_the_existing_lookup() {
+    let checked = check(&[
+        (
+            "d.hgl",
+            "module duration_constants\nexport const NEGATIVE: duration = -1s\n",
+        ),
+        (
+            "m.hgl",
+            concat!(
+                "module m\nuse duration_constants as d\n",
+                "fn timer(value: i64) -> i64 {\n",
+                "    inject scheduler\n",
+                "    when modified(value) {\n",
+                "        schedule(scheduler, d::NEGATIVE)\n",
+                "        schedule(scheduler, (d::NEGATIVE))\n",
+                "        return value\n",
+                "    }\n}\n",
+            ),
+        ),
+    ]);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}

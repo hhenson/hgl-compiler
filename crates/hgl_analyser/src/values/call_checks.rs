@@ -249,10 +249,11 @@ impl<'a> Typer<'a> {
         let Some(given) = given else {
             return;
         };
-        // The expression as it is written: the innermost node of the
-        // argument's span, and not the argument that holds it.
-        let at = given.value.at;
-        let written = self.source_at(at);
+        // TIME-8: preserve the innermost exact-span reading. A qualified
+        // path supplied no expression at that site (tracked in #1623).
+        let written = self
+            .source_at(given.value.at)
+            .filter(|node| !matches!(node.term(), crate::body::Term::Ref(_)) || !node.qualified());
         let Some(ConstantValue::Duration(micros)) =
             written.and_then(|node| self.source_constant(&node, Some(&duration)).ok())
         else {

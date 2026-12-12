@@ -316,3 +316,15 @@ fn generic_graph_replay_unwraps_ordinary_atomic_fields_and_keeps_connection_boun
         rejected.report
     );
 }
+
+/// EXPR-1, EXPR-5, TYPE-5: parentheses around a block do not change
+/// which field type its tail sees in the first graph trial.
+#[test]
+fn grouped_atomic_field_blocks_keep_the_connection() {
+    let checked = module(concat!(
+        "struct Lines { lines: atomic<list<i64>> }\n",
+        "fn a(xs: atomic<list<i64>>) -> Lines => Lines(lines: { xs })\n",
+        "fn b(xs: atomic<list<i64>>) -> Lines => Lines(lines: ({ xs }))\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

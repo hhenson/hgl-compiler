@@ -2,7 +2,7 @@
 
 use crate::body::TokenSite;
 use crate::values::SourceUse;
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 
 use hgl_diagnostics::{Category, Location};
 
@@ -215,37 +215,9 @@ impl<'p> PackTypes<'p> {
         if self.packs.is_empty() {
             return None;
         }
-        let declared = &unit.declarations[declaration];
-        let contains = |outer: hgl_source::Span, inner: hgl_source::Span| {
-            outer.start <= inner.start && inner.end <= outer.end
-        };
-        let span = declared.extent(program);
-        let requires = declared.requirement(program);
-        let branches = OnceCell::<Vec<_>>::new();
-        let in_body = |at: Location| {
-            at.file == declared.at.file
-                && contains(span, at.span)
-                && !requires
-                    .as_ref()
-                    .is_some_and(|condition| contains(condition.span(), at.span))
-        };
-        unit.pack_member_types()
-            .filter(|(at, _)| in_body(*at))
-            .filter(|(_, ty)| {
-                ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
-            })
-            .find_map(|(at, ty)| {
-                let branches = branches.get_or_init(|| {
-                    let store = &program.typing_tree().store;
-                    super::pack_key_branches(store, store.owner(declared.typing_owner()))
-                });
-                // The instance checks a written use only in the branch
-                // it takes (CTRL-16).
-                if branches.iter().any(|branch| contains(*branch, at.span)) {
-                    return None;
-                }
-                self.project(ty, map).err()
-            })
+        program
+            .pack_member_types(unit.declarations[declaration].typing_owner())
+            .find_map(|ty| self.project(ty, map).err())
     }
 }
 

@@ -439,18 +439,25 @@ impl<'a> Typer<'a> {
     /// a call of such an operator by name. `None` for any other node, and
     /// in composition and a type's operand, which read their own forms.
     pub(super) fn closed_result(&mut self, node: &SourceUse) -> Option<Type> {
+        use crate::body::{
+            Term,
+            terms::{CoreName, Head},
+        };
         if self.modes.graph
             || self.modes.type_query
             || !node.direct()
+            || !matches!(
+                node.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::Binary(_)) | Head::Callable(_),
+                    ..
+                }
+            )
             || super::braces::contains_braced_literal(node.view())
         {
             return None;
         }
         let program = self.env.program;
-        use crate::body::{
-            Term,
-            terms::{CoreName, Head},
-        };
         let operator = if let Term::Apply {
             head: Head::Identity(CoreName::Binary(symbol)),
             ..

@@ -338,7 +338,7 @@ The remaining adapters outside `values/mixed.rs` are listed by the slice that re
 
 Family 5 reads calls, generic arguments, pack passes, candidates and cold queries from the body tree. In `values/operands.rs`, `SourceUse` keeps the owner, use and a shared reference to the immutable store. A trial or a deferred selection can keep an argument after the originating typer returns. The direct readers borrow the same occurrence as `Written`. The argument list has an origin even for `()`. An undecided run keeps the resolution and GEN-8 lookup on the run and supplies operands from its constructor arm (GEN-14).
 
-Candidate order, `Mark`, `take_back`, the debug rollback check and `keep_flow` are unchanged. The pair cache indexes references from the call's own terms. A GEN-18 law answer follows its site through a trial. A TYPE-18 query carries its own site even without a declaration. The member and index readers keep their direct dispatch.
+Candidate order, `Mark`, `take_back`, the debug rollback check and `keep_flow` are unchanged. The pair cache indexes references from the call's own terms. A GEN-18 law answer follows its site through a trial. A TYPE-18 query identifies its declaration by owner and carries its own site even without a declaration. The query and FN-9 walks visit each term once, including when EXPR-15 shares a place. Each stops at its own boundary, an outer query or a nested lambda. The member and index readers keep their direct dispatch.
 
 C2 removes the four C1 call adapters. `constant_queries` now returns the use directly. The spelling and default adapters `constant_text`, `generic_default` and `default_at` leave `mixed.rs`. The remaining crossings are temporary.
 
@@ -346,7 +346,7 @@ C2 removes the four C1 call adapters. `constant_queries` now returns the use dir
 | --- | --- |
 | C3 | `mixed.rs` adapts operator invocation, requirement evaluation and callback parameters, definitions and results. `requirements/solving.rs` converts operands for the requirement replay root and the format conversion probe. |
 | C4 | `mixed.rs` adapts expression and endpoint dispatch, statement budgets, constant reads, names and arguments. `expressions.rs` still supplies `literal_use`, `read_local_use` and query operand dispatch. |
-| C5 | `tables.rs` projects field defaults and cold queries with `project_operand`. Module-wide annotation publication and pack member checks still use table order. |
+| C5 | `tables.rs` projects field defaults and cold queries with `project_operand`. It joins deferred locations to declaration uses and returns GEN-17 annotations and call arguments in publication order within one owner. |
 
 ### Acceptance evidence
 

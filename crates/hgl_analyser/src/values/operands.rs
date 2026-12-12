@@ -236,6 +236,22 @@ impl SourceUse {
             })
     }
 
+    /// Visit in written order, skipping the descendants of a use when
+    /// the visitor returns false. EXPR-15 shares the place of a compound
+    /// update with its operator, so a tree walk could revisit a whole
+    /// nested index block at each incoming edge.
+    pub(super) fn visit(&self, mut descend: impl FnMut(&Self) -> bool) {
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = vec![self.clone()];
+        while let Some(node) = pending.pop() {
+            if seen.insert(node.view().own().used.term) && descend(&node) {
+                let start = pending.len();
+                pending.extend(node.parts());
+                pending[start..].reverse();
+            }
+        }
+    }
+
     /// A direct operand in written order. Generated uses at the same
     /// origin are operations, so callers decide which edges to follow.
     pub(super) fn parts(&self) -> impl Iterator<Item = Self> + use<> {

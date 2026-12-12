@@ -23,19 +23,19 @@ use crate::{Declaration, Detail, Program, Scalar, Signature, Type, codes, error}
 /// Collects every outermost `type(...)` query inside `node` (queries nested
 /// inside another `type(...)` are typed as part of the outer operand).
 pub(crate) fn outermost_type_queries(node: &SourceUse, found: &mut Vec<SourceUse>) {
-    if matches!(
-        node.term(),
-        crate::body::Term::Apply {
-            head: crate::body::terms::Head::Primitive(crate::body::terms::Primitive::TypeQuery),
-            ..
+    node.visit(|node| {
+        if matches!(
+            node.term(),
+            crate::body::Term::Apply {
+                head: crate::body::terms::Head::Primitive(crate::body::terms::Primitive::TypeQuery),
+                ..
+            }
+        ) {
+            found.push(node.ungrouped());
+            return false;
         }
-    ) {
-        found.push(node.ungrouped());
-        return;
-    }
-    for child in node.parts() {
-        outermost_type_queries(&child, found);
-    }
+        true
+    });
 }
 
 /// TYPE-18: a cold query supplied by the constant reader.
@@ -112,41 +112,37 @@ fn query_type_with_bindings_inner(
     declaration_pass: bool,
     sink: Option<&mut Diagnostics>,
 ) -> QueryType {
-    let Some(module) = program
-        .modules
-        .iter()
-        .find(|module| module.files.iter().any(|source| source.file == file))
-    else {
+    let Some(module) = program.module_of(query.owner) else {
         return QueryType::Unresolved;
     };
     let found = module
         .declarations
         .iter()
         .enumerate()
-        .find(|(_, declaration)| {
-            let span = declaration.extent(program);
-            declaration.at.file == file
-                && span.start <= query.span().start
-                && query.span().end <= span.end
-        });
-    let Some(file_index) = module.files.iter().position(|source| source.file == file) else {
-        return QueryType::Unresolved;
+        .find(|(_, declaration)| declaration.owner == Some(query.owner));
+    // TYPE-18: a test has no declaration. An instantiate item supplies
+    // its own owner for lookup, just as in its ordinary check (#1469).
+    let stand_in;
+    let declaration = if let Some((_, declaration)) = found {
+        declaration
+    } else {
+        let Some(file_index) = module.files.iter().position(|source| source.file == file) else {
+            return QueryType::Unresolved;
+        };
+        let owner = module
+            .instantiation_owners
+            .contains(&query.owner)
+            .then_some(query.owner);
+        stand_in = Declaration::stand_in(
+            "type query",
+            Location::new(file, query.span()),
+            file_index,
+            &program.typing_tree().bridge.handle(query.owner),
+            owner,
+            false,
+        );
+        &stand_in
     };
-    // A query no declaration holds is read under the owner that holds
-    // it, an `instantiate` item, with that item's syntax, as the item's
-    // own check is: `node_at` then answers as the item's site index does
-    // (#1469). One that no item holds either has no owner.
-    let at = Location::new(file, query.span());
-    let stand_in = match super::instantiations::instantiation_syntax(program, module, at) {
-        Some((file_index, item, owner)) => {
-            Declaration::stand_in("type query", at, file_index, &item, Some(owner), false)
-        }
-        None => {
-            let query = program.typing_tree().bridge.handle(query.owner);
-            Declaration::stand_in("type query", at, file_index, &query, None, false)
-        }
-    };
-    let declaration = found.map_or(&stand_in, |(_, declaration)| declaration);
     let empty = Signature {
         generics: Vec::new(),
         parameters: Vec::new(),
@@ -386,20 +382,11 @@ fn has_any_declared_deferred(program: &Program) -> bool {
 /// statement, or default/constant initializer expression.
 fn is_declaration_level(program: &Program, module_index: usize, at: Location) -> bool {
     let module = &program.modules[module_index];
-    let Some(declaration) = module.declarations.iter().find(|declaration| {
-        let span = declaration.extent(program);
-        declaration.at.file == at.file && span.start <= at.span.start && at.span.end <= span.end
-    }) else {
+    let Some((_, node)) = program.declaration_operand(module, at) else {
         return false;
     };
     use crate::body::{Slot, Term};
-    let body = program
-        .typing_tree()
-        .store
-        .owner(declaration.typing_owner());
-    let Some(node) = body.sites.at(at).and_then(|site| program.at_site(site)) else {
-        return false;
-    };
+    let body = node.body();
     !matches!(
         body.parents.root(node.used.term),
         None | Some(
@@ -1041,28 +1028,8 @@ pub(crate) fn find_node(
         .modules
         .iter()
         .find(|module| module.files.iter().any(|source| source.file == at.file))?;
-    if let Some((index, declaration)) =
-        module
-            .declarations
-            .iter()
-            .enumerate()
-            .find(|(_, declaration)| {
-                let span = declaration.extent(program);
-                declaration.at.file == at.file
-                    && span.start <= at.span.start
-                    && at.span.end <= span.end
-            })
-        && let Some(site) = program
-            .typing_tree()
-            .store
-            .owner(declaration.typing_owner())
-            .sites
-            .at(at)
-        && let Some(node) = program.at_site(site)
-    {
-        return Some((module, Some(index), node.retain()));
-    }
-    None
+    let (index, node) = program.declaration_operand(module, at)?;
+    Some((module, Some(index), node.retain()))
 }
 
 impl Program {
@@ -1126,4 +1093,28 @@ impl<'a> Typer<'a> {
         };
         Some(self.env.program.operand_use(node.owner, node.used))
     }
+}
+
+/// EXPR-15, TYPE-18: both edges to each indexed place reach the
+/// same query. Only the outer query is read here.
+#[test]
+fn compound_places_visit_one_outer_query() {
+    use crate::body::{OwnerId, Slot};
+    let (_, tree) = crate::body::tests::built(concat!(
+        "module m\nconst fn f() {\n",
+        "    var cells = [1, 2]\n",
+        "    cells[{ cells[{ let t = type(type(1))\n",
+        "        0 }] += 1\n",
+        "        0 }] += 1\n}\n",
+    ));
+    let owner = OwnerId(0);
+    let root = SourceUse {
+        owner,
+        used: tree.store.owner(owner).root(Slot::Body).unwrap(),
+        store: tree.store,
+    };
+    let mut queries = Vec::new();
+    outermost_type_queries(&root, &mut queries);
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].view().text(), "type(type(1))");
 }

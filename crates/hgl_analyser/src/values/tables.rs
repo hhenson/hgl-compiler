@@ -397,6 +397,28 @@ impl Program {
         self.published_types(module, &sites[first..end], span)
     }
 
+    /// TYPE-18: recover the declaration use of a deferred table record
+    /// which still stores only a location (#1442).
+    pub(super) fn declaration_operand(
+        &self,
+        module: &Module,
+        at: Location,
+    ) -> Option<(usize, super::Written<'_>)> {
+        let (index, declaration) =
+            module
+                .declarations
+                .iter()
+                .enumerate()
+                .find(|(_, declaration)| {
+                    let span = declaration.extent(self);
+                    declaration.at.file == at.file
+                        && span.start <= at.span.start
+                        && at.span.end <= span.end
+                })?;
+        let body = self.typing_tree().store.owner(declaration.typing_owner());
+        Some((index, self.at_site(body.sites.at(at)?)?))
+    }
+
     /// GEN-7: annotations inside one body use, in publication order.
     /// The temporary index (#1442) orders by position, so restore the
     /// table order before the first size fault selects a report.
@@ -432,19 +454,68 @@ impl Program {
     }
 }
 
-impl Module {
-    /// GEN-17: member checks follow publication order, annotations
-    /// first and then explicit type arguments (GEN-8).
-    pub(super) fn pack_member_types(&self) -> impl Iterator<Item = (Location, &Type)> {
-        self.annotations().map(|read| (read.at, &read.ty)).chain(
-            self.call_arguments
-                .iter()
-                .flat_map(|call| call.arguments.iter())
-                .filter_map(|(at, arg)| match arg {
-                    crate::types::Argument::Type(ty) => Some((*at, ty)),
-                    _ => None,
-                }),
-        )
+impl Program {
+    /// GEN-17: check one declaration in publication order, annotations
+    /// before explicit type arguments (GEN-8). Keep the positional join
+    /// here until #1442 keys both tables by use. Requirements read their
+    /// own members and CTRL-16 leaves guarded branches to the instance.
+    pub(super) fn pack_member_types(&self, owner: OwnerId) -> impl Iterator<Item = &Type> {
+        let store = &self.typing_tree().store;
+        let body = store.owner(owner);
+        let header = body.key.file as usize;
+        let module = super::required(self.module_by_header[header]);
+        let unit = &self.modules[module];
+        let span = body.origin(body.at).span;
+        let at = Location::new(store.files[header].file, span);
+        let requires = body
+            .root(crate::body::Slot::Requires)
+            .map(|used| body.origin(used.at).span);
+        let branches = std::cell::OnceCell::new();
+        // A cold declaration query can run before body typing builds the index.
+        let fallback;
+        let sites = if let Some(sites) = self.instance_sites.get(module) {
+            sites
+        } else {
+            fallback = InstanceSites::new(unit);
+            &fallback
+        };
+        let written = &sites.written;
+        let start = written.partition_point(|(key, _)| *key < (at.file, span.start));
+        // Include an empty recovery site at the end of the declaration.
+        let end = written.partition_point(|(key, _)| *key <= (at.file, span.end));
+        let annotations = self.published_types(module, &written[start..end], span);
+        let mut calls: Vec<_> = sites_in(&sites.calls, at)
+            .iter()
+            .map(|&(_, index)| index)
+            .collect();
+        calls.sort_unstable();
+        let arguments = calls
+            .into_iter()
+            .flat_map(|index| &unit.call_arguments[index].arguments)
+            .filter_map(|(at, arg)| match arg {
+                crate::types::Argument::Type(ty) => Some((*at, ty)),
+                _ => None,
+            });
+        annotations
+            .map(|read| (read.at, &read.ty))
+            .chain(arguments)
+            .filter_map(move |(site, ty)| {
+                let within =
+                    |outer: Span| outer.start <= site.span.start && site.span.end <= outer.end;
+                if site.file != at.file
+                    || !within(span)
+                    || requires.is_some_and(within)
+                    || !ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+                    || branches
+                        .get_or_init(|| super::pack_key_branches(store, body))
+                        .iter()
+                        .copied()
+                        .any(within)
+                {
+                    return None;
+                }
+                Some(ty)
+            })
     }
 }
 

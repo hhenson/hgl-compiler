@@ -889,7 +889,8 @@ impl<'a> Typer<'a> {
                     if self.modes.graph
                         && !self.env.testing()
                         && self.modes.hook.is_none()
-                        && (node.block() || node.conditional())
+                        // EXPR-1: ignore grouping only when choosing the trial.
+                        && (node.ungrouped().block() || node.conditional())
                         && self.may_reread()
                     {
                         let mark = self.mark();
