@@ -440,6 +440,8 @@ pub(crate) struct Origin {
     pub(crate) wrapped: Option<OriginId>,
     /// EXPR-2: the argument list of an application, including an empty list.
     pub(crate) arguments: Option<OriginId>,
+    /// EXPR-2: the application enclosing this list, for deferred calls.
+    pub(crate) application: Option<OriginId>,
     /// A call wrote a braced configuration, including an empty one the
     /// parser rejected (EXPR-10).
     pub(crate) has_configuration: bool,

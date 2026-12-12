@@ -9,7 +9,7 @@ use super::{Construct, SourceUse, Typer, Written};
 use crate::body::{OwnerId, Site, TokenSite, Use};
 use crate::constant::{Fault, Typed};
 use crate::hir::{EndpointOperation, Expr, ExprKind};
-use crate::program::{OperatorRef, Program};
+use crate::program::Program;
 use crate::types::{Argument, CallArguments, ConstantValue, GenericParameter, Type};
 use hgl_source::FileId;
 
@@ -216,21 +216,21 @@ impl Typer<'_> {
             at,
         )
     }
-    /// C3: named operator dispatch.
-    pub(super) fn invoke_operator(
+    /// TST-4: the trace reader moves with evaluation in C4.
+    pub(super) fn gives_trace_use(&self, value: &SourceUse) -> bool {
+        self.gives_trace(&self.dispatch_node(value))
+    }
+    /// TST-4: compare traces without operator selection.
+    pub(super) fn compare_trace_uses(
         &mut self,
-        name: &TokenSite,
-        list: &SourceUse,
-        operator: OperatorRef,
-        expected: Option<&Type>,
-        generics: Option<&CallArguments>,
+        operator: crate::hir::BinaryOperator,
+        left: &SourceUse,
+        right: &SourceUse,
     ) -> (ExprKind, Type) {
-        self.call_operator(
-            &self.dispatch_name(list, name),
-            &self.dispatch_list(list),
+        self.trace_comparison(
             operator,
-            expected,
-            generics,
+            &self.dispatch_node(left),
+            &self.dispatch_node(right),
         )
     }
     /// C4: endpoint dispatch.

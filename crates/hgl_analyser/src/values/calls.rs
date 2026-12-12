@@ -715,7 +715,7 @@ impl<'a> Typer<'a> {
                 module,
                 declaration,
             };
-            return self.invoke_operator(name, list, operator, expected, generics);
+            return self.call_operator(name, list, operator, expected, generics);
         }
         // NATIVE-6: "a native type is not constructed in HGL: a call of
         // its name rejects."

@@ -3,14 +3,19 @@
 //! configuration. Value code keeps `&&` and `||` short-circuited
 //! (NUM-1, EXPR-6, EXPR-10, GEN-5). Part of the typing pass ([`super`]).
 
+use super::SourceUse;
+use crate::body::{
+    Term,
+    origin::TokenRole,
+    terms::{CoreName, Head, Operand},
+};
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::Span;
 
 use super::candidates::{Given, Key, Settled, Wanted, typed_by_place};
 use super::control::joined;
-use super::expressions::{takes_its_type, written_null};
 use super::fit::{open, whole};
+use super::operands::{takes_its_type, written_null};
 use super::operators::{
     bare_result_parameter, from_place, has_generic_configuration_default, options_of, unreadable,
 };
@@ -20,8 +25,7 @@ use crate::hir::{
     UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{Binding, OperatorRef};
-use crate::syntax::is_least_magnitude;
-use crate::syntax::{child, tokens, ungrouped};
+
 use crate::types::{Detail, Scalar, Signature, Type};
 use crate::{codes, error};
 
@@ -33,17 +37,15 @@ impl<'a> Typer<'a> {
     /// "Unary negation preserves the numeric type", and OPS-1 are what
     /// its candidates declare. `!` is of a bool (EXPR-6; OPS-5: "`&&`,
     /// `||`, and `!` take bools"). Composition selects `not_`.
-    pub(super) fn unary(&mut self, node: &SyntaxNode, expected: Option<&Type>) -> (ExprKind, Type) {
-        let config = child(node, SyntaxKind::OperatorConfig);
-        let operand = node
-            .children()
-            .find(|part| part.kind() != SyntaxKind::OperatorConfig);
-        let (Some(token), Some(operand)) = (tokens(node).next(), operand) else {
+    pub(super) fn unary(&mut self, node: &SourceUse, expected: Option<&Type>) -> (ExprKind, Type) {
+        let config = node.configured().then_some(node);
+        let (Some((identity, span)), Some(operand)) = (symbol(node), node.operand(Operand::Sole))
+        else {
             return (ExprKind::Unread, Type::Unknown);
         };
-        let at = Location::new(self.env.file, token.span());
-        match token.kind() {
-            SyntaxKind::Bang => {
+        let at = Location::new(self.env.file, span);
+        match identity {
+            CoreName::Unary(UnaryOperator::Not) => {
                 let operator = UnaryOperator::Not;
                 let identity = self.symbol_operator(operator.identity(), at);
                 // Configuration of `!` is for the pass that reads it through
@@ -62,7 +64,7 @@ impl<'a> Typer<'a> {
                         vec![operand],
                     );
                 }
-                let operand = self.expression(&operand, Some(&BOOL));
+                let operand = self.read_source(&operand, Some(&BOOL));
                 let operand = self.fit(operand, &BOOL, "the operand of `!`");
                 let kind = ExprKind::Unary {
                     operator: UnaryOperator::Not,
@@ -70,10 +72,12 @@ impl<'a> Typer<'a> {
                 };
                 (kind, BOOL)
             }
-            SyntaxKind::Minus => {
+            CoreName::Unary(UnaryOperator::Negate) => {
                 // LEX-7: 2^63 is an integer only as the operand of a
                 // minus, where the two are the least `i64`.
-                if config.is_none() && is_least_magnitude(&operand) {
+                if config.is_none()
+                    && crate::constant::is_least_magnitude(operand.body(), operand.used)
+                {
                     return (
                         ExprKind::Literal(Value::Int(i64::MIN)),
                         Type::Scalar(Scalar::I64),
@@ -91,11 +95,11 @@ impl<'a> Typer<'a> {
                     (Some(_), None) => return (ExprKind::Unread, Type::Unknown),
                     (None, _) => (Vec::new(), false),
                 };
-                let value = self.expression(&operand, None);
+                let value = self.read_source(&operand, None);
                 self.negation(
                     identity,
                     at,
-                    Given::read(0, self.operand_node(&operand).retain(), value),
+                    Given::read(0, operand.clone(), value),
                     (given, faulty, config.is_some()),
                     expected,
                 )
@@ -180,11 +184,7 @@ impl<'a> Typer<'a> {
     }
 
     /// `left + right`, and each other operator with two operands.
-    pub(super) fn binary(
-        &mut self,
-        node: &SyntaxNode,
-        expected: Option<&Type>,
-    ) -> (ExprKind, Type) {
+    pub(super) fn binary(&mut self, node: &SourceUse, expected: Option<&Type>) -> (ExprKind, Type) {
         // A chain, `a + b + c`, nests to the left as deep as it is long
         // (the parser's tree depth, not its nesting). It is read from
         // its innermost link outward, in a loop, so that its length
@@ -196,8 +196,8 @@ impl<'a> Typer<'a> {
             if unread_link(last) || self.modes.graph && logical_operator(last).is_some() {
                 break;
             }
-            match last.children().next() {
-                Some(left) if left.kind() == SyntaxKind::BinaryExpr => links.push(left),
+            match last.operand(Operand::Left) {
+                Some(left) if binary(&left).is_some() => links.push(left),
                 _ => break,
             }
         }
@@ -220,7 +220,7 @@ impl<'a> Typer<'a> {
             inside = Some(Expr {
                 kind,
                 ty,
-                at: self.at(&link),
+                at: link.at(),
                 category: ValueCategory::Unsettled,
             });
         }
@@ -235,26 +235,20 @@ impl<'a> Typer<'a> {
     /// use [`Typer::symbol`].
     fn binary_link(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         read: Option<Expr>,
         place: Option<&Type>,
     ) -> (ExprKind, Type) {
-        let config = child(node, SyntaxKind::OperatorConfig);
+        let config = node.configured().then_some(node);
         let mut read = read;
-        let mut operands = node
-            .children()
-            .filter(|part| part.kind() != SyntaxKind::OperatorConfig);
-        let operator = tokens(node).find_map(|token| binary_operator(token.kind()));
-        let operator_at = tokens(node)
-            .find(|token| binary_operator(token.kind()).is_some())
-            .map_or(self.at(node), |token| {
-                Location::new(self.env.file, token.span())
-            });
-        let (Some(left), Some(right), Some(operator)) =
-            (operands.next(), operands.next(), operator)
-        else {
+        let (Some(left), Some(right), Some((CoreName::Binary(operator), span))) = (
+            node.operand(Operand::Left),
+            node.operand(Operand::Right),
+            symbol(node),
+        ) else {
             return (ExprKind::Unread, Type::Unknown);
         };
+        let operator_at = Location::new(self.env.file, span);
         if matches!(operator, BinaryOperator::And | BinaryOperator::Or) {
             // Configuration of these is for the pass that reads them
             // through core's `and_` and `or_`.
@@ -278,7 +272,7 @@ impl<'a> Typer<'a> {
             }
             let left = match read.take() {
                 Some(left) => left,
-                None => self.expression(&left, Some(&BOOL)),
+                None => self.read_source(&left, Some(&BOOL)),
             };
             return (self.scalar_logic(operator, left, &right).kind, BOOL);
         }
@@ -289,16 +283,13 @@ impl<'a> Typer<'a> {
             && read.is_none()
             && config.is_none()
             && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
-            && (self.gives_trace(&left) || self.gives_trace(&right))
+            && (self.gives_trace_use(&left) || self.gives_trace_use(&right))
         {
-            return self.trace_comparison(operator, &left, &right);
+            return self.compare_trace_uses(operator, &left, &right);
         }
         if config.is_none()
-            && let Some(value) = self.pack_pass_key_comparison(
-                operator,
-                &self.operand_node(&left).retain(),
-                &self.operand_node(&right).retain(),
-            )
+            && let Some(value) =
+                self.pack_pass_key_comparison(operator, &left.clone(), &right.clone())
         {
             return (ExprKind::Literal(Value::Bool(value)), BOOL);
         }
@@ -318,8 +309,8 @@ impl<'a> Typer<'a> {
         // selected. EXPR-13: "left operand, configuration entries in
         // their written order, then right operand".
         let left_place = if read.is_none()
-            && super::braces::contains_braced_literal(self.operand_node(&left))
-            && !super::braces::contains_braced_literal(self.operand_node(&right))
+            && super::braces::contains_braced_literal(left.view())
+            && !super::braces::contains_braced_literal(right.view())
             && let Some(identity) = identity
         {
             let mark = self.mark();
@@ -335,10 +326,10 @@ impl<'a> Typer<'a> {
             None
         };
         let left = match (read.take(), left_place) {
-            (Some(value), _) => Given::read(0, self.operand_node(&left).retain(), value),
+            (Some(value), _) => Given::read(0, left.clone(), value),
             (None, Some(ty)) => {
-                let value = self.expression(&left, Some(&ty));
-                Given::read(0, self.operand_node(&left).retain(), value)
+                let value = self.read_source(&left, Some(&ty));
+                Given::read(0, left.clone(), value)
             }
             (None, None) => self.operand(0, left),
         };
@@ -350,13 +341,13 @@ impl<'a> Typer<'a> {
             (Some(_), None) => return (ExprKind::Unread, Type::Unknown),
             (None, _) => (Vec::new(), false),
         };
-        let right = if super::braces::contains_braced_literal(self.operand_node(&right))
+        let right = if super::braces::contains_braced_literal(right.view())
             && let Some(identity) = identity
             && let Some(ty) =
                 self.braced_symbol_place(identity, (&right, 1), &left, &entries, place)
         {
-            let value = self.expression(&right, Some(&ty));
-            Given::read(1, self.operand_node(&right).retain(), value)
+            let value = self.read_source(&right, Some(&ty));
+            Given::read(1, right.clone(), value)
         } else {
             self.operand(1, right)
         };
@@ -376,7 +367,7 @@ impl<'a> Typer<'a> {
     fn braced_symbol_place(
         &mut self,
         operator: OperatorRef,
-        (node, position): (&SyntaxNode, usize),
+        (node, position): (&SourceUse, usize),
         other: &Given,
         entries: &[Given],
         result: Option<&Type>,
@@ -434,9 +425,9 @@ impl<'a> Typer<'a> {
             // matcher excludes unmet requirements and missing options.
             let placeholder = Given::read(
                 position,
-                self.operand_node(node).retain(),
+                node.clone(),
                 Expr {
-                    at: self.at(node),
+                    at: node.at(),
                     ty: ty.clone(),
                     kind: ExprKind::Unread,
                     category: ValueCategory::Unsettled,
@@ -465,7 +456,7 @@ impl<'a> Typer<'a> {
 
     /// EXPR-6: read the right operand with the facts that hold on the
     /// path that evaluates it (ERR-3, ERR-12, CTRL-5, CTRL-11).
-    fn scalar_logic(&mut self, operator: BinaryOperator, left: Expr, right: &SyntaxNode) -> Expr {
+    fn scalar_logic(&mut self, operator: BinaryOperator, left: Expr, right: &SourceUse) -> Expr {
         let what = format!("an operand of `{}`", operator.symbol());
         let left = self.fit(left, &BOOL, &what);
         let before = self.flow.assigned.clone();
@@ -479,7 +470,7 @@ impl<'a> Typer<'a> {
             } else {
                 when_false
             });
-        let right = self.expression(right, Some(&BOOL));
+        let right = self.read_source(right, Some(&BOOL));
         self.flow.present.truncate(frame);
         self.flow.assigned = joined(
             (&self.flow.assigned, self.flow.returned),
@@ -498,8 +489,8 @@ impl<'a> Typer<'a> {
         form: Form,
         identity: OperatorRef,
         at: Location,
-        node: &SyntaxNode,
-        operands: Vec<SyntaxNode>,
+        node: &SourceUse,
+        operands: Vec<SourceUse>,
     ) -> (ExprKind, Type) {
         let mark = self.mark();
         let reported = mark.results.diagnostics;
@@ -509,7 +500,7 @@ impl<'a> Typer<'a> {
         // keeps the graph phase and supplies each short-circuit path's facts.
         let nested_logic = operands.iter().any(|operand| {
             operand
-                .descendants()
+                .operations()
                 .any(|part| logical_operator(&part).is_some())
         });
         self.modes.probing_logic = true;
@@ -517,8 +508,8 @@ impl<'a> Typer<'a> {
             .into_iter()
             .enumerate()
             .map(|(position, node)| {
-                let value = self.expression(&node, Some(&BOOL));
-                Given::read(position, self.operand_node(&node).retain(), value)
+                let value = self.read_source(&node, Some(&BOOL));
+                Given::read(position, node.clone(), value)
             })
             .collect();
         self.modes.probing_logic = probing;
@@ -543,7 +534,7 @@ impl<'a> Typer<'a> {
                 let first = nodes.next().expect("a Boolean connective has operands");
                 let first = self.read_source(&first, Some(&BOOL));
                 let value = nodes.fold(first, |left, right| {
-                    self.scalar_logic(operator, left, &self.dispatch_node(&right))
+                    self.scalar_logic(operator, left, &right)
                 });
                 return (value.kind, BOOL);
             }
@@ -582,7 +573,7 @@ impl<'a> Typer<'a> {
                 .collect::<Vec<_>>();
             let deferred = DeferredOperator {
                 identity,
-                list: self.at(node),
+                list: node.at(),
                 expected: Some(BOOL),
                 generics: None,
                 contextual: vec![false; arguments.len()],
@@ -626,16 +617,11 @@ impl<'a> Typer<'a> {
                 };
                 let declaration = self.flow.locals[*local].at;
                 operands[position + 1..].iter().any(|operand| {
-                    self.dispatch_node(&operand.node)
-                        .descendants_with_tokens()
-                        .filter_map(|part| part.into_token())
-                        .filter(|token| token.kind() == SyntaxKind::Ident)
-                        .any(|token| {
-                            matches!(
-                                self.env.bindings.get(&(self.env.file, token.span().start)),
-                                Some(Binding::Local { at, .. }) if *at == declaration
-                            )
-                        })
+                    let source = &operand.node;
+                    crate::body::walk::references(source.body(), source.used).any(|used| {
+                        matches!(self.env.program.binding_of(source.owner,used),
+                            Some(Binding::Local {at,..}) if *at==declaration)
+                    })
                 })
             })
         })
@@ -646,28 +632,26 @@ impl<'a> Typer<'a> {
         &mut self,
         form: Form,
         identity: OperatorRef,
-        node: &SyntaxNode,
+        node: &SourceUse,
         arguments: &[Argument],
     ) -> Option<(ExprKind, Type)> {
-        let (token, operands) = match form {
-            Form::Binary(operator) => (
-                tokens(node).find(|token| binary_operator(token.kind()) == Some(operator))?,
-                logical_operands(node, operator),
-            ),
-            Form::Unary(_) => (tokens(node).next()?, vec![node.children().next()?]),
-            Form::Named => return None,
+        let (identity_at, span) = symbol(node)?;
+        let operands = match form {
+            Form::Binary(operator) if identity_at == CoreName::Binary(operator) => {
+                logical_operands(node, operator)
+            }
+            Form::Unary(operator) if identity_at == CoreName::Unary(operator) => {
+                vec![node.operand(Operand::Sole)?]
+            }
+            _ => return None,
         };
-        let at = Location::new(self.env.file, token.span());
+        let at = Location::new(self.env.file, span);
         let given = operands
             .into_iter()
             .zip(arguments)
             .enumerate()
             .map(|(position, (node, argument))| {
-                Given::read(
-                    position,
-                    self.operand_node(&node).retain(),
-                    argument.value.clone(),
-                )
+                Given::read(position, node.clone(), argument.value.clone())
             })
             .collect();
         Some(self.call_logic(form, identity, at, given))
@@ -853,10 +837,8 @@ impl<'a> Typer<'a> {
             // nullable, ... expects the `T?`", and where T is nullable
             // the T; beside any other operand that is no result, the T.
             let (left_type, right_type) = (left.ty.clone(), right.ty.clone());
-            let left =
-                self.operand_form(left, &right_type, is_null(&self.dispatch_node(&right_node)));
-            let right =
-                self.operand_form(right, &left_type, is_null(&self.dispatch_node(&left_node)));
+            let left = self.operand_form(left, &right_type, is_null(&right_node));
+            let right = self.operand_form(right, &left_type, is_null(&left_node));
             if !configured {
                 let kind = ExprKind::Binary {
                     operator,
@@ -961,16 +943,16 @@ impl<'a> Typer<'a> {
         configuration
             .iter()
             .map(|entry| {
-                let node = self.node_at(entry.at)?;
+                let node = self.source_at(entry.at)?;
                 let key = options.name_key(&entry.name, true);
                 Some(match &entry.value {
                     Some(value) => Given {
                         key,
-                        by_place: typed_by_place(&self.operand_node(&node).retain()),
+                        by_place: typed_by_place(&node.clone()),
                         by_function: false,
                         type_evidence: true,
                         dependent_callback: None,
-                        node: self.operand_node(&node).retain(),
+                        node: node.clone(),
                         value: value.clone(),
                         explicit: None,
                         retried: false,
@@ -1026,10 +1008,7 @@ impl<'a> Typer<'a> {
         // nothing of its `[]` while `eval` is not read.
         let reread = |this: &mut Self, operand: &Given, other: Option<&Type>| {
             if super::operands::takes_its_type(&operand.node) {
-                let expected = beside(
-                    &this.dispatch_node(&operand.node),
-                    other.unwrap_or(&Type::Unknown),
-                );
+                let expected = beside(&operand.node, other.unwrap_or(&Type::Unknown));
                 this.read_source(&operand.node, Some(&expected))
             } else if operand.by_place && other.is_some_and(open) {
                 this.read_source(&operand.node, Some(&Type::Unknown))
@@ -1070,10 +1049,10 @@ impl<'a> Typer<'a> {
     /// its own is, and the operand is read again: as the selected
     /// candidate's parameter, or where the symbol is recorded as it is
     /// written, by [`Typer::operands_as_written`].
-    pub(super) fn operand(&mut self, position: usize, node: SyntaxNode) -> Given {
-        let by_place = typed_by_place(&self.operand_node(&node).retain());
+    pub(super) fn operand(&mut self, position: usize, node: SourceUse) -> Given {
+        let by_place = typed_by_place(&node.clone());
         let mark = self.mark();
-        let value = self.expression(&node, Some(&Type::Unknown));
+        let value = self.read_source(&node, Some(&Type::Unknown));
         let retried = (by_place || !whole(&value.ty))
             && self.results.diagnostics.len() == mark.results.diagnostics
             && self.may_reread();
@@ -1089,7 +1068,7 @@ impl<'a> Typer<'a> {
             value,
             explicit: None,
             retried,
-            node: self.operand_node(&node).retain(),
+            node: node.clone(),
         }
     }
 
@@ -1131,7 +1110,7 @@ impl<'a> Typer<'a> {
     fn configuration(
         &mut self,
         symbol: &str,
-        config: &SyntaxNode,
+        config: &SourceUse,
         operator: OperatorRef,
     ) -> (Vec<Given>, bool) {
         let program = self.env.program;
@@ -1146,16 +1125,9 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut given = Vec::new();
-        for entry in config
-            .children()
-            .filter(|entry| entry.kind() == SyntaxKind::ConfigArg)
-        {
-            // The entry's name is its first token: any word (LEX-9).
-            let (Some(name), Some(value)) = (tokens(&entry).next(), entry.children().next()) else {
-                continue;
-            };
-            let text = name.text();
-            let at = Location::new(self.env.file, name.span());
+        for (name, value) in config.configuration() {
+            let text = name.text.as_ref();
+            let at = Location::new(self.env.file, name.span);
             let key = options.name_key(text, true);
             // Ordinary public parameters are supplied by the operands.
             // A configuration parameter or generic value parameter of
@@ -1535,11 +1507,8 @@ fn unjudged_operand(ty: &Type) -> bool {
 
 /// True for a link of a chain of binary operators that is not read:
 /// `&&` or `||` with configuration.
-fn unread_link(node: &SyntaxNode) -> bool {
-    child(node, SyntaxKind::OperatorConfig).is_some()
-        && tokens(node)
-            .find_map(|token| binary_operator(token.kind()))
-            .is_some_and(|operator| matches!(operator, BinaryOperator::And | BinaryOperator::Or))
+fn unread_link(node: &SourceUse) -> bool {
+    node.configured() && logical_operator(node).is_some()
 }
 
 /// A symbol being read as the call of the operator it stands for.
@@ -1562,7 +1531,7 @@ struct Symbol {
 /// What is expected of an expression that takes its type from its
 /// place, `node`, beside an operand of type `other`: for `.member`, the
 /// operand's type; for `null`, the operand's type when it is nullable.
-fn beside(node: &SyntaxNode, other: &Type) -> Type {
+fn beside(node: &SourceUse, other: &Type) -> Type {
     if is_implied_member(node) || matches!(other, Type::Nullable(_)) {
         other.clone()
     } else {
@@ -1571,46 +1540,43 @@ fn beside(node: &SyntaxNode, other: &Type) -> Type {
 }
 
 /// True when an expression is the literal `null`, in parentheses or not.
-pub(super) fn is_null(node: &SyntaxNode) -> bool {
+pub(super) fn is_null(node: &SourceUse) -> bool {
     takes_its_type(node) && !is_implied_member(node)
 }
 
 /// True when an expression is `.member`, in parentheses or not.
-fn is_implied_member(node: &SyntaxNode) -> bool {
-    ungrouped(node.clone()).kind() == SyntaxKind::ImpliedMember
+fn is_implied_member(node: &SourceUse) -> bool {
+    node.ungrouped().implied()
 }
 
 /// Check the visibility of the Boolean identity once at the outer link
 /// of an unparenthesized chain (the generics chapter). A grouped link
 /// has a parenthesis node between it and the surrounding operator.
-fn logical_identity(node: &SyntaxNode, operator: BinaryOperator) -> Option<&'static str> {
-    let same_link = |part: SyntaxNode| logical_operator(&part) == Some(operator);
-    if node.parent().is_some_and(same_link) {
+fn logical_identity(node: &SourceUse, operator: BinaryOperator) -> Option<&'static str> {
+    let same_link = |part: SourceUse| logical_operator(&part) == Some(operator);
+    if node.parent().is_some_and(|parent| {
+        logical_operator(&parent) == Some(operator) && parent.parts().any(|part| part == *node)
+    }) {
         return None;
     }
     Some(logical_call(
         operator,
-        if node.children().any(same_link) { 3 } else { 2 },
+        if node.parts().any(same_link) { 3 } else { 2 },
     ))
 }
 
 /// The Boolean connective at this link. A group is an operand of its own.
-fn logical_operator(node: &SyntaxNode) -> Option<BinaryOperator> {
-    if node.kind() != SyntaxKind::BinaryExpr {
-        return None;
-    }
-    tokens(node)
-        .find_map(|token| binary_operator(token.kind()))
-        .filter(|operator| matches!(operator, BinaryOperator::And | BinaryOperator::Or))
+fn logical_operator(node: &SourceUse) -> Option<BinaryOperator> {
+    binary(node).filter(|operator| matches!(operator, BinaryOperator::And | BinaryOperator::Or))
 }
 
 /// Recover the flat source chain without recursive descent into its left spine.
-fn logical_operands(node: &SyntaxNode, operator: BinaryOperator) -> Vec<SyntaxNode> {
+fn logical_operands(node: &SourceUse, operator: BinaryOperator) -> Vec<SourceUse> {
     let mut pending = vec![node.clone()];
     let mut operands = Vec::new();
     while let Some(node) = pending.pop() {
         if logical_operator(&node) == Some(operator) && !unread_link(&node) {
-            pending.extend(node.children().collect::<Vec<_>>().into_iter().rev());
+            pending.extend(node.parts().collect::<Vec<_>>().into_iter().rev());
         } else {
             operands.push(node);
         }
@@ -1627,36 +1593,35 @@ fn logical_call(operator: BinaryOperator, operands: usize) -> &'static str {
     }
 }
 
-/// The token at which a source symbol call is diagnosed.
-pub(super) fn symbol_span(node: &SyntaxNode) -> Option<Span> {
-    let token = match node.kind() {
-        SyntaxKind::BinaryExpr => {
-            tokens(node).find(|token| binary_operator(token.kind()).is_some())
-        }
-        SyntaxKind::UnaryExpr => tokens(node).next(),
-        _ => None,
-    }?;
-    Some(token.span())
+/// GEN-4: the identity of a written operator and its diagnostic span.
+/// A grouped operation is a separate operand in a chain (EXPR-1).
+fn symbol(node: &SourceUse) -> Option<(CoreName, Span)> {
+    let Term::Apply {
+        head: Head::Identity(identity @ (CoreName::Binary(_) | CoreName::Unary(_))),
+        ..
+    } = node.term()
+    else {
+        return None;
+    };
+    if !node.direct() {
+        return None;
+    }
+    let origin = node.store.origin(node.site());
+    let (_, token) = origin
+        .tokens
+        .iter()
+        .find(|(role, _)| *role == TokenRole::Operator)?;
+    Some((*identity, token.span))
 }
 
-/// The operator a token is, between two operands.
-pub(super) fn binary_operator(kind: SyntaxKind) -> Option<BinaryOperator> {
-    Some(match kind {
-        SyntaxKind::Plus => BinaryOperator::Add,
-        SyntaxKind::Minus => BinaryOperator::Subtract,
-        SyntaxKind::Star => BinaryOperator::Multiply,
-        SyntaxKind::Slash => BinaryOperator::Divide,
-        SyntaxKind::SlashSlash => BinaryOperator::FloorDivide,
-        SyntaxKind::Percent => BinaryOperator::Modulo,
-        SyntaxKind::EqEq => BinaryOperator::Equal,
-        SyntaxKind::BangEq => BinaryOperator::NotEqual,
-        SyntaxKind::Lt => BinaryOperator::Less,
-        SyntaxKind::LtEq => BinaryOperator::LessEqual,
-        SyntaxKind::Gt => BinaryOperator::Greater,
-        SyntaxKind::GtEq => BinaryOperator::GreaterEqual,
-        SyntaxKind::Spaceship => BinaryOperator::Compare,
-        SyntaxKind::AmpAmp => BinaryOperator::And,
-        SyntaxKind::PipePipe => BinaryOperator::Or,
-        _ => return None,
-    })
+fn binary(node: &SourceUse) -> Option<BinaryOperator> {
+    match symbol(node)?.0 {
+        CoreName::Binary(op) => Some(op),
+        _ => None,
+    }
+}
+
+/// The token at which a source symbol call is diagnosed.
+pub(super) fn symbol_span(node: &SourceUse) -> Option<Span> {
+    Some(symbol(node)?.1)
 }

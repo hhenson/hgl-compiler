@@ -7,7 +7,7 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::expressions::{ExpressionFit, takes_its_type};
 use super::fit::{is_integer_literal, not_null, nullable, open};
-use super::symbols::is_null;
+
 use super::{BOOL, Fact, Typer};
 use crate::constant::Fault;
 use crate::declared::agree;
@@ -1850,7 +1850,9 @@ pub(super) fn branch_is_null(branch: &SyntaxNode) -> bool {
             .children()
             .skip(1)
             .any(|inner| branch_is_null(&inner)),
-        _ => is_null(branch),
+        _ => {
+            takes_its_type(branch) && ungrouped(branch.clone()).kind() != SyntaxKind::ImpliedMember
+        }
     }
 }
 

@@ -1063,7 +1063,7 @@ impl<'a> Typer<'a> {
         }
         let Some(span) = call_callee(&node)
             .map(|callee| callee.span())
-            .or_else(|| symbol_span(&node))
+            .or_else(|| symbol_span(&self.operand_node(&node).retain()))
         else {
             return false;
         };
@@ -1143,7 +1143,7 @@ impl<'a> Typer<'a> {
             let designating = call_callee(&source)
                 .and_then(|callee| name_token(&callee))
                 .map(|name| name.span())
-                .or_else(|| symbol_span(&source))
+                .or_else(|| symbol_span(&self.operand_node(&source).retain()))
                 .map(|span| Location::new(self.env.file, span));
             let value = self.with_position(
                 |modes| &mut modes.designating,

@@ -5,8 +5,9 @@
 
 use std::collections::HashSet;
 
+use super::SourceUse;
+use crate::body::TokenSite;
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::arguments::Takes;
 use super::callback_evidence::CallbackEvidence;
@@ -25,12 +26,12 @@ use super::inference::{
 };
 use super::lifting::contextual_type_is_pending;
 use super::operands::generic_default;
+use super::operands::ungrouped;
 use super::requirements::cycle_reported;
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Declaration, DeclarationKind, DependentPack, OperatorRef, Program, Role};
-use crate::syntax::{child, has_token, name_token, ungrouped};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, NamedKind, Pack, Scalar,
     Signature, Type,
@@ -66,8 +67,8 @@ enum OperatorRead<'a> {
 /// has independently determined a bare callback's type (GEN-4, GEN-17).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct ReflectedCall {
-    name: SyntaxToken,
-    list: SyntaxNode,
+    name: TokenSite,
+    list: SourceUse,
     /// Generics known from the call before reading any candidate's callback.
     pub(super) found: Vec<Option<Argument>>,
     said: bool,
@@ -386,8 +387,8 @@ impl<'a> Typer<'a> {
     ///
     pub(super) fn call_operator(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         operator: OperatorRef,
         expected: Option<&Type>,
         generics: Option<&CallArguments>,
@@ -397,20 +398,18 @@ impl<'a> Typer<'a> {
             Detail::Callable(signature) => signature.result.as_ref(),
             _ => None,
         };
-        if let Some(call) =
-            self.defer_pack_call_with(&self.application(list), result, expected, |typer| {
-                typer
-                    .call_operator_with(
-                        name,
-                        list,
-                        operator,
-                        expected,
-                        generics,
-                        OperatorRead::BeforeSpread,
-                    )
-                    .0
-            })
-        {
+        if let Some(call) = self.defer_pack_call_with(list, result, expected, |typer| {
+            typer
+                .call_operator_with(
+                    name,
+                    list,
+                    operator,
+                    expected,
+                    generics,
+                    OperatorRead::BeforeSpread,
+                )
+                .0
+        }) {
             return call;
         }
         self.call_operator_with(
@@ -426,8 +425,8 @@ impl<'a> Typer<'a> {
     /// Read the named call, reusing settled argument readings in an instance.
     fn call_operator_with(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         operator: OperatorRef,
         expected: Option<&Type>,
         generics: Option<&CallArguments>,
@@ -443,7 +442,7 @@ impl<'a> Typer<'a> {
             .details
             .get(operator.declaration)
         else {
-            return self.unread_call(&self.application(list));
+            return self.unread_call(list);
         };
         // GEN-8: the generic arguments the call writes are the
         // operator's: with `operator convert<T, V>(value: V) -> T`,
@@ -455,12 +454,12 @@ impl<'a> Typer<'a> {
             fixed: written,
             faulty,
             pack,
-        }) = self.explicit_generics(&crate::body::TokenSite::of(name), public, generics)
+        }) = self.explicit_generics(name, public, generics)
         else {
-            return self.unread_call(&self.application(list));
+            return self.unread_call(list);
         };
         if faulty {
-            return self.unread_call(&self.application(list));
+            return self.unread_call(list);
         }
         // GEN-8: "A generic value parameter the call does not give takes
         // its default, when it has one. An operator's takes part in the
@@ -471,7 +470,7 @@ impl<'a> Typer<'a> {
         let mut explicit = written;
         let candidates = self.value_candidates(operator);
         if unreadable(public, &candidates) {
-            return self.unread_call(&self.application(list));
+            return self.unread_call(list);
         }
 
         // EXPR-2: "Named arguments use the selected public callable's
@@ -627,8 +626,8 @@ impl<'a> Typer<'a> {
             self.missing_configuration(
                 public,
                 &given,
-                name.text(),
-                Location::new(self.env.file, name.span()),
+                name.text.as_ref(),
+                Location::new(self.env.file, name.span),
             );
         }
         // An argument given to no parameter, or rejected itself, has
@@ -660,7 +659,7 @@ impl<'a> Typer<'a> {
             // operator in this graph has selected its instance candidate.
             let deferred = hir::DeferredOperator {
                 identity: operator,
-                list: self.at(list),
+                list: list.list_at(),
                 expected: expected.cloned(),
                 generics: generics.cloned(),
                 contextual: given
@@ -765,7 +764,7 @@ impl<'a> Typer<'a> {
             Some(unfit) => {
                 self.results
                     .diagnostics
-                    .emit(unfit.diagnostic(public, Location::new(self.env.file, name.span())));
+                    .emit(unfit.diagnostic(public, Location::new(self.env.file, name.span)));
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
             None => None,
@@ -815,7 +814,7 @@ impl<'a> Typer<'a> {
             written_generics.as_deref(),
         ) {
             given.retain(value_argument);
-            let at = Location::new(self.env.file, name.span());
+            let at = Location::new(self.env.file, name.span);
             let called = self.call_required(
                 operator,
                 result,
@@ -845,7 +844,7 @@ impl<'a> Typer<'a> {
             callback: None,
         };
         let past_requiring = self.solver.past_requiring();
-        let at = Location::new(self.env.file, name.span());
+        let at = Location::new(self.env.file, name.span);
         let cycles_before = self.solver.cycles();
         let ((mut selected, untold), function_errors) =
             self.with_call_requirements(operator, &given, &wanted, at, |typer, frame| {
@@ -867,14 +866,14 @@ impl<'a> Typer<'a> {
         // under its stated requirements": where that is for a generic
         // parameter of the declaration being read, what its `requires`
         // states settles it ([`Typer::select_per_instance`]).
-        let named = Location::new(self.env.file, name.span());
+        let named = Location::new(self.env.file, name.span);
         // GEN-16: a cycle found under this call's test is its rejection,
         // already reported at the call (`requires.cycle`): the call is
         // not judged further, and no candidate is said to be missing.
         if cycled {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
-        let written = list.parent().map_or(named, |call| self.at(&call));
+        let written = list.at();
         let provisional = (selected.len() == 1).then(|| &mut selected[0]);
         match self.select_per_instance(
             operator,
@@ -896,10 +895,9 @@ impl<'a> Typer<'a> {
             }
             Settled::Elsewhere if untold => {
                 // GEN-13: a requirement tested past [`REQUIRING`] is why.
-                if self.report_past_requiring(
-                    past_requiring,
-                    Location::new(self.env.file, name.span()),
-                ) {
+                if self
+                    .report_past_requiring(past_requiring, Location::new(self.env.file, name.span))
+                {
                     return (self.unselected(given, Form::Named), Type::Unknown);
                 }
                 // GEN-18: a formal function's unknown law is not a
@@ -911,7 +909,7 @@ impl<'a> Typer<'a> {
                     });
                 if formal_law {
                     self.results.diagnostics.emit(self.no_one_candidate(
-                        (name.text(), Location::new(self.env.file, name.span())),
+                        (name.text.as_ref(), Location::new(self.env.file, name.span)),
                         public,
                         (&given, &wanted),
                         (!candidates.is_empty(), &selected),
@@ -926,7 +924,7 @@ impl<'a> Typer<'a> {
         if self.rereads == 0 && given.iter().any(|given| given.by_place) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
-        let at = Location::new(self.env.file, name.span());
+        let at = Location::new(self.env.file, name.span);
         let nullable_place = match wanted.place {
             Some(Type::Nullable(payload))
                 if !wanted.explicit_result && self.modes.designating != Some(at) =>
@@ -957,7 +955,7 @@ impl<'a> Typer<'a> {
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
             let diagnostic = self.no_one_candidate(
-                (name.text(), at),
+                (name.text.as_ref(), at),
                 public,
                 (&given, &wanted),
                 (!candidates.is_empty(), &selected),
@@ -976,7 +974,7 @@ impl<'a> Typer<'a> {
             .filter(|_| chosen.nullable_result_fallback)
             .map(|payload| {
                 self.unresolved_operator_result(
-                    (name.text(), at),
+                    (name.text.as_ref(), at),
                     public,
                     &given,
                     explicit,
@@ -1008,7 +1006,7 @@ impl<'a> Typer<'a> {
         if let Some(unfit) = request.unfit.take() {
             self.results
                 .diagnostics
-                .emit(unfit.diagnostic(public, Location::new(self.env.file, call.name.span())));
+                .emit(unfit.diagnostic(public, Location::new(self.env.file, call.name.span)));
             return Err(());
         }
         let unit = &self.env.program.modules[operator.module];
@@ -1035,7 +1033,7 @@ impl<'a> Typer<'a> {
     fn reflected_operator_call(
         &mut self,
         (operator, public, dependent): (OperatorRef, &Signature, Option<usize>),
-        (name, list): (&SyntaxToken, &SyntaxNode),
+        (name, list): (&TokenSite, &SourceUse),
         operator_generics: &[Argument],
         given: &mut [Given],
     ) -> Result<ReflectedOperatorCall, ()> {
@@ -1075,11 +1073,7 @@ impl<'a> Typer<'a> {
         let mut resolved = match reflected {
             Ok(resolved) => resolved,
             Err(fault) => {
-                self.operator_pack_fault(
-                    (&crate::body::TokenSite::of(name), &self.application(list)),
-                    given,
-                    &fault,
-                );
+                self.operator_pack_fault((name, list), given, &fault);
                 return Err(());
             }
         };
@@ -1094,7 +1088,7 @@ impl<'a> Typer<'a> {
         ) {
             return Err(());
         }
-        let at = Location::new(self.env.file, name.span());
+        let at = Location::new(self.env.file, name.span);
         let packs = PackTypes::new(&public.generics, &resolved.packs);
         // GEN-10: an `any` on the operator declaration binds an
         // unresolved generic from the reflected packs, as one on a
@@ -1332,29 +1326,29 @@ impl<'a> Typer<'a> {
         if !ready {
             return None;
         }
-        let list = self.node_at(deferred.list)?;
         if *form != Form::Named {
-            return self.settle_logic(*form, deferred.identity, &list, arguments);
+            let node = self.operation_at(deferred.list)?.retain();
+            return self.settle_logic(*form, deferred.identity, &node, arguments);
         }
-        let parent = list.parent()?;
+        // EXPR-2: a deferred named call records the list, even for ().
+        let site = self.site_at(deferred.list)?;
+        let origin = self.env.tree().store.origin(site).application?;
+        let list = self
+            .env
+            .program
+            .at_site(crate::body::Site { origin, ..site })?
+            .retain()
+            .construction();
         let callable = if deferred.captured {
-            Some(
-                self.dispatch_node(
-                    &super::calls::arguments_of(&self.application(&list))
-                        .into_iter()
-                        .next()?
-                        .1,
-                ),
-            )
+            Some(super::calls::arguments_of(&list).into_iter().next()?.1)
         } else {
             None
         };
-        let named = match &callable {
-            Some(callable) => callable.clone(),
-            None if parent.kind() == SyntaxKind::TypedConstructor => parent,
-            None => parent.children().next()?,
-        };
-        let name = name_token(&named)?;
+        let named = callable
+            .clone()
+            .or_else(|| list.callee())
+            .unwrap_or_else(|| list.clone());
+        let name = named.name()?;
         let map: Vec<_> = self
             .env
             .instance()
@@ -1376,7 +1370,7 @@ impl<'a> Typer<'a> {
         self.index_instance_locals();
         let selected = self.with_position(
             |modes| &mut modes.callable,
-            callable.as_ref().map(|node| self.written_site(node)),
+            callable.as_ref().map(|node| node.site()),
             |typer| {
                 typer.call_operator_with(
                     &name,
@@ -1485,7 +1479,7 @@ impl<'a> Typer<'a> {
                         explicit: None,
                         retried: false,
                     },
-                    None => self.give(key.clone(), self.dispatch_node(node)),
+                    None => self.give(key.clone(), node.clone()),
                 }
             }));
             self.take_back(mark, false);
@@ -1527,8 +1521,7 @@ impl<'a> Typer<'a> {
                     key.public_parameter(public) == Some(slot)
                         && ready.is_none()
                         && node.ungrouped().reference()
-                        && !(candidate_evidence
-                            && self.uses_callback_evidence(&self.dispatch_node(node)))
+                        && !(candidate_evidence && self.uses_callback_evidence(node))
                 })
             })
             .map_or_else(Vec::new, |slot| {
@@ -1554,7 +1547,7 @@ impl<'a> Typer<'a> {
                     matches!(ty, Type::Function(template) if template.named_pack.is_none())
                 };
                 let candidate_callback = || {
-                    let node = ungrouped(self.dispatch_node(&node));
+                    let node = ungrouped(node.clone());
                     if !self.is_static_callback(&node) {
                         return false;
                     }
@@ -1576,7 +1569,7 @@ impl<'a> Typer<'a> {
                         // FN-17: a reflected anonymous input takes its
                         // written type where the template gives none.
                         matches!(ty, Type::Function(template)
-                            if node.kind() == SyntaxKind::FnExpr || template.named_pack.is_none())
+                            if node.lambda() || template.named_pack.is_none())
                     })
                 };
                 // A reflected pack needs its public reading to establish
@@ -1584,7 +1577,7 @@ impl<'a> Typer<'a> {
                 let dependent_callback = (candidate_evidence
                     && dependent_function
                     && ready.is_none()
-                    && self.uses_callback_evidence(&self.dispatch_node(&node)))
+                    && self.uses_callback_evidence(&node))
                 .then(|| match substitute_within(public_type?, &map) {
                     Type::Function(template) => Some(Box::new(DependentCallback {
                         template: *template,
@@ -1713,7 +1706,7 @@ impl<'a> Typer<'a> {
                         retried: false,
                     }
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
-                    self.give_in(key, self.dispatch_node(&node), Some(schema))
+                    self.give_in(key, node.clone(), Some(schema))
                 } else if dependent_positions.contains(&position)
                     && self.named_function(&node).is_some()
                 {
@@ -1732,7 +1725,7 @@ impl<'a> Typer<'a> {
                         retried: false,
                     }
                 } else {
-                    self.give(key, self.dispatch_node(&node))
+                    self.give(key, node.clone())
                 }
             })
             .collect()
@@ -1740,30 +1733,20 @@ impl<'a> Typer<'a> {
 
     /// GEN-3 and FN-17: the enclosing declaration's memberships can
     /// complete an operator or a bare generic function.
-    fn uses_callback_evidence(&self, node: &SyntaxNode) -> bool {
+    fn uses_callback_evidence(&self, node: &SourceUse) -> bool {
         let node = ungrouped(node.clone());
-        if !matches!(
-            node.kind(),
-            SyntaxKind::NameExpr | SyntaxKind::FunctionReference
-        ) || self.local_of(&node).is_some()
-        {
+        let bare = node.is_name();
+        if !(bare || node.reference()) || self.source_local(&node).is_some() {
             return false;
         }
-        let Some(name) = name_token(&node) else {
-            return false;
-        };
-        let bare = node.kind() == SyntaxKind::NameExpr;
         let written = if bare {
             0
         } else {
-            let start = child(&node, SyntaxKind::QualifiedName)
-                .map_or(name.span().start, |qualified| qualified.span().start);
             self.env
-                .calls
-                .get(&(self.env.file, start))
+                .call_of(node.owner, node.used)
                 .map_or(0, |call| call.arguments.len())
         };
-        self.declarations(&name)
+        self.named_declarations(&node)
             .is_some_and(|(module, declarations)| {
                 let unit = &self.env.program.modules[module];
                 declarations.iter().any(|&index| {
@@ -1777,21 +1760,17 @@ impl<'a> Typer<'a> {
 
     /// FN-17: a candidate can give an ungrouped static callback its template
     /// when the operator's public slot supplies no function type.
-    fn is_static_callback(&self, node: &SyntaxNode) -> bool {
-        if node.kind() == SyntaxKind::FnExpr {
+    fn is_static_callback(&self, node: &SourceUse) -> bool {
+        if node.lambda() {
             return true;
         }
-        if !matches!(
-            node.kind(),
-            SyntaxKind::NameExpr | SyntaxKind::FunctionReference
-        ) {
+        if !(node.is_name() || node.reference()) {
             return false;
         }
-        if let Some(local) = self.local_of(node) {
+        if let Some(local) = self.source_local(node) {
             return matches!(self.flow.locals[local].ty, Type::Function(_));
         }
-        name_token(node)
-            .and_then(|name| self.declarations(&name))
+        self.named_declarations(node)
             .is_some_and(|(module, declarations)| {
                 declarations.iter().any(|&index| {
                     let kind = self.env.program.modules[module].declarations[index].kind;
@@ -1814,7 +1793,7 @@ impl<'a> Typer<'a> {
         if let Some((literal, types)) = &chosen.ambiguous_literal {
             let listed: Vec<_> = types.iter().map(|ty| format!("`{ty}`")).collect();
             let text = self
-                .node_at(*literal)
+                .source_at(*literal)
                 .map(|node| node.text().to_string())
                 .unwrap_or_default();
             return Some(
@@ -2040,12 +2019,13 @@ impl<'a> Typer<'a> {
         else {
             return None;
         };
-        let abstract_parent = has_token(
-            program.modules[*module].declarations[*declaration]
-                .syntax
-                .syntax_node(),
-            SyntaxKind::KwAbstract,
-        );
+        let owner = program.modules[*module].declarations[*declaration].typing_owner();
+        let abstract_parent = program
+            .typing_tree()
+            .store
+            .owner(owner)
+            .declaration
+            .abstract_struct;
         (abstract_parent && !agree(child, parent) && self.inherits(child, parent))
             .then(|| asked.clone())
     }
@@ -2061,26 +2041,22 @@ impl<'a> Typer<'a> {
 
     /// One argument of an operator's call, read with nothing expected
     /// of it: what it reports itself is reported here, once.
-    pub(super) fn give(&mut self, key: Key, node: SyntaxNode) -> Given {
+    pub(super) fn give(&mut self, key: Key, node: SourceUse) -> Given {
         self.give_in(key, node, None)
     }
 
     /// True when `node` is a call named for an operator, not for a
     /// callback parameter or a function, whose result is its own to
     /// resolve.
-    fn calls_operator(&self, node: &SyntaxNode) -> bool {
+    fn calls_operator(&self, node: &SourceUse) -> bool {
         let node = ungrouped(node.clone());
-        if node.kind() != SyntaxKind::CallExpr {
-            return false;
-        }
-        let Some(callee) = node.children().next() else {
+        let Some(callee) = node.callee() else {
             return false;
         };
-        if callee.kind() != SyntaxKind::NameExpr || self.local_of(&callee).is_some() {
+        if !callee.is_name() || self.source_local(&callee).is_some() {
             return false;
         }
-        name_token(&callee)
-            .and_then(|name| self.declarations(&name))
+        self.named_declarations(&callee)
             .is_some_and(|(module, declarations)| {
                 declarations.iter().all(|&index| {
                     self.env.program.modules[module].declarations[index].kind
@@ -2089,12 +2065,16 @@ impl<'a> Typer<'a> {
             })
     }
 
-    fn give_in(&mut self, key: Key, node: SyntaxNode, schema: Option<&Type>) -> Given {
-        let mut by_place = typed_by_place(&self.operand_node(&node).retain());
+    fn give_in(&mut self, key: Key, node: SourceUse, schema: Option<&Type>) -> Given {
+        let mut by_place = typed_by_place(&node.clone());
         let mark = self.mark();
         let value = match schema {
-            Some(schema) => self.expression_for_input_pattern(&node, schema),
-            None => self.expression(&node, Some(&Type::Unknown)),
+            Some(schema) => self.literal_use(
+                node.view(),
+                schema,
+                super::expressions::ExpressionFit::InputPattern,
+            ),
+            None => self.read_source(&node, Some(&Type::Unknown)),
         };
         // GEN-2, GEN-5: a nested call whose result nothing but its place
         // says, and which reported nothing, is read as the type the
@@ -2127,7 +2107,7 @@ impl<'a> Typer<'a> {
             value,
             explicit: schema.cloned(),
             retried,
-            node: self.operand_node(&node).retain(),
+            node: node.clone(),
         }
     }
 
@@ -2203,7 +2183,11 @@ impl<'a> Typer<'a> {
                 }
             } else {
                 let value = if argument.retried {
-                    self.expression_for_input_pattern(&self.dispatch_node(&argument.node), &ty)
+                    self.literal_use(
+                        argument.node.view(),
+                        &ty,
+                        super::expressions::ExpressionFit::InputPattern,
+                    )
                 } else {
                     argument.value.clone()
                 };
@@ -2250,8 +2234,8 @@ impl<'a> Typer<'a> {
     /// the arguments do not fit is not admitted (GEN-6).
     fn operator_arguments(
         &mut self,
-        callee: &SyntaxToken,
-        list: &SyntaxNode,
+        callee: &TokenSite,
+        list: &SourceUse,
         (public, dependent): (&Signature, Option<usize>),
         options: &OperatorOptions<'_>,
         written_pack: Option<&hir::TypePackArgument>,
@@ -2272,10 +2256,10 @@ impl<'a> Typer<'a> {
         let spreads = if before_spread {
             Vec::new()
         } else {
-            self.forwarded_arguments(&self.application(list))
+            self.forwarded_arguments(list)
         };
         let explicit = self
-            .call_entries(&self.application(list))
+            .call_entries(list)
             .into_iter()
             .map(|(brace, name, node)| (brace, name, node, None));
         let expanded = spreads
@@ -2309,7 +2293,10 @@ impl<'a> Typer<'a> {
                                 Category::Type,
                                 codes::ARGUMENT_UNEXPECTED,
                                 at,
-                                format!("`{}` takes no positional argument here", callee.text()),
+                                format!(
+                                    "`{}` takes no positional argument here",
+                                    callee.text.as_ref()
+                                ),
                                 "FN-19",
                             ));
                         }
@@ -2341,7 +2328,10 @@ impl<'a> Typer<'a> {
                             Category::Type,
                             codes::ARGUMENT_UNEXPECTED,
                             at,
-                            format!("`{}` takes no positional argument here", callee.text()),
+                            format!(
+                                "`{}` takes no positional argument here",
+                                callee.text.as_ref()
+                            ),
                             "FN-18",
                         ));
                     }
@@ -2378,7 +2368,7 @@ impl<'a> Typer<'a> {
                         Category::Name,
                         codes::ARGUMENT_UNKNOWN,
                         at,
-                        format!("`{}` has no parameter `{text}`", callee.text()),
+                        format!("`{}` has no parameter `{text}`", callee.text.as_ref()),
                         if brace || options.configuration.contains(text) {
                             "FN-18"
                         } else {
@@ -2410,11 +2400,7 @@ impl<'a> Typer<'a> {
                 && let Key::Generic(name) = &key
             {
                 if !duplicate {
-                    self.report_forwarded_generic_value(
-                        &crate::body::TokenSite::of(callee),
-                        name,
-                        at,
-                    );
+                    self.report_forwarded_generic_value(callee, name, at);
                 }
                 continue;
             }
@@ -2445,7 +2431,7 @@ impl<'a> Typer<'a> {
                 None => continue,
             };
             let bounds = pack_bounds(parameter, &public.generics, written_pack);
-            self.check_pack_count(&self.application(list), &parameter.name, bounds, captured);
+            self.check_pack_count(list, &parameter.name, bounds, captured);
         }
         arguments
     }
@@ -2575,7 +2561,11 @@ impl<'a> Typer<'a> {
                     if let Some(schema) = &given.explicit
                         && super::braces::contains_braced_literal(given.node.view())
                     {
-                        self.expression_for_input_pattern(&self.dispatch_node(&given.node), schema)
+                        self.literal_use(
+                            given.node.view(),
+                            schema,
+                            super::expressions::ExpressionFit::InputPattern,
+                        )
                     } else {
                         self.read_source(&given.node, Some(&Type::Unknown))
                     }
@@ -2683,12 +2673,13 @@ impl Typer<'_> {
             // types from the dictionary candidate, even though without that
             // context its provisional reading is an ordinary list of tuples.
             _ if matches!(store.value.kind, ExprKind::Pairs(_)) || {
-                let node = ungrouped(self.dispatch_node(&store.node));
-                node.kind() == SyntaxKind::SequenceExpr
+                let node = ungrouped(store.node.clone());
+                node.sequence()
                     && node
-                        .children()
+                        .view()
+                        .entries()
                         .next()
-                        .is_some_and(|entry| entry.kind() == SyntaxKind::SequencePair)
+                        .is_some_and(|entry| entry.pair())
             } =>
             {
                 None

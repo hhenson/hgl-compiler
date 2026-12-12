@@ -317,18 +317,6 @@ pub(crate) fn literal(token: &SyntaxToken) -> Option<(crate::hir::Value, crate::
     crate::constant::literal(&literal_atom(token)?)
 }
 
-/// True when `node` is the integer literal 2^63 (LEX-7), which only a
-/// minus before it makes an `i64`.
-pub(crate) fn is_least_magnitude(node: &SyntaxNode) -> bool {
-    node.kind() == SyntaxKind::Literal
-        && tokens(node).next().is_some_and(|token| {
-            // A literal the lexer rejected has been reported there.
-            token.kind() == SyntaxKind::Int
-                && hgl_lexer::literal::decode_integer(token.text())
-                    == Ok(hgl_lexer::literal::MAX_INTEGER_MAGNITUDE)
-        })
-}
-
 // ---- Written types, for the readers of the parser's tree ----
 //
 // The type reader (`crate::read`) reads the body tree (slice 4, #1440).

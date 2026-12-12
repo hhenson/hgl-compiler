@@ -64,13 +64,6 @@ impl<'a> Typer<'a> {
         self.expression_with_fit(node, expected, value_use, ExpressionFit::Value)
     }
 
-    /// Check a public operator input pattern through its written literal
-    /// parts and through block and branch values. The candidate still
-    /// reads the operand in its own context.
-    pub(super) fn expression_for_input_pattern(&mut self, node: &SyntaxNode, ty: &Type) -> Expr {
-        self.read_literal_part(node, ty, ExpressionFit::InputPattern)
-    }
-
     pub(super) fn expression_with_fit(
         &mut self,
         node: &SyntaxNode,
@@ -238,8 +231,8 @@ impl<'a> Typer<'a> {
             SyntaxKind::PackKeyMembership => {
                 self.pack_key_membership(&self.operand_node(node).retain())
             }
-            SyntaxKind::UnaryExpr => self.unary(node, expected),
-            SyntaxKind::BinaryExpr => self.binary(node, expected),
+            SyntaxKind::UnaryExpr => self.unary(&self.operand_node(node).retain(), expected),
+            SyntaxKind::BinaryExpr => self.binary(&self.operand_node(node).retain(), expected),
             SyntaxKind::CallExpr => self.call(
                 &self.operand_node(node).retain(),
                 expected,
