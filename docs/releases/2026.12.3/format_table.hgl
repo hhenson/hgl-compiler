@@ -1,0 +1,13 @@
+module notes.format_table
+
+const FORMATS: dict<str, str> = ["price": "{:.2f}", "id": "#{:x}"]
+
+const fn price(value: f64) -> str => format(FORMATS["price"], value)
+
+const fn shown(const formats: dict<str, str>, value: i64) -> str => format(formats["id"], value)
+
+test a_pattern_comes_from_a_constant_dictionary {
+    assert price(12.5) == "12.50"
+    assert shown(FORMATS, 255) == "#ff"
+    assert shown(["id": "{}"], 255) == "255"
+}

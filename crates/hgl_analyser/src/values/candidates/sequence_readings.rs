@@ -361,7 +361,7 @@ impl<'a> Typer<'a> {
         if let [chosen] = selected.as_mut_slice()
             && !pending
             && !crate::syntax::suppresses_warning(
-                &self.env.declaration.syntax,
+                self.env.declaration.syntax.syntax_node(),
                 codes::OPERATOR_SEQUENCE_READING,
             )
         {

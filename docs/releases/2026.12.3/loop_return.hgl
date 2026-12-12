@@ -1,0 +1,18 @@
+module notes.loop_return
+
+enum Side { buy, sell }
+
+fn first_level(limit: i64, levels: list<i64, 3>, side: Side) -> i64 {
+    for level in levels {
+        if level >= limit { return level }
+    }
+    switch side {
+        case .buy: return limit
+        case .sell: return -limit
+    }
+}
+
+test the_first_level_at_the_limit_is_returned {
+    assert eval first_level(limit: [12, 25, 40], levels: [[10, 20, 30], _, _], side: [.buy, .buy, .sell])
+        == [20, 30, -40]
+}

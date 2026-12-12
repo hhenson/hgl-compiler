@@ -141,7 +141,7 @@ impl<'a> Typer<'a> {
             return self.unread_call(list);
         };
         let before = self.results.diagnostics.len();
-        if has_token(&declared.syntax, SyntaxKind::KwAbstract) {
+        if has_token(declared.syntax.syntax_node(), SyntaxKind::KwAbstract) {
             self.results.diagnostics.emit(
                 error(
                     Category::Type,

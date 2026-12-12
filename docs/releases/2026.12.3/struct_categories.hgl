@@ -1,0 +1,24 @@
+module notes.struct_categories
+
+abstract struct Leg {}
+
+struct Fixed : Leg {
+    rate: f64
+}
+
+struct Floating : Leg {
+    spread: f64
+}
+
+operator kind<T>(value: T) -> str
+
+impl const fn kind<T>(value: T) -> str requires T in abstract struct => "any leg"
+
+impl const fn kind<T>(value: T) -> str requires T in struct => "one leg"
+
+const fn described(leg: Leg) -> str => kind(leg)
+
+test the_static_type_decides_the_category {
+    assert kind(Fixed(rate: 1.5)) == "one leg"
+    assert described(Floating(spread: 0.25)) == "any leg"
+}

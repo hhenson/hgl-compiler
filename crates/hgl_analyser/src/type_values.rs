@@ -72,6 +72,7 @@ pub(crate) fn has_instance_query(program: &Program, declaration: (usize, usize))
         Detail::Callable(signature) if !signature.generics.is_empty()
     ) && program.modules[declaration.0].declarations[declaration.1]
         .syntax
+        .syntax_node()
         .descendants()
         .any(|node| node.kind() == SyntaxKind::TypeOfExpr)
 }
@@ -184,7 +185,7 @@ fn declaration_deltas(
 ) -> impl Iterator<Item = &crate::types::DeltaInput> {
     let unit = &program.modules[module];
     let declared = &unit.declarations[declaration];
-    let span = declared.syntax.span();
+    let span = declared.syntax.syntax_node().span();
     unit.delta_inputs.iter().filter(move |input| {
         input.at.file == declared.at.file
             && span.start <= input.at.span.start

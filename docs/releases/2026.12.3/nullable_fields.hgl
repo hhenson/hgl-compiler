@@ -1,0 +1,31 @@
+module notes.nullable_fields
+
+enum Side { buy, sell }
+
+struct Order {
+    quantity: i64
+    limit: i64?
+    side: Side?
+}
+
+struct Ticket {
+    id: i64
+    order: Order
+    note: str?
+}
+
+fn limit_or_market(order: Order?) -> i64 {
+    when order != null {
+        if order.limit != null { return order.limit }
+        return -1
+    }
+}
+
+fn held(ticket: Ticket?) -> Ticket? => ticket
+
+test a_nullable_struct_holds_optional_and_nested_fields {
+    assert eval limit_or_market(order: [Order(quantity: 4, limit: 7, side: Side.buy), null, Order(quantity: 6, limit: null, side: null)])
+        == [7, _, -1]
+    assert eval held(ticket: [Ticket(id: 1, order: Order(quantity: 4, limit: 7, side: Side.buy), note: "x"), null])
+        == [Ticket(id: 1, order: Order(quantity: 4, limit: 7, side: Side.buy), note: "x"), null]
+}

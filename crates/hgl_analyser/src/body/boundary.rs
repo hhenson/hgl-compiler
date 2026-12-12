@@ -6,11 +6,19 @@
 //! name the parser's syntax types, use rowan, the parser's AST or its
 //! tokens, or reach them through a renamed import, the analyser's shared
 //! syntax helpers (`crate::syntax`, which hold the node readers the
-//! unconverted passes share), a record's syntax handle or the bridge's
-//! readers. It may attach a handle to a record it makes
-//! (`Bridge::handle`) for the readers not yet converted; it never reads
-//! one. Slice 7 (#1443) makes the list every Rust file of the analyser
-//! but this module's builder.
+//! unconverted passes share), a record's syntax handle, the bridge's
+//! readers or a parsed file, whose root is the parser's tree. It may
+//! attach a handle to a record it makes (`Bridge::handle`) for the
+//! readers not yet converted; it never reads one. The compiler holds it
+//! to that, not this list alone (#1554): the bridge gives an opaque
+//! `ParseHandle`, which converts into nothing and whose one reader,
+//! `syntax_node`, is a forbidden token ([`FORBIDDEN_TOKENS`]) however it
+//! is called; every record of the program
+//! keeps the handle itself, so no record field gives a pass a node by
+//! inference; the bridge's tables are private to the builder module; and
+//! a written token's kind is private to it, read through its `is_*`
+//! questions. Slice 7 (#1443) makes the list every Rust file of the
+//! analyser but this module's builder.
 //!
 //! A converted reader selects on the term and its head, and reads the
 //! written form only for a rule that judges it (body-tree design, rule 7;
@@ -63,9 +71,11 @@ pub(crate) const CONVERTED: &[&str] = &[
 /// form there (the design's "Rule and origin evidence" column). Every
 /// converted file has a row, and every row is a converted file. The
 /// counts of slices 2 to 4 were set on main `a416baf4`, and family 1's
-/// when #1546 landed, both before the rule. #1558 lowers those of
-/// `phases.rs`, `forms.rs`, `read.rs` and `read/forms.rs`, and #1041
-/// replaces `constant.rs`.
+/// when #1546 landed, both before the rule. #1558 lowered those of
+/// `phases.rs`, `forms.rs`, `read.rs` and `read/forms.rs`, and with them
+/// the rows of the `read/` files that asked `read.rs` what held a node.
+/// Each read that stays in those files names, in a comment, the rule that
+/// judges the written form. #1041 replaces `constant.rs`.
 pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 2 (#1438).
     ("assemble.rs", 1),
@@ -74,18 +84,18 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("documentation.rs", 1),
     ("resolve.rs", 37),
     // Slice 3 (#1439).
-    ("forms.rs", 12),
-    ("phases.rs", 50),
+    ("forms.rs", 1),
+    ("phases.rs", 3),
     ("laws.rs", 11),
     ("signatures.rs", 7),
     ("signatures/native.rs", 2),
     // Slice 4 (#1440).
-    ("read.rs", 31),
-    ("read/applications.rs", 15),
+    ("read.rs", 18),
+    ("read/applications.rs", 11),
     ("read/declarations.rs", 9),
-    ("read/forms.rs", 44),
-    ("read/packs.rs", 8),
-    ("read/scan.rs", 33),
+    ("read/forms.rs", 8),
+    ("read/packs.rs", 6),
+    ("read/scan.rs", 23),
     ("types.rs", 0),
     ("constant.rs", 48),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
@@ -98,8 +108,10 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
 const WRITTEN_FORM: &str = "WrittenForm";
 
 /// What a converted file's code may not write: the parser's syntax types
-/// and AST, rowan, the shared syntax helpers, a record's syntax handle
-/// and the bridge's readers.
+/// and AST, rowan, the shared syntax helpers, a record's syntax handle,
+/// the bridge's readers and a parsed file, whose `root` is a node: a pass
+/// takes what it needs of one, as `declare` takes the omitted spans
+/// (#1554).
 const FORBIDDEN: &[&str] = &[
     "SyntaxNode",
     "SyntaxKind",
@@ -112,20 +124,31 @@ const FORBIDDEN: &[&str] = &[
     "crate::syntax",
     "syntax::",
     ".syntax",
+    "bridge.files",
+    "bridge.owners",
+    "ParsedFile",
+];
+
+/// The names a converted file's code may not write at all, matched on
+/// its tokens as Rust lexes them (`proc-macro2`): the parse handle's
+/// reader and the outside accessors of the same name, the bridge's
+/// readers, and the node readers of `values/mixed.rs` (#1554). A method
+/// call, a path call (`Typer::written_node(self, site)`), a raw
+/// identifier, and spaces or line breaks around the name are all found;
+/// a comment or a string is not.
+const FORBIDDEN_TOKENS: &[&str] = &[
     "syntax_node",
-    ".node(",
-    ".site_of(",
-    ".site_in_file(",
+    "node_of_site",
     "locate_node",
     "locate_site",
     "node_of_use",
-    ".written_node(",
-    ".written_site(",
-    ".node_at(",
-    ".syntax_of(",
-    ".use_of(",
-    "bridge.files",
-    "bridge.owners",
+    "site_of",
+    "site_in_file",
+    "use_of",
+    "written_node",
+    "written_site",
+    "node_at",
+    "syntax_of",
 ];
 
 /// The one use of the parser a converted file may make: its reader of a
@@ -488,10 +511,11 @@ fn outside_builder(root: &std::path::Path) -> Vec<String> {
     files
 }
 
-/// The forbidden words of one file's code, with their line numbers.
-/// Comments are left out: a comment may name what the code does not use.
+/// The forbidden words and tokens of one file's code, with their line
+/// numbers. Comments are left out: a comment may name what the code does
+/// not use.
 fn violations(text: &str) -> Vec<(usize, &'static str)> {
-    let mut found = Vec::new();
+    let mut found = forbidden_tokens(text);
     for (number, line) in text.lines().enumerate() {
         let code = code(line);
         if ALLOWED.contains(&code) {
@@ -503,7 +527,20 @@ fn violations(text: &str) -> Vec<(usize, &'static str)> {
             }
         }
     }
+    found.sort();
     found
+}
+
+/// The [`FORBIDDEN_TOKENS`] of one file's code, with their line numbers.
+fn forbidden_tokens(text: &str) -> Vec<(usize, &'static str)> {
+    tokens(text)
+        .iter()
+        .filter_map(|token| {
+            let name = token.text.strip_prefix("r#").unwrap_or(&token.text);
+            let word = FORBIDDEN_TOKENS.iter().find(|word| **word == name)?;
+            Some((token.line, *word))
+        })
+        .collect()
 }
 
 /// True when `word` stands in `code` and is not part of a longer name.
@@ -820,8 +857,85 @@ mod tests {
         );
         assert_eq!(
             violations("let used = tree.bridge.use_of(owner, &node);"),
-            [(1, ".use_of(")]
+            [(1, "use_of")]
         );
+        // The bridge's and the mixed typer's node readers are found as
+        // tokens, called as methods or by path, across spaces and lines
+        // (#1554 review).
+        assert_eq!(
+            violations(
+                "let site = crate::body::Site { owner, origin: store.owner(owner).at };\n\
+                 let node = Bridge::node_of_site(bridge, site).unwrap();"
+            ),
+            [(2, "node_of_site")]
+        );
+        assert_eq!(
+            violations("let node = bridge\n    .node_of_site\n    (site);"),
+            [(2, "node_of_site")]
+        );
+        assert_eq!(
+            violations("let node = Typer::written_node(self, site);"),
+            [(1, "written_node")]
+        );
+        assert_eq!(
+            violations("let node = self . node_at (at);"),
+            [(1, "node_at")]
+        );
+        assert_eq!(
+            violations("let at = <Typer<'_>>::syntax_of(self, expression);"),
+            [(1, "syntax_of")]
+        );
+        assert_eq!(
+            violations("fn declare(inputs: &[crate::ParsedFile]) {}"),
+            [(1, "ParsedFile")]
+        );
+        // A handle taken from a record, by index or by a pattern, opens
+        // only through `syntax_node`, which is found however it is called
+        // (#1554 review).
+        let reader = "syntax_node";
+        assert_eq!(
+            violations("let node = entries.pop().unwrap().1.syntax_node();"),
+            [(1, reader)]
+        );
+        assert_eq!(
+            violations(
+                "let Declaration { syntax: handle, .. } = d;\nhandle.syntax_node().descendants();"
+            ),
+            [(2, reader)]
+        );
+        assert_eq!(
+            violations(
+                "let node = crate::body::ParseHandle::syntax_node(&module.instantiations[0].1);"
+            ),
+            [(1, reader)]
+        );
+        assert_eq!(
+            violations("let node = ParseHandle::<SourceFile>::syntax_node(&file.syntax);"),
+            [(1, ".syntax"), (1, reader)]
+        );
+        assert_eq!(
+            violations("let node = handle.syntax_node ();"),
+            [(1, reader)]
+        );
+        assert_eq!(
+            violations("let node = handle\n    .syntax_node\n    ();"),
+            [(2, reader)]
+        );
+        assert_eq!(
+            violations("let node = handle.r#syntax_node();"),
+            [(1, reader)]
+        );
+        assert_eq!(
+            violations("let open = ParseHandle::syntax_node;\nlet node = open(&h);"),
+            [(1, reader)]
+        );
+        // The line check reads up to the first `//`, even one in a
+        // string; the token check reads the whole line.
+        assert_eq!(
+            violations("let url = \"a//b\"; let node = handle.syntax_node();"),
+            [(1, reader)]
+        );
+        assert!(violations("let s = \"syntax_node\"; /* syntax_node */").is_empty());
         assert!(violations("let syntax_free = MySyntaxNodes;").is_empty());
         assert!(violations("// SyntaxNode in a comment").is_empty());
         assert!(violations("use hgl_parser::documentation::Comment;").is_empty());

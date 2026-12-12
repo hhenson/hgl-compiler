@@ -1,0 +1,45 @@
+module notes.window_fields
+
+struct Book {
+    last: i64
+    prices: rolling_window<i64, 3>
+}
+
+fn book(price: i64) -> Book {
+    when modified(price) { return delta<Book>(last: price, prices: price) }
+}
+
+fn held(book: Book) -> list<i64> {
+    when modified(book) {
+        if all_valid(book.prices) { return book.prices }
+    }
+}
+
+fn recent(price: i64) -> list<i64> => held(book(price))
+
+struct Window<T, N> {
+    values: rolling_window<T, N>
+}
+
+struct Desk {
+    trades: Window<i64, 2>
+}
+
+fn desk(size: i64) -> Desk {
+    when modified(size) {
+        return delta<Desk>(trades: delta<Window<i64, 2>>(values: size))
+    }
+}
+
+fn traded(desk: Desk) -> list<i64> {
+    when modified(desk) {
+        if all_valid(desk.trades.values) { return desk.trades.values }
+    }
+}
+
+fn recent_trades(size: i64) -> list<i64> => traded(desk(size))
+
+test a_struct_field_is_a_window {
+    assert eval recent(price: [1, 2, 3, 4]) == [_, _, [1, 2, 3], [2, 3, 4]]
+    assert eval recent_trades(size: [5, 6, 7]) == [_, [5, 6], [6, 7]]
+}

@@ -13,8 +13,9 @@
 use std::cell::RefCell;
 
 use hgl_diagnostics::{Diagnostics, Location, Severity};
-use hgl_parser::{HasSpan, SyntaxNode};
+use hgl_parser::HasSpan;
 
+use crate::body::ParseHandle;
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::{Declaration, DeclarationKind, Module, OperatorRef, Program};
@@ -128,22 +129,21 @@ fn has_error_in(diagnostics: &Diagnostics, at: Location) -> bool {
     })
 }
 
-/// Finds the owning file index, `InstantiateDecl` syntax node and owner
+/// Finds the owning file index, `InstantiateDecl` parse handle and owner
 /// for `at`.
 pub(super) fn instantiation_syntax(
     module: &Module,
     at: Location,
-) -> Option<(usize, SyntaxNode, crate::body::OwnerId)> {
+) -> Option<(usize, ParseHandle, crate::body::OwnerId)> {
     module
         .instantiations
         .iter()
         .zip(&module.instantiation_owners)
-        .find_map(|((file_index, node), owner)| {
+        .find_map(|((file_index, handle), owner)| {
             let file = module.files.get(*file_index)?.file;
-            (file == at.file
-                && node.span().start <= at.span.start
-                && at.span.end <= node.span().end)
-                .then(|| (*file_index, node.clone(), *owner))
+            let span = handle.syntax_node().span();
+            (file == at.file && span.start <= at.span.start && at.span.end <= span.end)
+                .then(|| (*file_index, handle.clone(), *owner))
         })
 }
 
@@ -519,7 +519,7 @@ fn bind_candidate_generics(
         let GenericKind::Value(declared) = &generic.kind else {
             continue;
         };
-        let Some(default) = generic_default(&candidate.syntax, generic) else {
+        let Some(default) = generic_default(candidate.syntax.syntax_node(), generic) else {
             continue;
         };
         if crate::syntax::law_predicate(typer.env.program, &default).is_some() {

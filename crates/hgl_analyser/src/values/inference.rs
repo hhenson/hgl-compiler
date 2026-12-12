@@ -589,7 +589,7 @@ impl<'a> Typer<'a> {
             let GenericKind::Value(declared) = &generic.kind else {
                 continue;
             };
-            let Some(default) = generic_default(&declaration.syntax, generic) else {
+            let Some(default) = generic_default(declaration.syntax.syntax_node(), generic) else {
                 continue;
             };
             // GEN-18 is evaluated against the static function argument

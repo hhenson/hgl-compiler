@@ -279,7 +279,7 @@ impl Typer<'_> {
     /// Select the owning statement, including the surrounding control flow
     /// when a branch or iteration can depend on the same callback.
     fn report_scope(&self, at: Location) -> SyntaxNode {
-        let root = &self.env.declaration.syntax;
+        let root = self.env.declaration.syntax.syntax_node();
         if self.env.file == at.file {
             for node in root.descendants() {
                 if matches!(
