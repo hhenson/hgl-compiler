@@ -5390,15 +5390,31 @@ fn missing_requirement_result_leaves_the_call_unproven() {
     );
 }
 
-/// GEN-10: a recovered second entry still counts against view arity.
+/// GEN-3: when recovery leaves only the right operand, it is the first
+/// written test and may settle the connective on its own.
 #[test]
-fn pack_view_requires_one_written_entry() {
+fn recovered_disjunction_can_accept_a_resolved_pack() {
     let checked = common::check_broken(&[(
         "m.hgl",
         concat!(
             "module m\n",
-            "const fn checked<...Ts>(xs: ...Ts) -> bool requires each U in types(Ts,,) { U == i64 } => true\n",
-            "const fn caller() -> bool => checked(1)\n",
+            "const fn checked<T, ...Ts>(x: T, xs: ...Ts) -> bool requires || T in {i64} => true\n",
+            "const fn caller() -> bool => checked(1, true)\n",
+        ),
+    )]);
+    assert_eq!(checked.front_end_errors, 1);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3: a false surviving operand settles a recovered conjunction.
+#[test]
+fn recovered_conjunction_can_reject_a_call() {
+    let checked = common::check_broken(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn checked<T>(x: T) -> bool requires && T in {i64} => true\n",
+            "const fn caller() -> bool => checked(1.5)\n",
         ),
     )]);
     assert_eq!(checked.front_end_errors, 1);
@@ -5408,4 +5424,23 @@ fn pack_view_requires_one_written_entry() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-10: only recovery inside the argument list changes view arity.
+#[test]
+fn pack_view_requires_one_written_entry() {
+    let unmet = ["m.hgl:3:30 constraint/requires.unmet GEN-3"];
+    for (view, expected) in [
+        ("types(Ts,,)", unmet.as_slice()),
+        ("(types{unused: 0,,}(Ts))", NONE.as_slice()),
+    ] {
+        let text = format!(
+            "module m\n\
+             const fn checked<...Ts>(xs: ...Ts) -> bool requires each U in {view} {{ U == i64 }} => true\n\
+             const fn caller() -> bool => checked(1)\n"
+        );
+        let checked = common::check_broken(&[("m.hgl", &text)]);
+        assert_eq!(checked.front_end_errors, 1, "{view}");
+        assert_eq!(checked.summary(), expected, "{view}: {}", checked.report);
+    }
 }

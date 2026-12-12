@@ -6403,12 +6403,17 @@ fn holds_with_packs(
             if let Some((left, categories)) = category_disjunction(node) {
                 return category_membership(&left, categories, of, scope, keys);
             }
-            let left = holds_with_packs(&node.operand(Operand::Left)?, of, scope, keys);
+            // Recovery can leave either side missing. The first written
+            // operand can still settle the connective on its own.
+            let mut sides = [Operand::Left, Operand::Right]
+                .into_iter()
+                .filter_map(|slot| node.operand(slot));
+            let left = holds_with_packs(&sides.next()?, of, scope, keys);
             let both = node.predicate() == Some(Predicate::And);
             if left == Some(!both) {
                 return left;
             }
-            let right = holds_with_packs(&node.operand(Operand::Right)?, of, scope, keys);
+            let right = holds_with_packs(&sides.next()?, of, scope, keys);
             match (left, right) {
                 (Some(left), Some(right)) if both => Some(left && right),
                 (Some(left), Some(right)) => Some(left || right),
@@ -6813,18 +6818,16 @@ pub(super) fn pack_view(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
 fn view_operands(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
     let source = source.ungrouped();
     let view = source.callee()?;
-    // Count the list before filtering out recovery gaps. Even a stray
-    // comma contributes an entry, so the view no longer has arity one.
+    // A recovery gap in either list can have a positional role. Count
+    // only inputs in the argument list's written preorder range.
+    let list = source.store.origin(source.list_site()?);
+    let range = list.source_order..list.source_order.saturating_add(list.written_node_count);
     let arity = source
         .view()
         .inputs()
         .iter()
-        .filter(|input| {
-            matches!(
-                input.role,
-                InputRole::Positional | InputRole::Labelled(_) | InputRole::Spread
-            )
-        })
+        .filter(|input| range.contains(&source.body().origin(input.at).source_order))
+        .take(2)
         .count();
     if !view.is_name() || view.qualified() || arity != 1 {
         return None;
