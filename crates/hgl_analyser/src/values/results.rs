@@ -90,7 +90,7 @@ impl<'a> Typer<'a> {
         fit: ExpressionFit,
     ) -> Option<(ExprKind, Type)> {
         if crate::RESULT_FORMS.contains(&name.text.as_ref())
-            && let Some(unread) = self.unread_pack_application(application)
+            && let Some(unread) = self.unread_pack_call(&application.retain())
         {
             return Some(unread);
         }
@@ -424,7 +424,7 @@ impl<'a> Typer<'a> {
         };
         if !matches!(node.to(*callee).term(), Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "error")
         {
-            return self.unread_application(node);
+            return self.unread_call(&node.retain());
         }
         let Some(word) = walk::tokens(node.body(), node.used).next() else {
             return (ExprKind::Unread, Type::Unknown);
@@ -568,7 +568,7 @@ impl<'a> Typer<'a> {
                 )
                 .with_note("a graph captures a temporal call: `let seen = capture(node, input)`"),
             );
-            return self.unread_application(application);
+            return self.unread_call(&application.retain());
         }
         // "It names a callable": the first argument, by position.
         let first = application.arguments().next();
@@ -593,7 +593,7 @@ impl<'a> Typer<'a> {
                 "`capture` names the callable it covers, and this is no name".to_string(),
                 "ERR-7",
             ));
-            return self.unread_application(application);
+            return self.unread_call(&application.retain());
         };
         let Some(Binding::Declarations {
             module,
@@ -617,7 +617,7 @@ impl<'a> Typer<'a> {
             return self.with_position(
                 |modes| &mut modes.callable,
                 Some(callable.site()),
-                |typer| typer.unread_application(application),
+                |typer| typer.unread_call(&application.retain()),
             );
         };
         // The call it names, read as that call is: from the same application,
@@ -625,7 +625,15 @@ impl<'a> Typer<'a> {
         let (kind, ty) = self.with_position(
             |modes| &mut modes.callable,
             Some(callable.site()),
-            |typer| typer.call_captured(callable, application, (*module, declarations)),
+            |typer| {
+                typer.call_named(
+                    super::required(callable.name()),
+                    &application.retain(),
+                    (*module, declarations),
+                    None,
+                    None,
+                )
+            },
         );
         // The call is held to what any call in a graph is: a `const`
         // parameter is given no connection (FN-3).

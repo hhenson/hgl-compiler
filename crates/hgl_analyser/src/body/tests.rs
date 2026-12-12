@@ -55,7 +55,7 @@ fn parsed(sources: &mut SourceMap, name: &str, text: &str) -> ParsedFile {
 }
 
 /// Builds `text` alone, and verifies it.
-fn built(text: &str) -> (Vec<ParsedFile>, Built) {
+pub(crate) fn built(text: &str) -> (Vec<ParsedFile>, Built) {
     let mut sources = SourceMap::new();
     let files = vec![parsed(&mut sources, "fixture.hgl", text)];
     let built = build(&files);
@@ -461,7 +461,7 @@ fn core_builds_and_verifies() {
 #[test]
 fn the_store_is_shared_across_threads() {
     let (_, built) = built(GOLDENS[2].1);
-    let store: Arc<BodyStore> = Arc::new(built.store);
+    let store: Arc<BodyStore> = built.store;
     let shared = Arc::clone(&store);
     let owners = std::thread::spawn(move || shared.owners.len())
         .join()
@@ -1309,7 +1309,8 @@ fn node_at_reads_the_index_after_analysis() {
         .find(|node| node.kind() == SyntaxKind::TypeOfExpr)
         .expect("a `type(...)` query");
     crate::values::NODE_AT_CHECKS.set(Some(Vec::new()));
-    let _ = crate::values::query_type(&program, demo.file, &query);
+    let (owner, _, used) = crate::syntax::use_of(&program, demo.file, &query).unwrap();
+    let _ = crate::values::query_type_of(&program, demo.file, (owner, used));
     let checks = crate::values::NODE_AT_CHECKS
         .take()
         .expect("the checks are recorded");
@@ -1704,6 +1705,41 @@ fn lexical_lookups_require_the_store() {
     );
 }
 
+/// TYPE-18, GEN-17: a cold declaration query can read a pack in
+/// another module before the body pass indexes its lexical records.
+#[test]
+fn cold_pack_queries_do_not_rebuild_the_callee_index() {
+    let mut sources = SourceMap::new();
+    let files = [
+        parsed(
+            &mut sources,
+            "lib.hgl",
+            concat!(
+                "module lib\n",
+                "export const fn positional<...Ts>(items: ...Ts) -> i64 => 1\n",
+                "const fn unrelated(x: i64) -> i64 => x\n",
+            ),
+        ),
+        parsed(
+            &mut sources,
+            "m.hgl",
+            concat!(
+                "module m\nuse lib as l\n",
+                "struct Tagged<const K: Type> { value: i64 }\n",
+                "struct Query {\n",
+                "    first: Tagged<type(l::positional<i64>(1))>\n",
+                "    second: Tagged<type(l::positional<i64>(2))>\n",
+                "}\n",
+            ),
+        ),
+    ];
+    let mut diagnostics = Diagnostics::new();
+    crate::values::INDEX_BUILDS.set(0);
+    let program = crate::analyse(&files, &mut diagnostics);
+    assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
+    assert_eq!(crate::values::INDEX_BUILDS.get(), program.modules.len());
+}
+
 /// Include runnable fences and Core, keeping diagnostics in publication order.
 fn typed_diagnostics(source: &str) -> Diagnostics {
     let mut sources = SourceMap::new();
@@ -2036,4 +2072,128 @@ mod dependent_indices {
         let body = unit.bodies[position].as_ref().unwrap();
         assert!(!has_dependent_index(&program, (0, position), body));
     }
+}
+
+// Parser fixtures for the call reader and dependent pack tests.
+use crate::values::calls::tests::{ANONYMOUS_READS, PHASE_PROBES, PHASE_ROOTS};
+use crate::{Program, analyse};
+
+/// FN-4: count phase roots and probes in a pair call.
+pub(crate) fn check_with_phase_count(body: &str) -> (Diagnostics, usize, usize) {
+    let source = format!(
+        "module m\n\
+             const fn scale(value: i64) -> i64 => value * 2\n\
+             fn scale(value: i64) -> i64 => value * 3\n{body}"
+    );
+    let mut sources = SourceMap::new();
+    let mut diagnostics = Diagnostics::new();
+    let file = sources.add("m.hgl", &source).unwrap();
+    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+    let tree = parse(
+        &sources,
+        file,
+        &tokens,
+        Entry::SourceFile,
+        Limits::default(),
+        &mut diagnostics,
+    );
+    PHASE_PROBES.set(0);
+    PHASE_ROOTS.set(0);
+    ANONYMOUS_READS.set(0);
+    analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics);
+    (diagnostics, PHASE_ROOTS.get(), PHASE_PROBES.get())
+}
+
+/// FN-4, FN-17: also count reads of anonymous functions under Core.
+pub(crate) fn check_with_read_counts(body: &str) -> (Diagnostics, usize, usize, usize) {
+    let source = format!("module m\n{body}");
+    let limits = Limits {
+        nesting: 512,
+        tree_depth: 1024,
+    };
+    std::thread::Builder::new()
+        .stack_size(crate::stack_size(limits))
+        .spawn(move || {
+            let mut sources = SourceMap::new();
+            let mut diagnostics = Diagnostics::new();
+            let mut trees = Vec::new();
+            for (name, text) in crate::CORE_FILES {
+                let file = sources.add(name, text).unwrap();
+                let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+                let tree = parse(
+                    &sources,
+                    file,
+                    &tokens,
+                    Entry::SourceFile,
+                    limits,
+                    &mut diagnostics,
+                );
+                trees.push((file, tree));
+            }
+            let file = sources.add("m.hgl", &source).unwrap();
+            let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+            let tree = parse(
+                &sources,
+                file,
+                &tokens,
+                Entry::SourceFile,
+                limits,
+                &mut diagnostics,
+            );
+            trees.push((file, tree));
+            let parsed: Vec<_> = trees
+                .iter()
+                .map(|(file, tree)| ParsedFile::new(*file, tree.syntax()))
+                .collect();
+            PHASE_PROBES.set(0);
+            PHASE_ROOTS.set(0);
+            ANONYMOUS_READS.set(0);
+            analyse(&parsed, &mut diagnostics);
+            (
+                diagnostics,
+                PHASE_ROOTS.get(),
+                PHASE_PROBES.get(),
+                ANONYMOUS_READS.get(),
+            )
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// FN-8: check the pack reflection fixture before inspecting its callback.
+pub(crate) fn analyse_callback(source: &str) -> Program {
+    let mut sources = SourceMap::new();
+    let mut diagnostics = Diagnostics::new();
+    let file = sources.add("callback.hgl", source).unwrap();
+    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+    let tree = parse(
+        &sources,
+        file,
+        &tokens,
+        Entry::SourceFile,
+        Limits::default(),
+        &mut diagnostics,
+    );
+    let program = analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics);
+    assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
+    program
+}
+
+/// GEN-6: a missing result leaves only an insertion site after the
+/// arrow. The candidate name carries the contract error.
+#[test]
+fn missing_candidate_result_reports_the_name() {
+    let source = "module m\noperator score<T>(v:T) -> i64\nimpl const fn score(v:list<i64, 1>)->\n";
+    let mut sources = SourceMap::new();
+    let input = parsed(&mut sources, "m.hgl", source);
+    let mut diagnostics = Diagnostics::new();
+    analyse(&[input], &mut diagnostics);
+    let report = diagnostics
+        .as_slice()
+        .iter()
+        .find(|report| report.code == Code::Catalogued(codes::IMPL_RESULT))
+        .expect("GEN-6 missing candidate result");
+    let start = source.rfind("score").unwrap() as u32;
+    assert_eq!(report.primary.span, Span::new(start, start + 5));
 }

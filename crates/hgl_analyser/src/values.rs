@@ -49,7 +49,6 @@ use crate::program::{
 use crate::types::{Argument, CallArguments, Detail, Scalar, Signature, Type};
 use anonymous::{Anonymous, AnonymousFlow, ImmediateBindings};
 use control::label;
-use endpoints::endpoint_argument;
 use env::{BodyKind, Env, InstanceInputs};
 use modes::Modes;
 use read_flow::Flow;
@@ -76,7 +75,7 @@ mod call_checks;
 pub(crate) use call_checks::fixed_expression;
 // A call by name: of a value function, a form, or an enum's member (FN-4, EXPR-2).
 mod callback_phases;
-mod calls;
+pub(crate) mod calls;
 mod candidate_contracts;
 pub(crate) use candidate_contracts::check_candidate_contracts;
 // The candidate of an operator a call selects (GEN-5).
@@ -129,7 +128,9 @@ mod lifting;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
 mod mixed;
+mod operands;
 mod written;
+use operands::SourceUse;
 use written::Written;
 mod modes;
 pub(crate) use members::has_dependent_index;
@@ -164,9 +165,9 @@ mod statements;
 // `-`, `!` and the operators with two operands, as calls of core's (NUM-1, EXPR-6).
 mod symbols;
 mod tables;
-mod type_queries;
 #[cfg(test)]
-pub(crate) use type_queries::query_type;
+pub(crate) use tables::INDEX_BUILDS;
+mod type_queries;
 pub(crate) use type_queries::{query_type_of, resolve_declared_type_queries};
 
 /// Walk calls and constructions in a body, including static references

@@ -3,18 +3,18 @@
 //! of the rest (GEN-2, GEN-8, GEN-12, GEN-13). Part of the typing pass
 //! ([`super`]).
 
+use crate::body::TokenSite;
+use crate::values::{SourceUse, operands::ungrouped};
 use hgl_diagnostics::{Category, Location, Severity};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::arguments::{Assigned, Slot, Takes};
 use super::candidates::typed_by_place;
-use super::control::value_of_branch;
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::evals::{publications, trace_input_type, trace_pack_type};
-use super::expressions::{has_ordered_block, takes_its_type, written_null};
 use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
 use super::forms::Taken;
-use super::mixed::{constant_text, generic_default};
+use super::operands::{constant_text, generic_default};
+use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::{Fact, Typer};
 use crate::constant::Fault;
 pub(super) use crate::declared::mentions;
@@ -22,7 +22,6 @@ use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::signals::is_signal;
-use crate::syntax::{child, name_token, ungrouped};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, GenericKind, GenericParameter, Pack,
     Parameter, Signature, Type,
@@ -33,7 +32,7 @@ use crate::{Program, codes, error};
 enum CallbackOrder {
     Read,
     Defer,
-    Shared { index: usize, input: SyntaxNode },
+    Shared { index: usize, input: SourceUse },
 }
 
 impl<'a> Typer<'a> {
@@ -44,7 +43,7 @@ impl<'a> Typer<'a> {
     /// so the final argument pass does not reread the callback body.
     fn infer_function_argument(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         pattern: &Type,
         generics: &[GenericParameter],
         found: &mut [Option<Argument>],
@@ -62,10 +61,10 @@ impl<'a> Typer<'a> {
         };
         let reported = self.results.diagnostics.len();
         let mark = self.mark();
-        let fn_node = ungrouped(node.clone());
+        let fn_node = node.ungrouped();
         let can_reuse =
             allow_reuse
-                && fn_node.kind() == SyntaxKind::FnExpr
+                && fn_node.lambda()
                 && template.named_pack.is_none()
                 && !generics.iter().any(|g| {
                     matches!(g.kind, GenericKind::Pack { .. }) && mentions(pattern, &[g.at])
@@ -79,7 +78,7 @@ impl<'a> Typer<'a> {
                             && matches!(value, Some(Argument::Type(Type::Named { .. })))
                             && mentions(pattern, &[generic.at])
                     })
-                && self.anonymous_parameters(&fn_node).iter().enumerate().all(
+                && self.callback_parameters(&fn_node).iter().enumerate().all(
                     |(i, (_, written))| {
                         written.as_ref().is_some_and(whole)
                             || template.parameters.get(i).is_some_and(|p| whole(p.ty()))
@@ -126,13 +125,13 @@ impl<'a> Typer<'a> {
     /// be considered at the callback's declared position.
     fn callback_order(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         pattern: &Type,
         (generics, found): (&[GenericParameter], &[Option<Argument>]),
         (later_positions, assigned, patterns): (&[usize], &[Assigned], &[&Type]),
     ) -> CallbackOrder {
-        let fn_node = ungrouped(node.clone());
-        if fn_node.kind() != SyntaxKind::FnExpr {
+        let fn_node = node.ungrouped();
+        if !fn_node.lambda() {
             return CallbackOrder::Read;
         }
         let Type::Function(fn_pattern) = pattern else {
@@ -148,7 +147,7 @@ impl<'a> Typer<'a> {
             .map(|(generic, _)| generic.at)
             .collect();
         let mark = self.mark();
-        let params = self.anonymous_parameters(&fn_node);
+        let params = self.callback_parameters(&fn_node);
         self.take_back(mark, false);
         if params.iter().any(|(_, written)| written.is_some()) {
             return CallbackOrder::Read;
@@ -220,26 +219,24 @@ impl<'a> Typer<'a> {
     /// agree; otherwise the normal declaration-order inference decides.
     fn shared_callback_input(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         pattern: &Type,
         generics: &[GenericParameter],
         found: &[Option<Argument>],
         index: usize,
-        input: &SyntaxNode,
+        input: &SourceUse,
     ) -> Option<(Argument, Expr)> {
         // Looking ahead must not recursively type another call or change
         // flow state before its written position.
-        let atom = ungrouped(input.clone());
-        if !matches!(atom.kind(), SyntaxKind::Literal | SyntaxKind::NameExpr)
-            && !(atom.kind() == SyntaxKind::Block && !has_ordered_block(&atom))
-        {
+        let atom = input.ungrouped();
+        if !(atom.literal() || atom.is_name()) && !(atom.block() && !has_ordered_block(&atom)) {
             return None;
         }
         if !self.may_reread() {
             return None;
         }
         let mark = self.mark();
-        let value = self.expression(input, None);
+        let value = self.read_source(input, None);
         if !self.take_back(mark, false) || !matches!(value.ty, Type::Scalar(_)) {
             return None;
         }
@@ -349,11 +346,11 @@ impl<'a> Typer<'a> {
     /// rejects."
     pub(super) fn named_generics(
         &mut self,
-        list: &SyntaxNode,
+        list: &SourceUse,
         signature: &crate::types::Signature,
         found: &mut [Option<Argument>],
         braces_only: bool,
-    ) -> Vec<(usize, SyntaxNode)> {
+    ) -> Vec<(usize, SourceUse)> {
         let generics = &signature.generics;
         let mut named = Vec::new();
         for (brace, name, value) in self.call_entries(list) {
@@ -363,12 +360,12 @@ impl<'a> Typer<'a> {
             if signature
                 .parameters
                 .iter()
-                .any(|parameter| parameter.configuration && parameter.name == name.text())
+                .any(|parameter| parameter.configuration && parameter.name == name.text.as_ref())
             {
                 continue;
             }
             let index = generics.iter().position(|generic| {
-                matches!(generic.kind, GenericKind::Value(_)) && generic.name == name.text()
+                matches!(generic.kind, GenericKind::Value(_)) && generic.name == name.text.as_ref()
             });
             let Some(index) = index else {
                 continue;
@@ -379,12 +376,12 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(error(
                     Category::Name,
                     codes::ARGUMENT_DUPLICATE,
-                    Location::new(self.env.file, name.span()),
-                    format!("`{}` is given twice", name.text()),
+                    Location::new(self.env.file, name.span),
+                    format!("`{}` is given twice", name.text.as_ref()),
                     "EXPR-2",
                 ));
                 // Read for what it reports itself.
-                self.expression(&value, Some(&Type::Unknown));
+                self.read_source(&value, Some(&Type::Unknown));
                 continue;
             }
             // Read as a value of the parameter's type where that names
@@ -395,16 +392,16 @@ impl<'a> Typer<'a> {
                 _ => None,
             };
             self.remember_type_queries_in(&value);
-            let read = self.read_constant(&value, expected);
+            let read = self.source_constant(&value, expected);
             if let Some(why) = Self::not_constant(&read) {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,
-                    self.at(&value),
+                    value.at(),
                     format!(
                         "`{}` is a generic value parameter, and this is no compile-time \
                          constant: {why}",
-                        name.text()
+                        name.text.as_ref()
                     ),
                     "GEN-8",
                 ));
@@ -427,7 +424,7 @@ impl<'a> Typer<'a> {
         &self,
         written: Option<&CallArguments>,
         signature: &Signature,
-    ) -> Vec<(usize, SyntaxNode)> {
+    ) -> Vec<(usize, SourceUse)> {
         let Some(written) = written else {
             return Vec::new();
         };
@@ -444,7 +441,7 @@ impl<'a> Typer<'a> {
                 if !names_parameter(ty) || matches!(value.value, ConstantValue::Unknown) {
                     return None;
                 }
-                self.node_at(*at).map(|node| (index, node))
+                self.source_at(*at).map(|node| (index, node))
             })
             .collect()
     }
@@ -455,17 +452,17 @@ impl<'a> Typer<'a> {
     /// open until the ordinary call knows which caller bound is in scope.
     fn field_constant_in_place(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: &Type,
         place: &str,
     ) -> ConstantValue {
-        let at = self.at(node);
+        let at = node.at();
         let value = self.resolve_deferred_constant(at, Some(expected), Some(place));
         if !names_parameter(expected) || matches!(value, ConstantValue::Unknown) {
             return value;
         }
         let Some(actual) = self
-            .typed_in(at.file, node, None)
+            .typed_value(node.view(), None)
             .ok()
             .and_then(|read| read.ty().cloned())
         else {
@@ -489,7 +486,7 @@ impl<'a> Typer<'a> {
                 if names_parameter(&ty) {
                     return self.admits(&ty, &actual);
                 }
-                self.read_constant(node, Some(&ty))
+                self.source_constant(node, Some(&ty))
                     .is_ok_and(|read| crate::constant::worked_out(&read))
             })
         {
@@ -515,10 +512,10 @@ impl<'a> Typer<'a> {
     /// does not give takes its default, when it has one."
     pub(super) fn generic_values(
         &mut self,
-        callee: &SyntaxToken,
+        callee: &TokenSite,
         declaration: &Declaration,
         generics: &[GenericParameter],
-        (named, defaulted): (&[(usize, SyntaxNode)], &[usize]),
+        (named, defaulted): (&[(usize, SourceUse)], &[usize]),
         found: &mut [Option<Argument>],
     ) {
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
@@ -538,7 +535,7 @@ impl<'a> Typer<'a> {
         };
         // GEN-12: in the order they are declared, whatever order the
         // call writes them in.
-        let mut ordered: Vec<&(usize, SyntaxNode)> = named.iter().collect();
+        let mut ordered: Vec<&(usize, SourceUse)> = named.iter().collect();
         ordered.sort_by_key(|(index, _)| *index);
         for (index, node) in ordered {
             let GenericKind::Value(pattern) = &generics[*index].kind else {
@@ -546,7 +543,7 @@ impl<'a> Typer<'a> {
             };
             let place = format!("the generic value parameter `{}`", generics[*index].name);
             let expected = type_of(*index, found);
-            let at = self.at(node);
+            let at = node.at();
             if self.env.module.field_name_arguments.contains(&at) {
                 // CTRL-12, GEN-8: a written field-dependent constant now has
                 // its final place, even if its type parameter came later.
@@ -554,19 +551,20 @@ impl<'a> Typer<'a> {
                     && let Some(Argument::Constant(constant)) = &mut found[*index]
                     && !matches!(constant.value, ConstantValue::Unknown)
                 {
-                    let place = format!("`{}` of `{}`", generics[*index].name, callee.text());
+                    let place =
+                        format!("`{}` of `{}`", generics[*index].name, callee.text.as_ref());
                     constant.value = self.field_constant_in_place(node, &expected, &place);
                 }
                 continue;
             }
             let expected = if whole(&expected) {
-                let value = self.expression(node, Some(&expected));
+                let value = self.read_source(node, Some(&expected));
                 self.fit(value, &expected, &place);
                 expected
             } else {
                 // Its type names a parameter nothing has said anything
                 // of: what it is given says.
-                let value = self.expression(node, Some(&Type::Unknown));
+                let value = self.read_source(node, Some(&Type::Unknown));
                 infer(pattern, &value.ty, generics, found);
                 let expected = type_of(*index, found);
                 self.fit(value, &expected, &place);
@@ -576,7 +574,7 @@ impl<'a> Typer<'a> {
             // 1` is the `f64` one where `T` is an `f64`.
             if whole(&expected) {
                 let value = self
-                    .read_constant(node, Some(&expected))
+                    .source_constant(node, Some(&expected))
                     .unwrap_or(ConstantValue::Unknown);
                 found[*index] = Some(Argument::Constant(Constant {
                     text: constant_text(node),
@@ -594,7 +592,7 @@ impl<'a> Typer<'a> {
             };
             // GEN-18 is evaluated against the static function argument
             // by the call reader, rather than by the cold constant reader.
-            if crate::syntax::law_predicate(self.env.program, &default).is_some() {
+            if crate::laws::predicate(default.body(), default.used).is_some() {
                 continue;
             }
             // A default that is not of the type as it is declared is
@@ -602,7 +600,7 @@ impl<'a> Typer<'a> {
             // type parameter is of it for one call and not another: the
             // `2` of `<T, const fallback: T = 2>` is no `str`.
             let expected = type_of(index, found);
-            match self.unfit_default(declaration, &default, &expected, declared) {
+            match self.unfit_default(&default, &expected, declared) {
                 Some(Ok(value)) => {
                     // The default as a value of the type the call
                     // resolves (EXPR-5): the `f64` 2 where `T` is one.
@@ -617,7 +615,7 @@ impl<'a> Typer<'a> {
                     self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
-                        Location::new(self.env.file, callee.span()),
+                        Location::new(self.env.file, callee.span),
                         format!(
                             "this leaves `{}` to its default, {described}, and `{}` is \
                              `{expected}` here",
@@ -640,15 +638,13 @@ impl<'a> Typer<'a> {
     /// reported where it is declared.
     pub(super) fn unfit_default(
         &self,
-        declaration: &Declaration,
-        default: &SyntaxNode,
+        default: &SourceUse,
         resolved: &Type,
         declared: &Type,
     ) -> Option<Result<ConstantValue, String>> {
         if !whole(resolved) {
             return None;
         }
-        let file = declaration.at.file;
         // An implied member is of no type but an enum, and of no enum
         // but one that has it (TYPE-7: "With no enum type expected,
         // `.member` rejects"): `.slow` where the call resolves `T` to an
@@ -657,10 +653,10 @@ impl<'a> Typer<'a> {
         // the call's to tell; otherwise it is reported where declared.
         let no_member = |fault: &Fault| matches!(fault, Fault::NoEnum | Fault::NoMember(_));
         let as_written = || -> Option<Result<ConstantValue, String>> {
-            let read = self.typed_in(file, default, None).ok()?;
+            let read = self.typed_value(default.view(), None).ok()?;
             Some(Err(crate::constant::described(&read)))
         };
-        let read = match self.typed_in(file, default, Some(resolved)) {
+        let read = match self.typed_value(default.view(), Some(resolved)) {
             Ok(read) => read,
             Err(fault) if no_member(&fault) && names_parameter(declared) => return as_written(),
             Err(_) => return None,
@@ -682,7 +678,7 @@ impl<'a> Typer<'a> {
     /// Named packs get their types from the named arguments they capture.
     pub(super) fn explicit_generics(
         &mut self,
-        name: &SyntaxToken,
+        name: &TokenSite,
         signature: &Signature,
         given: Option<&CallArguments>,
     ) -> Option<ExplicitGenerics> {
@@ -713,12 +709,12 @@ impl<'a> Typer<'a> {
                     })
                 })
             });
-        let written = given.map(|given| given.arguments.as_slice());
-        let prefix = written.map(|written| {
+        let supplied = given.map(|given| given.arguments.as_slice());
+        let prefix = supplied.map(|supplied| {
             if positional.is_some() {
-                &written[..fixed_count.min(written.len())]
+                &supplied[..fixed_count.min(supplied.len())]
             } else {
-                written
+                supplied
             }
         });
         let (mut fixed, mut faulty) =
@@ -726,7 +722,7 @@ impl<'a> Typer<'a> {
         fixed.resize(generics.len(), None);
         let mut pack = None;
         if let Some(index) = positional
-            && let Some(types) = written.and_then(|written| written.get(fixed_count..))
+            && let Some(types) = supplied.and_then(|supplied| supplied.get(fixed_count..))
             && !types.is_empty()
         {
             let types = types
@@ -838,16 +834,15 @@ impl<'a> Typer<'a> {
             if matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. }) {
                 continue;
             }
-            let Some(node) = self.node_at(*at).filter(|node| {
-                node.kind() == SyntaxKind::NamedType
-                    && child(node, SyntaxKind::QualifiedName).is_none()
-                    && child(node, SyntaxKind::GenericArgs).is_none()
-                    && name_token(node).is_some_and(|name| name.text() == "Type")
+            let Some(node) = self.source_at(*at).filter(|node| {
+                matches!(node.term(), crate::body::Term::Ref(_))
+                    && !node.qualified()
+                    && node.name().is_some_and(|name| name.text.as_ref() == "Type")
             }) else {
                 continue;
             };
-            let name = name_token(&node).expect("the contextual name");
-            let binding = self.binding_at(at.file, name.span().start);
+            let name = node.name().expect("the contextual name");
+            let binding = self.binding(&node);
             let value = match binding {
                 Some(Binding::Local {
                     at,
@@ -874,7 +869,7 @@ impl<'a> Typer<'a> {
                     .env
                     .module
                     .contextual_type_reports
-                    .contains_key(&Location::new(at.file, name.span())),
+                    .contains_key(&Location::new(at.file, name.span)),
             };
             if !value {
                 continue;
@@ -883,7 +878,7 @@ impl<'a> Typer<'a> {
                 .env
                 .module
                 .contextual_type_reports
-                .get(&Location::new(at.file, name.span()))
+                .get(&Location::new(at.file, name.span))
             {
                 for report in reports {
                     if !self.results.diagnostics.as_slice().contains(report) {
@@ -895,7 +890,7 @@ impl<'a> Typer<'a> {
                 GenericKind::Value(ty) => Some(substitute_within(ty, &map)),
                 _ => None,
             };
-            let value = match self.read_constant(&node, expected.as_ref()) {
+            let value = match self.source_constant(&node, expected.as_ref()) {
                 Ok(value) => value,
                 Err(Fault::NotConstant) => ConstantValue::Unevaluated,
                 Err(fault) => {
@@ -930,7 +925,7 @@ impl<'a> Typer<'a> {
     /// corresponding parameter kind."
     pub(super) fn generic_arguments(
         &mut self,
-        name: &SyntaxToken,
+        name: &TokenSite,
         generics: &[GenericParameter],
         given: Option<&[(Location, Argument)]>,
     ) -> Option<(Vec<Option<Argument>>, bool)> {
@@ -938,7 +933,7 @@ impl<'a> Typer<'a> {
         let Some(given) = given else {
             return Some((found, false));
         };
-        let callee = name.text();
+        let callee = name.text.as_ref();
         if given.len() > generics.len() {
             let takes = match generics.len() {
                 0 => "no generic arguments".to_string(),
@@ -948,7 +943,7 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,
-                Location::new(self.env.file, name.span()),
+                Location::new(self.env.file, name.span),
                 format!("`{callee}` takes {takes} and is given {}", given.len()),
                 "GEN-8",
             ));
@@ -1030,8 +1025,9 @@ impl<'a> Typer<'a> {
                             value: ConstantValue::Unevaluated,
                             ..
                         }) = argument
-                            && let Some(node) = self.node_at(*at)
-                            && let Some(why) = Self::not_constant(&self.read_constant(&node, None))
+                            && let Some(node) = self.source_at(*at)
+                            && let Some(why) =
+                                Self::not_constant(&self.source_constant(&node, None))
                         {
                             self.results.diagnostics.emit(error(
                                 Category::Type,
@@ -1076,7 +1072,7 @@ impl<'a> Typer<'a> {
     fn infer_trace_pack_argument(
         &mut self,
         index: usize,
-        node: &SyntaxNode,
+        node: &SourceUse,
         slot: &Slot,
     ) -> hir::Argument {
         let mark = self.mark();
@@ -1113,8 +1109,8 @@ impl<'a> Typer<'a> {
     /// the place and say nothing of it.
     pub(super) fn infer_arguments(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         places: &Places,
         mut found: Vec<Option<Argument>>,
         takes: Takes,
@@ -1132,11 +1128,11 @@ impl<'a> Typer<'a> {
             callable,
             defer_endpoint_child,
         } = places;
-        let read_input = |typer: &mut Self, node: &SyntaxNode, expected: &Type| {
+        let read_input = |typer: &mut Self, node: &SourceUse, expected: &Type| {
             if *defer_endpoint_child && matches!(expected, Type::Endpoint(_)) {
-                typer.read_endpoint_given(node, true)
+                typer.endpoint_value(node, true)
             } else {
-                typer.expression(node, Some(expected))
+                typer.read_source(node, Some(expected))
             }
         };
         // The parameters being resolved. A place's type that still
@@ -1286,19 +1282,20 @@ impl<'a> Typer<'a> {
             // TYPE-5: field names cannot decide a generic schema. A later
             // argument may supply it; an earlier inferred struct is already
             // the literal's expected type and cannot be widened by labels.
-            let keyed = ungrouped(node.clone());
-            let waits_for_schema = keyed.kind() == SyntaxKind::KeyedExpr
+            let keyed = node.ungrouped();
+            let waits_for_schema = keyed.view().keyed()
                 && (widenable.is_some()
                     || keyed
-                        .children()
-                        .filter_map(|entry| entry.children().next())
+                        .view()
+                        .entries()
+                        .filter_map(|entry| entry.operand(crate::body::terms::Operand::Key))
                         .any(|key| {
-                            crate::syntax::keyed_field_name(&key).is_some()
+                            key.retain().field_name().is_some()
                                 && self
                                     .env
                                     .module
                                     .contextual_type_reports
-                                    .contains_key(&self.at(&key))
+                                    .contains_key(&key.at())
                         }));
             if takes_its_type(node)
                 || waits_for_schema
@@ -1442,7 +1439,7 @@ impl<'a> Typer<'a> {
             // expected. Each is read again below as the place's type,
             // once the parameters are found. One that reported
             // something is read once.
-            let by_place = typed_by_place(self.env.program, node);
+            let by_place = typed_by_place(node);
             let again = (by_place || !whole(&value.ty))
                 && !(*defer_endpoint_child && matches!(read_as, Type::Endpoint(_)))
                 && self.results.diagnostics.len() == reported
@@ -1462,7 +1459,7 @@ impl<'a> Typer<'a> {
         // its place: the `null` of `pick(null, fallback: 1)` is then
         // given to an `i64`. The value is read again, and held to its
         // own type, once every parameter is found.
-        let mut ordered: Vec<&(usize, SyntaxNode)> = named.iter().collect();
+        let mut ordered: Vec<&(usize, SourceUse)> = named.iter().collect();
         ordered.sort_by_key(|(index, _)| *index);
         for (index, node) in ordered {
             let GenericKind::Value(pattern) = &generics[*index].kind else {
@@ -1477,15 +1474,10 @@ impl<'a> Typer<'a> {
             if takes_its_type(node) || !mentions(pattern, &unfound) || !self.may_reread() {
                 continue;
             }
-            if self
-                .env
-                .module
-                .field_name_arguments
-                .contains(&self.at(node))
-            {
+            if self.env.module.field_name_arguments.contains(&node.at()) {
                 // A bare value generic can have type-position syntax. Read
                 // its constant type in the field pass that supplies it.
-                if let Ok(value) = self.typed_in(self.env.file, node, None)
+                if let Ok(value) = self.typed_value(node.view(), None)
                     && let Some(ty) = value.ty()
                 {
                     infer(pattern, ty, generics, &mut found);
@@ -1493,7 +1485,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let mark = self.mark();
-            let value = self.expression(node, Some(&Type::Unknown));
+            let value = self.read_source(node, Some(&Type::Unknown));
             infer(pattern, &value.ty, generics, &mut found);
             self.take_back(mark, false);
         }
@@ -1531,7 +1523,7 @@ impl<'a> Typer<'a> {
         // endpoint mismatch when the value has no fault of its own.
         if let Some((result, place)) = result_fallback
             && (!matches!(place, Type::Nullable(_))
-                || self.modes.designating == Some(Location::new(self.env.file, name.span())))
+                || self.modes.designating == Some(Location::new(self.env.file, name.span)))
         {
             infer(
                 result,
@@ -1630,7 +1622,7 @@ impl<'a> Typer<'a> {
         settle_tuple_inputs(&tuple_inputs, generics, &mut found);
         for pack in tuple_pack_bindings(generics, &mut found, &self.env.signature.generics) {
             self.check_tuple_pack(
-                Location::new(self.env.file, name.span()),
+                Location::new(self.env.file, name.span),
                 &generics[pack.parameter],
                 &pack,
             );
@@ -1645,7 +1637,7 @@ impl<'a> Typer<'a> {
                             .count() as u64;
                         let length = pack.types.len() as u64;
                         self.check_pack_count_at(
-                            Location::new(self.env.file, name.span()),
+                            Location::new(self.env.file, name.span),
                             &generics[pack.parameter].name,
                             (length, Some(length)),
                             count,
@@ -1700,7 +1692,7 @@ impl<'a> Typer<'a> {
                     if cell.any_part(&|ty| matches!(ty, Type::PackMember { .. }), &|_| false));
                 let mut resolved_type = |ty| {
                     let ty = pack_types.project(ty, &map).unwrap_or_else(|missing| {
-                        self.pack_member_fault(self.at(node), &missing);
+                        self.pack_member_fault(node.at(), &missing);
                         Type::Unknown
                     });
                     placed(self.env.program.resolve_instance_type(ty), &own)
@@ -1749,7 +1741,7 @@ impl<'a> Typer<'a> {
                             Takes::Parameters => {
                                 needs_argument_place(node)
                                     || matches!(slot.ty, Type::Function(_))
-                                        && ungrouped(node.clone()).kind() == SyntaxKind::FnExpr
+                                        && node.ungrouped().lambda()
                             }
                             Takes::Fields => field_needs_argument_place(node),
                         };
@@ -1819,7 +1811,7 @@ impl<'a> Typer<'a> {
                         }
                     }
                     None if placeless => {
-                        let value = self.expression(node, None);
+                        let value = self.read_source(node, None);
                         // TST-16: a const function takes the publications
                         // of a trace even when the slot supplies no type.
                         let value = if slot.listed {
@@ -1870,7 +1862,7 @@ impl<'a> Typer<'a> {
                 {
                     contextual.push(hir::ContextualArgument {
                         position,
-                        at: self.at(node),
+                        at: node.at(),
                         facts,
                     });
                 }
@@ -1959,24 +1951,22 @@ impl<'a> Typer<'a> {
 }
 
 /// Whether an argument has no complete type without its expected place.
-fn needs_argument_place(node: &SyntaxNode) -> bool {
-    let node = ungrouped(node.clone());
-    takes_its_type(&node) || crate::syntax::is_empty_collection_literal(&node)
+fn needs_argument_place(node: &SourceUse) -> bool {
+    let node = node.ungrouped();
+    takes_its_type(&node) || node.empty_collection()
 }
 
 /// CTRL-10: a constructor supplies a block's tail with its field type.
 /// Only the contextual leaves that field settlement can replay wait.
-fn field_needs_argument_place(node: &SyntaxNode) -> bool {
-    let mut tail = ungrouped(node.clone());
-    if tail.kind() != SyntaxKind::Block {
+fn field_needs_argument_place(node: &SourceUse) -> bool {
+    let mut tail = node.ungrouped();
+    if !tail.block() {
         return needs_argument_place(&tail);
     }
-    while let Some(value) = value_of_branch(&tail) {
+    while let Some(value) = tail.tail() {
         tail = ungrouped(value);
     }
-    written_null(&tail)
-        || tail.kind() == SyntaxKind::ImpliedMember
-        || crate::syntax::is_empty_collection_literal(&tail)
+    written_null(&tail) || tail.implied() || tail.empty_collection()
 }
 
 /// Explicit arguments to ordinary generics and to the positional type
@@ -2047,7 +2037,7 @@ pub(super) struct Places<'s> {
     pub(super) aside: &'s [&'s str],
     /// What the call gives those: each with the position of its
     /// parameter among `generics`.
-    pub(super) values: &'s [(usize, SyntaxNode)],
+    pub(super) values: &'s [(usize, SourceUse)],
     /// The written types of a call's positional type pack, when given.
     pub(super) written_pack: Option<(usize, &'s [Type])>,
     /// A requested result kept until the inputs determine whether they can

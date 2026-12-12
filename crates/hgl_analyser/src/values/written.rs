@@ -14,7 +14,8 @@ use crate::program::Program;
 /// One use in the immutable store. Its IDs only have meaning in this owner.
 #[derive(Clone, Copy)]
 pub(super) struct Written<'a> {
-    store: &'a BodyStore,
+    /// Shared so a deferred call can retain this occurrence.
+    pub(super) store: &'a std::sync::Arc<BodyStore>,
     /// The containing declaration or other owner.
     pub(super) owner: OwnerId,
     /// The term and the origin of this edge.
@@ -68,6 +69,15 @@ impl<'a> Typer<'a> {
 }
 
 impl<'a> Written<'a> {
+    /// Keep a use in a trial or deferred selection beyond this borrow.
+    pub(super) fn retain(self) -> super::SourceUse {
+        super::SourceUse {
+            store: self.store.clone(),
+            owner: self.owner,
+            used: self.used,
+        }
+    }
+
     /// The owner whose term and origin indices this operand uses.
     pub(super) fn body(self) -> &'a OwnerBody {
         self.store.owner(self.owner)

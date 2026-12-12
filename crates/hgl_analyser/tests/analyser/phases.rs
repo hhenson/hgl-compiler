@@ -1258,3 +1258,25 @@ fn inferred_result(f: const fn(i64) -> str, t: i64) -> i64 => t + check_type({ex
         .join()
         .expect("the analyser fits its stack");
 }
+
+/// FN-9, FN-17: a value callback injects nothing. Each statement
+/// receives one report even if it binds several capabilities.
+#[test]
+fn one_injection_with_two_names_gets_one_callback_error() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn run_now(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "fn call(x: i64) -> i64 => run_now(fn(v) { inject logger, clock\nreturn v }, x)\n",
+            "test selected { assert eval call([3]) == [3] }\n",
+        ),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:43 phase/node.in_value_function FN-9"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[0].primary, "inject logger, clock");
+}

@@ -5,7 +5,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
-use hgl_parser::{HasSpan, SyntaxKind};
 
 use crate::constant::{Constants, Scope};
 use crate::declared::{
@@ -13,8 +12,6 @@ use crate::declared::{
     substitute_with_packs, substitute_within, weight,
 };
 use crate::program::{Declaration, DeclarationKind, Program, Role};
-use crate::syntax::child;
-use crate::syntax::type_child;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, Pack, Parameter, ReflectedPack,
     Signature, Type,
@@ -57,8 +54,8 @@ pub(crate) fn check_candidate_contracts(
                         })
                 });
             if shadowed
-                || declaration_has_error(candidate, diagnostics)
-                || declaration_has_error(declared, diagnostics)
+                || declaration_has_error(program, candidate, diagnostics)
+                || declaration_has_error(program, declared, diagnostics)
             {
                 continue;
             }
@@ -103,12 +100,10 @@ pub(crate) fn check_candidate_contracts(
                 result_in_candidate(result, public, signature, &bindings, &parameters)
             });
             if let Some(message) = result_error(&expected, &signature.result) {
-                let at = child(candidate.syntax.syntax_node(), SyntaxKind::ReturnType)
-                    .as_ref()
-                    .and_then(type_child)
-                    .map_or(candidate.at, |ty| {
-                        Location::new(candidate.at.file, ty.span())
-                    });
+                let at = candidate
+                    .source_root(program, crate::body::Slot::Result)
+                    .filter(|ty| ty.store.origin(ty.site()).is_written())
+                    .map_or(candidate.at, |ty| ty.at());
                 diagnostics.emit(
                     error(Category::Operator, codes::IMPL_RESULT, at, message, "GEN-6")
                         .with_related(declared.at, "the operator's declaration"),
@@ -270,8 +265,12 @@ fn reflected_member(
 }
 
 /// An earlier error in either declaration can invalidate the comparison.
-fn declaration_has_error(declaration: &Declaration, diagnostics: &Diagnostics) -> bool {
-    let span = declaration.syntax.syntax_node().span();
+fn declaration_has_error(
+    program: &Program,
+    declaration: &Declaration,
+    diagnostics: &Diagnostics,
+) -> bool {
+    let span = declaration.extent(program);
     diagnostics.as_slice().iter().any(|diagnostic| {
         diagnostic.severity == Severity::Error
             && diagnostic.primary.file == declaration.at.file

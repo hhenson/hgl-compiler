@@ -1,9 +1,10 @@
 //! Compile-time matching of a dependent argument pack (FN-8, GEN-17).
 
-use std::cell::{Cell, OnceCell, RefCell};
+use crate::body::TokenSite;
+use crate::values::SourceUse;
+use std::cell::{Cell, RefCell};
 
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::{HasSpan, SyntaxNode, SyntaxToken};
 
 use super::arguments::{Assigned, Slot, Takes};
 use super::callback_evidence::CallbackEvidence;
@@ -13,7 +14,6 @@ use super::inference::{pack_bounds, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{substitute_with_packs, weight};
 use crate::hir::{Callee, Expr, ExprKind, PackKey, ReflectedInputs, TypePackArgument};
-use crate::syntax::{child, pack_key_branches, ungrouped};
 use crate::types::{
     Argument as GenericArgument, Constant, ConstantValue, Detail, FunctionType, GenericParameter,
     Pack, Signature, Type,
@@ -23,7 +23,7 @@ use crate::{codes, error};
 
 /// Generic type packs read in the scope of one specialization.
 pub(crate) struct PackTypes<'p> {
-    bindings: Vec<(Location, &'p TypePackArgument)>,
+    packs: Vec<(Location, &'p TypePackArgument)>,
     heaviest: usize,
     sequence_weight: usize,
 }
@@ -31,13 +31,13 @@ pub(crate) struct PackTypes<'p> {
 impl<'p> PackTypes<'p> {
     /// The lexical declaration and concrete pack of each generic slot.
     pub(super) fn bindings(&self) -> &[(Location, &'p TypePackArgument)] {
-        &self.bindings
+        &self.packs
     }
 
     /// Match resolved packs to their declarations, by generic slot.
     pub(crate) fn new(generics: &[GenericParameter], packs: &'p [TypePackArgument]) -> Self {
         Self {
-            bindings: packs
+            packs: packs
                 .iter()
                 .filter_map(|pack| Some((generics.get(pack.parameter)?.at, pack)))
                 .collect(),
@@ -71,7 +71,7 @@ impl<'p> PackTypes<'p> {
                     _ => None,
                 };
                 let supplied = source.and_then(|source| {
-                    self.bindings
+                    self.packs
                         .iter()
                         .find(|(at, _)| *at == source)
                         .map(|(_, given)| *given)
@@ -105,7 +105,7 @@ impl<'p> PackTypes<'p> {
         let Some(source) = pack.forwarded_from else {
             return;
         };
-        if let Some((_, given)) = self.bindings.iter().find(|(at, _)| *at == source) {
+        if let Some((_, given)) = self.packs.iter().find(|(at, _)| *at == source) {
             if let (Some(receiving), Some(original)) = (&mut pack.reflected, &given.reflected) {
                 // The original fixed inputs and the reflected suffix are
                 // one sequence. GEN-17 takes the suffix left by this template.
@@ -135,7 +135,7 @@ impl<'p> PackTypes<'p> {
     ) -> Result<Type, MemberFault> {
         let fault = RefCell::new(None);
         let member = |at, name: &str, key: &Constant| {
-            let (_, pack) = self.bindings.iter().find(|(declared, _)| *declared == at)?;
+            let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let fault_here = match &key.value {
                 ConstantValue::Str(_) | ConstantValue::Int(_) => {
                     if let Some(ty) = pack.member(&key.value) {
@@ -163,7 +163,7 @@ impl<'p> PackTypes<'p> {
         };
         let untold_sequence = Cell::new(false);
         let sequence = |at| {
-            let (_, pack) = self.bindings.iter().find(|(declared, _)| *declared == at)?;
+            let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let types = pack.types.clone();
             if let Some(source) = pack.forwarded_from
                 && !types
@@ -183,7 +183,7 @@ impl<'p> PackTypes<'p> {
             &|part| {
                 matches!(part, Type::Tuple(elements) if elements.iter()
             .any(|element| matches!(element, Type::Parameter { at, .. }
-                if self.bindings.iter().any(|(bound, _)| bound == at))))
+                if self.packs.iter().any(|(bound, _)| bound == at))))
             },
             &|_| false,
         );
@@ -207,63 +207,17 @@ impl<'p> PackTypes<'p> {
     /// Requirements evaluate their own member lookups conditionally.
     pub(super) fn written_member_fault(
         &self,
+        program: &crate::Program,
         unit: &Module,
         declaration: usize,
         map: &[(Location, &GenericArgument)],
     ) -> Option<MemberFault> {
-        if self.bindings.is_empty() {
+        if self.packs.is_empty() {
             return None;
         }
-        let declared = &unit.declarations[declaration];
-        let contains = |outer: hgl_source::Span, inner: hgl_source::Span| {
-            outer.start <= inner.start && inner.end <= outer.end
-        };
-        let span = declared.syntax.syntax_node().span();
-        let requires = child(
-            declared.syntax.syntax_node(),
-            hgl_parser::SyntaxKind::RequiresClause,
-        );
-        let branches = OnceCell::<Vec<_>>::new();
-        let in_body = |at: Location| {
-            at.file == declared.at.file
-                && contains(span, at.span)
-                && !requires
-                    .as_ref()
-                    .is_some_and(|condition| contains(condition.span(), at.span))
-        };
-        let written = unit
-            .written
-            .iter()
-            .filter(|written| in_body(written.at))
-            .map(|written| (written.at, &written.ty));
-        // GEN-8 writes the call's type arguments in the separate call table.
-        let call_types = unit
-            .call_arguments
-            .iter()
-            .filter(|call| in_body(call.at))
-            .flat_map(|call| call.arguments.iter())
-            .filter_map(|(at, argument)| match argument {
-                GenericArgument::Type(ty) => Some((*at, ty)),
-                GenericArgument::Constant(_) | GenericArgument::NoResult => None,
-            });
-        written
-            .chain(call_types)
-            .filter(|(_, ty)| {
-                ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
-            })
-            .find_map(|(at, ty)| {
-                let branches = branches.get_or_init(|| {
-                    pack_key_branches(declared.syntax.syntax_node())
-                        .map(|branch| branch.span())
-                        .collect()
-                });
-                // The instance checks a written use only in the branch
-                // it takes (CTRL-16).
-                if branches.iter().any(|branch| contains(*branch, at.span)) {
-                    return None;
-                }
-                self.project(ty, map).err()
-            })
+        program
+            .pack_member_types(unit.declarations[declaration].typing_owner())
+            .find_map(|ty| self.project(ty, map).err())
     }
 }
 
@@ -437,7 +391,7 @@ impl Typer<'_> {
     /// whose written types themselves use a pack member (GEN-17).
     pub(super) fn read_dependent_call(
         &mut self,
-        (name, list): (&SyntaxToken, &SyntaxNode),
+        (name, list): (&TokenSite, &SourceUse),
         (callable, dependent): (Candidate<'_>, Option<usize>),
         (slots, map, defaulted): (&[Slot<'_>], &[(Location, &GenericArgument)], &[usize]),
         (assigned, values): (&mut [Assigned], &mut [Option<Expr>]),
@@ -519,27 +473,25 @@ impl Typer<'_> {
                 } else {
                     Vec::new()
                 };
-            let law_inputs = if for_this.is_some()
-                && ungrouped(assigned[position].value.clone()).kind()
-                    == hgl_parser::SyntaxKind::FunctionReference
-            {
-                self.callback_law_inputs(
-                    callable,
-                    defaulted,
-                    index,
-                    assigned
-                        .iter()
-                        .zip(values.iter())
-                        .filter_map(|(entry, value)| {
-                            let known = value
-                                .as_ref()
-                                .or_else(|| entry.forwarded.as_ref().map(|(_, value)| value));
-                            Some((entry.slot?, &entry.value, known))
-                        }),
-                )
-            } else {
-                Vec::new()
-            };
+            let law_inputs =
+                if for_this.is_some() && assigned[position].value.ungrouped().reference() {
+                    self.callback_law_inputs(
+                        callable,
+                        defaulted,
+                        index,
+                        assigned
+                            .iter()
+                            .zip(values.iter())
+                            .filter_map(|(entry, value)| {
+                                let known = value
+                                    .as_ref()
+                                    .or_else(|| entry.forwarded.as_ref().map(|(_, value)| value));
+                                Some((entry.slot?, &entry.value, known))
+                            }),
+                    )
+                } else {
+                    Vec::new()
+                };
             let mut callback = self.function_argument_with_inputs(
                 &assigned[position].value,
                 &template,
@@ -580,7 +532,7 @@ impl Typer<'_> {
                                     entry
                                         .name
                                         .as_ref()
-                                        .map_or_else(|| entry.value.span(), HasSpan::span),
+                                        .map_or_else(|| entry.value.span(), |token| token.span),
                                 );
                                 (at, entry.name_text())
                             })
@@ -685,7 +637,7 @@ impl Typer<'_> {
             } else {
                 // FN-17: the parameter it reaches takes no function, and
                 // the entry is read there as a value is.
-                self.expression(&node, Some(&Type::Unknown));
+                self.read_source(&node, Some(&Type::Unknown));
             }
         }
         self.results.diagnostics.len() == reported
@@ -696,7 +648,7 @@ impl Typer<'_> {
     pub(super) fn forwarded_function(&self, given: &Given) -> bool {
         !given.by_function
             && matches!(given.value.kind, ExprKind::Unread)
-            && self.function_name(&given.node).is_some()
+            && self.named_function(&given.node).is_some()
     }
 
     /// Check reflected bounds and written member types now that the
@@ -740,7 +692,9 @@ impl Typer<'_> {
                 .zip(arguments)
                 .collect();
             let reflected = PackTypes::new(&signature.generics, packs);
-            if let Some(fault) = reflected.written_member_fault(unit, declaration, &map) {
+            if let Some(fault) =
+                reflected.written_member_fault(self.env.program, unit, declaration, &map)
+            {
                 self.pack_member_fault(at, &fault);
             }
         }
@@ -766,7 +720,7 @@ impl Typer<'_> {
     /// Report a failure in the operator's public dependent call shape.
     pub(super) fn operator_pack_fault(
         &mut self,
-        call: (&SyntaxToken, &SyntaxNode),
+        call: (&TokenSite, &SourceUse),
         given: &[Given],
         fault: &OperatorFault,
     ) {
@@ -781,12 +735,12 @@ impl Typer<'_> {
     /// Report callback matching problems at their original argument.
     fn dependent_fault(
         &mut self,
-        (name, list): (&SyntaxToken, &SyntaxNode),
+        (name, list): (&TokenSite, &SourceUse),
         callback: &Expr,
         supplied: &[(Location, Option<&str>)],
         fault: &Fault,
     ) {
-        let call = Location::new(self.env.file, name.span());
+        let call = Location::new(self.env.file, name.span);
         let closing = Location::new(
             self.env.file,
             hgl_source::Span::new(list.span().end - 1, list.span().end),
@@ -1208,29 +1162,9 @@ pub(super) fn bind<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Scalar;
+    use crate::body::tests::analyse_callback;
     use crate::hir::{Stmt, ValueCategory};
-    use crate::{ParsedFile, Scalar, analyse};
-    use hgl_diagnostics::Diagnostics;
-    use hgl_parser::{Entry, Limits, parse};
-    use hgl_source::SourceMap;
-
-    fn analyse_callback(source: &str) -> Program {
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let file = sources.add("callback.hgl", source).unwrap();
-        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-        let tree = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        let program = analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics);
-        assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
-        program
-    }
 
     fn callback(program: &Program) -> (&FunctionType, &Expr) {
         let module = program.module("m").unwrap();

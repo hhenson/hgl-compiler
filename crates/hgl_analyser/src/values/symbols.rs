@@ -95,7 +95,7 @@ impl<'a> Typer<'a> {
                 self.negation(
                     identity,
                     at,
-                    Given::read(0, operand, value),
+                    Given::read(0, self.operand_node(&operand).retain(), value),
                     (given, faulty, config.is_some()),
                     expected,
                 )
@@ -147,7 +147,7 @@ impl<'a> Typer<'a> {
                     identity,
                     at,
                     expected: symbol.place.map(Box::new),
-                    operand_at: self.at(&only.node),
+                    operand_at: only.node.at(),
                     configuration: self.deferred_configuration(given),
                     operand: Box::new(only.value),
                 },
@@ -294,7 +294,11 @@ impl<'a> Typer<'a> {
             return self.trace_comparison(operator, &left, &right);
         }
         if config.is_none()
-            && let Some(value) = self.pack_pass_key_comparison(operator, &left, &right)
+            && let Some(value) = self.pack_pass_key_comparison(
+                operator,
+                &self.operand_node(&left).retain(),
+                &self.operand_node(&right).retain(),
+            )
         {
             return (ExprKind::Literal(Value::Bool(value)), BOOL);
         }
@@ -331,10 +335,10 @@ impl<'a> Typer<'a> {
             None
         };
         let left = match (read.take(), left_place) {
-            (Some(value), _) => Given::read(0, left, value),
+            (Some(value), _) => Given::read(0, self.operand_node(&left).retain(), value),
             (None, Some(ty)) => {
                 let value = self.expression(&left, Some(&ty));
-                Given::read(0, left, value)
+                Given::read(0, self.operand_node(&left).retain(), value)
             }
             (None, None) => self.operand(0, left),
         };
@@ -352,7 +356,7 @@ impl<'a> Typer<'a> {
                 self.braced_symbol_place(identity, (&right, 1), &left, &entries, place)
         {
             let value = self.expression(&right, Some(&ty));
-            Given::read(1, right, value)
+            Given::read(1, self.operand_node(&right).retain(), value)
         } else {
             self.operand(1, right)
         };
@@ -385,7 +389,7 @@ impl<'a> Typer<'a> {
         let wanted = Wanted {
             place: result,
             among: None,
-            written: false,
+            explicit_result: false,
             callback: None,
         };
         for candidate_info @ (_, _, candidate) in self.value_candidates(operator) {
@@ -430,7 +434,7 @@ impl<'a> Typer<'a> {
             // matcher excludes unmet requirements and missing options.
             let placeholder = Given::read(
                 position,
-                node.clone(),
+                self.operand_node(node).retain(),
                 Expr {
                     at: self.at(node),
                     ty: ty.clone(),
@@ -514,7 +518,7 @@ impl<'a> Typer<'a> {
             .enumerate()
             .map(|(position, node)| {
                 let value = self.expression(&node, Some(&BOOL));
-                Given::read(position, node, value)
+                Given::read(position, self.operand_node(&node).retain(), value)
             })
             .collect();
         self.modes.probing_logic = probing;
@@ -537,9 +541,9 @@ impl<'a> Typer<'a> {
             {
                 let mut nodes = given.into_iter().map(|given| given.node);
                 let first = nodes.next().expect("a Boolean connective has operands");
-                let first = self.expression(&first, Some(&BOOL));
+                let first = self.read_source(&first, Some(&BOOL));
                 let value = nodes.fold(first, |left, right| {
-                    self.scalar_logic(operator, left, &right)
+                    self.scalar_logic(operator, left, &self.dispatch_node(&right))
                 });
                 return (value.kind, BOOL);
             }
@@ -550,7 +554,7 @@ impl<'a> Typer<'a> {
                 .into_iter()
                 .enumerate()
                 .map(|(position, given)| {
-                    let value = self.expression(&given.node, Some(&BOOL));
+                    let value = self.read_source(&given.node, Some(&BOOL));
                     Given::read(position, given.node, value)
                 })
                 .collect();
@@ -622,8 +626,7 @@ impl<'a> Typer<'a> {
                 };
                 let declaration = self.flow.locals[*local].at;
                 operands[position + 1..].iter().any(|operand| {
-                    operand
-                        .node
+                    self.dispatch_node(&operand.node)
                         .descendants_with_tokens()
                         .filter_map(|part| part.into_token())
                         .filter(|token| token.kind() == SyntaxKind::Ident)
@@ -659,7 +662,13 @@ impl<'a> Typer<'a> {
             .into_iter()
             .zip(arguments)
             .enumerate()
-            .map(|(position, (node, argument))| Given::read(position, node, argument.value.clone()))
+            .map(|(position, (node, argument))| {
+                Given::read(
+                    position,
+                    self.operand_node(&node).retain(),
+                    argument.value.clone(),
+                )
+            })
             .collect();
         Some(self.call_logic(form, identity, at, given))
     }
@@ -784,7 +793,7 @@ impl<'a> Typer<'a> {
         // for its place to say, `repeat(1)`.
         let equality = matches!(operator, Op::Equal | Op::NotEqual);
         let as_written = |operand: &Given| {
-            is_null(&operand.node)
+            (operand.node.needs_place() && !operand.node.ungrouped().implied())
                 || !operand.by_place
                     && match &operand.value.ty {
                         Type::Nullable(_) => equality,
@@ -817,11 +826,11 @@ impl<'a> Typer<'a> {
             && let Some(identity) = identity
             && [&left, &right].into_iter().all(|operand| {
                 !operand.by_place
-                    && !is_null(&operand.node)
+                    && !(operand.node.needs_place() && !operand.node.ungrouped().implied())
                     && (!as_written(operand) || !whole(&operand.value.ty))
             })
         {
-            let operands = [self.at(&left.node), self.at(&right.node)];
+            let operands = [left.node.at(), right.node.at()];
             let (left, right) = self.operands_as_written(left, right);
             return (
                 ExprKind::DeferredBinary {
@@ -844,8 +853,10 @@ impl<'a> Typer<'a> {
             // nullable, ... expects the `T?`", and where T is nullable
             // the T; beside any other operand that is no result, the T.
             let (left_type, right_type) = (left.ty.clone(), right.ty.clone());
-            let left = self.operand_form(left, &right_type, is_null(&right_node));
-            let right = self.operand_form(right, &left_type, is_null(&left_node));
+            let left =
+                self.operand_form(left, &right_type, is_null(&self.dispatch_node(&right_node)));
+            let right =
+                self.operand_form(right, &left_type, is_null(&self.dispatch_node(&left_node)));
             if !configured {
                 let kind = ExprKind::Binary {
                     operator,
@@ -880,7 +891,7 @@ impl<'a> Typer<'a> {
                 configuration,
                 operand,
             } if whole(&operand.ty) => {
-                let only = Given::read(0, self.node_at(*operand_at)?, (**operand).clone());
+                let only = Given::read(0, self.source_at(*operand_at)?, (**operand).clone());
                 let entries = self.settle_configuration(*identity, configuration)?;
                 Some(self.negation(
                     Some(*identity),
@@ -900,8 +911,8 @@ impl<'a> Typer<'a> {
                 left,
                 right,
             } if whole(&left.ty) && whole(&right.ty) => {
-                let left = Given::read(0, self.node_at(operands[0])?, (**left).clone());
-                let right = Given::read(1, self.node_at(operands[1])?, (**right).clone());
+                let left = Given::read(0, self.source_at(operands[0])?, (**left).clone());
+                let right = Given::read(1, self.source_at(operands[1])?, (**right).clone());
                 let entries = self.settle_configuration(*identity, configuration)?;
                 Some(self.symbol(
                     (*operator, *at),
@@ -923,7 +934,7 @@ impl<'a> Typer<'a> {
             .filter_map(|given| {
                 Some(DeferredOption {
                     name: given.key.name()?.to_string(),
-                    at: self.at(&given.node),
+                    at: given.node.at(),
                     value: (!given.retried).then_some(given.value),
                 })
             })
@@ -955,11 +966,11 @@ impl<'a> Typer<'a> {
                 Some(match &entry.value {
                     Some(value) => Given {
                         key,
-                        by_place: typed_by_place(self.env.program, &node),
+                        by_place: typed_by_place(&self.operand_node(&node).retain()),
                         by_function: false,
                         type_evidence: true,
                         dependent_callback: None,
-                        node,
+                        node: self.operand_node(&node).retain(),
                         value: value.clone(),
                         explicit: None,
                         retried: false,
@@ -1014,13 +1025,16 @@ impl<'a> Typer<'a> {
         // nothing is reported of it (ERR-9). So `eval f(...) == []` says
         // nothing of its `[]` while `eval` is not read.
         let reread = |this: &mut Self, operand: &Given, other: Option<&Type>| {
-            if takes_its_type(&operand.node) {
-                let expected = beside(&operand.node, other.unwrap_or(&Type::Unknown));
-                this.expression(&operand.node, Some(&expected))
+            if super::operands::takes_its_type(&operand.node) {
+                let expected = beside(
+                    &this.dispatch_node(&operand.node),
+                    other.unwrap_or(&Type::Unknown),
+                );
+                this.read_source(&operand.node, Some(&expected))
             } else if operand.by_place && other.is_some_and(open) {
-                this.expression(&operand.node, Some(&Type::Unknown))
+                this.read_source(&operand.node, Some(&Type::Unknown))
             } else {
-                this.expression(&operand.node, None)
+                this.read_source(&operand.node, None)
             }
         };
         match (left.retried, right.retried) {
@@ -1034,7 +1048,10 @@ impl<'a> Typer<'a> {
                 (left, right.value)
             }
             // One that takes its type from the other is read after it.
-            (true, true) if takes_its_type(&left.node) && !takes_its_type(&right.node) => {
+            (true, true)
+                if super::operands::takes_its_type(&left.node)
+                    && !super::operands::takes_its_type(&right.node) =>
+            {
                 let right = reread(self, &right, None);
                 let left = reread(self, &left, Some(&right.ty));
                 (left, right)
@@ -1054,7 +1071,7 @@ impl<'a> Typer<'a> {
     /// candidate's parameter, or where the symbol is recorded as it is
     /// written, by [`Typer::operands_as_written`].
     pub(super) fn operand(&mut self, position: usize, node: SyntaxNode) -> Given {
-        let by_place = typed_by_place(self.env.program, &node);
+        let by_place = typed_by_place(&self.operand_node(&node).retain());
         let mark = self.mark();
         let value = self.expression(&node, Some(&Type::Unknown));
         let retried = (by_place || !whole(&value.ty))
@@ -1072,7 +1089,7 @@ impl<'a> Typer<'a> {
             value,
             explicit: None,
             retried,
-            node,
+            node: self.operand_node(&node).retain(),
         }
     }
 
@@ -1188,12 +1205,12 @@ impl<'a> Typer<'a> {
             // Its type is the candidate's to say (GEN-6): it is read as a
             // value of that once the candidate is (`instance`). Whether
             // it is a constant at all is asked here, once.
-            let value = self.read_constant(&given.node, None);
+            let value = self.source_constant(&given.node, None);
             if let Some(why) = Self::not_constant(&value) {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,
-                    self.at(&given.node),
+                    given.node.at(),
                     format!(
                         "`{name}` is a generic value parameter, and this is no compile-time \
                          constant: {why}"
@@ -1289,7 +1306,7 @@ impl<'a> Typer<'a> {
         let wanted = Wanted {
             place: requested.as_ref().or(symbol.place.as_ref()),
             among,
-            written: false,
+            explicit_result: false,
             callback: None,
         };
         let past_requiring = self.solver.past_requiring();
@@ -1319,7 +1336,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .find(|given| matches!(given.key, Key::Position(0)))
                 .and_then(|given| given.node.parent())
-                .map_or(symbol.at, |node| self.at(&node));
+                .map_or(symbol.at, |node| node.at());
             let provisional = (selected.len() == 1).then(|| &mut selected[0]);
             let settled = self.select_per_instance(
                 operator,

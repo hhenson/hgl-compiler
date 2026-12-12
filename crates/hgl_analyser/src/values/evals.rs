@@ -537,7 +537,7 @@ impl<'a> Typer<'a> {
             // What the call was given is read all the same, with
             // nothing expected of it.
             return match &called {
-                Some(called) => self.unread_call(&called.arguments),
+                Some(called) => self.unread_call(&self.application(&called.arguments)),
                 None => (ExprKind::Unread, Type::Unknown),
             };
         };
@@ -559,7 +559,7 @@ impl<'a> Typer<'a> {
                 "FN-15",
             ));
             // Nothing more is reported of the call (ERR-9).
-            return self.unread_call(&called.arguments);
+            return self.unread_call(&self.application(&called.arguments));
         }
         let name = called.name.clone();
         // TST-5: the call an eval takes is composition's: "Composition
@@ -573,8 +573,8 @@ impl<'a> Typer<'a> {
             true,
             |typer| {
                 typer.call_function(
-                    &called.name,
-                    &called.arguments,
+                    &crate::body::TokenSite::of(&called.name),
+                    &typer.application(&called.arguments),
                     (module, declaration),
                     None,
                     called.generics,
@@ -862,8 +862,8 @@ impl<'a> Typer<'a> {
         let (kind, ty) = match (&called, entry) {
             (Some(called), Some(entry)) => {
                 let read = self.call_function(
-                    &called.name,
-                    &called.arguments,
+                    &crate::body::TokenSite::of(&called.name),
+                    &self.application(&called.arguments),
                     entry,
                     None,
                     called.generics,
@@ -889,7 +889,7 @@ impl<'a> Typer<'a> {
                 // What the call was given is read all the same, with
                 // nothing expected of it.
                 match &called {
-                    Some(called) => self.unread_call(&called.arguments),
+                    Some(called) => self.unread_call(&self.application(&called.arguments)),
                     None => (ExprKind::Unread, Type::Unknown),
                 }
             }

@@ -3,6 +3,7 @@
 //! (GEN-2, GEN-5, GEN-6). Part of the typing pass ([`super`]): a symbol
 //! and a call of an operator by its name both select here.
 
+use crate::values::SourceUse;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -15,16 +16,12 @@ pub(super) use sequence_readings::contains_sequence;
 type Selection<'a> = ((Vec<Chosen<'a>>, bool), Vec<Diagnostic>);
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
-use hgl_source::FileId;
 
 use super::arguments::Takes;
 use super::callback_evidence::{CallbackEvidence, ResultRequirement};
-use super::control::value_of_branch;
 use super::dependent_packs::{
     PackTypes, dependent_slot, operator_packs, reflects, specialize_named_pack,
 };
-use super::expressions::{takes_its_type, written_null};
 use super::fit::{
     accepts_float, arithmetic, checked_child_result, fixed_list_for_unsized, is_integer_literal,
     negated, not_null, whole,
@@ -36,22 +33,29 @@ use super::inference::{
 };
 use super::law_calls::CallbackLawInput;
 use super::lifting::preferred_call_role;
-use super::mixed::{constant_text, default_at, generic_default};
+use super::mixed::holds;
+use super::operands::{constant_text, default_at, generic_default};
+use super::operands::{takes_its_type, written_null};
 use super::operators::{
     ReflectedCall, Requested, core_dictionary_fallback, dictionary_fallback_type, from_place,
     unreadable,
 };
 use super::requirement_solver::AdmissionFrame;
-use super::requirements::{Condition, holds, passes_value_on};
+use super::requirements::{Condition, passes_value_on};
 use super::selection::{self, Specific};
 use super::{Candidate, Typer};
+use crate::body::{
+    Term,
+    terms::{
+        Aggregate, CollectionMode, CoreName, Head, Literal, Operand, Primitive, TypeConstructor,
+    },
+};
 use crate::constant::Fault;
 use crate::declared::{
     agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, Form};
-use crate::program::{Binding, Declaration, LocalKind, OperatorRef, Role};
-use crate::syntax::{child, name_token, tokens, ungrouped};
+use crate::program::{Declaration, LocalKind, OperatorRef, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
     NamedKind, Pack, Scalar, Signature, Type,
@@ -310,7 +314,7 @@ impl<'a> Typer<'a> {
                         let reflected = trial.request.as_ref().map(|request| Wanted {
                             place: request.place.as_ref().or(wanted.place),
                             among: request.among.clone(),
-                            written: wanted.written,
+                            explicit_result: wanted.explicit_result,
                             callback: None,
                         });
                         let mut next = self.admitted_as(
@@ -426,7 +430,7 @@ impl<'a> Typer<'a> {
         let Type::Nullable(payload) = wanted.place? else {
             return None;
         };
-        if wanted.written {
+        if wanted.explicit_result {
             return None;
         }
         let candidates: Vec<_> = candidates
@@ -453,7 +457,7 @@ impl<'a> Typer<'a> {
         let plain = Wanted {
             place: Some(payload),
             among: wanted.among.clone(),
-            written: false,
+            explicit_result: false,
             callback: None,
         };
         let mark = self.mark();
@@ -566,7 +570,7 @@ impl<'a> Typer<'a> {
             let payload = Wanted {
                 place: Some(value),
                 among: wanted.among.clone(),
-                written: false,
+                explicit_result: false,
                 callback: None,
             };
             admitted.include(self.admitted_result_form(
@@ -649,7 +653,7 @@ impl<'a> Typer<'a> {
             }) {
                 continue;
             }
-            let clause = child(candidate.syntax.syntax_node(), SyntaxKind::RequiresClause);
+            let clause = candidate.requirement(self.env.program);
             let payload_parameters = if matches!(
                 forms,
                 ArgumentForms::ConstrainedPayload | ArgumentForms::Payload
@@ -660,23 +664,7 @@ impl<'a> Typer<'a> {
                 // result whole when another parameter needs a payload.
                 let uses: std::collections::HashSet<Location> = clause
                     .iter()
-                    .flat_map(|clause| {
-                        let span = clause.span();
-                        program.modules[module].uses.iter().filter_map(move |used| {
-                            match used.binding {
-                                Binding::Local {
-                                    at,
-                                    kind: LocalKind::GenericParameter,
-                                } if used.at.file == candidate.at.file
-                                    && span.start <= used.at.span.start
-                                    && used.at.span.end <= span.end =>
-                                {
-                                    Some(at)
-                                }
-                                _ => None,
-                            }
-                        })
-                    })
+                    .flat_map(|condition| condition.generic_reads(program))
                     .collect();
                 signature
                     .generics
@@ -694,27 +682,23 @@ impl<'a> Typer<'a> {
             } else {
                 Vec::new()
             };
-            let condition = clause.and_then(|clause| clause.children().next());
+            let condition = clause;
             let rejects_form = |generic: &GenericParameter, ty: &Type| {
                 let Some(condition) = &condition else {
                     return false;
                 };
-                let partial = Condition {
+                let partial: Condition<SourceUse> = Condition {
                     program,
                     value_of: &|_| None,
                     constant: &|_, _| None,
                     type_of: &|name| (name == generic.name).then(|| ty.clone()),
                     written: &|node| {
-                        let read = declared_in.written.iter().find(|written| {
-                            written.at.file == candidate.at.file
-                                && written.at.span.start == node.span().start
-                        })?;
+                        let read = program.written_of(node.owner, node.used)?;
                         (whole(&read.ty) && !names_parameter(&read.ty)).then(|| read.ty.clone())
                     },
                     callable: &|_| None,
                     category: &|node, category| {
-                        (node.kind() == SyntaxKind::NamedType
-                            && node.text().to_string().trim() == generic.name)
+                        (matches!(node.term(), Term::Ref(_)) && node.text().trim() == generic.name)
                             .then(|| super::requirements::category_holds(program, ty, category))
                             .flatten()
                     },
@@ -913,7 +897,7 @@ impl<'a> Typer<'a> {
                 let unfit = defaulted.iter().find_map(|&index| {
                     let default =
                         generic_default(self.env.program, candidate, &signature.generics[index])?;
-                    if crate::syntax::law_default_parameter(self.env.program, signature, &default)
+                    if crate::laws::default_parameter(signature, default.body(), default.used)
                         .is_some()
                     {
                         return None;
@@ -927,7 +911,7 @@ impl<'a> Typer<'a> {
                     // there (EXPR-5): `9007199254740993 + 0` of an
                     // `f64` is that `f64`.
                     let fits = |ty: &Type| {
-                        self.typed_in(candidate.at.file, &default, Some(ty))
+                        self.typed_value(default.view(), Some(ty))
                             .and_then(|read| crate::constant::fit(read, Some(ty), program))
                             .is_ok()
                     };
@@ -978,9 +962,9 @@ impl<'a> Typer<'a> {
                         {
                             return None;
                         }
-                        let node = ungrouped(given.node.clone());
-                        (node.kind() == SyntaxKind::FnExpr
-                            && child(&node, SyntaxKind::ReturnType).is_none())
+                        let node = given.node.ungrouped();
+                        (node.lambda()
+                            && matches!(node.term(),Term::Lambda{result:None,..}))
                         .then_some(index)
                     })
                     .collect();
@@ -1058,7 +1042,7 @@ impl<'a> Typer<'a> {
     ) -> bool {
         let declaration =
             &self.env.program.modules[operator.module].declarations[operator.declaration];
-        if child(declaration.syntax.syntax_node(), SyntaxKind::RequiresClause).is_none() {
+        if declaration.requirement(self.env.program).is_none() {
             return true;
         }
         // The public parameter each candidate parameter supplies, taken
@@ -1487,14 +1471,14 @@ impl<'a> Typer<'a> {
                 Some(&pack.types[entry])
             })
             .filter(|ty| fitting.contains(ty));
-        if crate::syntax::is_empty_collection_literal(&argument.node) {
+        if argument.node.empty_collection() {
             // MAP-2, EXPR-9: an empty collection takes its parameter's type
             // in the callback its pack is for, not a same-named parameter of
             // another callback. With no direct reading, an empty sequence
             // loses only its dictionary readings, not list or set readings.
             if let Some(parameter) = direct {
                 fitting.retain(|ty| *ty == *parameter);
-            } else if ungrouped(argument.node.clone()).kind() == SyntaxKind::SequenceExpr {
+            } else if argument.node.ungrouped().sequence() {
                 fitting.retain(|ty| !matches!(not_null(Some(ty)), Some(Type::Dict { .. })));
             }
         }
@@ -1825,7 +1809,9 @@ impl<'a> Typer<'a> {
                 .map(|generic| generic.at)
                 .zip(&generics)
                 .collect();
-            if let Some(missing) = pack_types.written_member_fault(unit, declaration, &map) {
+            if let Some(missing) =
+                pack_types.written_member_fault(self.env.program, unit, declaration, &map)
+            {
                 self.pack_member_fault(at, &missing);
                 return (self.unselected(given, form), Type::Unknown);
             }
@@ -1923,7 +1909,7 @@ impl<'a> Typer<'a> {
                     )
                 } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_))
                 {
-                    self.expression(&given.node, Some(ty))
+                    self.read_source(&given.node, Some(ty))
                 } else {
                     given.value
                 };
@@ -2221,35 +2207,21 @@ impl<'a> Typer<'a> {
         // const option it is for ... A call admits the candidate only
         // where that holds for the option's value at the call, a
         // default included."
-        let Some(clause) = child(candidate.syntax.syntax_node(), SyntaxKind::RequiresClause) else {
+        let Some(clause) = candidate.requirement(self.env.program) else {
             return Admits::Yes;
         };
-        let Some(condition) = clause.children().next() else {
-            return Admits::Yes;
-        };
+        let condition = clause;
         // GEN-16: a requirement the condition names may come back to
         // the call or the requirement this candidate is tested for: the
         // repeat names this candidate as the one left out there.
         self.solver
             .testing_candidate(options.frame, (module, declaration));
-        let option_guard = {
-            let declared_in = &self.env.program.modules[module];
-            let span = condition.span();
-            signature.generics.iter().any(|generic| {
-                matches!(generic.kind, GenericKind::Value(_))
-                    && declared_in.uses.iter().any(|used| {
-                        matches!(
-                            used.binding,
-                            Binding::Local {
-                                at,
-                                kind: LocalKind::GenericParameter,
-                            } if at == generic.at
-                        ) && used.at.file == candidate.at.file
-                            && span.start <= used.at.span.start
-                            && used.at.span.end <= span.end
-                    })
-            })
-        };
+        let option_guard = signature.generics.iter().any(|generic| {
+            matches!(generic.kind, GenericKind::Value(_))
+                && condition
+                    .generic_reads(self.env.program)
+                    .any(|at| at == generic.at)
+        });
         let laws = super::law_calls::verdicts(&condition, &|node| {
             self.law_call((module, declaration), signature, node, &|parameter| {
                 let position = bound
@@ -2258,27 +2230,36 @@ impl<'a> Typer<'a> {
                 Some(&given[position].value)
             })
         });
-        let pack_operand = |node: SyntaxNode| match node.kind() {
-            SyntaxKind::ConstraintEach | SyntaxKind::ConstraintAny | SyntaxKind::PackMemberType => {
-                true
+        let pack_operand = |node: SourceUse| match node.term() {
+            Term::Iterate {
+                collect: CollectionMode::All | CollectionMode::Any,
+                ..
             }
-            // A bare member in a constraint can also parse as an
-            // index. The read table resolves whether it is a type.
-            SyntaxKind::IndexExpr => self.env.program.modules[module].written.iter().any(|read| {
-                read.at.file == candidate.at.file
-                    && read.at.span.start == node.span().start
-                    && matches!(read.ty, Type::PackMember { .. })
-            }),
-            SyntaxKind::CallExpr => super::requirements::pack_view(node)
-                .is_some_and(|(view, _)| view.text() == "arg_keys"),
+            | Term::Apply {
+                head: Head::Primitive(Primitive::Type(TypeConstructor::PackMember)),
+                ..
+            } => true,
+            // A bare member in a constraint can also be an index.
+            Term::Apply {
+                head: Head::Identity(CoreName::GetItem),
+                ..
+            } => self
+                .env
+                .program
+                .written_of(node.owner, node.used)
+                .is_some_and(|read| matches!(read.ty, Type::PackMember { .. })),
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            } => self
+                .pack_view_name(&node)
+                .is_some_and(|view| view.text.as_ref() == "arg_keys"),
             _ => false,
         };
         // GEN-10: the `field_types(S)` view is read of the candidate's
         // generic arguments, a pack or none.
-        let quantified = (!type_packs.is_empty() && condition.descendants().any(pack_operand))
-            || condition
-                .descendants()
-                .any(|node| super::requirements::over_fields(&node));
+        let quantified = (!type_packs.is_empty() && condition.operations().any(pack_operand))
+            || condition.operations().any(|node| self.over_fields(&node));
         // GEN-3: "`requires` may use type/category membership,
         // equalities ...". What a generic parameter of the candidate
         // stands for at this call, and what a type written in the
@@ -2300,13 +2281,9 @@ impl<'a> Typer<'a> {
             }
         };
         let declared_in = &self.env.program.modules[module];
-        let file = declared_in.files[candidate.file].file;
-        let written = |node: &SyntaxNode| -> Option<Type> {
-            let start = node.span().start;
-            let read = declared_in
-                .written
-                .iter()
-                .find(|written| written.at.file == file && written.at.span.start == start)?;
+        let program = self.env.program;
+        let written = |node: &SourceUse| -> Option<Type> {
+            let read = program.written_of(node.owner, node.used)?;
             let ty = placed(substitute_within(&read.ty, &map), &own);
             whole(&ty).then_some(ty)
         };
@@ -2317,16 +2294,13 @@ impl<'a> Typer<'a> {
         // settles the condition first, tests nothing (GEN-15, GEN-6).
         let program = self.env.program;
         let typer = RefCell::new(self);
-        let callable = |node: &SyntaxNode| -> Option<bool> {
-            let start = node.span().start;
-            if let Some((_, answer)) = laws.iter().find(|(at, _)| *at == start) {
+        let callable = |node: &SourceUse| -> Option<bool> {
+            if let Some((_, answer)) = laws.iter().find(|(site, _)| *site == node.site()) {
                 return *answer;
             }
-            let (operator, operands, result) =
-                super::requirements::read_requirement(program, declared_in, file, node, &written)?;
             typer
                 .borrow_mut()
-                .callable(operator, (file, operands), result.as_ref(), node)
+                .requirement_call(declared_in, node, &written)
         };
         // The value an option has at this call: what the call gives
         // it, or its default, the candidate's and then, for one of the
@@ -2384,29 +2358,25 @@ impl<'a> Typer<'a> {
                         .map(|default| (operator.at.file, default))
                 });
             match default {
-                Some((file, default)) => typer.borrow().read_in(file, &default, Some(ty)).ok(),
+                Some((_, default)) => typer.borrow().read_value(default.view(), Some(ty)).ok(),
                 // Written `T?` and left out: it is null.
                 None => Some(ConstantValue::Null),
             }
         };
         // What a constant the condition compares an option with comes
         // to, read where the candidate is written.
-        let constant = |node: &SyntaxNode, name: &str| -> Option<ConstantValue> {
+        let constant = |node: &SourceUse, name: &str| -> Option<ConstantValue> {
             let ty = option_type(name)?;
-            typer
-                .borrow()
-                .read_in(candidate.at.file, node, Some(&ty))
-                .ok()
+            typer.borrow().read_value(node.view(), Some(&ty)).ok()
         };
         if quantified {
             // GEN-6: the options the condition names keep the values
             // this call gives them, a default included.
             let mut options: Vec<super::requirements::CandidateOption> = Vec::new();
-            for name in condition
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .filter(|token| token.kind() == SyntaxKind::Ident)
-                .map(|token| token.text().to_string())
+            for name in crate::body::walk::subtree_tokens(condition.body(), condition.used)
+                .into_iter()
+                .filter(|token| token.is_identifier())
+                .map(|token| token.text.as_ref().to_string())
             {
                 if options.iter().any(|(known, _, _)| *known == name)
                     || !signature
@@ -2439,7 +2409,7 @@ impl<'a> Typer<'a> {
         // A candidate's condition not told is no admission either way
         // (`Admits::Unknown`), whatever it is not told for.
         let unvalued = std::cell::Cell::new(false);
-        let condition_of = Condition {
+        let condition_of: Condition<SourceUse> = Condition {
             program,
             value_of: &value_of,
             constant: &constant,
@@ -2447,8 +2417,9 @@ impl<'a> Typer<'a> {
             written: &written,
             callable: &callable,
             category: &|node, category| {
-                let ty = crate::syntax::name_token(node)
-                    .and_then(|name| type_of(name.text()))
+                let ty = node
+                    .name()
+                    .and_then(|name| type_of(name.text.as_ref()))
                     .or_else(|| written(node))?;
                 super::requirements::category_holds(program, &ty, category)
             },
@@ -2509,7 +2480,7 @@ impl<'a> Typer<'a> {
             // but its independently established struct schema stays fixed.
             _ if given.by_place
                 && let Some(schema) = &given.explicit
-                && super::braces::contains_braced_literal(self.operand_node(&given.node))
+                && super::braces::contains_braced_literal(given.node.view())
                 && !self.admits(ty, schema)
                 && !super::fit::fits_declared_input_pattern(ty, schema)
                 && !crate::declared::agrees_with_brace_schema(ty, schema) =>
@@ -2570,7 +2541,7 @@ impl<'a> Typer<'a> {
     /// Candidate-only context may choose a collection reading or extent.
     /// It cannot provide the schema for a shorthand struct construction.
     fn fits_argument_place(&mut self, given: &Given, ty: &Type, widening: bool) -> bool {
-        let node = self.operand_node(&given.node);
+        let node = given.node.view();
         self.fits_literal(&given.node, ty, widening, |read| {
             !super::braces::contains_braced_literal(node)
                 || super::braces::keeps_struct_fields(node, &given.value, read)
@@ -2586,13 +2557,13 @@ impl<'a> Typer<'a> {
     ///
     /// The expression has been read once already, with nothing expected
     /// of it, so a reading here changes nothing but the diagnostics.
-    pub(super) fn fits_place(&mut self, node: &SyntaxNode, ty: &Type, widening: bool) -> bool {
+    pub(super) fn fits_place(&mut self, node: &SourceUse, ty: &Type, widening: bool) -> bool {
         self.fits_literal(node, ty, widening, |_| true)
     }
 
     fn fits_literal(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         ty: &Type,
         widening: bool,
         preserves: impl FnOnce(&Expr) -> bool,
@@ -2693,7 +2664,7 @@ impl<'a> Typer<'a> {
                     return None;
                 };
                 let public_bindings: Vec<_> = reading
-                    .bindings
+                    .substitutions
                     .iter()
                     .map(|(at, value)| (*at, value))
                     .collect();
@@ -2733,7 +2704,7 @@ impl<'a> Typer<'a> {
                     template.result.clone_from(&reading.template.result);
                 }
                 let mut law_inputs = Vec::new();
-                if ungrouped(given.node.clone()).kind() == SyntaxKind::FunctionReference {
+                if given.node.ungrouped().reference() {
                     if let Some(public_slot) = given.key.public_parameter(public) {
                         law_inputs.extend(self.callback_law_inputs(
                             (operator.module, operator.declaration, public),
@@ -2797,11 +2768,10 @@ impl<'a> Typer<'a> {
                 // a nonmatch of the outer call (GEN-5). A named
                 // function's type or an anonymous body's own error is
                 // still reported against this candidate (FN-17).
-                let node = ungrouped(given.node.clone());
-                if node.kind() == SyntaxKind::NameExpr
-                    && self.local_of(&node).is_none()
-                    && let Some(name) = name_token(&node)
-                    && let Some((module, names)) = self.declarations(&name)
+                let node = given.node.ungrouped();
+                if node.is_name()
+                    && self.source_local(&node).is_none()
+                    && let Some((module, names)) = self.named_declarations(&node)
                     && names.iter().any(|&index| {
                         self.env.program.modules[module].declarations[index].kind
                             == crate::program::DeclarationKind::Operator
@@ -2828,10 +2798,10 @@ impl<'a> Typer<'a> {
     /// .medium` is `.medium`, and under `requires M == .slow` is `.slow`.
     pub(super) fn given_constant(
         &self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
-        let read = self.read_constant(node, expected)?;
+        let read = self.source_constant(node, expected)?;
         if self.env.instance().is_empty() && self.flow.bound.is_empty() {
             return Ok(read);
         }
@@ -2899,7 +2869,7 @@ impl<'a> Typer<'a> {
         if !generic_operands
             && !wanted.place.is_some_and(|place| mentions(place, &own))
             && !given.iter().any(|given| {
-                self.read_constant(&given.node, None)
+                self.source_constant(&given.node, None)
                     .is_ok_and(|value| value.names_one_of(&own))
             })
         {
@@ -2929,7 +2899,7 @@ impl<'a> Typer<'a> {
         // A key occurring only in a projected type identifies that pack member.
         let supplied: Vec<_> = given
             .iter()
-            .filter_map(|arg| self.read_constant(&arg.node, None).ok())
+            .filter_map(|arg| self.source_constant(&arg.node, None).ok())
             .collect();
         let values: Vec<_> = own
             .iter()
@@ -2980,7 +2950,7 @@ impl<'a> Typer<'a> {
             arguments: given.to_vec(),
             place: wanted.place.cloned(),
             among: wanted.among.clone(),
-            written: wanted.written,
+            explicit_result: wanted.explicit_result,
             graph: self.modes.graph,
             scope: None,
             result: None,
@@ -3022,12 +2992,9 @@ impl<'a> Typer<'a> {
         };
         let constants = given.iter().all(|given| {
             !given.by_place
-                || matches!(
-                    ungrouped(given.node.clone()).kind(),
-                    SyntaxKind::SequenceExpr
-                )
+                || given.node.ungrouped().sequence()
                 || !matches!(
-                    self.read_constant(&given.node, None),
+                    self.source_constant(&given.node, None),
                     Err(Fault::NotConstant)
                 )
         });
@@ -3322,7 +3289,7 @@ impl<'a> Typer<'a> {
                     {
                         callback.template = *template;
                     }
-                    for (_, value) in &mut callback.bindings {
+                    for (_, value) in &mut callback.substitutions {
                         *value = argument_in_place(value);
                     }
                     if let Some(call) = &mut callback.call {
@@ -3355,7 +3322,7 @@ impl<'a> Typer<'a> {
                 .among
                 .as_ref()
                 .map(|among| among.iter().map(in_place).collect()),
-            written: selecting.written,
+            explicit_result: selecting.explicit_result,
             callback: None,
         };
         let past_requiring = self.solver.past_requiring();
@@ -3533,7 +3500,7 @@ impl<'a> Typer<'a> {
             let Key::Generic(name) = key else {
                 continue;
             };
-            let Ok(value) = self.read_constant(node, None) else {
+            let Ok(value) = self.source_constant(node, None) else {
                 continue;
             };
             if !value.names_one_of(&own) || matches!(value, ConstantValue::Parameter { .. }) {
@@ -3650,8 +3617,8 @@ pub(crate) struct Selecting {
     /// ([`Wanted::among`]).
     pub(crate) among: Option<Vec<Type>>,
     /// Whether `place` is the type the call writes for the operator's
-    /// result ([`Wanted::written`]).
-    pub(crate) written: bool,
+    /// result ([`Wanted::explicit_result`]).
+    pub(crate) explicit_result: bool,
     /// True in composition, where a call selects among the temporal
     /// candidates too (GEN-5).
     pub(crate) graph: bool,
@@ -3691,17 +3658,17 @@ struct InstanceTagTest {
 
 /// ERR-3 checks the selected result without choosing its candidate.
 /// Retain tag tests of calls and of directly initialized `let` bindings.
-pub(super) fn record_tag_tests(body: &hir::Body, calls: &mut [Selecting]) {
-    if calls.is_empty() {
+pub(super) fn record_tag_tests(body: &hir::Body, selections: &mut [Selecting]) {
+    if selections.is_empty() {
         return;
     }
-    let mut calls: HashMap<_, _> = calls.iter_mut().map(|call| (call.at, call)).collect();
+    let mut selections: HashMap<_, _> = selections.iter_mut().map(|call| (call.at, call)).collect();
     let mut initializers = vec![None; body.locals.len()];
-    let mut uses = vec![(0, 0); body.locals.len()];
-    let count_captures = |callee: &Callee, uses: &mut [(usize, usize)]| {
+    let mut counts = vec![(0, 0); body.locals.len()];
+    let count_captures = |callee: &Callee, counts: &mut [(usize, usize)]| {
         if let Callee::Anonymous(function) = callee {
             for &local in &function.captures {
-                uses[local].0 += 1;
+                counts[local].0 += 1;
             }
         }
     };
@@ -3718,13 +3685,13 @@ pub(super) fn record_tag_tests(body: &hir::Body, calls: &mut [Selecting]) {
         }) => {
             let (initializer, local) = match value.kind {
                 ExprKind::Local(local) => {
-                    uses[local].1 += 1;
+                    counts[local].1 += 1;
                     (initializers[local], Some(local))
                 }
                 _ => (selected_call_at(value), None),
             };
             if let Some(at) = initializer
-                && let Some(call) = calls.get_mut(&at)
+                && let Some(call) = selections.get_mut(&at)
                 && call.place.is_none()
                 && call.tag_test.is_none()
             {
@@ -3739,26 +3706,29 @@ pub(super) fn record_tag_tests(body: &hir::Body, calls: &mut [Selecting]) {
         hir::Node::Expression(Expr {
             kind: ExprKind::Local(local) | ExprKind::DeferredPresent(local),
             ..
-        }) => uses[*local].0 += 1,
+        }) => counts[*local].0 += 1,
         hir::Node::Expression(Expr {
             kind: ExprKind::Call { callee, .. },
             ..
         }) => {
-            count_captures(callee, &mut uses);
+            count_captures(callee, &mut counts);
         }
         hir::Node::Expression(Expr {
             kind: ExprKind::StaticCallable(callee),
             ..
         }) => {
-            count_captures(callee, &mut uses);
+            count_captures(callee, &mut counts);
         }
         _ => {}
     });
-    for test in calls.values_mut().filter_map(|call| call.tag_test.as_mut()) {
+    for test in selections
+        .values_mut()
+        .filter_map(|call| call.tag_test.as_mut())
+    {
         // A value used elsewhere must still fit the type under which
         // those other expressions were checked (GEN-7).
         test.keeps_result_type = test.local.is_some_and(|local| {
-            let (reads, tag_reads) = uses[local];
+            let (reads, tag_reads) = counts[local];
             reads != tag_reads
         });
     }
@@ -4089,28 +4059,27 @@ fn stated_member_types(
 /// sequence, which is a dictionary only of pairs; `{a,}` is a set; a
 /// keyed brace is a dictionary or a struct; parentheses are a tuple.
 /// Only what the form rules out is false.
-fn form_admits(node: &SyntaxNode, ty: &Type) -> bool {
-    let node = ungrouped(node.clone());
+fn form_admits(node: &SourceUse, ty: &Type) -> bool {
+    let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
     let collection = matches!(
         ty,
         Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_)
     );
-    match node.kind() {
-        SyntaxKind::SequenceExpr => match ty {
+    match node.view().aggregate() {
+        Some(Aggregate::Sequence) => match ty {
             Type::Dict { .. } => {
-                node.children().next().is_none()
-                    || node
-                        .children()
-                        .any(|entry| entry.kind() == SyntaxKind::SequencePair)
+                node.empty_collection() || node.view().entries().any(|entry| entry.pair())
             }
             Type::Tuple(_) => false,
             Type::Scalar(scalar) if *scalar != Scalar::Any => false,
             _ => true,
         },
-        SyntaxKind::SetExpr => matches!(ty, Type::Set(_)) || !collection,
-        SyntaxKind::KeyedExpr => matches!(ty, Type::Dict { .. }) || !collection,
-        SyntaxKind::TupleExpr => matches!(ty, Type::Tuple(_)) || !collection,
+        Some(Aggregate::Braces) if !node.view().keyed() => {
+            matches!(ty, Type::Set(_)) || !collection
+        }
+        Some(Aggregate::Braces) => matches!(ty, Type::Dict { .. }) || !collection,
+        Some(Aggregate::Product) => matches!(ty, Type::Tuple(_)) || !collection,
         _ => true,
     }
 }
@@ -4149,7 +4118,7 @@ pub(super) struct Given {
     /// of a candidate that is, is the candidate's to say (GEN-6).
     pub(super) key: Key,
     /// Where it is written.
-    pub(super) node: SyntaxNode,
+    pub(super) node: SourceUse,
     /// True when it is read as the type of the parameter it is given
     /// to: see [`typed_by_place`].
     pub(super) by_place: bool,
@@ -4182,7 +4151,7 @@ pub(super) struct DependentCallback {
     /// Callback parameters supplied by the enclosing operator (FN-8).
     pub(super) excluded: Vec<String>,
     /// Known bindings of the public operator's generics (GEN-2).
-    pub(super) bindings: Vec<(Location, Argument)>,
+    pub(super) substitutions: Vec<(Location, Argument)>,
     /// Generic value arguments the public call takes from defaults (GEN-8).
     pub(super) defaulted: Vec<usize>,
     /// Source settings for checking the complete public call after the trial.
@@ -4191,8 +4160,7 @@ pub(super) struct DependentCallback {
 
 impl Given {
     fn operand<'p>(&self, program: &'p Program) -> Option<super::Written<'p>> {
-        let (owner, _, used) = crate::syntax::use_of(program, self.value.at.file, &self.node)?;
-        Some(program.operand_use(owner, used))
+        Some(program.operand_use(self.node.owner, self.node.used))
     }
 
     fn reads_child(&self) -> bool {
@@ -4225,7 +4193,7 @@ impl Given {
 
     /// An operand of a symbol, which is read before the symbol's
     /// candidates are: in the place `position`, with the value it has.
-    pub(super) fn read(position: usize, node: SyntaxNode, value: Expr) -> Given {
+    pub(super) fn read(position: usize, node: SourceUse, value: Expr) -> Given {
         Given {
             key: Key::Position(position),
             node,
@@ -4379,7 +4347,7 @@ pub(super) struct Wanted<'w> {
     /// True where `place` is the type the call writes for an operator's
     /// result that is its type parameter and nothing more, which a
     /// candidate is given whole (GEN-8; see `infer_from_place`).
-    pub(super) written: bool,
+    pub(super) explicit_result: bool,
     /// The exact signature and options of an explicit operator callback (FN-17).
     pub(super) callback: Option<CallbackRequest<'w>>,
 }
@@ -4429,11 +4397,10 @@ pub(super) struct CallbackOption<'w> {
 /// Where an explicit callback's public option gets its value (GEN-8).
 pub(super) enum CallbackOptionSource<'w> {
     /// A value written at the reference.
-    Written(SyntaxNode),
+    Written(SourceUse),
     /// The operator's default, read in the file that declares it.
     Default {
-        file: FileId,
-        node: SyntaxNode,
+        node: SourceUse,
         generics: &'w [GenericParameter],
         arguments: &'w [Argument],
     },
@@ -4451,13 +4418,12 @@ impl CallbackOption<'_> {
             // EXPR-5 contextualizes literals in the candidate's type.
             // Read in the definition scope so a named constant keeps its type.
             if let CallbackOptionSource::Default {
-                file,
                 node,
                 generics,
                 arguments,
             } = &self.source
                 && let Ok(value) =
-                    typer.read_instance_default(*file, node, expected, (generics, arguments))
+                    typer.instance_default_value(node.view(), expected, (generics, arguments))
                 && widens_default_literals(&self.value.value, &value)
             {
                 Ok(value)
@@ -5070,7 +5036,7 @@ fn candidate_bindings(
             .as_ref()
             .zip(wanted.place)
             .and_then(|(result, place)| {
-                infer_from_place(result, place, wanted.written, generics, &mut found)
+                infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
             });
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
@@ -5298,7 +5264,7 @@ fn candidate_bindings(
                     && matches!(argument.value.kind, ExprKind::Unread)
                     && matches!(&signature.parameters[slot].ty,
                         Type::Function(template) if template.named_pack.is_some())
-                    && ungrouped(argument.node.clone()).kind() == SyntaxKind::FnExpr;
+                    && argument.node.ungrouped().lambda();
                 (!unread_reflection).then_some(slot)
             })
             .collect();
@@ -5519,40 +5485,37 @@ fn widens_an_entry(value: &Expr) -> bool {
 /// entries are read as the parameter's (EXPR-5, EXPR-9), so that `[1]`
 /// is a `list<f64>` or a `set<i64>` where a candidate takes one. A block
 /// is, when its value is; an `if`, when a branch is (CTRL-10).
-pub(super) fn typed_by_place(program: &Program, node: &SyntaxNode) -> bool {
-    let node = &ungrouped(node.clone());
-    match node.kind() {
-        SyntaxKind::SequenceExpr
-        | SyntaxKind::TupleExpr
-        | SyntaxKind::SetExpr
-        | SyntaxKind::KeyedExpr => true,
-        SyntaxKind::ListComprehension => node.children().nth(1).is_some_and(|entry| {
-            crate::syntax::written_use(program, &entry).is_some_and(|(owner, _, used)| {
-                super::braces::contains_braced_literal(program.operand_use(owner, used))
-            })
-        }),
-        // An integer literal that is a block's value is an `f64` where
-        // one is expected (EXPR-5), as the block's place says.
-        SyntaxKind::Block => value_of_branch(node)
-            .is_some_and(|value| typed_by_place(program, &value) || is_integer_written(&value)),
-        // The condition is first; the branches follow it.
-        SyntaxKind::IfExpr => node
-            .children()
-            .skip(1)
-            .any(|branch| typed_by_place(program, &branch)),
+pub(super) fn typed_by_place(node: &SourceUse) -> bool {
+    let node = &node.ungrouped();
+    match node.term() {
+        _ if node.view().aggregate().is_some() => true,
+        Term::Iterate {
+            collect: CollectionMode::List,
+            ..
+        } => node
+            .parts()
+            .nth(1)
+            .is_some_and(|entry| super::braces::contains_braced_literal(entry.view())),
+        Term::Region { .. } => node
+            .tail()
+            .is_some_and(|value| typed_by_place(&value) || is_integer_written(&value)),
+        Term::Select { .. } if node.conditional() => {
+            node.parts().skip(1).any(|branch| typed_by_place(&branch))
+        }
         _ => takes_its_type(node),
     }
 }
 
-/// True when an expression is an integer literal as it is written,
-/// under a minus or in parentheses or not.
-fn is_integer_written(node: &SyntaxNode) -> bool {
-    let node = &ungrouped(node.clone());
-    match node.kind() {
-        SyntaxKind::Literal => tokens(node).any(|token| token.kind() == SyntaxKind::Int),
-        SyntaxKind::UnaryExpr => node
-            .children()
-            .next()
+/// EXPR-5: integer literals under a sign or grouping take their place.
+fn is_integer_written(node: &SourceUse) -> bool {
+    match node.term() {
+        Term::Atom(Literal::Integer(_)) => true,
+        // EXPR-10: a configured operator is not a literal sign.
+        Term::Apply {
+            head: Head::Identity(CoreName::Unary(_)),
+            ..
+        } if !node.ungrouped().configured() => node
+            .operand(Operand::Sole)
             .is_some_and(|inner| is_integer_written(&inner)),
         _ => false,
     }
@@ -5564,6 +5527,29 @@ mod tests {
     use crate::values::read_results::{Results, ResultsMark};
     use hgl_diagnostics::Diagnostics;
     use hgl_source::{SourceMap, Span};
+
+    /// EXPR-5, EXPR-10: the option is not the operand, and a
+    /// configured operator does not introduce a signed literal.
+    #[test]
+    fn configured_unary_is_not_a_written_integer() {
+        for (expr, expected) in [("-{k: 1} x", false), ("-{k: x} 1", false), ("-1", true)] {
+            let (_, tree) = crate::body::tests::built(&format!(
+                "module m\nconst fn f(x: i64) -> i64 => {expr}\n"
+            ));
+            let owner = crate::body::OwnerId(0);
+            let body = tree.store.owner(owner);
+            let root = SourceUse {
+                owner,
+                used: body.root(crate::body::Slot::Body).unwrap(),
+                store: tree.store,
+            };
+            assert_eq!(
+                is_integer_written(&root.tail().unwrap()),
+                expected,
+                "{expr}"
+            );
+        }
+    }
 
     // ERR-12 and GEN-7: a probe may reread a result selected before its mark.
     #[test]
@@ -5583,7 +5569,7 @@ mod tests {
             arguments: Vec::new(),
             place: None,
             among: None,
-            written: false,
+            explicit_result: false,
             graph: false,
             scope: None,
             result: Some(Type::Scalar(Scalar::I64)),

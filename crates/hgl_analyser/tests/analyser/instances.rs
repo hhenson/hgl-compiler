@@ -1724,3 +1724,35 @@ const fn bad() -> i64 => pick()",
     assert_eq!(checked.findings[0].code, "name/binding.unassigned");
     assert_eq!(checked.findings[0].at, "m.hgl:9:26", "{}", checked.report);
 }
+
+/// FN-19, CTRL-1: a conditional in a guard does not end the chain.
+#[test]
+fn a_pack_loop_checks_the_guard_after_a_conditional_guard() {
+    let checked = module(concat!(
+        "const fn pick(value: i64 = 3) -> i64 => value\n",
+        "const fn collect<...Ts>(runtime: bool, items: ...Ts) -> i64 =>\n",
+        "    pick(...{for key in arg_keys(Ts): if (if true { true } else { false }) ",
+        "{ 1 } else if runtime { items[key] }})\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:90 type/type.mismatch FN-19"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[0].primary, "runtime");
+}
+
+/// FN-19, EXPR-10: the declaration-time runtime-name check follows
+/// operands of the guard. An option has its own checks at selection.
+#[test]
+fn a_pack_loop_guard_does_not_read_options_as_operands() {
+    for guard in ["1 =={tol: runtime} 1", "-{k: runtime} 1 == 1"] {
+        let checked = module(&format!(
+            "const fn pick(value: i64 = 3) -> i64 => value\n\
+             const fn collect<...Ts>(runtime: i64, items: ...Ts) -> i64 =>\n\
+                 pick(...{{for key in arg_keys(Ts): if {guard} {{ 1 }} }})\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}
