@@ -319,7 +319,9 @@ impl Typer<'_> {
                         first_local,
                         locals: typer.flow.locals.clone(),
                         statements: statements.take()?,
-                        calls: std::mem::take(&mut typer.anonymous_flow.as_mut()?.immediate_calls),
+                        nested_calls: std::mem::take(
+                            &mut typer.anonymous_flow.as_mut()?.immediate_calls,
+                        ),
                     };
                     Some((at, Rc::new(body)))
                 });

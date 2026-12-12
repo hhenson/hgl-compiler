@@ -214,6 +214,24 @@ impl OwnerBody {
         &self.origins[id.index()]
     }
 
+    /// Written origins in this owner's part of the subtree, root first.
+    /// The preorder counts include nested owners, whose origins are in
+    /// separate tables. Stop at the preorder limit even on equal spans.
+    pub(crate) fn written_subtree(
+        &self,
+        root: OriginId,
+    ) -> impl Iterator<Item = (OriginId, &Origin)> {
+        let origin = self.origin(root);
+        let end = origin
+            .source_order
+            .saturating_add(origin.written_node_count);
+        self.origins[root.index()..]
+            .iter()
+            .take_while(move |item| item.is_written() && item.source_order < end)
+            .enumerate()
+            .map(move |(index, item)| (OriginId(root.0 + index as u32), item))
+    }
+
     /// The use written at this exact site, including an erased wrapper.
     pub(crate) fn use_at(&self, at: OriginId) -> Option<Use> {
         self.uses.get(at.index()).copied().flatten()

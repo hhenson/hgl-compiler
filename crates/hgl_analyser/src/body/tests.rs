@@ -1740,6 +1740,23 @@ fn cold_pack_queries_do_not_rebuild_the_callee_index() {
     assert_eq!(crate::values::INDEX_BUILDS.get(), program.modules.len());
 }
 
+#[test]
+fn unfinished_group_keeps_the_last_written_parenthesis() {
+    // EXPR-1, ERR-9: only a written operand can replace its group.
+    let source = "module m\nconst fn incomplete() -> i64 => ((\n";
+    let (_, built) = built(source);
+    let body = &built.store.owners[0];
+    let Term::Region {
+        tail: Some(tail), ..
+    } = body.term(body.root(super::Slot::Body).unwrap().term)
+    else {
+        panic!("an arrow region");
+    };
+    let operand = super::walk::ungrouped(body, *tail);
+    let start = source.rfind('(').unwrap() as u32;
+    assert_eq!(body.origin(operand.at).span, Span::new(start, start + 1));
+}
+
 /// Include runnable fences and Core, keeping diagnostics in publication order.
 fn typed_diagnostics(source: &str) -> Diagnostics {
     let mut sources = SourceMap::new();
@@ -1794,6 +1811,27 @@ fn sequence_warning_in_example_uses_mapped_text() {
     assert!(
         warning.notes[0].contains("let members: set<i64> = [\n          1, 2\n      ]"),
         "{warning:?}"
+    );
+}
+
+#[test]
+fn result_label_in_runnable_example() {
+    // SDOC-9, ERR-2: quote the argument label and mark it in the comment.
+    let source = concat!(
+        "module m\n/**\nExamples:\n    > ~~~hgl\n",
+        "    > let whole: result<i64, str> = err(written_label: \"x\")\n",
+        "    > ~~~\n*/\nexport const fn helper() -> i64 => 1\n"
+    );
+    let diagnostics = typed_diagnostics(source);
+    let [report] = diagnostics.as_slice() else {
+        panic!("{:?}", diagnostics.as_slice())
+    };
+    assert_eq!(report.code, Code::Catalogued(codes::ARGUMENT_UNKNOWN));
+    assert!(report.message.contains("`written_label`"), "{report:?}");
+    let span = report.primary.span;
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "written_label"
     );
 }
 

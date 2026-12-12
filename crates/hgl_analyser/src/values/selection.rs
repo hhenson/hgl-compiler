@@ -271,14 +271,14 @@ impl Specific {
 #[derive(Clone, Copy)]
 struct RankingType<'a> {
     ty: &'a Type,
-    written: Option<&'a Type>,
+    pattern: Option<&'a Type>,
     generics: &'a [GenericParameter],
     pack_length: &'a dyn Fn(usize) -> Option<usize>,
 }
 
 impl<'a> RankingType<'a> {
     fn child(self, ty: &'a Type, index: usize) -> Self {
-        let written = self.written.and_then(|written| match written {
+        let written = self.pattern.and_then(|written| match written {
             Type::Nullable(inner)
             | Type::Set(inner)
             | Type::Endpoint(inner)
@@ -302,7 +302,7 @@ impl<'a> RankingType<'a> {
         });
         Self {
             ty,
-            written,
+            pattern: written,
             ..self
         }
     }
@@ -323,7 +323,7 @@ impl<'a> RankingType<'a> {
     }
 
     fn tuple_source(self) -> Option<&'a [Type]> {
-        match self.written? {
+        match self.pattern? {
             Type::Tuple(elements) => Some(elements),
             _ => None,
         }
@@ -380,7 +380,7 @@ impl<'a> RankingType<'a> {
             .chain(std::iter::repeat(None));
         elements.iter().zip(written).map(move |(ty, written)| Self {
             ty,
-            written,
+            pattern: written,
             ..self
         })
     }
@@ -673,13 +673,13 @@ pub(super) fn alternative_specificity(
     specificity(
         RankingType {
             ty: &better_expanded,
-            written: Some(better),
+            pattern: Some(better),
             generics: better_generics,
             pack_length: &better_length,
         },
         RankingType {
             ty: &worse_expanded,
-            written: Some(worse),
+            pattern: Some(worse),
             generics: worse_generics,
             pack_length: &worse_length,
         },
@@ -759,13 +759,13 @@ pub(super) fn outranks(
             Some(specificity(
                 RankingType {
                     ty: &better_expanded,
-                    written: Some(better_type),
+                    pattern: Some(better_type),
                     generics: better_generics,
                     pack_length: &better_length,
                 },
                 RankingType {
                     ty: &worse_expanded,
-                    written: Some(worse_type),
+                    pattern: Some(worse_type),
                     generics: worse_generics,
                     pack_length: &worse_length,
                 },

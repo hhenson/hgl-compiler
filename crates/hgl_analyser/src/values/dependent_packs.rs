@@ -653,7 +653,7 @@ impl Typer<'_> {
             && given
                 .node
                 .as_ref()
-                .is_some_and(|node| self.named_function(node).is_some())
+                .is_some_and(|node| self.function_name(node).is_some())
     }
 
     /// Check reflected bounds and written member types now that the

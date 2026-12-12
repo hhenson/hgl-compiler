@@ -127,7 +127,6 @@ mod law_calls;
 mod lifting;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
-mod mixed;
 mod operands;
 mod written;
 use operands::SourceUse;

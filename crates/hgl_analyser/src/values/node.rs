@@ -806,7 +806,7 @@ impl<'a> Typer<'a> {
             pack,
             written.at(),
             needs_all_valid,
-            Some((key, written.text.to_string())),
+            Some((key, written.text().to_string())),
         );
     }
 

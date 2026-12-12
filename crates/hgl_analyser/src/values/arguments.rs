@@ -876,8 +876,8 @@ impl<'a> Typer<'a> {
                     ty: Type::Unknown, ..
                 },
                 _,
-            )) if self.named_function(node).is_some() => self.unknown_input(node),
-            None => self.unknown_input(node),
+            )) if self.function_name(node).is_some() => self.unknown_operand(node),
+            None => self.unknown_operand(node),
             Some((slot, traced)) => {
                 let value = if takes == Takes::Fields && is_atomic_field(&slot.ty) {
                     let ordinary = field_value_type(&slot.ty);

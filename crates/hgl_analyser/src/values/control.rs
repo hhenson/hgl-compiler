@@ -450,6 +450,8 @@ impl<'a> Typer<'a> {
     /// CTRL-11: a `var` "is assigned after an `if` when every branch
     /// that does not return assigns it, so not by an `if` with no
     /// `else`".
+    // Keep the branch state off the stack of every intervening block.
+    #[inline(never)]
     fn conditional(
         &mut self,
         node: &SourceUse,
@@ -1098,7 +1100,7 @@ impl<'a> Typer<'a> {
                 let value_at = Location::new(self.env.file, value.span);
                 let (kind, ty) = self.member_value(base.clone(), &field.name, value_at, false);
                 let local = self.declare(
-                    value.text(),
+                    &value.text,
                     value_at,
                     LocalKind::Iteration,
                     ty.clone(),

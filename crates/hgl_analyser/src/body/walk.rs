@@ -187,14 +187,20 @@ pub(crate) fn ungrouped(body: &OwnerBody, used: Use) -> Use {
     loop {
         let origin = body.origin(used.at);
         match (origin.form, origin.wrapped) {
+            // ERR-9: an empty, unfinished group has no written child.
+            // Keep its span instead of reporting the insertion site.
             (WrittenForm::Paren, Some(inner)) => {
-                used = own(
+                let next = own(
                     body,
                     Use {
                         term: used.term,
                         at: inner,
                     },
                 );
+                if !body.origin(next.at).is_written() {
+                    return used;
+                }
+                used = next;
             }
             _ => return used,
         }

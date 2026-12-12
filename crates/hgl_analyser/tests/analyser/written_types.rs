@@ -128,3 +128,23 @@ fn a_recovered_index_is_read_once() {
         ]
     );
 }
+
+/// EXPR-1, ERR-9: recovery retains the extra word, but the local is
+/// still read at its own site inside the grouping.
+#[test]
+fn recovered_group_keeps_the_inner_location() {
+    use hgl_analyser::hir::{ExprKind, walk_statements};
+    let text = "module m\nconst fn extra(a: i64) -> i64 => 1 + (a b)\n";
+    let checked = super::common::check_broken(&[("m.hgl", text)]);
+    let mut locals = Vec::new();
+    walk_statements(
+        &super::common::body(&checked, "extra").statements,
+        &mut |value| {
+            if matches!(value.kind, ExprKind::Local(_)) {
+                let span = value.at.span;
+                locals.push(&text[span.start as usize..span.end as usize]);
+            }
+        },
+    );
+    assert_eq!(locals, ["a"]);
+}

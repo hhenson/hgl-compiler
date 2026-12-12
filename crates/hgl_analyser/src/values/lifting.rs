@@ -637,7 +637,7 @@ fn category_with_functions(
             if matches!(callee, Callee::Unread | Callee::UnreadWithConnection)
                 && let Some(category) = evaluated
                     .and_then(|known| known.call_categories)
-                    .and_then(|calls| calls.get(&value.at))
+                    .and_then(|categories| categories.get(&value.at))
             {
                 return join(given, *category);
             }

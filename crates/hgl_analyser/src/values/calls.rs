@@ -1359,7 +1359,7 @@ impl<'a> Typer<'a> {
             .map(|(_, _, value)| hir::Argument {
                 parameter: None,
                 pack: None,
-                value: self.unknown_input(&value),
+                value: self.unknown_operand(&value),
             })
             .collect();
         (unread_call_kind(arguments), Type::Unknown)

@@ -530,7 +530,7 @@ impl Typer<'_> {
         node: &SourceUse,
         expected: Option<&crate::Type>,
     ) -> crate::hir::Expr {
-        self.expression_use(node.view(), expected)
+        self.expression(node, expected)
     }
 
     /// A constant argument is read in its own file.

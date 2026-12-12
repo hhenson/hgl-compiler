@@ -1716,14 +1716,14 @@ impl<'a> Typer<'a> {
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
                     self.give_in(key, node.clone(), Some(schema))
                 } else if dependent_positions.contains(&position)
-                    && self.named_function(&node).is_some()
+                    && self.function_name(&node).is_some()
                 {
                     // FN-8 and FN-17: an entry of a pack declared for a
                     // function goes to that function's own parameters,
                     // one of which may take a function.
                     Given {
                         key,
-                        value: self.unknown_input(&node),
+                        value: self.unknown_operand(&node),
                         node: Some(node),
                         by_place: false,
                         by_function: false,
@@ -2077,8 +2077,8 @@ impl<'a> Typer<'a> {
         let mut by_place = typed_by_place(&node);
         let mark = self.mark();
         let value = match schema {
-            Some(schema) => self.literal_use(
-                node.view(),
+            Some(schema) => self.read_literal_part(
+                &node,
                 schema,
                 super::expressions::ExpressionFit::InputPattern,
             ),
@@ -2191,8 +2191,8 @@ impl<'a> Typer<'a> {
                 }
             } else {
                 let value = if argument.retried {
-                    self.literal_use(
-                        argument.source().view(),
+                    self.read_literal_part(
+                        argument.source(),
                         &ty,
                         super::expressions::ExpressionFit::InputPattern,
                     )
@@ -2569,8 +2569,8 @@ impl<'a> Typer<'a> {
                     if let Some(schema) = &given.explicit
                         && super::braces::contains_braced_literal(given.source().view())
                     {
-                        self.literal_use(
-                            given.source().view(),
+                        self.read_literal_part(
+                            given.source(),
                             schema,
                             super::expressions::ExpressionFit::InputPattern,
                         )
