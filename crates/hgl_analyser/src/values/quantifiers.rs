@@ -37,8 +37,9 @@ pub(super) fn bind(
                 equality(program, condition, generics, &types, &[], found);
                 continue;
             }
-            let mut parts = condition.parts();
-            let (Some(view), Some(body)) = (parts.next(), parts.next()) else {
+            let (Some(view), Some(body)) =
+                (condition.iteration_domain(), condition.iteration_body())
+            else {
                 continue;
             };
             let Some((callee, pack_name)) = super::requirements::pack_view(view) else {
@@ -56,8 +57,7 @@ pub(super) fn bind(
             let Some(pack) = packs.iter().find(|pack| pack.parameter == parameter) else {
                 continue;
             };
-            // `any` is a scalar keyword; only the bound name is an Ident.
-            let Some(name) = condition.tokens().find(|token| token.is_identifier()) else {
+            let Some(name) = condition.quantifier_name() else {
                 continue;
             };
             let at = Location::new(declaration.at.file, name.span);
@@ -115,8 +115,7 @@ fn equality(
     if !relation.relation() || relation.predicate() != Some(Predicate::Equal) {
         return false;
     }
-    let sides: Vec<_> = relation.parts().collect();
-    let [left, right] = sides.as_slice() else {
+    let Some((ref left, ref right)) = relation.predicate_pair() else {
         return false;
     };
     let written = |node: &SourceUse, values: &[Option<Argument>]| -> Option<Type> {
@@ -195,8 +194,7 @@ fn membership(
     if !relation.relation() {
         return false;
     }
-    let operands: Vec<_> = relation.parts().collect();
-    let [left, right] = operands.as_slice() else {
+    let Some((ref left, ref right)) = relation.predicate_pair() else {
         return false;
     };
     if !right.constraint_set() || relation.predicate() != Some(Predicate::Membership) {

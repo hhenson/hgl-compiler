@@ -195,45 +195,42 @@ impl CallbackEvidence {
             let mut equalities = Vec::new();
             for term in terms {
                 if term.relation() {
-                    if term.predicate() == Some(Predicate::Equal) {
-                        let mut sides = term.parts();
-                        if let (Some(left), Some(right)) = (
-                            sides.next().and_then(|side| written_at(&side)),
-                            sides.next().and_then(|side| written_at(&side)),
-                        ) {
-                            if template.result.as_ref() == Some(left) {
-                                record(substitute_within(right, &partial));
-                            }
-                            if template.result.as_ref() == Some(right) {
-                                record(substitute_within(left, &partial));
-                            }
-                            let left = substitute_within(left, &solved);
-                            let right = substitute_within(right, &solved);
-                            if (mentions(&left, &own) || mentions(&right, &own))
-                                && [&left, &right].iter().all(|ty| {
-                                    !ty.any_part(
-                                        &|part| matches!(part, Type::PackMember { .. }),
-                                        &|_| false,
-                                    )
-                                })
-                            {
-                                equalities.push((left, right));
-                            }
+                    if term.predicate() == Some(Predicate::Equal)
+                        && let Some((left, right)) = term.predicate_pair()
+                        && let (Some(left), Some(right)) = (written_at(&left), written_at(&right))
+                    {
+                        if template.result.as_ref() == Some(left) {
+                            record(substitute_within(right, &partial));
+                        }
+                        if template.result.as_ref() == Some(right) {
+                            record(substitute_within(left, &partial));
+                        }
+                        let left = substitute_within(left, &solved);
+                        let right = substitute_within(right, &solved);
+                        if (mentions(&left, &own) || mentions(&right, &own))
+                            && [&left, &right].iter().all(|ty| {
+                                !ty.any_part(
+                                    &|part| matches!(part, Type::PackMember { .. }),
+                                    &|_| false,
+                                )
+                            })
+                        {
+                            equalities.push((left, right));
                         }
                     }
                     relations.push((term, None));
                     continue;
                 }
-                let mut parts = term.parts();
-                let (Some((view, name)), Some(body)) =
-                    (parts.next().and_then(pack_view), parts.next())
-                else {
+                let (Some((view, name)), Some(body)) = (
+                    term.iteration_domain().and_then(pack_view),
+                    term.iteration_body(),
+                ) else {
                     continue;
                 };
                 if view.text() != "arg_keys" || name.text() != source.name {
                     continue;
                 }
-                let Some(key) = term.tokens().filter(|token| token.is_identifier()).nth(1) else {
+                let Some(key) = term.quantifier_name() else {
                     continue;
                 };
                 let key = Location::new(declared.at.file, key.span);
@@ -845,9 +842,7 @@ impl ArgumentPatterns {
         generics: &[GenericParameter],
         type_at: &impl Fn(&SourceUse) -> Option<Type>,
     ) -> Option<Self> {
-        let mut operands = relation.parts();
-        let left = operands.next()?;
-        let right = operands.next()?;
+        let (left, right) = relation.predicate_pair()?;
         let target_index = generics.len().checked_sub(1)?;
         let variable = generics[target_index].at;
         let argument_key = |operand: &SourceUse| {

@@ -336,6 +336,7 @@ impl<'a> CaptureScopes<'a> {
         scopes
     }
 
+    /// The source range charged for a capture search in this scope.
     fn location(&self, scope: OriginId) -> Location {
         Location::new(self.file, self.body.origin(scope).span)
     }

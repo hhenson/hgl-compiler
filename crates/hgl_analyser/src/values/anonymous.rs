@@ -68,11 +68,22 @@ impl Typer<'_> {
             Some(known) => Some(known),
             None => {
                 self.graph_immediate_values.get_or_init(|| {
-                    let body=self.env.tree().store.owner(self.env.read_root().owner);
-                    body.terms.iter().any(|term|{
-                        matches!(term,Term::Apply{head:Head::Callable(callee),..}
-                            if matches!(body.term(crate::body::walk::own(body,*callee).term),Term::Lambda{..}))
-                    })
+                    let body = self.env.tree().store.owner(self.env.read_root().owner);
+                    body.terms
+                        .iter()
+                        .any(|term| {
+                            let Term::Apply {
+                                head: Head::Callable(callee),
+                                ..
+                            } = term
+                            else {
+                                return false;
+                            };
+                            matches!(
+                                body.term(crate::body::walk::own(body, *callee).term),
+                                Term::Lambda { .. }
+                            )
+                        })
                         .then(Vec::new)
                 });
                 self.graph_immediate_values

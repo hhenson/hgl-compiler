@@ -290,8 +290,7 @@ impl<'a> Typer<'a> {
             return self.compare_trace_uses(operator, &left, &right);
         }
         if config.is_none()
-            && let Some(value) =
-                self.pack_pass_key_comparison(operator, &left.clone(), &right.clone())
+            && let Some(value) = self.pack_pass_key_comparison(operator, &left, &right)
         {
             return (ExprKind::Literal(Value::Bool(value)), BOOL);
         }
@@ -621,8 +620,10 @@ impl<'a> Typer<'a> {
                 operands[position + 1..].iter().any(|operand| {
                     let source = operand.source();
                     crate::body::walk::references(source.body(), source.used).any(|used| {
-                        matches!(self.env.program.binding_of(source.owner,used),
-                            Some(Binding::Local {at,..}) if *at==declaration)
+                        matches!(
+                            self.env.program.binding_of(source.owner, used),
+                            Some(Binding::Local { at, .. }) if *at == declaration
+                        )
                     })
                 })
             })
@@ -950,7 +951,7 @@ impl<'a> Typer<'a> {
                 Some(match &entry.value {
                     Some(value) => Given {
                         key,
-                        by_place: typed_by_place(&node.clone()),
+                        by_place: typed_by_place(&node),
                         by_function: false,
                         type_evidence: true,
                         dependent_callback: None,
@@ -1052,7 +1053,7 @@ impl<'a> Typer<'a> {
     /// candidate's parameter, or where the symbol is recorded as it is
     /// written, by [`Typer::operands_as_written`].
     pub(super) fn operand(&mut self, position: usize, node: SourceUse) -> Given {
-        let by_place = typed_by_place(&node.clone());
+        let by_place = typed_by_place(&node);
         let mark = self.mark();
         let value = self.read_source(&node, Some(&Type::Unknown));
         let retried = (by_place || !whole(&value.ty))
@@ -1616,6 +1617,7 @@ fn symbol(node: &SourceUse) -> Option<(CoreName, Span)> {
     Some((*identity, token.span))
 }
 
+/// EXPR-10: the binary operation denoted by a written symbol.
 fn binary(node: &SourceUse) -> Option<BinaryOperator> {
     match symbol(node)?.0 {
         CoreName::Binary(op) => Some(op),

@@ -21,7 +21,7 @@ pub(in crate::values) fn field_view(source: SourceUse) -> Option<(SourceUse, Sou
 
 /// Whether a quantifier ranges over field types (GEN-10).
 pub(in crate::values) fn over_fields(node: &SourceUse) -> bool {
-    node.quantifier().is_some() && node.parts().next().and_then(field_view).is_some()
+    node.quantifier().is_some() && node.iteration_domain().and_then(field_view).is_some()
 }
 
 /// GEN-10: the view of `ty`. `Some(Some(types))` for a struct: the

@@ -53,6 +53,8 @@ impl Declaration {
     /// GEN-3: an incomplete requires clause has an insertion site,
     /// but no condition for the solver to test.
     pub(super) fn written_condition(&self, program: &Program) -> Option<SourceUse> {
+        // A cold TYPE-18 query outside a declaration uses an ownerless stand-in.
+        self.owner?;
         self.requirement(program)
             .filter(|node| node.store.origin(node.site()).is_written())
     }
@@ -87,6 +89,14 @@ impl SourceUse {
         }
     }
 
+    /// GEN-10: the name bound on each pass of a quantifier.
+    pub(super) fn quantifier_name(&self) -> Option<&TokenSite> {
+        let Term::Iterate { binders, .. } = self.term() else {
+            return None;
+        };
+        binders.first()?.name.as_ref()
+    }
+
     /// GEN-3: a generic option can occupy a written type name. A lexical
     /// reference alone also represents an expression or a Boolean condition.
     fn named_type(&self) -> bool {
@@ -109,6 +119,7 @@ impl SourceUse {
         }
     }
 
+    /// GEN-17: a direct pack index in a requirement.
     fn index_operand(&self) -> bool {
         self.direct()
             && matches!(
@@ -120,22 +131,26 @@ impl SourceUse {
             )
     }
 
+    /// GEN-3: a written set of alternatives for membership.
     pub(super) fn constraint_set(&self) -> bool {
         self.direct() && self.view().aggregate() == Some(Aggregate::Braces)
     }
 
+    /// GEN-3: a category literal on the right of a relation.
     fn category_operand(&self) -> bool {
         matches!(self.term(), Term::Atom(Literal::Category(_)))
     }
 
+    /// GEN-13: preserve the direct-query check pending #1630.
     fn type_query_operand(&self) -> bool {
-        matches!(
-            self.term(),
-            Term::Apply {
-                head: Head::Primitive(Primitive::TypeQuery),
-                ..
-            }
-        )
+        self.direct()
+            && matches!(
+                self.term(),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::TypeQuery),
+                    ..
+                }
+            )
     }
 
     /// GEN-16: the written argument types, excluding the callee and result.
@@ -145,6 +160,23 @@ impl SourceUse {
             .iter()
             .filter(|i| i.role == InputRole::Positional)
             .filter_map(|i| self.view().child_use(i.value).map(super::Written::retain))
+    }
+
+    /// GEN-16: an absent arrow leaves the result unconstrained. A written
+    /// arrow without a readable type makes the entire requirement unreadable.
+    fn requirement_result(
+        &self,
+        read: impl FnOnce(&SourceUse) -> Option<Type>,
+    ) -> Option<Option<Type>> {
+        let Some(input) = self
+            .view()
+            .inputs()
+            .iter()
+            .find(|input| input.role == InputRole::Operand(Operand::Result))
+        else {
+            return Some(None);
+        };
+        read(&self.child(input.value)?).map(Some)
     }
 
     /// GEN-10 and GEN-15: the surrounding quantifiers and connectives.
@@ -242,7 +274,10 @@ impl<'a> Typer<'a> {
                     }
                 }
                 Some(Predicate::Not) => {
-                    let Some(inside) = node.parts().next().map(|part| part.condition_term()) else {
+                    let Some(inside) = node
+                        .operand(Operand::Sole)
+                        .map(|part| part.condition_term())
+                    else {
                         return;
                     };
                     if matches!(inside.term(), Term::Ref(_))
@@ -277,8 +312,7 @@ impl<'a> Typer<'a> {
             if relation.predicate() != Some(Predicate::Equal) {
                 continue;
             }
-            let operands: Vec<SourceUse> = relation.parts().collect();
-            let [left, right] = operands.as_slice() else {
+            let Some((ref left, ref right)) = relation.predicate_pair() else {
                 continue;
             };
             // The generic value parameter a lone name is.
@@ -342,8 +376,7 @@ impl<'a> Typer<'a> {
                 if relation.predicate() != Some(Predicate::Equal) {
                     continue;
                 }
-                let operands: Vec<_> = relation.parts().collect();
-                let [left, right] = operands.as_slice() else {
+                let Some((ref left, ref right)) = relation.predicate_pair() else {
                     continue;
                 };
                 let parameter = |operand: &SourceUse| {
@@ -459,9 +492,9 @@ impl<'a> Typer<'a> {
                     .collect()
             }
             Some(Predicate::And | Predicate::Or) => {
-                let mut sides = condition.parts();
-                let left = self.type_bound(&sides.next()?, parameter, own);
-                let right = self.type_bound(&sides.next()?, parameter, own);
+                let (left, right) = condition.predicate_pair()?;
+                let left = self.type_bound(&left, parameter, own);
+                let right = self.type_bound(&right, parameter, own);
                 if condition.predicate() == Some(Predicate::And) {
                     match (left, right) {
                         (Some(mut left), Some(right)) => {
@@ -493,11 +526,7 @@ impl<'a> Typer<'a> {
         own: &[Location],
         dependent_types: bool,
     ) -> Option<(Location, Vec<Argument>)> {
-        let mut operands = relation.parts();
-        let (Some(left), Some(right), None) = (operands.next(), operands.next(), operands.next())
-        else {
-            return None;
-        };
+        let (left, right) = relation.predicate_pair()?;
         if !left.named_type() {
             return None;
         }
@@ -1139,12 +1168,13 @@ impl<'a> Typer<'a> {
                 continue;
             }
             // An existential `any` never proves an arbitrary member's type.
-            let Some(bound) = term.tokens().filter(|token| token.is_identifier()).nth(1) else {
+            let Some(bound) = term.quantifier_name() else {
                 continue;
             };
-            let mut parts = term.parts();
-            let (Some((view, name)), Some(body)) = (parts.next().and_then(pack_view), parts.next())
-            else {
+            let (Some((view, name)), Some(body)) = (
+                term.iteration_domain().and_then(pack_view),
+                term.iteration_body(),
+            ) else {
                 continue;
             };
             let Some(pack) = self
@@ -1185,8 +1215,7 @@ impl<'a> Typer<'a> {
         if relation.predicate() != Some(Predicate::Equal) {
             return None;
         }
-        let mut operands = relation.parts();
-        let (left, right) = (operands.next()?, operands.next()?);
+        let (left, right) = relation.predicate_pair()?;
         let left = self.env.written_of(left.owner, left.used)?;
         let right = self.env.written_of(right.owner, right.used)?;
         // A relation to another member does not read either member's type.
@@ -1737,8 +1766,7 @@ impl<'a> Typer<'a> {
 
     /// A positive membership of a named member in a finite set of types.
     fn stated_member_membership(&self, relation: &SourceUse) -> Option<StatedPackMember> {
-        let mut operands = relation.parts();
-        let (member, set) = (operands.next()?, operands.next()?);
+        let (member, set) = relation.predicate_pair()?;
         if !set.constraint_set() {
             return None;
         }
@@ -2005,10 +2033,7 @@ impl<'a> Typer<'a> {
             }
             operands.push(type_at(&part)?);
         }
-        let result = match call.operand(Operand::Result) {
-            Some(part) => Some(type_at(&part)?),
-            None => None,
-        };
+        let result = call.requirement_result(type_at)?;
         Some((
             OperatorRef {
                 module,
@@ -2036,8 +2061,7 @@ impl<'a> Typer<'a> {
         let node = &node.condition_term();
         match node.predicate() {
             Some(Predicate::And | Predicate::Or) => {
-                let mut sides = node.parts();
-                let (Some(left), Some(right)) = (sides.next(), sides.next()) else {
+                let Some((left, right)) = node.predicate_pair() else {
                     return Vec::new();
                 };
                 let mut left = self.field_guarantees(&left, subject, field);
@@ -2050,10 +2074,10 @@ impl<'a> Typer<'a> {
                 left
             }
             None if node.quantifier() == Some(CollectionMode::All) => {
-                let mut parts = node.parts();
-                let (Some((_, name)), Some(body)) =
-                    (parts.next().and_then(field_view), parts.next())
-                else {
+                let (Some((_, name)), Some(body)) = (
+                    node.iteration_domain().and_then(field_view),
+                    node.iteration_body(),
+                ) else {
                     return Vec::new();
                 };
                 // The parameter the name is bound to, however it is
@@ -2065,7 +2089,7 @@ impl<'a> Typer<'a> {
                     }) => Some(*at),
                     _ => None,
                 };
-                let Some(bound) = node.tokens().filter(|token| token.is_identifier()).nth(1) else {
+                let Some(bound) = node.quantifier_name() else {
                     return Vec::new();
                 };
                 if bound_to != Some(subject) {
@@ -2094,8 +2118,7 @@ impl<'a> Typer<'a> {
         match node.predicate() {
             Some(Predicate::Call) => self.requirement_of(node, binding).into_iter().collect(),
             Some(Predicate::And | Predicate::Or) => {
-                let mut sides = node.parts();
-                let (Some(left), Some(right)) = (sides.next(), sides.next()) else {
+                let Some((left, right)) = node.predicate_pair() else {
                     return Vec::new();
                 };
                 let mut left = self.stated_guarantees(&left, binding);
@@ -2494,10 +2517,7 @@ pub(super) fn read_requirement(
         let ty = written(&part)?;
         operands.push((part, ty));
     }
-    let result = match call.operand(Operand::Result) {
-        Some(part) => Some(written(&part)?),
-        None => None,
-    };
+    let result = call.requirement_result(written)?;
     Some((operator, operands, result))
 }
 
@@ -2698,13 +2718,14 @@ pub(super) fn each_member_sets(
     let mut sets = Vec::new();
     for term in terms {
         // `each` itself is the first name, and the key the second.
-        let Some(key) = term.tokens().filter(|token| token.is_identifier()).nth(1) else {
+        let Some(key) = term.quantifier_name() else {
             continue;
         };
         let key = Location::new(file, key.span);
-        let mut parts = term.parts();
-        let (Some((view, visited)), Some(body)) = (parts.next().and_then(pack_view), parts.next())
-        else {
+        let (Some((view, visited)), Some(body)) = (
+            term.iteration_domain().and_then(pack_view),
+            term.iteration_body(),
+        ) else {
             continue;
         };
         if view.text() != "arg_keys" {
@@ -2716,8 +2737,7 @@ pub(super) fn each_member_sets(
             if relation.predicate() != Some(Predicate::Membership) {
                 continue;
             }
-            let mut operands = relation.parts();
-            let (Some(member), Some(set)) = (operands.next(), operands.next()) else {
+            let Some((member, set)) = relation.predicate_pair() else {
                 continue;
             };
             if !set.constraint_set() {
@@ -2781,8 +2801,7 @@ fn result_sets(node: &SourceUse, name: &str, sets: &mut Vec<SourceUse>) {
     let node = &node.condition_term();
     match node.predicate() {
         Some(Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual) => {
-            let operands: Vec<SourceUse> = node.parts().collect();
-            let [left, right] = operands.as_slice() else {
+            let Some((ref left, ref right)) = node.predicate_pair() else {
                 return;
             };
             let named = left.named_type()
@@ -5478,12 +5497,11 @@ fn category_facts(
 ) -> Vec<(Categories, bool)> {
     let node = &node.condition_term();
     match node.predicate() {
-        Some(Predicate::Not) => node.parts().next().map_or_else(Vec::new, |inner| {
+        Some(Predicate::Not) => node.operand(Operand::Sole).map_or_else(Vec::new, |inner| {
             category_facts(&inner, program, file, subject, !positive)
         }),
         Some(Predicate::And | Predicate::Or) => {
-            let mut children = node.parts();
-            let (Some(left), Some(right)) = (children.next(), children.next()) else {
+            let Some((left, right)) = node.predicate_pair() else {
                 return Vec::new();
             };
             let mut left = category_facts(&left, program, file, subject, positive);
@@ -5524,11 +5542,15 @@ fn category_facts(
                     guaranteed: false, ..
                 } => return Vec::new(),
             };
-            let mut children = node.parts();
-            let (Some(view), Some(body)) = (children.next(), children.next()) else {
+            let (Some(view), Some(body)) = (node.iteration_domain(), node.iteration_body()) else {
                 return Vec::new();
             };
-            let names_subject = |name: &SourceUse| matches!(program.binding_of(name.owner,name.used),Some(Binding::Local{at:declared,..}) if *declared==at);
+            let names_subject = |name: &SourceUse| {
+                matches!(
+                    program.binding_of(name.owner, name.used),
+                    Some(Binding::Local { at: declared, .. }) if *declared == at
+                )
+            };
             // GEN-10: over a type that is no struct an `each` over
             // `field_types(S)` does not hold, so where it must hold `S`
             // is a struct, abstract or not.
@@ -5545,7 +5567,7 @@ fn category_facts(
             if view.text() != "types" || !names_subject(&name) {
                 return Vec::new();
             }
-            let Some(bound) = node.tokens().filter(|token| token.is_identifier()).nth(1) else {
+            let Some(bound) = node.quantifier_name() else {
                 return Vec::new();
             };
             category_facts(
@@ -5557,21 +5579,29 @@ fn category_facts(
             )
         }
         Some(Predicate::Membership) => {
-            let mut children = node.parts();
-            let (Some(left), Some(right)) = (children.next(), children.next()) else {
+            let Some((left, right)) = node.predicate_pair() else {
                 return Vec::new();
             };
             if !right.category_operand() {
                 return Vec::new();
             }
             let matches = match subject {
-                CategorySubject::Parameter(at) => matches!(program.binding_of(left.owner,left.used),Some(Binding::Local{at:declared,..}) if *declared==at),
+                CategorySubject::Parameter(at) => matches!(
+                    program.binding_of(left.owner, left.used),
+                    Some(Binding::Local { at: declared, .. }) if *declared == at
+                ),
                 // GEN-17: a category asserted for one reflected key is
                 // evidence only for that member.
-                CategorySubject::Member { pack, key, .. } => program.written_of(left.owner,left.used).is_some_and(|written| {
-                    matches!(&written.ty, Type::PackMember { pack: written_pack, key: member_key, .. }
-                            if *written_pack == pack && member_key.value.same(&key.value) == Some(true))
-                }),
+                CategorySubject::Member { pack, key, .. } => program
+                    .written_of(left.owner, left.used)
+                    .is_some_and(|written| {
+                        matches!(
+                            &written.ty,
+                            Type::PackMember { pack: written_pack, key: member_key, .. }
+                                if *written_pack == pack
+                                    && member_key.value.same(&key.value) == Some(true)
+                        )
+                    }),
             };
             if !matches {
                 return Vec::new();
@@ -6270,14 +6300,13 @@ fn category_disjunction(node: &SourceUse) -> Option<(SourceUse, Categories)> {
     let node = &node.condition_term();
     match node.predicate() {
         Some(Predicate::Or) => {
-            let mut sides = node.parts();
-            let (left, categories) = category_disjunction(&sides.next()?)?;
-            let (right, more) = category_disjunction(&sides.next()?)?;
+            let (left, right) = node.predicate_pair()?;
+            let (left, categories) = category_disjunction(&left)?;
+            let (right, more) = category_disjunction(&right)?;
             (left.text() == right.text()).then(|| (left, categories.union(more)))
         }
         Some(Predicate::Membership) => {
-            let mut operands = node.parts();
-            let (left, right) = (operands.next()?, operands.next()?);
+            let (left, right) = node.predicate_pair()?;
             (right.category_operand()).then(|| (left, Categories::written(&right)))
         }
         _ => None,
@@ -6347,7 +6376,7 @@ fn holds_with_packs(
     let node = &node.condition_term();
     match node.predicate() {
         Some(Predicate::Not) => {
-            holds_with_packs(&node.parts().next()?, of, scope, keys).map(|held| !held)
+            holds_with_packs(&node.operand(Operand::Sole)?, of, scope, keys).map(|held| !held)
         }
         None if node.quantifier().is_some() => each_holds(node, of, scope?, keys),
         None if matches!(node.term(), Term::Ref(_)) => {
@@ -6374,13 +6403,12 @@ fn holds_with_packs(
             if let Some((left, categories)) = category_disjunction(node) {
                 return category_membership(&left, categories, of, scope, keys);
             }
-            let mut sides = node.parts();
-            let left = holds_with_packs(&sides.next()?, of, scope, keys);
+            let left = holds_with_packs(&node.operand(Operand::Left)?, of, scope, keys);
             let both = node.predicate() == Some(Predicate::And);
             if left == Some(!both) {
                 return left;
             }
-            let right = holds_with_packs(&sides.next()?, of, scope, keys);
+            let right = holds_with_packs(&node.operand(Operand::Right)?, of, scope, keys);
             match (left, right) {
                 (Some(left), Some(right)) if both => Some(left && right),
                 (Some(left), Some(right)) => Some(left || right),
@@ -6391,10 +6419,7 @@ fn holds_with_packs(
             }
         }
         Some(Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual) => {
-            let operands: Vec<SourceUse> = node.parts().collect();
-            let [left, right] = operands.as_slice() else {
-                return None;
-            };
+            let (ref left, ref right) = node.predicate_pair()?;
             // The option is the lone name; the read pass has checked
             // that it names one.
             let option = |operand: &SourceUse| {
@@ -6586,7 +6611,7 @@ pub(super) fn queried_option(operand: &SourceUse) -> Option<String> {
     if !operand.type_query_operand() {
         return None;
     }
-    let subject = ungrouped(operand.parts().next()?);
+    let subject = ungrouped(operand.operand(Operand::Sole)?);
     if !subject.is_name() || subject.qualified() {
         return None;
     }
@@ -6603,13 +6628,9 @@ fn each_holds(
     keys: &[ConstraintKey<'_>],
 ) -> Option<bool> {
     let existential = node.quantifier() == Some(CollectionMode::Any);
-    let bound = node
-        .tokens()
-        .filter(|token| token.is_identifier())
-        .nth(usize::from(!existential))?;
-    let mut parts = node.parts();
-    let iterable = parts.next()?;
-    let body = parts.next()?;
+    let bound = node.quantifier_name()?;
+    let iterable = node.iteration_domain()?;
+    let body = node.iteration_body()?;
     if let Some((_, subject)) = field_view(iterable.clone()) {
         // GEN-10: the type the view is of: a name an enclosing
         // quantifier binds, or a generic parameter of the declaration.
@@ -6792,12 +6813,24 @@ pub(super) fn pack_view(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
 fn view_operands(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
     let source = source.ungrouped();
     let view = source.callee()?;
-    if !view.is_name() || view.qualified() || source.spreads().next().is_some() {
+    // Count the list before filtering out recovery gaps. Even a stray
+    // comma contributes an entry, so the view no longer has arity one.
+    let arity = source
+        .view()
+        .inputs()
+        .iter()
+        .filter(|input| {
+            matches!(
+                input.role,
+                InputRole::Positional | InputRole::Labelled(_) | InputRole::Spread
+            )
+        })
+        .count();
+    if !view.is_name() || view.qualified() || arity != 1 {
         return None;
     }
-    let mut args = source.view().arguments();
-    let subject = args.next()?.1.ungrouped().retain();
-    (args.next().is_none() && subject.is_name()).then_some((view, subject))
+    let subject = source.view().arguments().next()?.1.ungrouped().retain();
+    subject.is_name().then_some((view, subject))
 }
 
 #[cfg(test)]

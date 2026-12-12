@@ -5339,3 +5339,73 @@ fn a_candidate_level_any_keeps_binding() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     assert_eq!(locals(&checked, "in_let")[2..], ["out: dict<str, f64>"]);
 }
+
+/// GEN-13, GEN-3: a grouped query leaves membership untold for a
+/// resolved pack call. Keep this distinction until #1630.
+#[test]
+fn only_a_direct_query_decides_pack_membership() {
+    for (query, value, accepted) in [
+        ("type(N)", "7", true),
+        ("type(N)", "7.5", false),
+        ("(type(N))", "7", false),
+        ("(type(N))", "7.5", false),
+    ] {
+        let checked = module(&format!(
+            "const fn checked<N, ...Ts>(xs: ...Ts) -> bool requires {query} in {{i64}} => true\n\
+             const fn caller() -> bool => checked<{value}>(true)\n"
+        ));
+        let expected: &[&str] = if accepted {
+            &NONE
+        } else {
+            &["m.hgl:3:30 constraint/requires.unmet GEN-3"]
+        };
+        assert_eq!(
+            checked.summary(),
+            expected,
+            "{query}, {value}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-16: recovery after an arrow cannot supply an unarrowed guarantee.
+#[test]
+fn missing_requirement_result_leaves_the_call_unproven() {
+    let checked = common::check_broken(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "operator add<T>(a: T, b: T) -> T\n",
+            "impl const fn add(a: i64, b: i64) -> i64 => a + b\n",
+            "const fn checked<T, ...Ts>(x: T, xs: ...Ts) -> bool requires add(T, T) -> => true\n",
+            "const fn caller() -> bool => checked(1, true)\n",
+        ),
+    )]);
+    assert_eq!(checked.front_end_errors, 1);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:30 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10: a recovered second entry still counts against view arity.
+#[test]
+fn pack_view_requires_one_written_entry() {
+    let checked = common::check_broken(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn checked<...Ts>(xs: ...Ts) -> bool requires each U in types(Ts,,) { U == i64 } => true\n",
+            "const fn caller() -> bool => checked(1)\n",
+        ),
+    )]);
+    assert_eq!(checked.front_end_errors, 1);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:30 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}

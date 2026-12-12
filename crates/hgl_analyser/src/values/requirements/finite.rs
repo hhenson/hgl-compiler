@@ -54,8 +54,7 @@ impl Typer<'_> {
                 }
                 continue;
             }
-            let mut operands = relation.parts();
-            let (Some(left), Some(right)) = (operands.next(), operands.next()) else {
+            let Some((left, right)) = relation.predicate_pair() else {
                 continue;
             };
             if relation.predicate() == Some(Predicate::Membership)
