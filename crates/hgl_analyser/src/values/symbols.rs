@@ -184,6 +184,8 @@ impl<'a> Typer<'a> {
     }
 
     /// `left + right`, and each other operator with two operands.
+    // Keep symbol trials off the recursive expression dispatch frame.
+    #[inline(never)]
     pub(super) fn binary(&mut self, node: &SourceUse, expected: Option<&Type>) -> (ExprKind, Type) {
         // A chain, `a + b + c`, nests to the left as deep as it is long
         // (the parser's tree depth, not its nesting). It is read from
