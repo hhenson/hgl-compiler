@@ -242,8 +242,14 @@ impl<'a> Typer<'a> {
             )
         {
             let reported = self.results.diagnostics.len();
-            if let Some(found) = self.read_child_endpoint(only, true, false) {
-                return self.child_operation(operation, at, only, found, reported);
+            if let Some(found) = self.read_child_endpoint(self.operand_node(only), true, false) {
+                return self.child_operation(
+                    operation,
+                    at,
+                    self.operand_node(only),
+                    found,
+                    reported,
+                );
             }
         }
         let inputs: Option<Vec<LocalId>> = if arguments.is_empty() || most == 0 {
@@ -430,7 +436,7 @@ impl<'a> Typer<'a> {
                 let (pack, _) = self.pack_endpoint_base(&written)?;
                 Some(PackEndpointSelection {
                     pack,
-                    key: self.endpoint_key(&written),
+                    key: self.endpoint_key(self.operand_node(&written)),
                 })
             }
             _ => None,
@@ -438,8 +444,11 @@ impl<'a> Typer<'a> {
     }
 
     /// The constant key in a direct pack selection that awaits its instance.
-    pub(super) fn endpoint_key(&self, written: &SyntaxNode) -> Option<PackKey> {
-        match self.read_constant(&written.children().nth(1)?, None).ok()? {
+    pub(super) fn endpoint_key(&self, written: super::Written<'_>) -> Option<PackKey> {
+        match self
+            .read_value(written.operand(crate::body::terms::Operand::Key)?, None)
+            .ok()?
+        {
             ConstantValue::Int(position) => {
                 Some(PackKey::Position(usize::try_from(position).ok()?))
             }
@@ -692,7 +701,8 @@ impl<'a> Typer<'a> {
         // `parts[i]`", in a hook.
         let reported = self.results.diagnostics.len();
         if self.modes.hook.is_some()
-            && let Some(found) = self.read_child_endpoint(&named, defer_child, true)
+            && let Some(found) =
+                self.read_child_endpoint(self.operand_node(&named), defer_child, true)
         {
             if let Some(child) = found {
                 self.child_in_start(at, &child);

@@ -5,7 +5,7 @@ use hgl_source::Span;
 
 use crate::body::terms::{Head, NameKey, Operand, Primitive, Role, Term};
 use crate::body::walk;
-use crate::body::{OwnerBody, TermKey, TokenSite, Use, WrittenForm};
+use crate::body::{OwnerBody, TermId, TokenSite, Use, WrittenForm};
 use crate::program::{Binding, DeclarationKind, LocalKind, Role as BindingRole};
 use crate::types::{Argument, CallArguments, DeltaInput, InstantiationCheck, Type};
 use crate::{codes, error};
@@ -57,7 +57,7 @@ pub(super) fn generic_list(body: &OwnerBody, used: Use) -> Option<GenericList> {
                 && !matches!(input.role, Role::Operand(Operand::Callee | Operand::Target))
         })
         .map(|input| body.origin(input.at))
-        .filter(|origin| origin.written)
+        .filter(|origin| origin.is_written())
         .map(|origin| origin.span.start)
         .min()
         .unwrap_or(u32::MAX);
@@ -128,12 +128,7 @@ impl Reader<'_> {
                 }
                 WrittenForm::UndecidedConstructor => {
                     // GEN-14: the resolver decided what the node is.
-                    if self
-                        .module
-                        .decided
-                        .get(&TermKey::new(self.owner, node.term))
-                        == Some(&Some(true))
-                    {
+                    if self.module.decided(self.owner, node) == Some(true) {
                         self.constructor(node);
                     }
                 }
@@ -196,10 +191,7 @@ impl Reader<'_> {
         let at = self.at(name.span);
         let targets = self.callables_named(node);
         if targets.is_empty() {
-            if matches!(
-                self.bindings.get(&(self.file, name.span.start)).copied(),
-                Some(Binding::Declarations { .. })
-            ) {
+            if matches!(self.binding(node), Some(Binding::Declarations { .. })) {
                 self.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_INVALID_APPLICATION,
@@ -436,36 +428,33 @@ impl Reader<'_> {
     fn snapshot_instantiation(&self) -> InstantiationSnapshot {
         InstantiationSnapshot {
             diagnostics: self.diagnostics.len(),
-            written: self.written.len(),
+            written_len: self.written.len(),
             delta_inputs: self.delta_inputs.len(),
             key_type_inputs: self.key_type_inputs.len(),
             struct_applications: self.struct_applications.len(),
-            calls: self.calls.len(),
+            calls_len: self.calls.len(),
             read: self.read.clone(),
         }
     }
 
     fn restore_instantiation(&mut self, snapshot: &InstantiationSnapshot) {
         self.diagnostics.truncate(snapshot.diagnostics);
-        self.written.truncate(snapshot.written);
+        self.written.truncate(snapshot.written_len);
         self.delta_inputs.truncate(snapshot.delta_inputs);
         self.key_type_inputs.truncate(snapshot.key_type_inputs);
         self.struct_applications
             .truncate(snapshot.struct_applications);
-        self.calls.truncate(snapshot.calls);
+        self.calls.truncate(snapshot.calls_len);
         self.read = snapshot.read.clone();
     }
 
     /// Every callable declaration (function, native function, or operator)
     /// that `node`'s name binds to, in declaration order (FN-4).
     fn callables_named(&self, node: Use) -> Vec<Id> {
-        let Some(name) = self.name_of(node) else {
-            return Vec::new();
-        };
         let Some(Binding::Declarations {
             module,
             declarations,
-        }) = self.bindings.get(&(self.file, name.span.start)).copied()
+        }) = self.binding(node)
         else {
             return Vec::new();
         };
@@ -615,7 +604,7 @@ impl Reader<'_> {
         let Some(Binding::Local {
             at,
             kind: LocalKind::Parameter,
-        }) = self.bindings.get(&(self.file, name.span.start)).copied()
+        }) = self.binding(node)
         else {
             return false;
         };
@@ -677,11 +666,8 @@ impl Reader<'_> {
         {
             return false;
         }
-        let Some(name) = self.name_of(node) else {
-            return false;
-        };
         matches!(
-            self.bindings.get(&(self.file, name.span.start)).copied(),
+            self.binding(node),
             Some(Binding::Declarations { module, declarations })
                 if declarations.iter().any(|&declaration| {
                     self.program.modules[*module].declarations[declaration].kind
@@ -733,17 +719,14 @@ impl Reader<'_> {
     /// A generic value parameter of the declaration, by its settled kind.
     fn names_a_generic_value(&self, operand: Use) -> bool {
         self.form(operand) == WrittenForm::NamedType
-            && self.name_of(operand).is_some_and(|name| {
-                matches!(
-                    self.bindings.get(&(self.file, name.span.start)).copied(),
-                    Some(Binding::Local {
-                        at,
-                        kind: LocalKind::GenericParameter,
-                    }) if self.generics.iter().any(|generic| {
-                        generic.at == *at && Kind::of(&generic.kind) == Kind::Value
-                    })
-                )
-            })
+            && matches!(self.binding(operand),
+                Some(Binding::Local {
+                    at,
+                    kind: LocalKind::GenericParameter,
+                }) if self.generics.iter().any(|generic| {
+                    generic.at == *at && Kind::of(&generic.kind) == Kind::Value
+                })
+            )
     }
 
     // ---- Constructors ----
@@ -755,7 +738,7 @@ impl Reader<'_> {
             (Some(start), Some(list)) => Span::new(start, list.span.end),
             _ => return,
         };
-        if self.read.contains_key(&span.start) {
+        if self.read.contains_key(&node.term) {
             return;
         }
         // GEN-8: "A call may supply its generic arguments as a generic
@@ -775,7 +758,7 @@ impl Reader<'_> {
             let callee = self.callable_named(node);
             let paired = self.callable_has_pair(node);
             let arguments = self.arguments(&list, Position::ARGUMENT, None, callee, paired);
-            self.read.insert(span.start, Type::Unknown);
+            self.read.insert(node.term, Type::Unknown);
             self.calls.push(CallArguments {
                 at: self.at(span),
                 arguments: places.into_iter().zip(arguments).collect(),
@@ -783,18 +766,17 @@ impl Reader<'_> {
             return;
         }
         let ty = self.named(node, Position::PLAIN);
-        self.record(span, ty);
+        self.record(node, span, ty);
     }
 
     /// The function or operator the name `node` uses is bound to: the
     /// first of a pair (FN-4). A contextual Type argument of a pair is
     /// deferred until the expression reader selects a role.
     pub(super) fn callable_named(&self, node: Use) -> Option<Id> {
-        let name = self.name_of(node)?;
         let Some(Binding::Declarations {
             module,
             declarations,
-        }) = self.bindings.get(&(self.file, name.span.start)).copied()
+        }) = self.binding(node)
         else {
             return None;
         };
@@ -814,13 +796,10 @@ impl Reader<'_> {
 
     /// FN-4/6: generic kinds belong to the selected definition of a pair.
     fn callable_has_pair(&self, node: Use) -> bool {
-        let Some(name) = self.name_of(node) else {
-            return false;
-        };
         let Some(Binding::Declarations {
             module,
             declarations,
-        }) = self.bindings.get(&(self.file, name.span.start)).copied()
+        }) = self.binding(node)
         else {
             return false;
         };
@@ -838,13 +817,10 @@ impl Reader<'_> {
     /// True when the name `node` uses is bound to a function or an
     /// operator, and to no type.
     fn names_callable(&self, node: Use) -> bool {
-        let Some(name) = self.name_of(node) else {
-            return false;
-        };
         let Some(Binding::Declarations {
             module,
             declarations,
-        }) = self.bindings.get(&(self.file, name.span.start)).copied()
+        }) = self.binding(node)
         else {
             return false;
         };
@@ -872,7 +848,7 @@ impl Reader<'_> {
             return;
         };
         let span = Span::new(self.span(node).start, list.span.end);
-        if self.read.contains_key(&span.start) {
+        if self.read.contains_key(&node.term) {
             return;
         }
         let shape = self.list_inner(&list, Position::PLAIN);
@@ -882,7 +858,7 @@ impl Reader<'_> {
             at: self.at(span),
             payload: shape.clone(),
         });
-        self.record(span, Type::delta(shape));
+        self.record(node, span, Type::delta(shape));
     }
 
     /// The one type in a generic argument list, read for `position`.
@@ -899,12 +875,12 @@ impl Reader<'_> {
 /// callable for an `instantiate` request (FN-4, GEN-8).
 struct InstantiationSnapshot {
     diagnostics: usize,
-    written: usize,
+    written_len: usize,
     delta_inputs: usize,
     key_type_inputs: usize,
     struct_applications: usize,
-    calls: usize,
-    read: std::collections::HashMap<u32, Type>,
+    calls_len: usize,
+    read: std::collections::HashMap<TermId, Type>,
 }
 
 /// True for diagnostics that reject an `instantiate` request's generic

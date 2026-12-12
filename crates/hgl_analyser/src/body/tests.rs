@@ -254,7 +254,7 @@ fn a_compound_update_reads_its_place_once() {
         })
         .expect("a store");
     let Term::Apply {
-        head: Head::Identity("add_"),
+        head: Head::Identity(super::terms::CoreName::Binary(crate::hir::BinaryOperator::Add)),
         inputs,
     } = &body.terms[value.term.index()]
     else {
@@ -551,6 +551,13 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
             matches!(body.terms[key.term().index()], Term::Select { .. })
                 && Location::new(files[0].file, body.origin(site).span) == decision.at
                 && **constructor == decision.constructor
+                && module.decided(
+                    key.owner(),
+                    super::Use {
+                        term: key.term(),
+                        at: site,
+                    },
+                ) == decision.constructor
         });
         assert!(
             found.is_some(),
@@ -583,13 +590,65 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
         panic!("an arrow body");
     };
     assert_eq!(body.origin(tail.at).form, WrittenForm::Paren);
-    let key = super::TermKey::new(super::owner::OwnerId(owner as u32), tail.term);
     assert!(matches!(
-        module.bindings.get(&key),
+        program.binding_of(super::owner::OwnerId(owner as u32), *tail),
         Some(crate::Binding::Local { .. })
     ));
     assert!(decided.contains(&Some(true)), "{decided:?}");
     assert!(decided.contains(&Some(false)), "{decided:?}");
+}
+
+/// UNIT-10, UNIT-13, GEN-8 and GEN-14: a second type read must not
+/// need the resolver's lists for the remaining by-location readers.
+/// File order is deliberately different from assembled module order.
+#[test]
+fn types_and_calls_read_only_the_published_term_bindings() {
+    let mut sources = SourceMap::new();
+    let files = [
+        parsed(
+            &mut sources,
+            "z.hgl",
+            concat!(
+                "module z\n",
+                "use a as lib\n",
+                "const fn f<T>(x: T) -> T => lib::same<T>(x)\n",
+                "const fn sized(x: list<i64, lib::size>) -> i64 => 1\n",
+            ),
+        ),
+        parsed(
+            &mut sources,
+            "a.hgl",
+            concat!(
+                "module a\n",
+                "const base: i64 = 2\n",
+                "export const size: i64 = base\n",
+                "export const fn same<T>(x: T) -> T => x\n",
+            ),
+        ),
+    ];
+    let mut diagnostics = Diagnostics::new();
+    let mut program = crate::analyse(&files, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let module = program.module("z").expect("the consumer");
+    let written = module.written.clone();
+    let calls = module.call_arguments.clone();
+    assert!(!written.is_empty());
+    assert_eq!(calls.len(), 1);
+    // GEN-14: the named argument admits both readings. This call needs
+    // the published decision even after the legacy list is cleared.
+    assert_eq!(module.decisions.len(), 1);
+    assert_eq!(module.decisions[0].constructor, Some(true));
+    for module in &mut program.modules {
+        module.uses.clear();
+        module.decisions.clear();
+        module.written.clear();
+        module.call_arguments.clear();
+    }
+    crate::read::read(&mut program, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let reread = program.module("z").expect("the consumer");
+    assert_eq!(reread.written, written);
+    assert_eq!(reread.call_arguments, calls);
 }
 
 /// The clean-parse check (#1468) finds each fault the recovery fixture
@@ -782,7 +841,7 @@ fn the_bridge_gives_the_use_of_a_node() {
     };
     let group = built
         .bridge
-        .use_of(owner, node(SyntaxKind::ParenExpr))
+        .use_of(&built.store, owner, node(SyntaxKind::ParenExpr))
         .expect("a group's use");
     assert_eq!(body.origin(group.at).form, WrittenForm::Paren);
     let inner = node(SyntaxKind::ParenExpr)
@@ -791,14 +850,14 @@ fn the_bridge_gives_the_use_of_a_node() {
         .expect("an operand");
     let operand = built
         .bridge
-        .use_of(owner, &inner)
+        .use_of(&built.store, owner, &inner)
         .expect("an operand's use");
     assert_eq!(group.term, operand.term);
     assert_ne!(group.at, operand.at);
 
     let store = built
         .bridge
-        .use_of(owner, node(SyntaxKind::AssignStmt))
+        .use_of(&built.store, owner, node(SyntaxKind::AssignStmt))
         .expect("an assignment's use");
     assert!(matches!(
         body.term(store.term),
@@ -811,12 +870,17 @@ fn the_bridge_gives_the_use_of_a_node() {
     // around it.
     let result = built
         .bridge
-        .use_of(owner, node(SyntaxKind::ReturnType))
+        .use_of(&built.store, owner, node(SyntaxKind::ReturnType))
         .expect("a result's use");
     assert_eq!(body.origin(result.at).form, WrittenForm::ScalarType);
     // An argument list and the owner's own node are no term's use.
-    assert_eq!(built.bridge.use_of(owner, node(SyntaxKind::ArgList)), None);
-    assert_eq!(built.bridge.use_of(owner, &nodes[0]), None);
+    assert_eq!(
+        built
+            .bridge
+            .use_of(&built.store, owner, node(SyntaxKind::ArgList)),
+        None
+    );
+    assert_eq!(built.bridge.use_of(&built.store, owner, &nodes[0]), None);
 
     // A synthetic origin has no node.
     let (_, recovered) = super::tests::built(GOLDENS[6].1);
@@ -895,10 +959,13 @@ fn a_qualified_callee_is_the_use_of_its_name() {
             .expect("a qualified name");
         let named = built
             .bridge
-            .use_of(owner, &qualified)
+            .use_of(&built.store, owner, &qualified)
             .expect("the name's use");
         assert_eq!(body.origin(named.at).form, WrittenForm::QualifiedName);
-        let applied = built.bridge.use_of(owner, call).expect("the call's use");
+        let applied = built
+            .bridge
+            .use_of(&built.store, owner, call)
+            .expect("the call's use");
         let callee = match body.term(applied.term) {
             Term::Apply {
                 head: Head::Callable(callee),
@@ -1080,6 +1147,63 @@ fn files_that_share_a_syntax_tree_verify() {
                 .is_none()
         );
     }
+}
+
+/// UNIT-14 keeps the first of two applications with the same path.
+/// Both parsed files share one tree (#1469). UNIT-10, UNIT-13 and TYPE-18
+/// must use the retained file's bindings even when the global node index
+/// points into the discarded application.
+#[test]
+fn mixed_constant_reads_use_the_retained_application() {
+    use crate::constant::{Constants, Scope};
+    use crate::types::ConstantValue;
+
+    let text = concat!(
+        "application demo\n",
+        "const size: i64 = 2\n",
+        "const fn pick<const N: i64>() -> i64 => N\n",
+        "const direct: Type = type(size)\n",
+        "const labelled: Type = type(pick(N: size))\n",
+    );
+    let mut sources = SourceMap::new();
+    let first = parsed(&mut sources, "first.hgl", text);
+    let second = ParsedFile::new(
+        sources.add("second.hgl", text).expect("a source file"),
+        first.root.clone(),
+    );
+    let files = [first, second];
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    let file = files[0].file;
+    assert_eq!(program.module("demo").unwrap().files[0].file, file);
+    let reads: Vec<_> = files[0]
+        .root
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::NameExpr && node.text() == "size")
+        .collect();
+    let [direct, labelled] = reads.as_slice() else {
+        panic!("the two uses of size");
+    };
+    let scope = Scope {
+        program: &program,
+        file,
+        parameter: &|_| None,
+        arguments: &[],
+        type_packs: &[],
+        constants: &Constants::default(),
+    };
+    let value = crate::syntax::constant_read(direct, None, &scope);
+    let typed = crate::syntax::constant_typed(labelled, None, &scope).map(|read| read.value);
+    // GEN-8: the labelled generic argument needs the constant's value
+    // even inside a cold type query.
+    let cold = |node| crate::syntax::is_unevaluated_type_query_use(&program, file, node);
+    let queries = (cold(direct), cold(labelled));
+    assert!(
+        matches!(value, Ok(ConstantValue::Int(2))),
+        "{value:?}, {typed:?}, {queries:?}"
+    );
+    assert!(matches!(typed, Ok(ConstantValue::Int(2))), "{typed:?}");
+    assert_eq!(queries, (true, false));
 }
 
 /// Typing looks up each location in the current owner's site index (#1469). Each of an
@@ -1283,15 +1407,18 @@ fn the_bridge_locates_a_node_and_the_node_of_a_use() {
         .iter()
         .find(|node| node.kind() == SyntaxKind::ParenExpr)
         .expect("a group");
-    let (owner, used) = built.bridge.locate_node(group).expect("the group's use");
+    let (owner, used) = built
+        .bridge
+        .locate_node(&built.store, group)
+        .expect("the group's use");
     assert_eq!(owner, helper, "the innermost owner");
-    assert_eq!(built.bridge.use_of(helper, group), Some(used));
+    assert_eq!(built.bridge.use_of(&built.store, helper, group), Some(used));
     assert_eq!(built.bridge.node_of_use(store, owner, used), Some(group));
     // The owner's own node is no term's use.
     assert_eq!(
         built
             .bridge
-            .locate_node(&built.bridge.owners[helper.index()][0]),
+            .locate_node(&built.store, &built.bridge.owners[helper.index()][0]),
         None
     );
 
@@ -1552,4 +1679,361 @@ fn a_parse_handle_debugs_without_its_node() {
         "{declaration}"
     );
     assert!(!declaration.contains('@'), "{declaration}");
+}
+
+/// UNIT-10, GEN-8: missing facts are optional. A use without its store
+/// breaks the typing invariant before either lookup can return a fact.
+#[test]
+fn lexical_lookups_require_the_store() {
+    let owner = super::OwnerId(0);
+    let used = super::Use {
+        term: super::TermId(0),
+        at: super::OriginId(0),
+    };
+    assert!(
+        std::panic::catch_unwind(|| {
+            crate::Program::default().binding_of(owner, used);
+        })
+        .is_err()
+    );
+    assert!(
+        std::panic::catch_unwind(|| {
+            crate::Program::default().written_of(owner, used);
+        })
+        .is_err()
+    );
+}
+
+/// Include runnable fences and Core, keeping diagnostics in publication order.
+fn typed_diagnostics(source: &str) -> Diagnostics {
+    let mut sources = SourceMap::new();
+    let mut files = vec![parsed(&mut sources, "m.hgl", source)];
+    for &(name, text) in crate::CORE_FILES.iter() {
+        files.push(parsed(&mut sources, name, text));
+    }
+    let mut diagnostics = Diagnostics::new();
+    crate::analyse(&files, &mut diagnostics);
+    diagnostics
+}
+
+const PICK: &str = concat!(
+    "module m\n",
+    "operator pick<T>(x: T) -> i64\n",
+    "impl const fn pick(x: list<i64, 2>) -> i64 => 1\n",
+    "impl const fn pick(x: set<i64>) -> i64 => 2\n",
+);
+
+#[test]
+fn sequence_warning_in_cold_test_query() {
+    // GEN-19 probes the name before rejecting it. TYPE-18 has a test
+    // owner for GEN-5 suppression even without a declaration.
+    let source = format!("{PICK}test probe {{ let v = getattr_(0, type(pick([1,2]))) }}\n");
+    let diagnostics = typed_diagnostics(&source);
+    let codes: Vec<_> = diagnostics
+        .as_slice()
+        .iter()
+        .map(|d| d.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["operator.no_candidate", "operator.sequence_reading"]
+    );
+}
+
+#[test]
+fn sequence_warning_in_example_uses_mapped_text() {
+    // SDOC-9, GEN-5: the span covers the Markdown, the binding spells HGL.
+    let source = format!(
+        "{PICK}/**\nExamples:\n    > ~~~hgl\n    > let x = pick([\n    >     1, 2\n    > ])\n    > ~~~\n*/\nexport const fn helper() -> i64 => 1\n"
+    );
+    let diagnostics = typed_diagnostics(&source);
+    let [warning] = diagnostics.as_slice() else {
+        panic!("{:?}", diagnostics.as_slice())
+    };
+    let span = warning.primary.span;
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "[\n    >     1, 2\n    > ]"
+    );
+    assert!(
+        warning.notes[0].contains("let members: set<i64> = [\n          1, 2\n      ]"),
+        "{warning:?}"
+    );
+}
+
+#[test]
+fn sequence_warning_in_grouped_block_tail() {
+    // CTRL-10, EXPR-1, GEN-5: warn at the literal inside both wrappers.
+    let source = format!("{PICK}const fn tail() -> i64 => pick({{ ([1,2]) }})\n");
+    let diagnostics = typed_diagnostics(&source);
+    let [warning] = diagnostics.as_slice() else {
+        panic!("{:?}", diagnostics.as_slice())
+    };
+    let span = warning.primary.span;
+    assert_eq!(&source[span.start as usize..span.end as usize], "[1,2]");
+    assert!(warning.notes[0].contains("let members: set<i64> = [1,2]"));
+}
+
+#[test]
+fn cold_sizes_in_reverse_sibling_order() {
+    // TYPE-10, TYPE-18: the size stack pops the arm before its condition.
+    let source = concat!(
+        "module m\nconst fn pick<T>() -> bool => true\n",
+        "const fn tagged<const K: Type>() -> i64 => 3\n",
+        "instantiate tagged<type(if pick<list<i64, 6us // 2>>() { ",
+        "pick<list<i64, 8us // 2>>() } else { true })>\n",
+    );
+    let diagnostics = typed_diagnostics(source);
+    let starts: Vec<_> = diagnostics
+        .as_slice()
+        .iter()
+        .map(|d| d.primary.span.start as usize)
+        .collect();
+    assert_eq!(
+        starts,
+        [source.rfind("//").unwrap(), source.find("//").unwrap()]
+    );
+}
+
+#[test]
+fn cold_sizes_in_compound_place_checked_once() {
+    // TYPE-10, TYPE-18, EXPR-15: both uses of the LHS share a single size.
+    let source = concat!(
+        "module m\nconst fn pick<T>() -> i64 => 0\n",
+        "const fn tagged<const K: Type>() -> i64 => 3\n",
+        "instantiate tagged<type({ var xs = [1,2]\n",
+        " xs[pick<list<i64, 9us // 2>>()] += 1\n xs })>\n",
+    );
+    let diagnostics = typed_diagnostics(source);
+    let [error] = diagnostics.as_slice() else {
+        panic!("{:?}", diagnostics.as_slice())
+    };
+    assert_eq!(
+        error.primary.span.start as usize,
+        source.find("//").unwrap()
+    );
+}
+
+// EXPR-7: cross-file and discarded lambda fixtures need the parser.
+mod dependent_indices {
+    use hgl_diagnostics::Diagnostics;
+    use hgl_parser::{Entry, HasSpan, Limits, parse};
+    use hgl_source::SourceMap;
+
+    use crate::values::has_dependent_index;
+    use crate::{ParsedFile, Program, analyse};
+
+    fn contains_span(outer: hgl_source::Span, inner: hgl_source::Span) -> bool {
+        outer.start <= inner.start && inner.end <= outer.end
+    }
+
+    fn analyse_module(source: &str) -> Program {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources.add("m.hgl", source).unwrap();
+        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+        let tree = parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::SourceFile,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics)
+    }
+
+    fn dependent_index_for(program: &Program, name: &str) -> bool {
+        let unit = &program.modules[0];
+        let position = unit
+            .declarations
+            .iter()
+            .position(|declaration| declaration.name == name)
+            .unwrap_or_else(|| panic!("missing declaration `{name}`"));
+        let body = unit.bodies[position]
+            .as_ref()
+            .unwrap_or_else(|| panic!("missing body for `{name}`"));
+        has_dependent_index(program, (0, position), body)
+    }
+
+    #[test]
+    fn discarded_callbacks_avoid_module_scans() {
+        // FN-7, EXPR-7: skip evidence for an unindexed callback and
+        // bound the lookup to the indexed callback's own lexical sites.
+        let program = analyse_module(concat!(
+            "module m\n",
+            "const fn plain<T>(src: T?) -> i64 => (fn(i: i64) => i)(0)\n",
+            "const fn indexed<T>(xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
+        ));
+        for (name, expected) in [("plain", 0), ("indexed", 2)] {
+            crate::lookup::LEXICAL_LOOKUPS.set(0);
+            assert!(!dependent_index_for(&program, name));
+            assert_eq!(crate::lookup::LEXICAL_LOOKUPS.get(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn anonymous_dependent_index_detection_stays_narrow() {
+        let program = analyse_module(concat!(
+            "module m\n",
+            "operator build<T>() -> T\n",
+            "impl const fn build<T>() -> bool requires T == bool => false\n",
+            "const fn make_opt<T>() -> T? => null\n",
+            "const fn apply_one(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "const fn close_over<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
+            "const fn passed_arg<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
+            "const fn typed_param<T>(x: T) -> i64 {\n",
+            "    let f = fn(p: T?) => p[0]\n",
+            "    return 0\n",
+            "}\n",
+            "const fn grouped_unused<T>(src: T?) -> i64 {\n",
+            "    let f = (fn(i: i64) => src[i])\n",
+            "    return 0\n",
+            "}\n",
+            "const fn grouped_statement<T>(src: T?) -> i64 {\n",
+            "    (fn(i: i64) => src[i])\n",
+            "    return 0\n",
+            "}\n",
+            "const fn unused_captured<T>(src: T?) -> i64 {\n",
+            "    let f = fn(i: i64) => src[i]\n",
+            "    return 0\n",
+            "}\n",
+            "const fn retained_dependent<T>(src: T?) -> i64 => apply_one(fn(i: i64) => src[i], 0)\n",
+            "fn graph_close<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
+            "fn graph_passed<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
+            "fn graph_nested<T>(src: T?) -> i64 => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
+            "fn call_produced_operator<T>(i: i64) -> i64 requires T == bool => (fn() -> i64 => build<T>()[i])()\n",
+            "const fn call_produced_nullable<T>() -> i64 => (fn() -> i64 => make_opt<T>()[0])()\n",
+            "const fn unrelated_concrete<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
+            "fn graph_concrete<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
+            "const fn concrete_generic_call<T>(x: T) -> i64 => (fn() -> i64 => make_opt<list<i64>>()[0])()\n",
+            "const fn concrete_with_inner_typeof<T>(xs: list<i64>) -> i64 => (fn(i: i64) -> i64 {\n",
+            "    let _t = type(make_opt<T>())\n",
+            "    return xs[i]\n",
+            "})(0)\n",
+            "const fn retained_concrete<T>(x: T, xs: list<i64>) -> i64 => apply_one(fn(i: i64) => xs[i], 0)\n",
+            "const fn static_bad<T>(x: T) -> i64 => (fn(b: bool) => b[0])(true)\n",
+            "const fn no_index<T>(src: T?) -> i64 => (fn(i: i64) => i)(0)\n",
+            "const fn unused_concrete<T>(x: T, xs: list<i64>) -> i64 {\n",
+            "    let f = fn(i: i64) => xs[i]\n",
+            "    return 0\n",
+            "}\n",
+            "const fn unused_untyped<T>(x: T) -> i64 {\n",
+            "    let f = fn(p) => p[0]\n",
+            "    return 0\n",
+            "}\n",
+            "const fn cold_typeof<T>(src: T?) -> Type => type((fn(i: i64) => src[i])(0))\n",
+        ));
+
+        for expected_true in [
+            "close_over",
+            "passed_arg",
+            "typed_param",
+            "unused_captured",
+            "grouped_unused",
+            "grouped_statement",
+            "retained_dependent",
+            "graph_close",
+            "graph_passed",
+            "graph_nested",
+            "call_produced_operator",
+            "call_produced_nullable",
+        ] {
+            assert!(
+                dependent_index_for(&program, expected_true),
+                "`{expected_true}` should need dependent-index rechecking"
+            );
+        }
+        for expected_false in [
+            "unrelated_concrete",
+            "graph_concrete",
+            "concrete_generic_call",
+            "concrete_with_inner_typeof",
+            "retained_concrete",
+            "static_bad",
+            "no_index",
+            "unused_concrete",
+            "unused_untyped",
+            "cold_typeof",
+        ] {
+            assert!(
+                !dependent_index_for(&program, expected_false),
+                "`{expected_false}` should NOT trigger dependent-index rechecking"
+            );
+        }
+    }
+
+    #[test]
+    fn anonymous_written_type_check_ignores_other_files_in_same_module() {
+        let file_a = concat!(
+            "module m\n",
+            "const fn concrete_anon<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
+        );
+        let file_b = concat!(
+            "module m part extra\n",
+            "const fn f<T>() -> T? => null\n",
+            "const fn g<T>(a: T?) -> T? => f<T>()\n",
+        );
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let parsed: Vec<ParsedFile> = [("a.hgl", file_a), ("b.hgl", file_b)]
+            .into_iter()
+            .map(|(name, text)| {
+                let file = sources.add(name, text).unwrap();
+                let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+                let tree = parse(
+                    &sources,
+                    file,
+                    &tokens,
+                    Entry::SourceFile,
+                    Limits::default(),
+                    &mut diagnostics,
+                );
+                ParsedFile::new(file, tree.syntax())
+            })
+            .collect();
+        let program = analyse(&parsed, &mut diagnostics);
+        assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
+        let unit = &program.modules[0];
+        let position = unit
+            .declarations
+            .iter()
+            .position(|declaration| declaration.name == "concrete_anon")
+            .unwrap();
+        let declared = &unit.declarations[position];
+        let fn_span = declared
+            .syntax
+            .syntax_node()
+            .descendants()
+            .find(|node| node.kind() == hgl_parser::SyntaxKind::FnExpr)
+            .unwrap()
+            .span();
+        // Verify another file in the same module has both a generic written type
+        // and explicit generic call arguments whose byte offsets fall inside
+        // `concrete_anon`'s `FnExpr` span.
+        assert!(
+            unit.written.iter().any(|written| {
+                written.at.file != declared.at.file
+                    && contains_span(fn_span, written.at.span)
+                    && crate::declared::names_parameter(&written.ty)
+            }),
+            "test setup must place another file's generic written type within `fn_span`"
+        );
+        assert!(
+            unit.call_arguments.iter().any(|call| {
+                call.at.file != declared.at.file
+                    && contains_span(fn_span, call.at.span)
+                    && call.arguments.iter().any(|(_, argument)| {
+                        matches!(
+                            argument,
+                            crate::types::Argument::Type(ty)
+                                if crate::declared::names_parameter(ty)
+                        )
+                    })
+            }),
+            "test setup must place another file's generic call arguments within `fn_span`"
+        );
+        let body = unit.bodies[position].as_ref().unwrap();
+        assert!(!has_dependent_index(&program, (0, position), body));
+    }
 }

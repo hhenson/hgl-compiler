@@ -1,7 +1,6 @@
 //! Resolves named types and reads generic arguments and constants.
 
 use hgl_diagnostics::{Category, Location};
-use hgl_source::FileId;
 
 use crate::body::terms::{Head, Primitive, Term};
 use crate::body::walk;
@@ -243,9 +242,7 @@ impl Reader<'_> {
                 }
             }
         }
-        let binding = name
-            .as_ref()
-            .and_then(|name| self.bindings.get(&(self.file, name.span.start)).copied());
+        let binding = self.binding(node);
         // The type the name is bound to, when it is one. A type is one
         // declaration; only a pair of functions is two (FN-4).
         let target: Option<Id> = match binding {
@@ -593,8 +590,7 @@ impl Reader<'_> {
         if self.form(argument) != WrittenForm::NamedType || self.specialized(argument) {
             return None;
         }
-        let name = self.name_of(argument)?;
-        let &binding = self.bindings.get(&(self.file, name.span.start))?;
+        let binding = self.binding(argument)?;
         let Binding::Local {
             at,
             kind: LocalKind::GenericParameter,
@@ -1133,7 +1129,7 @@ impl Reader<'_> {
         if type_required && (contextual_type || has_value_report) {
             return None;
         }
-        let binding = self.bindings.get(&(self.file, name.span.start)).copied();
+        let binding = self.binding(node);
         if want == Kind::Value && has_value_report {
             return Some(ValueNameKind::ContextualReport);
         }
@@ -1232,12 +1228,10 @@ impl Reader<'_> {
     pub(super) fn constant_scope<T>(&self, read: impl FnOnce(&Scope<'_>) -> T) -> T {
         // A closure: a function written in place, which may use what is
         // in scope around it; here, `self`.
-        let binding = |file: FileId, offset: u32| self.everywhere.get(&(file, offset)).copied();
         let parameter = |at: Location| self.value_type(at).cloned();
         let scope = Scope {
             program: self.program,
             file: self.file,
-            binding: &binding,
             parameter: &parameter,
             arguments: &[],
             type_packs: &[],
@@ -1264,11 +1258,11 @@ impl Reader<'_> {
             .kind
             .binding_role()
             .is_some()
-            && walk::subtree_tokens(body, node).into_iter().any(|token| {
+            && walk::references(body, node).any(|reference| {
                 let Some(Binding::Local {
                     at,
                     kind: LocalKind::Iteration,
-                }) = self.bindings.get(&(self.file, token.span.start)).copied()
+                }) = self.binding(reference)
                 else {
                     return false;
                 };
@@ -1415,12 +1409,9 @@ impl Reader<'_> {
                 .flatten()
                 .filter(|ty| !matches!(ty, Type::Parameter { .. }));
             let read = {
-                let binding =
-                    |file: FileId, offset: u32| self.everywhere.get(&(file, offset)).copied();
                 let scope = Scope {
                     program: self.program,
                     file,
-                    binding: &binding,
                     parameter: &|_| None,
                     arguments: &[],
                     type_packs: &[],
@@ -1470,7 +1461,6 @@ impl Reader<'_> {
     fn parameter_types(&self, (module, index): Id) -> Vec<Option<Type>> {
         let declaration = &self.program.modules[module].declarations[index];
         let file = self.program.modules[module].files[declaration.file].file;
-        let binding = |file: FileId, offset: u32| self.everywhere.get(&(file, offset)).copied();
         let Some((owner, body)) = self.body_of((module, index)) else {
             return Vec::new();
         };
@@ -1482,7 +1472,6 @@ impl Reader<'_> {
                         (owner, body, written),
                         self.program,
                         file,
-                        &binding,
                         &self.constants,
                     )
                 }),

@@ -324,15 +324,10 @@ impl<'a> Typer<'a> {
             return false;
         };
         let declared = &self.env.program.modules[*module].declarations[*declaration];
-        let Some(owner) = declared.owner else {
-            return false;
-        };
+        let owner = declared.typing_owner();
         let descriptor = &self.env.tree().store.owner(owner).declaration;
         declared.kind == DeclarationKind::Struct
-            && descriptor
-                .modifiers
-                .iter()
-                .any(|word| word.text.as_ref() == "abstract")
+            && descriptor.abstract_struct
             && whole(decided)
             && !agree(later, decided)
             && self.inherits(decided, later)

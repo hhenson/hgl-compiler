@@ -314,8 +314,8 @@ impl<'a> Typer<'a> {
         // selected. EXPR-13: "left operand, configuration entries in
         // their written order, then right operand".
         let left_place = if read.is_none()
-            && super::braces::contains_braced_literal(&left)
-            && !super::braces::contains_braced_literal(&right)
+            && super::braces::contains_braced_literal(self.operand_node(&left))
+            && !super::braces::contains_braced_literal(self.operand_node(&right))
             && let Some(identity) = identity
         {
             let mark = self.mark();
@@ -346,7 +346,7 @@ impl<'a> Typer<'a> {
             (Some(_), None) => return (ExprKind::Unread, Type::Unknown),
             (None, _) => (Vec::new(), false),
         };
-        let right = if super::braces::contains_braced_literal(&right)
+        let right = if super::braces::contains_braced_literal(self.operand_node(&right))
             && let Some(identity) = identity
             && let Some(ty) =
                 self.braced_symbol_place(identity, (&right, 1), &left, &entries, place)
@@ -955,7 +955,7 @@ impl<'a> Typer<'a> {
                 Some(match &entry.value {
                     Some(value) => Given {
                         key,
-                        by_place: typed_by_place(&node),
+                        by_place: typed_by_place(self.env.program, &node),
                         by_function: false,
                         type_evidence: true,
                         dependent_callback: None,
@@ -1054,7 +1054,7 @@ impl<'a> Typer<'a> {
     /// candidate's parameter, or where the symbol is recorded as it is
     /// written, by [`Typer::operands_as_written`].
     pub(super) fn operand(&mut self, position: usize, node: SyntaxNode) -> Given {
-        let by_place = typed_by_place(&node);
+        let by_place = typed_by_place(self.env.program, &node);
         let mark = self.mark();
         let value = self.expression(&node, Some(&Type::Unknown));
         let retried = (by_place || !whole(&value.ty))

@@ -88,6 +88,7 @@ pub(crate) fn assemble(
 
     let mut program = Program {
         sources,
+        module_by_header: vec![None; store.files.len()],
         ..Program::default()
     };
     let mut module_files = Vec::new();
@@ -116,6 +117,9 @@ pub(crate) fn assemble(
             entries.truncate(1);
         } else {
             check_parts(&path, &entries, diagnostics);
+        }
+        for entry in &entries {
+            program.module_by_header[entry.header] = Some(program.modules.len());
         }
         module_files.push(entries.iter().map(|entry| entry.header).collect());
         let application = entries.first().is_some_and(|entry| entry.application);

@@ -130,7 +130,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
 
 /// Whether an owner acknowledges a warning by its code (ERR-10): one of
 /// its `@suppress_warning("code")` annotations names it.
-fn suppresses_warning(body: &OwnerBody, code: &str) -> bool {
+pub(crate) fn suppresses_warning(body: &OwnerBody, code: &str) -> bool {
     body.declaration
         .annotations
         .iter()
@@ -1251,7 +1251,10 @@ impl Resolver<'_> {
             }
             Head::Identity(identity) => {
                 self.inputs(inputs, within);
-                if *identity == "lt_" && form == WrittenForm::Binary {
+                if *identity
+                    == crate::body::terms::CoreName::Binary(crate::hir::BinaryOperator::Less)
+                    && form == WrittenForm::Binary
+                {
                     self.check_application(term, inputs);
                 }
             }
@@ -1925,14 +1928,14 @@ impl Resolver<'_> {
                     Term::Ref(NameKey::Lexical(path))
                         if self.term_form(argument.value.term) == WrittenForm::Name =>
                     {
-                        Some(path)
+                        Some((argument.value, path))
                     }
                     _ => None,
                 }
             }
             _ => None,
         };
-        let Some(subject) = subject else {
+        let Some((reference, subject)) = subject else {
             self.diagnostics.emit(crate::error(
                 Category::Type,
                 codes::FIELD_TYPES_FORM,
@@ -1952,10 +1955,11 @@ impl Resolver<'_> {
         };
         let at = self.at(name);
         // A name nothing binds has been reported.
-        let Some(used) = self.uses.iter().rev().find(|used| used.at == at) else {
+        let Some(binding) = crate::lookup::binding_of(&self.bindings, self.owner(), reference)
+        else {
             return;
         };
-        let a_type = match &used.binding {
+        let a_type = match binding {
             Binding::Local { at: declared, kind } => {
                 *kind == LocalKind::GenericParameter && !self.value_or_pack(*declared)
             }
@@ -2699,13 +2703,14 @@ impl Resolver<'_> {
         };
         // The name was resolved when the operand was walked.
         let at = self.at(name);
-        let Some(used) = self.uses.iter().rev().find(|used| used.at == at) else {
+        let Some(binding) = crate::lookup::binding_of(&self.bindings, self.owner(), left.value)
+        else {
             return;
         };
         let operator = body.origin(body.term_site(term));
-        let kind = if self.is_generic_type(&used.binding) {
+        let kind = if self.is_generic_type(binding) {
             "type"
-        } else if self.is_generic_callable(&used.binding)
+        } else if self.is_generic_callable(binding)
             && operator
                 .tokens
                 .iter()

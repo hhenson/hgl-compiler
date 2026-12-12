@@ -38,19 +38,17 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
-use hgl_source::FileId;
 
 use crate::body::{
-    BodyStore, Built, OwnerBody, OwnerId, Site as WrittenSite, Term, WrittenForm, walk,
+    BodyStore, Built, OwnerBody, OwnerId, Site as WrittenSite, Term, Use, WrittenForm, walk,
 };
 use crate::hir::{self, Local, LocalId, ValueCategory};
 use crate::program::{
-    Binding, Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, Role,
+    Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, Role,
 };
 use crate::types::{Argument, CallArguments, Detail, Scalar, Signature, Type};
 use anonymous::{Anonymous, AnonymousFlow, ImmediateBindings};
 use control::label;
-use dependent_packs::MemberFault;
 use endpoints::endpoint_argument;
 use env::{BodyKind, Env, InstanceInputs};
 use modes::Modes;
@@ -58,6 +56,8 @@ use read_flow::Flow;
 use read_results::{Results, ResultsMark};
 use requirement_solver::{Solver, SolverMark};
 use selection::{Candidate, SelectionMark, Selector};
+pub(crate) use tables::InstanceSites;
+use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
 pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
@@ -129,6 +129,8 @@ mod lifting;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
 mod mixed;
+mod written;
+use written::Written;
 mod modes;
 pub(crate) use members::has_dependent_index;
 // A node's body and a source's: hooks, headers, admission (FN-2, TIME-3).
@@ -161,6 +163,7 @@ mod sizes;
 mod statements;
 // `-`, `!` and the operators with two operands, as calls of core's (NUM-1, EXPR-6).
 mod symbols;
+mod tables;
 mod type_queries;
 #[cfg(test)]
 pub(crate) use type_queries::query_type;
@@ -177,12 +180,34 @@ pub(crate) fn walk_body_calls(body: &hir::Body, visit: &mut dyn FnMut(&hir::Expr
         }
     });
 }
+// Typing only runs on analysed programs. A missing store, owner or site
+// for a written construct is a broken builder/reader invariant (#1555).
+// A missing operand in recovered source is different: it has a gap term.
+#[track_caller]
+fn required<T>(entry: Option<T>) -> T {
+    entry.expect("a typing read must have its written body, owner and site")
+}
+
+impl Program {
+    /// The one store and bridge shared by all typing reads of this program.
+    pub(crate) fn typing_tree(&self) -> &Rc<Built> {
+        required(self.body_tree.as_ref())
+    }
+}
+
+impl Declaration {
+    /// The owner of an actual declaration. A cold query supplies its own root.
+    fn typing_owner(&self) -> OwnerId {
+        required(self.owner)
+    }
+}
+
 /// Types the bodies of the program, filling in [`Module::bodies`].
 pub(crate) fn check(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
 ) -> crate::store_keys::KeyUses {
-    let tree = program.body_tree.clone().expect("typing has a body store");
+    let tree = Rc::clone(program.typing_tree());
     program.instance_sites = program.modules.iter().map(InstanceSites::new).collect();
     // The signature of what has none: a test, a run statement, a
     // constant.
@@ -581,94 +606,8 @@ pub(crate) fn check(
 }
 
 /// Non-generic body written types whose deferred `type(...)` arguments
-/// resolved during body typing, indexed by `(FileId, start_offset)`.
-type ResolvedWritten = Vec<((FileId, u32), Type)>;
-
-/// Applies body-level resolved `type(...)` annotations back to `module.written`
-/// for non-generic declarations, tests, constants, and defaults so later passes
-/// such as `sizes::applied_sizes` see concrete constant arguments (TYPE-18).
-fn apply_resolved_written(module: &mut Module, resolved: ResolvedWritten) {
-    if resolved.is_empty() {
-        return;
-    }
-    let mut latest: HashMap<(FileId, u32), Type> = HashMap::new();
-    for (key, ty) in resolved {
-        latest.insert(key, ty);
-    }
-    for entry in &mut module.written {
-        if let Some(ty) = latest.get(&(entry.at.file, entry.at.span.start)) {
-            entry.ty = ty.clone();
-        }
-    }
-}
-
-/// What the earlier passes found of `module`, by where each is written:
-/// what each name resolved to, what each written type means, and the
-/// generic arguments each call writes ([`Tables`]).
-#[allow(clippy::type_complexity)]
-fn tables(
-    module: &Module,
-) -> (
-    HashMap<(FileId, u32), &Binding>,
-    HashMap<(FileId, u32), &Type>,
-    HashMap<(FileId, u32), &CallArguments>,
-) {
-    let bindings = module
-        .uses
-        .iter()
-        .map(|used| ((used.at.file, used.at.span.start), &used.binding))
-        .collect();
-    let written = module
-        .written
-        .iter()
-        .map(|written| ((written.at.file, written.at.span.start), &written.ty))
-        .collect();
-    let calls = module
-        .call_arguments
-        .iter()
-        .map(|call| ((call.at.file, call.at.span.start), call))
-        .collect();
-    (bindings, written, calls)
-}
-
-/// Positions of the lexical records an instance can revisit (GEN-7).
-/// A reread uses the declaration's range instead of rebuilding the
-/// enclosing module's lookup tables for every concrete configuration.
-#[derive(Debug, Clone)]
-pub(crate) struct InstanceSites {
-    bindings: Vec<Site>,
-    written: Vec<Site>,
-    calls: Vec<Site>,
-}
-
-type Site = ((FileId, u32), usize);
-type GuardedPackFaults = HashMap<(FileId, u32), (Location, MemberFault)>;
-
-impl InstanceSites {
-    fn new(module: &Module) -> Self {
-        Self {
-            bindings: index_sites(module.uses.iter().map(|used| used.at)),
-            written: index_sites(module.written.iter().map(|written| written.at)),
-            calls: index_sites(module.call_arguments.iter().map(|call| call.at)),
-        }
-    }
-}
-
-fn index_sites(locations: impl Iterator<Item = Location>) -> Vec<Site> {
-    let mut sites: Vec<_> = locations
-        .enumerate()
-        .map(|(index, at)| ((at.file, at.span.start), index))
-        .collect();
-    sites.sort_unstable();
-    sites
-}
-
-fn sites_in(sites: &[Site], at: Location) -> &[Site] {
-    let Location { file, span } = at;
-    let start = sites.partition_point(|(position, _)| *position < (file, span.start));
-    let end = sites.partition_point(|(position, _)| *position < (file, span.end));
-    &sites[start..end]
-}
+/// resolved during body typing, with their full published locations.
+type ResolvedWritten = Vec<(Location, Type)>;
 
 /// Check the lexical body with the concrete types of an instance
 /// (GEN-7). Endpoint admission and forwarded calls use the same local
@@ -683,31 +622,8 @@ pub(crate) fn reread_instance_body(
 ) -> Option<(hir::Body, Vec<Location>)> {
     let owner = &program.modules[module];
     let declared = &owner.declarations[declaration];
-    let store = &program.body_tree.as_ref()?.store;
-    let body = store.owner(declared.owner?);
-    let at = Location::new(declared.at.file, body.origin(body.at).span);
-    let fallback;
-    let sites = if let Some(sites) = program.instance_sites.get(module) {
-        sites
-    } else {
-        fallback = InstanceSites::new(owner);
-        &fallback
-    };
-    let bindings = sites_in(&sites.bindings, at)
-        .iter()
-        .map(|&(at, index)| (at, &owner.uses[index].binding))
-        .collect();
-    let absent: Vec<_> = map
-        .iter()
-        .filter_map(|(at, argument)| matches!(argument, Argument::NoResult).then_some(*at))
-        .collect();
-    let needs_absent_type = |ty: &Type| {
-        !absent.is_empty()
-            && ty.any_part(
-                &|part| matches!(part, Type::Parameter { at, .. } if absent.contains(at)),
-                &|_| false,
-            )
-    };
+    let store = &program.typing_tree().store;
+    let body = store.owner(declared.typing_owner());
     let reading = Signature {
         generics: match &owner.details[declaration] {
             Detail::Callable(declared) => candidates::in_instance(declared, map).generics,
@@ -721,73 +637,19 @@ pub(crate) fn reread_instance_body(
     } else {
         pack_key_branches(store, body)
     };
-    let mut guarded_pack_faults = HashMap::new();
-    let mut project_written = |key, at: Location, ty: &Type| {
-        if branches
-            .iter()
-            .any(|branch| branch.start <= at.span.start && at.span.end <= branch.end)
-            && let Err(fault) = pack_types.project(ty, map)
-        {
-            guarded_pack_faults.entry(key).or_insert((at, fault));
-            return Type::Unknown;
-        }
-        project(ty)
-    };
-    let mut absent_type_uses = HashMap::new();
-    let projected: Vec<_> = sites_in(&sites.written, at)
-        .iter()
-        .map(|&(key, index)| {
-            let written = &owner.written[index];
-            if needs_absent_type(&written.ty) {
-                absent_type_uses.insert(key, written.at);
-            }
-            (key, project_written(key, written.at, &written.ty))
-        })
-        .collect();
-    let written = projected.iter().map(|(at, ty)| (*at, ty)).collect();
-    let projected_calls: Vec<_> = sites_in(&sites.calls, at)
-        .iter()
-        .map(|&(at_key, index)| {
-            let call = &owner.call_arguments[index];
-            let arguments = call
-                .arguments
-                .iter()
-                .map(|(at, argument)| {
-                    let argument = match argument {
-                        // GEN-1: a bare argument can forward the absence
-                        // to another result-only parameter. The receiving
-                        // signature checks which slots admit it.
-                        Argument::Type(Type::Parameter { at, .. }) if absent.contains(at) => {
-                            Argument::NoResult
-                        }
-                        Argument::Type(ty) => {
-                            if needs_absent_type(ty) {
-                                absent_type_uses.entry(at_key).or_insert(*at);
-                            }
-                            Argument::Type(project_written(at_key, *at, ty))
-                        }
-                        crate::Argument::Constant(_) => crate::instance::placed(argument, map),
-                        crate::Argument::NoResult => crate::Argument::NoResult,
-                    };
-                    (*at, argument)
-                })
-                .collect();
-            (
-                at_key,
-                CallArguments {
-                    at: call.at,
-                    arguments,
-                },
-            )
-        })
-        .collect();
-    let calls = projected_calls
-        .iter()
-        .map(|(at, call)| (*at, call))
-        .collect();
+    let projected = tables::project_instance(
+        program,
+        module,
+        tables::Projection::Body(declared.typing_owner()),
+        map,
+        &pack_types,
+        &branches,
+        project,
+    );
+    let (bindings, written, calls) = projected.tables();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {
-        bindings: &bindings,
+        bindings,
         written: &written,
         calls: &calls,
         selecting: &selecting,
@@ -805,8 +667,8 @@ pub(crate) fn reread_instance_body(
     let env = Env {
         inputs: InstanceInputs {
             arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
-            absent_type_uses: Some(&absent_type_uses),
-            guarded_pack_faults: Some(&guarded_pack_faults),
+            absent_type_uses: Some(&projected.absent_type_uses),
+            guarded_pack_faults: Some(&projected.guarded_pack_faults),
             const_inputs: &const_inputs,
             pack_inputs: inputs.pack_inputs.map(|values| PackInputs {
                 values,
@@ -949,7 +811,7 @@ fn pack_key_branches(store: &BodyStore, body: &OwnerBody) -> Vec<hgl_source::Spa
                     .flat_map(|extra| extra.iter().copied()),
             ) {
                 let origin = body.origin(walk::own(body, used).at);
-                if origin.written {
+                if origin.is_written() {
                     branches.push(origin.span);
                 }
             }
@@ -983,24 +845,6 @@ fn store_stand_ins(tree: &Built, module: &Module) -> Vec<Declaration> {
             )
         })
         .collect()
-}
-
-/// What the earlier passes found of a module, each by the file and
-/// offset it is written at. It holds references only, so it is copied
-/// to each `Typer` (`Copy`).
-#[derive(Clone, Copy)]
-struct Tables<'a> {
-    /// What each name resolved to (UNIT-10).
-    bindings: &'a HashMap<(FileId, u32), &'a Binding>,
-    /// What each written type means.
-    written: &'a HashMap<(FileId, u32), &'a Type>,
-    /// The generic arguments each call writes (GEN-8).
-    calls: &'a HashMap<(FileId, u32), &'a CallArguments>,
-    /// Where each call is put whose candidate a generic parameter of the
-    /// declaration being read selects, for each instance to select
-    /// ([`candidates::Selecting`]). A `RefCell` lets a reader that holds
-    /// the tables by a shared reference add to it.
-    selecting: &'a RefCell<Vec<Selecting>>,
 }
 
 /// Reads one value function.
@@ -1191,35 +1035,25 @@ impl<'a> Typer<'a> {
     }
 
     /// A type annotation or an explicitly typed constructor in a body.
-    fn written_type_at(&mut self, start: u32) -> Option<Cow<'a, Type>> {
-        let written = self.env.written.get(&(self.env.file, start)).copied()?;
-        self.check_written_type(start);
+    fn written_type_at(&mut self, owner: OwnerId, used: Use) -> Option<Cow<'a, Type>> {
+        let written = self.env.written_of(owner, used)?;
+        self.check_written_type(owner, used);
         if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
-            self.check_written_size_expressions_at(start);
+            self.check_written_size_expressions_at(owner, used);
         }
         if !crate::constant::type_has_deferred_query(written) {
             return Some(Cow::Borrowed(written));
         }
-        let at = self
-            .env
-            .module
-            .written
-            .iter()
-            .find(|entry| entry.at.file == self.env.file && entry.at.span.start == start)
-            .map_or_else(
-                || Location::new(self.env.file, hgl_source::Span::new(start, start)),
-                |entry| entry.at,
-            );
+        let at = self.env.program.written_of(owner, used)?.at;
         let resolved = self.resolve_deferred_in_type(at, written);
-        self.results
-            .record_written((self.env.file, start), &resolved);
+        self.results.record_written(at, &resolved);
         Some(Cow::Owned(resolved))
     }
 
     /// The explicit generic arguments of a call or callable reference.
-    fn call_arguments_at(&mut self, start: u32) -> Option<&'a CallArguments> {
-        let call = self.env.calls.get(&(self.env.file, start)).copied()?;
-        self.check_written_type(start);
+    fn call_arguments_at(&mut self, owner: OwnerId, used: Use) -> Option<&'a CallArguments> {
+        let call = self.env.call_of(owner, used)?;
+        self.check_written_type(owner, used);
         if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
             for (location, argument) in &call.arguments {
                 if matches!(argument, Argument::Type(_))
@@ -1234,22 +1068,12 @@ impl<'a> Typer<'a> {
 
     /// Check a written use when the body reads it, including in the
     /// selected branch of a concrete pack condition (GEN-1, CTRL-16).
-    fn check_written_type(&mut self, start: u32) {
-        if let Some((at, fault)) = self
-            .env
-            .inputs
-            .guarded_pack_faults
-            .and_then(|uses| uses.get(&(self.env.file, start)))
-        {
+    fn check_written_type(&mut self, owner: OwnerId, used: Use) {
+        if let Some((at, fault)) = self.env.guarded_fault(owner, used) {
             self.pack_member_fault(*at, fault);
         }
-        if let Some(at) = self
-            .env
-            .inputs
-            .absent_type_uses
-            .and_then(|uses| uses.get(&(self.env.file, start)))
-        {
-            self.results.diagnostics.emit(absent_type_argument(*at));
+        if let Some(at) = self.env.absent_type(owner, used) {
+            self.results.diagnostics.emit(absent_type_argument(at));
         }
     }
 

@@ -6,11 +6,11 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
 use super::Candidate;
 use super::Typer;
-use super::constants::generic_default;
 use super::dependent_packs::{bind, dependent_slot, pack_exclusions, reflected_argument};
 use super::fit::{open, whole};
 use super::inference::{infer, mentions, type_pack, unsaid};
 use super::law_calls::CallbackLawInput;
+use super::mixed::generic_default;
 use super::requirements::{conjoined_terms, pack_view};
 use super::selection::{Specific, alternative_specificity};
 use crate::declared::{
@@ -276,10 +276,9 @@ impl CallbackEvidence {
                 node.kind() == SyntaxKind::ConstraintCall
                     && crate::syntax::law_query(program, unit, &node).is_some()
             }) || defaulted.iter().any(|&index| {
-                generic_default(declared.syntax.syntax_node(), &signature.generics[index])
-                    .is_some_and(|node| {
-                        crate::syntax::law_default_parameter(program, signature, &node).is_some()
-                    })
+                generic_default(program, declared, &signature.generics[index]).is_some_and(|node| {
+                    crate::syntax::law_default_parameter(program, signature, &node).is_some()
+                })
             });
             if laws
                 || !equalities.is_empty()

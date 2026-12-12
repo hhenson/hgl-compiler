@@ -1,10 +1,10 @@
 //! GEN-7 and GEN-18: read the laws guaranteed of a declaration's own
 //! formal function parameters, or the metadata of a concrete callback.
 
-use super::constants::generic_default;
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
 use super::inference::mentions;
+use super::mixed::generic_default;
 use super::{Candidate, Typer};
 use crate::declared::names_parameter;
 use crate::hir::{Callee, Expr, ExprKind, TypePackArgument};
@@ -64,7 +64,7 @@ impl Typer<'_> {
             })
             .collect();
         needed.extend(defaulted.iter().filter_map(|&index| {
-            let node = generic_default(declared.syntax.syntax_node(), &signature.generics[index])?;
+            let node = generic_default(self.env.program, declared, &signature.generics[index])?;
             crate::syntax::law_default_parameter(self.env.program, signature, &node)
         }));
         if needed.is_empty() {
@@ -185,7 +185,7 @@ impl Typer<'_> {
         let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
         for &index in defaulted {
             let Some(default) =
-                generic_default(declaration.syntax.syntax_node(), &signature.generics[index])
+                generic_default(self.env.program, declaration, &signature.generics[index])
             else {
                 continue;
             };
@@ -234,8 +234,8 @@ impl Typer<'_> {
         if let ExprKind::StaticCallable(callback) = &expression.kind
             && let Callee::Parameter { parameter, .. } = callback.as_ref()
         {
-            let tree = self.env.program.body_tree.as_ref()?;
-            let owner = self.env.declaration.owner?;
+            let tree = self.env.tree();
+            let owner = self.env.declaration.typing_owner();
             return crate::laws::stated(
                 self.env.module,
                 (owner, tree.store.owner(owner)),

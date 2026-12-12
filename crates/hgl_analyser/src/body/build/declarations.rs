@@ -279,6 +279,7 @@ impl Lower<'_> {
             let modifier = matches!(word.kind(), K::KwExport | K::KwAbstract | K::KwImpl)
                 || word.kind() == K::Ident;
             if modifier {
+                self.body.declaration.abstract_struct |= word.kind() == K::KwAbstract;
                 self.retag(site, word.span(), TokenRole::Modifier);
                 self.body.declaration.modifiers.push(TokenSite::of(word));
             }

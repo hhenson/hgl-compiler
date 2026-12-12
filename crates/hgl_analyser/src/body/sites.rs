@@ -150,10 +150,6 @@ pub(crate) struct Bridge {
     pub(super) files: Vec<Vec<SyntaxNode>>,
     /// For each owner, the written origin of each of its nodes.
     pub(super) origins: Vec<HashMap<SyntaxNode, OriginId>>,
-    /// For each owner, the use each written node lowered to, by origin:
-    /// `None` for a node that is no term's use (an argument list, a
-    /// binder, the owner's own node).
-    pub(super) uses: Vec<Vec<Option<Use>>>,
     /// The owner each owner's own node opens.
     pub(super) owner_nodes: HashMap<SyntaxNode, OwnerId>,
 }
@@ -241,9 +237,14 @@ impl Bridge {
     /// builder recovered, the `Recovered` gap. `None` for a node of
     /// another owner, and for one that is no term's use: an argument
     /// list, a binder, the owner's own node.
-    pub(crate) fn use_of(&self, owner: OwnerId, node: &SyntaxNode) -> Option<Use> {
+    pub(crate) fn use_of(
+        &self,
+        store: &BodyStore,
+        owner: OwnerId,
+        node: &SyntaxNode,
+    ) -> Option<Use> {
         let origin = self.origins[owner.index()].get(node)?;
-        self.uses[owner.index()][origin.index()]
+        store.owner(owner).use_at(*origin)
     }
 
     /// The owner `node` is written in, and the use it lowered to: what
@@ -251,12 +252,13 @@ impl Bridge {
     /// to a converted one. The owner is the innermost whose own node
     /// holds `node`. `None` for a node of no owner, and for one that is
     /// no term's use ([`Bridge::use_of`]).
-    pub(crate) fn locate_node(&self, node: &SyntaxNode) -> Option<(OwnerId, Use)> {
+    pub(crate) fn locate_node(
+        &self,
+        store: &BodyStore,
+        node: &SyntaxNode,
+    ) -> Option<(OwnerId, Use)> {
         let site = self.locate_site(node)?;
-        Some((
-            site.owner,
-            self.uses[site.owner.index()][site.origin.index()]?,
-        ))
+        Some((site.owner, store.owner(site.owner).use_at(site.origin)?))
     }
 
     /// The written node `used` of `owner` was made at, for an

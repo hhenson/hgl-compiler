@@ -9,10 +9,11 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
 use super::super::origin::{TokenRole, TokenSite, WrittenForm};
 use super::super::terms::{
-    Aggregate, Arm, CollectionMode, Head, Input, IterationKind, Literal, Match, NameKey, Operand,
-    Policy, Predicate, Primitive, ReadMode, Role, StaticChoice, Term, Use,
+    Aggregate, Arm, CollectionMode, CoreName, Head, Input, IterationKind, Literal, Match, NameKey,
+    Operand, Policy, Predicate, Primitive, ReadMode, Role, StaticChoice, Term, Use,
 };
 use super::{Kids, Lower, tokens};
+use crate::hir::{BinaryOperator, UnaryOperator};
 
 /// True for a node kind that is a type.
 pub(super) fn is_type(kind: SyntaxKind) -> bool {
@@ -42,26 +43,26 @@ pub(super) fn is_type(kind: SyntaxKind) -> bool {
 
 /// The Core identity of a binary operator token (the generics chapter:
 /// "Syntax binds these core identities"), or of a compound assignment's.
-pub(super) fn binary_identity(kind: SyntaxKind) -> Option<&'static str> {
+pub(super) fn binary_identity(kind: SyntaxKind) -> Option<CoreName> {
     use SyntaxKind as K;
-    Some(match kind {
-        K::Plus | K::PlusEq => "add_",
-        K::Minus | K::MinusEq => "sub_",
-        K::Star | K::StarEq => "mul_",
-        K::Slash | K::SlashEq => "div_",
-        K::SlashSlash | K::SlashSlashEq => "floordiv_",
-        K::Percent | K::PercentEq => "mod_",
-        K::EqEq => "eq_",
-        K::BangEq => "ne_",
-        K::Lt => "lt_",
-        K::LtEq => "le_",
-        K::Gt => "gt_",
-        K::GtEq => "ge_",
-        K::Spaceship => "compare_",
-        K::AmpAmp => "and_",
-        K::PipePipe => "or_",
+    Some(CoreName::Binary(match kind {
+        K::Plus | K::PlusEq => BinaryOperator::Add,
+        K::Minus | K::MinusEq => BinaryOperator::Subtract,
+        K::Star | K::StarEq => BinaryOperator::Multiply,
+        K::Slash | K::SlashEq => BinaryOperator::Divide,
+        K::SlashSlash | K::SlashSlashEq => BinaryOperator::FloorDivide,
+        K::Percent | K::PercentEq => BinaryOperator::Modulo,
+        K::EqEq => BinaryOperator::Equal,
+        K::BangEq => BinaryOperator::NotEqual,
+        K::Lt => BinaryOperator::Less,
+        K::LtEq => BinaryOperator::LessEqual,
+        K::Gt => BinaryOperator::Greater,
+        K::GtEq => BinaryOperator::GreaterEqual,
+        K::Spaceship => BinaryOperator::Compare,
+        K::AmpAmp => BinaryOperator::And,
+        K::PipePipe => BinaryOperator::Or,
         _ => return None,
-    })
+    }))
 }
 
 impl Lower<'_> {
@@ -201,7 +202,7 @@ impl Lower<'_> {
         self.set(
             id,
             Term::Apply {
-                head: Head::Identity("getattr_"),
+                head: Head::Identity(CoreName::GetAttr),
                 inputs: vec![operand(Operand::Key, ReadMode::Value, key)],
             },
         );
@@ -835,7 +836,7 @@ impl Lower<'_> {
         self.set(
             id,
             Term::Apply {
-                head: Head::Identity("getitem_"),
+                head: Head::Identity(CoreName::GetItem),
                 inputs: vec![
                     operand(Operand::Base, ReadMode::Value, base),
                     operand(Operand::Key, ReadMode::Value, key),
@@ -869,7 +870,7 @@ impl Lower<'_> {
         self.set(
             id,
             Term::Apply {
-                head: Head::Identity("getattr_"),
+                head: Head::Identity(CoreName::GetAttr),
                 inputs: vec![
                     operand(Operand::Base, ReadMode::Value, base),
                     operand(Operand::Key, ReadMode::Value, key),
@@ -884,8 +885,8 @@ impl Lower<'_> {
         let site = self.origin(node);
         let id = self.reserve(site);
         let identity = match tokens(node).next().map(|token| token.kind()) {
-            Some(SyntaxKind::Bang) => "not_",
-            _ => "neg_",
+            Some(SyntaxKind::Bang) => CoreName::Unary(UnaryOperator::Not),
+            _ => CoreName::Unary(UnaryOperator::Negate),
         };
         let mut kids = Kids::of(node);
         let mut inputs = Vec::new();
@@ -911,11 +912,11 @@ impl Lower<'_> {
     /// right operand of `&&` and `||` is conditional (EXPR-6).
     fn binary(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
-        let operator = tokens(node).find(|token| binary_identity(token.kind()).is_some());
-        let Some(operator) = operator else {
+        let Some((operator, identity)) = tokens(node)
+            .find_map(|token| binary_identity(token.kind()).map(|identity| (token, identity)))
+        else {
             return self.gap(node);
         };
-        let identity = binary_identity(operator.kind()).unwrap_or("eq_");
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
         let left = match kids.take(|kid| kid.span().end <= operator.span().start) {
@@ -930,7 +931,10 @@ impl Lower<'_> {
             Some(right) => self.lower(&right),
             None => self.missing(node, operator.span().end),
         };
-        let mode = if matches!(identity, "and_" | "or_") {
+        let mode = if matches!(
+            identity,
+            CoreName::Binary(BinaryOperator::And | BinaryOperator::Or)
+        ) {
             ReadMode::Conditional
         } else {
             ReadMode::Value

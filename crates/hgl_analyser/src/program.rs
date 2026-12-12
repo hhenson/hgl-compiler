@@ -45,6 +45,8 @@ pub struct Program {
     /// The modules. A module's position here is how other records refer
     /// to it ([`Import::module`], [`OperatorRef::module`]).
     pub modules: Vec<Module>,
+    /// Assembled module of each body-store file header, absent for skipped files (UNIT-1).
+    pub(crate) module_by_header: Vec<Option<usize>>,
     /// Source text and line tables of every analysed file, keyed by [`FileId`].
     pub(crate) sources: BTreeMap<FileId, Arc<hgl_source::SourceFile>>,
     /// Ordinary const slots observed by compile-time checks, by declaration.

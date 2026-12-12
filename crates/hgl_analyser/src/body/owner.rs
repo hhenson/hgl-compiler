@@ -47,6 +47,9 @@ pub(crate) struct FileHeader {
     pub(crate) items: Vec<OwnerId>,
     /// The file's runnable documentation examples (SDOC-9), in order.
     pub(crate) examples: Vec<OwnerId>,
+    /// SDOC-9: each test's start and mapped spelling, in file order.
+    /// Markdown margins occupy whitespace in this text.
+    pub(crate) example_text: Vec<(u32, Box<str>)>,
     /// What each example of `examples` documents, by its owner, in
     /// order. The declarations an example's block holds document nothing.
     pub(crate) example_targets: Vec<(OwnerId, ExampleTarget)>,
@@ -62,6 +65,19 @@ pub(crate) struct FileHeader {
 }
 
 impl FileHeader {
+    /// SDOC-9: report the original range but quote the code the parser
+    /// saw, including for declarations nested inside a runnable fence.
+    pub(crate) fn spelling(&self, owner: OwnerId, span: Span) -> &str {
+        if self.examples.binary_search(&owner).is_ok() {
+            let end = self
+                .example_text
+                .partition_point(|(start, _)| *start <= span.start);
+            let (start, text) = &self.example_text[end - 1];
+            return &text[(span.start - start) as usize..(span.end - start) as usize];
+        }
+        &self.source.text()[span.start as usize..span.end as usize]
+    }
+
     /// The origin `id`.
     pub(crate) fn origin(&self, id: OriginId) -> &Origin {
         &self.origins[id.index()]
@@ -178,6 +194,9 @@ pub(crate) struct OwnerBody {
     pub(crate) children: Vec<OwnerId>,
     /// The site index: written spans to origins, nested owners included.
     pub(crate) sites: SiteIndex,
+    /// The use lowered at each written origin. A binder, argument list
+    /// or owner has no use of its own.
+    pub(super) uses: Vec<Option<Use>>,
     /// The documentation comment attached to an origin (SDOC-1), by
     /// origin, in order.
     pub(crate) comments: Vec<(OriginId, TokenSite)>,
@@ -190,6 +209,11 @@ impl OwnerBody {
     /// The origin `id`.
     pub(crate) fn origin(&self, id: OriginId) -> &Origin {
         &self.origins[id.index()]
+    }
+
+    /// The use written at this exact site, including an erased wrapper.
+    pub(crate) fn use_at(&self, at: OriginId) -> Option<Use> {
+        self.uses.get(at.index()).copied().flatten()
     }
 
     /// The term `id`.
@@ -240,6 +264,8 @@ pub(crate) struct Descriptor {
     pub(crate) constant: bool,
     /// True for `impl fn` and `native impl fn` (GEN-4, NATIVE-1).
     pub(crate) implementation: bool,
+    /// True for an `abstract struct` (TYPE-6).
+    pub(crate) abstract_struct: bool,
     /// True for `integration_test` (TST-17).
     pub(crate) integration: bool,
     /// The duration of a test's `@timeout(...)` (TST-17), when written.

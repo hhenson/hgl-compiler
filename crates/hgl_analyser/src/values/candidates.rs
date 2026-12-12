@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::program::Program;
 mod sequence_readings;
 use sequence_readings::CandidateGroup;
 pub(super) use sequence_readings::contains_sequence;
@@ -19,7 +20,6 @@ use hgl_source::FileId;
 
 use super::arguments::Takes;
 use super::callback_evidence::{CallbackEvidence, ResultRequirement};
-use super::constants::{constant_text, default_at, generic_default};
 use super::control::value_of_branch;
 use super::dependent_packs::{
     PackTypes, dependent_slot, operator_packs, reflects, specialize_named_pack,
@@ -36,6 +36,7 @@ use super::inference::{
 };
 use super::law_calls::CallbackLawInput;
 use super::lifting::preferred_call_role;
+use super::mixed::{constant_text, default_at, generic_default};
 use super::operators::{
     ReflectedCall, Requested, core_dictionary_fallback, dictionary_fallback_type, from_place,
     unreadable,
@@ -762,7 +763,7 @@ impl<'a> Typer<'a> {
                 // parameters resolved (GEN-2).
                 let widens = |decided: &Type, later: &Type| self.widens(decided, later);
                 let defaults = |generic: &GenericParameter| {
-                    if let Some(default) = generic_default(candidate.syntax.syntax_node(), generic)
+                    if let Some(default) = generic_default(self.env.program, candidate, generic)
                         && let Some(value) = self.law_call(
                             (module, declaration),
                             signature,
@@ -887,7 +888,7 @@ impl<'a> Typer<'a> {
                 {
                     continue;
                 }
-                if !group.fits_reading(given, &bound, &taken, &type_packs) {
+                if !group.fits_reading(self.env.program, given, &bound, &taken, &type_packs) {
                     continue;
                 }
                 // FN-17: a function reference supplies a signature.
@@ -910,10 +911,8 @@ impl<'a> Typer<'a> {
                 // there, and a call that takes it is not judged
                 // (ERR-9).
                 let unfit = defaulted.iter().find_map(|&index| {
-                    let default = generic_default(
-                        candidate.syntax.syntax_node(),
-                        &signature.generics[index],
-                    )?;
+                    let default =
+                        generic_default(self.env.program, candidate, &signature.generics[index])?;
                     if crate::syntax::law_default_parameter(self.env.program, signature, &default)
                         .is_some()
                     {
@@ -2209,7 +2208,7 @@ impl<'a> Typer<'a> {
                             // GEN-6: the public default `null` does not
                             // supply a narrowed, non-nullable candidate input.
                             && (!matches!(public.ty, Type::Nullable(_))
-                                || default_at(operator.syntax.syntax_node(), public)
+                                || default_at(self.env.program, operator, public)
                                     .is_none_or(|default| !written_null(&default)))
                     })
                     || matches!(parameter.ty, Type::Nullable(_))
@@ -2377,11 +2376,11 @@ impl<'a> Typer<'a> {
             }
             // A default and the file it is written in: the candidate's,
             // or else the operator's.
-            let default = default_at(candidate.syntax.syntax_node(), &signature.parameters[index])
+            let default = default_at(program, candidate, &signature.parameters[index])
                 .map(|default| (candidate.at.file, default))
                 .or_else(|| {
                     declared[index]
-                        .and_then(|parameter| default_at(operator.syntax.syntax_node(), parameter))
+                        .and_then(|parameter| default_at(program, operator, parameter))
                         .map(|default| (operator.at.file, default))
                 });
             match default {
@@ -2510,7 +2509,7 @@ impl<'a> Typer<'a> {
             // but its independently established struct schema stays fixed.
             _ if given.by_place
                 && let Some(schema) = &given.explicit
-                && super::braces::contains_braced_literal(&given.node)
+                && super::braces::contains_braced_literal(self.operand_node(&given.node))
                 && !self.admits(ty, schema)
                 && !super::fit::fits_declared_input_pattern(ty, schema)
                 && !crate::declared::agrees_with_brace_schema(ty, schema) =>
@@ -2518,11 +2517,9 @@ impl<'a> Typer<'a> {
                 false
             }
             _ if given.by_place => {
-                given
-                    .explicit
-                    .as_ref()
-                    .is_none_or(|public| sequence_readings::compatible(given, public, ty))
-                    && self.fits_argument_place(given, ty, widening)
+                given.explicit.as_ref().is_none_or(|public| {
+                    sequence_readings::compatible(self.env.program, given, public, ty)
+                }) && self.fits_argument_place(given, ty, widening)
             }
             _ => {
                 // TYPE-10: an unsized `list<T>` parameter accepts a fixed-size
@@ -2573,9 +2570,10 @@ impl<'a> Typer<'a> {
     /// Candidate-only context may choose a collection reading or extent.
     /// It cannot provide the schema for a shorthand struct construction.
     fn fits_argument_place(&mut self, given: &Given, ty: &Type, widening: bool) -> bool {
+        let node = self.operand_node(&given.node);
         self.fits_literal(&given.node, ty, widening, |read| {
-            !super::braces::contains_braced_literal(&given.node)
-                || super::braces::keeps_struct_fields(&given.node, &given.value, read)
+            !super::braces::contains_braced_literal(node)
+                || super::braces::keeps_struct_fields(node, &given.value, read)
         })
     }
 
@@ -4192,6 +4190,11 @@ pub(super) struct DependentCallback {
 }
 
 impl Given {
+    fn operand<'p>(&self, program: &'p Program) -> Option<super::Written<'p>> {
+        let (owner, _, used) = crate::syntax::use_of(program, self.value.at.file, &self.node)?;
+        Some(program.operand_use(owner, used))
+    }
+
     fn reads_child(&self) -> bool {
         !self.by_place
             && self.explicit.is_none()
@@ -5516,26 +5519,27 @@ fn widens_an_entry(value: &Expr) -> bool {
 /// entries are read as the parameter's (EXPR-5, EXPR-9), so that `[1]`
 /// is a `list<f64>` or a `set<i64>` where a candidate takes one. A block
 /// is, when its value is; an `if`, when a branch is (CTRL-10).
-pub(super) fn typed_by_place(node: &SyntaxNode) -> bool {
+pub(super) fn typed_by_place(program: &Program, node: &SyntaxNode) -> bool {
     let node = &ungrouped(node.clone());
     match node.kind() {
         SyntaxKind::SequenceExpr
         | SyntaxKind::TupleExpr
         | SyntaxKind::SetExpr
         | SyntaxKind::KeyedExpr => true,
-        SyntaxKind::ListComprehension => node
-            .children()
-            .nth(1)
-            .is_some_and(|entry| super::braces::contains_braced_literal(&entry)),
+        SyntaxKind::ListComprehension => node.children().nth(1).is_some_and(|entry| {
+            crate::syntax::written_use(program, &entry).is_some_and(|(owner, _, used)| {
+                super::braces::contains_braced_literal(program.operand_use(owner, used))
+            })
+        }),
         // An integer literal that is a block's value is an `f64` where
         // one is expected (EXPR-5), as the block's place says.
         SyntaxKind::Block => value_of_branch(node)
-            .is_some_and(|value| typed_by_place(&value) || is_integer_written(&value)),
+            .is_some_and(|value| typed_by_place(program, &value) || is_integer_written(&value)),
         // The condition is first; the branches follow it.
         SyntaxKind::IfExpr => node
             .children()
             .skip(1)
-            .any(|branch| typed_by_place(&branch)),
+            .any(|branch| typed_by_place(program, &branch)),
         _ => takes_its_type(node),
     }
 }

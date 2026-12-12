@@ -448,3 +448,11 @@ pub(crate) struct Origin {
     /// `Missing`, `Recovered` and `UnreadComparison`.
     pub(crate) written: bool,
 }
+
+impl Origin {
+    /// Whether this origin has its own written node. Converted readers
+    /// keep this flag distinct from the module's written-type table.
+    pub(crate) fn is_written(&self) -> bool {
+        self.written
+    }
+}

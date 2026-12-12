@@ -571,3 +571,25 @@ fn explicit_generic_call_produced_bracket_bases_check_concrete_instances() {
         nullable_valid.report
     );
 }
+
+/// EXPR-1, EXPR-7, GEN-7: grouping a discarded callback preserves
+/// the bracket check in a concrete instance.
+#[test]
+fn grouped_unused_callback_checks_its_instance() {
+    for binding in ["let f = ", ""] {
+        let checked = module(&format!(
+            "const fn grouped_unused<T>(src: T?) -> i64 {{\n\
+                 {binding}(fn(i: i64) => src[i])\n\
+                 return 0\n\
+             }}\n\
+             test probe {{\n    let flag: bool? = true\n    grouped_unused(flag)\n}}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:8:5 type/type.mismatch EXPR-7"],
+            "{}",
+            checked.report
+        );
+        assert!(checked.report.contains("grouped_unused<bool>"));
+    }
+}

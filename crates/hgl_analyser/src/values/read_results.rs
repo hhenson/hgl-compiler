@@ -4,7 +4,6 @@ use std::cell::{Cell, Ref, RefCell};
 use std::sync::Arc;
 
 use hgl_diagnostics::{Code, Diagnostics, Location};
-use hgl_source::FileId;
 
 use super::{ResolvedWritten, Selecting, candidates::InstanceResultRead};
 use crate::program::DirectAnonymous;
@@ -299,7 +298,7 @@ impl<'a> Results<'a> {
     }
 
     /// Records a written type for the driver to resolve in the module table (TYPE-18).
-    pub(super) fn record_written(&mut self, at: (FileId, u32), ty: &Type) {
+    pub(super) fn record_written(&mut self, at: Location, ty: &Type) {
         if let Some(target) = self.resolved_written {
             target.borrow_mut().push((at, ty.clone()));
             self.changes.get_mut().push(Change::WrittenType);
@@ -484,7 +483,7 @@ mod tests {
         let outer = results.mark();
         let size = results.mark();
         results.record_direct_body(earlier, &[]);
-        results.record_written((file, 1), &Type::Unknown);
+        results.record_written(later, &Type::Unknown);
         results.record_direct_body(later, &[]);
         results.defer_list_size();
         results.set_nested_query_selects(true);

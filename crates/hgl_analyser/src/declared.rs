@@ -46,12 +46,6 @@ type Id = (usize, usize);
 ///
 /// [`Module::details`]: crate::Module::details
 pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics) {
-    let everywhere: HashMap<(FileId, u32), &crate::program::Binding> = program
-        .modules
-        .iter()
-        .flat_map(|module| &module.uses)
-        .map(|used| ((used.at.file, used.at.span.start), &used.binding))
-        .collect();
     let constants = Constants::default();
     let mut details = Vec::with_capacity(program.modules.len());
     for module in &program.modules {
@@ -62,11 +56,9 @@ pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics)
                 if declaration.kind != DeclarationKind::Enum {
                     return Detail::Plain;
                 }
-                let binding = |file: FileId, offset: u32| everywhere.get(&(file, offset)).copied();
                 let scope = Scope {
                     program,
                     file: module.files[declaration.file].file,
-                    binding: &binding,
                     parameter: &|_| None,
                     arguments: &[],
                     type_packs: &[],

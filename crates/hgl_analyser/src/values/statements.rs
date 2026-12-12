@@ -451,8 +451,9 @@ impl<'a> Typer<'a> {
             .children()
             .find(|part| is_type(part.kind()))
             .and_then(|part| {
-                let ty = self.written_type_at(part.span().start)?;
-                if self.modes.graph && self.reject_connection_list_size(&part) {
+                let (owner, used) = self.use_in_read(&part)?;
+                let ty = self.written_type_at(owner, used)?;
+                if self.modes.graph && self.reject_connection_list_size(self.operand_node(&part)) {
                     return Some(Type::Unknown);
                 }
                 Some(self.project_pack_pass_type(&ty, self.at(&part)))

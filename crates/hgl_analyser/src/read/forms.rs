@@ -19,16 +19,16 @@ impl Reader<'_> {
     /// Reads a type that stands in no other type, once.
     pub(super) fn outermost(&mut self, used: Use) -> Type {
         let span = self.span(used);
-        if let Some(ty) = self.read.get(&span.start) {
+        if let Some(ty) = self.read.get(&used.term) {
             return ty.clone();
         }
         let position = self.position(used);
         let ty = self.type_(used, position);
-        self.record(span, ty)
+        self.record(used, span, ty)
     }
 
-    pub(super) fn record(&mut self, span: Span, ty: Type) -> Type {
-        self.read.insert(span.start, ty.clone());
+    pub(super) fn record(&mut self, used: Use, span: Span, ty: Type) -> Type {
+        self.read.insert(used.term, ty.clone());
         self.written.push(WrittenType {
             at: self.at(span),
             ty: ty.clone(),
@@ -233,7 +233,7 @@ impl Reader<'_> {
             && matches!(
                 body.term(used.term),
                 Term::Apply {
-                    head: Head::Identity("getitem_"),
+                    head: Head::Identity(crate::body::terms::CoreName::GetItem),
                     ..
                 }
             )

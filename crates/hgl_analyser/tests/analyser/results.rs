@@ -1338,3 +1338,32 @@ fn a_graph_instance_recovers_a_deferred_captures_output() {
         ]
     );
 }
+
+/// ERR-7, GEN-5: an equal-span statement or positional argument owns
+/// the reported site of a capture checked only in an instance.
+#[test]
+fn deferred_capture_at_a_wrapper_keeps_its_report() {
+    for call in ["capture(helper, input)", "consume(capture(helper, input))"] {
+        let checked = module(&format!(
+            "operator helper<T>(input: T) -> i64\n\
+             impl const fn helper<T>(input: T) -> i64 => 5\n\
+             impl fn helper(input: i64) -> i64 {{ when {{ return input }} }}\n\
+             const fn consume<T>(x: T) -> i64 => 1\n\
+             fn wraps<T>(const input: T) -> i64 {{\n    {call}\n    return 0\n}}\n\
+             fn wiring_impl() -> i64 => wraps(\"s\")\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:10:28 phase/capture.phase ERR-7"],
+            "{}",
+            checked.report
+        );
+        assert!(
+            checked
+                .report
+                .contains("the captured call is ordinary work here"),
+            "{}",
+            checked.report
+        );
+    }
+}
