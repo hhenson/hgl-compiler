@@ -253,9 +253,6 @@ struct Reader<'a> {
     /// The owner being read: `enter` points the reader at one before it
     /// reads.
     owner: OwnerId,
-    /// What each name of the module resolved to, by the file and offset
-    /// of its use.
-    bindings: HashMap<(FileId, u32), &'a Binding>,
     /// The kind of each generic parameter of every struct, as far as
     /// it is settled.
     kinds: &'a Kinds,
@@ -279,9 +276,8 @@ struct Reader<'a> {
     /// True while a generic argument is read that is given to a
     /// parameter of a known struct whose kind is not settled.
     unsettled_target: bool,
-    /// The types of the declaration being read, by the offset each
-    /// starts at, so that none is read twice.
-    read: HashMap<u32, Type>,
+    /// Types already read in this owner, including constructor heads.
+    read: HashMap<crate::body::TermId, Type>,
     /// Every type read in the module so far.
     written: Vec<WrittenType>,
     /// Original operands of explicit delta applications (TYPE-16/18).
@@ -300,10 +296,6 @@ struct Reader<'a> {
     /// Written call arguments whose constant value depends on a loop binding.
     field_name_arguments: HashSet<Location>,
     paired_default_names: HashMap<Location, crate::program::PairedDefaultName>,
-    /// What each name of the program resolved to, by the file and
-    /// offset of its use: a constant a type names may be declared in
-    /// another module, and is read there (UNIT-13).
-    everywhere: HashMap<(FileId, u32), &'a Binding>,
     /// The values of the constants the module's types have named
     /// (UNIT-13).
     constants: Constants,
@@ -327,12 +319,6 @@ impl<'a> Reader<'a> {
             module,
             file: first.file,
             owner: OwnerId(0),
-            // What each name resolved to, by where it is used (UNIT-10).
-            bindings: module
-                .uses
-                .iter()
-                .map(|used| ((used.at.file, used.at.span.start), &used.binding))
-                .collect(),
             kinds,
             generics: Vec::new(),
             evidence: Vec::new(),
@@ -351,12 +337,6 @@ impl<'a> Reader<'a> {
             calls: Vec::new(),
             field_name_arguments: HashSet::new(),
             paired_default_names: HashMap::new(),
-            everywhere: program
-                .modules
-                .iter()
-                .flat_map(|module| &module.uses)
-                .map(|used| ((used.at.file, used.at.span.start), &used.binding))
-                .collect(),
             constants: Constants::deferred(),
             diagnostics,
         })
@@ -588,6 +568,11 @@ impl<'a> Reader<'a> {
     /// stood ([`walk::text`]).
     fn text(&self, used: Use) -> String {
         walk::text(self.body(), used)
+    }
+
+    /// UNIT-10: the reference written here, including an application's callee.
+    fn binding(&self, used: Use) -> Option<&'a Binding> {
+        self.program.binding_of(self.owner, used)
     }
 
     /// The name the node `used` writes ([`walk::name`]).

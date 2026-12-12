@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_parser::{HasSpan, SyntaxKind};
-use hgl_source::FileId;
 
 use crate::constant::{Constants, Scope};
 use crate::declared::{
@@ -33,12 +32,6 @@ pub(crate) fn check_candidate_contracts(
     diagnostics: &mut Diagnostics,
     tests: bool,
 ) {
-    let uses: HashMap<_, _> = program
-        .modules
-        .iter()
-        .flat_map(|module| &module.uses)
-        .map(|used| ((used.at.file, used.at.span.start), &used.binding))
-        .collect();
     let constants = Constants::default();
     for module in &program.modules {
         for (candidate, detail) in module.declarations.iter().zip(&module.details) {
@@ -121,7 +114,6 @@ pub(crate) fn check_candidate_contracts(
                         .with_related(declared.at, "the operator's declaration"),
                 );
             }
-            let binding = |file: FileId, at: u32| uses.get(&(file, at)).map(|binding| &**binding);
             let parameter = |at| {
                 let generic = public.generics.iter().find(|generic| generic.at == at)?;
                 match &generic.kind {
@@ -132,7 +124,6 @@ pub(crate) fn check_candidate_contracts(
             let scope = Scope {
                 program,
                 file: declared.at.file,
-                binding: &binding,
                 parameter: &parameter,
                 arguments: &bindings,
                 type_packs: &[],

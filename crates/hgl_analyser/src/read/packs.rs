@@ -27,7 +27,7 @@ impl<'a> Reader<'a> {
         if self.form(written) == WrittenForm::NamedType
             && bare
             && let Some(name) = self.name_of(written)
-            && let Some(at) = self.pack_binding(name)
+            && let Some(at) = self.pack_binding(written)
         {
             return Some(ReflectedPack {
                 at,
@@ -75,19 +75,19 @@ impl<'a> Reader<'a> {
         // The clause's names: the callable after `for`, and each key
         // after `without`.
         let name_of = |input: &Input| match body.term(input.value.term) {
-            Term::Ref(NameKey::Lexical(path)) => walk::path_name(path),
+            Term::Ref(NameKey::Lexical(path)) => Some((input.value, walk::path_name(path)?)),
             _ => None,
         };
-        let function = inputs
+        let (callee, function) = inputs
             .iter()
             .find(|input| input.role == Role::Operand(Operand::For))
             .and_then(name_of)?;
-        let exclusions: Vec<&TokenSite> = inputs
+        let exclusions: Vec<_> = inputs
             .iter()
             .filter(|input| input.role == Role::Operand(Operand::Excluded))
             .filter_map(name_of)
             .collect();
-        let binding = self.binding(function)?;
+        let binding = self.binding(callee)?;
         let function_at = match binding {
             Binding::Local {
                 at,
@@ -108,8 +108,8 @@ impl<'a> Reader<'a> {
             }
         };
         let mut without = Vec::new();
-        for name in exclusions {
-            let binding = self.binding(name)?;
+        for (reference, name) in exclusions {
+            let binding = self.binding(reference)?;
             if let Binding::Local {
                 at,
                 kind: LocalKind::GenericParameter,
@@ -136,7 +136,7 @@ impl<'a> Reader<'a> {
     /// The two bare names of a pack member in either written form
     /// (GEN-17): `Ps[arg]` read as a type, or as an index whose base and
     /// key are lone names.
-    fn pack_member_names(&self, used: Use) -> Option<(&'a TokenSite, &'a TokenSite)> {
+    fn pack_member_names(&self, used: Use) -> Option<(Use, Use)> {
         let body = self.body();
         let used = walk::own(body, used);
         let Term::Apply { inputs, .. } = body.term(used.term) else {
@@ -151,7 +151,7 @@ impl<'a> Reader<'a> {
         let (base, key) = (operand(Operand::Base)?, operand(Operand::Key)?);
         if self.form(used) == WrittenForm::PackMemberType {
             let name = |part: Use| match body.term(part.term) {
-                Term::Ref(NameKey::Lexical(path)) => path.first(),
+                Term::Ref(NameKey::Lexical(path)) => path.first().map(|_| part),
                 _ => None,
             };
             return Some((name(base)?, name(key)?));
@@ -163,11 +163,7 @@ impl<'a> Reader<'a> {
                     Term::Ref(NameKey::Lexical(path)) => !path.iter().any(TokenSite::is_qualifier),
                     _ => false,
                 };
-            if bare {
-                walk::name(body, operand)
-            } else {
-                None
-            }
+            if bare { Some(operand) } else { None }
         };
         Some((bare_name(base)?, bare_name(key)?))
     }
@@ -187,25 +183,26 @@ impl<'a> Reader<'a> {
         self.form(used) == WrittenForm::NamedType
             && self.bare_named_type(used)
             && matches!(self.holds(used), Holds::Relation | Holds::Set)
-            && self.name_of(used).is_some_and(|token| {
-                matches!(
-                    self.binding(token),
-                    Some(Binding::Local {
-                        kind: LocalKind::PackKey,
-                        ..
-                    })
-                )
-            })
+            && matches!(
+                self.binding(used),
+                Some(Binding::Local {
+                    kind: LocalKind::PackKey,
+                    ..
+                })
+            )
     }
 
     /// GEN-17: before specialization a member type carries its pack
     /// binding and key. The key's value can be a name or a position.
     pub(super) fn pack_member(&mut self, used: Use) -> Type {
-        let Some((name, key)) = self.pack_member_names(used) else {
+        let Some((base, index)) = self.pack_member_names(used) else {
             return Type::Unknown;
         };
-        let Some(pack) = self.pack_binding(name) else {
-            if self.binding(name).is_some() {
+        let (Some(name), Some(key)) = (self.name_of(base), self.name_of(index)) else {
+            return Type::Unknown;
+        };
+        let Some(pack) = self.pack_binding(base) else {
+            if self.binding(base).is_some() {
                 self.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_NOT_A_TYPE,
@@ -216,7 +213,7 @@ impl<'a> Reader<'a> {
             }
             return Type::Unknown;
         };
-        let read = self.constant_scope(|scope| constant::named(key, scope));
+        let read = self.constant_scope(|scope| constant::named((self.owner, index), scope));
         let value = read.and_then(|read| {
             let wrong_type = read.ty().is_some_and(|ty| {
                 !matches!(
@@ -228,7 +225,7 @@ impl<'a> Reader<'a> {
                 )
             });
             let generic_type = matches!(
-                self.binding(key),
+                self.binding(index),
                 Some(Binding::Local { at, kind: LocalKind::GenericParameter })
                     if self.value_type(*at).is_none()
             );
@@ -268,15 +265,11 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn binding(&self, name: &TokenSite) -> Option<&Binding> {
-        self.bindings.get(&(self.file, name.span.start)).copied()
-    }
-
-    fn pack_binding(&self, name: &TokenSite) -> Option<Location> {
+    fn pack_binding(&self, used: Use) -> Option<Location> {
         let Binding::Local {
             at,
             kind: LocalKind::GenericParameter,
-        } = self.binding(name)?
+        } = self.binding(used)?
         else {
             return None;
         };

@@ -103,19 +103,19 @@ impl Typer<'_> {
         }
     }
 
-    /// Checks size expressions inside a written type node at byte offset `start`.
-    pub(super) fn check_written_size_expressions_at(&mut self, start: u32) {
-        let Some(node) = self
-            .env
-            .declaration
-            .syntax
-            .syntax_node()
-            .descendants()
-            .find(|node| is_type_node(node.kind()) && node.span().start == start)
-        else {
-            return;
-        };
-        self.check_type_size_expressions(&node, false);
+    /// TYPE-10, TYPE-11: check the exact annotation selected by the typer.
+    /// Constructor heads are expressions and have no annotation here.
+    pub(super) fn check_written_size_expressions_at(
+        &mut self,
+        owner: crate::body::OwnerId,
+        used: crate::body::Use,
+    ) {
+        let tree = self.env.tree();
+        if let Some(node) = tree.bridge.node_of_use(&tree.store, owner, used)
+            && is_type_node(node.kind())
+        {
+            self.check_type_size_expressions(node, false);
+        }
     }
 
     /// Checks a generic type argument at the occurrence selected by the typer.

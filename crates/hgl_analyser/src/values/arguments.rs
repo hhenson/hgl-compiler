@@ -28,16 +28,11 @@ impl<'a> Typer<'a> {
         node: &SyntaxNode,
         expected: Option<&Type>,
     ) -> (ExprKind, Type) {
-        // `Name<...>(...)` or `alias.Name<...>(...)`: the name is the
-        // last identifier, and the type is recorded where the whole of
-        // it starts.
-        let start = match child(node, SyntaxKind::QualifiedName) {
-            Some(qualified) => Some(qualified.span().start),
-            None => name_token(node).map(|name| name.span().start),
-        };
-        let (Some(name), Some(start), Some(list)) =
-            (name_token(node), start, child(node, SyntaxKind::ArgList))
-        else {
+        let (Some(name), Some((owner, used)), Some(list)) = (
+            name_token(node),
+            self.use_in_read(node),
+            child(node, SyntaxKind::ArgList),
+        ) else {
             return (ExprKind::Unread, Type::Unknown);
         };
         // ERR-2: `ok` and `err` each take "no generic argument", and
@@ -59,7 +54,7 @@ impl<'a> Typer<'a> {
             }
         }
         // The type the `read` pass gave `Name<arguments>`.
-        let written = self.written_type_at(start);
+        let written = self.written_type_at(owner, used);
         match written.as_deref() {
             Some(Type::Named {
                 module,
@@ -82,7 +77,7 @@ impl<'a> Typer<'a> {
             // generic constructor does, `count<i64>(3)`." The `read`
             // pass kept them, the name being a function or an operator.
             _ => {
-                let generics = self.call_arguments_at(start);
+                let generics = self.call_arguments_at(owner, used);
                 // TIME-9: an endpoint operation written with its generic
                 // argument, `delta_value<i64>(out)`, is the form it is
                 // without one, and is held to the same rules; so is one

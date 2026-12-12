@@ -23,7 +23,7 @@ use crate::body::walk::{extras, own, written};
 use crate::body::{BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm};
 use crate::constant::{Constants, Fault, Scope};
 use crate::declared::names_parameter;
-use crate::program::{Binding, DeclarationKind, Phase, Program, Role};
+use crate::program::{DeclarationKind, Phase, Program, Role};
 use crate::types::{Detail, GenericKind, NamedKind, Pack, Type};
 use crate::values::report_run_position;
 use crate::{codes, error};
@@ -413,13 +413,6 @@ fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagno
 /// "Required constant failures reject where specified". Where it is
 /// read, it says nothing more.
 fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
-    let everywhere: HashMap<(FileId, u32), &Binding> = program
-        .modules
-        .iter()
-        .flat_map(|module| &module.uses)
-        .map(|used| ((used.at.file, used.at.span.start), &used.binding))
-        .collect();
-    let binding = |file: FileId, offset: u32| everywhere.get(&(file, offset)).copied();
     let constants = Constants::default();
     for (index, module) in program.modules.iter().enumerate() {
         for (position, declaration) in module.declarations.iter().enumerate() {
@@ -430,7 +423,6 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
             let scope = Scope {
                 program,
                 file,
-                binding: &binding,
                 parameter: &|_| None,
                 arguments: &[],
                 type_packs: &[],
@@ -466,13 +458,6 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
 }
 
 fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
-    let everywhere: HashMap<(FileId, u32), &Binding> = program
-        .modules
-        .iter()
-        .flat_map(|module| &module.uses)
-        .map(|used| ((used.at.file, used.at.span.start), &used.binding))
-        .collect();
-    let binding = |file: FileId, offset: u32| everywhere.get(&(file, offset)).copied();
     let constants = Constants::default();
     for module in &program.modules {
         for (index, declaration) in module.declarations.iter().enumerate() {
@@ -491,7 +476,6 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             let scope = Scope {
                 program,
                 file,
-                binding: &binding,
                 parameter: &|_| None,
                 arguments: &[],
                 type_packs: &[],

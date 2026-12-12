@@ -315,16 +315,11 @@ pub(crate) fn constant_typed(
 
 /// [`crate::constant::is_unevaluated_type_query_use`] of the name
 /// `node` (TYPE-18).
-pub(crate) fn is_unevaluated_type_query_use<'s>(
-    program: &crate::Program,
-    file: hgl_source::FileId,
-    binding: &'s dyn Fn(hgl_source::FileId, u32) -> Option<&'s crate::program::Binding>,
-    node: &SyntaxNode,
-) -> bool {
-    let Some((_, body, used)) = written_use(program, node) else {
+pub(crate) fn is_unevaluated_type_query_use(program: &crate::Program, node: &SyntaxNode) -> bool {
+    let Some((owner, body, used)) = written_use(program, node) else {
         return false;
     };
-    crate::constant::is_unevaluated_type_query_use(program, file, binding, body, used)
+    crate::constant::is_unevaluated_type_query_use(program, owner, body, used)
 }
 
 /// The literal the literal token `token` writes, as the builder makes

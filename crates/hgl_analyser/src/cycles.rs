@@ -44,7 +44,6 @@
 
 mod callbacks;
 
-use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
@@ -627,7 +626,6 @@ fn named_constants(
 
     let mut found = Vec::new();
     let mut branches = HashMap::<usize, Vec<Span>>::new();
-    let uses_by_site = OnceCell::<HashMap<(FileId, u32, bool), &Binding>>::new();
     for used in &module.uses {
         let Binding::Declarations {
             module: bound,
@@ -678,30 +676,9 @@ fn named_constants(
             let node = name_node_for_span(declaration_syntax, used.at.span);
             let mut targets = if !constants.is_empty() {
                 if let Some(node) = &node {
-                    let binding = |file: FileId, offset: u32| {
-                        let table = uses_by_site.get_or_init(|| {
-                            module
-                                .uses
-                                .iter()
-                                .map(|item| {
-                                    (
-                                        (
-                                            item.at.file,
-                                            item.at.span.start,
-                                            item.documentation_example,
-                                        ),
-                                        &item.binding,
-                                    )
-                                })
-                                .collect()
-                        });
-                        table
-                            .get(&(file, offset, used.documentation_example))
-                            .copied()
-                    };
                     // TYPE-18: a cold `type(e)` query reads the operand's declared
                     // type without evaluating its constant value.
-                    if is_unevaluated_type_query_use(program, used.at.file, &binding, node) {
+                    if is_unevaluated_type_query_use(program, node) {
                         constants
                             .into_iter()
                             .flat_map(|target| match target {

@@ -5,7 +5,7 @@
 //! are discarded, so no second expression semantics is maintained here.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
@@ -483,20 +483,13 @@ fn resolve_pass(
     mut sink: Option<&mut Diagnostics>,
     pass: &mut QueryPass,
 ) -> (Vec<SlotUpdate>, bool) {
-    let everywhere: HashMap<(FileId, u32), &Binding> = program
-        .modules
-        .iter()
-        .flat_map(|module| &module.uses)
-        .map(|used| ((used.at.file, used.at.span.start), &used.binding))
-        .collect();
     let mut updates = Vec::new();
     let mut struct_changed = false;
     for (module_index, module) in program.modules.iter().enumerate() {
         for (decl_index, detail) in module.details.iter().enumerate() {
             match detail {
                 Detail::Constant(ty) if type_has_deferred_query(ty) => {
-                    let next =
-                        resolve_type_declared(program, &everywhere, ty, sink.as_deref_mut(), pass);
+                    let next = resolve_type_declared(program, ty, sink.as_deref_mut(), pass);
                     if &next != ty {
                         updates.push(SlotUpdate::Constant(module_index, decl_index, next));
                     }
@@ -506,13 +499,8 @@ fn resolve_pass(
                         if let GenericKind::Value(ty) = &generic.kind
                             && type_has_deferred_query(ty)
                         {
-                            let next = resolve_type_declared(
-                                program,
-                                &everywhere,
-                                ty,
-                                sink.as_deref_mut(),
-                                pass,
-                            );
+                            let next =
+                                resolve_type_declared(program, ty, sink.as_deref_mut(), pass);
                             if &next != ty {
                                 struct_changed = true;
                                 updates.push(SlotUpdate::StructGeneric(
@@ -526,13 +514,8 @@ fn resolve_pass(
                     }
                     for (slot, parent) in read.parents.iter().enumerate() {
                         if type_has_deferred_query(parent) {
-                            let next = resolve_type_declared(
-                                program,
-                                &everywhere,
-                                parent,
-                                sink.as_deref_mut(),
-                                pass,
-                            );
+                            let next =
+                                resolve_type_declared(program, parent, sink.as_deref_mut(), pass);
                             if &next != parent {
                                 struct_changed = true;
                                 updates.push(SlotUpdate::StructParent(
@@ -548,13 +531,8 @@ fn resolve_pass(
                         if let Some(ty) = &field.ty
                             && type_has_deferred_query(ty)
                         {
-                            let next = resolve_type_declared(
-                                program,
-                                &everywhere,
-                                ty,
-                                sink.as_deref_mut(),
-                                pass,
-                            );
+                            let next =
+                                resolve_type_declared(program, ty, sink.as_deref_mut(), pass);
                             if &next != ty {
                                 struct_changed = true;
                                 updates.push(SlotUpdate::StructField(
@@ -574,7 +552,6 @@ fn resolve_pass(
                         if type_has_deferred_query(&property.ty) {
                             let next = resolve_type_declared(
                                 program,
-                                &everywhere,
                                 &property.ty,
                                 sink.as_deref_mut(),
                                 pass,
@@ -595,13 +572,8 @@ fn resolve_pass(
                         if let GenericKind::Value(ty) = &generic.kind
                             && type_has_deferred_query(ty)
                         {
-                            let next = resolve_type_declared(
-                                program,
-                                &everywhere,
-                                ty,
-                                sink.as_deref_mut(),
-                                pass,
-                            );
+                            let next =
+                                resolve_type_declared(program, ty, sink.as_deref_mut(), pass);
                             if &next != ty {
                                 updates.push(SlotUpdate::CallableGeneric(
                                     module_index,
@@ -616,7 +588,6 @@ fn resolve_pass(
                         if type_has_deferred_query(&parameter.ty) {
                             let next = resolve_type_declared(
                                 program,
-                                &everywhere,
                                 &parameter.ty,
                                 sink.as_deref_mut(),
                                 pass,
@@ -634,13 +605,8 @@ fn resolve_pass(
                     if let Some(result) = &signature.result
                         && type_has_deferred_query(result)
                     {
-                        let next = resolve_type_declared(
-                            program,
-                            &everywhere,
-                            result,
-                            sink.as_deref_mut(),
-                            pass,
-                        );
+                        let next =
+                            resolve_type_declared(program, result, sink.as_deref_mut(), pass);
                         if &next != result {
                             updates.push(SlotUpdate::CallableResult(
                                 module_index,
@@ -657,13 +623,7 @@ fn resolve_pass(
             if type_has_deferred_query(&written.ty)
                 && is_declaration_level(program, module_index, written.at)
             {
-                let next = resolve_type_declared(
-                    program,
-                    &everywhere,
-                    &written.ty,
-                    sink.as_deref_mut(),
-                    pass,
-                );
+                let next = resolve_type_declared(program, &written.ty, sink.as_deref_mut(), pass);
                 if next != written.ty {
                     updates.push(SlotUpdate::Written(module_index, slot, next));
                 }
@@ -673,13 +633,8 @@ fn resolve_pass(
             if type_has_deferred_query(&input.payload)
                 && is_declaration_level(program, module_index, input.at)
             {
-                let next = resolve_type_declared(
-                    program,
-                    &everywhere,
-                    &input.payload,
-                    sink.as_deref_mut(),
-                    pass,
-                );
+                let next =
+                    resolve_type_declared(program, &input.payload, sink.as_deref_mut(), pass);
                 if next != input.payload {
                     updates.push(SlotUpdate::DeltaInput(module_index, slot, next));
                 }
@@ -748,7 +703,6 @@ fn apply_updates(program: &mut Program, updates: Vec<SlotUpdate>) {
 
 fn resolve_type_declared(
     program: &Program,
-    everywhere: &HashMap<(FileId, u32), &Binding>,
     ty: &Type,
     mut sink: Option<&mut Diagnostics>,
     pass: &mut QueryPass,
@@ -757,9 +711,7 @@ fn resolve_type_declared(
         return ty.clone();
     }
     let part = |inner: &Type, sink: Option<&mut Diagnostics>, pass: &mut QueryPass| {
-        Box::new(resolve_type_declared(
-            program, everywhere, inner, sink, pass,
-        ))
+        Box::new(resolve_type_declared(program, inner, sink, pass))
     };
     match ty {
         Type::Named {
@@ -778,7 +730,6 @@ fn resolve_type_declared(
                 let next = match argument {
                     Argument::Type(inner) => Argument::Type(resolve_type_declared(
                         program,
-                        everywhere,
                         inner,
                         sink.as_deref_mut(),
                         pass,
@@ -809,7 +760,6 @@ fn resolve_type_declared(
                             let instance = application_arguments(generics, &resolved_args);
                             evaluate_deferred_declared(
                                 program,
-                                everywhere,
                                 (at, Some(&instance)),
                                 expected.as_ref(),
                                 place.as_deref(),
@@ -819,7 +769,6 @@ fn resolve_type_declared(
                         } else {
                             resolve_constant_declared(
                                 program,
-                                everywhere,
                                 &constant.value,
                                 expected.as_ref(),
                                 place.as_deref(),
@@ -853,7 +802,6 @@ fn resolve_type_declared(
                         text: size.text.clone(),
                         value: resolve_constant_declared(
                             program,
-                            everywhere,
                             &size.value,
                             Some(&integer),
                             Some("a list's size"),
@@ -877,7 +825,6 @@ fn resolve_type_declared(
                     text: maximum.text.clone(),
                     value: resolve_constant_declared(
                         program,
-                        everywhere,
                         &maximum.value,
                         None,
                         Some("a window's size"),
@@ -894,7 +841,6 @@ fn resolve_type_declared(
                         text: minimum.text.clone(),
                         value: resolve_constant_declared(
                             program,
-                            everywhere,
                             &minimum.value,
                             None,
                             Some("a window's minimum size"),
@@ -915,7 +861,6 @@ fn resolve_type_declared(
                     text: key.text.clone(),
                     value: resolve_constant_declared(
                         program,
-                        everywhere,
                         &key.value,
                         None,
                         None,
@@ -930,9 +875,7 @@ fn resolve_type_declared(
         Type::Tuple(elements) => Type::Tuple(
             elements
                 .iter()
-                .map(|element| {
-                    resolve_type_declared(program, everywhere, element, sink.as_deref_mut(), pass)
-                })
+                .map(|element| resolve_type_declared(program, element, sink.as_deref_mut(), pass))
                 .collect(),
         ),
         Type::Set(inner) => Type::Set(part(inner, sink, pass)),
@@ -956,13 +899,12 @@ fn resolve_type_declared(
             let mut function = function.as_ref().clone();
             for parameter in &mut function.parameters {
                 let inner = parameter.ty_mut();
-                *inner =
-                    resolve_type_declared(program, everywhere, inner, sink.as_deref_mut(), pass);
+                *inner = resolve_type_declared(program, inner, sink.as_deref_mut(), pass);
             }
             function.result = function
                 .result
                 .as_ref()
-                .map(|result| resolve_type_declared(program, everywhere, result, sink, pass));
+                .map(|result| resolve_type_declared(program, result, sink, pass));
             Type::Function(Box::new(function))
         }
         _ => ty.clone(),
@@ -971,7 +913,6 @@ fn resolve_type_declared(
 
 fn resolve_constant_declared(
     program: &Program,
-    everywhere: &HashMap<(FileId, u32), &Binding>,
     value: &ConstantValue,
     expected: Option<&Type>,
     place: Option<&str>,
@@ -979,19 +920,11 @@ fn resolve_constant_declared(
     pass: &mut QueryPass,
 ) -> ConstantValue {
     match value {
-        ConstantValue::DeferredTypeQuery(expr_at) => evaluate_deferred_declared(
-            program,
-            everywhere,
-            (*expr_at, None),
-            expected,
-            place,
-            sink,
-            pass,
-        ),
+        ConstantValue::DeferredTypeQuery(expr_at) => {
+            evaluate_deferred_declared(program, (*expr_at, None), expected, place, sink, pass)
+        }
         ConstantValue::Type(inner) if type_has_deferred_query(inner) => {
-            ConstantValue::Type(Box::new(resolve_type_declared(
-                program, everywhere, inner, sink, pass,
-            )))
+            ConstantValue::Type(Box::new(resolve_type_declared(program, inner, sink, pass)))
         }
         other => other.clone(),
     }
@@ -1019,15 +952,8 @@ pub(super) fn applied_default(
     diagnostics: &mut Diagnostics,
 ) -> ConstantValue {
     let instance = application_arguments(parameters.0, parameters.1);
-    let everywhere = program
-        .modules
-        .iter()
-        .flat_map(|module| &module.uses)
-        .map(|used| ((used.at.file, used.at.span.start), &used.binding))
-        .collect();
     evaluate_deferred_declared(
         program,
-        &everywhere,
         (at, Some(&instance)),
         expected,
         place,
@@ -1038,7 +964,6 @@ pub(super) fn applied_default(
 
 fn evaluate_deferred_declared(
     program: &Program,
-    everywhere: &HashMap<(FileId, u32), &Binding>,
     (expr_at, instance): (Location, Option<&[(Location, Argument)]>),
     expected: Option<&Type>,
     place: Option<&str>,
@@ -1090,7 +1015,6 @@ fn evaluate_deferred_declared(
         Some(Detail::Struct(read)) => read.generics.as_slice(),
         _ => &[],
     };
-    let binding = |file: FileId, offset: u32| everywhere.get(&(file, offset)).copied();
     let parameter = |at: Location| {
         generics
             .iter()
@@ -1103,7 +1027,6 @@ fn evaluate_deferred_declared(
     let scope = Scope {
         program,
         file: expr_at.file,
-        binding: &binding,
         parameter: &parameter,
         arguments: &arguments,
         type_packs: &[],

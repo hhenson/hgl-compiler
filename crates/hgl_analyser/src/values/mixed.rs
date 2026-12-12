@@ -6,7 +6,7 @@ use hgl_diagnostics::Location;
 use hgl_parser::{HasSpan, SyntaxNode};
 
 use super::{Construct, Typer};
-use crate::body::Site;
+use crate::body::{OwnerId, Site, Use};
 use crate::hir::Expr;
 
 impl Typer<'_> {
@@ -23,6 +23,17 @@ impl Typer<'_> {
             .site_of(&tree.store, owner, node)
             .or_else(|| tree.bridge.locate_site(node))
             .expect("a written construct has a site")
+    }
+
+    /// Resolve the use in this read's owner first. Two inputs can share a
+    /// parsed tree (#1469). A nested declaration can own the node itself.
+    pub(super) fn use_in_read(&self, node: &SyntaxNode) -> Option<(OwnerId, Use)> {
+        let tree = self.env.tree();
+        let owner = self.env.read_root().owner;
+        tree.bridge
+            .use_of(owner, node)
+            .map(|used| (owner, used))
+            .or_else(|| tree.bridge.locate_node(node))
     }
 
     /// Materialize the node for a family that still takes one.

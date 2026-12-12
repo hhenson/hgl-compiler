@@ -617,7 +617,7 @@ impl Reader<'_> {
                 .map(|name| name.text.to_string());
             let ty = written_type(body, written).map_or(Type::Unknown, |written| {
                 let ty = self.type_(written, position);
-                self.record(self.span(written), ty)
+                self.record(written, self.span(written), ty)
             });
             parameters.push(FunctionParameter::Fixed { name, ty });
         }
@@ -630,7 +630,7 @@ impl Reader<'_> {
                     Position::PLAIN
                 };
                 let ty = self.type_(written, position);
-                self.record(self.span(written), ty)
+                self.record(written, self.span(written), ty)
             });
         let reference = result_input.is_some_and(|input| {
             body.origin(input.at)
@@ -725,14 +725,12 @@ impl Reader<'_> {
             .into_iter()
             .filter(|used| body.origin(used.site).form == WrittenForm::Name)
             .filter_map(|used| {
-                let name = walk::name(
-                    body,
-                    Use {
-                        term: used.term,
-                        at: used.site,
-                    },
-                )?;
-                match self.bindings.get(&(self.file, name.span.start)) {
+                let reference = Use {
+                    term: used.term,
+                    at: used.site,
+                };
+                let name = walk::name(body, reference)?;
+                match self.binding(reference) {
                     Some(Binding::Local {
                         at,
                         kind: LocalKind::GenericParameter,
@@ -849,7 +847,7 @@ impl Reader<'_> {
                 && let Some(Binding::Local {
                     at,
                     kind: LocalKind::GenericParameter,
-                }) = self.bindings.get(&(self.file, name.span.start)).copied()
+                }) = self.binding(subject)
             {
                 let used = self.at(name.span);
                 self.note_value(*at, used);
@@ -867,18 +865,15 @@ impl Reader<'_> {
     /// The generic parameters named by uses inside the node `used` was
     /// made at.
     fn named_generics(&self, used: Use) -> impl Iterator<Item = Location> + '_ {
-        walk::subtree_tokens(self.body(), used)
-            .into_iter()
-            .filter(|token| token.is_identifier())
-            .filter_map(
-                move |token| match self.bindings.get(&(self.file, token.span.start)) {
-                    Some(Binding::Local {
-                        at,
-                        kind: LocalKind::GenericParameter,
-                    }) => Some(*at),
-                    _ => None,
-                },
-            )
+        walk::references(self.body(), used).filter_map(move |reference| {
+            match self.binding(reference) {
+                Some(Binding::Local {
+                    at,
+                    kind: LocalKind::GenericParameter,
+                }) => Some(*at),
+                _ => None,
+            }
+        })
     }
 
     /// GEN-13: "Infer its kind from signature positions and

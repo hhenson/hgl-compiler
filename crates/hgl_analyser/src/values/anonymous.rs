@@ -124,7 +124,9 @@ impl Typer<'_> {
     /// The type written on an anonymous parameter or result (FN-7).
     pub(super) fn anonymous_type(&mut self, annotation: &SyntaxNode) -> Option<Type> {
         let written = annotation.children().find(|part| is_type(part.kind()))?;
-        let resolved = self.written_type_at(written.span().start);
+        let resolved = self
+            .use_in_read(&written)
+            .and_then(|(owner, used)| self.written_type_at(owner, used));
         let ty = resolved.as_deref().unwrap_or(&Type::Unknown);
         let ty = self.project_pack_pass_type(ty, self.at(&written));
         if self.env.instance().is_empty() {

@@ -84,15 +84,12 @@ use crate::types::{
 /// What the reader asks of the place a constant is written in.
 ///
 /// `&dyn Fn` is a reference to any function or closure with that
-/// signature: each pass that reads constants has its own tables of
-/// what a name is bound to.
+/// signature. Each pass supplies its own generic parameter types.
 pub(crate) struct Scope<'s> {
     /// The program.
     pub(crate) program: &'s Program,
     /// The file the constant is written in.
     pub(crate) file: FileId,
-    /// What the name used at an offset of a file is bound to (UNIT-10).
-    pub(crate) binding: &'s dyn Fn(FileId, u32) -> Option<&'s Binding>,
     /// The type of the generic value parameter declared at a place, one
     /// of the declaration the constant is written in. `None` where it is
     /// not known.
@@ -1020,7 +1017,7 @@ fn literal_constant(at: At, expected: Option<&Type>) -> Result<Typed, Fault> {
 /// What a lone name is bound to, in the file it is written in.
 fn bound<'s, 'b>(at: At<'b>, scope: &Scope<'s>) -> Option<(&'b TokenSite, &'s Binding)> {
     let name = walk::name(at.body, at.used)?;
-    let binding = (scope.binding)(scope.file, name.span.start)?;
+    let binding = scope.program.binding_of(at.owner, at.used)?;
     Some((name, binding))
 }
 
@@ -1101,12 +1098,17 @@ fn name(at: At, scope: &Scope) -> Result<Typed, Fault> {
     }
     // A name nothing binds has been reported, or is left for the
     // prelude (UNIT-11).
-    named(walk::name(at.body, at.used).ok_or(Fault::Reported)?, scope)
+    named((at.owner, at.used), scope)
 }
 
 /// The constant a name denotes, including a pack key (GEN-17).
-pub(crate) fn named(name: &TokenSite, scope: &Scope) -> Result<Typed, Fault> {
-    let binding = (scope.binding)(scope.file, name.span.start).ok_or(Fault::Reported)?;
+pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Typed, Fault> {
+    let body = body_of(scope.program, owner).ok_or(Fault::Reported)?;
+    let name = walk::name(body, used).ok_or(Fault::Reported)?;
+    let binding = scope
+        .program
+        .binding_of(owner, used)
+        .ok_or(Fault::Reported)?;
     match binding {
         // "a generic value parameter in scope".
         Binding::Local {
@@ -1235,10 +1237,9 @@ pub(crate) fn fails_to_evaluate(scope: &Scope, key: (usize, usize)) -> bool {
 /// be evaluated to determine that type: a generic argument, a list's or
 /// a window's size, the key of an index, the key of a pack membership,
 /// or a labelled argument that supplies a generic value parameter.
-pub(crate) fn is_unevaluated_type_query_use<'s>(
+pub(crate) fn is_unevaluated_type_query_use(
     program: &Program,
-    file: FileId,
-    binding: &'s dyn Fn(FileId, u32) -> Option<&'s Binding>,
+    owner: OwnerId,
     body: &OwnerBody,
     used: Use,
 ) -> bool {
@@ -1298,7 +1299,7 @@ pub(crate) fn is_unevaluated_type_query_use<'s>(
                     .tokens
                     .iter()
                     .any(|(_, token)| token.is_colon())
-                    && is_named_generic_value_arg(program, file, binding, body, parent, input) =>
+                    && is_named_generic_value_arg(program, owner, body, parent, input) =>
             {
                 return false;
             }
@@ -1310,10 +1311,9 @@ pub(crate) fn is_unevaluated_type_query_use<'s>(
 
 /// True when `input` (`label: value`) of the application `call`
 /// supplies a `GenericKind::Value` parameter of its callee (GEN-8).
-fn is_named_generic_value_arg<'s>(
+fn is_named_generic_value_arg(
     program: &Program,
-    file: FileId,
-    binding: &'s dyn Fn(FileId, u32) -> Option<&'s Binding>,
+    owner: OwnerId,
     body: &OwnerBody,
     call: Use,
     input: &Input,
@@ -1326,26 +1326,24 @@ fn is_named_generic_value_arg<'s>(
     else {
         return false;
     };
-    let callee_token = match (body.origin(call.at).form, body.term(call.term)) {
+    let callee = match (body.origin(call.at).form, body.term(call.term)) {
         (
             WrittenForm::Call,
             Term::Apply {
                 head: Head::Callable(callee),
                 ..
             },
-        ) => walk::name(body, *callee),
-        (WrittenForm::TypedConstructor | WrittenForm::UndecidedConstructor, _) => {
-            walk::name(body, call)
-        }
+        ) => Some(*callee),
+        (WrittenForm::TypedConstructor | WrittenForm::UndecidedConstructor, _) => Some(call),
         _ => None,
     };
-    let Some(callee_token) = callee_token else {
+    let Some(callee) = callee else {
         return false;
     };
     let Some(Binding::Declarations {
         module,
         declarations,
-    }) = binding(file, callee_token.span.start)
+    }) = program.binding_of(owner, callee)
     else {
         return false;
     };
@@ -1421,11 +1419,10 @@ fn collect_constant_dependencies(
     }
     let unit = &scope.program.modules[module];
     let declared = &unit.declarations[declaration];
-    let file = unit.files[declared.file].file;
-    let Some(body) = declared
-        .owner
-        .and_then(|owner| body_of(scope.program, owner))
-    else {
+    let Some(owner) = declared.owner else {
+        return;
+    };
+    let Some(body) = body_of(scope.program, owner) else {
         return;
     };
     // The written type, or the whole declaration: every root of it.
@@ -1439,7 +1436,7 @@ fn collect_constant_dependencies(
     };
     collect_dependencies_in_subtree(
         scope,
-        file,
+        owner,
         body,
         roots,
         visited_types,
@@ -1450,7 +1447,7 @@ fn collect_constant_dependencies(
 
 fn collect_dependencies_in_subtree(
     scope: &Scope,
-    file: FileId,
+    owner: OwnerId,
     body: &OwnerBody,
     roots: Vec<Use>,
     visited_types: &mut HashSet<(usize, usize)>,
@@ -1468,13 +1465,10 @@ fn collect_dependencies_in_subtree(
             term: written.term,
             at: written.site,
         };
-        let Some(name) = walk::name(body, used) else {
-            continue;
-        };
         let Some(Binding::Declarations {
             module: target_module,
             declarations,
-        }) = (scope.binding)(file, name.span.start)
+        }) = program.binding_of(owner, used)
         else {
             continue;
         };
@@ -1484,7 +1478,7 @@ fn collect_dependencies_in_subtree(
         let target = (*target_module, *target_declaration);
         match program.modules[*target_module].declarations[*target_declaration].kind {
             DeclarationKind::Constant => {
-                if is_unevaluated_type_query_use(program, file, scope.binding, body, used) {
+                if is_unevaluated_type_query_use(program, owner, body, used) {
                     collect_constant_dependencies(
                         scope,
                         target,
@@ -1503,17 +1497,15 @@ fn collect_dependencies_in_subtree(
                     && matches!(body.term(used.term), Term::Ref(_))
                     && visited_structs.insert(target) =>
             {
-                if let Some((struct_file, owner, defaults)) =
-                    crate::read::bare_struct_generic_defaults(
-                        program,
-                        *target_module,
-                        *target_declaration,
-                    )
-                    && let Some(struct_body) = body_of(program, owner)
+                if let Some((_, owner, defaults)) = crate::read::bare_struct_generic_defaults(
+                    program,
+                    *target_module,
+                    *target_declaration,
+                ) && let Some(struct_body) = body_of(program, owner)
                 {
                     collect_dependencies_in_subtree(
                         scope,
-                        struct_file,
+                        owner,
                         struct_body,
                         defaults,
                         visited_types,
@@ -1542,13 +1534,7 @@ fn constant_expression(
     let ty = match unit.details.get(declaration) {
         Some(Detail::Constant(ty)) => Some(ty.clone()),
         _ => written.and_then(|written| {
-            written_type(
-                (owner, body, written),
-                program,
-                file,
-                scope.binding,
-                scope.constants,
-            )
+            written_type((owner, body, written), program, file, scope.constants)
         }),
     };
     // A call of a value function is held as the constant it is: the
@@ -1566,7 +1552,6 @@ fn constant_expression(
     let inner = Scope {
         program,
         file,
-        binding: scope.binding,
         parameter: &|_| None,
         arguments: &[],
         type_packs: &[],
@@ -1610,11 +1595,10 @@ fn constant_expression(
 /// or tuple of those. `None` for any other. A constant's place is given
 /// such a type; another is read when the types are. `written` is the
 /// written type: its owner, that owner's body and its use there.
-pub(crate) fn written_type<'s>(
+pub(crate) fn written_type(
     written: (OwnerId, &OwnerBody, Use),
     program: &Program,
     file: FileId,
-    binding: &dyn Fn(FileId, u32) -> Option<&'s Binding>,
     constants: &Constants,
 ) -> Option<Type> {
     let (owner, body, used) = written;
@@ -1624,7 +1608,6 @@ pub(crate) fn written_type<'s>(
             (owner, body, crate::read::type_input(body, at.used)?),
             program,
             file,
-            binding,
             constants,
         )
     };
@@ -1642,15 +1625,11 @@ pub(crate) fn written_type<'s>(
                 .map(|input| at.to(input.value))
                 .find(|part| !crate::read::is_type_form(part.form()))
                 .map(|size| {
-                    // A closure, so that what it gives lives as long as
-                    // this reading needs and no longer. The constants
-                    // being followed are shared, so that one whose type
-                    // names itself, `const A: list<i64, A>`, ends.
-                    let binding = |file: FileId, offset: u32| binding(file, offset);
+                    // Share the constants being followed so a constant
+                    // whose type names itself, `const A: list<i64, A>`, ends.
                     let scope = Scope {
                         program,
                         file,
-                        binding: &binding,
                         parameter: &|_| None,
                         arguments: &[],
                         type_packs: &[],
@@ -1672,15 +1651,7 @@ pub(crate) fn written_type<'s>(
             .into_iter()
             .map(|input| at.to(input.value))
             .filter(|element| crate::read::is_type_form(element.form()))
-            .map(|element| {
-                written_type(
-                    (owner, body, element.used),
-                    program,
-                    file,
-                    binding,
-                    constants,
-                )
-            })
+            .map(|element| written_type((owner, body, element.used), program, file, constants))
             .collect::<Option<Vec<Type>>>()
             .map(Type::Tuple),
         WrittenForm::NamedType => {
@@ -1694,7 +1665,7 @@ pub(crate) fn written_type<'s>(
             if !path.iter().any(TokenSite::is_qualifier) && &*name.text == "Type" {
                 return Some(Type::TypeValue);
             }
-            match binding(file, name.span.start)? {
+            match program.binding_of(owner, at.used)? {
                 Binding::Local {
                     at,
                     kind: LocalKind::GenericParameter,

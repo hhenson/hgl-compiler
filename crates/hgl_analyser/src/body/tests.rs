@@ -551,6 +551,13 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
             matches!(body.terms[key.term().index()], Term::Select { .. })
                 && Location::new(files[0].file, body.origin(site).span) == decision.at
                 && **constructor == decision.constructor
+                && module.decided(
+                    key.owner(),
+                    super::Use {
+                        term: key.term(),
+                        at: site,
+                    },
+                ) == decision.constructor
         });
         assert!(
             found.is_some(),
@@ -583,13 +590,61 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
         panic!("an arrow body");
     };
     assert_eq!(body.origin(tail.at).form, WrittenForm::Paren);
-    let key = super::TermKey::new(super::owner::OwnerId(owner as u32), tail.term);
     assert!(matches!(
-        module.bindings.get(&key),
+        program.binding_of(super::owner::OwnerId(owner as u32), *tail),
         Some(crate::Binding::Local { .. })
     ));
     assert!(decided.contains(&Some(true)), "{decided:?}");
     assert!(decided.contains(&Some(false)), "{decided:?}");
+}
+
+/// UNIT-10, UNIT-13, GEN-8 and GEN-14: a second type read must not
+/// need the resolver's lists for the remaining by-location readers.
+/// File order is deliberately different from assembled module order.
+#[test]
+fn types_and_calls_read_only_the_published_term_bindings() {
+    let mut sources = SourceMap::new();
+    let files = [
+        parsed(
+            &mut sources,
+            "z.hgl",
+            concat!(
+                "module z\n",
+                "use a as lib\n",
+                "const fn f(x: i64) -> i64 => lib::same<i64>(x)\n",
+                "const fn sized(x: list<i64, lib::size>) -> i64 => 1\n",
+            ),
+        ),
+        parsed(
+            &mut sources,
+            "a.hgl",
+            concat!(
+                "module a\n",
+                "const base: i64 = 2\n",
+                "export const size: i64 = base\n",
+                "export const fn same<T>(x: T) -> T => x\n",
+            ),
+        ),
+    ];
+    let mut diagnostics = Diagnostics::new();
+    let mut program = crate::analyse(&files, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let module = program.module("z").expect("the consumer");
+    let written = module.written.clone();
+    let calls = module.call_arguments.clone();
+    assert!(!written.is_empty());
+    assert_eq!(calls.len(), 1);
+    for module in &mut program.modules {
+        module.uses.clear();
+        module.decisions.clear();
+        module.written.clear();
+        module.call_arguments.clear();
+    }
+    crate::read::read(&mut program, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let reread = program.module("z").expect("the consumer");
+    assert_eq!(reread.written, written);
+    assert_eq!(reread.call_arguments, calls);
 }
 
 /// The clean-parse check (#1468) finds each fault the recovery fixture
