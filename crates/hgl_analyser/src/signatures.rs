@@ -438,7 +438,7 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
             let Some(expression) = body
                 .root(Slot::Value)
                 .map(|value| body.origin(own(body, value).at))
-                .filter(|value| value.written)
+                .filter(|value| value.is_written())
             else {
                 continue;
             };
@@ -641,8 +641,8 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 let [left, right] = operands.as_slice() else {
                     continue;
                 };
-                if !body.origin(left.at).written
-                    || !body.origin(right.at).written
+                if !body.origin(left.at).is_written()
+                    || !body.origin(right.at).is_written()
                     || extras.get(&term.site).is_some_and(|rest| !rest.is_empty())
                 {
                     continue;
@@ -706,7 +706,7 @@ fn generic_default(body: &OwnerBody, generic: &crate::types::GenericParameter) -
     })?;
     written
         .default
-        .filter(|default| body.origin(own(body, *default).at).written)
+        .filter(|default| body.origin(own(body, *default).at).is_written())
 }
 
 /// GEN-6: "Across the candidates of one operator an option's name is

@@ -111,15 +111,20 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
             reader.enter(module.files[*file].file, *owner);
             reader.scan(walk::roots(reader.body()).collect::<Vec<_>>());
         }
-        let paired_default_names = std::mem::take(&mut reader.paired_default_names);
-        let calls = std::mem::take(&mut reader.calls);
-        let field_name_arguments = std::mem::take(&mut reader.field_name_arguments);
-        let dependent_packs = std::mem::take(&mut reader.dependent_packs);
-        let delta_inputs = std::mem::take(&mut reader.delta_inputs);
-        let key_type_inputs = std::mem::take(&mut reader.key_type_inputs);
-        let struct_applications = std::mem::take(&mut reader.struct_applications);
-        let instantiation_checks = std::mem::take(&mut reader.instantiation_checks);
-        let mut written = reader.written;
+        // Destructuring moves the completed buffers out of the reader,
+        // ending its borrow of the program before publication.
+        let Reader {
+            paired_default_names,
+            calls,
+            field_name_arguments,
+            dependent_packs,
+            delta_inputs,
+            key_type_inputs,
+            struct_applications,
+            instantiation_checks,
+            mut written,
+            ..
+        } = reader;
 
         // File order, then source order.
         let position: HashMap<FileId, usize> = module

@@ -3500,7 +3500,7 @@ impl ConstantValue {
             // The enum is written, as a named type is (`m::Mode`): a
             // place of `any` may be given members of two.
             V::Member(member) => match &member.of {
-                Some(of) => format!("{}.{}", of.written, member.name),
+                Some(EnumOf { written, .. }) => format!("{written}.{}", member.name),
                 None => format!(".{}", member.name),
             },
             V::List(values) => format!("[{}]", all(values)?),

@@ -159,6 +159,8 @@ const FORBIDDEN_TOKENS: &[&str] = &[
 
 /// Lexical tables a converted reader must ask about by owner and use
 /// (#1553). Their producers still populate them and roll back trials.
+/// Any field read can give a reference to a table. The check therefore
+/// allows only the operations used to publish and roll back records.
 /// A local named `written` can also be a walk of the written origins.
 const FORBIDDEN_TABLES: &[&str] = &[
     "bindings",
@@ -586,24 +588,22 @@ fn forbidden_tokens(text: &str) -> Vec<(usize, &'static str)> {
             && (index.saturating_sub(LOOKUP.len())..index)
                 .map(name)
                 .eq(LOOKUP.iter().copied());
-        // A shared borrow of a field path can alias a table, even for
-        // `written` and `calls`, which also name unrelated fields.
-        let mut start = index;
-        while start >= 2 && name(start - 1) == "." {
-            start -= 2;
-        }
-        let borrowed =
-            start > 0 && name(start - 1) == "&" && (start == 1 || name(start - 2) != "&");
+        // Check the field itself. A copy of a shared reference needs
+        // no `&`, and a later lookup can use any local name (#1553).
         let direct = match name(index + 1) {
-            "=" | "(" => false,
-            "." if matches!(name(index + 2), "push" | "insert") => false,
-            _ if field && (borrowed || !matches!(word, "written" | "calls")) => !resolver_lookup,
+            "(" => false, // A method such as `module.decided(owner, used)`.
+            "=" if !matches!(name(index + 2), "=" | ">") => false,
+            "." if name(index + 3) == "("
+                && matches!(name(index + 2), "push" | "insert" | "len" | "truncate") =>
+            {
+                false
+            }
+            _ if field => !resolver_lookup,
             "[" => true,
-            "." => match name(index + 2) {
-                "get" | "get_mut" | "contains_key" | "get_key_value" | "entry" | "index" => true,
-                "iter" | "into_iter" | "iter_mut" | "values" | "keys" => field,
-                _ => false,
-            },
+            "." => matches!(
+                name(index + 2),
+                "get" | "get_mut" | "contains_key" | "get_key_value" | "entry" | "index"
+            ),
             _ => false,
         };
         if direct {
@@ -944,6 +944,24 @@ mod tests {
         assert!(violations("module.decided(owner, used); module.bindings = bindings;").is_empty());
         assert!(violations("self.written.truncate(n); self.calls.push(call);").is_empty());
         assert!(violations("// module.uses.iter()\nlet s = \"calls.get(x)\";").is_empty());
+    }
+
+    /// #1553: Env already stores references. A field read can copy one
+    /// without a borrow token, and a mutable borrow can also iterate.
+    #[test]
+    fn converted_readers_cannot_alias_lexical_tables() {
+        for table in FORBIDDEN_TABLES {
+            for access in [
+                "for ty in &mut module.TABLE { consume(ty); }",
+                "let table = self.env.TABLE; table.get(&key)",
+                "let alias = &mut self.env.r#TABLE;",
+            ] {
+                let text = access.replace("TABLE", table);
+                assert_eq!(violations(&text), [(1, *table)], "{text}");
+            }
+        }
+        assert!(violations("module.written = written; module.call_arguments = calls;").is_empty());
+        assert!(violations("let n = self.written.len(); self.written.truncate(n);").is_empty());
     }
 
     /// The check finds what it looks for: a name, a path and a renamed

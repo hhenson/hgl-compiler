@@ -165,7 +165,7 @@ fn cardinalities(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) 
     for cardinality in body
         .origins
         .iter()
-        .filter(|origin| origin.written && origin.form == WrittenForm::Cardinality)
+        .filter(|origin| origin.is_written() && origin.form == WrittenForm::Cardinality)
     {
         let bounds: Vec<(&TokenSite, u64)> = cardinality
             .tokens
@@ -427,7 +427,7 @@ fn element(body: &OwnerBody, pack: Use) -> Option<Use> {
     inputs
         .iter()
         .map(|input| input.value)
-        .find(|value| body.origin(value.at).written)
+        .find(|value| body.origin(value.at).is_written())
 }
 
 /// True where the type `ty` is the application of a type constructor

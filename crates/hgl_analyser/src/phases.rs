@@ -661,7 +661,7 @@ fn raises_code(
         .filter(|argument| {
             let origin = body.origin(argument.at);
             // TST-10: the block is the assertion's body, no argument.
-            origin.written && origin.form != WrittenForm::Block
+            origin.is_written() && origin.form != WrittenForm::Block
         })
         .collect();
     let Some(first) = arguments.first() else {

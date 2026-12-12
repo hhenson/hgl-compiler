@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use hgl_diagnostics::Location;
 use hgl_source::{FileId, Span};
 
-use super::{PackTypes, Selecting, dependent_packs::MemberFault};
+use super::{PackTypes, ResolvedWritten, Selecting, dependent_packs::MemberFault};
 use crate::body::OwnerId;
 use crate::program::{Binding, Module, Program};
 use crate::types::{Argument, CallArguments, Type};
@@ -58,6 +58,24 @@ pub(super) fn tables(
         .map(|call| ((call.at.file, call.at.span.start), call))
         .collect();
     (bindings, written, calls)
+}
+
+/// Applies body-level resolved `type(...)` annotations back to `module.written`
+/// for non-generic declarations, tests, constants, and defaults so later passes
+/// such as `sizes::applied_sizes` see concrete constant arguments (TYPE-18).
+pub(super) fn apply_resolved_written(module: &mut Module, resolved: ResolvedWritten) {
+    if resolved.is_empty() {
+        return;
+    }
+    let mut latest: HashMap<Location, Type> = HashMap::new();
+    for (key, ty) in resolved {
+        latest.insert(key, ty);
+    }
+    for entry in &mut module.written {
+        if let Some(ty) = latest.get(&entry.at) {
+            entry.ty = ty.clone();
+        }
+    }
 }
 
 /// Positions of the lexical records an instance can revisit (GEN-7).

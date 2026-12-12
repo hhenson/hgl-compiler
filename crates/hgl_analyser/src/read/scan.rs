@@ -57,7 +57,7 @@ pub(super) fn generic_list(body: &OwnerBody, used: Use) -> Option<GenericList> {
                 && !matches!(input.role, Role::Operand(Operand::Callee | Operand::Target))
         })
         .map(|input| body.origin(input.at))
-        .filter(|origin| origin.written)
+        .filter(|origin| origin.is_written())
         .map(|origin| origin.span.start)
         .min()
         .unwrap_or(u32::MAX);
@@ -428,23 +428,23 @@ impl Reader<'_> {
     fn snapshot_instantiation(&self) -> InstantiationSnapshot {
         InstantiationSnapshot {
             diagnostics: self.diagnostics.len(),
-            written: self.written.len(),
+            written_len: self.written.len(),
             delta_inputs: self.delta_inputs.len(),
             key_type_inputs: self.key_type_inputs.len(),
             struct_applications: self.struct_applications.len(),
-            calls: self.calls.len(),
+            calls_len: self.calls.len(),
             read: self.read.clone(),
         }
     }
 
     fn restore_instantiation(&mut self, snapshot: &InstantiationSnapshot) {
         self.diagnostics.truncate(snapshot.diagnostics);
-        self.written.truncate(snapshot.written);
+        self.written.truncate(snapshot.written_len);
         self.delta_inputs.truncate(snapshot.delta_inputs);
         self.key_type_inputs.truncate(snapshot.key_type_inputs);
         self.struct_applications
             .truncate(snapshot.struct_applications);
-        self.calls.truncate(snapshot.calls);
+        self.calls.truncate(snapshot.calls_len);
         self.read = snapshot.read.clone();
     }
 
@@ -875,11 +875,11 @@ impl Reader<'_> {
 /// callable for an `instantiate` request (FN-4, GEN-8).
 struct InstantiationSnapshot {
     diagnostics: usize,
-    written: usize,
+    written_len: usize,
     delta_inputs: usize,
     key_type_inputs: usize,
     struct_applications: usize,
-    calls: usize,
+    calls_len: usize,
     read: std::collections::HashMap<TermId, Type>,
 }
 

@@ -57,7 +57,7 @@ use read_results::{Results, ResultsMark};
 use requirement_solver::{Solver, SolverMark};
 use selection::{Candidate, SelectionMark, Selector};
 pub(crate) use tables::InstanceSites;
-use tables::{GuardedPackFaults, Tables, tables};
+use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
 pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
@@ -585,24 +585,6 @@ pub(crate) fn check(
 /// resolved during body typing, with their full published locations.
 type ResolvedWritten = Vec<(Location, Type)>;
 
-/// Applies body-level resolved `type(...)` annotations back to `module.written`
-/// for non-generic declarations, tests, constants, and defaults so later passes
-/// such as `sizes::applied_sizes` see concrete constant arguments (TYPE-18).
-fn apply_resolved_written(module: &mut Module, resolved: ResolvedWritten) {
-    if resolved.is_empty() {
-        return;
-    }
-    let mut latest: HashMap<Location, Type> = HashMap::new();
-    for (key, ty) in resolved {
-        latest.insert(key, ty);
-    }
-    for entry in &mut module.written {
-        if let Some(ty) = latest.get(&entry.at) {
-            entry.ty = ty.clone();
-        }
-    }
-}
-
 /// Check the lexical body with the concrete types of an instance
 /// (GEN-7). Endpoint admission and forwarded calls use the same local
 /// flow and written annotations as ordinary source checking.
@@ -805,7 +787,7 @@ fn pack_key_branches(store: &BodyStore, body: &OwnerBody) -> Vec<hgl_source::Spa
                     .flat_map(|extra| extra.iter().copied()),
             ) {
                 let origin = body.origin(walk::own(body, used).at);
-                if origin.written {
+                if origin.is_written() {
                     branches.push(origin.span);
                 }
             }
