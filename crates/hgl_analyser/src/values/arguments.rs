@@ -49,7 +49,12 @@ impl<'a> Typer<'a> {
                 )
                 .with_note("a result's types come from the `result<T, E>` its place expects"),
             );
-            if let Some(form) = self.result_form(&name, &list, expected, ExpressionFit::Value) {
+            if let Some(form) = self.result_form(
+                &crate::body::TokenSite::of(&name),
+                self.operand_node(node),
+                expected,
+                ExpressionFit::Value,
+            ) {
                 return form;
             }
         }

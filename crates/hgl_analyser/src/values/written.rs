@@ -243,3 +243,18 @@ impl<'a> Written<'a> {
         (name.is_none() && arguments.next().is_none()).then_some((success, payload))
     }
 }
+
+impl Typer<'_> {
+    /// UNIT-10, FN-14: use the resolved reference. A forbidden capture
+    /// has already been reported and supplies no local value.
+    pub(super) fn local_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
+        let crate::program::Binding::Local { at, kind } =
+            self.env.program.binding_of(node.owner, node.used)?
+        else {
+            return None;
+        };
+        self.flow.declared.get(at).copied().filter(|&local| {
+            !self.is_capture(local) || (kind.capture_allowed() && !self.is_capability(local))
+        })
+    }
+}

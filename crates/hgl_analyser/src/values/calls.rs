@@ -515,7 +515,12 @@ impl<'a> Typer<'a> {
         if callee.kind() == SyntaxKind::NameExpr
             && child(&callee, SyntaxKind::QualifiedName).is_none()
             && let Some(name) = name_token(&callee)
-            && let Some(form) = self.result_form(&name, &list, expected, fit)
+            && let Some(form) = self.result_form(
+                &crate::body::TokenSite::of(&name),
+                self.operand_node(node),
+                expected,
+                fit,
+            )
         {
             return form;
         }
@@ -823,9 +828,14 @@ impl<'a> Typer<'a> {
             ));
             return (self.unread_call(list).0, ty);
         }
-        let Some(argument) = self.one_argument(name, list, "TYPE-7") else {
+        let Some(argument) = self.one_argument(
+            &crate::body::TokenSite::of(name),
+            self.application(list),
+            "TYPE-7",
+        ) else {
             return (ExprKind::Unread, ty);
         };
+        let argument = self.written_node(argument.site()).clone();
         let value = self.expression(&argument, None);
         let kind = if self.modes.graph
             && matches!(value.ty, Type::Unknown)
@@ -1371,15 +1381,28 @@ impl<'a> Typer<'a> {
     /// EXPR-10 retains the rules of intrinsic forms. Where a form has
     /// no named parameter, no brace entry can bind to it.
     pub(super) fn reject_configuration(&mut self, form: &SyntaxToken, list: &SyntaxNode) {
-        for (name, value) in Self::configuration_entries(list) {
-            self.results.diagnostics.emit(error(
-                Category::Name,
-                codes::ARGUMENT_UNKNOWN,
-                Location::new(self.env.file, name.span()),
-                format!("`{}` has no parameter `{}`", form.text(), name.text()),
-                "EXPR-10",
-            ));
-            self.expression(&value, Some(&Type::Unknown));
+        self.reject_options(&crate::body::TokenSite::of(form), self.application(list));
+    }
+
+    /// EXPR-10: a form with no configurable parameters still reads each entry.
+    pub(super) fn reject_options(
+        &mut self,
+        form: &crate::body::TokenSite,
+        call: super::Written<'_>,
+    ) {
+        for input in call.inputs() {
+            if let crate::body::terms::Role::Configuration(name) = &input.role
+                && let Some(value) = call.child_use(input.value)
+            {
+                self.results.diagnostics.emit(error(
+                    Category::Name,
+                    codes::ARGUMENT_UNKNOWN,
+                    Location::new(self.env.file, name.span),
+                    format!("`{}` has no parameter `{}`", form.text, name.text),
+                    "EXPR-10",
+                ));
+                self.expression_use(value, Some(&Type::Unknown));
+            }
         }
     }
 
@@ -3242,5 +3265,33 @@ impl Typer<'_> {
             return (ExprKind::Unread, Type::Unknown);
         };
         self.unread_call(&list)
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// Recover the application owning a list while ordinary calls still pass lists.
+    pub(super) fn application(&self, list: &SyntaxNode) -> super::Written<'a> {
+        self.operand_node(&super::required(list.parent()))
+    }
+
+    /// Forwarded packs are checked before the call's result form.
+    pub(super) fn unread_pack_application(
+        &mut self,
+        call: super::Written<'_>,
+    ) -> Option<(ExprKind, Type)> {
+        let list = child(self.written_node(call.site()), SyntaxKind::ArgList)?;
+        self.unread_pack_call(&list)
+    }
+
+    /// Dispatch the named call inside a capture (ERR-7).
+    pub(super) fn call_captured(
+        &mut self,
+        callable: super::Written<'_>,
+        call: super::Written<'_>,
+        found: (usize, &[usize]),
+    ) -> (ExprKind, Type) {
+        let name = super::required(name_token(self.written_node(callable.site())));
+        let list = super::required(child(self.written_node(call.site()), SyntaxKind::ArgList));
+        self.call_named(&name, &list, found, None, None)
     }
 }

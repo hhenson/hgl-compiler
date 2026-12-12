@@ -254,7 +254,7 @@ impl<'a> Typer<'a> {
                 }
             }
             SyntaxKind::MemberExpr => self.member(node),
-            SyntaxKind::TypeCall => self.type_call(node),
+            SyntaxKind::TypeCall => self.type_call(self.operand_node(node)),
             // The body has its own scope and result (FN-7, FN-14).
             // The function itself has no general callable type.
             SyntaxKind::FnExpr => {
@@ -1873,5 +1873,17 @@ pub(super) fn result_constructor(call: &SyntaxNode) -> Option<bool> {
         "ok" => Some(true),
         "err" => Some(false),
         _ => None,
+    }
+}
+
+impl Typer<'_> {
+    /// Dispatch a contextual component through the same EXPR-5 reader.
+    pub(super) fn literal_use(
+        &mut self,
+        value: super::Written<'_>,
+        ty: &Type,
+        fit: ExpressionFit,
+    ) -> Expr {
+        self.read_literal_part(&self.written_node(value.site()).clone(), ty, fit)
     }
 }

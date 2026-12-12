@@ -322,7 +322,7 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         if let Some(output) = captured {
-            return self.captured(base, &name, output);
+            return self.captured(base, &crate::body::TokenSite::of(&name), output);
         }
         let at = Location::new(self.env.file, name.span());
         self.member_of(base, name.text(), at)
