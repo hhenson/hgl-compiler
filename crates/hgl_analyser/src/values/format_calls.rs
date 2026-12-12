@@ -11,7 +11,7 @@ use super::requirements::Unconverted;
 use super::{Tables, Typer, fit::not_null, tables};
 use crate::body::{
     Slot, Term,
-    terms::{CoreName, Head},
+    terms::{CoreName, Head, Operand},
 };
 use crate::declared::names_parameter;
 use crate::formatting::{
@@ -491,9 +491,8 @@ impl Typer<'_> {
                     head: Head::Identity(CoreName::Binary(hir::BinaryOperator::Add)),
                     ..
                 } if !source.configured() => {
-                    let mut operands = source.parts();
-                    let left = operands.next().ok_or(Unread)?;
-                    let right = operands.next().ok_or(Unread)?;
+                    let left = source.operand(Operand::Left).ok_or(Unread)?;
+                    let right = source.operand(Operand::Right).ok_or(Unread)?;
                     pending.extend([right, left]);
                 }
                 _ => {

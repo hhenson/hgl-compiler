@@ -55,7 +55,7 @@ fn parsed(sources: &mut SourceMap, name: &str, text: &str) -> ParsedFile {
 }
 
 /// Builds `text` alone, and verifies it.
-fn built(text: &str) -> (Vec<ParsedFile>, Built) {
+pub(crate) fn built(text: &str) -> (Vec<ParsedFile>, Built) {
     let mut sources = SourceMap::new();
     let files = vec![parsed(&mut sources, "fixture.hgl", text)];
     let built = build(&files);

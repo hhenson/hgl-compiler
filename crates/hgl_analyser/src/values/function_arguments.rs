@@ -1137,21 +1137,34 @@ impl<'a> Typer<'a> {
     /// `inject` of its own body rejects. A nested anonymous function's
     /// body is its own (FN-14), and is not walked here.
     fn value_callback_injections(&mut self, function: &SourceUse) {
-        for node in own_nodes(function) {
-            if !matches!(node.term(),crate::body::Term::Bind{binder} if binder.policy==crate::body::terms::Policy::Inject)
-            {
-                continue;
+        use crate::body::{
+            Term,
+            terms::{Head, Primitive},
+        };
+        function.visit(|node| {
+            if node != function && node.lambda() {
+                return false;
             }
-            self.results.diagnostics.emit(error(
-                Category::Phase,
-                codes::NODE_IN_VALUE_FUNCTION,
-                node.at(),
-                "`inject` is a node's, and this anonymous function is given where a `const fn` \
-                 is expected: a value function has no capability"
-                    .to_string(),
-                "FN-9",
-            ));
-        }
+            // FN-9 checks the statement once, however many names it injects.
+            if matches!(
+                node.term(),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Capability),
+                    ..
+                }
+            ) {
+                self.results.diagnostics.emit(error(
+                    Category::Phase,
+                    codes::NODE_IN_VALUE_FUNCTION,
+                    node.at(),
+                    "`inject` is a node's, and this anonymous function is given where a `const fn` \
+                     is expected: a value function has no capability"
+                        .to_string(),
+                    "FN-9",
+                ));
+            }
+            true
+        });
     }
 
     pub(super) fn anonymous_target(
@@ -2337,23 +2350,4 @@ pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -
             (Some(_), None) => expected.result_admits_none,
             _ => false,
         }
-}
-
-/// The nodes of a function's own body, every node under `root` but those
-/// of an anonymous function written in it, which has a body of its own
-/// (FN-14). A reader of the parser's tree until slice 5 of #1254
-/// converts this family.
-fn own_nodes(root: &SourceUse) -> Vec<SourceUse> {
-    fn collect(node: &SourceUse, found: &mut Vec<SourceUse>) {
-        for child in node.parts() {
-            if child.lambda() {
-                continue;
-            }
-            found.push(child.clone());
-            collect(&child, found);
-        }
-    }
-    let mut found = Vec::new();
-    collect(root, &mut found);
-    found
 }

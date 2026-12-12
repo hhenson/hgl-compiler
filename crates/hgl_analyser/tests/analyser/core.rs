@@ -1720,3 +1720,16 @@ fn value_function_has_no_mapping_candidate() {
         checked.report,
     );
 }
+
+/// FMT-3, EXPR-10: the configured addition returns the right operand.
+/// Its option is never a piece of the pattern.
+#[test]
+fn configured_addition_keeps_option_text_out_of_the_pattern() {
+    let checked = with_core(concat!(
+        "impl const fn add_<const text: str>(lhs: str, rhs: str) -> str => rhs\n",
+        "const fn pattern() -> str => \"\" +{text: \"{:bad}\"} \"{}\"\n",
+        "const P: str = pattern()\n",
+        "const fn display() -> str => format(P, 1)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}

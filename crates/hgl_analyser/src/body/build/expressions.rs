@@ -925,6 +925,7 @@ impl Lower<'_> {
         };
         let mut inputs = vec![operand(Operand::Left, ReadMode::Value, left)];
         if let Some(config) = kids.kind(SyntaxKind::OperatorConfig) {
+            self.body.origins[site.index()].has_configuration = true;
             inputs.extend(self.configuration(&config));
         }
         let right = match kids.after(operator.span().end, |_| true) {
