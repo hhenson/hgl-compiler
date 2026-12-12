@@ -678,7 +678,7 @@ fn named_constants(
                 if let Some(node) = &node {
                     // TYPE-18: a cold `type(e)` query reads the operand's declared
                     // type without evaluating its constant value.
-                    if is_unevaluated_type_query_use(program, node) {
+                    if is_unevaluated_type_query_use(program, used.at.file, node) {
                         constants
                             .into_iter()
                             .flat_map(|target| match target {

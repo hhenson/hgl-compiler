@@ -568,12 +568,36 @@ fn forbidden_tokens(text: &str) -> Vec<(usize, &'static str)> {
             continue;
         };
         let field = index > 0 && name(index - 1) == ".";
-        // A borrow such as `flat_map(|module| &module.uses)` can
-        // rebuild an offset table without calling any method on it.
+        // Resolution passes its unfinished table directly to the same
+        // lookup as a published module. No alias escapes that call.
+        const LOOKUP: &[&str] = &[
+            "crate",
+            "::",
+            "lookup",
+            "::",
+            "binding_of",
+            "(",
+            "&",
+            "self",
+            ".",
+        ];
+        let resolver_lookup = word == "bindings"
+            && name(index + 1) == ","
+            && (index.saturating_sub(LOOKUP.len())..index)
+                .map(name)
+                .eq(LOOKUP.iter().copied());
+        // A shared borrow of a field path can alias a table, even for
+        // `written` and `calls`, which also name unrelated fields.
+        let mut start = index;
+        while start >= 2 && name(start - 1) == "." {
+            start -= 2;
+        }
+        let borrowed =
+            start > 0 && name(start - 1) == "&" && (start == 1 || name(start - 2) != "&");
         let direct = match name(index + 1) {
             "=" | "(" => false,
-            "." if name(index + 2) == "push" => false,
-            _ if field && matches!(word, "uses" | "decisions" | "call_arguments") => true,
+            "." if matches!(name(index + 2), "push" | "insert") => false,
+            _ if field && (borrowed || !matches!(word, "written" | "calls")) => !resolver_lookup,
             "[" => true,
             "." => match name(index + 2) {
                 "get" | "get_mut" | "contains_key" | "get_key_value" | "entry" | "index" => true,
@@ -889,13 +913,30 @@ mod tests {
     #[test]
     fn converted_readers_must_use_lexical_lookups() {
         for table in FORBIDDEN_TABLES {
+            assert_eq!(
+                violations(&format!("let alias = &self.env.{table};")),
+                [(1, *table)]
+            );
             for access in ["[key]", ".get(&key)", ".contains_key(&key)", ".iter()"] {
                 let text = format!("env.\n r#{table} /* split */ {access}");
                 assert_eq!(violations(&text), [(2, *table)], "{text}");
             }
         }
+        assert!(violations("crate::lookup::binding_of(&self.bindings, owner, used)").is_empty());
         assert_eq!(violations("modules.flat_map(|m| &m.uses)"), [(1, "uses")]);
         assert_eq!(violations("bindings.get(&key)"), [(1, "bindings")]);
+        assert_eq!(
+            violations("let table = &module.bindings; table.get(&key)"),
+            [(1, "bindings")]
+        );
+        assert_eq!(
+            violations("for (key, choice) in &module.decided {}"),
+            [(1, "decided")]
+        );
+        assert!(
+            violations("self.bindings.insert(key, value); self.decided.insert(key, choice);")
+                .is_empty()
+        );
         assert_eq!(
             violations("self.binding_at(file, start)"),
             [(1, "binding_at")]
