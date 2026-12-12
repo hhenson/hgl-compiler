@@ -1030,3 +1030,19 @@ fn generic_atomic_and_window_deltas_infer_and_publish() {
         ]
     );
 }
+
+/// TYPE-16, ERR-9: recovery at a missing argument list leaves the
+/// constructor unread. A written empty list still checks its shape.
+#[test]
+fn missing_and_empty_delta_argument_lists_are_distinct() {
+    let prefix = "module m\nconst fn f() -> delta<i64> => delta<i64>";
+    let missing = common::check_broken(&[("m.hgl", prefix)]);
+    assert!(missing.front_end_errors > 0);
+    assert!(missing.summary().is_empty(), "{}", missing.report);
+    let empty = common::check(&[("m.hgl", &format!("{prefix}()\n"))]);
+    assert!(
+        empty.report.contains("delta.argument_name"),
+        "{}",
+        empty.report
+    );
+}

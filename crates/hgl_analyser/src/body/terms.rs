@@ -254,14 +254,21 @@ pub(crate) enum CoreName {
     GetAttr,
 }
 
-impl std::fmt::Display for CoreName {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+impl CoreName {
+    /// The spelling for Core lookup and for the builder's dump.
+    pub(crate) fn identity(self) -> &'static str {
+        match self {
             Self::Binary(operator) => operator.identity(),
             Self::Unary(operator) => operator.identity(),
             Self::GetItem => "getitem_",
             Self::GetAttr => "getattr_",
-        })
+        }
+    }
+}
+
+impl std::fmt::Display for CoreName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.identity())
     }
 }
 

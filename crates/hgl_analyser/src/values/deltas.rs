@@ -177,6 +177,15 @@ impl<'a> Typer<'a> {
     /// constructor of a delta not known yet, a generic parameter's, is
     /// not read.
     pub(super) fn delta_constructor(&mut self, node: Written<'_>) -> (ExprKind, Type) {
+        // TYPE-16, ERR-9: recovery inserts a missing positional input
+        // when the entire argument list is absent. Only a written `()`
+        // asks the constructor to check an empty set of properties.
+        if node.inputs().iter().any(|input| {
+            input.role == crate::body::terms::Role::Positional
+                && !node.body().origin(input.at).is_written()
+        }) {
+            return (ExprKind::Unread, Type::Unknown);
+        }
         let written = self.written_type_at(node.owner, node.used);
         let properties = match written.as_deref() {
             Some(Type::Delta(of)) => self.env.program.delta_properties(of),

@@ -5,9 +5,13 @@
 use hgl_diagnostics::Location;
 use hgl_parser::{HasSpan, SyntaxNode};
 
-use super::{Construct, Typer};
+use super::{Construct, Typer, Written};
 use crate::body::{OwnerId, Site, Use};
+use crate::constant::{Fault, Typed};
 use crate::hir::Expr;
+use crate::program::{Declaration, Program};
+use crate::types::{Argument, ConstantValue, GenericParameter, Parameter, Type};
+use hgl_source::FileId;
 
 impl Typer<'_> {
     /// The source location an unconverted reader attaches to HIR.
@@ -58,9 +62,6 @@ impl Typer<'_> {
     }
 }
 
-use super::Written;
-use crate::types::Type;
-
 impl<'a> Typer<'a> {
     /// Resolve an operand while the caller still holds a parser node.
     pub(super) fn operand_node(&self, node: &SyntaxNode) -> Written<'a> {
@@ -73,11 +74,6 @@ impl<'a> Typer<'a> {
         self.expression(&self.written_node(value.site()).clone(), expected)
     }
 }
-
-use crate::constant::{Fault, Typed};
-use crate::program::{Declaration, Program};
-use crate::types::{Argument, ConstantValue, GenericParameter, Parameter};
-use hgl_source::FileId;
 
 /// The spelling unconverted call readers retain in a constant argument.
 pub(super) fn constant_text(node: &SyntaxNode) -> String {

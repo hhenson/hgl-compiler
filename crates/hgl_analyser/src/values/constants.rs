@@ -52,7 +52,9 @@ impl<'a> Typer<'a> {
                 let span = default.span();
                 let call = default.ungrouped();
                 matches!(call.term(), Term::Apply { head: Head::Callable(callee), .. }
-                    if call.to(*callee).name().is_some_and(|name| matches!(name.text.as_ref(), "associative" | "commutative")))
+                    if walk::written_callee(call.body(), call.used).is_none()
+                    && matches!(call.to(*callee).term(), Term::Ref(_))
+                    && call.to(*callee).name().is_some_and(|name| matches!(name.text.as_ref(), "associative" | "commutative")))
                     && call.inputs().iter().any(|input| matches!(input.role, InputRole::Configuration(_)))
                     && !self
                         .results

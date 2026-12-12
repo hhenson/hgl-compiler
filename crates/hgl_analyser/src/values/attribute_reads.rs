@@ -38,7 +38,7 @@ impl<'a> Typer<'a> {
         let declaration = declarations.iter().copied().find(|&declaration| {
             let declared = &program.modules[module].declarations[declaration];
             declared.kind == DeclarationKind::Operator
-                && declared.name == CoreName::GetAttr.to_string()
+                && declared.name == CoreName::GetAttr.identity()
         })?;
         let Some(Detail::Callable(public)) = program.modules[module].details.get(declaration)
         else {

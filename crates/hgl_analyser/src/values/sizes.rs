@@ -17,7 +17,7 @@
 use super::Written;
 use crate::body::{
     OwnerRole, Slot, Term,
-    terms::{Aggregate, Head, Literal, Primitive, ReadMode, TypeConstructor},
+    terms::{Aggregate, CoreName, Head, Operand, Primitive, ReadMode, TypeConstructor},
     walk,
 };
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
@@ -304,18 +304,21 @@ impl Typer<'_> {
         expected: Option<&Type>,
         in_header: bool,
     ) -> Option<ResolvedSize> {
-        if (size.used.at == size.body().term_site(size.used.term)
-            && matches!(
-                size.term(),
-                Term::Apply {
-                    head: Head::Primitive(
-                        Primitive::Aggregate(Aggregate::Sequence) | Primitive::TypeQuery
-                    ),
-                    ..
-                } | Term::Atom(Literal::Member(_))
-            ))
-            || size.null()
-        {
+        // TYPE-7, TYPE-10, TYPE-11: a bare implied member has no receiver,
+        // and a bracket literal has no independent collection type.
+        let contextual = match size.term() {
+            Term::Apply {
+                head: Head::Identity(CoreName::GetAttr),
+                ..
+            } => size.operand(Operand::Base).is_none(),
+            Term::Apply {
+                head:
+                    Head::Primitive(Primitive::Aggregate(Aggregate::Sequence) | Primitive::TypeQuery),
+                ..
+            } => true,
+            _ => false,
+        };
+        if size.null() || (contextual && size.used.at == size.body().term_site(size.used.term)) {
             return None;
         }
         match self.typed_value(size, expected) {
