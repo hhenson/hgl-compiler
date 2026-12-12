@@ -15,7 +15,6 @@ use super::candidates::{
     Chosen, DependentCallback, Given, Key, Settled, Wanted, bound, contains_sequence,
     typed_by_place,
 };
-use super::constants::{constant_text, generic_default};
 use super::dependent_packs::{
     PackTypes, dependent_slot, operator_packs, pack_exclusions, reflects, specialize_named_pack,
 };
@@ -27,6 +26,7 @@ use super::inference::{
     pack_bounds, placed, unsaid,
 };
 use super::lifting::contextual_type_is_pending;
+use super::mixed::{constant_text, generic_default};
 use super::requirements::cycle_reported;
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
@@ -215,7 +215,7 @@ impl<'a> Typer<'a> {
         self.infer_operator_inputs(public, &mut found, supplied);
         let operator_declaration =
             &program.modules[operator.module].declarations[operator.declaration];
-        let operator_syntax = operator_declaration.syntax.syntax_node();
+
         // True when the call says something of the output itself: it
         // writes generic arguments, or one of the operator's takes its
         // default.
@@ -227,7 +227,7 @@ impl<'a> Typer<'a> {
         let mut defaulted: Vec<(usize, SyntaxNode)> = Vec::new();
         for (index, generic) in public.generics.iter().enumerate() {
             if found[index].is_none()
-                && let Some(default) = generic_default(operator_syntax, generic)
+                && let Some(default) = generic_default(program, operator_declaration, generic)
             {
                 if let Some(constant) = self.default_constant(operator_declaration, generic) {
                     let Some(argument) =
@@ -563,7 +563,11 @@ impl<'a> Typer<'a> {
             }
             context = Some(inferred);
         }
-        let brace_schemas = self.operator_brace_schemas(public, &found, &written);
+        let operands: Vec<_> = written
+            .iter()
+            .map(|(key, node, ready)| (key, self.operand_node(node), ready.as_ref()))
+            .collect();
+        let brace_schemas = self.operator_brace_schemas(public, &found, &operands);
         let mut given = self.read_operator_arguments(
             signature,
             written,
@@ -587,7 +591,7 @@ impl<'a> Typer<'a> {
         for argument in &mut given {
             if !argument.by_place
                 || argument.explicit.is_some()
-                || !contains_sequence(&argument.node)
+                || !contains_sequence(self.operand_node(&argument.node))
             {
                 continue;
             }
@@ -2074,7 +2078,7 @@ impl<'a> Typer<'a> {
     }
 
     fn give_in(&mut self, key: Key, node: SyntaxNode, schema: Option<&Type>) -> Given {
-        let mut by_place = typed_by_place(&node);
+        let mut by_place = typed_by_place(self.env.program, &node);
         let mark = self.mark();
         let value = match schema {
             Some(schema) => self.expression_for_input_pattern(&node, schema),
@@ -2553,7 +2557,7 @@ impl<'a> Typer<'a> {
                 pack: None,
                 value: if given.retried && !given.by_function {
                     if let Some(schema) = &given.explicit
-                        && super::braces::contains_braced_literal(&given.node)
+                        && super::braces::contains_braced_literal(self.operand_node(&given.node))
                     {
                         self.expression_for_input_pattern(&given.node, schema)
                     } else {

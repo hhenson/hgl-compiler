@@ -401,18 +401,18 @@ impl Builder {
             origins: Vec::new(),
             children: Vec::new(),
             sites: SiteIndex::default(),
+            uses: Vec::new(),
             comments: Vec::new(),
             first_token: first_token_span(node),
         });
         self.bridge.owners.push(Vec::new());
         self.bridge.origins.push(HashMap::new());
-        self.bridge.uses.push(Vec::new());
         self.owner_nodes.insert(node.clone(), id);
         id
     }
 
     /// Lowers one owner's node to its descriptor, roots and terms, and
-    /// gives the bridge each node's origin and the use it lowered to.
+    /// records the use at each origin and the bridge back to its node.
     fn lower(&mut self, owner: OwnerId) {
         let nodes = std::mem::take(&mut self.bridge.owners[owner.index()]);
         let body = &mut self.owners[owner.index()];
@@ -432,7 +432,7 @@ impl Builder {
         let Lower { index, uses, .. } = lower;
         body.parents = super::walk::Parents::of(body);
         self.bridge.origins[owner.index()] = index;
-        self.bridge.uses[owner.index()] = uses;
+        body.uses = uses;
         self.bridge.owners[owner.index()] = nodes;
     }
 

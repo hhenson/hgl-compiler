@@ -841,7 +841,7 @@ fn the_bridge_gives_the_use_of_a_node() {
     };
     let group = built
         .bridge
-        .use_of(owner, node(SyntaxKind::ParenExpr))
+        .use_of(&built.store, owner, node(SyntaxKind::ParenExpr))
         .expect("a group's use");
     assert_eq!(body.origin(group.at).form, WrittenForm::Paren);
     let inner = node(SyntaxKind::ParenExpr)
@@ -850,14 +850,14 @@ fn the_bridge_gives_the_use_of_a_node() {
         .expect("an operand");
     let operand = built
         .bridge
-        .use_of(owner, &inner)
+        .use_of(&built.store, owner, &inner)
         .expect("an operand's use");
     assert_eq!(group.term, operand.term);
     assert_ne!(group.at, operand.at);
 
     let store = built
         .bridge
-        .use_of(owner, node(SyntaxKind::AssignStmt))
+        .use_of(&built.store, owner, node(SyntaxKind::AssignStmt))
         .expect("an assignment's use");
     assert!(matches!(
         body.term(store.term),
@@ -870,12 +870,17 @@ fn the_bridge_gives_the_use_of_a_node() {
     // around it.
     let result = built
         .bridge
-        .use_of(owner, node(SyntaxKind::ReturnType))
+        .use_of(&built.store, owner, node(SyntaxKind::ReturnType))
         .expect("a result's use");
     assert_eq!(body.origin(result.at).form, WrittenForm::ScalarType);
     // An argument list and the owner's own node are no term's use.
-    assert_eq!(built.bridge.use_of(owner, node(SyntaxKind::ArgList)), None);
-    assert_eq!(built.bridge.use_of(owner, &nodes[0]), None);
+    assert_eq!(
+        built
+            .bridge
+            .use_of(&built.store, owner, node(SyntaxKind::ArgList)),
+        None
+    );
+    assert_eq!(built.bridge.use_of(&built.store, owner, &nodes[0]), None);
 
     // A synthetic origin has no node.
     let (_, recovered) = super::tests::built(GOLDENS[6].1);
@@ -954,10 +959,13 @@ fn a_qualified_callee_is_the_use_of_its_name() {
             .expect("a qualified name");
         let named = built
             .bridge
-            .use_of(owner, &qualified)
+            .use_of(&built.store, owner, &qualified)
             .expect("the name's use");
         assert_eq!(body.origin(named.at).form, WrittenForm::QualifiedName);
-        let applied = built.bridge.use_of(owner, call).expect("the call's use");
+        let applied = built
+            .bridge
+            .use_of(&built.store, owner, call)
+            .expect("the call's use");
         let callee = match body.term(applied.term) {
             Term::Apply {
                 head: Head::Callable(callee),
@@ -1399,15 +1407,18 @@ fn the_bridge_locates_a_node_and_the_node_of_a_use() {
         .iter()
         .find(|node| node.kind() == SyntaxKind::ParenExpr)
         .expect("a group");
-    let (owner, used) = built.bridge.locate_node(group).expect("the group's use");
+    let (owner, used) = built
+        .bridge
+        .locate_node(&built.store, group)
+        .expect("the group's use");
     assert_eq!(owner, helper, "the innermost owner");
-    assert_eq!(built.bridge.use_of(helper, group), Some(used));
+    assert_eq!(built.bridge.use_of(&built.store, helper, group), Some(used));
     assert_eq!(built.bridge.node_of_use(store, owner, used), Some(group));
     // The owner's own node is no term's use.
     assert_eq!(
         built
             .bridge
-            .locate_node(&built.bridge.owners[helper.index()][0]),
+            .locate_node(&built.store, &built.bridge.owners[helper.index()][0]),
         None
     );
 

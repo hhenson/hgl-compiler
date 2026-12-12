@@ -178,6 +178,9 @@ pub(crate) struct OwnerBody {
     pub(crate) children: Vec<OwnerId>,
     /// The site index: written spans to origins, nested owners included.
     pub(crate) sites: SiteIndex,
+    /// The use lowered at each written origin. A binder, argument list
+    /// or owner has no use of its own.
+    pub(super) uses: Vec<Option<Use>>,
     /// The documentation comment attached to an origin (SDOC-1), by
     /// origin, in order.
     pub(crate) comments: Vec<(OriginId, TokenSite)>,
@@ -190,6 +193,11 @@ impl OwnerBody {
     /// The origin `id`.
     pub(crate) fn origin(&self, id: OriginId) -> &Origin {
         &self.origins[id.index()]
+    }
+
+    /// The use written at this exact site, including an erased wrapper.
+    pub(crate) fn use_at(&self, at: OriginId) -> Option<Use> {
+        self.uses.get(at.index()).copied().flatten()
     }
 
     /// The term `id`.

@@ -9,12 +9,12 @@ use hgl_diagnostics::{Category, Location};
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::{FileId, Span};
 
-use super::constants::constant_text;
 use super::dependent_packs::MemberFault;
 use super::fit::{field_value_type, hook_payload_type, is_atomic_field, not_null, open, whole};
 use super::forms::received_type;
 use super::forwarded_packs::BoundPack;
 use super::inference::{fixed, placed, type_pack};
+use super::mixed::constant_text;
 use super::results::{captured_output, proof_binding};
 use super::{Fact, Typer};
 use crate::constant::Fault;

@@ -130,7 +130,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
 
 /// Whether an owner acknowledges a warning by its code (ERR-10): one of
 /// its `@suppress_warning("code")` annotations names it.
-fn suppresses_warning(body: &OwnerBody, code: &str) -> bool {
+pub(crate) fn suppresses_warning(body: &OwnerBody, code: &str) -> bool {
     body.declaration
         .annotations
         .iter()

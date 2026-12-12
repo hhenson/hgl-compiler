@@ -313,7 +313,7 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
             "owner {}: bridge back from {node:?}",
             owner.0
         );
-        let Some(used) = bridge.use_of(owner, node) else {
+        let Some(used) = bridge.use_of(store, owner, node) else {
             // A node a term was made at lowered to a use, but the owner's
             // own node and a clause that makes several terms (`for f
             // without key`).

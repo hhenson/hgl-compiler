@@ -14,7 +14,6 @@ use hgl_source::{FileId, Span};
 use super::anonymous::{Anonymous, ImmediateBindings};
 use super::arguments::{Slot, Takes};
 use super::children::ChildOrigin;
-use super::constants::generic_default;
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::env::InstanceArguments;
 use super::evals::{trace_input_type, trace_pack_type};
@@ -26,6 +25,7 @@ use super::inference::{
     pack_bounds, placed, type_pack,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role};
+use super::mixed::generic_default;
 use super::node::RefRead;
 use super::sizes;
 use super::{CapturedOutput, Fact, Typer};
@@ -2589,7 +2589,7 @@ impl<'a> Typer<'a> {
         let mut defaulted = Vec::new();
         for (index, generic) in signature.generics.iter().enumerate() {
             if matches!(generic.kind, GenericKind::Value(_))
-                && generic_default(declared.syntax.syntax_node(), generic).is_some()
+                && generic_default(self.env.program, declared, generic).is_some()
                 && !entries.iter().any(|(brace, name, _)| {
                     (*brace || !braces_only)
                         && name
@@ -3232,5 +3232,15 @@ mod tests {
         // `pick(quantity)` and `accept(v)` each re-probe once when `quantity`
         // flips from `Value` (probe) to `Connection` (commit, changing `v: i64 -> str`).
         assert_eq!((roots, probes), (1, 5));
+    }
+}
+
+impl Typer<'_> {
+    /// Keep recovery of unread operands with the call reader until C2.
+    pub(super) fn unread_application(&mut self, call: super::Written<'_>) -> (ExprKind, Type) {
+        let Some(list) = child(self.written_node(call.site()), SyntaxKind::ArgList) else {
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        self.unread_call(&list)
     }
 }

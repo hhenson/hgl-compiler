@@ -157,11 +157,18 @@ impl Projected<'_> {
     }
 }
 
+/// UNIT-7: a default reads only its own annotations and applications,
+/// with the enclosing owner's bindings.
+pub(super) enum Projection<'a> {
+    Body(OwnerId),
+    Default(super::Written<'a>),
+}
+
 /// Project only this owner's lexical records, in the table's original order.
 pub(super) fn project_instance<'a>(
     program: &'a Program,
     module: usize,
-    id: OwnerId,
+    scope: Projection<'_>,
     map: &[(Location, &Argument)],
     pack_types: &PackTypes,
     branches: &[Span],
@@ -169,6 +176,10 @@ pub(super) fn project_instance<'a>(
 ) -> Projected<'a> {
     let owner = &program.modules[module];
     let store = &program.typing_tree().store;
+    let id = match scope {
+        Projection::Body(id) => id,
+        Projection::Default(value) => value.owner,
+    };
     let body = store.owner(id);
     let file = store.files[body.key.file as usize].file;
     let at = Location::new(file, body.origin(body.at).span);
@@ -183,8 +194,13 @@ pub(super) fn project_instance<'a>(
         .iter()
         .map(|&(at, index)| (at, &owner.uses[index].binding))
         .collect();
+    let region = match scope {
+        Projection::Body(_) => at,
+        Projection::Default(value) => value.at(),
+    };
     let absent: Vec<_> = map
         .iter()
+        .filter(|_| matches!(scope, Projection::Body(_)))
         .filter_map(|(at, argument)| matches!(argument, Argument::NoResult).then_some(*at))
         .collect();
     let needs_absent_type = |ty: &Type| {
@@ -207,7 +223,7 @@ pub(super) fn project_instance<'a>(
         project(ty)
     };
     let mut absent_type_uses = HashMap::new();
-    let projected: Vec<_> = sites_in(&sites.written, at)
+    let projected: Vec<_> = sites_in(&sites.written, region)
         .iter()
         .map(|&(key, index)| {
             let written = &owner.written[index];
@@ -217,7 +233,7 @@ pub(super) fn project_instance<'a>(
             (key, project_written(key, written.at, &written.ty))
         })
         .collect();
-    let projected_calls: Vec<_> = sites_in(&sites.calls, at)
+    let projected_calls: Vec<_> = sites_in(&sites.calls, region)
         .iter()
         .map(|&(at_key, index)| {
             let call = &owner.call_arguments[index];
@@ -260,4 +276,51 @@ pub(super) fn project_instance<'a>(
         absent_type_uses,
         guarded_pack_faults,
     }
+}
+
+/// TYPE-5: project only the field's own annotations and calls. A nested
+/// default can still consult the enclosing module's other lexical entries.
+pub(super) fn field_default<R>(
+    owner: &Module,
+    initialized: super::Written<'_>,
+    map: &[(Location, &Argument)],
+    read: impl FnOnce(Tables<'_>) -> R,
+) -> R {
+    let (bindings, mut written, mut calls) = tables(owner);
+    let span = initialized.span();
+    let within =
+        |(file, start)| file == initialized.at().file && (span.start..span.end).contains(&start);
+    // A written type or call argument in the expression can refer to
+    // the struct's generic parameters, just as its local values can.
+    let types: Vec<_> = written
+        .iter()
+        .filter(|&(&at, _)| within(at))
+        .map(|(&at, ty)| (at, crate::declared::substitute_within(ty, map)))
+        .collect();
+    written.extend(types.iter().map(|(at, ty)| (*at, ty)));
+    let applied_calls: Vec<_> = calls
+        .iter()
+        .filter(|&(&at, _)| within(at))
+        .map(|(&at, call)| {
+            (
+                at,
+                CallArguments {
+                    at: call.at,
+                    arguments: call
+                        .arguments
+                        .iter()
+                        .map(|(at, argument)| (*at, crate::instance::placed(argument, map)))
+                        .collect(),
+                },
+            )
+        })
+        .collect();
+    calls.extend(applied_calls.iter().map(|(at, call)| (*at, call)));
+
+    read(Tables {
+        bindings: &bindings,
+        written: &written,
+        calls: &calls,
+        selecting: &RefCell::new(Vec::new()),
+    })
 }

@@ -777,7 +777,7 @@ impl<'a> Typer<'a> {
                         .given_constant(&argument.node, Some(ty))
                         .unwrap_or(ConstantValue::Unknown);
                     Argument::Constant(Constant {
-                        text: crate::values::constants::constant_text(&argument.node),
+                        text: crate::values::mixed::constant_text(&argument.node),
                         value,
                     })
                 }

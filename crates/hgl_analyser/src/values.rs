@@ -129,6 +129,8 @@ mod lifting;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
 mod mixed;
+mod written;
+use written::Written;
 mod modes;
 pub(crate) use members::has_dependent_index;
 // A node's body and a source's: hooks, headers, admission (FN-2, TIME-3).
@@ -638,7 +640,7 @@ pub(crate) fn reread_instance_body(
     let projected = tables::project_instance(
         program,
         module,
-        declared.typing_owner(),
+        tables::Projection::Body(declared.typing_owner()),
         map,
         &pack_types,
         &branches,

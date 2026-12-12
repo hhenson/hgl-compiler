@@ -1143,3 +1143,34 @@ impl Program {
         })
     }
 }
+
+impl<'a> Typer<'a> {
+    /// Remember TYPE-18 queries before a deferred constant is evaluated.
+    pub(super) fn constant_queries(&mut self, expr_at: Location) -> Option<super::Written<'a>> {
+        let node = if let Some(node) = self.node_at(expr_at) {
+            self.remember_type_queries_in(&node);
+            node
+        } else if let Some((_, _, node)) = find_node(self.env.program, expr_at) {
+            let mut queries = Vec::new();
+            outermost_type_queries(&node, &mut queries);
+            for query in &queries {
+                let query_at = Location::new(expr_at.file, query.span());
+                if self.constants.remembered_type(query_at).is_none() {
+                    let result = query_type_into(
+                        self.env.program,
+                        expr_at.file,
+                        query,
+                        Some(self.results.diagnostics),
+                    );
+                    let previous = self.constants.remember_type(query_at, result);
+                    self.type_query_locations.push((query_at, previous));
+                }
+            }
+            node
+        } else {
+            return None;
+        };
+        let (owner, _, used) = crate::syntax::use_of(self.env.program, expr_at.file, &node)?;
+        Some(self.env.program.operand_use(owner, used))
+    }
+}

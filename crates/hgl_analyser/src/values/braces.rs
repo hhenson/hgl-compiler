@@ -3,15 +3,16 @@
 
 use std::collections::HashMap;
 
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
+use super::Written;
+use crate::body::{terms::Aggregate, walk};
 
 use super::Typer;
 use super::candidates::Key;
-use super::expressions::takes_its_type;
+
 use super::fit::{not_null, open, whole};
 use crate::declared::{mentions, substitute_within};
 use crate::hir::{Expr, ExprKind, Node};
-use crate::syntax::{child, ungrouped};
+
 use crate::types::{Argument, Signature, Type};
 
 impl Typer<'_> {
@@ -22,7 +23,7 @@ impl Typer<'_> {
         &mut self,
         public: &Signature,
         known: &[Option<Argument>],
-        written: &[(Key, SyntaxNode, Option<Expr>)],
+        written: &[(&Key, Written<'_>, Option<&Expr>)],
     ) -> Vec<Option<Type>> {
         let targets: Vec<_> = written
             .iter()
@@ -30,7 +31,7 @@ impl Typer<'_> {
                 let slot = key.public_parameter(public)?;
                 (ready.is_none()
                     && public.parameters[slot].pack.is_none()
-                    && contains_braced_literal(node))
+                    && contains_braced_literal(*node))
                 .then_some(slot)
             })
             .collect();
@@ -51,12 +52,12 @@ impl Typer<'_> {
                 let actual = ready
                     .as_ref()
                     .map(|value| value.ty.clone())
-                    .unwrap_or_else(|| self.expression(node, Some(&Type::Unknown)).ty);
+                    .unwrap_or_else(|| self.expression_use(*node, Some(&Type::Unknown)).ty);
                 if self.results.diagnostics.len() == before && whole(&actual) && !open(&actual) {
                     sources[slot] = if ready.is_some() {
                         Some(actual)
                     } else {
-                        bracket_evidence(node, &public.parameters[slot].ty, &actual)
+                        bracket_evidence(*node, &public.parameters[slot].ty, &actual)
                     };
                 }
             }
@@ -89,19 +90,19 @@ impl Typer<'_> {
 
 /// TYPE-5 and EXPR-9: a brace literal can take its type from the operand
 /// position, including inside a sequence, tuple, or branch value.
-pub(super) fn contains_braced_literal(node: &SyntaxNode) -> bool {
-    contains_collection(node, |kind| {
-        matches!(kind, SyntaxKind::KeyedExpr | SyntaxKind::SetExpr)
-    })
+pub(super) fn contains_braced_literal(node: Written<'_>) -> bool {
+    contains_collection(node, Aggregate::Braces)
 }
 
 /// TYPE-5: only a known schema can turn the names in `{field: value}`
 /// into struct fields. A candidate may refine collection elements, but
 /// cannot change whether an enclosed keyed literal was a construction.
-pub(super) fn keeps_struct_fields(node: &SyntaxNode, public: &Expr, candidate: &Expr) -> bool {
-    let mut schemas: HashMap<_, _> = node
-        .descendants()
-        .filter(|part| part.kind() == SyntaxKind::KeyedExpr)
+pub(super) fn keeps_struct_fields(node: Written<'_>, public: &Expr, candidate: &Expr) -> bool {
+    let mut schemas: HashMap<_, _> = walk::written(node.body(), [node.used])
+        .into_iter()
+        .filter_map(|part| node.body().use_at(part.site))
+        .map(|part| node.to(part))
+        .filter(|part| part.keyed())
         .map(|part| (part.span(), None))
         .collect();
     if schemas.is_empty() {
@@ -128,34 +129,36 @@ pub(super) fn keeps_struct_fields(node: &SyntaxNode, public: &Expr, candidate: &
 
 /// A bracket literal in a contextual position does not determine its own
 /// collection type independently of candidate matching (EXPR-9).
-fn contains_bracket_literal(node: &SyntaxNode) -> bool {
-    contains_collection(node, |kind| kind == SyntaxKind::SequenceExpr)
+fn contains_bracket_literal(node: Written<'_>) -> bool {
+    contains_collection(node, Aggregate::Sequence)
 }
 
 /// Sibling evidence for TYPE-5. A shared bracket acquires its outer kind
 /// from a declared parameter, or can still be a list or a set under GEN-5.
-fn bracket_evidence(node: &SyntaxNode, pattern: &Type, actual: &Type) -> Option<Type> {
+fn bracket_evidence(node: Written<'_>, pattern: &Type, actual: &Type) -> Option<Type> {
     if !contains_bracket_literal(node) {
         return Some(actual.clone());
     }
-    let node = ungrouped(node.clone());
+    let node = node.ungrouped();
     match (
-        node.kind(),
+        node.aggregate(),
         not_null(Some(pattern))?,
         not_null(Some(actual))?,
     ) {
         (
-            SyntaxKind::SequenceExpr | SyntaxKind::SetExpr,
+            Some(Aggregate::Sequence | Aggregate::Braces),
             pattern @ (Type::List { element, .. } | Type::Set(element)),
             Type::List {
                 element: actual, ..
             }
             | Type::Set(actual),
         ) => {
-            if node.kind() == SyntaxKind::SetExpr && !matches!(pattern, Type::Set(_)) {
+            if node.keyed()
+                || node.aggregate() == Some(Aggregate::Braces) && !matches!(pattern, Type::Set(_))
+            {
                 return None;
             }
-            let read = common_evidence(node.children(), element, actual)?;
+            let read = common_evidence(node.entries(), element, actual)?;
             match pattern {
                 Type::Set(_) => Some(Type::Set(Box::new(read))),
                 Type::List { size, .. } => Some(Type::List {
@@ -166,16 +169,19 @@ fn bracket_evidence(node: &SyntaxNode, pattern: &Type, actual: &Type) -> Option<
             }
         }
         (
-            SyntaxKind::KeyedExpr | SyntaxKind::SequenceExpr,
+            Some(Aggregate::Sequence | Aggregate::Braces),
             Type::Dict { key, value },
             Type::Dict {
                 key: actual_key,
                 value: actual_value,
             },
         ) => {
+            if node.aggregate() == Some(Aggregate::Braces) && !node.keyed() {
+                return None;
+            }
             let column = |which| {
-                node.children()
-                    .filter_map(move |pair| pair.children().nth(which))
+                node.entries()
+                    .filter_map(move |pair| pair.entries().nth(which))
             };
             let k = common_evidence(column(0), key, actual_key)?;
             let v = common_evidence(column(1), value, actual_value)?;
@@ -184,62 +190,42 @@ fn bracket_evidence(node: &SyntaxNode, pattern: &Type, actual: &Type) -> Option<
                 value: Box::new(v),
             })
         }
-        (
-            SyntaxKind::TupleExpr | SyntaxKind::SequencePair,
-            Type::Tuple(written),
-            Type::Tuple(elements),
-        ) if written.len() == elements.len() => Some(Type::Tuple(
-            node.children()
-                .zip(written)
-                .zip(elements)
-                .map(|((entry, pattern), actual)| bracket_evidence(&entry, pattern, actual))
-                .collect::<Option<_>>()?,
-        )),
+        (Some(Aggregate::Product), Type::Tuple(written), Type::Tuple(elements))
+            if written.len() == elements.len() =>
+        {
+            Some(Type::Tuple(
+                node.entries()
+                    .zip(written)
+                    .zip(elements)
+                    .map(|((entry, pattern), actual)| bracket_evidence(entry, pattern, actual))
+                    .collect::<Option<_>>()?,
+            ))
+        }
         _ => None,
     }
 }
 
 /// All occurrences of a shared element or column must give the same reading.
-fn common_evidence(
-    entries: impl Iterator<Item = SyntaxNode>,
+fn common_evidence<'a>(
+    entries: impl Iterator<Item = Written<'a>>,
     pattern: &Type,
     actual: &Type,
 ) -> Option<Type> {
-    let mut entries = entries.map(|entry| bracket_evidence(&entry, pattern, actual));
+    let mut entries = entries.map(|entry| bracket_evidence(entry, pattern, actual));
     let first = entries.next().unwrap_or_else(|| Some(actual.clone()))?;
     entries
         .all(|entry| entry.as_ref() == Some(&first))
         .then_some(first)
 }
 
-fn contains_collection(node: &SyntaxNode, sought: fn(SyntaxKind) -> bool) -> bool {
-    let node = ungrouped(node.clone());
-    match node.kind() {
-        kind if sought(kind) => true,
-        SyntaxKind::KeyedExpr
-        | SyntaxKind::SetExpr
-        | SyntaxKind::TupleExpr
-        | SyntaxKind::SequenceExpr
-        | SyntaxKind::SequencePair => node
-            .children()
-            .any(|part| contains_collection(&part, sought)),
-        // The comprehension entry inherits the list element's context.
-        SyntaxKind::ListComprehension => node
-            .children()
-            .nth(1)
-            .is_some_and(|entry| contains_collection(&entry, sought)),
-        // ERR-2: only the payload inherits the selected result side.
-        SyntaxKind::CallExpr if takes_its_type(&node) => child(&node, SyntaxKind::ArgList)
-            .is_some_and(|list| match super::calls::arguments_of(&list).as_slice() {
-                [(None, payload)] => contains_collection(payload, sought),
-                _ => false,
-            }),
-        SyntaxKind::IfExpr => node
-            .children()
-            .skip(1)
-            .any(|branch| contains_collection(&branch, sought)),
-        SyntaxKind::Block => super::control::value_of_branch(&node)
-            .is_some_and(|value| contains_collection(&value, sought)),
-        _ => false,
+fn contains_collection(node: Written<'_>, sought: Aggregate) -> bool {
+    let node = node.ungrouped();
+    if let Some(kind) = node.aggregate() {
+        return kind == sought || node.entries().any(|part| contains_collection(part, sought));
     }
+    node.tagged_payload()
+        .is_some_and(|(_, payload)| contains_collection(payload, sought))
+        || node
+            .contextual_values()
+            .any(|value| contains_collection(value, sought))
 }
