@@ -438,6 +438,8 @@ pub(crate) struct Origin {
     /// `(e)`, the expression of an expression statement, the type of a
     /// `-> T`.
     pub(crate) wrapped: Option<OriginId>,
+    /// EXPR-2: the argument list of an application, including an empty list.
+    pub(crate) arguments: Option<OriginId>,
     /// A call wrote a braced configuration, including an empty one the
     /// parser rejected (EXPR-10).
     pub(crate) has_configuration: bool,

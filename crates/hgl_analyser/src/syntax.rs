@@ -115,41 +115,6 @@ pub(crate) fn name_token(node: &SyntaxNode) -> Option<SyntaxToken> {
     }
 }
 
-/// The two bare names of a pack member in either parser representation (GEN-17).
-pub(crate) fn pack_member_names(node: &SyntaxNode) -> Option<(SyntaxToken, SyntaxToken)> {
-    if node.kind() == SyntaxKind::PackMemberType {
-        let mut identifiers = tokens(node).filter(|token| token.kind() == SyntaxKind::Ident);
-        return Some((identifiers.next()?, identifiers.next()?));
-    }
-    let mut operands = node.children();
-    let bare_name = |operand: SyntaxNode| {
-        if operand.kind() == SyntaxKind::NameExpr && operand.children().next().is_none() {
-            name_token(&operand)
-        } else {
-            None
-        }
-    };
-    Some((bare_name(operands.next()?)?, bare_name(operands.next()?)?))
-}
-
-/// The call of the pack key form `arg_keys(Ps)`, before checking its argument (GEN-17).
-pub(crate) fn is_arg_keys_call(node: &SyntaxNode) -> bool {
-    node.kind() == SyntaxKind::CallExpr
-        && node.children().next().is_some_and(|callee| {
-            callee.kind() == SyntaxKind::NameExpr
-                && tokens(&callee)
-                    .next()
-                    .is_some_and(|name| name.text() == "arg_keys")
-        })
-}
-
-/// The first enclosing node that does more than group this expression (EXPR-1).
-pub(crate) fn parent_outside_grouping(node: &SyntaxNode) -> Option<SyntaxNode> {
-    node.ancestors()
-        .skip(1)
-        .find(|parent| parent.kind() != SyntaxKind::ParenExpr)
-}
-
 /// What `node` is with the parentheses around it taken off. EXPR-1:
 /// "parentheses group", so `((a))` is `a`.
 pub(crate) fn ungrouped(mut node: SyntaxNode) -> SyntaxNode {
@@ -242,15 +207,6 @@ pub(crate) fn written_use<'p>(
     Some((owner, tree.store.owner(owner), used))
 }
 
-/// [`crate::laws::predicate`] of the use `node` lowered to.
-pub(crate) fn law_predicate(
-    program: &crate::Program,
-    node: &SyntaxNode,
-) -> Option<(crate::laws::Law, String)> {
-    let (_, body, used) = written_use(program, node)?;
-    crate::laws::predicate(body, used)
-}
-
 /// [`crate::laws::query`] of the use `node` lowered to, written in a
 /// declaration of `module`.
 pub(crate) fn law_query(
@@ -260,17 +216,6 @@ pub(crate) fn law_query(
 ) -> Option<(crate::laws::Law, String)> {
     let (owner, body, used) = written_use(program, node)?;
     crate::laws::query(module, (owner, body), used)
-}
-
-/// [`crate::laws::default_parameter`] of the use the generic default
-/// `node` lowered to.
-pub(crate) fn law_default_parameter(
-    program: &crate::Program,
-    signature: &crate::types::Signature,
-    node: &SyntaxNode,
-) -> Option<usize> {
-    let (_, body, used) = written_use(program, node)?;
-    crate::laws::default_parameter(signature, body, used)
 }
 
 // ---- The constant reader, for the readers of the parser's tree ----

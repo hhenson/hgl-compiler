@@ -73,6 +73,23 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/attribute_reads.rs",
     "values/children.rs",
     "values/candidates/sequence_readings.rs",
+    // Slice 5 (#1441), C2: calls.
+    "values/calls.rs",
+    "values/arguments.rs",
+    "values/function_arguments.rs",
+    "values/candidates.rs",
+    "values/readings.rs",
+    "values/candidate_contracts.rs",
+    "values/candidate_contracts/ties.rs",
+    "values/inference.rs",
+    "values/forwarded_packs.rs",
+    "values/dependent_packs.rs",
+    "values/format_calls.rs",
+    "values/law_calls.rs",
+    "values/type_queries.rs",
+    "values/instantiations.rs",
+    "values/call_checks.rs",
+    "values/operands.rs",
 ];
 
 /// The `WrittenForm::` reads of each converted file's code, counted by
@@ -127,6 +144,23 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/attribute_reads.rs", 0),
     ("values/children.rs", 0),
     ("values/candidates/sequence_readings.rs", 0),
+    // Slice 5 (#1441), C2: calls.
+    ("values/calls.rs", 0),
+    ("values/arguments.rs", 0),
+    ("values/function_arguments.rs", 0),
+    ("values/candidates.rs", 0),
+    ("values/readings.rs", 0),
+    ("values/candidate_contracts.rs", 0),
+    ("values/candidate_contracts/ties.rs", 0),
+    ("values/inference.rs", 0),
+    ("values/forwarded_packs.rs", 1),
+    ("values/dependent_packs.rs", 0),
+    ("values/format_calls.rs", 0),
+    ("values/law_calls.rs", 0),
+    ("values/type_queries.rs", 0),
+    ("values/instantiations.rs", 0),
+    ("values/call_checks.rs", 0),
+    ("values/operands.rs", 0),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.

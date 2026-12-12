@@ -2,10 +2,11 @@
 //! field of a struct, and the construction of a struct (EXPR-2, TYPE-3,
 //! TYPE-5). Part of the typing pass ([`super`]).
 
+use crate::body::TokenSite;
+use crate::values::SourceUse;
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::Span;
 
 use super::Typer;
@@ -16,7 +17,6 @@ use super::inference::{Inferred, Places, fixed, infer, mentions, placed};
 use crate::declared::is_optional;
 use crate::hir::{self, EndpointOperation, Expr, ExprKind, Value};
 use crate::program::DeclarationKind;
-use crate::syntax::{child, has_token, name_token, tokens};
 use crate::types::{Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, Type};
 use crate::{RESULT_FORMS, codes, error};
 
@@ -25,33 +25,31 @@ impl<'a> Typer<'a> {
     /// with its arguments written.
     pub(super) fn typed_constructor(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: Option<&Type>,
     ) -> (ExprKind, Type) {
-        let (Some(name), Some((owner, used)), Some(list)) = (
-            name_token(node),
-            self.use_in_read(node),
-            child(node, SyntaxKind::ArgList),
-        ) else {
+        let (Some(name), Some(_)) = (node.name(), node.list_site()) else {
             return (ExprKind::Unread, Type::Unknown);
         };
+        let (owner, used) = (node.owner, node.used);
+        let list = node.construction();
         // ERR-2: `ok` and `err` each take "no generic argument", and
         // no other result form has one to take. The form is read as it
         // would be without them.
-        if child(node, SyntaxKind::QualifiedName).is_none() && RESULT_FORMS.contains(&name.text()) {
+        if !node.qualified() && RESULT_FORMS.contains(&name.text.as_ref()) {
             self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_COUNT,
-                    Location::new(self.env.file, name.span()),
-                    format!("`{}` takes no generic argument", name.text()),
+                    Location::new(self.env.file, name.span),
+                    format!("`{}` takes no generic argument", name.text.as_ref()),
                     "ERR-2",
                 )
                 .with_note("a result's types come from the `result<T, E>` its place expects"),
             );
             if let Some(form) = self.result_form(
-                &crate::body::TokenSite::of(&name),
-                self.operand_node(node),
+                &name,
+                self.env.program.operand_use(list.owner, list.used),
                 expected,
                 ExpressionFit::Value,
             ) {
@@ -88,14 +86,14 @@ impl<'a> Typer<'a> {
                 // without one, and is held to the same rules; so is one
                 // named through an alias of core, `c::valid<i64>(a)`.
                 if self.modes.hook.is_some()
-                    && let Some(operation) = EndpointOperation::language_form(name.text())
-                    && self.is_the_languages(&name)
+                    && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
+                    && self.language_name(node)
                 {
-                    let read = self.endpoint(operation, &name, &list);
+                    let read = self.invoke_endpoint(operation, &name, &list);
                     if operation == EndpointOperation::Scheduled {
-                        self.scheduled_generics(node, &name);
+                        self.scheduled_inputs(node, &name);
                     } else {
-                        self.endpoint_generics(&name, generics, &read.0);
+                        self.endpoint_inputs(node, &name, generics, &read.0);
                     }
                     return read;
                 }
@@ -103,15 +101,15 @@ impl<'a> Typer<'a> {
                 // judged as `scheduled()` is there (`call_read`), and
                 // takes no generic argument.
                 if self.modes.hook.is_none()
-                    && EndpointOperation::language_form(name.text())
+                    && EndpointOperation::language_form(name.text.as_ref())
                         == Some(EndpointOperation::Scheduled)
-                    && self.is_the_languages(&name)
+                    && self.language_name(node)
                 {
-                    self.scheduled_outside_hooks(self.at(node));
-                    self.scheduled_generics(node, &name);
+                    self.scheduled_outside_hooks(node.at());
+                    self.scheduled_inputs(node, &name);
                     return self.unread_call(&list);
                 }
-                match (generics, self.declarations(&name)) {
+                match (generics, self.named_declarations(node)) {
                     (Some(generics), Some(found)) => {
                         self.call_named(&name, &list, found, expected, Some(generics))
                     }
@@ -128,8 +126,8 @@ impl<'a> Typer<'a> {
     /// data." TYPE-3: "abstract values are not constructible."
     pub(super) fn construct(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         module: usize,
         declaration: usize,
         given: Option<Vec<Argument>>,
@@ -141,15 +139,21 @@ impl<'a> Typer<'a> {
             return self.unread_call(list);
         };
         let before = self.results.diagnostics.len();
-        if has_token(declared.syntax.syntax_node(), SyntaxKind::KwAbstract) {
+        if program
+            .typing_tree()
+            .store
+            .owner(declared.typing_owner())
+            .declaration
+            .abstract_struct
+        {
             self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::STRUCT_ABSTRACT,
-                    if list.kind() == SyntaxKind::KeyedExpr {
-                        self.at(list)
+                    if list.view().keyed() {
+                        list.list_at()
                     } else {
-                        Location::new(self.env.file, name.span())
+                        Location::new(self.env.file, name.span)
                     },
                     format!(
                         "`{}` is an abstract struct and is not constructed",
@@ -286,10 +290,10 @@ impl<'a> Typer<'a> {
         } = &ty
             && self.results.diagnostics.len() == before
         {
-            let at = if list.kind() == SyntaxKind::KeyedExpr {
-                self.at(list)
+            let at = if list.view().keyed() {
+                list.list_at()
             } else {
-                Location::new(self.env.file, Span::new(name.span().start, list.span().end))
+                Location::new(self.env.file, Span::new(name.span.start, list.span().end))
             };
             if inferring
                 && crate::key_types::check_struct_application(
@@ -418,8 +422,8 @@ impl<'a> Typer<'a> {
     /// Their values are not read here.
     pub(super) fn assign(
         &mut self,
-        callee: &SyntaxToken,
-        list: &SyntaxNode,
+        callee: &TokenSite,
+        list: &SourceUse,
         slots: &[Slot],
         takes: Takes,
         aside: &[&str],
@@ -431,18 +435,18 @@ impl<'a> Typer<'a> {
     /// as well as names. Their callback slots are settled separately (FN-8).
     pub(super) fn assign_dependent(
         &mut self,
-        callee: &SyntaxToken,
-        list: &SyntaxNode,
+        callee: &TokenSite,
+        list: &SourceUse,
         slots: &[Slot],
         takes: Takes,
         aside: &[&str],
         dependent: Option<usize>,
     ) -> Vec<Assigned> {
         let what = takes.noun();
-        let callee_at = if list.kind() == SyntaxKind::KeyedExpr {
-            self.at(list)
+        let callee_at = if list.view().keyed() {
+            list.list_at()
         } else {
-            Location::new(self.env.file, callee.span())
+            Location::new(self.env.file, callee.span)
         };
         let pack = |kind| {
             let mut matches = slots
@@ -502,11 +506,14 @@ impl<'a> Typer<'a> {
             )
         });
         for (brace, name, value, forwarded) in written.chain(expanded) {
-            let at = self.at(&value);
-            let name_text = name.as_ref().map(SyntaxToken::text).or(match &forwarded {
-                Some((hir::PackKey::Name(name), ..)) => Some(name.as_str()),
-                _ => None,
-            });
+            let at = value.at();
+            let name_text = name
+                .as_ref()
+                .map(|token| token.text.as_ref())
+                .or(match &forwarded {
+                    Some((hir::PackKey::Name(name), ..)) => Some(name.as_str()),
+                    _ => None,
+                });
             let slot = match name_text {
                 // TYPE-5: "it takes no positional argument."
                 None if takes == Takes::Fields => {
@@ -517,7 +524,7 @@ impl<'a> Typer<'a> {
                         at,
                         format!(
                             "a struct's fields are given by name: `{}(field: value)`",
-                            callee.text()
+                            callee.text.as_ref()
                         ),
                         "TYPE-5",
                     ));
@@ -548,7 +555,7 @@ impl<'a> Typer<'a> {
                             at,
                             format!(
                                 "`{}` has {fixed} {what}{}, and this is one more",
-                                callee.text(),
+                                callee.text.as_ref(),
                                 if fixed == 1 { "" } else { "s" }
                             ),
                             "EXPR-2",
@@ -560,7 +567,7 @@ impl<'a> Typer<'a> {
                     named_seen |= !brace && forwarded.is_none();
                     let name_at = name
                         .as_ref()
-                        .map_or(at, |name| Location::new(self.env.file, name.span()));
+                        .map_or(at, |name| Location::new(self.env.file, name.span));
                     let found = slots
                         .iter()
                         .position(|slot| slot.pack.is_none() && slot.name == text);
@@ -619,7 +626,7 @@ impl<'a> Typer<'a> {
                                 Category::Name,
                                 codes::ARGUMENT_UNKNOWN,
                                 name_at,
-                                format!("`{}` has no {what} `{text}`", callee.text()),
+                                format!("`{}` has no {what} `{text}`", callee.text.as_ref()),
                                 if configuration { "FN-18" } else { "EXPR-2" },
                             ));
                             None
@@ -631,10 +638,7 @@ impl<'a> Typer<'a> {
                 filled[index] = true;
                 slots[index].pack.map(|kind| {
                     let site = name.as_ref().map_or(at, |name| {
-                        Location::new(
-                            self.env.file,
-                            Span::new(name.span().start, value.span().end),
-                        )
+                        Location::new(self.env.file, Span::new(name.span.start, value.span().end))
                     });
                     capture_key(&mut pack_locations[index], kind, name_text, site)
                 })
@@ -650,14 +654,10 @@ impl<'a> Typer<'a> {
                         self.pack_input_read(
                             input,
                             Some(key.clone()),
-                            self.operand_node(&value),
+                            value.view(),
                             super::children::read_whole_all_valid(&entry.ty),
                         );
-                        self.signal_read(
-                            input,
-                            entry.at,
-                            Some((&entry.ty, &value.text().to_string())),
-                        );
+                        self.signal_read(input, entry.at, Some((&entry.ty, value.text())));
                     }
                     entry
                 };
@@ -681,13 +681,13 @@ impl<'a> Typer<'a> {
                 let missing = if slot.name.is_empty() {
                     format!(
                         "`{}` needs an argument at position {}",
-                        callee.text(),
+                        callee.text.as_ref(),
                         index + 1
                     )
                 } else {
                     format!(
                         "`{}` is given no `{}`, a {what} with no default",
-                        callee.text(),
+                        callee.text.as_ref(),
                         slot.name
                     )
                 };
@@ -720,7 +720,7 @@ impl<'a> Typer<'a> {
     /// including when its original argument was a literal.
     pub(super) fn report_forwarded_generic_value(
         &mut self,
-        callee: &SyntaxToken,
+        callee: &TokenSite,
         name: &str,
         at: Location,
     ) {
@@ -730,7 +730,7 @@ impl<'a> Typer<'a> {
             at,
             format!(
                 "a forwarded pack entry is a runtime value, but the generic value parameter `{name}` of `{}` needs a compile-time constant",
-                callee.text()
+                callee.text.as_ref()
             ),
             "GEN-8",
         ));
@@ -740,7 +740,7 @@ impl<'a> Typer<'a> {
     /// argument, or the closing parenthesis if the pack has too few.
     pub(super) fn check_pack_count(
         &mut self,
-        list: &SyntaxNode,
+        list: &SourceUse,
         name: &str,
         (minimum, maximum): (u64, Option<u64>),
         given: &[Location],
@@ -751,11 +751,18 @@ impl<'a> Typer<'a> {
         {
             given[maximum as usize]
         } else if count < minimum {
-            tokens(list)
-                .find(|token| token.kind() == SyntaxKind::RParen)
+            list.list_site()
+                .and_then(|site| {
+                    list.store
+                        .origin(site)
+                        .tokens
+                        .iter()
+                        .map(|(_, token)| token)
+                        .find(|token| token.text.as_ref() == ")")
+                })
                 .map_or_else(
-                    || self.at(list),
-                    |token| Location::new(self.env.file, token.span()),
+                    || list.list_at(),
+                    |token| Location::new(self.env.file, token.span),
                 )
         } else {
             return;
@@ -799,8 +806,8 @@ impl<'a> Typer<'a> {
     /// value, which is of the slot's type.
     pub(super) fn bind(
         &mut self,
-        callee: &SyntaxToken,
-        list: &SyntaxNode,
+        callee: &TokenSite,
+        list: &SourceUse,
         slots: &[Slot],
         takes: Takes,
     ) -> Vec<hir::Argument> {
@@ -850,7 +857,7 @@ impl<'a> Typer<'a> {
     pub(super) fn argument(
         &mut self,
         parameter: Option<usize>,
-        node: &SyntaxNode,
+        node: &SourceUse,
         slot: Option<(&Slot, bool)>,
         takes: Takes,
     ) -> hir::Argument {
@@ -868,8 +875,8 @@ impl<'a> Typer<'a> {
                     ty: Type::Unknown, ..
                 },
                 _,
-            )) if self.function_name(node).is_some() => self.unknown_operand(node),
-            None => self.unknown_operand(node),
+            )) if self.named_function(node).is_some() => self.unknown_input(node),
+            None => self.unknown_input(node),
             Some((slot, traced)) => {
                 let value = if takes == Takes::Fields && is_atomic_field(&slot.ty) {
                     let ordinary = field_value_type(&slot.ty);
@@ -882,26 +889,23 @@ impl<'a> Typer<'a> {
                     if self.modes.graph
                         && !self.env.testing()
                         && self.modes.hook.is_none()
-                        && matches!(
-                            crate::syntax::ungrouped(node.clone()).kind(),
-                            SyntaxKind::Block | SyntaxKind::IfExpr
-                        )
+                        && (node.block() || node.conditional())
                         && self.may_reread()
                     {
                         let mark = self.mark();
                         let reported = self.results.diagnostics.len();
-                        let candidate = self.expression(node, Some(&slot.ty));
+                        let candidate = self.read_source(node, Some(&slot.ty));
                         if self.results.diagnostics.len() == reported && self.composes(&candidate) {
                             candidate
                         } else {
                             self.take_back(mark, false);
-                            self.expression(node, Some(&ordinary))
+                            self.read_source(node, Some(&ordinary))
                         }
                     } else {
-                        self.expression(node, Some(&ordinary))
+                        self.read_source(node, Some(&ordinary))
                     }
                 } else {
-                    self.expression(node, Some(&slot.ty))
+                    self.read_source(node, Some(&slot.ty))
                 };
                 self.fit_argument(value, slot, traced, takes)
             }
@@ -1035,9 +1039,9 @@ pub(super) struct Assigned {
     /// The position and key within the capture when the slot is a pack.
     pub(super) pack: Option<(usize, hir::PackKey)>,
     /// Its source name, where it has one.
-    pub(super) name: Option<SyntaxToken>,
+    pub(super) name: Option<TokenSite>,
     /// The value written by the call.
-    pub(super) value: SyntaxNode,
+    pub(super) value: SourceUse,
     /// The source key and typed read for an entry supplied by a spread.
     pub(super) forwarded: Option<(hir::PackKey, Expr)>,
 }
@@ -1047,7 +1051,7 @@ impl Assigned {
     pub(super) fn name_text(&self) -> Option<&str> {
         self.name
             .as_ref()
-            .map(SyntaxToken::text)
+            .map(|token| token.text.as_ref())
             .or_else(|| match &self.forwarded {
                 Some((hir::PackKey::Name(name), _)) => Some(name),
                 _ => None,

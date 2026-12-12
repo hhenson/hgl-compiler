@@ -50,10 +50,10 @@ pub(super) fn build(files: &[ParsedFile]) -> Built {
     } = builder;
     bridge.owner_nodes = owner_nodes;
     Built {
-        store: BodyStore {
+        store: Arc::new(BodyStore {
             files: headers,
             owners,
-        },
+        }),
         bridge,
     }
 }
@@ -251,6 +251,12 @@ impl Builder {
                             }))
                         }
                     };
+                    // EXPR-2: keep the list even when it has no inputs.
+                    if node.kind() == SyntaxKind::ArgList
+                        && let Some(parent) = stack.last()
+                    {
+                        self.origin_mut(parent.table, file, parent.origin).arguments = Some(id);
+                    }
                     let origin = Origin {
                         form,
                         span: node.span(),
@@ -266,6 +272,7 @@ impl Builder {
                         source_order: order,
                         wrapped: None,
                         has_configuration: false,
+                        arguments: None,
                         enclosing_scope,
                         written: true,
                     };
@@ -613,6 +620,7 @@ impl Lower<'_> {
             source_order: like.source_order,
             wrapped: None,
             has_configuration: false,
+            arguments: None,
             enclosing_scope: like.enclosing_scope,
             written: false,
         });

@@ -76,7 +76,7 @@ impl Typer<'_> {
                         .descendants()
                         .any(|node| {
                             node.kind() == SyntaxKind::CallExpr
-                                && super::calls::call_callee(&node).is_some_and(|callee| {
+                                && super::mixed::call_callee(&node).is_some_and(|callee| {
                                     ungrouped(callee).kind() == SyntaxKind::FnExpr
                                 })
                         })
@@ -338,7 +338,7 @@ impl Typer<'_> {
         expected: Option<&Type>,
         at: Location,
     ) -> (ExprKind, Type) {
-        if let Some(unread) = self.unread_pack_call(list) {
+        if let Some(unread) = self.unread_pack_call(&self.application(list)) {
             return unread;
         }
         let mut parameters = self.anonymous_parameters(function);
@@ -356,7 +356,12 @@ impl Typer<'_> {
                 listed: false,
             })
             .collect();
-        let arguments = self.bind(keyword, list, &slots, Takes::Parameters);
+        let arguments = self.bind(
+            &crate::body::TokenSite::of(keyword),
+            &self.application(list),
+            &slots,
+            Takes::Parameters,
+        );
         for argument in &arguments {
             if let Some(index) = argument.parameter {
                 parameters[index]

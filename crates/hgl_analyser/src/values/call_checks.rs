@@ -6,7 +6,6 @@
 //! the typing pass ([`super`]).
 
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::{HasSpan, SyntaxKind};
 
 use super::arguments::Takes;
 use super::evals::holds_trace;
@@ -253,19 +252,9 @@ impl<'a> Typer<'a> {
         // The expression as it is written: the innermost node of the
         // argument's span, and not the argument that holds it.
         let at = given.value.at;
-        let written = (at.file == self.env.file)
-            .then(|| {
-                self.env
-                    .declaration
-                    .syntax
-                    .syntax_node()
-                    .descendants()
-                    .filter(|node| node.span() == at.span)
-                    .last()
-            })
-            .flatten();
+        let written = self.source_at(at);
         let Some(ConstantValue::Duration(micros)) =
-            written.and_then(|node| self.read_constant(&node, Some(&duration)).ok())
+            written.and_then(|node| self.source_constant(&node, Some(&duration)).ok())
         else {
             return;
         };
@@ -698,9 +687,9 @@ impl<'a> Typer<'a> {
             // use. Its lexical binding still identifies that fixed base.
             !self.env.inputs.const_inputs.is_empty()
                 && self
-                    .syntax_of(read)
-                    .filter(|node| node.kind() == SyntaxKind::NameExpr)
-                    .and_then(|node| self.local_of(&node))
+                    .source_at(read.at)
+                    .filter(|node| node.is_name())
+                    .and_then(|node| self.source_local(&node))
                     .is_some_and(|local| {
                         self.env
                             .inputs

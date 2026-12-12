@@ -2,14 +2,17 @@
 //! (FN-19). Argument placement uses each entry's key and reads the input
 //! slot that holds it.
 
+use crate::body::{
+    Term,
+    terms::{CoreName, Head, Operand, Policy, Predicate, Primitive, Role},
+};
+use crate::values::{SourceUse, operands::ungrouped};
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
-use hgl_parser::ast::AstNode;
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::Typer;
-use super::requirements::{IndependentSourceBodies, called_or_referenced, pack_view};
+use super::requirements::{IndependentSourceBodies, called_or_referenced};
 use crate::constant::{Fault, Scope};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
@@ -17,10 +20,6 @@ use crate::hir::{
     PackInput, PackKey, Stmt, TypePackArgument, ValueCategory, needs_pack_inputs,
 };
 use crate::program::{Binding, LocalKind};
-use crate::syntax::{
-    child, has_token, is_arg_keys_call, is_pack_key_if, name_token, pack_key_branches,
-    pack_member_names, tokens, ungrouped,
-};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Parameter, Scalar, Type};
 use crate::{codes, error};
 
@@ -39,14 +38,12 @@ pub(crate) fn defer_pack_branch_reports(
         .map(|report| report.primary.file)
         .collect();
     let mut branches = HashMap::<_, Vec<_>>::new();
-    for file in program
-        .modules
-        .iter()
-        .flat_map(|module| &module.files)
-        .filter(|file| files.contains(&file.file))
-    {
-        let found: Vec<_> = pack_key_branches(file.syntax.syntax_node().syntax())
-            .map(|branch| branch.span())
+    let store = &program.typing_tree().store;
+    for file in store.files.iter().filter(|file| files.contains(&file.file)) {
+        let found: Vec<_> = file
+            .items
+            .iter()
+            .flat_map(|&owner| super::pack_key_branches(store, store.owner(owner)))
             .collect();
         if !found.is_empty() {
             branches.insert(file.file, found);
@@ -90,7 +87,7 @@ pub(super) struct ForwardedArgument {
     /// The node's temporal input pack when forwarding its entries wholesale.
     pub(super) input: Option<LocalId>,
     /// Where the spread's pack expression is written.
-    pub(super) source: SyntaxNode,
+    pub(super) source: SourceUse,
     /// The typed read of the entry in the enclosing instance.
     pub(super) value: Expr,
 }
@@ -108,15 +105,21 @@ pub(super) enum BoundPack {
 
 impl<'a> Typer<'a> {
     /// A concrete membership condition selects this arm's source reports.
-    pub(super) fn report_pack_branch(&mut self, branch: &SyntaxNode) {
+    pub(super) fn report_pack_branch(&mut self, branch: &SourceUse) {
         let file = self.env.file;
-        self.results
-            .record_pack_branches(branch.ancestors().filter_map(|arm| {
+        self.results.record_pack_branches(
+            std::iter::successors(Some(branch.clone()), SourceUse::parent).filter_map(|arm| {
                 let parent = arm.parent()?;
-                (is_pack_key_if(&parent) && parent.children().skip(1).any(|child| child == arm))
-                    .then(|| Location::new(file, arm.span()))
-            }));
-        if let Some(reports) = self.env.program.pack_branch_reports.get(&self.at(branch)) {
+                (parent.conditional()
+                    && parent.parts().next()?.predicate() == Some(Predicate::Membership)
+                    && parent
+                        .parts()
+                        .skip(1)
+                        .any(|child| child.used.term == arm.used.term))
+                .then(|| Location::new(file, arm.span()))
+            }),
+        );
+        if let Some(reports) = self.env.program.pack_branch_reports.get(&branch.at()) {
             for report in reports {
                 self.results.diagnostics.emit(report.clone());
             }
@@ -125,12 +128,12 @@ impl<'a> Typer<'a> {
 
     /// A form that does not implement pack forwarding must not discard
     /// the spread and emit a call using only its written arguments.
-    pub(super) fn unread_pack_call(&mut self, list: &SyntaxNode) -> Option<(ExprKind, Type)> {
+    pub(super) fn unread_pack_call(&mut self, list: &SourceUse) -> Option<(ExprKind, Type)> {
         let mut spreads = spread_operands(list).peekable();
         spreads.peek()?;
         let before = self.results.diagnostics.len();
         for spread in spreads.map(ungrouped) {
-            if spread.kind() == SyntaxKind::PackComprehension {
+            if spread.pack_comprehension() {
                 self.check_pack_comprehension(&spread);
             }
         }
@@ -144,7 +147,7 @@ impl<'a> Typer<'a> {
     /// pack's concrete argument types and keys are available (FN-19).
     pub(super) fn defer_pack_call(
         &mut self,
-        list: &SyntaxNode,
+        list: &SourceUse,
         result: Option<&Type>,
         expected: Option<&Type>,
     ) -> Option<(ExprKind, Type)> {
@@ -155,7 +158,7 @@ impl<'a> Typer<'a> {
     /// still supply the types for the arguments the call writes (FN-19).
     pub(super) fn defer_pack_call_with(
         &mut self,
-        list: &SyntaxNode,
+        list: &SourceUse,
         result: Option<&Type>,
         expected: Option<&Type>,
         read_written: impl FnOnce(&mut Self) -> ExprKind,
@@ -168,19 +171,19 @@ impl<'a> Typer<'a> {
         }
         let before = self.results.diagnostics.len();
         for spread in spreads {
-            let operand = ungrouped(spread.clone());
-            if operand.kind() == SyntaxKind::PackComprehension {
+            let operand = spread.ungrouped();
+            if operand.pack_comprehension() {
                 self.check_pack_comprehension(&operand);
                 continue;
             }
             let pack = self
-                .local_of(&operand)
+                .source_local(&operand)
                 .is_some_and(|local| self.names_pack(local));
             if !pack {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
-                    self.at(&spread),
+                    spread.at(),
                     "a spread argument needs a pack".to_string(),
                     "FN-19",
                 ));
@@ -218,53 +221,52 @@ impl<'a> Typer<'a> {
 
     /// Check the declaration-time shape and bindings of a pack comprehension.
     /// Its generic passes and their branch values stay unread (FN-19).
-    pub(super) fn check_pack_comprehension(&mut self, node: &SyntaxNode) {
+    pub(super) fn check_pack_comprehension(&mut self, node: &SourceUse) {
         self.check_pack_iterable(node);
-        let Some(entry) = node.children().nth(1) else {
+        let Some(entry) = node.parts().nth(1) else {
             return;
         };
-        self.check_pack_conditions(ungrouped(entry.clone()));
-        self.check_pack_entry(&entry);
+        self.check_pack_conditions(entry.ungrouped());
+        self.check_pack_entry(&entry, &mut HashSet::new());
     }
 
     /// FN-19: a `let` names an existing pack or holds each selected
     /// entry of a comprehension in its own local.
     pub(super) fn bind_let_pack(
         &mut self,
-        declaration: &SyntaxNode,
+        declaration: &SourceUse,
         statements: &mut Vec<Stmt>,
     ) -> bool {
-        if declaration.kind() != SyntaxKind::LocalDecl || !has_token(declaration, SyntaxKind::KwLet)
-        {
+        let Term::Bind { binder } = declaration.term() else {
+            return false;
+        };
+        if binder.policy != Policy::Let {
             return false;
         }
-        let Some(pack) = declaration
-            .children()
-            .find(|part| !crate::syntax::is_type(part.kind()))
-            .map(ungrouped)
+        let Some(pack) = binder
+            .default
+            .map(|value| declaration.to(value).ungrouped())
         else {
             return false;
         };
-        let source = if pack.kind() == SyntaxKind::NameExpr {
-            self.local_of(&pack).filter(|&local| self.names_pack(local))
+        let source = if pack.is_name() {
+            self.source_local(&pack)
+                .filter(|&local| self.names_pack(local))
         } else {
             None
         };
-        if source.is_none() && pack.kind() != SyntaxKind::PackComprehension {
+        if source.is_none() && !pack.pack_comprehension() {
             return false;
         }
-        let Some(name) = tokens(declaration).find(|token| token.kind() == SyntaxKind::Ident) else {
+        let Some(name) = &binder.name else {
             return false;
         };
-        let outer = self.begin_written_construct(declaration);
-        if let Some(annotation) = declaration
-            .children()
-            .find(|part| crate::syntax::is_type(part.kind()))
-        {
+        let outer = self.begin_construct(declaration.site());
+        if let Some(annotation) = binder.annotation.map(|used| declaration.to(used)) {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
-                self.at(&annotation),
+                annotation.at(),
                 "a pack binding does not take an ordinary value type".to_string(),
                 "FN-19",
             ));
@@ -274,8 +276,8 @@ impl<'a> Typer<'a> {
             None => self.computed_pack_binding(&pack, statements),
         };
         let local = self.declare(
-            name.text(),
-            Location::new(self.env.file, name.span()),
+            name.text.as_ref(),
+            Location::new(self.env.file, name.span),
             LocalKind::Let,
             Type::Unknown,
             true,
@@ -287,7 +289,7 @@ impl<'a> Typer<'a> {
 
     fn computed_pack_binding(
         &mut self,
-        comprehension: &SyntaxNode,
+        comprehension: &SourceUse,
         statements: &mut Vec<Stmt>,
     ) -> BoundPack {
         if self.computed_spread_ready(comprehension) {
@@ -321,7 +323,7 @@ impl<'a> Typer<'a> {
             statements.push(Stmt::Expr(Expr {
                 kind: ExprKind::DeferredPackRead,
                 ty: Type::Unknown,
-                at: self.at(comprehension),
+                at: comprehension.at(),
                 category: ValueCategory::Unsettled,
             }));
             BoundPack::Deferred
@@ -350,15 +352,15 @@ impl<'a> Typer<'a> {
 
     /// The FN-19 `total` example iterates a homogeneous positional parameter
     /// pack. Its concrete entries make the loop sequence in this instance.
-    pub(super) fn homogeneous_pack_iterable(&mut self, node: &SyntaxNode) -> Option<Expr> {
-        let pack = self.pack_origin(self.local_of(&ungrouped(node.clone()))?);
+    pub(super) fn homogeneous_pack_iterable(&mut self, node: &SourceUse) -> Option<Expr> {
+        let pack = self.pack_origin(self.source_local(&node.ungrouped())?);
         let parameter = self.parameter_pack(pack)?;
         if parameter.pack != Some(Pack::Positional)
             || super::inference::type_pack(parameter, &self.env.signature.generics).is_some()
         {
             return None;
         }
-        let at = self.at(node);
+        let at = node.at();
         let input = self.is_temporal_input(pack);
         let local_category = self.flow.locals[pack].category;
         let payload = |ty: &Type| {
@@ -393,7 +395,7 @@ impl<'a> Typer<'a> {
             .collect();
         if input && !entries.is_empty() {
             self.input_read(pack, at, super::children::read_whole_all_valid(&element));
-            self.signal_read(pack, at, Some((&element, &node.text().to_string())));
+            self.signal_read(pack, at, Some((&element, node.text())));
         }
         // CTRL-15: a graph composes a pass for each fitted entry. The
         // pack's membership is fixed before any of its connections tick.
@@ -414,56 +416,93 @@ impl<'a> Typer<'a> {
         })
     }
 
-    fn check_pack_entry(&mut self, node: &SyntaxNode) {
-        match node.kind() {
-            SyntaxKind::PackComprehension => return self.check_pack_comprehension(node),
-            SyntaxKind::PackKeyMembership => {
-                // GEN-17: these operands name a key and a type pack.
+    fn check_pack_entry(&mut self, node: &SourceUse, seen: &mut HashSet<crate::body::TermId>) {
+        // EXPR-15: a compound update shares the place it reads and writes.
+        if !seen.insert(node.used.term) {
+            return;
+        }
+        let node = &node.ungrouped();
+        match node.term() {
+            Term::Iterate { .. } if node.pack_comprehension() => {
+                return self.check_pack_comprehension(node);
+            }
+            Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(Predicate::Membership)),
+                ..
+            } => {
                 self.pack_key_membership(node);
                 return;
             }
-            SyntaxKind::IndexExpr if self.is_pack_member_type_argument(node) => return,
-            SyntaxKind::NameExpr => self.check_pack_entry_name(node),
-            SyntaxKind::AssignStmt => self.check_pack_key_assignment(node),
+            Term::Apply {
+                head: Head::Identity(CoreName::GetItem),
+                ..
+            } if self.is_pack_member_type_argument(node) => return,
+            // FN-19: only a value expression reads the pack. A name
+            // in an annotation or a generic type argument is a type.
+            Term::Ref(_)
+                if crate::body::walk::form(node.body(), node.used)
+                    == crate::body::WrittenForm::Name =>
+            {
+                self.check_pack_entry_name(node)
+            }
+            Term::Apply {
+                head: Head::Primitive(Primitive::Store),
+                ..
+            } => self.check_pack_key_assignment(node),
             _ => {}
         }
-        for part in node.children() {
-            self.check_pack_entry(&part);
+        for part in node.parts() {
+            self.check_pack_entry(&part, seen);
         }
     }
 
     /// GEN-17: the parser keeps a bare projection in generic arguments
     /// as an index until the base's binding tells whether it names a type.
-    fn is_pack_member_type_argument(&self, node: &SyntaxNode) -> bool {
-        node.parent()
-            .is_some_and(|parent| parent.kind() == SyntaxKind::GenericArgs)
-            && pack_member_names(node)
-                .and_then(|(pack, _)| self.env.bindings.get(&(self.env.file, pack.span().start)))
+    fn is_pack_member_type_argument(&self, node: &SourceUse) -> bool {
+        let bare = |slot| {
+            node.operand(slot)
+                .filter(|part| part.is_name() && !part.qualified())
+        };
+        node.parent().is_some_and(|parent| {
+            parent
+                .view()
+                .inputs()
+                .iter()
+                .any(|input| input.role == Role::Generic && input.value == node.used)
+        }) && bare(Operand::Key).is_some()
+            && bare(Operand::Base)
+                .and_then(|base| self.binding(&base))
                 .is_some_and(|binding| self.is_type_pack(binding))
     }
 
-    fn check_pack_iterable(&mut self, node: &SyntaxNode) {
-        let Some(iterable) = node.children().next().map(ungrouped) else {
+    fn check_pack_iterable(&mut self, node: &SourceUse) {
+        let Some(iterable) = node.parts().next().map(ungrouped) else {
             return;
         };
         // The resolver checks the required iterable syntax (FN-19).
-        if !is_arg_keys_call(&iterable) {
+        if !iterable.callee().is_some_and(|callee| {
+            callee.is_name()
+                && !callee.qualified()
+                && callee
+                    .name()
+                    .is_some_and(|name| name.text.as_ref() == "arg_keys")
+        }) {
             return;
         }
-        let operand = pack_view(iterable.clone()).filter(|(view, _)| {
-            view.text() == "arg_keys"
-                && iterable.children().count() == 2
-                && child(&iterable, SyntaxKind::ArgList)
-                    .and_then(|list| list.children().next())
-                    .is_some_and(|argument| !has_token(&argument, SyntaxKind::Colon))
-        });
-        if let Some((_, pack)) = operand {
+        if let Some(pack) = pack_operand(&iterable).filter(|_| {
+            !iterable.configured()
+                && iterable
+                    .view()
+                    .arguments()
+                    .next()
+                    .is_some_and(|(label, _)| label.is_none())
+        }) {
             self.check_key_pack(&pack);
         } else {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
-                self.at(&iterable),
+                iterable.at(),
                 "`arg_keys` takes a single type pack name".to_string(),
                 "GEN-17",
             ));
@@ -472,20 +511,20 @@ impl<'a> Typer<'a> {
 
     /// The pack's condition chain reads fixed values only (FN-19). A
     /// condition that depends on a pack pass stays symbolic here.
-    fn check_pack_conditions(&mut self, mut entry: SyntaxNode) {
-        while entry.kind() == SyntaxKind::IfExpr {
-            if let Some(condition) = entry.children().next()
+    fn check_pack_conditions(&mut self, mut entry: SourceUse) {
+        while entry.conditional() {
+            if let Some(condition) = entry.parts().next()
                 && self.reads_runtime_binding(&condition)
             {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
-                    self.at(&condition),
+                    condition.at(),
                     "a pack loop condition must be constant".to_string(),
                     "FN-19",
                 ));
             }
-            let Some(next) = child(&entry, SyntaxKind::IfExpr) else {
+            let Some(next) = entry.parts().find(SourceUse::conditional) else {
                 break;
             };
             entry = next;
@@ -494,26 +533,25 @@ impl<'a> Typer<'a> {
 
     /// Recognize a known runtime name through grouping or operators.
     /// Calls and per-key reads still need the selected pass to type them.
-    fn reads_runtime_binding(&self, expression: &SyntaxNode) -> bool {
-        match expression.kind() {
-            SyntaxKind::ParenExpr | SyntaxKind::UnaryExpr | SyntaxKind::BinaryExpr => expression
-                .children()
+    fn reads_runtime_binding(&self, expression: &SourceUse) -> bool {
+        let expression = expression.ungrouped();
+        match expression.term() {
+            Term::Apply {
+                head: Head::Identity(CoreName::Binary(_) | CoreName::Unary(_)),
+                ..
+            } => expression
+                .parts()
                 .any(|operand| self.reads_runtime_binding(&operand)),
-            SyntaxKind::NameExpr => self.is_runtime_guard_name(expression),
+            Term::Ref(_) => self.is_runtime_guard_name(&expression),
             _ => false,
         }
     }
 
-    fn is_runtime_guard_name(&self, expression: &SyntaxNode) -> bool {
-        let Some(name) = name_token(expression) else {
+    fn is_runtime_guard_name(&self, expression: &SourceUse) -> bool {
+        let Some(Binding::Local { kind, .. }) = self.binding(expression) else {
             return false;
         };
-        let Some(Binding::Local { kind, .. }) =
-            self.env.bindings.get(&(self.env.file, name.span().start))
-        else {
-            return false;
-        };
-        let local = self.local_of(expression);
+        let local = self.source_local(expression);
         match kind {
             LocalKind::Parameter => !local
                 .and_then(|local| self.env.signature.parameters.get(local))
@@ -534,53 +572,62 @@ impl<'a> Typer<'a> {
     }
 
     /// Names in a deferred entry still have the declaration's binding.
-    fn check_pack_entry_name(&mut self, node: &SyntaxNode) {
-        let Some(name) = name_token(node) else {
+    fn check_pack_entry_name(&mut self, node: &SourceUse) {
+        let Some(name) = node.name() else {
             return;
         };
-        if let Some(binding) = self.env.bindings.get(&(self.env.file, name.span().start))
+        if let Some(binding) = self.binding(node)
             && self.is_type_pack(binding)
         {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
-                self.at(node),
+                node.at(),
                 format!(
                     "`{}` is a type pack and cannot be read as a value",
-                    name.text()
+                    name.text.as_ref()
                 ),
                 "FN-19",
             ));
-        } else if let Some(local) = self.local_of(node) {
-            self.reject_function_value(local, self.at(node), Some(node));
+        } else if let Some(local) = self.source_local(node) {
+            self.reject_function_value(local, node.at(), Some(node));
         }
     }
 
     /// EXPR-3: an iteration binding is read-only before it has a key.
-    fn check_pack_key_assignment(&mut self, assignment: &SyntaxNode) {
-        let Some(mut place) = assignment.children().next().map(ungrouped) else {
+    fn check_pack_key_assignment(&mut self, assignment: &SourceUse) {
+        let Some(mut place) = assignment.parts().next().map(ungrouped) else {
             return;
         };
-        let at = self.at(&place);
-        while matches!(place.kind(), SyntaxKind::MemberExpr | SyntaxKind::IndexExpr) {
-            let Some(base) = place.children().next().map(ungrouped) else {
+        let at = place.at();
+        while matches!(
+            place.term(),
+            Term::Apply {
+                head: Head::Identity(CoreName::GetAttr | CoreName::GetItem),
+                ..
+            }
+        ) {
+            let Some(base) = place.parts().next().map(ungrouped) else {
                 return;
             };
             place = base;
         }
-        if place.kind() == SyntaxKind::NameExpr
-            && let Some(name) = name_token(&place)
+        if place.is_name()
+            && let Some(name) = place.name()
             && let Some(Binding::Local {
                 at: key,
                 kind: LocalKind::PackIterationKey,
-            }) = self.env.bindings.get(&(self.env.file, name.span().start))
+            }) = self.binding(&place)
         {
             self.results.diagnostics.emit(
                 error(
                     Category::Name,
                     codes::BINDING_IMMUTABLE,
                     at,
-                    format!("`{}` is a pack key and cannot be assigned", name.text()),
+                    format!(
+                        "`{}` is a pack key and cannot be assigned",
+                        name.text.as_ref()
+                    ),
                     "EXPR-3",
                 )
                 .with_related(*key, "declared here"),
@@ -589,29 +636,25 @@ impl<'a> Typer<'a> {
     }
 
     /// A membership test uses only compile-time keys (GEN-17, CTRL-16).
-    pub(super) fn pack_key_membership(&mut self, node: &SyntaxNode) -> (ExprKind, Type) {
+    pub(super) fn pack_key_membership(&mut self, node: &SourceUse) -> (ExprKind, Type) {
         let boolean = Type::Scalar(Scalar::Bool);
-        let mut operands = node.children();
         let (Some(key), Some(pack)) = (
-            operands.next(),
-            operands.next().and_then(|pack| name_token(&pack)),
+            node.operand(Operand::Element),
+            node.operand(Operand::Domain)
+                .and_then(|domain| domain.view().entries().next().map(super::Written::retain)),
         ) else {
             return (ExprKind::Unread, boolean);
         };
-        // A pass supplies its key's type along with its value. Type
-        // parameters and pack objects do not denote compile-time keys.
-        let is_pass_key = name_token(&key)
-            .and_then(|name| self.binding_at(self.env.file, name.span().start))
-            .is_some_and(|binding| {
-                matches!(
-                    binding,
-                    Binding::Local {
-                        kind: LocalKind::PackKey | LocalKind::PackIterationKey,
-                        ..
-                    }
-                )
-            });
-        let key_valid = match self.typed_in(self.env.file, &key, None) {
+        let is_pass_key = self.binding(&key).is_some_and(|binding| {
+            matches!(
+                binding,
+                Binding::Local {
+                    kind: LocalKind::PackKey | LocalKind::PackIterationKey,
+                    ..
+                }
+            )
+        });
+        let key_valid = match self.typed_value(key.view(), None) {
             Ok(read)
                 if read.ty().map_or(is_pass_key, |ty| {
                     matches!(ty, Type::Unknown | Type::Scalar(Scalar::I64 | Scalar::Str))
@@ -624,7 +667,7 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
-                    self.at(&key),
+                    key.at(),
                     "a pack membership key needs an `i64` index or a `str` name known at compile time".to_string(),
                     "CTRL-16",
                 ));
@@ -643,8 +686,8 @@ impl<'a> Typer<'a> {
         (kind, boolean)
     }
 
-    pub(super) fn check_key_pack(&mut self, name: &SyntaxToken) -> bool {
-        let Some(binding) = self.env.bindings.get(&(self.env.file, name.span().start)) else {
+    pub(super) fn check_key_pack(&mut self, pack: &SourceUse) -> bool {
+        let (Some(name), Some(binding)) = (pack.name(), self.binding(pack)) else {
             return false;
         };
         let valid = self.is_type_pack(binding);
@@ -652,10 +695,10 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
-                Location::new(self.env.file, name.span()),
+                Location::new(self.env.file, name.span),
                 format!(
                     "`arg_keys` needs a type pack, and `{}` is not one",
-                    name.text()
+                    name.text.as_ref()
                 ),
                 "GEN-17",
             ));
@@ -670,17 +713,17 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-7: the pack's keys exist only in the instance that supplies it.
-    fn computed_pack(&self, comprehension: &SyntaxNode) -> Option<&'a TypePackArgument> {
-        self.iterable_pack(&ungrouped(comprehension.children().next()?))
+    fn computed_pack(&self, comprehension: &SourceUse) -> Option<&'a TypePackArgument> {
+        self.iterable_pack(&ungrouped(comprehension.parts().next()?))
     }
 
     /// GEN-7, GEN-17: the type pack an `arg_keys(Ps)` iterable names,
     /// with its keys in order, only where the instance supplies it. A
     /// comprehension over the same iterable reads the same pack.
-    pub(super) fn iterable_pack(&self, iterable: &SyntaxNode) -> Option<&'a TypePackArgument> {
+    pub(super) fn iterable_pack(&self, iterable: &SourceUse) -> Option<&'a TypePackArgument> {
         let inputs = self.env.inputs.pack_inputs?;
-        let (_, pack) = pack_view(iterable.clone())?;
-        let Binding::Local { at, .. } = self.binding_at(self.env.file, pack.span().start)? else {
+        let pack = pack_operand(iterable)?;
+        let Binding::Local { at, .. } = self.binding(&pack)? else {
             return None;
         };
         inputs
@@ -694,12 +737,12 @@ impl<'a> Typer<'a> {
     }
 
     /// Whether a written computed spread must wait for its own keys.
-    pub(super) fn deferred_computed_spread(&self, list: &SyntaxNode) -> bool {
+    pub(super) fn deferred_computed_spread(&self, list: &SourceUse) -> bool {
         spread_operands(list).map(ungrouped).any(|spread| {
-            if spread.kind() == SyntaxKind::PackComprehension {
+            if spread.pack_comprehension() {
                 !self.computed_spread_ready(&spread)
             } else {
-                self.local_of(&spread).is_some_and(|local| {
+                self.source_local(&spread).is_some_and(|local| {
                     matches!(
                         self.flow.bound_packs.get(&self.pack_origin(local)),
                         Some(BoundPack::Deferred)
@@ -711,22 +754,22 @@ impl<'a> Typer<'a> {
 
     /// Keep the whole spread unread when the constant reader cannot yet
     /// choose a branch. A known type error is reported by the pass itself.
-    fn computed_spread_ready(&self, comprehension: &SyntaxNode) -> bool {
+    fn computed_spread_ready(&self, comprehension: &SourceUse) -> bool {
         let (Some(pack), Some(name), Some(entry)) = (
             self.computed_pack(comprehension),
-            name_token(comprehension),
-            comprehension.children().nth(1),
+            comprehension.name(),
+            comprehension.parts().nth(1),
         ) else {
             return false;
         };
-        let binding = Location::new(self.env.file, name.span());
+        let binding = Location::new(self.env.file, name.span);
         // UNIT-12: a nested duplicate has already been reported by the
         // resolver. Its body still names the outer key, so don't expand it.
         if self
             .flow
             .pack_passes
             .iter()
-            .any(|(active, _)| active == name.text())
+            .any(|(active, _)| active == name.text.as_ref())
         {
             return false;
         }
@@ -735,7 +778,7 @@ impl<'a> Typer<'a> {
                 return false;
             };
             matches!(
-                self.selected_pack_entry(ungrouped(entry.clone()), (binding, &argument)),
+                self.selected_pack_entry(entry.ungrouped(), (binding, &argument)),
                 Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum))
             )
         })
@@ -743,23 +786,23 @@ impl<'a> Typer<'a> {
 
     /// The entries the instance gives to this call. Bind names before
     /// positions, preserving spread and capture order within each group.
-    pub(super) fn forwarded_arguments(&mut self, list: &SyntaxNode) -> Vec<ForwardedArgument> {
+    pub(super) fn forwarded_arguments(&mut self, list: &SourceUse) -> Vec<ForwardedArgument> {
         let Some(inputs) = self.env.inputs.pack_inputs else {
             return Vec::new();
         };
         let mut forwarded = Vec::new();
         for source in spread_operands(list) {
-            let operand = ungrouped(source.clone());
-            if operand.kind() == SyntaxKind::PackComprehension {
+            let operand = source.ungrouped();
+            if operand.pack_comprehension() {
                 self.computed_arguments(&operand, &mut forwarded);
                 continue;
             }
-            let Some(local) = self.local_of(&operand) else {
+            let Some(local) = self.source_local(&operand) else {
                 continue;
             };
             let local = self.pack_origin(local);
             if let Some(BoundPack::Entries(entries)) = self.flow.bound_packs.get(&local) {
-                let at = self.at(&source);
+                let at = source.at();
                 forwarded.extend(entries.iter().map(|(key, entry)| ForwardedArgument {
                     key: key.clone(),
                     input: None,
@@ -788,7 +831,7 @@ impl<'a> Typer<'a> {
                         key: key.clone(),
                     },
                     ty: input.ty.clone(),
-                    at: self.at(&source),
+                    at: source.at(),
                     category,
                 };
                 forwarded.push(ForwardedArgument {
@@ -807,30 +850,30 @@ impl<'a> Typer<'a> {
     /// contributes only the branch it selects, if any.
     fn computed_arguments(
         &mut self,
-        comprehension: &SyntaxNode,
+        comprehension: &SourceUse,
         forwarded: &mut Vec<ForwardedArgument>,
     ) {
         let (Some(pack), Some(name), Some(entry)) = (
             self.computed_pack(comprehension),
-            name_token(comprehension),
-            comprehension.children().nth(1),
+            comprehension.name(),
+            comprehension.parts().nth(1),
         ) else {
             return;
         };
-        let key_binding = Location::new(self.env.file, name.span());
+        let key_binding = Location::new(self.env.file, name.span);
         let before = self.flow.bound.len();
         for key in pack.keys.iter().cloned() {
             let Some(argument) = pack_key_argument(&key) else {
                 continue;
             };
-            match self.selected_pack_entry(ungrouped(entry.clone()), (key_binding, &argument)) {
+            match self.selected_pack_entry(entry.ungrouped(), (key_binding, &argument)) {
                 Ok(Some(source)) => {
                     self.flow.bound.push((key_binding, argument));
                     self.flow
                         .pack_passes
-                        .push((name.text().to_string(), key.clone()));
+                        .push((name.text.as_ref().to_string(), key.clone()));
                     self.report_pack_branch(&source);
-                    let value = self.expression(&source, None);
+                    let value = self.read_source(&source, None);
                     forwarded.push(ForwardedArgument {
                         key,
                         input: None,
@@ -844,7 +887,7 @@ impl<'a> Typer<'a> {
                 Err((condition, _)) => self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
-                    self.at(&condition),
+                    condition.at(),
                     "a pack loop condition must be a constant bool".to_string(),
                     "FN-19",
                 )),
@@ -855,11 +898,11 @@ impl<'a> Typer<'a> {
     /// Find the selected expression of an `if` chain, or omit this key.
     fn selected_pack_entry(
         &self,
-        mut entry: SyntaxNode,
+        mut entry: SourceUse,
         key: (Location, &Argument),
-    ) -> Result<Option<SyntaxNode>, (SyntaxNode, Fault)> {
-        while entry.kind() == SyntaxKind::IfExpr {
-            let mut parts = entry.children();
+    ) -> Result<Option<SourceUse>, (SourceUse, Fault)> {
+        while entry.conditional() {
+            let mut parts = entry.parts();
             let (Some(condition), Some(then)) = (parts.next(), parts.next()) else {
                 return Ok(None);
             };
@@ -879,14 +922,14 @@ impl<'a> Typer<'a> {
 
     fn pack_condition(
         &self,
-        condition: &SyntaxNode,
+        condition: &SourceUse,
         key: (Location, &Argument),
     ) -> Result<bool, Fault> {
         self.read_pack_condition(condition, Some(key))
     }
 
     /// CTRL-16 also applies to a constant condition nested in an entry.
-    pub(super) fn active_pack_condition(&self, node: &SyntaxNode) -> Option<bool> {
+    pub(super) fn active_pack_condition(&self, node: &SourceUse) -> Option<bool> {
         if self.flow.pack_passes.is_empty() {
             return None;
         }
@@ -895,7 +938,7 @@ impl<'a> Typer<'a> {
 
     fn read_pack_condition(
         &self,
-        condition: &SyntaxNode,
+        condition: &SourceUse,
         key: Option<(Location, &Argument)>,
     ) -> Result<bool, Fault> {
         let expected = Type::Scalar(Scalar::Bool);
@@ -910,8 +953,8 @@ impl<'a> Typer<'a> {
     pub(super) fn pack_pass_key_comparison(
         &self,
         operator: BinaryOperator,
-        left: &SyntaxNode,
-        right: &SyntaxNode,
+        left: &SourceUse,
+        right: &SourceUse,
     ) -> Option<bool> {
         if self.flow.bound.is_empty()
             || !matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
@@ -932,16 +975,15 @@ impl<'a> Typer<'a> {
             .then_some(operator == BinaryOperator::NotEqual)
     }
 
-    fn pack_iteration_key(&self, node: &SyntaxNode) -> Option<&ConstantValue> {
-        let node = ungrouped(node.clone());
-        if node.kind() != SyntaxKind::NameExpr {
+    fn pack_iteration_key(&self, node: &SourceUse) -> Option<&ConstantValue> {
+        let node = node.ungrouped();
+        if !node.is_name() {
             return None;
         }
-        let name = name_token(&node)?;
         let Binding::Local {
             at,
             kind: LocalKind::PackIterationKey,
-        } = self.env.bindings.get(&(self.env.file, name.span().start))?
+        } = self.binding(&node)?
         else {
             return None;
         };
@@ -961,7 +1003,7 @@ impl<'a> Typer<'a> {
 
     fn pack_pass_constant(
         &self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: &Type,
         key: Option<(Location, &Argument)>,
     ) -> Result<ConstantValue, Fault> {
@@ -994,7 +1036,7 @@ impl<'a> Typer<'a> {
             type_packs: inputs.types.bindings(),
             constants: &self.constants,
         };
-        let read = crate::syntax::constant_typed(node, Some(expected), &scope)?;
+        let read = crate::constant::typed((node.owner, node.used), Some(expected), &scope)?;
         crate::constant::fit(read, Some(expected), self.env.program)
     }
 
@@ -1044,10 +1086,24 @@ pub(super) fn pack_key_argument(key: &PackKey) -> Option<Argument> {
 }
 
 /// The operand of each spread, in the order it is written.
-pub(super) fn spread_operands(list: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> + '_ {
-    list.children()
-        .filter(|argument| argument.kind() == SyntaxKind::PackSpreadArg)
-        .filter_map(|argument| argument.children().next())
+pub(super) fn spread_operands(list: &SourceUse) -> impl Iterator<Item = SourceUse> + '_ {
+    list.spreads()
+}
+
+/// GEN-17: the sole pack name supplied to the type or key view.
+pub(super) fn pack_operand(iterable: &SourceUse) -> Option<SourceUse> {
+    let iterable = iterable.ungrouped();
+    let callee = iterable.callee()?;
+    if !callee.is_name()
+        || callee.qualified()
+        || !matches!(callee.name()?.text.as_ref(), "types" | "arg_keys")
+        || iterable.spreads().next().is_some()
+    {
+        return None;
+    }
+    let mut args = iterable.view().arguments();
+    let pack = args.next()?.1.ungrouped().retain();
+    (args.next().is_none() && pack.is_name() && !pack.qualified()).then_some(pack)
 }
 
 /// Whether a body needs its concrete pack inputs for a spread or entry read.

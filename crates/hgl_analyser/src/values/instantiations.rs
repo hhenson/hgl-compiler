@@ -13,7 +13,6 @@
 use std::cell::RefCell;
 
 use hgl_diagnostics::{Diagnostics, Location, Severity};
-use hgl_parser::HasSpan;
 
 use crate::body::ParseHandle;
 use crate::declared::substitute_within;
@@ -26,7 +25,7 @@ use crate::types::{
 
 use super::fit::whole;
 use super::inference::{infer, placed};
-use super::mixed::generic_default;
+use super::operands::generic_default;
 use super::{Typer, tables};
 
 /// Populates [`Module::instantiation_requests`] for every module in `program`
@@ -71,7 +70,8 @@ fn materialize_module(
         if has_error_in(diagnostics, check.at) {
             continue;
         }
-        let Some((file_index, syntax, owner)) = instantiation_syntax(module, check.at) else {
+        let Some((file_index, syntax, owner)) = instantiation_syntax(program, module, check.at)
+        else {
             continue;
         };
         let stand_in = Declaration::stand_in(
@@ -132,6 +132,7 @@ fn has_error_in(diagnostics: &Diagnostics, at: Location) -> bool {
 /// Finds the owning file index, `InstantiateDecl` parse handle and owner
 /// for `at`.
 pub(super) fn instantiation_syntax(
+    program: &Program,
     module: &Module,
     at: Location,
 ) -> Option<(usize, ParseHandle, crate::body::OwnerId)> {
@@ -141,7 +142,8 @@ pub(super) fn instantiation_syntax(
         .zip(&module.instantiation_owners)
         .find_map(|((file_index, handle), owner)| {
             let file = module.files.get(*file_index)?.file;
-            let span = handle.syntax_node().span();
+            let body = program.typing_tree().store.owner(*owner);
+            let span = body.origin(body.at).span;
             (file == at.file && span.start <= at.span.start && at.span.end <= span.end)
                 .then(|| (*file_index, handle.clone(), *owner))
         })
@@ -522,7 +524,7 @@ fn bind_candidate_generics(
         let Some(default) = generic_default(typer.env.program, candidate, generic) else {
             continue;
         };
-        if crate::syntax::law_predicate(typer.env.program, &default).is_some() {
+        if crate::laws::predicate(default.body(), default.used).is_some() {
             continue;
         }
         let resolved: Vec<Argument> = found
@@ -531,9 +533,9 @@ fn bind_candidate_generics(
             .collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
         let expected = placed(substitute_within(declared, &map), &own);
-        if let Some(Ok(value)) = typer.unfit_default(candidate, &default, &expected, declared) {
+        if let Some(Ok(value)) = typer.unfit_default(&default, &expected, declared) {
             found[index] = Some(Argument::Constant(Constant {
-                text: default.text().to_string().trim().to_string(),
+                text: default.text().trim().to_string(),
                 value,
             }));
         }

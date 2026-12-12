@@ -7,7 +7,6 @@
 use hgl_diagnostics::{Category, Diagnostic, Location};
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
-use super::calls::arguments_of;
 use super::fit::{not_null, nullable, reads_cycle, whole};
 use super::inference::type_pack;
 use super::node::RefRead;
@@ -128,12 +127,15 @@ impl<'a> Typer<'a> {
         name: &SyntaxToken,
         list: &SyntaxNode,
     ) -> (ExprKind, Type) {
-        if let Some(unread) = self.unread_pack_call(list) {
+        if let Some(unread) = self.unread_pack_call(&self.application(list)) {
             return unread;
         }
         let at = Location::new(self.env.file, name.span());
-        self.reject_configuration(name, list);
-        let arguments = endpoint_arguments(list);
+        self.reject_configuration(&crate::body::TokenSite::of(name), &self.application(list));
+        let arguments: Vec<_> = super::calls::arguments_of(&self.application(list))
+            .into_iter()
+            .map(|(_, argument)| self.dispatch_node(&argument.ungrouped()))
+            .collect();
         // How many it takes: a selector may stand with none, and with
         // as many inputs as it names (TIME-3: "`modified(a, b)`
         // subscribes to both named inputs, and similarly for more
@@ -1013,15 +1015,6 @@ pub(crate) fn node_endpoint_reads(
 /// never changes what an argument is, its admission or its guard.
 pub(super) fn endpoint_argument(node: &SyntaxNode) -> SyntaxNode {
     ungrouped(node.clone())
-}
-
-/// The arguments of the endpoint operation whose list is `list`, each
-/// as `endpoint_argument` reads it.
-pub(super) fn endpoint_arguments(list: &SyntaxNode) -> Vec<SyntaxNode> {
-    arguments_of(list)
-        .into_iter()
-        .map(|(_, value)| endpoint_argument(&value))
-        .collect()
 }
 
 /// TIME-9: `all_valid` takes a window or a collection. An unknown or

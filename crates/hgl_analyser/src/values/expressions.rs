@@ -80,8 +80,11 @@ impl<'a> Typer<'a> {
     ) -> Expr {
         // GEN-5, EXPR-5: a call whose result its place cannot shape is
         // read once, whatever its place (#1039).
-        if let Some(result) = self.closed_result(node) {
-            return self.memoised_closed(node, expected, (value_use, fit), result);
+        if let Some((owner, used)) = self.use_in_read(node)
+            && let source = self.env.program.operand_use(owner, used).retain()
+            && let Some(result) = self.closed_result(&source)
+        {
+            return self.memoised_closed(&source, expected, (value_use, fit), result);
         }
         self.expression_with_fit_read(node, expected, value_use, fit)
     }
@@ -229,14 +232,23 @@ impl<'a> Typer<'a> {
             SyntaxKind::KeyedExpr => self.keyed_literal(node, not_null(expected), fit),
             SyntaxKind::ListComprehension => self.list_comprehension(node, expected, fit),
             SyntaxKind::PackComprehension => {
-                self.check_pack_comprehension(node);
+                self.check_pack_comprehension(&self.operand_node(node).retain());
                 (ExprKind::Unread, Type::Unknown)
             }
-            SyntaxKind::PackKeyMembership => self.pack_key_membership(node),
+            SyntaxKind::PackKeyMembership => {
+                self.pack_key_membership(&self.operand_node(node).retain())
+            }
             SyntaxKind::UnaryExpr => self.unary(node, expected),
             SyntaxKind::BinaryExpr => self.binary(node, expected),
-            SyntaxKind::CallExpr => self.call(node, expected, value_use.is_used(), fit),
-            SyntaxKind::TypedConstructor => self.typed_constructor(node, expected),
+            SyntaxKind::CallExpr => self.call(
+                &self.operand_node(node).retain(),
+                expected,
+                value_use.is_used(),
+                fit,
+            ),
+            SyntaxKind::TypedConstructor => {
+                self.typed_constructor(&self.operand_node(node).retain(), expected)
+            }
             SyntaxKind::DeltaConstructor => self.delta_constructor(self.operand_node(node)),
             SyntaxKind::UndecidedConstructor => {
                 // GEN-14: the resolver decided what the node is. One
@@ -248,7 +260,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .any(|decision| decision.at == at && decision.constructor == Some(true));
                 if constructor {
-                    self.typed_constructor(node, expected)
+                    self.typed_constructor(&self.operand_node(node).retain(), expected)
                 } else {
                     (ExprKind::Unread, Type::Unknown)
                 }
@@ -437,11 +449,11 @@ impl<'a> Typer<'a> {
 
     /// Pre-evaluates every outermost `type(...)` query inside `node` in the
     /// current lexical scope so `read_constant` reads their checked types.
-    pub(super) fn remember_type_queries_in(&mut self, node: &SyntaxNode) {
+    pub(super) fn remember_type_queries_in(&mut self, node: &super::SourceUse) {
         let mut queries = Vec::new();
         super::type_queries::outermost_type_queries(node, &mut queries);
         for query in &queries {
-            self.type_query_operand(query);
+            self.type_query_operand(&self.dispatch_node(query));
         }
     }
 
@@ -1102,8 +1114,8 @@ impl<'a> Typer<'a> {
                 tokens(declared.syntax.syntax_node()).find(|token| token.text() == declared.name)
             {
                 return self.construct(
-                    &name,
-                    node,
+                    &crate::body::TokenSite::of(&name),
+                    &self.operand_node(node).retain(),
                     *module,
                     *declaration,
                     Some(arguments.clone()),
@@ -1824,23 +1836,6 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
 pub(super) fn holds_block(node: &SyntaxNode) -> bool {
     node.descendants()
         .any(|part| part.kind() == SyntaxKind::Block)
-}
-
-/// CTRL-10: a block consisting only of literal reads has no locals,
-/// assignment, return or captures to replay. Other block arguments keep
-/// their source-ordered reading when a call is probed or inferred.
-pub(super) fn has_ordered_block(node: &SyntaxNode) -> bool {
-    node.descendants()
-        .filter(|part| part.kind() == SyntaxKind::Block)
-        .any(|block| {
-            block.children().any(|stmt| {
-                stmt.kind() != SyntaxKind::ExprStmt
-                    || !stmt
-                        .children()
-                        .next()
-                        .is_some_and(|expr| ungrouped(expr).kind() == SyntaxKind::Literal)
-            })
-        })
 }
 
 /// True for the literal `null`, in parentheses or not.

@@ -6,17 +6,17 @@
 use hgl_diagnostics::{Category, Location};
 use hgl_parser::{HasSpan, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
-use super::calls::call_callee;
 use super::control::{ValueUse, value_of_branch};
 use super::endpoints::endpoint_argument;
 use super::fit::{accepts_float, is_integer_literal, open, whole};
+use super::mixed::call_callee;
 use super::modes::Initializer;
 use super::symbols::symbol_span;
 use super::{Fact, Typer, children};
 use crate::hir::{
     self, Body, ConfigEntry, EndpointOperation, Expr, ExprKind, Hook, LocalId, Stmt, ValueCategory,
 };
-use crate::program::{Binding, LocalKind, RUN_CONFIG};
+use crate::program::{LocalKind, RUN_CONFIG};
 use crate::syntax::{child, leads_its_test, name_token, tokens, ungrouped};
 use crate::types::{Detail, Scalar, Type};
 use crate::{codes, error, warning};
@@ -722,19 +722,6 @@ impl<'a> Typer<'a> {
             scheduled,
             beside: empty.filter(|_| names),
             conditions,
-        }
-    }
-
-    /// True when the name at `name` may be one of the language's own
-    /// forms: nothing binds it, or core's module declares it. TIME-9
-    /// has core declare the endpoint operations, and in a `when` header
-    /// `modified` and `valid` "are forms of the language": a name a
-    /// module or a local binds is that module's or that local's.
-    pub(super) fn is_the_languages(&self, name: &SyntaxToken) -> bool {
-        match self.env.bindings.get(&(self.env.file, name.span().start)) {
-            None => true,
-            Some(Binding::Declarations { module, .. }) => Some(*module) == self.env.program.core(),
-            Some(Binding::Local { .. }) => false,
         }
     }
 

@@ -313,16 +313,35 @@ pub(super) fn field_default<R>(
     map: &[(Location, &Argument)],
     read: impl FnOnce(Tables<'_>) -> R,
 ) -> R {
+    project_operand(
+        owner,
+        initialized,
+        map,
+        |ty| crate::declared::substitute_within(ty, map),
+        read,
+    )
+}
+
+/// TYPE-18 and TYPE-5: a cold query specializes nested applications,
+/// whereas a field default only substitutes generic parameters.
+pub(super) fn project_operand<R>(
+    owner: &Module,
+    initialized: super::Written<'_>,
+    map: &[(Location, &Argument)],
+    project: impl Fn(&Type) -> Type,
+    read: impl FnOnce(Tables<'_>) -> R,
+) -> R {
     let (bindings, mut written, mut calls) = tables(owner);
     let span = initialized.span();
-    let within =
-        |(file, start)| file == initialized.at().file && (span.start..span.end).contains(&start);
+    let within = |(file, start)| {
+        !map.is_empty() && file == initialized.at().file && (span.start..span.end).contains(&start)
+    };
     // A written type or call argument in the expression can refer to
     // the struct's generic parameters, just as its local values can.
     let types: Vec<_> = written
         .iter()
         .filter(|&(&at, _)| within(at))
-        .map(|(&at, ty)| (at, crate::declared::substitute_within(ty, map)))
+        .map(|(&at, ty)| (at, project(ty)))
         .collect();
     written.extend(types.iter().map(|(at, ty)| (*at, ty)));
     let applied_calls: Vec<_> = calls
@@ -379,5 +398,28 @@ impl Program {
             .collect();
         indices.sort_unstable();
         indices.into_iter().map(|index| &unit.written[index])
+    }
+}
+
+impl Module {
+    /// GEN-17: member checks follow publication order, annotations
+    /// first and then explicit type arguments (GEN-8).
+    pub(super) fn pack_member_types(&self) -> impl Iterator<Item = (Location, &Type)> {
+        self.annotations().map(|read| (read.at, &read.ty)).chain(
+            self.call_arguments
+                .iter()
+                .flat_map(|call| call.arguments.iter())
+                .filter_map(|(at, arg)| match arg {
+                    crate::types::Argument::Type(ty) => Some((*at, ty)),
+                    _ => None,
+                }),
+        )
+    }
+}
+
+impl Module {
+    /// TYPE-18: publish a resolved declaration annotation in its original slot.
+    pub(super) fn resolve_annotation(&mut self, slot: usize, ty: Type) {
+        self.written[slot].ty = ty;
     }
 }

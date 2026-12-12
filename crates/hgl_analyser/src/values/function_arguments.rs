@@ -1,7 +1,8 @@
 //! Checks FN-17 templates and records the static target of a function argument.
 
+use crate::body::TokenSite;
+use crate::values::SourceUse;
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::arguments::{Slot, Takes};
 use super::callback_evidence::{
@@ -18,7 +19,7 @@ use super::inference::{
     ExplicitGenerics, infer, mentions, pack_bounds, tuple_pack_bindings, type_pack, unsaid,
 };
 use super::law_calls::CallbackLawInput;
-use super::mixed::generic_default;
+use super::operands::generic_default;
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{
@@ -26,7 +27,6 @@ use crate::hir::{
     TypePackArgument, ValueCategory, walk_statement_nodes,
 };
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Phase, Role};
-use crate::syntax::{name_token, ungrouped};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, Pack, Parameter, Signature, Type,
@@ -35,14 +35,14 @@ use crate::{codes, error};
 
 impl<'a> Typer<'a> {
     /// Read an argument the callee expects to be a function known at compile time.
-    pub(super) fn function_argument(&mut self, node: &SyntaxNode, template: &FunctionType) -> Expr {
+    pub(super) fn function_argument(&mut self, node: &SourceUse, template: &FunctionType) -> Expr {
         self.function_argument_with_inputs(node, template, &CallbackInputs::default())
     }
 
     /// FN-17: an operator call must determine its static argument's type.
     pub(super) fn operator_function_argument(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         template: &FunctionType,
         inputs: &CallbackInputs<'_>,
     ) -> Expr {
@@ -52,7 +52,7 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
-                self.at(node),
+                node.at(),
                 "the call does not determine every type in this function argument".to_string(),
                 "FN-17",
             ));
@@ -64,12 +64,12 @@ impl<'a> Typer<'a> {
     /// resolved argument types, including those in the dependent pack.
     pub(super) fn function_argument_with_inputs(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         template: &FunctionType,
         inputs: &CallbackInputs<'_>,
     ) -> Expr {
-        let at = self.at(node);
-        let argument = ungrouped(node.clone());
+        let at = node.at();
+        let argument = node.ungrouped();
         let resolved = self.function_target(&argument, template, inputs);
         let (kind, ty) = resolved.map_or((ExprKind::Unread, Type::Unknown), |(callee, actual)| {
             if !matches_template(template, &actual) {
@@ -96,7 +96,7 @@ impl<'a> Typer<'a> {
         signature: &Signature,
         result: Option<&Type>,
         bindings: &[(Location, &Argument)],
-        siblings: impl IntoIterator<Item = (&'b Type, &'b SyntaxNode)>,
+        siblings: impl IntoIterator<Item = (&'b Type, &'b SourceUse)>,
     ) -> Vec<Type> {
         let Some(result) = result else {
             return Vec::new();
@@ -129,13 +129,11 @@ impl<'a> Typer<'a> {
             if expected.named_pack.is_some() {
                 continue;
             }
-            let node = ungrouped(node.clone());
-            if node.kind() != SyntaxKind::NameExpr || self.local_of(&node).is_some() {
+            let node = node.ungrouped();
+            if !node.is_name() || self.source_local(&node).is_some() {
                 continue;
             }
-            let Some((module, declarations)) =
-                name_token(&node).and_then(|name| self.declarations(&name))
-            else {
+            let Some((module, declarations)) = self.named_declarations(&node) else {
                 continue;
             };
             let unit = &self.env.program.modules[module];
@@ -217,19 +215,17 @@ impl<'a> Typer<'a> {
 
     fn function_target(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         template: &FunctionType,
         inputs: &CallbackInputs<'_>,
     ) -> Option<(Callee, FunctionType)> {
-        if node.kind() == SyntaxKind::FnExpr {
+        if node.lambda() {
             return self.memoised_callback(node, template);
         }
-        if matches!(
-            node.kind(),
-            SyntaxKind::NameExpr | SyntaxKind::FunctionReference
-        ) && let Some(name) = name_token(node)
+        if (node.is_name() || node.reference())
+            && let Some(name) = node.name()
         {
-            if let Some(local) = self.local_of(node)
+            if let Some(local) = self.source_local(node)
                 && let Type::Function(actual) = &self.flow.locals[local].ty
             {
                 let callee = Callee::Parameter {
@@ -238,7 +234,7 @@ impl<'a> Typer<'a> {
                 };
                 return Some((callee, actual.as_ref().clone()));
             }
-            if let Some((module, declarations)) = self.declarations(&name) {
+            if let Some((module, declarations)) = self.named_declarations(node) {
                 let program = self.env.program;
                 if let Some(declaration) = declarations.iter().copied().find(|&index| {
                     program.modules[module].declarations[index].kind
@@ -283,7 +279,7 @@ impl<'a> Typer<'a> {
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::FUNCTION_ARGUMENT,
-            self.at(node),
+            node.at(),
             "a function parameter needs a function known where the call is compiled".to_string(),
             "FN-17",
         ));
@@ -292,8 +288,8 @@ impl<'a> Typer<'a> {
 
     fn declared_target(
         &mut self,
-        node: &SyntaxNode,
-        name: &SyntaxToken,
+        node: &SourceUse,
+        name: &TokenSite,
         (module, declaration): (usize, usize),
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> Option<(Callee, FunctionType)> {
@@ -316,7 +312,7 @@ impl<'a> Typer<'a> {
         // concrete input stays fixed even in a generic function.
         let known = inputs
             .evidence
-            .filter(|_| node.kind() == SyntaxKind::NameExpr)
+            .filter(|_| node.is_name())
             .map(|_| ReferenceShape::new(signature, template));
         let given = inputs
             .supplied
@@ -399,7 +395,7 @@ impl<'a> Typer<'a> {
         let actual = function_type(&taken, declared.kind.role() == Some(Role::Value));
         if matches_template(template, &actual) {
             let target = (module, declaration);
-            let at = self.at(node);
+            let at = node.at();
             if type_packs.is_empty() {
                 if template.types().all(whole) {
                     self.requires_met(at, target, &generics);
@@ -430,8 +426,8 @@ impl<'a> Typer<'a> {
 
     fn operator_target(
         &mut self,
-        node: &SyntaxNode,
-        name: &SyntaxToken,
+        node: &SourceUse,
+        name: &TokenSite,
         operator: OperatorRef,
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> Option<(Callee, FunctionType)> {
@@ -443,7 +439,7 @@ impl<'a> Typer<'a> {
             self.callback_configuration(node, parameter);
             return None;
         }
-        let at = self.at(node);
+        let at = node.at();
         let reflected = template.named_pack.is_some();
         let candidates: Vec<_> = self.with_callback_role(template, |typer, _| {
             typer
@@ -455,7 +451,7 @@ impl<'a> Typer<'a> {
                 })
                 .collect()
         });
-        let bindings = if node.kind() == SyntaxKind::FunctionReference {
+        let bindings = if node.reference() {
             Some(self.reference_bindings(node, name, public)?)
         } else {
             None
@@ -533,7 +529,7 @@ impl<'a> Typer<'a> {
                 format!(
                     "the call leaves `{}` unresolved: no parameter type selects a candidate of `{}`",
                     pack.name,
-                    name.text()
+                    name.text.as_ref()
                 ),
                 "FN-17",
             ));
@@ -661,7 +657,10 @@ impl<'a> Typer<'a> {
                         Category::Name,
                         codes::ARGUMENT_UNKNOWN,
                         argument.value.at,
-                        format!("`{}` has no parameter named `{unknown}`", name.text()),
+                        format!(
+                            "`{}` has no parameter named `{unknown}`",
+                            name.text.as_ref()
+                        ),
                         "EXPR-2",
                     ));
                     return None;
@@ -674,7 +673,7 @@ impl<'a> Typer<'a> {
             at,
             format!(
                 "the function type does not select one candidate of `{}`",
-                name.text()
+                name.text.as_ref()
             ),
             "FN-17",
         ));
@@ -685,7 +684,7 @@ impl<'a> Typer<'a> {
     /// in its final selection. Written options and types still bind first.
     fn operator_callback_matches(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         (operator, public, candidates): (OperatorRef, &Signature, &[Candidate<'a>]),
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
         (result_shapes, result_requirements, require_receiver_proof): (
@@ -730,16 +729,15 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 let source = if let Some(node) = explicit
-                    .written
+                    .specified
                     .and_then(|arguments| arguments.arguments.get(index))
-                    .and_then(|(at, _)| self.node_at(*at))
+                    .and_then(|(at, _)| self.source_at(*at))
                 {
                     CallbackOptionSource::Written(node)
                 } else if explicit.defaulted.contains(&index)
                     && let Some(node) = generic_default(self.env.program, declared, parameter)
                 {
                     CallbackOptionSource::Default {
-                        file: declared.at.file,
                         node,
                         generics: &public.generics,
                         arguments: &explicit.generics,
@@ -758,7 +756,7 @@ impl<'a> Typer<'a> {
         let wanted = Wanted {
             place: inputs.requested_result(node, request, result_shapes),
             among: explicit.and_then(|operator| operator.among.clone()),
-            written: explicit.is_some(),
+            explicit_result: explicit.is_some(),
             callback: (explicit.is_some() || reflected).then_some(CallbackRequest {
                 reference: request.reference,
                 values: &requested_values,
@@ -771,7 +769,7 @@ impl<'a> Typer<'a> {
             }),
         };
         self.with_callback_role(template, |typer, role| {
-            let at = typer.at(node);
+            let at = node.at();
             let cycles_before = typer.solver.cycles();
             let (selected, untold) =
                 typer.with_call_requirements(operator, given, &wanted, at, |typer, frame| {
@@ -806,7 +804,7 @@ impl<'a> Typer<'a> {
     /// from its written arguments and its receiving template (FN-17).
     fn operator_reference(
         &mut self,
-        (node, name): (&SyntaxNode, &SyntaxToken),
+        (node, name): (&SourceUse, &TokenSite),
         (operator, bindings): (OperatorRef, &ReferenceBindings<'a>),
         (template, given): (&FunctionType, &[Given]),
     ) -> Option<OperatorReference<'a>> {
@@ -827,7 +825,7 @@ impl<'a> Typer<'a> {
             || public.reference != template.reference
         {
             let signature = function_type(public, template.value);
-            self.template_mismatch(self.at(node), template, &signature);
+            self.template_mismatch(node.at(), template, &signature);
             return None;
         }
         let ReferenceArguments {
@@ -855,12 +853,12 @@ impl<'a> Typer<'a> {
         let map: Vec<_> = own.iter().copied().zip(&generics).collect();
         let signature = function_type(&in_instance(public, &map), template.value);
         if !matches_template(template, &signature) {
-            self.template_mismatch(self.at(node), template, &signature);
+            self.template_mismatch(node.at(), template, &signature);
             return None;
         }
         let among = self.result_among(operator, public, &map, &own);
         Some(OperatorReference {
-            written: bindings.written,
+            specified: bindings.specified,
             signature,
             generics,
             defaulted,
@@ -871,22 +869,23 @@ impl<'a> Typer<'a> {
     /// Read written generic arguments once, before any dependent readings.
     fn reference_bindings(
         &mut self,
-        node: &SyntaxNode,
-        name: &SyntaxToken,
+        node: &SourceUse,
+        name: &TokenSite,
         signature: &Signature,
     ) -> Option<ReferenceBindings<'a>> {
-        let written = self
-            .use_in_read(node)
-            .and_then(|(owner, used)| self.call_arguments_at(owner, used));
+        let written = self.call_arguments_at(node.owner, node.used);
         let explicit = self.explicit_generics(name, signature, written)?;
-        (!explicit.faulty).then_some(ReferenceBindings { written, explicit })
+        (!explicit.faulty).then_some(ReferenceBindings {
+            specified: written,
+            explicit,
+        })
     }
 
     /// Resolve the generic arguments shared by function and operator
     /// references, with any written arguments taking precedence (FN-17).
     fn reference_arguments(
         &mut self,
-        (node, name): (&SyntaxNode, &SyntaxToken),
+        (node, name): (&SourceUse, &TokenSite),
         (declared, signature): (&Declaration, &Signature),
         bindings: &ReferenceBindings<'a>,
         (template, given): (&FunctionType, Option<&[Given]>),
@@ -913,7 +912,7 @@ impl<'a> Typer<'a> {
         // GEN-13: fit dependent public options once their type arguments
         // are resolved. An option the read pass already rejected needs
         // no further diagnostic (ERR-9).
-        let public_options = self.dependent_written_values(bindings.written, signature);
+        let public_options = self.dependent_written_values(bindings.specified, signature);
         let reported = self.results.diagnostics.len();
         self.generic_values(
             name,
@@ -932,7 +931,7 @@ impl<'a> Typer<'a> {
             &self.env.signature.generics,
         ) {
             if !self.check_tuple_pack(
-                self.at(node),
+                node.at(),
                 &signature.generics[captured.parameter],
                 &captured,
             ) {
@@ -1015,15 +1014,15 @@ impl<'a> Typer<'a> {
     }
 
     /// Neither the reference nor its receiving template supplies every generic.
-    fn unresolved_reference(&mut self, node: &SyntaxNode, name: &SyntaxToken) {
+    fn unresolved_reference(&mut self, node: &SourceUse, name: &TokenSite) {
         self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
-                self.at(node),
+                node.at(),
                 format!(
                     "the function type does not determine every generic argument of `{}`",
-                    name.text()
+                    name.text.as_ref()
                 ),
                 "FN-17",
             )
@@ -1051,11 +1050,11 @@ impl<'a> Typer<'a> {
     }
 
     /// FN-18: a function type supplies no configuration.
-    fn callback_configuration(&mut self, node: &SyntaxNode, parameter: &Parameter) {
+    fn callback_configuration(&mut self, node: &SourceUse, parameter: &Parameter) {
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
-            self.at(node),
+            node.at(),
             format!(
                 "the configuration parameter `{}` has no default",
                 parameter.name
@@ -1065,11 +1064,11 @@ impl<'a> Typer<'a> {
     }
 
     /// FN-17's proposed template rule does not admit marked fixed inputs.
-    fn marked_function(&mut self, node: &SyntaxNode, signature: &Signature) {
+    fn marked_function(&mut self, node: &SourceUse, signature: &Signature) {
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
-            self.at(node),
+            node.at(),
             format!("a fixed input of the function type takes a plain parameter, but `{signature}` has a marked parameter or pack there"),
             "FN-17",
         ));
@@ -1080,7 +1079,7 @@ impl<'a> Typer<'a> {
     /// call, even when its committed read will report another error.
     pub(super) fn anonymous_pair_category(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         template: &FunctionType,
     ) -> ValueCategory {
         let outer_saw_temporal = std::mem::replace(&mut self.selection.probe_saw_temporal, false);
@@ -1137,15 +1136,16 @@ impl<'a> Typer<'a> {
     /// an anonymous function written in a node injects none: an
     /// `inject` of its own body rejects. A nested anonymous function's
     /// body is its own (FN-14), and is not walked here.
-    fn value_callback_injections(&mut self, function: &SyntaxNode) {
+    fn value_callback_injections(&mut self, function: &SourceUse) {
         for node in own_nodes(function) {
-            if node.kind() != SyntaxKind::InjectDecl {
+            if !matches!(node.term(),crate::body::Term::Bind{binder} if binder.policy==crate::body::terms::Policy::Inject)
+            {
                 continue;
             }
             self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::NODE_IN_VALUE_FUNCTION,
-                self.at(&node),
+                node.at(),
                 "`inject` is a node's, and this anonymous function is given where a `const fn` \
                  is expected: a value function has no capability"
                     .to_string(),
@@ -1156,7 +1156,7 @@ impl<'a> Typer<'a> {
 
     pub(super) fn anonymous_target(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         template: &FunctionType,
         probing_role: bool,
     ) -> Option<(Callee, FunctionType)> {
@@ -1186,7 +1186,7 @@ impl<'a> Typer<'a> {
         }
         #[cfg(test)]
         super::calls::count_anonymous_read();
-        let mut parameters = self.anonymous_parameters(node);
+        let mut parameters = self.callback_parameters(node);
         if !takes_input_count(template, parameters.len()) {
             let count = template.parameters.len();
             let at_least = if template.named_pack.is_some() {
@@ -1197,7 +1197,7 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
-                self.at(node),
+                node.at(),
                 format!(
                     "the function type takes {at_least}{count} inputs, and the anonymous function declares {}",
                     parameters.len()
@@ -1219,21 +1219,31 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
-                Location::new(self.env.file, name.span()),
-                format!("the function type gives no type to `{}`", name.text()),
+                Location::new(self.env.file, name.span),
+                format!(
+                    "the function type gives no type to `{}`",
+                    name.text.as_ref()
+                ),
                 "FN-17",
             ));
             return None;
         }
-        let written = crate::syntax::child(node, SyntaxKind::ReturnType);
-        let infer_result = written.is_none() && template.result_admits_none;
+        let written = matches!(
+            node.term(),
+            crate::body::Term::Lambda {
+                result: Some(_),
+                ..
+            }
+        );
+        let infer_result = !written && template.result_admits_none;
         // FN-17: reading the body to infer this result can infer
         // another callback result. Charge the reading before entering it.
         if infer_result && !self.may_reread() {
             return None;
         }
         let result = written
-            .and_then(|written| self.anonymous_type(&written))
+            .then(|| self.callback_result(node))
+            .flatten()
             .or_else(|| {
                 if infer_result {
                     Some(Type::Unknown)
@@ -1246,7 +1256,7 @@ impl<'a> Typer<'a> {
             parameters: parameters
                 .iter()
                 .map(|(name, ty)| FunctionParameter::Fixed {
-                    name: Some(name.text().to_string()),
+                    name: Some(name.text.as_ref().to_string()),
                     ty: ty.clone().unwrap_or(Type::Unknown),
                 })
                 .collect(),
@@ -1267,7 +1277,7 @@ impl<'a> Typer<'a> {
             |modes| &mut modes.hook,
             hook,
             |typer| {
-                typer.anonymous_definition(
+                typer.callback_definition(
                     node,
                     parameters,
                     (result.as_ref(), infer_result),
@@ -1313,7 +1323,7 @@ impl<'a> Typer<'a> {
             }
         }
         let callee = Callee::Anonymous(Box::new(AnonymousFunction {
-            at: self.at(node),
+            at: node.at(),
             template: actual.clone(),
             body,
             captures,
@@ -1334,18 +1344,21 @@ impl<'a> Typer<'a> {
     /// FN-17: call the statically known function through its template.
     pub(super) fn call_function_parameter(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         index: usize,
         template: &FunctionType,
     ) -> (ExprKind, Type) {
-        let at = Location::new(self.env.file, name.span());
+        let at = Location::new(self.env.file, name.span);
         if !self.modes.graph && !template.value {
             self.results.diagnostics.emit(error(
                 Category::FunctionKind,
                 codes::CALL_ROLE,
                 at,
-                format!("the function parameter `{}` composes a graph", name.text()),
+                format!(
+                    "the function parameter `{}` composes a graph",
+                    name.text.as_ref()
+                ),
                 "FN-17",
             ));
             return self.unread_call(list);
@@ -1398,8 +1411,8 @@ impl<'a> Typer<'a> {
     /// Fixed slots take their names from the template (FN-17).
     fn call_forwarded_parameter(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         target: Callee,
         template: &FunctionType,
     ) -> (ExprKind, Type) {
@@ -1416,7 +1429,7 @@ impl<'a> Typer<'a> {
                 at,
                 format!(
                     "`{}` has no named parameter `{text}` in its function type",
-                    name.text()
+                    name.text.as_ref()
                 ),
                 "FN-17",
             )
@@ -1424,11 +1437,11 @@ impl<'a> Typer<'a> {
         let before = self.results.diagnostics.len();
         for (_, given, _) in self.call_entries(list) {
             if let Some(given) = given
-                && !names(given.text())
+                && !names(given.text.as_ref())
             {
                 self.results.diagnostics.emit(unknown(
-                    given.text(),
-                    Location::new(self.env.file, given.span()),
+                    given.text.as_ref(),
+                    Location::new(self.env.file, given.span),
                 ));
             }
         }
@@ -1611,7 +1624,7 @@ impl<'a> Typer<'a> {
         &mut self,
         local: LocalId,
         at: Location,
-        deferred: Option<&SyntaxNode>,
+        deferred: Option<&SourceUse>,
     ) -> bool {
         if !matches!(self.flow.locals[local].ty, Type::Function(_))
             || deferred.is_some_and(|node| self.is_call_operand(node))
@@ -1632,7 +1645,7 @@ impl<'a> Typer<'a> {
 
 /// The public operator signature and its resolved generic arguments (FN-17).
 struct OperatorReference<'a> {
-    written: Option<&'a CallArguments>,
+    specified: Option<&'a CallArguments>,
     signature: FunctionType,
     generics: Vec<Argument>,
     defaulted: Vec<usize>,
@@ -1641,7 +1654,7 @@ struct OperatorReference<'a> {
 
 /// The source and raw arguments shared across trials of a reference.
 struct ReferenceBindings<'a> {
-    written: Option<&'a CallArguments>,
+    specified: Option<&'a CallArguments>,
     explicit: ExplicitGenerics,
 }
 
@@ -1669,8 +1682,8 @@ pub(super) struct CallbackInputs<'a> {
 
 impl CallbackInputs<'_> {
     /// The enclosing requirement or candidate fixes a bare callback result.
-    fn expected_result(&self, node: &SyntaxNode, template: &FunctionType) -> Option<&Type> {
-        if node.kind() != SyntaxKind::NameExpr {
+    fn expected_result(&self, node: &SourceUse, template: &FunctionType) -> Option<&Type> {
+        if !node.is_name() {
             return None;
         }
         self.evidence?.expected_result(template.result.as_ref()?)
@@ -1695,7 +1708,7 @@ impl CallbackInputs<'_> {
     /// A known result can specialize the callback before its candidates are ranked.
     fn requested_result<'s>(
         &'s self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         template: &'s FunctionType,
         shapes: &[&'s Type],
     ) -> Option<&'s Type> {
@@ -1805,11 +1818,7 @@ enum ReflectedTarget<'a, 's> {
     Operator {
         operator: OperatorRef,
         candidates: &'s [Candidate<'a>],
-        written: Option<(
-            &'s SyntaxToken,
-            &'s ReferenceBindings<'a>,
-            &'s ReferenceShape,
-        )>,
+        written: Option<(&'s TokenSite, &'s ReferenceBindings<'a>, &'s ReferenceShape)>,
     },
 }
 
@@ -1835,7 +1844,7 @@ fn reflected_arguments<'a>(
     typer: &mut Typer<'a>,
     public: &Signature,
     template: &FunctionType,
-    node: &SyntaxNode,
+    node: &SourceUse,
     inputs: &CallbackInputs<'_>,
     target: ReflectedTarget<'a, '_>,
 ) -> Result<ReflectedArguments, ()> {
@@ -1845,8 +1854,8 @@ fn reflected_arguments<'a>(
     };
     let evidence = inputs
         .evidence
-        .filter(|_| node.kind() == SyntaxKind::NameExpr || written_shape.is_some());
-    let bare_shape = (node.kind() == SyntaxKind::NameExpr
+        .filter(|_| node.is_name() || written_shape.is_some());
+    let bare_shape = (node.is_name()
         && matches!(target, ReflectedTarget::Operator { .. })
         && evidence.is_some())
     .then(|| ReferenceShape::new(public, template));
@@ -1881,10 +1890,7 @@ fn reflected_arguments<'a>(
         .map(|(key, _)| callback_parameter(public, key).map(|slot| &public.parameters[slot].ty))
         .collect();
     let result_shapes: Vec<_> = inputs
-        .known_result_shapes(
-            template,
-            node.kind() == SyntaxKind::NameExpr || written_shape.is_some(),
-        )
+        .known_result_shapes(template, node.is_name() || written_shape.is_some())
         .collect();
     let choices: Vec<_> = supplied
         .iter()
@@ -1964,7 +1970,7 @@ fn reflected_arguments<'a>(
         )),
         _ => None,
     };
-    let at = typer.at(node);
+    let at = node.at();
     let mut select = |check| {
         select_readings(&choices, |trial, complete| {
             let trial_result = evidence.map_or_else(
@@ -2044,7 +2050,7 @@ fn reflected_arguments<'a>(
             let wanted = Wanted {
                 place: inputs.requested_result(node, template, &shapes),
                 among: None,
-                written: false,
+                explicit_result: false,
                 callback: Some(CallbackRequest {
                     reference: template.reference,
                     values: &[],
@@ -2102,7 +2108,7 @@ fn reflected_arguments<'a>(
         result => result,
     }
     .map_err(|_| {
-        let reference = if node.kind() == SyntaxKind::NameExpr {
+        let reference = if node.is_name() {
             "the bare function"
         } else {
             "the function reference"
@@ -2110,7 +2116,7 @@ fn reflected_arguments<'a>(
         typer.results.diagnostics.emit(error(
             Category::Type,
             codes::GENERIC_UNRESOLVED,
-            typer.at(node),
+            node.at(),
             format!("these arguments do not determine a unique type for {reference}"),
             "GEN-3",
         ));
@@ -2145,7 +2151,7 @@ fn reflected_arguments<'a>(
 fn reflected_operands<'t>(
     public: &Signature,
     template: &FunctionType,
-    node: &SyntaxNode,
+    node: &SourceUse,
     at: Location,
     supplied: &[(Key, &Expr)],
     readings: impl IntoIterator<Item = Option<&'t Type>>,
@@ -2179,7 +2185,7 @@ fn reflected_operands<'t>(
     (given, projected)
 }
 
-fn callback_operand(position: usize, node: &SyntaxNode, at: Location, ty: Type) -> Given {
+fn callback_operand(position: usize, node: &SourceUse, at: Location, ty: Type) -> Given {
     Given::read(
         position,
         node.clone(),
@@ -2337,10 +2343,10 @@ pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -
 /// of an anonymous function written in it, which has a body of its own
 /// (FN-14). A reader of the parser's tree until slice 5 of #1254
 /// converts this family.
-fn own_nodes(root: &SyntaxNode) -> Vec<SyntaxNode> {
-    fn collect(node: &SyntaxNode, found: &mut Vec<SyntaxNode>) {
-        for child in node.children() {
-            if matches!(child.kind(), SyntaxKind::FnExpr | SyntaxKind::FnDecl) {
+fn own_nodes(root: &SourceUse) -> Vec<SourceUse> {
+    fn collect(node: &SourceUse, found: &mut Vec<SourceUse>) {
+        for child in node.parts() {
+            if child.lambda() {
                 continue;
             }
             found.push(child.clone());

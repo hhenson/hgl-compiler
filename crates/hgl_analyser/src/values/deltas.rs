@@ -197,10 +197,10 @@ impl<'a> Typer<'a> {
         {
             let ty = ty.clone();
             self.no_delta_constructor(node, &ty);
-            return self.unread_application(node);
+            return self.unread_call(&node.retain());
         }
         let (Some(ty), Some(properties)) = (written, properties) else {
-            return self.unread_application(node);
+            return self.unread_call(&node.retain());
         };
         let ty = ty.into_owned();
         // TYPE-16/18: a delta of a Type-holding operand has been rejected

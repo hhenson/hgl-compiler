@@ -4,12 +4,13 @@
 //! typing pass ([`super`]); a call of an operator is read in
 //! [`super::operators`].
 
+use crate::body::TokenSite;
+use crate::values::SourceUse;
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
-use hgl_source::{FileId, Span};
+use hgl_source::Span;
 
 use super::anonymous::{Anonymous, ImmediateBindings};
 use super::arguments::{Slot, Takes};
@@ -17,7 +18,7 @@ use super::children::ChildOrigin;
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::env::InstanceArguments;
 use super::evals::{trace_input_type, trace_pack_type};
-use super::expressions::{ExpressionFit, has_ordered_block};
+use super::expressions::ExpressionFit;
 use super::fit::{display_sized_type, not_null, open, unsized_at_sized_pattern, whole};
 use super::forwarded_packs::spread_operands;
 use super::inference::{
@@ -25,8 +26,9 @@ use super::inference::{
     pack_bounds, placed, type_pack,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role};
-use super::mixed::generic_default;
 use super::node::RefRead;
+use super::operands::generic_default;
+use super::operands::has_ordered_block;
 use super::sizes;
 use super::{CapturedOutput, Fact, Typer};
 use crate::declared::{bind_result, names_parameter};
@@ -34,7 +36,6 @@ use crate::hir::{
     self, Callee, EndpointOperation, Expr, ExprKind, Form, Hook, Local, LocalId, ValueCategory,
 };
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role};
-use crate::syntax::{child, has_token, name_token, tokens, ungrouped};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionType, GenericKind, NamedKind,
     Parameter, Scalar, Signature, Type,
@@ -52,13 +53,13 @@ type PairResults<T> = HashMap<Location, Vec<(PairScope, Option<Type>, T)>>;
 #[derive(Clone)]
 pub(super) struct PairPhases {
     scope: Location,
-    call: SyntaxNode,
+    call: SourceUse,
     categories: HashMap<Location, Vec<(PairScope, ValueCategory, bool)>>,
     probe_types: PairResults<Type>,
     /// The value signature's inferred result when checking a callback-dependent
     /// pair. A discarded reading has no flow or bindings to replay.
     independent_value_results: PairResults<Option<Type>>,
-    local_reads: OnceCell<HashMap<Location, Vec<u32>>>,
+    local_reads: OnceCell<HashMap<Location, Vec<Span>>>,
 }
 
 // Rollback compares the selection context, not the memoized probe answers.
@@ -79,18 +80,18 @@ impl std::fmt::Debug for PairPhases {
 }
 
 impl PairPhases {
-    fn at(typer: &Typer<'_>, list: &SyntaxNode) -> Option<Self> {
-        let call = list.parent()?;
+    fn at(list: &SourceUse) -> Self {
+        let call = list.clone();
         #[cfg(test)]
         tests::PHASE_ROOTS.with(|count| count.set(count.get() + 1));
-        Some(Self {
-            scope: typer.at(&call),
+        Self {
+            scope: call.at(),
             call,
             categories: HashMap::new(),
             probe_types: HashMap::new(),
             independent_value_results: HashMap::new(),
             local_reads: OnceCell::new(),
-        })
+        }
     }
 
     /// Where the pair call whose phases these are is written.
@@ -107,20 +108,21 @@ impl PairPhases {
     /// Find written uses of locals declared in this call (parameters,
     /// `let`, and `var` bindings whose category or assignment state may
     /// differ between a role probe and a committed read).
-    fn index_local_reads(&self, typer: &Typer<'_>) -> HashMap<Location, Vec<u32>> {
-        let mut reads = HashMap::<Location, Vec<u32>>::new();
-        for token in self
-            .call
-            .descendants_with_tokens()
-            .filter_map(|part| part.into_token())
-        {
-            let start = token.span().start;
+    fn index_local_reads(&self, typer: &Typer<'_>) -> HashMap<Location, Vec<Span>> {
+        let mut reads = HashMap::<Location, Vec<Span>>::new();
+        for used in crate::body::walk::references(self.call.body(), self.call.used) {
             if let Some(Binding::Local { at, .. }) =
-                typer.env.bindings.get(&(typer.env.file, start))
+                typer.env.program.binding_of(self.call.owner, used)
                 && self.contains(*at)
             {
-                reads.entry(*at).or_default().push(start);
+                reads
+                    .entry(*at)
+                    .or_default()
+                    .push(self.call.to(used).span());
             }
+        }
+        for spans in reads.values_mut() {
+            spans.sort_unstable_by_key(|span| span.start);
         }
         reads
     }
@@ -134,8 +136,10 @@ impl PairPhases {
                 .get_or_init(|| self.index_local_reads(typer))
                 .get(&local.at)
                 .is_none_or(|reads| {
-                    let first = reads.partition_point(|&start| start < call.span.start);
-                    reads.get(first).is_none_or(|&start| start >= call.span.end)
+                    let first = reads.partition_point(|span| span.start < call.span.start);
+                    reads
+                        .get(first)
+                        .is_none_or(|span| span.start >= call.span.end)
                 })
     }
 }
@@ -255,7 +259,7 @@ impl PairScope {
         typer: &Typer<'_>,
         phases: &PairPhases,
         call: Location,
-        call_node: &SyntaxNode,
+        call_node: &SourceUse,
         cached: ValueCategory,
         ignore_value_mode: bool,
     ) -> bool {
@@ -358,49 +362,25 @@ fn fact_local(fact: &Fact) -> Option<LocalId> {
 
 /// True when `node` contains a `return` statement targeting an enclosing
 /// function (not nested inside an inner anonymous function).
-fn has_direct_return(node: &SyntaxNode) -> bool {
-    let mut stack: Vec<SyntaxNode> = node.children().collect();
-    while let Some(child) = stack.pop() {
-        match child.kind() {
-            SyntaxKind::ReturnStmt => return true,
-            SyntaxKind::FnExpr => continue,
-            _ => stack.extend(child.children()),
-        }
-    }
-    false
+fn has_direct_return(node: &SourceUse) -> bool {
+    node.operations().any(|part| {
+        matches!(part.term(), crate::body::Term::Leave { .. })
+            && !part
+                .body()
+                .parents
+                .ancestors(part.used.term)
+                .take_while(|used| used.term != node.used.term)
+                .any(|used| {
+                    matches!(
+                        part.body().term(used.term),
+                        crate::body::Term::Lambda { .. }
+                    )
+                })
+    })
 }
 
 impl<'a> Typer<'a> {
     // ---- Calls and constructions ----
-
-    /// What the name that starts at `start` of `file` resolved to
-    /// (UNIT-10), in whichever module the file is of: a candidate's
-    /// default is written in its own module's file, which need not be
-    /// the one being read.
-    pub(super) fn binding_at(&self, file: FileId, start: u32) -> Option<&'a Binding> {
-        if let Some(found) = self.env.bindings.get(&(file, start)) {
-            return Some(found);
-        }
-        self.env
-            .program
-            .modules
-            .iter()
-            .flat_map(|module| module.uses.iter())
-            .find(|used| used.at.file == file && used.at.span.start == start)
-            .map(|used| &used.binding)
-    }
-
-    /// The declarations a name is bound to, when it names declarations
-    /// of a module and not a local.
-    pub(super) fn declarations(&self, name: &SyntaxToken) -> Option<(usize, &'a [usize])> {
-        match self.env.bindings.get(&(self.env.file, name.span().start))? {
-            Binding::Declarations {
-                module,
-                declarations,
-            } => Some((*module, declarations.as_slice())),
-            Binding::Local { .. } => None,
-        }
-    }
 
     /// `callee(arguments)`: a call of a value function, or the
     /// construction of a struct.
@@ -411,7 +391,7 @@ impl<'a> Typer<'a> {
     /// arguments are read, and the call has no type.
     pub(super) fn call(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: Option<&Type>,
         used: bool,
         fit: ExpressionFit,
@@ -433,53 +413,53 @@ impl<'a> Typer<'a> {
     /// A call, as the form or the function its callee names.
     fn call_read(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: Option<&Type>,
         used: bool,
         fit: ExpressionFit,
     ) -> (ExprKind, Type) {
-        let (Some(callee), Some(list)) = (call_callee(node), child(node, SyntaxKind::ArgList))
+        let (Some(callee), Some(list)) = (node.callee(), node.list_site().map(|_| node.clone()))
         else {
             return (ExprKind::Unread, Type::Unknown);
         };
-        let direct = ungrouped(callee.clone());
-        if direct.kind() == SyntaxKind::FnExpr
-            && let Some(keyword) = tokens(&direct).find(|token| token.kind() == SyntaxKind::KwFn)
+        let direct = callee.ungrouped();
+        if direct.lambda()
+            && let Some(keyword) = direct
+                .tokens()
+                .find(|token| token.text.as_ref() == "fn")
+                .cloned()
         {
-            return self.call_anonymous(&direct, &keyword, &list, expected, self.at(node));
+            return self.invoke_anonymous(&direct, &keyword, &list, expected, node.at());
         }
-        if direct.kind() == SyntaxKind::NameExpr
-            && let Some(index) = self.local_of(&direct)
+        if direct.is_name()
+            && let Some(index) = self.source_local(&direct)
             && let Type::Function(template) = self.flow.locals[index].ty.clone()
-            && let Some(name) = name_token(&direct)
+            && let Some(name) = direct.name()
         {
             return self.call_function_parameter(&name, &list, index, &template);
         }
         // GEN-10: a runtime schema view has no ordinary value type.
         // Resolve the language form only where no declaration or local
         // binds that name (UNIT-10).
-        if direct.kind() == SyntaxKind::NameExpr
-            && child(&direct, SyntaxKind::QualifiedName).is_none()
-            && let Some(name) = name_token(&direct)
-            && name.text() == "schemas"
-            && !self
-                .env
-                .bindings
-                .contains_key(&(self.env.file, name.span().start))
+        if direct.is_name()
+            && !direct.qualified()
+            && let Some(name) = direct.name()
+            && name.text.as_ref() == "schemas"
+            && self.binding(&direct).is_none()
         {
             let entries = self.call_entries(&list);
             let one_positional = matches!(entries.as_slice(), [(false, None, _)])
-                && child(&list, SyntaxKind::PackSpreadArg).is_none()
-                && child(node, SyntaxKind::OperatorConfig).is_none();
+                && list.spreads().next().is_none()
+                && !node.configured();
             // Its pack operand names schema slots, so it is not a read
             // of the pack as an ordinary value (FN-19).
             let arguments: Vec<_> = entries
                 .into_iter()
                 .filter_map(|(_, _, argument)| {
-                    let operand = ungrouped(argument.clone());
-                    if operand.kind() == SyntaxKind::NameExpr
+                    let operand = argument.ungrouped();
+                    if operand.is_name()
                         && self
-                            .local_of(&operand)
+                            .source_local(&operand)
                             .is_some_and(|local| self.names_pack(local))
                     {
                         return None;
@@ -487,7 +467,7 @@ impl<'a> Typer<'a> {
                     Some(hir::Argument {
                         parameter: None,
                         pack: None,
-                        value: self.expression(&argument, Some(&Type::Unknown)),
+                        value: self.read_source(&argument, Some(&Type::Unknown)),
                     })
                 })
                 .collect();
@@ -495,7 +475,7 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(local_error(
                     Category::Type,
                     codes::local::SCHEMAS_FORM,
-                    Location::new(self.env.file, name.span()),
+                    Location::new(self.env.file, name.span),
                     "`schemas` takes exactly one pack operand".to_string(),
                     "GEN-10",
                 ));
@@ -503,7 +483,7 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
-                    self.at(node),
+                    node.at(),
                     "a borrowed schema view cannot be used as an ordinary value".to_string(),
                     "GEN-10",
                 ));
@@ -512,53 +492,47 @@ impl<'a> Typer<'a> {
         }
         // ERR-13: "as the callee of a call each is the form this
         // chapter defines, whatever else is in scope."
-        if callee.kind() == SyntaxKind::NameExpr
-            && child(&callee, SyntaxKind::QualifiedName).is_none()
-            && let Some(name) = name_token(&callee)
+        if callee.is_name()
+            && !callee.qualified()
+            && let Some(name) = callee.name()
             && let Some(form) = self.result_form(
-                &crate::body::TokenSite::of(&name),
-                self.operand_node(node),
+                &name,
+                self.env.program.operand_use(node.owner, node.used),
                 expected,
                 fit,
             )
         {
             return form;
         }
-        let found = match callee.kind() {
-            SyntaxKind::NameExpr => name_token(&callee)
-                .and_then(|name| self.declarations(&name).map(|found| (name, found))),
-            _ => None,
-        };
+        let found = callee
+            .is_name()
+            .then(|| callee.name())
+            .flatten()
+            .and_then(|name| self.named_declarations(&callee).map(|found| (name, found)));
         let Some((name, (module, declarations))) = found else {
             // TIME-9: "The operations on an endpoint are intrinsics of
             // the language". Nothing declares one, so its name is bound
             // to nothing; it is read in a node's hooks.
             if self.modes.hook.is_some()
-                && callee.kind() == SyntaxKind::NameExpr
-                && let Some(name) = name_token(&callee)
-                && !self
-                    .env
-                    .bindings
-                    .contains_key(&(self.env.file, name.span().start))
-                && let Some(operation) = EndpointOperation::language_form(name.text())
+                && callee.is_name()
+                && let Some(name) = callee.name()
+                && self.binding(&callee).is_none()
+                && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
             {
-                return self.endpoint(operation, &name, &list);
+                return self.invoke_endpoint(operation, &name, &list);
             }
             // TIME-9: "`scheduled()` is the handler selector for a wake by
             // the node's scheduler or alarm". Core declares no function
             // of the name: where no hook stands it is judged as the
             // selector it is.
             if self.modes.hook.is_none()
-                && callee.kind() == SyntaxKind::NameExpr
-                && let Some(name) = name_token(&callee)
-                && !self
-                    .env
-                    .bindings
-                    .contains_key(&(self.env.file, name.span().start))
-                && EndpointOperation::language_form(name.text())
+                && callee.is_name()
+                && let Some(name) = callee.name()
+                && self.binding(&callee).is_none()
+                && EndpointOperation::language_form(name.text.as_ref())
                     == Some(EndpointOperation::Scheduled)
             {
-                self.scheduled_outside_hooks(self.at(node));
+                self.scheduled_outside_hooks(node.at());
                 return self.unread_call(&list);
             }
             // The callee is an expression like any other, and is read
@@ -567,7 +541,7 @@ impl<'a> Typer<'a> {
             // parameters"): the call of what one gives,
             // `(fn(a) => fn(b) => a + b)(1)(2)`, and one
             // chosen by an `if` or taken from a list, `[fn() => x][0]()`.
-            let called = self.expression(&callee, Some(&Type::Unknown));
+            let called = self.read_source(&callee, Some(&Type::Unknown));
             // FN-7: "inference does not create a general callable value
             // type". An anonymous function has no type here, and a value
             // of a type is no function.
@@ -575,7 +549,7 @@ impl<'a> Typer<'a> {
                 let mut report = error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
-                    self.at(&callee),
+                    callee.at(),
                     format!(
                         "this is `{}`, which is no function, and is called",
                         called.ty
@@ -585,10 +559,9 @@ impl<'a> Typer<'a> {
                 .with_note(
                     "what is called is a function: one a module declares, or an anonymous one",
                 );
-                if direct.kind() == SyntaxKind::NameExpr
-                    && let Some(name) = name_token(&direct)
-                    && let Some(Binding::Local { at, .. }) =
-                        self.binding_at(self.env.file, name.span().start)
+                if direct.is_name()
+                    && let Some(name) = direct.name()
+                    && let Some(Binding::Local { at, .. }) = self.binding(&direct)
                     && let Some(&hidden) = self
                         .env
                         .program
@@ -597,7 +570,7 @@ impl<'a> Typer<'a> {
                         .find_map(|module| module.hidden_callables.get(at))
                 {
                     report = report
-                        .with_related(*at, format!("`{}` is bound here", name.text()))
+                        .with_related(*at, format!("`{}` is bound here", name.text.as_ref()))
                         .with_related(hidden, "this function or operator is hidden by the binding");
                 }
                 self.results.diagnostics.emit(report);
@@ -615,15 +588,16 @@ impl<'a> Typer<'a> {
         // core's `valid` however it is named.
         if self.modes.hook.is_some()
             && Some(module) == self.env.program.core()
-            && let Some(operation) = EndpointOperation::language_form(name.text())
+            && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
         {
-            return self.endpoint(operation, &name, &list);
+            return self.invoke_endpoint(operation, &name, &list);
         }
         // GEN-19: with a constant name, core's `getattr_` is the read
         // `x.name`, whatever candidates the operator has.
-        if let Some(read) =
-            self.constant_member_read(self.operand_node(node), (module, declarations))
-        {
+        if let Some(read) = self.constant_member_read(
+            self.env.program.operand_use(node.owner, node.used),
+            (module, declarations),
+        ) {
             return read;
         }
         self.call_named(&name, &list, (module, declarations), expected, None)
@@ -634,8 +608,8 @@ impl<'a> Typer<'a> {
     /// name, when it writes them (GEN-8).
     pub(super) fn call_named(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         (module, declarations): (usize, &[usize]),
         expected: Option<&Type>,
         generics: Option<&CallArguments>,
@@ -649,7 +623,7 @@ impl<'a> Typer<'a> {
             (true, Some(value), Some(temporal)) => {
                 let root = self.selection.pair_phases.is_none();
                 if root {
-                    self.selection.pair_phases = PairPhases::at(self, list);
+                    self.selection.pair_phases = Some(PairPhases::at(list));
                 }
                 let (operands, all_fn_args_probed) =
                     self.pair_operands(name, list, module, (value, temporal));
@@ -741,7 +715,7 @@ impl<'a> Typer<'a> {
                 module,
                 declaration,
             };
-            return self.call_operator(name, list, operator, expected, generics);
+            return self.invoke_operator(name, list, operator, expected, generics);
         }
         // NATIVE-6: "a native type is not constructed in HGL: a call of
         // its name rejects."
@@ -753,10 +727,10 @@ impl<'a> Typer<'a> {
                 error(
                     Category::Type,
                     codes::CALL_NOT_CALLABLE,
-                    Location::new(self.env.file, name.span()),
+                    Location::new(self.env.file, name.span),
                     format!(
                         "`{}` is a native type, and no call constructs one",
-                        name.text()
+                        name.text.as_ref()
                     ),
                     "NATIVE-6",
                 )
@@ -785,10 +759,10 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::FunctionKind,
                 codes::CALL_ROLE,
-                Location::new(self.env.file, name.span()),
+                Location::new(self.env.file, name.span),
                 format!(
                     "`{}` is a temporal function, and {place} calls value functions",
-                    name.text()
+                    name.text.as_ref()
                 ),
                 rule,
             ));
@@ -805,13 +779,13 @@ impl<'a> Typer<'a> {
     /// where it is evaluated."
     fn enum_from(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         module: usize,
         declaration: usize,
     ) -> (ExprKind, Type) {
         let ty = Type::Named {
-            name: name.text().to_string(),
+            name: name.text.as_ref().to_string(),
             module,
             declaration,
             arguments: Vec::new(),
@@ -821,24 +795,24 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::ARGUMENT_UNEXPECTED,
-                self.at(&spread),
+                spread.at(),
                 format!(
                     "the constructor of `{}` takes one written value, with no pack spread",
-                    name.text()
+                    name.text.as_ref()
                 ),
                 "TYPE-7",
             ));
             return (self.unread_call(list).0, ty);
         }
         let Some(argument) = self.one_argument(
-            &crate::body::TokenSite::of(name),
-            self.application(list),
+            name,
+            self.env.program.operand_use(list.owner, list.used),
             "TYPE-7",
         ) else {
             return (ExprKind::Unread, ty);
         };
-        let argument = self.written_node(argument.site()).clone();
-        let value = self.expression(&argument, None);
+        let argument = argument.retain();
+        let value = self.read_source(&argument, None);
         let kind = if self.modes.graph
             && matches!(value.ty, Type::Unknown)
             && !matches!(value.kind, ExprKind::Unread)
@@ -856,7 +830,7 @@ impl<'a> Typer<'a> {
         if !whole(&value.ty) {
             return None;
         }
-        let argument = self.syntax_of(value);
+        let argument = self.source_at(value.at);
         Some(self.enum_from_value(ty, value.clone(), argument.as_ref()))
     }
 
@@ -864,7 +838,7 @@ impl<'a> Typer<'a> {
         &mut self,
         ty: &Type,
         value: hir::Expr,
-        argument: Option<&SyntaxNode>,
+        argument: Option<&SourceUse>,
     ) -> ExprKind {
         let Type::Named {
             name,
@@ -928,18 +902,10 @@ impl<'a> Typer<'a> {
     /// `capture` names, they are what follows the callable's name:
     /// `capture(required, value)` gives `required` the argument
     /// `value` (ERR-7).
-    pub(super) fn call_arguments(
-        &self,
-        list: &SyntaxNode,
-    ) -> Vec<(Option<SyntaxToken>, SyntaxNode)> {
+    pub(super) fn call_arguments(&self, list: &SourceUse) -> Vec<(Option<TokenSite>, SourceUse)> {
         arguments_of(list)
             .into_iter()
-            .filter(|(_, value)| {
-                !self
-                    .modes
-                    .callable
-                    .is_some_and(|site| self.written_node(site) == value)
-            })
+            .filter(|(_, value)| self.modes.callable != Some(value.site()))
             .collect()
     }
 
@@ -947,9 +913,9 @@ impl<'a> Typer<'a> {
     /// says whether the name is in the braces.
     pub(super) fn call_entries(
         &self,
-        list: &SyntaxNode,
-    ) -> Vec<(bool, Option<SyntaxToken>, SyntaxNode)> {
-        Self::configuration_entries(list)
+        list: &SourceUse,
+    ) -> Vec<(bool, Option<TokenSite>, SourceUse)> {
+        list.configuration()
             .map(|(name, value)| (true, Some(name), value))
             .chain(
                 self.call_arguments(list)
@@ -968,8 +934,8 @@ impl<'a> Typer<'a> {
     ///   inferred generic result type across probes in the same `PairPhases`.
     fn probe_selected_pair(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         (module, selected): (usize, usize),
         is_temporal: bool,
         expected: Option<&Type>,
@@ -988,7 +954,7 @@ impl<'a> Typer<'a> {
         if let Some(ty) = self.cached_probe_type(list, expected) {
             return self.pair_probe_call((module, selected), Some(ty));
         }
-        let at = self.at(list);
+        let at = list.list_at();
         let scope = self
             .selection
             .pair_phases
@@ -1018,10 +984,10 @@ impl<'a> Typer<'a> {
     /// graph-mode probe in the same `PairPhases`. Only entries previously
     /// verified as `ValueCategory::Value` with matching referenced locals
     /// match, so connection captures inside value callbacks are preserved.
-    fn cached_probe_type(&self, list: &SyntaxNode, expected: Option<&Type>) -> Option<Type> {
-        let at = self.at(list);
-        let call_node = list.parent();
-        let call_at = call_node.as_ref().map_or(at, |call| self.at(call));
+    fn cached_probe_type(&self, list: &SourceUse, expected: Option<&Type>) -> Option<Type> {
+        let at = list.list_at();
+        let call_node = Some(list.clone());
+        let call_at = call_node.as_ref().map_or(at, |call| call.at());
         self.selection
             .pair_phases
             .as_ref()
@@ -1050,7 +1016,7 @@ impl<'a> Typer<'a> {
     /// when spreads, `var` parameters, or block arguments prevent skipping.
     fn value_pair_probe_shape(
         &self,
-        list: &SyntaxNode,
+        list: &SourceUse,
         (module, declaration): (usize, usize),
     ) -> Option<bool> {
         if spread_operands(list).next().is_some() {
@@ -1127,14 +1093,14 @@ impl<'a> Typer<'a> {
     /// cannot skip captures inside an unprobed `const fn` callback).
     fn pair_operands(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         module: usize,
         (value, temporal): (usize, usize),
     ) -> (ValueCategory, bool) {
-        let at = self.at(list);
-        let call_node = list.parent();
-        let call_at = call_node.as_ref().map_or(at, |call| self.at(call));
+        let at = list.list_at();
+        let call_node = Some(list.clone());
+        let call_at = call_node.as_ref().map_or(at, |call| call.at());
         let cache = self
             .selection
             .pair_phases
@@ -1180,15 +1146,15 @@ impl<'a> Typer<'a> {
                 category = ValueCategory::Unsettled;
                 break;
             }
-            let operand = if let Some(&(value, temporal)) = callbacks.get(&self.at(&node)) {
+            let operand = if let Some(&(value, temporal)) = callbacks.get(&node.at()) {
                 self.pair_callback_category(&node, value, temporal)
             } else {
-                if ungrouped(node.clone()).kind() == SyntaxKind::FnExpr {
+                if node.ungrouped().lambda() {
                     all_fn_args_probed = false;
                 }
                 let outer_saw_temporal =
                     std::mem::replace(&mut self.selection.probe_saw_temporal, false);
-                let value = self.expression(&node, None);
+                let value = self.read_source(&node, None);
                 self.selection.probe_saw_temporal = outer_saw_temporal;
                 self.category(&value)
             };
@@ -1218,8 +1184,8 @@ impl<'a> Typer<'a> {
     /// template's ordinary types (FN-4).
     fn pair_callback_templates(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         module: usize,
         (value, temporal): (usize, usize),
     ) -> HashMap<Location, (&'a FunctionType, &'a FunctionType)> {
@@ -1273,11 +1239,11 @@ impl<'a> Typer<'a> {
             })
         };
         let values: HashMap<_, _> = given(self, value)
-            .map(|(node, template)| (self.at(&node), template))
+            .map(|(node, template)| (node.at(), template))
             .collect();
         given(self, temporal)
             .filter_map(|(node, temporal)| {
-                let at = self.at(&node);
+                let at = node.at();
                 let value = *values.get(&at)?;
                 (value.value && !temporal.value).then_some((at, (value, temporal)))
             })
@@ -1289,29 +1255,24 @@ impl<'a> Typer<'a> {
     /// selects the temporal definition (FN-4, GEN-6, FN-17).
     fn pair_callback_category(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         value: &FunctionType,
         temporal: &FunctionType,
     ) -> ValueCategory {
-        let node = ungrouped(node.clone());
-        if node.kind() == SyntaxKind::FnExpr {
+        let node = node.ungrouped();
+        if node.lambda() {
             return self.anonymous_pair_category(&node, temporal);
         }
-        if !matches!(
-            node.kind(),
-            SyntaxKind::NameExpr | SyntaxKind::FunctionReference
-        ) {
+        if !(node.is_name() || node.reference()) {
             return ValueCategory::Value;
         }
-        if let Some(local) = self.local_of(&node) {
+        if let Some(local) = self.source_local(&node) {
             return match &self.flow.locals[local].ty {
                 Type::Function(template) if !template.value => ValueCategory::Connection,
                 _ => ValueCategory::Value,
             };
         }
-        let Some((module, declarations)) =
-            name_token(&node).and_then(|token| self.declarations(&token))
-        else {
+        let Some((module, declarations)) = self.named_declarations(&node) else {
             return ValueCategory::Value;
         };
         match function_pair(self.env.program, module, declarations) {
@@ -1350,40 +1311,24 @@ impl<'a> Typer<'a> {
 
     /// Whether a name occupies a call's callee or a written argument
     /// position. The argument reader owns both parentheses and braces.
-    pub(super) fn is_call_operand(&self, node: &SyntaxNode) -> bool {
-        let Some(parent) = crate::syntax::parent_outside_grouping(node) else {
+    pub(super) fn is_call_operand(&self, node: &SourceUse) -> bool {
+        let Some(parent) = node.parent() else {
             return false;
         };
-        if call_callee(&parent).map(ungrouped).as_ref() == Some(node) {
-            return true;
-        }
-        // The value's parent is its entry. The parentheses or braces
-        // containing that entry are a direct child of their call.
         parent
-            .parent()
-            .and_then(|entries| entries.parent())
-            .and_then(|call| child(&call, SyntaxKind::ArgList))
-            .is_some_and(|list| {
-                self.call_entries(&list)
+            .callee()
+            .is_some_and(|callee| callee.ungrouped() == *node)
+            || (parent.list_site().is_some()
+                && self
+                    .call_entries(&parent)
                     .into_iter()
-                    .any(|(_, _, value)| ungrouped(value) == *node)
-            })
-    }
-
-    /// The names and expressions in a call's configuration (EXPR-10).
-    fn configuration_entries(list: &SyntaxNode) -> impl Iterator<Item = (SyntaxToken, SyntaxNode)> {
-        list.parent()
-            .and_then(|call| child(&call, SyntaxKind::OperatorConfig))
-            .into_iter()
-            .flat_map(|braces| braces.children())
-            .filter(|entry| entry.kind() == SyntaxKind::ConfigArg)
-            .filter_map(|entry| Some((tokens(&entry).next()?, entry.children().next()?)))
+                    .any(|(_, _, value)| value.ungrouped() == *node))
     }
 
     /// EXPR-10 retains the rules of intrinsic forms. Where a form has
     /// no named parameter, no brace entry can bind to it.
-    pub(super) fn reject_configuration(&mut self, form: &SyntaxToken, list: &SyntaxNode) {
-        self.reject_options(&crate::body::TokenSite::of(form), self.application(list));
+    pub(super) fn reject_configuration(&mut self, form: &TokenSite, list: &SourceUse) {
+        self.reject_options(form, list.view());
     }
 
     /// EXPR-10: a form with no configurable parameters still reads each entry.
@@ -1410,14 +1355,14 @@ impl<'a> Typer<'a> {
 
     /// A call this pass does not read: its arguments are read for what
     /// they report themselves, with nothing expected of them.
-    pub(super) fn unread_call(&mut self, list: &SyntaxNode) -> (ExprKind, Type) {
+    pub(super) fn unread_call(&mut self, list: &SourceUse) -> (ExprKind, Type) {
         let arguments = self
             .call_entries(list)
             .into_iter()
             .map(|(_, _, value)| hir::Argument {
                 parameter: None,
                 pack: None,
-                value: self.unknown_operand(&value),
+                value: self.unknown_input(&value),
             })
             .collect();
         (unread_call_kind(arguments), Type::Unknown)
@@ -1428,8 +1373,8 @@ impl<'a> Typer<'a> {
     /// give it. A concrete binding rereads the selected body normally.
     fn independent_pair(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         (module, value, temporal): (usize, usize, usize),
         expected: Option<&Type>,
         generics: Option<&CallArguments>,
@@ -1452,8 +1397,8 @@ impl<'a> Typer<'a> {
     /// This discarded reading cannot change the state used by the other role.
     fn independent_value_result(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         (module, declaration): (usize, usize),
         expected: Option<&Type>,
         generics: Option<&CallArguments>,
@@ -1466,8 +1411,8 @@ impl<'a> Typer<'a> {
         if !names_parameter(result) {
             return Some(result.clone());
         }
-        let site = self.at(list);
-        let call = list.parent().unwrap_or_else(|| list.clone());
+        let site = list.list_at();
+        let call = list.clone();
         if let Some(phases) = &self.selection.pair_phases
             && let Some(results) = phases.independent_value_results.get(&site)
             && let Some((_, _, ty)) = results.iter().find(|(scope, place, _)| {
@@ -1475,7 +1420,7 @@ impl<'a> Typer<'a> {
                     && scope.matches(
                         self,
                         phases,
-                        self.at(&call),
+                        call.at(),
                         &call,
                         ValueCategory::Unsettled,
                         false,
@@ -1521,8 +1466,8 @@ impl<'a> Typer<'a> {
     /// `f64`.
     pub(super) fn call_function(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         (module, declaration): (usize, usize),
         expected: Option<&Type>,
         given: Option<&CallArguments>,
@@ -1539,8 +1484,8 @@ impl<'a> Typer<'a> {
             && let [(false, argument_name, argument)] = self.call_entries(list).as_slice()
             && argument_name
                 .as_ref()
-                .is_none_or(|name| name.text() == "input")
-            && let Some(query) = self.packed_activity(name, argument, given)
+                .is_none_or(|name| name.text.as_ref() == "input")
+            && let Some(query) = self.activity_input(list, name, argument, given)
         {
             return query;
         }
@@ -1604,7 +1549,7 @@ impl<'a> Typer<'a> {
                 .call_entries(list)
                 .into_iter()
                 .next()
-                .map(|(_, _, value)| super::endpoint_argument(&value).text().to_string());
+                .map(|(_, _, value)| value.ungrouped().text().to_string());
             self.ref_read(
                 input,
                 written.as_deref(),
@@ -1630,7 +1575,7 @@ impl<'a> Typer<'a> {
                 ));
             } else if self.modes.hook == Some(Hook::Start) {
                 let input_name = self.flow.locals[input].name.clone();
-                self.input_lifecycle(Location::new(self.env.file, name.span()), &input_name);
+                self.input_lifecycle(Location::new(self.env.file, name.span), &input_name);
             }
             return (
                 ExprKind::Endpoint {
@@ -1669,8 +1614,8 @@ impl<'a> Typer<'a> {
     /// typed publication traces."
     fn call_function_with(
         &mut self,
-        name: &SyntaxToken,
-        list: &SyntaxNode,
+        name: &TokenSite,
+        list: &SourceUse,
         (module, declaration): (usize, usize),
         expected: Option<&Type>,
         given: Option<&CallArguments>,
@@ -1760,8 +1705,7 @@ impl<'a> Typer<'a> {
             // reported of the call (ERR-9), nor where the function has
             // generic parameters this pass does not resolve.
             if generics.is_empty() && self.results.diagnostics.len() == reported {
-                let at =
-                    Location::new(self.env.file, Span::new(name.span().start, list.span().end));
+                let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
                 if !self.function_laws_met(at, (module, declaration), &[], &[], &arguments) {
                     self.requires_met(at, (module, declaration), &[]);
                 }
@@ -2036,7 +1980,7 @@ impl<'a> Typer<'a> {
             .map(|generic| generic.name.as_str())
             .collect();
         let judged = !faulty && self.results.diagnostics.len() == reported && !unknown;
-        let at = Location::new(self.env.file, Span::new(name.span().start, list.span().end));
+        let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
         let requires_rejects = judged
             && !unresolved.is_empty()
             && self.pack_requires_rejects(at, (module, declaration), &found, &known_packs);
@@ -2047,26 +1991,26 @@ impl<'a> Typer<'a> {
                 error(
                     Category::Type,
                     codes::GENERIC_UNRESOLVED,
-                    Location::new(self.env.file, name.span()),
+                    Location::new(self.env.file, name.span),
                     format!(
                         "this call of `{}` leaves {} unresolved: no argument and no expected \
                          type says what it is",
-                        name.text(),
+                        name.text.as_ref(),
                         names.join(", ")
                     ),
                     "GEN-8",
                 )
                 .with_note(format!(
                     "a call may write its generic arguments: `{}<...>(...)`",
-                    name.text()
+                    name.text.as_ref()
                 )),
             );
         }
 
         if listed && judged {
             self.check_value_type_arguments(
-                name.text(),
-                Location::new(self.env.file, name.span()),
+                name.text.as_ref(),
+                Location::new(self.env.file, name.span),
                 signature,
                 found.iter().map(Option::as_ref),
             );
@@ -2084,7 +2028,7 @@ impl<'a> Typer<'a> {
         // have with what was resolved.
         sizes::call_sizes(
             program,
-            (at, name.text()),
+            (at, name.text.as_ref()),
             signature,
             (&own, &resolved),
             self.results.diagnostics,
@@ -2092,7 +2036,7 @@ impl<'a> Typer<'a> {
         let type_packs: Vec<_> = type_packs.into_iter().flatten().collect();
         crate::key_types::call_keys(
             program,
-            (at, name.text()),
+            (at, name.text.as_ref()),
             signature,
             (&own, &resolved, &type_packs),
             self.results.diagnostics,
@@ -2114,9 +2058,12 @@ impl<'a> Typer<'a> {
             && unresolved.is_empty()
             && type_packs.iter().all(|pack| !pack.infer_from_arguments)
         {
-            if let Some(missing) =
-                pack_types.written_member_fault(&program.modules[module], declaration, &map)
-            {
+            if let Some(missing) = pack_types.written_member_fault(
+                self.env.program,
+                &program.modules[module],
+                declaration,
+                &map,
+            ) {
                 self.pack_member_fault(at, &missing);
             } else if self.function_laws_met(
                 at,
@@ -2374,13 +2321,8 @@ impl<'a> Typer<'a> {
         let Some(sources) = contextual
             .iter()
             .map(|argument| {
-                let node = self.node_at(argument.at)?;
-                // A positional argument and its expression can share a span.
-                let value = if node.kind() == SyntaxKind::Arg {
-                    node.children().next()?
-                } else {
-                    node
-                };
+                let node = self.source_at(argument.at)?;
+                let value = node;
                 Some((argument, value))
             })
             .collect::<Option<Vec<_>>>()
@@ -2516,7 +2458,9 @@ impl<'a> Typer<'a> {
         // GEN-10: the same quantified check applies when a graph
         // completes the pack types that source typing could not see.
         if self.results.diagnostics.len() == before {
-            if let Some(missing) = pack_types.written_member_fault(owner, *declaration, &map) {
+            if let Some(missing) =
+                pack_types.written_member_fault(self.env.program, owner, *declaration, &map)
+            {
                 self.pack_member_fault(call.at, &missing);
             } else if packs.is_empty() {
                 *defer_pack_members = !self.requires_met(call.at, callee, &resolved);
@@ -2589,24 +2533,21 @@ impl<'a> Typer<'a> {
         at: Location,
         (module, declaration): (usize, usize),
         signature: &Signature,
-    ) -> Option<(SyntaxToken, Vec<usize>)> {
-        let call = self.node_at(at)?;
-        let callee = call.children().next()?;
-        if call.kind() != SyntaxKind::CallExpr
-            || callee.kind() != SyntaxKind::NameExpr
-            || child(&callee, SyntaxKind::GenericArgs).is_some()
-        {
+    ) -> Option<(TokenSite, Vec<usize>)> {
+        let call = self.source_at(at)?;
+        let callee = call.callee()?;
+        if !callee.is_name() {
             return None;
         }
-        let name = name_token(&callee)?;
-        if !matches!(self.binding_at(at.file, name.span().start), Some(Binding::Declarations {
+        let name = callee.name()?;
+        if !matches!(self.binding(&callee), Some(Binding::Declarations {
             module: bound_module,
             declarations,
         }) if *bound_module == module && declarations.contains(&declaration))
         {
             return None;
         }
-        let list = child(&call, SyntaxKind::ArgList)?;
+        let list = call;
         let entries = self.call_entries(&list);
         let owner = &self.env.program.modules[module];
         let braces_only = dependent_slot(owner, signature).is_some();
@@ -2619,7 +2560,7 @@ impl<'a> Typer<'a> {
                     (*brace || !braces_only)
                         && name
                             .as_ref()
-                            .is_some_and(|name| name.text() == generic.name)
+                            .is_some_and(|name| name.text.as_ref() == generic.name)
                 })
             {
                 defaulted.push(index);
@@ -2640,14 +2581,14 @@ impl<'a> Typer<'a> {
         &self,
         module: usize,
         declaration: usize,
-        argument: &SyntaxNode,
+        argument: &SourceUse,
     ) -> Option<Result<usize, String>> {
         let Some(Detail::Enum(read)) = self.env.program.modules[module].details.get(declaration)
         else {
             return None;
         };
         let members = &read.members;
-        match self.read_constant(argument, None).ok()? {
+        match self.source_constant(argument, None).ok()? {
             ConstantValue::Int(given) if members.iter().all(|member| member.value.is_some()) => {
                 Some(
                     members
@@ -2702,15 +2643,6 @@ fn function_pair(
     (value, temporal)
 }
 
-/// The callable expression, as it is written before the arguments.
-pub(super) fn call_callee(node: &SyntaxNode) -> Option<SyntaxNode> {
-    if node.kind() == SyntaxKind::CallExpr {
-        node.children().next()
-    } else {
-        None
-    }
-}
-
 /// A named function call with a fixed generic or a pack still to infer.
 pub(super) fn pending_function_inference(kind: &ExprKind) -> bool {
     matches!(kind, ExprKind::Call { callee: Callee::Function { generics, type_packs, .. }, .. }
@@ -2720,32 +2652,28 @@ pub(super) fn pending_function_inference(kind: &ExprKind) -> bool {
                     && !type_packs.iter().any(|pack| pack.parameter == index)))
 }
 
-/// The arguments of an argument list, in order: each with its name,
-/// when it has one, and its value.
-pub(super) fn arguments_of(list: &SyntaxNode) -> Vec<(Option<SyntaxToken>, SyntaxNode)> {
-    if list.kind() == SyntaxKind::KeyedExpr {
-        return list
-            .children()
+/// EXPR-2, TYPE-5: parentheses supply arguments and keyed braces supply fields.
+pub(super) fn arguments_of(call: &SourceUse) -> Vec<(Option<TokenSite>, SourceUse)> {
+    if call.view().keyed() {
+        return call
+            .view()
+            .entries()
             .filter_map(|pair| {
-                let mut parts = pair.children();
-                let key = parts.next()?;
-                let field = crate::syntax::keyed_field_name(&key);
-                let value = if field.is_some() { parts.next()? } else { key };
-                Some((field, value))
+                let mut parts = pair.entries();
+                let key = parts.next()?.retain();
+                let name = key.field_name();
+                let value = if name.is_some() {
+                    parts.next()?.retain()
+                } else {
+                    key
+                };
+                Some((name, value))
             })
             .collect();
     }
-    list.children()
-        .filter(|argument| argument.kind() == SyntaxKind::Arg)
-        .filter_map(|argument| {
-            let value = argument.children().next()?;
-            // `name: value`: the name is the first token, any word
-            // (LEX-9).
-            let name = has_token(&argument, SyntaxKind::Colon)
-                .then(|| tokens(&argument).next())
-                .flatten();
-            Some((name, value))
-        })
+    call.view()
+        .arguments()
+        .map(|(label, value)| (label.cloned(), value.retain()))
         .collect()
 }
 
@@ -2764,140 +2692,17 @@ pub(super) fn count_anonymous_read() {
     tests::ANONYMOUS_READS.with(|count| count.set(count.get() + 1));
 }
 
-impl Typer<'_> {
-    /// Keep recovery of unread operands with the call reader until C2.
-    pub(super) fn unread_application(&mut self, call: super::Written<'_>) -> (ExprKind, Type) {
-        let Some(list) = child(self.written_node(call.site()), SyntaxKind::ArgList) else {
-            return (ExprKind::Unread, Type::Unknown);
-        };
-        self.unread_call(&list)
-    }
-}
-
-impl<'a> Typer<'a> {
-    /// Recover the application owning a list while ordinary calls still pass lists.
-    pub(super) fn application(&self, list: &SyntaxNode) -> super::Written<'a> {
-        self.operand_node(&super::required(list.parent()))
-    }
-
-    /// Forwarded packs are checked before the call's result form.
-    pub(super) fn unread_pack_application(
-        &mut self,
-        call: super::Written<'_>,
-    ) -> Option<(ExprKind, Type)> {
-        let list = child(self.written_node(call.site()), SyntaxKind::ArgList)?;
-        self.unread_pack_call(&list)
-    }
-
-    /// Dispatch the named call inside a capture (ERR-7).
-    pub(super) fn call_captured(
-        &mut self,
-        callable: super::Written<'_>,
-        call: super::Written<'_>,
-        found: (usize, &[usize]),
-    ) -> (ExprKind, Type) {
-        let name = super::required(name_token(self.written_node(callable.site())));
-        let list = super::required(child(self.written_node(call.site()), SyntaxKind::ArgList));
-        self.call_named(&name, &list, found, None, None)
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::Cell;
 
-    use hgl_diagnostics::Diagnostics;
-    use hgl_parser::{Entry, Limits, parse};
-    use hgl_source::SourceMap;
-
-    use crate::{ParsedFile, analyse};
-
     thread_local! {
-        pub(super) static PHASE_PROBES: Cell<usize> = const { Cell::new(0) };
-        pub(super) static PHASE_ROOTS: Cell<usize> = const { Cell::new(0) };
-        pub(super) static ANONYMOUS_READS: Cell<usize> = const { Cell::new(0) };
+        pub(crate) static PHASE_PROBES: Cell<usize> = const { Cell::new(0) };
+        pub(crate) static PHASE_ROOTS: Cell<usize> = const { Cell::new(0) };
+        pub(crate) static ANONYMOUS_READS: Cell<usize> = const { Cell::new(0) };
     }
 
-    fn check_with_phase_count(body: &str) -> (Diagnostics, usize, usize) {
-        let source = format!(
-            "module m\n\
-             const fn scale(value: i64) -> i64 => value * 2\n\
-             fn scale(value: i64) -> i64 => value * 3\n{body}"
-        );
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let file = sources.add("m.hgl", &source).unwrap();
-        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-        let tree = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        PHASE_PROBES.set(0);
-        PHASE_ROOTS.set(0);
-        ANONYMOUS_READS.set(0);
-        analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics);
-        (diagnostics, PHASE_ROOTS.get(), PHASE_PROBES.get())
-    }
-
-    fn check_with_read_counts(body: &str) -> (Diagnostics, usize, usize, usize) {
-        let source = format!("module m\n{body}");
-        let limits = Limits {
-            nesting: 512,
-            tree_depth: 1024,
-        };
-        std::thread::Builder::new()
-            .stack_size(crate::stack_size(limits))
-            .spawn(move || {
-                let mut sources = SourceMap::new();
-                let mut diagnostics = Diagnostics::new();
-                let mut trees = Vec::new();
-                for (name, text) in crate::CORE_FILES {
-                    let file = sources.add(name, text).unwrap();
-                    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-                    let tree = parse(
-                        &sources,
-                        file,
-                        &tokens,
-                        Entry::SourceFile,
-                        limits,
-                        &mut diagnostics,
-                    );
-                    trees.push((file, tree));
-                }
-                let file = sources.add("m.hgl", &source).unwrap();
-                let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-                let tree = parse(
-                    &sources,
-                    file,
-                    &tokens,
-                    Entry::SourceFile,
-                    limits,
-                    &mut diagnostics,
-                );
-                trees.push((file, tree));
-                let parsed: Vec<_> = trees
-                    .iter()
-                    .map(|(file, tree)| ParsedFile::new(*file, tree.syntax()))
-                    .collect();
-                PHASE_PROBES.set(0);
-                PHASE_ROOTS.set(0);
-                ANONYMOUS_READS.set(0);
-                analyse(&parsed, &mut diagnostics);
-                (
-                    diagnostics,
-                    PHASE_ROOTS.get(),
-                    PHASE_PROBES.get(),
-                    ANONYMOUS_READS.get(),
-                )
-            })
-            .unwrap()
-            .join()
-            .unwrap()
-    }
+    use crate::body::tests::{check_with_phase_count, check_with_read_counts};
 
     /// FN-4: phase probes can cross a computed spread without probing
     /// the same three calls again during the selected call's reading.
@@ -2948,6 +2753,8 @@ mod tests {
 
     /// FN-4 and TST-5: an eval inside a pair's argument retains its
     /// ordinary type diagnostic when the same phase probe is reused.
+    /// FN-4: phase probes can cross a computed spread without probing
+    /// the same three calls again during the selected call's reading.
     #[test]
     fn phased_pairs_share_reads_around_an_eval_operand() {
         let (diagnostics, roots, probes) = check_with_phase_count(

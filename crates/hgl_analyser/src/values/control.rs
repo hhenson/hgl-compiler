@@ -16,7 +16,7 @@ use crate::hir::{
     ValueCategory,
 };
 use crate::program::{LocalKind, Program};
-use crate::syntax::{child, has_token, tokens, ungrouped};
+use crate::syntax::{child, tokens, ungrouped};
 use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -475,7 +475,7 @@ impl<'a> Typer<'a> {
         let selected = if self.modes.lexical_default_dependencies {
             None
         } else if guard.kind() == SyntaxKind::PackKeyMembership {
-            let (kind, _) = self.pack_key_membership(&guard);
+            let (kind, _) = self.pack_key_membership(&self.operand_node(&guard).retain());
             match kind {
                 ExprKind::Literal(hir::Value::Bool(selected)) => Some(selected),
                 kind => {
@@ -491,7 +491,7 @@ impl<'a> Typer<'a> {
             return self.instance_branches(ExprKind::Unread, branches, expected, value_use, at);
         } else {
             self.active_field_condition(&condition)
-                .or_else(|| self.active_pack_condition(&condition))
+                .or_else(|| self.active_pack_condition(&self.operand_node(&condition).retain()))
                 .or_else(|| {
                     if self.flow.field_passes.is_empty() {
                         return None;
@@ -510,11 +510,11 @@ impl<'a> Typer<'a> {
             // CTRL-16: a constant condition in a concrete pass
             // checks only the selected branch.
             if selected {
-                self.report_pack_branch(&then);
+                self.report_pack_branch(&self.operand_node(&then).retain());
                 return self.flow_with_fit(&then, expected, value_use, fit);
             }
             if let Some(otherwise) = otherwise {
-                self.report_pack_branch(&otherwise);
+                self.report_pack_branch(&self.operand_node(&otherwise).retain());
                 return self.flow_with_fit(&otherwise, expected, value_use, fit);
             }
             let (kind, outcome) = if value_use.is_used() {
@@ -1002,15 +1002,15 @@ impl<'a> Typer<'a> {
         };
         // GEN-17: `arg_keys` takes a single type pack name. The resolver
         // looked the name up rather than the form itself.
-        let Some((_, pack)) =
-            super::requirements::pack_view(iterable.clone()).filter(|(view, _)| {
-                view.text() == "arg_keys"
-                    && iterable.children().count() == 2
-                    && child(iterable, SyntaxKind::ArgList)
-                        .and_then(|list| list.children().next())
-                        .is_some_and(|argument| !has_token(&argument, SyntaxKind::Colon))
-            })
-        else {
+        let collection = self.operand_node(iterable).retain();
+        let Some(pack) = super::forwarded_packs::pack_operand(&collection).filter(|_| {
+            !collection.configured()
+                && collection
+                    .view()
+                    .arguments()
+                    .next()
+                    .is_some_and(|(label, _)| label.is_none())
+        }) else {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -1024,7 +1024,7 @@ impl<'a> Typer<'a> {
             return self.unread(node);
         }
         // GEN-7: the passes exist only where the pack is known.
-        let Some(pack) = self.iterable_pack(iterable) else {
+        let Some(pack) = self.iterable_pack(&self.operand_node(iterable).retain()) else {
             return Stmt::Expr(Expr {
                 kind: ExprKind::DeferredPackKeyLoop,
                 ty: Type::Unknown,
@@ -1251,7 +1251,7 @@ impl<'a> Typer<'a> {
     /// range whose bounds are ordinary `i64` values (EXPR-16).
     pub(super) fn loop_iterable(&mut self, node: &SyntaxNode) -> Expr {
         if node.kind() != SyntaxKind::RangeExpr {
-            if let Some(pack) = self.homogeneous_pack_iterable(node) {
+            if let Some(pack) = self.homogeneous_pack_iterable(&self.operand_node(node).retain()) {
                 return pack;
             }
             let value = self.expression(node, None);
@@ -1412,8 +1412,11 @@ impl<'a> Typer<'a> {
             let mut read = || {
                 // GEN-7: a forwarded body is checked again with the
                 // instance's sizes, including those used in range bounds.
-                self.given_constant(&bounds.next()?, Some(&Type::Scalar(Scalar::I64)))
-                    .ok()
+                self.given_constant(
+                    &self.operand_node(&bounds.next()?).retain(),
+                    Some(&Type::Scalar(Scalar::I64)),
+                )
+                .ok()
             };
             match (read(), read()) {
                 (Some(lower), Some(upper))

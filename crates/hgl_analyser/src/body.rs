@@ -50,7 +50,7 @@ pub(crate) mod owner;
 mod sites;
 pub(crate) mod terms;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod verify;
 pub(crate) mod walk;
 
@@ -111,7 +111,7 @@ impl BodyStore {
 /// ([`crate::Program::body_tree`]).
 pub(crate) struct Built {
     /// The store.
-    pub(crate) store: BodyStore,
+    pub(crate) store: std::sync::Arc<BodyStore>,
     /// The bridge to the parser's nodes, for readers not yet converted.
     pub(crate) bridge: Bridge,
 }

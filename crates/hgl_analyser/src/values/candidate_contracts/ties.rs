@@ -2,30 +2,31 @@
 //! Construct typed positional and configuration inputs, then use the normal call matcher
 //! so a more specific candidate or an unsettled requirement can prevent a warning.
 
+use crate::body::{
+    Term,
+    terms::{Aggregate, Literal, Predicate},
+};
+use crate::values::SourceUse;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, ast::Item};
-use hgl_source::{FileId, Span};
 
 use super::declaration_has_error;
 use crate::declared::{mentions, names_parameter, same_type, substitute_within};
 use crate::hir::{Expr, ExprKind, Local, ValueCategory};
 use crate::program::{
-    Binding, Declaration, DeclarationKind, ImportKind, LocalKind, Module, OperatorRef, Program,
-    Role,
+    Binding, Declaration, DeclarationKind, ImportKind, LocalKind, OperatorRef, Program, Role,
 };
-use crate::syntax::{child, has_token, tokens};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Parameter,
     Scalar, Signature, Type,
 };
 use crate::values::candidates::{Chosen, Given, Key, Wanted};
-use crate::values::expressions::written_null;
 use crate::values::fit::{open, whole};
 use crate::values::inference::infer;
-use crate::values::mixed::default_at;
+use crate::values::operands::default_at;
+use crate::values::operands::written_null;
 use crate::values::operators::{from_place, public_inputs};
 use crate::values::{Candidate, Tables, Typer, tables};
 use crate::{TestCandidateScope, codes, warning};
@@ -69,7 +70,7 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
         let Detail::Callable(public) = &unit.details[declaration] else {
             continue;
         };
-        if !witness_shape(public) || declaration_has_error(operator, diagnostics) {
+        if !witness_shape(public) || declaration_has_error(program, operator, diagnostics) {
             continue;
         }
         let declared = |(module, declaration, _): Candidate<'_>| {
@@ -77,7 +78,7 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
         };
         if candidates
             .iter()
-            .any(|&candidate| declaration_has_error(declared(candidate), diagnostics))
+            .any(|&candidate| declaration_has_error(program, declared(candidate), diagnostics))
         {
             continue;
         }
@@ -114,8 +115,11 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
 
         for (candidate, others) in ties {
             let declaration = &program.modules[candidate.0].declarations[candidate.1];
-            if crate::syntax::suppresses_warning(
-                declaration.syntax.syntax_node(),
+            if crate::resolve::suppresses_warning(
+                program
+                    .typing_tree()
+                    .store
+                    .owner(declaration.typing_owner()),
                 codes::OPERATOR_CANDIDATES_TIE,
             ) {
                 continue;
@@ -169,17 +173,10 @@ fn test_body_uses(program: &Program, test_module: usize) -> BTreeSet<(usize, usi
     let unit = &program.modules[test_module];
     let mut pending = Vec::new();
     for test in &unit.tests {
-        let Some(block) = child(test.syntax.syntax_node(), SyntaxKind::Block) else {
-            continue;
-        };
-        let Some(statement) = block
-            .children()
-            .find(|node| Item::cast(node.clone()).is_none())
-        else {
-            continue;
-        };
-        let span = Span::new(statement.span().start, block.span().end);
-        pending.extend(declarations_used(unit, test.at.file, span));
+        let body = program.typing_tree().store.owner(test.owner);
+        if let Some(root) = body.root(crate::body::Slot::Body) {
+            pending.extend(declarations_used(program, test.owner, root));
+        }
     }
 
     let mut reached = BTreeSet::new();
@@ -190,27 +187,24 @@ fn test_body_uses(program: &Program, test_module: usize) -> BTreeSet<(usize, usi
         let unit = &program.modules[module];
         let declaration = &unit.declarations[declaration];
         if declaration.kind.binding_role().is_some() {
-            pending.extend(declarations_used(
-                unit,
-                declaration.at.file,
-                declaration.syntax.syntax_node().span(),
-            ));
+            let owner = declaration.typing_owner();
+            let body = program.typing_tree().store.owner(owner);
+            for root in crate::body::walk::roots(body) {
+                pending.extend(declarations_used(program, owner, root));
+            }
         }
     }
     reached
 }
 
 fn declarations_used(
-    unit: &Module,
-    file: FileId,
-    span: Span,
+    program: &Program,
+    owner: crate::body::OwnerId,
+    root: crate::body::Use,
 ) -> impl Iterator<Item = (usize, usize)> + '_ {
-    unit.uses
-        .iter()
-        .filter(move |used| {
-            used.at.file == file && (span.start..span.end).contains(&used.at.span.start)
-        })
-        .filter_map(|used| match &used.binding {
+    let body = program.typing_tree().store.owner(owner);
+    crate::body::walk::references(body, root)
+        .filter_map(move |used| match program.binding_of(owner, used)? {
             Binding::Declarations {
                 module,
                 declarations,
@@ -1149,7 +1143,37 @@ fn record_tied_call<'t>(
                 .iter()
                 .map(|(name, ty)| (Key::Configuration((*name).to_owned()), ty)),
         );
-    let (locals, given): (Vec<_>, Vec<_>) = inputs
+    // GEN-6: witnesses supply typed locals. A configuration slot
+    // may belong only to the candidates. Keep a formal type use from
+    // the declaration that actually supplies it.
+    let program = typer.env.program;
+    let formal = |key: &Key| {
+        std::iter::once(declaration)
+            .chain(
+                candidates
+                    .iter()
+                    .map(|&(module, index, _)| &program.modules[module].declarations[index]),
+            )
+            .find_map(|declared| {
+                let owner = declared.typing_owner();
+                let descriptor = &program.typing_tree().store.owner(owner).declaration;
+                let parameter = match key {
+                    Key::Position(index) => descriptor.parameters.get(*index).or_else(|| {
+                        descriptor
+                            .parameters
+                            .last()
+                            .filter(|p| p.policy == crate::body::terms::Policy::Pack)
+                    }),
+                    Key::Configuration(name) => descriptor
+                        .configuration
+                        .iter()
+                        .find(|p| p.name.as_ref().is_some_and(|n| n.text.as_ref() == name)),
+                    _ => None,
+                }?;
+                Some(program.operand_use(owner, parameter.annotation?).retain())
+            })
+    };
+    let Some((locals, given)) = inputs
         .enumerate()
         .map(|(position, (key, ty))| {
             let local = Local {
@@ -1161,7 +1185,7 @@ fn record_tied_call<'t>(
             };
             let mut input = Given::read(
                 position,
-                declaration.syntax.syntax_node().clone(),
+                formal(&key)?,
                 Expr {
                     kind: ExprKind::Local(position),
                     ty: ty.clone(),
@@ -1170,9 +1194,12 @@ fn record_tied_call<'t>(
                 },
             );
             input.key = key;
-            (local, input)
+            Some((local, input))
         })
-        .unzip();
+        .collect::<Option<(Vec<_>, Vec<_>)>>()
+    else {
+        return CachedOutcome::Unknown;
+    };
     typer.use_instance_locals(locals);
     let mark = typer.mark();
     if typer.missing_configuration(public, &given, &declaration.name, declaration.at) {
@@ -1189,7 +1216,7 @@ fn record_tied_call<'t>(
     let wanted = Wanted {
         place: request.place.as_ref().or(witness.output),
         among: request.among,
-        written: false,
+        explicit_result: false,
         callback: None,
     };
     let (mut selected, unknown) = typer.admitted(operator, candidates, &given, &wanted, None);
@@ -1206,7 +1233,7 @@ fn record_tied_call<'t>(
             valid: Vec::new(),
         };
     }
-    if child(declaration.syntax.syntax_node(), SyntaxKind::RequiresClause).is_some() {
+    if declaration.requirement(typer.env.program).is_some() {
         let supplied = public_inputs(public, &given);
         selected.retain(|candidate| {
             public_requirement_holds(
@@ -1285,7 +1312,7 @@ fn public_witness_requires_holds(
     if !kept {
         return false;
     }
-    let Some((condition, held, unvalued)) = outcome else {
+    let Some((_, held, unvalued)) = outcome else {
         return true;
     };
     match held {
@@ -1295,6 +1322,9 @@ fn public_witness_requires_holds(
     }
     // GEN-6: an unresolved generic `bool` parameter sets `unvalued` on bare
     // `B` or `!B`. Only stop when no unresolved generic can be supplied.
+    let condition = typer.env.program.modules[operator.module].declarations[operator.declaration]
+        .requirement(typer.env.program)
+        .expect("the tested requirement");
     let Some((index, choices)) =
         next_witness_generic_choices(typer, operator, public, &condition, arguments)
     else {
@@ -1631,11 +1661,8 @@ impl<'a> DomainContext<'a> {
         })
     }
 
-    fn generic_index(&self, node: &SyntaxNode) -> Option<usize> {
-        if !matches!(
-            node.kind(),
-            SyntaxKind::NamedType | SyntaxKind::ConstraintValue
-        ) {
+    fn generic_index(&self, node: &SourceUse) -> Option<usize> {
+        if !matches!(node.term(), Term::Ref(_)) {
             return None;
         }
         let text = node.text().to_string();
@@ -1659,7 +1686,7 @@ impl<'a> DomainContext<'a> {
             })
     }
 
-    fn unresolved_type_node(&self, node: &SyntaxNode) -> Option<usize> {
+    fn unresolved_type_node(&self, node: &SourceUse) -> Option<usize> {
         self.generic_index(node).filter(|&index| {
             matches!(
                 self.public.generics[index].kind,
@@ -1668,14 +1695,14 @@ impl<'a> DomainContext<'a> {
         })
     }
 
-    fn unresolved_value_node(&self, node: &SyntaxNode) -> Option<usize> {
+    fn unresolved_value_node(&self, node: &SourceUse) -> Option<usize> {
         self.generic_index(node).filter(|&index| {
             matches!(self.public.generics[index].kind, GenericKind::Value(_))
                 && is_unresolved_generic(&self.public.generics[index], &self.arguments[index])
         })
     }
 
-    fn written_type(&self, node: &SyntaxNode) -> Option<Type> {
+    fn written_type(&self, node: &SourceUse) -> Option<Type> {
         if let Some(index) = self.generic_index(node) {
             return match &self.arguments[index] {
                 Argument::Type(ty) if !matches!(ty, Type::Unknown) => Some(ty.clone()),
@@ -1686,29 +1713,20 @@ impl<'a> DomainContext<'a> {
                 _ => None,
             };
         }
-        let declared_in = &self.typer.env.program.modules[self.operator.module];
-        let declared = &declared_in.declarations[self.operator.declaration];
-        let file = declared_in.files[declared.file].file;
-        let start = node.span().start;
-        let read = declared_in
-            .written
-            .iter()
-            .find(|written| written.at.file == file && written.at.span.start == start)?;
+        let read = self.typer.env.program.written_of(node.owner, node.used)?;
         let ty = substitute_within(&read.ty, &self.resolved_map);
         (!matches!(ty, Type::Unknown)).then_some(ty)
     }
 
-    fn constant_value(&self, node: &SyntaxNode, expected: Option<&Type>) -> Option<Constant> {
-        let declared = &self.typer.env.program.modules[self.operator.module].declarations
-            [self.operator.declaration];
+    fn constant_value(&self, node: &SourceUse, expected: Option<&Type>) -> Option<Constant> {
         let constant = if let Some(other) = self.generic_index(node)
             && !is_unresolved_generic(&self.public.generics[other], &self.arguments[other])
             && let Argument::Constant(constant) = &self.arguments[other]
         {
             constant.clone()
-        } else if let Ok(value) = self.typer.read_in(declared.at.file, node, expected) {
+        } else if let Ok(value) = self.typer.read_value(node.view(), expected) {
             Constant {
-                text: node.text().to_string().trim().to_string(),
+                text: node.text().trim().to_string(),
                 value,
             }
         } else {
@@ -1719,7 +1737,7 @@ impl<'a> DomainContext<'a> {
         .then_some(constant)
     }
 
-    fn constant_choice(&self, index: usize, node: &SyntaxNode) -> Option<Argument> {
+    fn constant_choice(&self, index: usize, node: &SourceUse) -> Option<Argument> {
         let GenericKind::Value(value_ty) = &self.public.generics[index].kind else {
             return None;
         };
@@ -1809,30 +1827,27 @@ impl<'a> DomainContext<'a> {
 /// Extract per-generic witness domains from `condition` under De Morgan polarity.
 /// Returns `None` if a branch is contradictory (an empty finite domain).
 fn extract_domains(
-    node: &SyntaxNode,
+    node: &SourceUse,
     positive: bool,
     ctx: &DomainContext<'_>,
 ) -> Option<Vec<DomainValues>> {
-    match node.kind() {
-        SyntaxKind::ConstraintParen => node.children().next().map_or_else(
-            || Some(ctx.all_any()),
-            |inner| extract_domains(&inner, positive, ctx),
-        ),
-        SyntaxKind::ConstraintNot => node.children().next().map_or_else(
+    let node = &node.ungrouped();
+    match node.predicate() {
+        Some(Predicate::Not) => node.parts().next().map_or_else(
             || Some(ctx.all_any()),
             |inner| extract_domains(&inner, !positive, ctx),
         ),
-        SyntaxKind::ConstraintBinary => {
-            let sides: Vec<SyntaxNode> = node.children().collect();
+        Some(Predicate::And | Predicate::Or) => {
+            let sides: Vec<SourceUse> = node.parts().collect();
             let [left, right] = sides.as_slice() else {
                 return Some(ctx.all_any());
             };
-            let is_conjunction = has_token(node, SyntaxKind::AmpAmp) == positive;
+            let is_conjunction = (node.predicate() == Some(Predicate::And)) == positive;
             let left_domains = extract_domains(left, positive, ctx);
             let right_domains = extract_domains(right, positive, ctx);
             combine_domains(left_domains, right_domains, is_conjunction)
         }
-        SyntaxKind::ConstraintValue => {
+        None if matches!(node.term(), Term::Ref(_)) => {
             let mut domains = ctx.all_any();
             if let Some(index) = ctx.unresolved_value_node(node)
                 && matches!(
@@ -1847,7 +1862,9 @@ fn extract_domains(
             }
             Some(domains)
         }
-        SyntaxKind::ConstraintRelation => extract_relation_domains(node, positive, ctx),
+        Some(Predicate::Equal | Predicate::NotEqual | Predicate::Membership | Predicate::Is) => {
+            extract_relation_domains(node, positive, ctx)
+        }
         _ => Some(ctx.all_any()),
     }
 }
@@ -1878,18 +1895,21 @@ fn combine_domains(
 }
 
 fn extract_relation_domains(
-    relation: &SyntaxNode,
+    relation: &SourceUse,
     positive: bool,
     ctx: &DomainContext<'_>,
 ) -> Option<Vec<DomainValues>> {
-    let operands: Vec<SyntaxNode> = relation.children().collect();
+    let operands: Vec<SourceUse> = relation.parts().collect();
     let [left, right] = operands.as_slice() else {
         return Some(ctx.all_any());
     };
     let mut domains = ctx.all_any();
 
-    if has_token(relation, SyntaxKind::EqEq) || has_token(relation, SyntaxKind::BangEq) {
-        let eq = positive == has_token(relation, SyntaxKind::EqEq);
+    if matches!(
+        relation.predicate(),
+        Some(Predicate::Equal | Predicate::NotEqual)
+    ) {
+        let eq = positive == (relation.predicate() == Some(Predicate::Equal));
         if let (Some(left_ty), Some(right_ty)) = (ctx.written_type(left), ctx.written_type(right)) {
             return extract_type_equality_domains(&left_ty, &right_ty, eq, ctx);
         }
@@ -1919,15 +1939,15 @@ fn extract_relation_domains(
         {
             return None;
         }
-    } else if tokens(relation).any(|token| token.text() == "in") {
-        if right.kind() == SyntaxKind::ConstraintSet {
+    } else if relation.predicate() == Some(Predicate::Membership) {
+        if right.view().aggregate() == Some(Aggregate::Braces) {
             if let Some(left_ty) = ctx.written_type(left) {
                 return extract_type_set_domains(&left_ty, right, positive, ctx);
             }
             if let Some(index) = ctx.unresolved_value_node(left) {
                 let mut members = Vec::new();
                 let mut complete = true;
-                for member in right.children() {
+                for member in right.parts() {
                     if let Some(constant) = ctx.constant_choice(index, &member) {
                         members.push(constant);
                     } else {
@@ -1946,14 +1966,17 @@ fn extract_relation_domains(
                     }
                 }
             }
-        } else if right.kind() == SyntaxKind::ConstraintCategory
+        } else if matches!(right.term(), Term::Atom(Literal::Category(_)))
             && let Some(index) = ctx.unresolved_type_node(left)
         {
             // GEN-3: these domains only choose witnesses, which the call
             // matcher then checks. `NamedKind::Struct` holds both struct
             // categories, so either stands for all structs when it must
             // hold, and excludes none when it must not.
-            let next = match (has_token(right, SyntaxKind::KwEnum), positive) {
+            let next = match (
+                right.tokens().any(|token| token.text.as_ref() == "enum"),
+                positive,
+            ) {
                 (true, true) => Some(DomainValues::with_category(NamedKind::Enum)),
                 (true, false) => Some(DomainValues::exclude_category(NamedKind::Enum)),
                 (false, true) => Some(DomainValues::with_category(NamedKind::Struct)),
@@ -2013,12 +2036,12 @@ fn extract_type_equality_domains(
 
 fn extract_type_set_domains(
     left_ty: &Type,
-    set: &SyntaxNode,
+    set: &SourceUse,
     positive: bool,
     ctx: &DomainContext<'_>,
 ) -> Option<Vec<DomainValues>> {
     let mut acc: Option<Vec<DomainValues>> = if positive { None } else { Some(ctx.all_any()) };
-    for member in set.children() {
+    for member in set.parts() {
         let branch = match ctx.written_type(&member) {
             Some(member_ty) => extract_type_equality_domains(left_ty, &member_ty, positive, ctx),
             None => Some(ctx.all_any()),
@@ -2034,7 +2057,7 @@ fn next_witness_generic_choices(
     typer: &Typer<'_>,
     operator: OperatorRef,
     public: &Signature,
-    condition: &SyntaxNode,
+    condition: &SourceUse,
     arguments: &[Argument],
 ) -> Option<(usize, Vec<Argument>)> {
     let ctx = DomainContext::new(typer, operator, public, arguments)?;

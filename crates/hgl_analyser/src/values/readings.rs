@@ -69,11 +69,11 @@
 //! allowance of rereads (EXPR-5), which a reused reading does not spend.
 //! The memo is emptied where a construct begins or ends.
 
+use crate::values::SourceUse;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use hgl_diagnostics::Location;
-use hgl_parser::{SyntaxKind, SyntaxNode};
 
 use super::anonymous::ImmediateBindings;
 use super::control::ValueUse;
@@ -87,7 +87,6 @@ use super::selection::SelectionMark;
 use super::{Typer, calls::PairPhases};
 use crate::hir::{BinaryOperator, Callee, Expr, ValueCategory};
 use crate::program::{DeclarationKind, OperatorRef};
-use crate::syntax::{name_token, tokens, ungrouped};
 use crate::types::{Detail, FunctionType, Type};
 
 /// The readings kept for the construct being read, by node.
@@ -349,10 +348,10 @@ impl<'a> Typer<'a> {
     /// may be a trial or the committed read alike.
     pub(super) fn memoised_callback(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         template: &FunctionType,
     ) -> Option<(Callee, FunctionType)> {
-        let at = self.at(node);
+        let at = node.at();
         let expected = Expected::Callback(template.clone());
         if let Some((Read::Callback(read), _)) = self.reading(at, &expected, true) {
             return read;
@@ -375,11 +374,11 @@ impl<'a> Typer<'a> {
     /// True when a pure reading of the anonymous function written at
     /// `node` (grouped or not) as a value of `template` is kept for the
     /// present context: [`Typer::memoised_callback`] then reads nothing.
-    pub(super) fn keeps_callback(&mut self, node: &SyntaxNode, template: &FunctionType) -> bool {
-        let node = ungrouped(node.clone());
-        node.kind() == SyntaxKind::FnExpr
+    pub(super) fn keeps_callback(&mut self, node: &SourceUse, template: &FunctionType) -> bool {
+        let node = node.ungrouped();
+        node.lambda()
             && self
-                .reading(self.at(&node), &Expected::Callback(template.clone()), true)
+                .reading(node.at(), &Expected::Callback(template.clone()), true)
                 .is_some()
     }
 
@@ -389,11 +388,7 @@ impl<'a> Typer<'a> {
     /// again, pure or not: the trial asks only for those two. `None`
     /// where it is not kept and the construct's allowance is spent: the
     /// caller then leaves its call unjudged.
-    pub(super) fn trial_expression(
-        &mut self,
-        node: &SyntaxNode,
-        ty: &Type,
-    ) -> Option<(Expr, bool)> {
+    pub(super) fn trial_expression(&mut self, node: &SourceUse, ty: &Type) -> Option<(Expr, bool)> {
         // The trial is taken back whole (`fits_literal`): a reading used
         // again in it without its effects leaves none to miss around it.
         // A reading inside the trial still sees the count.
@@ -403,8 +398,8 @@ impl<'a> Typer<'a> {
         read
     }
 
-    fn trial_reading(&mut self, node: &SyntaxNode, ty: &Type) -> Option<(Expr, bool)> {
-        let at = self.at(node);
+    fn trial_reading(&mut self, node: &SourceUse, ty: &Type) -> Option<(Expr, bool)> {
+        let at = node.at();
         let expected = Expected::Value(ty.clone());
         if let Some((Read::Value(value), clean)) = self.reading(at, &expected, false) {
             return Some((value, clean));
@@ -415,7 +410,7 @@ impl<'a> Typer<'a> {
         let context = self.reading_context();
         let reported = self.results.diagnostics.len();
         self.readings.trials += 1;
-        let value = self.expression(node, Some(ty));
+        let value = self.read_source(node, Some(ty));
         self.readings.trials -= 1;
         let clean = self.results.diagnostics.len() == reported;
         if let Some(context) = context {
@@ -427,13 +422,13 @@ impl<'a> Typer<'a> {
     /// GEN-5: the committed reading of `node` as a value of `ty`, using
     /// a pure trial's reading made in the same context: it changed
     /// nothing, so there is nothing of it to apply.
-    pub(super) fn committed_expression(&mut self, node: &SyntaxNode, ty: &Type) -> Expr {
-        let at = self.at(node);
+    pub(super) fn committed_expression(&mut self, node: &SourceUse, ty: &Type) -> Expr {
+        let at = node.at();
         if let Some((Read::Value(value), _)) = self.reading(at, &Expected::Value(ty.clone()), true)
         {
             return value;
         }
-        self.expression(node, Some(ty))
+        self.read_source(node, Some(ty))
     }
 
     /// The result of the operator call written at `node`, where its
@@ -443,36 +438,38 @@ impl<'a> Typer<'a> {
     /// tells one candidate from another (GEN-5). A comparison, `==`, and
     /// a call of such an operator by name. `None` for any other node, and
     /// in composition and a type's operand, which read their own forms.
-    pub(super) fn closed_result(&mut self, node: &SyntaxNode) -> Option<Type> {
+    pub(super) fn closed_result(&mut self, node: &SourceUse) -> Option<Type> {
         if self.modes.graph
             || self.modes.type_query
-            || !matches!(node.kind(), SyntaxKind::BinaryExpr | SyntaxKind::CallExpr)
-            || super::braces::contains_braced_literal(self.operand_node(node))
+            || !node.direct()
+            || super::braces::contains_braced_literal(node.view())
         {
             return None;
         }
         let program = self.env.program;
-        let operator = if node.kind() == SyntaxKind::BinaryExpr {
-            let symbol =
-                tokens(node).find_map(|token| super::symbols::binary_operator(token.kind()))?;
+        use crate::body::{
+            Term,
+            terms::{CoreName, Head},
+        };
+        let operator = if let Term::Apply {
+            head: Head::Identity(CoreName::Binary(symbol)),
+            ..
+        } = node.term()
+        {
             // `&&` and `||` short-circuit, and a null presence check is
             // not a call (EXPR-6, ERR-12).
             if matches!(symbol, BinaryOperator::And | BinaryOperator::Or)
-                || node
-                    .children()
-                    .any(|operand| super::expressions::written_null(&operand))
+                || node.parts().any(|operand| operand.view().null())
             {
                 return None;
             }
             self.selection.identity(program, symbol.identity())?
         } else {
-            let callee = node.children().next()?;
-            if callee.kind() != SyntaxKind::NameExpr
-                || super::expressions::result_constructor(node).is_some()
-            {
+            let callee = node.callee()?;
+            if !callee.is_name() || node.result_tag().is_some() {
                 return None;
             }
-            let (module, declarations) = self.declarations(&name_token(&callee)?)?;
+            let (module, declarations) = self.named_declarations(&callee)?;
             let [declaration] = declarations else {
                 return None;
             };
@@ -510,12 +507,12 @@ impl<'a> Typer<'a> {
     /// would have; the trial asks only whether it reported.
     pub(super) fn memoised_closed(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: Option<&Type>,
         (value_use, fit): (ValueUse, ExpressionFit),
         result: Type,
     ) -> Expr {
-        let at = self.at(node);
+        let at = node.at();
         let key = Expected::Closed(result.clone(), value_use, fit);
         let agreeing = expected.is_none_or(|ty| *ty == Type::Unknown || *ty == result);
         let trial = self.readings.trials > 0;
@@ -537,7 +534,7 @@ impl<'a> Typer<'a> {
             None
         };
         let reported = self.results.diagnostics.len();
-        let value = self.expression_with_fit_read(node, expected, value_use, fit);
+        let value = self.fitted_input(node, expected, value_use, fit);
         if let Some(context) = context {
             if value.ty == result {
                 let clean = self.results.diagnostics.len() == reported;
