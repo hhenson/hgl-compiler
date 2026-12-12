@@ -124,7 +124,7 @@ pub(super) fn call_callee(node: &SyntaxNode) -> Option<SyntaxNode> {
 }
 
 impl Typer<'_> {
-    /// Recover the C3/C4 dispatch input only for the duration of that read.
+    /// Recover the C4 dispatch input only for the duration of that read.
     pub(super) fn dispatch_node(&self, value: &SourceUse) -> SyntaxNode {
         self.written_node(value.site()).clone()
     }
@@ -141,57 +141,23 @@ impl Typer<'_> {
             .filter(|part| part.span() == token.span)
             .expect("the call's written token")
     }
-    /// C3, C4: an argument list's application.
+    /// C4: an argument list's application.
     pub(super) fn application(&self, list: &SyntaxNode) -> SourceUse {
         self.operand_node(&list.parent().expect("argument list's call"))
             .retain()
             .construction()
     }
-    /// C3: parameters in the expected callback's scope.
-    pub(super) fn callback_parameters(
+    /// FN-7: the statement reader moves in C4.
+    pub(super) fn check_callback_body(
         &mut self,
         function: &SourceUse,
-    ) -> Vec<(TokenSite, Option<Type>)> {
-        self.anonymous_parameters(&self.dispatch_node(function))
-            .into_iter()
-            .map(|(name, ty)| (TokenSite::of(&name), ty))
-            .collect()
-    }
-    /// C3: read the written callback result.
-    pub(super) fn callback_result(&mut self, function: &SourceUse) -> Option<Type> {
-        let annotation =
-            crate::syntax::child(&self.dispatch_node(function), SyntaxKind::ReturnType)?;
-        self.anonymous_type(&annotation)
-    }
-    /// C3: hand back the parameter tokens expected by the callback reader.
-    pub(super) fn callback_definition(
-        &mut self,
-        function: &SourceUse,
-        parameters: Vec<(TokenSite, Option<Type>)>,
-        result: (Option<&Type>, bool),
-        temporal: bool,
-    ) -> Option<super::anonymous::AnonymousDefinition> {
-        let parameters = parameters
-            .into_iter()
-            .map(|(name, ty)| (self.dispatch_name(function, &name), ty))
-            .collect();
-        self.anonymous_definition(&self.dispatch_node(function), parameters, result, temporal)
-    }
-    /// C3: an immediately invoked function.
-    pub(super) fn invoke_anonymous(
-        &mut self,
-        function: &SourceUse,
-        keyword: &TokenSite,
-        list: &SourceUse,
-        expected: Option<&Type>,
-        at: Location,
-    ) -> (ExprKind, Type) {
-        self.call_anonymous(
+        result: Option<&Type>,
+    ) -> Option<Vec<crate::hir::Stmt>> {
+        self.check_body(
             &self.dispatch_node(function),
-            &self.dispatch_name(function, keyword),
-            &self.dispatch_list(list),
-            expected,
-            at,
+            result,
+            function.at(),
+            "this anonymous function",
         )
     }
     /// TST-4: the trace reader moves with evaluation in C4.

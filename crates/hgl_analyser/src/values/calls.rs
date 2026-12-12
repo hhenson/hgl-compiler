@@ -429,7 +429,7 @@ impl<'a> Typer<'a> {
                 .find(|token| token.text.as_ref() == "fn")
                 .cloned()
         {
-            return self.invoke_anonymous(&direct, &keyword, &list, expected, node.at());
+            return self.call_anonymous(&direct, &keyword, &list, expected, node.at());
         }
         if direct.is_name()
             && let Some(index) = self.source_local(&direct)

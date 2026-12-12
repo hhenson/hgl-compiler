@@ -5,8 +5,9 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
+use crate::body::{OriginId, OwnerBody, Use, walk};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
+use hgl_source::FileId;
 
 use super::{Tables, Typer};
 use crate::{
@@ -33,6 +34,7 @@ impl Typer<'_> {
         let Some(last_class) = callbacks.iter().flat_map(|cb| &cb.classes).max() else {
             return;
         };
+        let scopes = CaptureScopes::new(self);
         let mut possible = vec![true; original.len()];
         let mut pending = vec![(vec![None; last_class + 1], None)];
         let mut deps = HashMap::new();
@@ -74,14 +76,14 @@ impl Typer<'_> {
                     .as_slice()
                     .iter()
                     .filter(|r| r.severity == Severity::Error)
-                    .map(|r| self.report_scope(r.primary))
+                    .map(|r| scopes.report_scope(r.primary))
                     .collect::<Vec<_>>()
             };
             let mut smallest = None;
-            for scope in &failures {
+            for &scope in &failures {
                 let used = deps
-                    .entry(scope.clone())
-                    .or_insert_with(|| self.capture_slots(scope, &callbacks));
+                    .entry(scope)
+                    .or_insert_with(|| scopes.capture_slots(scope, &callbacks));
                 let free: Vec<_> = used
                     .iter()
                     .copied()
@@ -101,16 +103,13 @@ impl Typer<'_> {
             if let Some((_, slot, scope)) = smallest {
                 // Charge a distinct alternative to the statement that needs
                 // it. Independent statements keep their own reading allowance.
-                let (left, cost) = budgets.entry(scope.clone()).or_insert_with(|| {
-                    let count = scope.descendants().count();
-                    (
-                        super::allowance(u32::try_from(count).unwrap_or(u32::MAX)) as usize,
-                        count.max(1),
-                    )
+                let (left, cost) = budgets.entry(scope).or_insert_with(|| {
+                    let count = scopes.body.origin(scope).written_node_count;
+                    (super::allowance(count) as usize, count.max(1) as usize)
                 });
                 let Some(rest) = left.checked_sub(*cost) else {
                     self.results.diagnostics.truncate(before);
-                    self.construct = self.at(scope);
+                    self.construct = scopes.location(scope);
                     self.rereads = 0;
                     self.may_reread();
                     return;
@@ -275,54 +274,108 @@ impl Typer<'_> {
         let (body, _) = trial.graph();
         (body, reports)
     }
+}
 
-    /// Select the owning statement, including the surrounding control flow
-    /// when a branch or iteration can depend on the same callback.
-    fn report_scope(&self, at: Location) -> SyntaxNode {
-        let root = self.env.declaration.syntax.syntax_node();
-        if self.env.file == at.file {
-            for node in root.descendants() {
-                if matches!(
-                    node.kind(),
-                    SyntaxKind::ArrowBody
-                        | SyntaxKind::LocalDecl
-                        | SyntaxKind::ReturnStmt
-                        | SyntaxKind::AssignStmt
-                        | SyntaxKind::ExprStmt
-                        | SyntaxKind::ForStmt
-                        | SyntaxKind::WhileStmt
-                        | SyntaxKind::SwitchStmt
-                ) && node.span().start <= at.span.start
-                    && at.span.end <= node.span().end
-                {
-                    return node;
-                }
+/// FN-4, FN-17: the scopes and dependencies for one graph's capture
+/// search. Only a graph with a failed open reading builds this index.
+struct CaptureScopes<'a> {
+    body: &'a OwnerBody,
+    file: FileId,
+    outer: Vec<OriginId>,
+    references: Vec<(u32, Location, LocalKind)>,
+    writes: HashMap<Location, Vec<OriginId>>,
+}
+
+impl<'a> CaptureScopes<'a> {
+    fn new(typer: &Typer<'a>) -> Self {
+        let owner = typer.env.read_root().owner;
+        let body = typer.env.tree().store.owner(owner);
+        let file = typer.env.file;
+        // The builder records the first scope enclosing each origin,
+        // including itself. Outermost scopes are disjoint and in preorder.
+        let outer = body
+            .origins
+            .iter()
+            .enumerate()
+            .filter_map(|(i, origin)| {
+                let scope = origin.enclosing_scope?;
+                (origin.form.is_scope() && scope.index() == i).then_some(scope)
+            })
+            .collect();
+        let mut writes = HashMap::<Location, Vec<OriginId>>::new();
+        let mut references = Vec::new();
+        // UNIT-10: name resolution keys the reference, including a
+        // callee constructed at the same site as its application.
+        for entry in walk::reached(body, walk::roots(body)) {
+            let site = body.term_site(entry.term);
+            let used = Use {
+                term: entry.term,
+                at: site,
+            };
+            let Some(Binding::Local { at, kind }) = typer.env.module.binding_of(owner, used) else {
+                continue;
+            };
+            let origin = body.origin(site);
+            references.push((origin.source_order, *at, *kind));
+            if *kind == LocalKind::Var {
+                writes
+                    .entry(*at)
+                    .or_default()
+                    .push(origin.enclosing_scope.unwrap_or(body.at));
             }
         }
-        root.clone()
+        // A lowered edge may precede its written operand. The order in
+        // which free slots are tried must follow the source.
+        references.sort_by_key(|r| r.0);
+        Self {
+            body,
+            file,
+            outer,
+            references,
+            writes,
+        }
+    }
+
+    fn location(&self, scope: OriginId) -> Location {
+        Location::new(self.file, self.body.origin(scope).span)
+    }
+
+    /// EXPR-5: charge the outermost scope containing the failure's
+    /// primary span. The span can cover tokens with no term of their own.
+    fn report_scope(&self, at: Location) -> OriginId {
+        if self.file == at.file {
+            let first = self
+                .outer
+                .partition_point(|&id| self.body.origin(id).span.end < at.span.end);
+            if let Some(&id) = self.outer.get(first)
+                && self.body.origin(id).span.start <= at.span.start
+            {
+                return id;
+            }
+        }
+        self.body.at
     }
 
     /// Which formal captures can affect a statement, including initializers
     /// through local definitions. Each use of a mutable binding can pass
     /// it to a writing callee or assign it in its enclosing statement.
-    fn capture_slots(&self, scope: &SyntaxNode, callbacks: &[OpenCapture]) -> Vec<usize> {
+    fn capture_slots(&self, scope: OriginId, callbacks: &[OpenCapture]) -> Vec<usize> {
         let mut slots = Vec::new();
         let mut seen = HashSet::new();
         let mut variables = HashSet::new();
-        let mut pending = vec![scope.clone()];
+        let mut pending = vec![scope];
         while let Some(node) = pending.pop() {
-            if !seen.insert(node.span()) {
+            let origin = self.body.origin(node);
+            if !seen.insert(origin.span) {
                 continue;
             }
-            for token in node
-                .descendants_with_tokens()
-                .filter_map(|part| part.into_token())
-            {
-                let Some(Binding::Local { at, kind }) =
-                    self.env.bindings.get(&(self.env.file, token.span().start))
-                else {
-                    continue;
-                };
+            let end = origin
+                .source_order
+                .saturating_add(origin.written_node_count);
+            let first = self
+                .references
+                .partition_point(|r| r.0 < origin.source_order);
+            for (_, at, kind) in self.references[first..].iter().take_while(|r| r.0 < end) {
                 if let Some(cb) = callbacks.iter().find(|cb| cb.at == *at) {
                     for class in &cb.classes {
                         if !slots.contains(class) {
@@ -332,12 +385,7 @@ impl Typer<'_> {
                 } else if matches!(kind, LocalKind::Let | LocalKind::Var | LocalKind::Iteration) {
                     pending.push(self.report_scope(*at));
                     if *kind == LocalKind::Var && variables.insert(*at) {
-                        for usage in &self.env.module.uses {
-                            if matches!(usage.binding, Binding::Local { at: target, .. } if target == *at)
-                            {
-                                pending.push(self.report_scope(usage.at));
-                            }
-                        }
+                        pending.extend(self.writes.get(at).into_iter().flatten().copied());
                     }
                 }
             }

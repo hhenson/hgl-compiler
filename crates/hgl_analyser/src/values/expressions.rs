@@ -263,11 +263,10 @@ impl<'a> Typer<'a> {
             // The body has its own scope and result (FN-7, FN-14).
             // The function itself has no general callable type.
             SyntaxKind::FnExpr => {
-                let parameters = self.anonymous_parameters(node);
-                let result = child(node, SyntaxKind::ReturnType)
-                    .and_then(|annotation| self.anonymous_type(&annotation))
-                    .unwrap_or(Type::Unknown);
-                self.anonymous_body(node, parameters, &result);
+                let function = self.operand_node(node).retain();
+                let parameters = self.anonymous_parameters(&function);
+                let result = self.anonymous_result(&function).unwrap_or(Type::Unknown);
+                self.anonymous_body(&function, parameters, &result);
                 (ExprKind::Unread, Type::Unknown)
             }
             SyntaxKind::ImpliedMember => self.implied_member(self.operand_node(node), expected),

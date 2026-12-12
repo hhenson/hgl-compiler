@@ -93,9 +93,9 @@ impl SourceUse {
         crate::body::walk::form(self.body(), self.used) == crate::body::WrittenForm::NamedType
     }
 
-    /// GEN-16: the types a requirement can supply directly. GEN-17
+    /// FN-7, GEN-16: types written directly on parameters or operands. GEN-17
     /// also permits an index when it resolves to a pack member.
-    pub(super) fn requirement_type(&self) -> bool {
+    pub(super) fn source_type(&self) -> bool {
         if !self.direct() {
             return false;
         }
@@ -576,7 +576,7 @@ impl<'a> Typer<'a> {
         let types_of = |set: &SourceUse| -> Option<Vec<Type>> {
             let mut types = Vec::new();
             for member in set.parts() {
-                if !member.requirement_type() {
+                if !member.source_type() {
                     return None;
                 }
                 // What the `read` pass said the type written there
@@ -2000,7 +2000,7 @@ impl<'a> Typer<'a> {
         })?;
         let mut operands = Vec::new();
         for part in call.requirement_operands() {
-            if !part.requirement_type() {
+            if !part.source_type() {
                 return None;
             }
             operands.push(type_at(&part)?);
@@ -2485,7 +2485,7 @@ pub(super) fn read_requirement(
     let operator = named_operator(program, call)?;
     let mut operands = Vec::new();
     for part in call.requirement_operands() {
-        if !part.requirement_type() && !part.index_operand() {
+        if !part.source_type() && !part.index_operand() {
             return None;
         }
         let ty = written(&part)?;
@@ -2525,7 +2525,7 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
                 for operand in call.requirement_operands() {
                     // GEN-17: a resolved pack member supplies a type.
                     // UNIT-10: leave an unbound index to name resolution.
-                    if operand.requirement_type()
+                    if operand.source_type()
                         || operand.index_operand()
                             && (program.written_of(operand.owner, operand.used).is_some()
                                 || !indexes_a_bound_name(program, &operand))
@@ -6323,7 +6323,7 @@ fn category_membership(
     }
     if option(left).and_then(|name| (of.value_of)(&name)).is_some()
         || (!left.named_type()
-            && !left.requirement_type()
+            && !left.source_type()
             && scope.is_some_and(|scope| (scope.constant)(left, None).is_some()))
     {
         return Some(false);
