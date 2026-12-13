@@ -23,10 +23,17 @@ struct Entry {
     part_at: Option<Location>,
     /// True for the file of an application (UNIT-14).
     application: bool,
+    /// True when this file owns a rejection case checked alongside the
+    /// surviving source (TST-18, TST-20).
+    rejection_owner: bool,
 }
 
 /// Groups headers into modules and retains the store for instance reads.
-pub(crate) fn assemble(store: &Arc<BodyStore>, diagnostics: &mut Diagnostics) -> Program {
+pub(crate) fn assemble(
+    store: &Arc<BodyStore>,
+    rejection_owners: &[bool],
+    diagnostics: &mut Diagnostics,
+) -> Program {
     // A `BTreeMap` keeps its keys in order, so the modules come out in
     // order of path whatever order the files came in.
     let mut by_path: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
@@ -71,6 +78,7 @@ pub(crate) fn assemble(store: &Arc<BodyStore>, diagnostics: &mut Diagnostics) ->
                 header: index,
             },
             application: line.application,
+            rejection_owner: rejection_owners.get(index).copied().unwrap_or(false),
         });
     }
 
@@ -82,27 +90,48 @@ pub(crate) fn assemble(store: &Arc<BodyStore>, diagnostics: &mut Diagnostics) ->
     };
     for (path, mut entries) in by_path {
         // The unnamed file first, then the parts by name: `None` sorts
-        // before `Some`. The sort is stable, so files that tie keep the
-        // order they were given in; they are the ones reported below.
-        entries.sort_by(|left, right| left.file.part.cmp(&right.file.part));
+        // before `Some`. Within one part name (or unnamed files), surviving
+        // files come before any file that owns a rejection case (`false`
+        // before `true`), so a duplicate is reported in the owner's file
+        // and in no surviving file (TST-20). The sort is stable, so files
+        // that tie keep the order they were given in.
+        entries.sort_by(|left, right| {
+            left.file
+                .part
+                .cmp(&right.file.part)
+                .then(left.rejection_owner.cmp(&right.rejection_owner))
+        });
         if entries.len() > 1 && entries.iter().any(|entry| entry.application) {
-            // UNIT-14: "An application's path is no module's and no
-            // other application's." Every file of the path but its
-            // first is reported and left out: the unit is its first
-            // file, and what the others hold is no part of it.
-            for later in &entries[1..] {
-                diagnostics.emit(
-                    error(
-                        Category::Module,
-                        codes::APPLICATION_DUPLICATE_PATH,
-                        later.file.path_at,
-                        format!("`{path}` is the path of an application, and of this file too"),
-                        "UNIT-14",
-                    )
-                    .with_related(entries[0].file.path_at, "the other is here"),
-                );
+            if entries.iter().any(|entry| entry.rejection_owner)
+                && entries.iter().any(|entry| !entry.rejection_owner)
+            {
+                // TST-20: report the collision once in each owner's file,
+                // never in a surviving file, however many surviving files
+                // hold the path. The surviving files stay assembled as the
+                // unit so nothing outside the owner is disturbed.
+                let (owners, surviving): (Vec<_>, Vec<_>) =
+                    entries.into_iter().partition(|entry| entry.rejection_owner);
+                for owner in &owners {
+                    diagnostics.emit(
+                        error(
+                            Category::Module,
+                            codes::APPLICATION_DUPLICATE_PATH,
+                            owner.file.path_at,
+                            format!("`{path}` is the path of an application, and of this file too"),
+                            "UNIT-14",
+                        )
+                        .with_related(surviving[0].file.path_at, "the other is here"),
+                    );
+                }
+                entries = surviving;
+                if entries.len() > 1 && entries.iter().any(|entry| entry.application) {
+                    report_application_duplicates(&path, &mut entries, diagnostics);
+                } else {
+                    check_parts(&path, &entries, diagnostics);
+                }
+            } else {
+                report_application_duplicates(&path, &mut entries, diagnostics);
             }
-            entries.truncate(1);
         } else {
             check_parts(&path, &entries, diagnostics);
         }
@@ -163,6 +192,30 @@ pub(crate) fn assemble(store: &Arc<BodyStore>, diagnostics: &mut Diagnostics) ->
         });
     }
     program
+}
+
+/// UNIT-14: "An application's path is no module's and no other
+/// application's." Every file of the path but its first is reported and
+/// left out: the unit is its first file, and what the others hold is no
+/// part of it.
+fn report_application_duplicates(
+    path: &str,
+    entries: &mut Vec<Entry>,
+    diagnostics: &mut Diagnostics,
+) {
+    for later in &entries[1..] {
+        diagnostics.emit(
+            error(
+                Category::Module,
+                codes::APPLICATION_DUPLICATE_PATH,
+                later.file.path_at,
+                format!("`{path}` is the path of an application, and of this file too"),
+                "UNIT-14",
+            )
+            .with_related(entries[0].file.path_at, "the other is here"),
+        );
+    }
+    entries.truncate(1);
 }
 
 /// UNIT-1: at most one unnamed file, and unique part names. `entries` is

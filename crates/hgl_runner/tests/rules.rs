@@ -149,14 +149,12 @@ fn an_annotation_before_a_declarations_documentation_applies_to_the_declaration(
 /// an annotation applies to the comment's own line, which no item owns.
 /// One between a comment and its declaration leaves the comment
 /// unattached. One above a line of code that ends in a comment applies
-/// to that line. A module's comment is a declaration's, but a `module`
-/// line owns no case.
+/// to that line.
 #[test]
 fn an_annotation_before_other_documentation_applies_as_before() {
     let ran = run_all(&[(
         "cases.hgl",
         concat!(
-            "# expect-error(parse, \"syntax.expected_token\")\n",
             "/** The module. */\n",
             "module m\n",
             "# expect-error(parse, \"doc.unattached\")\n",
@@ -171,14 +169,12 @@ fn an_annotation_before_other_documentation_applies_as_before() {
     assert_eq!(
         ran.stopped,
         [
-            "cases.hgl:1:1 this `expect-error` annotation applies to a line of no import, \
+            "cases.hgl:3:1 this `expect-error` annotation applies to a line of no import, \
              declaration or named test (TST-12)",
-            "cases.hgl:4:1 this `expect-error` annotation applies to a line of no import, \
+            "cases.hgl:6:1 this `expect-error` annotation applies to a line of no import, \
              declaration or named test (TST-12)",
-            "cases.hgl:7:1 this `expect-error` annotation applies to a line of no import, \
-             declaration or named test (TST-12)",
-            "cases.hgl:5:1 parse/doc.unattached",
-            "cases.hgl:8:1 parse/doc.repeated",
+            "cases.hgl:4:1 parse/doc.unattached",
+            "cases.hgl:7:1 parse/doc.repeated",
         ]
     );
     assert_eq!(ran.cases, NONE);
@@ -253,14 +249,13 @@ fn invalid_metadata_stops_the_run() {
     assert!(!ran.report.succeeded());
 }
 
-/// TST-12: "Unnamed context/module headers cannot own a case." Nor can a
-/// line of no item at all.
+/// TST-12: "An unnamed context's header cannot own a case, nor can a
+/// blank or comment line."
 #[test]
 fn an_annotation_with_no_owner_stops_the_run() {
     let ran = run_all(&[(
         "cases.hgl",
         concat!(
-            "# expect-error(parse, \"syntax.expected_token\")\n",
             "module m\n",
             "# expect-error(parse, \"syntax.expected_token\")\n",
             "\n",
@@ -279,17 +274,15 @@ fn an_annotation_with_no_owner_stops_the_run() {
     assert_eq!(
         ran.stopped,
         [
-            "cases.hgl:14:1 an `expect-error` annotation applies to the next line, and none \
+            "cases.hgl:13:1 an `expect-error` annotation applies to the next line, and none \
              follows (TST-12)",
-            "cases.hgl:1:1 this `expect-error` annotation applies to a line of no import, \
+            "cases.hgl:2:1 this `expect-error` annotation applies to a line of no import, \
              declaration or named test (TST-12)",
-            "cases.hgl:3:1 this `expect-error` annotation applies to a line of no import, \
+            "cases.hgl:5:1 this `expect-error` annotation applies to a line of no import, \
              declaration or named test (TST-12)",
-            "cases.hgl:6:1 this `expect-error` annotation applies to a line of no import, \
+            "cases.hgl:8:1 this `expect-error` annotation applies to a line of no import, \
              declaration or named test (TST-12)",
-            "cases.hgl:9:1 this `expect-error` annotation applies to a line of no import, \
-             declaration or named test (TST-12)",
-            "cases.hgl:12:1 this `expect-error` annotation applies to a line of no import, \
+            "cases.hgl:11:1 this `expect-error` annotation applies to a line of no import, \
              declaration or named test (TST-12)",
         ]
     );
@@ -361,11 +354,15 @@ fn items_that_share_a_line_own_no_case() {
     );
     assert_eq!(ran.cases, NONE);
 
+    // An item that shares a line with an unannotated `module` line owns
+    // no case either (TST-12).
     let ran = run_all(&[(
         "cases.hgl",
         concat!(
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "module m fn first() {}\n",
+            "module m const fn first() -> str {\n",
+            "    # expect-error(parse, \"string.unknown_escape\")\n",
+            "    return \"bad\\q\"\n",
+            "}\n",
             "# expect-error(parse, \"string.unknown_escape\")\n",
             "const fn alone() -> str => \"bad\\q\"\n",
         ),
@@ -373,9 +370,10 @@ fn items_that_share_a_line_own_no_case() {
     assert_eq!(
         ran.stopped,
         [
-            "cases.hgl:1:1 this `expect-error` annotation applies to a line of no import, \
+            "cases.hgl:2:5 this `expect-error` annotation applies to a line of no import, \
              declaration or named test (TST-12)",
-            "cases.hgl:2:10 parse/syntax.expected_token",
+            "cases.hgl:1:10 parse/syntax.expected_token",
+            "cases.hgl:3:16 parse/string.unknown_escape",
         ]
     );
     assert_eq!(ran.cases, NONE);
@@ -1021,7 +1019,8 @@ fn an_integration_test_is_left_out_unless_it_is_asked_for() {
 
 /// UNIT-14: an application "holds what a module holds", tests among
 /// them. A test of one is named by the application's path, a rejection
-/// test as any other, and the `application` line owns no case.
+/// test as any other, and an annotated `application` line owns its file
+/// (TST-19).
 #[test]
 fn a_test_of_an_application_is_named_by_its_path() {
     const PROGRAM: [(&str, &str); 1] = [(
@@ -1080,13 +1079,20 @@ fn a_test_of_an_application_is_named_by_its_path() {
     assert_eq!(ran.stopped, NONE);
     assert_eq!(ran.cases, ["passed rejection live.hgl:4 run statement"]);
 
-    // An annotation over the `application` line has nothing to own, as
-    // one over a `module` line has not.
+    // TST-19: an annotation over the `application` line makes the file
+    // own one rejection case (here its expected error is missing).
     let ran = run_all(&[(
         "live.hgl",
-        "# expect-error(parse, \"string.unknown_escape\")\napplication app.live\nrun entry()\n",
+        "# expect-error(parse, \"string.unknown_escape\")\napplication app.live\nfn entry() {}\nrun entry()\n",
     )]);
-    assert_eq!(ran.stopped.len(), 1, "{:?}", ran.stopped);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        [
+            "failed rejection live.hgl:2 application app.live",
+            "  missing parse/string.unknown_escape live.hgl:2",
+        ]
+    );
 }
 
 /// TST-14: "Unknown selectors reject."
@@ -1304,4 +1310,563 @@ fn a_stopped_run_executes_nothing() {
     );
     assert_eq!(executor.asked, Vec::<Vec<String>>::new());
     assert!(ran.report.succeeded());
+}
+
+// ---- TST-12 and TST-13: text blocks, comments and cut-short items ----
+
+/// TST-13: an error whose first character or EOF position is inside a
+/// text block (LEX-25), on a line after the one it begins on, is
+/// matched at the line the block begins on. Covers all four layouts of
+/// hgl_core#449 and an unclosed text block at EOF.
+#[test]
+fn an_error_inside_a_text_block_is_matched_at_its_opening_line() {
+    let ran = run_all(&[(
+        "blocks.hgl",
+        concat!(
+            "module examples.blocks\n",
+            // 1. Line indented less than the closing delimiter (hgl_spec#445).
+            "# expect-error(parse, \"string.malformed_text_block\")\n",
+            "const UNDER_INDENTED: str = \"\"\"\n",
+            "    first\n",
+            "  under\n",
+            "    \"\"\"\n",
+            "\n",
+            // 2. Closing `"""` after other text on its line (hgl_core#449).
+            "# expect-error(parse, \"string.malformed_text_block\")\n",
+            "const TEXT_BEFORE_CLOSER: str = \"\"\"\n",
+            "    first\n",
+            "    text \"\"\"\n",
+            "\n",
+            // 3. Backslash before a line break inside a text block (hgl_core#449).
+            "# expect-error(parse, \"string.unknown_escape\")\n",
+            "const BACKSLASH_BREAK: str = \"\"\"\n",
+            "    first\\\n",
+            "    second\n",
+            "    \"\"\"\n",
+            "\n",
+            // 4. Unknown escape on an inner line (hgl_core#449).
+            "# expect-error(parse, \"string.unknown_escape\")\n",
+            "const INNER_ESCAPE: str = \"\"\"\n",
+            "    first\n",
+            "    \\q\n",
+            "    \"\"\"\n",
+            "\n",
+            // 5. Text block inside a function body: matched at the
+            // opening `"""` line, not the declaration line.
+            "const fn next_line() -> str {\n",
+            "    # expect-error(parse, \"string.malformed_text_block\")\n",
+            "    return \"\"\"\n",
+            "        first\n",
+            "      under\n",
+            "        \"\"\"\n",
+            "}\n",
+            "\n",
+            // 6. Wrong line: annotating `const fn` when `"""` opens below fails.
+            "# expect-error(parse, \"string.malformed_text_block\")\n",
+            "const fn wrong_line() -> str {\n",
+            "    return \"\"\"\n",
+            "        first\n",
+            "      under\n",
+            "        \"\"\"\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        [
+            "passed rejection blocks.hgl:3 const UNDER_INDENTED",
+            "passed rejection blocks.hgl:9 const TEXT_BEFORE_CLOSER",
+            "passed rejection blocks.hgl:14 const BACKSLASH_BREAK",
+            "passed rejection blocks.hgl:20 const INNER_ESCAPE",
+            "passed rejection blocks.hgl:25 const fn next_line",
+            "failed rejection blocks.hgl:34 const fn wrong_line",
+            "  missing parse/string.malformed_text_block blocks.hgl:34",
+            "  unexpected parse/string.malformed_text_block blocks.hgl:37:1",
+        ]
+    );
+
+    // Unclosed text block inside an open function, with a trailing line
+    // break: EOF is inside the unclosed block, so both `string.unclosed`
+    // and the missing `}` at EOF match at the block's opening line.
+    let ran = run_all(&[(
+        "unclosed.hgl",
+        concat!(
+            "module examples.unclosed\n",
+            "fn open() {\n",
+            "    # expect-error(parse, \"string.unclosed\")\n",
+            "    # expect-error(parse, \"syntax.expected_token\")\n",
+            "    let text = \"\"\"\n",
+            "        never closed\n",
+        ),
+    )]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(ran.cases, ["passed rejection unclosed.hgl:2 fn open"]);
+}
+
+/// TST-12 and TST-13: an unclosed comment at the end of a cut-short
+/// item matches its EOF error at the comment's opening line, with or
+/// without a final line break, and when the comment stands on a line of
+/// its own under the item; a comment after a whole item stays the
+/// surviving source's error.
+#[test]
+fn an_unclosed_comment_matches_its_eof_error_at_its_opening_line() {
+    // With and without a final line break (hgl_spec#445).
+    for ending in ["\n", ""] {
+        let text = format!(
+            concat!(
+                "module m\n",
+                "# expect-error(parse, \"comment.unclosed\")\n",
+                "# expect-error(parse, \"syntax.expected_token\")\n",
+                "fn open() {{ /* never closed{ending}"
+            ),
+            ending = ending
+        );
+        let ran = run_all(&[("cases.hgl", text.as_str())]);
+        assert_eq!(ran.stopped, NONE, "{ending:?}");
+        assert_eq!(
+            ran.cases,
+            ["passed rejection cases.hgl:4 fn open"],
+            "{ending:?}"
+        );
+    }
+
+    // Comment on a line of its own under a cut-short item: TST-12 gives
+    // the lines between the item's own and the file's last line to the
+    // item, with or without a final line break or inner comment lines.
+    for tail in [
+        "/* never closed",
+        "/* never closed\n",
+        "/* never closed\nstill open\n",
+    ] {
+        let text = format!(
+            concat!(
+                "module m\n",
+                "fn open() {{\n",
+                "    # expect-error(parse, \"comment.unclosed\")\n",
+                "    # expect-error(parse, \"syntax.expected_token\")\n",
+                "    {tail}"
+            ),
+            tail = tail
+        );
+        let ran = run_all(&[("cases.hgl", text.as_str())]);
+        assert_eq!(ran.stopped, NONE, "{tail:?}");
+        assert_eq!(
+            ran.cases,
+            ["passed rejection cases.hgl:2 fn open"],
+            "{tail:?}"
+        );
+    }
+
+    // TST-13: a comment after a whole item, closed or not, is not inside
+    // the item and stays the surviving source's error.
+    let ran = run_all(&[(
+        "cases.hgl",
+        concat!(
+            "module m\n",
+            "# expect-error(parse, \"comment.unclosed\")\n",
+            "const A: i64 = 1 /* never closed\n",
+        ),
+    )]);
+    assert_eq!(ran.stopped, ["cases.hgl:3:18 parse/comment.unclosed"]);
+    assert_eq!(ran.cases, NONE);
+
+    // A closed multi-line comment at EOF does not contain EOF: the
+    // missing `}` is matched at EOF's own line (line 3), not the
+    // comment's opening line (line 2).
+    let ran = run_all(&[(
+        "cases.hgl",
+        concat!(
+            "module m\n",
+            "# expect-error(parse, \"syntax.expected_token\")\n",
+            "fn open() { /* closed\n",
+            "*/",
+        ),
+    )]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        [
+            "failed rejection cases.hgl:3 fn open",
+            "  missing parse/syntax.expected_token cases.hgl:3",
+            "  unexpected parse/syntax.expected_token cases.hgl:4:3",
+        ]
+    );
+}
+
+/// TST-12 and TST-13: a declaration's documentation comment redirects
+/// annotations when only spaces, tabs or comments precede it on its
+/// line, and any error inside that comment matches at the declaration's
+/// line. A documentation comment after a token on its line moves none.
+#[test]
+fn an_error_in_a_declarations_documentation_comment_matches_at_the_declaration() {
+    let ran = run_all(&[(
+        "docs.hgl",
+        concat!(
+            "module examples.docs\n",
+            // Round 5 illustration (hgl_spec#445): `/* note */ /** ...`
+            // with `doc.unknown_key`.
+            "# expect-error(name, \"doc.unknown_key\")\n",
+            "/* note */ /** Summary.\n",
+            "Args:\n",
+            "    typo: Input.\n",
+            "*/\n",
+            "fn f(value: i64) -> i64 => value\n",
+            "\n",
+            // Same layout with `constant.failure` in the declaration.
+            "# expect-error(type, \"constant.failure\")\n",
+            "/* note */ /** Summary. */\n",
+            "export const ZERO: i64 = 7 // 0\n",
+            "\n",
+            // `doc.unknown_key` with the comment alone on its lines.
+            "# expect-error(name, \"doc.unknown_key\")\n",
+            "/** Summary.\n",
+            "Args:\n",
+            "    wrong: Input.\n",
+            "*/\n",
+            "fn g(value: i64) -> i64 => value\n",
+            "\n",
+            // Multiple comments before the documentation comment.
+            "# expect-error(type, \"constant.failure\")\n",
+            "/**/ /* first */ /** Summary. */\n",
+            "export const ONE: i64 = 7 // 0\n",
+            "\n",
+            // Documented-constant illustration of tests-and-eval.md.
+            "# expect-error(type, \"constant.failure\")\n",
+            "/** A constant whose division has a zero divisor. */\n",
+            "export const TWO: i64 = 7 // 0\n",
+        ),
+    )]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        [
+            "passed rejection docs.hgl:7 fn f",
+            "passed rejection docs.hgl:11 const ZERO",
+            "passed rejection docs.hgl:18 fn g",
+            "passed rejection docs.hgl:22 const ONE",
+            "passed rejection docs.hgl:26 const TWO",
+        ]
+    );
+
+    // A documentation comment that begins after a token on its line
+    // moves no annotation, and the two declarations share that line so
+    // neither owns a case (hgl_spec#445).
+    let ran = run_all(&[(
+        "shared.hgl",
+        concat!(
+            "module examples.shared\n",
+            "# expect-error(type, \"constant.failure\")\n",
+            "export const A: i64 = 7 // 0 /** Summary of B. */\n",
+            "export const B: i64 = 1\n",
+        ),
+    )]);
+    assert_eq!(
+        ran.stopped,
+        [
+            "shared.hgl:2:1 this `expect-error` annotation applies to a line of no import, \
+             declaration or named test (TST-12)",
+            "shared.hgl:3:23 type/constant.failure",
+        ]
+    );
+    assert_eq!(ran.cases, NONE);
+}
+
+// ---- TST-18 to TST-21: a file as an owner ----
+
+/// TST-18, TST-20 and TST-21: an annotation that applies to a file's
+/// `module` line makes that whole file the owner of one rejection case,
+/// left out of the surviving module and checked alongside it, with
+/// duplicate-file errors reported once in the owner's file regardless
+/// of path order.
+#[test]
+fn an_annotated_module_line_owns_its_file() {
+    let surviving_part = concat!(
+        "module examples.shared_part part curves\n",
+        "\n",
+        "export const FLAT: f64 = 0.0\n",
+    );
+    let annotated_part = concat!(
+        "# expect-error(module, \"module.duplicate_part\")\n",
+        "module examples.shared_part part curves\n",
+        "\n",
+        "export const STEEP: f64 = 1.0\n",
+    );
+
+    // Annotated file sorts last: passes.
+    let ran = run_all(&[("a.hgl", surviving_part), ("b.hgl", annotated_part)]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        ["passed rejection b.hgl:2 module examples.shared_part part curves"]
+    );
+
+    // Annotated file sorts first: still passes, duplicate reported in
+    // the owner's file (TST-20).
+    let ran = run_all(&[("a.hgl", annotated_part), ("b.hgl", surviving_part)]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        ["passed rejection a.hgl:2 module examples.shared_part part curves"]
+    );
+
+    // Both files annotated: neither survives, so each checked alone
+    // reports no duplicate and both fail (hgl_spec#446 illustration).
+    let ran = run_all(&[("a.hgl", annotated_part), ("b.hgl", annotated_part)]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        [
+            "failed rejection a.hgl:2 module examples.shared_part part curves",
+            "  missing module/module.duplicate_part a.hgl:2",
+            "failed rejection b.hgl:2 module examples.shared_part part curves",
+            "  missing module/module.duplicate_part b.hgl:2",
+        ]
+    );
+
+    // Three files with one part name and no annotation: two errors, in
+    // the second and third files, as before (TST-20 changes nothing
+    // when no file owns a case).
+    let ran = run_all(&[
+        ("a.hgl", surviving_part),
+        (
+            "b.hgl",
+            "module examples.shared_part part curves\nexport const MID: f64 = 0.5\n",
+        ),
+        (
+            "c.hgl",
+            "module examples.shared_part part curves\nexport const STEEP: f64 = 1.0\n",
+        ),
+    ]);
+    assert_eq!(
+        ran.stopped,
+        [
+            "b.hgl:1:34 module/module.duplicate_part",
+            "c.hgl:1:34 module/module.duplicate_part",
+        ]
+    );
+    assert_eq!(ran.cases, NONE);
+
+    // Second unnamed file, annotation before its documentation comment
+    // (TST-12, TST-18, TST-20, TST-21): passes in either path order,
+    // with the `module` line (line 3) as owner-start line.
+    let unnamed_surviving = "module examples.unnamed\nexport const A: i64 = 1\n";
+    let unnamed_documented = concat!(
+        "# expect-error(module, \"module.duplicate_unnamed\")\n",
+        "/** The second unnamed file. */\n",
+        "module examples.unnamed\n",
+        "export const B: i64 = 2\n",
+    );
+    for (files, expected_id) in [
+        (
+            [("a.hgl", unnamed_documented), ("b.hgl", unnamed_surviving)],
+            "a.hgl:3 module examples.unnamed",
+        ),
+        (
+            [("a.hgl", unnamed_surviving), ("b.hgl", unnamed_documented)],
+            "b.hgl:3 module examples.unnamed",
+        ),
+    ] {
+        let ran = run_all(&files);
+        assert_eq!(ran.stopped, NONE);
+        assert_eq!(ran.cases, [format!("passed rejection {expected_id}")]);
+    }
+
+    // TST-18: every annotation and every lexical or syntax error in an
+    // owned file belongs to that one case, including an EOF error where
+    // an unnamed context ends the file (hgl_spec#446 round 5).
+    let open_context_dup = concat!(
+        "# expect-error(module, \"module.duplicate_part\")\n",
+        "module examples.shared_part part curves\n",
+        "\n",
+        "export const STEEP: f64 = 1.0\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "test {",
+    );
+    let ran = run_all(&[("a.hgl", surviving_part), ("b.hgl", open_context_dup)]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        ["passed rejection b.hgl:2 module examples.shared_part part curves"]
+    );
+
+    // TST-18: no item of an owned file owns a case of its own, and
+    // named tests inside an owned file are left out of executable cases.
+    let with_inner = concat!(
+        "# expect-error(module, \"module.duplicate_part\")\n",
+        "module examples.shared_part part curves\n",
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "const fn bad() -> str => \"a\\q\"\n",
+        "test inside_owned { assert true }\n",
+    );
+    let ran = run_all(&[("a.hgl", surviving_part), ("b.hgl", with_inner)]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        ["passed rejection b.hgl:2 module examples.shared_part part curves"]
+    );
+}
+
+/// TST-19 and TST-20: an `application` line is a module line in TST-12
+/// and TST-18, and a colliding owned file reports `application.duplicate_path`
+/// once in the owner's file and in no surviving file.
+#[test]
+fn an_annotated_application_line_owns_its_file() {
+    // Application with no `run` statement, annotated (TST-19).
+    let ran = run_all(&[(
+        "empty.hgl",
+        concat!(
+            "# expect-error(module, \"application.run_count\")\n",
+            "application examples.empty\n",
+            "fn helper() -> i64 => 1\n",
+        ),
+    )]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        ["passed rejection empty.hgl:2 application examples.empty"]
+    );
+
+    // Round 5 illustration (hgl_spec#446): annotated `application p`
+    // beside surviving two-part module `p` reports one error at the
+    // application's path, whichever path sorts first or last.
+    let part_a = "module examples.two_parts part a\nexport const A: i64 = 1\n";
+    let part_b = "module examples.two_parts part b\nexport const B: i64 = 2\n";
+    let plain_app = concat!(
+        "application examples.two_parts\n",
+        "fn started() -> i64 => 1\n",
+        "run started()\n",
+    );
+    let annotated_app =
+        format!("# expect-error(module, \"application.duplicate_path\")\n{plain_app}");
+
+    // Without annotation: two `application.duplicate_path` errors, one
+    // in each module file, whether the application's path sorts first
+    // or last (unchanged when no file owns a case).
+    for files in [
+        [("a.hgl", plain_app), ("b.hgl", part_a), ("c.hgl", part_b)],
+        [("a.hgl", part_a), ("b.hgl", part_b), ("c.hgl", plain_app)],
+    ] {
+        let ran = run_all(&files);
+        assert_eq!(ran.stopped.len(), 2, "{:?}", ran.stopped);
+        assert!(
+            ran.stopped
+                .iter()
+                .all(|line| line.ends_with("module/application.duplicate_path")),
+            "{:?}",
+            ran.stopped
+        );
+        assert_eq!(ran.cases, NONE);
+    }
+
+    // With annotation: passes with one error at the application's path
+    // and none in either surviving module file (TST-19, TST-20).
+    for (files, expected_id) in [
+        (
+            [
+                ("a.hgl", annotated_app.as_str()),
+                ("b.hgl", part_a),
+                ("c.hgl", part_b),
+            ],
+            "a.hgl:2 application examples.two_parts",
+        ),
+        (
+            [
+                ("a.hgl", part_a),
+                ("b.hgl", part_b),
+                ("c.hgl", annotated_app.as_str()),
+            ],
+            "c.hgl:2 application examples.two_parts",
+        ),
+    ] {
+        let ran = run_all(&files);
+        assert_eq!(ran.stopped, NONE);
+        assert_eq!(ran.cases, [format!("passed rejection {expected_id}")]);
+    }
+
+    // Annotated `module` file beside a surviving `application` of the
+    // same path: one error at the module's path (TST-20).
+    let annotated_mod = concat!(
+        "# expect-error(module, \"application.duplicate_path\")\n",
+        "module examples.two_parts\n",
+        "export const X: i64 = 1\n",
+    );
+    for (files, expected_id) in [
+        (
+            [("a.hgl", annotated_mod), ("b.hgl", plain_app)],
+            "a.hgl:2 module examples.two_parts",
+        ),
+        (
+            [("a.hgl", plain_app), ("b.hgl", annotated_mod)],
+            "b.hgl:2 module examples.two_parts",
+        ),
+    ] {
+        let ran = run_all(&files);
+        assert_eq!(ran.stopped, NONE);
+        assert_eq!(ran.cases, [format!("passed rejection {expected_id}")]);
+    }
+}
+
+/// TST-21: a case that a file owns is declaration-owned — it always
+/// runs under named selectors, runs under `--rejections-only`, is left
+/// out of `--integration-only`, and carries file and module-line
+/// identity.
+#[test]
+fn a_file_owned_case_is_declaration_owned() {
+    let files = [
+        (
+            "base.hgl",
+            concat!(
+                "module examples.shared part curves\n",
+                "export const FLAT: f64 = 0.0\n",
+                "test keep { assert true }\n",
+                "integration_test live { assert true }\n",
+            ),
+        ),
+        (
+            "dup.hgl",
+            concat!(
+                "# expect-error(module, \"module.duplicate_part\")\n",
+                "module examples.shared part curves\n",
+                "export const STEEP: f64 = 1.0\n",
+            ),
+        ),
+    ];
+
+    // Named selector still runs the declaration-owned file case.
+    let by_name = Selection {
+        tests: vec!["keep".to_string()],
+        ..Selection::default()
+    };
+    let ran = run_selected(&files, &by_name);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        [
+            "passed rejection dup.hgl:2 module examples.shared part curves",
+            "not-run executable examples.shared::keep",
+        ]
+    );
+
+    // `--rejections-only` runs it and succeeds.
+    let rejections = Selection {
+        rejections_only: true,
+        ..Selection::default()
+    };
+    let ran = run_selected(&files, &rejections);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        ["passed rejection dup.hgl:2 module examples.shared part curves"]
+    );
+    assert!(ran.report.succeeded());
+
+    // `--integration-only` leaves declaration-owned cases out (TST-17).
+    let integration_only = Selection {
+        integration_only: true,
+        ..Selection::default()
+    };
+    let ran = run_selected(&files, &integration_only);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(ran.cases, ["not-run executable examples.shared::live"]);
 }

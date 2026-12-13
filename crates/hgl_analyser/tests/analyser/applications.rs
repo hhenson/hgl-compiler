@@ -5,7 +5,7 @@
 
 use crate::common;
 
-use common::check;
+use common::{check, check_with_rejection_owner};
 use hgl_analyser::hir::{Callee, ExprKind, Stmt};
 
 /// No lines.
@@ -619,4 +619,74 @@ fn an_applications_path_is_no_other_files() {
     );
     assert!(!checked.program.module("app.feed").unwrap().application);
     assert_eq!(checked.program.module("app.twice").unwrap().files.len(), 1);
+}
+
+/// TST-20: where a file that owns a rejection case is checked alongside
+/// the surviving source, `module.duplicate_unnamed`,
+/// `module.duplicate_part` and `application.duplicate_path` are reported
+/// once, in the owner's file, and in no surviving file, regardless of
+/// path order or how many surviving files hold the path.
+#[test]
+fn duplicate_file_errors_report_once_in_the_rejection_owner() {
+    // Duplicate part: owner sorts first.
+    let checked = check_with_rejection_owner(
+        &[
+            ("a.hgl", "module examples.shared part curves\n"),
+            ("b.hgl", "module examples.shared part curves\n"),
+        ],
+        "a.hgl",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["a.hgl:1:29 module/module.duplicate_part UNIT-1"]
+    );
+
+    // Duplicate unnamed: owner sorts first.
+    let checked = check_with_rejection_owner(
+        &[
+            ("a.hgl", "module examples.shared\n"),
+            ("b.hgl", "module examples.shared\n"),
+        ],
+        "a.hgl",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["a.hgl:1:8 module/module.duplicate_unnamed UNIT-1"]
+    );
+
+    // Application colliding with a two-part surviving module (and a
+    // third module importing from it): one error in the application's
+    // file, none in the surviving module or its importer.
+    let checked = check_with_rejection_owner(
+        &[
+            (
+                "a.hgl",
+                "application examples.two_parts\nfn started() -> i64 => 1\nrun started()\n",
+            ),
+            (
+                "b.hgl",
+                "module examples.two_parts part a\nexport const A: i64 = 1\n",
+            ),
+            (
+                "c.hgl",
+                "module examples.two_parts part b\nexport const B: i64 = 2\n",
+            ),
+            (
+                "d.hgl",
+                "module examples.consumer\nuse examples.two_parts::{A, B}\nconst SUM: i64 = A + B\n",
+            ),
+        ],
+        "a.hgl",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["a.hgl:1:13 module/application.duplicate_path UNIT-14"]
+    );
+    assert!(
+        !checked
+            .program
+            .module("examples.two_parts")
+            .unwrap()
+            .application
+    );
 }
