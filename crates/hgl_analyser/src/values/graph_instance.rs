@@ -35,6 +35,7 @@ use crate::types::{Argument, Detail, Scalar, Signature, Type};
 
 /// Source checks awaiting concrete types and categories in a graph instance.
 pub(crate) struct GraphDestinations {
+    sources: super::ReadSources,
     expressions: HashSet<Location>,
     captures: HashSet<Location>,
     unsettled_arguments: HashSet<Location>,
@@ -46,7 +47,7 @@ pub(crate) struct GraphDestinations {
 
 impl GraphDestinations {
     /// Remembers what the generic body could not check before selection.
-    pub(crate) fn pending(body: &Body) -> Self {
+    pub(crate) fn pending(body: &Body, sources: super::ReadSources) -> Self {
         let mut expressions = HashSet::new();
         let mut replay_source = false;
         let mut captures = HashSet::new();
@@ -131,6 +132,7 @@ impl GraphDestinations {
             };
         });
         Self {
+            sources,
             expressions,
             captures,
             unsettled_arguments,
@@ -222,6 +224,7 @@ impl GraphDestinations {
             .with_test_candidates(test_candidates)
         };
         let mut typer = Typer::from_env(env, found.selecting, diagnostics);
+        typer.sources = self.sources.clone();
         typer.modes.graph = true;
         record_with(program, body, true, Some(&mut typer), Some(place_required));
         typer.flow.locals.clone_from(&body.locals);

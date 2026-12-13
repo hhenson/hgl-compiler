@@ -114,6 +114,45 @@ fn a_child_named_when_compiled_is_read_where_it_is_admitted() {
     );
 }
 
+/// CTRL-16, TIME-1: each field pass gives the child read the selected
+/// block as its key. Both children are admitted.
+#[test]
+fn child_index_keeps_the_selected_block() {
+    let checked = module(concat!(
+        "struct Pair { a: i64 = 0\n b: i64 = 1 }\n",
+        "fn pick(xs: list<i64, 2>) -> i64 {\n",
+        "    when valid(xs[0]) && valid(xs[1]) {\n",
+        "        let s = Pair()\n",
+        "        for name in s {\n",
+        "            let entry = xs[if name == \"a\" { 0 } else { 1 }]\n",
+        "        }\n",
+        "        return 0\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-12, TIME-9: even in an invalid dictionary type, the endpoint
+/// argument is checked at the whole key, including its parentheses.
+#[test]
+fn child_index_keeps_the_grouped_endpoint_argument() {
+    let checked = module(concat!(
+        "fn bad(d: dict<endpoint<i64>, i64>) -> i64 {\n",
+        "    when all_valid(d) {\n",
+        "        return d[(0)]\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:16 type/endpoint.position TYPE-12",
+            "m.hgl:4:18 phase/endpoint.argument TIME-9",
+        ]
+    );
+}
+
 /// TIME-1: "Elsewhere, `parts[i]`, it is checked when it runs". ERR-14:
 /// "Where the place expects `result<T, error>`, T the child's type, it
 /// gives `ok` of the child's value, or, for a child that is not valid,
@@ -223,6 +262,22 @@ fn an_inferred_let_holds_a_child_until_its_use() {
             if read.kind == ExprKind::BoundChild(*entry) && *checked == result)
         );
         assert!(use_.at.span.start > binding.at.span.end);
+    }
+}
+
+/// FN-19, TIME-1, ERR-14: the bare positional argument currently hides
+/// the pack operation from the checked whole read (#1617).
+#[test]
+fn packed_whole_read_keeps_the_argument_site() {
+    for (entry, expected) in [
+        ("parts[0]", vec!["m.hgl:4:47 type/type.mismatch EXPR-5"]),
+        ("(parts[0])", vec![]),
+    ] {
+        let checked = module(&format!(
+            "const fn examine(x: result<list<i64>, error>) -> i64 => 0\n\
+             fn guarded(parts: ...list<i64>) -> i64 {{\n    when all_valid(parts[0]) {{ return examine({entry}) }}\n}}\n"
+        ));
+        assert_eq!(checked.summary(), expected, "{}", checked.report);
     }
 }
 
