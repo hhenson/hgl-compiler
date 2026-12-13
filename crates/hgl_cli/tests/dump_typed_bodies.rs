@@ -46,3 +46,58 @@ fn the_dump_is_deterministic_and_names_selected_callees() {
     let joined = dump.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(joined.contains(&callee), "{dump}");
 }
+
+/// GEN-13: a rejected growing generic instance keeps `dump-typed-bodies`
+/// bounded and preserves the ordered `generic.instance_limit` diagnostic.
+#[test]
+fn dump_typed_bodies_stays_bounded_on_rejected_growing_generic() {
+    let root = scratch("dump-growing-generic");
+    let source = write(
+        &root,
+        "nest.hgl",
+        concat!(
+            "module m\n",
+            "const fn nest<T>(x: i64, v: T) -> i64 {\n",
+            "    if x <= 0 { return 0 }\n",
+            "    return nest<list<T>>(x - 1, [v])\n",
+            "}\n",
+            "const fn a() -> i64 => nest(3, 1)\n",
+        ),
+    );
+    let checked = hgl(&["check", "--json", &source]);
+    assert_eq!(checked.status.code(), Some(1), "{}", text(&checked.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{report}");
+    assert_eq!(diagnostics[0]["category"], "type");
+    assert_eq!(diagnostics[0]["code"], "generic.instance_limit");
+    assert_eq!(diagnostics[0]["rule"], "GEN-13");
+
+    let dumped = hgl(&["dump-typed-bodies", &source]);
+    assert_eq!(dumped.status.code(), Some(1), "{}", text(&dumped.stderr));
+    let stdout = text(&dumped.stdout);
+    let stderr = text(&dumped.stderr);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("=== module ") && line.ends_with(" m")),
+        "{stdout}"
+    );
+    assert!(stdout.contains("--- m declaration 0 `nest` @"), "{stdout}");
+    assert!(stdout.contains("--- m declaration 1 `a` @"), "{stdout}");
+    assert!(stdout.contains("=== instances "), "{stdout}");
+    assert!(!stdout.contains("--- m concrete "), "{stdout}");
+    assert!(stderr.contains("generic.instance_limit"), "{stderr}");
+    assert!(stderr.contains("GEN-13"), "{stderr}");
+    let line = diagnostics[0]["primary"]["start"]["line"].as_u64().unwrap() + 1;
+    let column = diagnostics[0]["primary"]["start"]["character"]
+        .as_u64()
+        .unwrap()
+        + 1;
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        stderr.contains(&format!("{source}:{line}:{column}")),
+        "{stderr}"
+    );
+    assert!(stderr.contains(message), "{stderr}");
+}

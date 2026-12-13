@@ -335,8 +335,8 @@ impl Renderer<'_> {
     }
 }
 
-/// Recognize the public value candidate and the private graph entry by their
-/// resolved Core declaration. Both use the same format checker and renderer.
+/// Recognize the public value candidate and Core's private renderers by
+/// declaration. Only the graph entry has a clock (FMT-1, FMT-9).
 pub fn renderer<'a>(program: &'a Program, callee: &Callee) -> Option<Renderer<'a>> {
     let (module, declaration) = callee.declaration()?;
     if Some(module) != program.core() {
@@ -347,13 +347,15 @@ pub fn renderer<'a>(program: &'a Program, callee: &Callee) -> Option<Renderer<'a
     let Detail::Callable(signature) = &owner.details[declaration] else {
         return None;
     };
+    let private_formatter = !declared.exported
+        && !declared.test_only
+        && owner.files[declared.file].part.as_deref() == Some("formatting");
     let clock_slot = match (declared.name.as_str(), declared.kind) {
         ("format", DeclarationKind::NativeCandidate(Role::Value, _)) => None,
-        ("_format", DeclarationKind::NativeFunction(Role::Value))
-            if !declared.exported
-                && !declared.test_only
-                && owner.files[declared.file].part.as_deref() == Some("formatting") =>
-        {
+        ("_format_value", DeclarationKind::NativeFunction(Role::Value)) if private_formatter => {
+            None
+        }
+        ("_format", DeclarationKind::NativeFunction(Role::Value)) if private_formatter => {
             let clock = program.capability_type("clock")?;
             Some(
                 signature

@@ -116,31 +116,49 @@ namespace w_
 
 namespace w_
 {
-// unmatched(route: str, value: i64) -> i64 (graph), module demo.control, line 226
+// early_reused(open: bool, a: i64, b: i64) -> i64 (graph), module demo.control, line 224
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> early_reused_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// early_nested_reused(open: bool, inner: bool, a: i64, b: i64, c: i64) -> i64 (graph), module demo.control, line 237
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> early_nested_reused_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> c_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// early_ordinary_var_reused(open: bool, inner: bool, a: i64, b: i64) -> i64 (graph), module demo.control, line 253
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> early_ordinary_var_reused_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// unmatched(route: str, value: i64) -> i64 (graph), module demo.control, line 288
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> unmatched_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> route_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// gated_product(open: bool, price: i64, const factors: list<i64>) -> i64 (graph), module demo.control, line 241
+// gated_product(open: bool, price: i64, const factors: list<i64>) -> i64 (graph), module demo.control, line 303
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> gated_product_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, const ::hglrt::list<::hgraph::Int>& factors_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// sized(price: i64, const wide: bool) -> i64 (graph), module demo.control, line 256
+// sized(price: i64, const wide: bool) -> i64 (graph), module demo.control, line 318
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> sized_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool wide_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// gated_by_config(price: i64, const open: bool) -> i64 (graph), module demo.control, line 260
+// gated_by_config(price: i64, const open: bool) -> i64 (graph), module demo.control, line 322
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> gated_by_config_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool open_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// mixed(price: i64, const wide: bool) -> i64 (graph), module demo.control, line 265
+// mixed(price: i64, const wide: bool) -> i64 (graph), module demo.control, line 327
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> mixed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool wide_hgl);
 }  // namespace w_
 

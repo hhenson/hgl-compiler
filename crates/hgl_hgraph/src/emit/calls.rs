@@ -59,7 +59,7 @@ use hgl_lower::types::{fixed_list_size, inherited};
 use super::Emitter;
 use super::anonymous::{anonymous_arguments, anonymous_signature};
 use super::expressions::{integer_literal, reads_an_element};
-use super::names::{self, identifier};
+use super::names;
 use super::reasons;
 use super::statements::Scope;
 use super::types::enum_member;
@@ -251,7 +251,7 @@ impl Emitter<'_> {
                     (name, declared_signature)
                 }
                 DeclarationKind::NativeFunction(Role::Value) => {
-                    let name = names::native_function(&declared.name);
+                    let (name, first) = names::native_function(declared);
                     if Some(module) != program.core() || !(self.provides)(&name) {
                         return self.missing_reason(
                             at,
@@ -267,7 +267,7 @@ impl Emitter<'_> {
                     {
                         name
                     } else {
-                        let Some(name) = self.templated(&name, &[], generics, at) else {
+                        let Some(name) = self.templated(&name, &first, generics, at) else {
                             return "0".to_string();
                         };
                         name
@@ -408,7 +408,7 @@ impl Emitter<'_> {
                 // A hidden FN-14 capture passes the selector itself,
                 // without checking its position or reading its payload (ERR-14).
                 let value = match argument.value.kind {
-                    ExprKind::Local(local) => Some(identifier(&scope.body.locals[local].name)),
+                    ExprKind::Local(local) => Some(scope.local(local)),
                     ExprKind::EndpointOf(local) => self.view(&scope.body.locals, local),
                     _ => None,
                 };

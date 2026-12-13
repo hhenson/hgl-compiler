@@ -18,7 +18,7 @@ use hgl_lower::calls::{LeftOut, left_out};
 use hgl_lower::instances::Instances;
 
 use super::Emitter;
-use super::names::{self, identifier};
+use super::names;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
@@ -126,11 +126,12 @@ impl Keys {
                 }
             });
         }
+        let mut scope = Scope::cold(emitter.program, body);
         for (slot, parameter) in signature.parameters.iter().enumerate() {
             if !parameter.constant || !read_slots.contains(&slot) {
                 continue;
             }
-            let name = identifier(&body.locals[slot].name);
+            let name = scope.local(slot);
             let scalar = names::temporary("store_config", slot);
             let label = names::string(&parameter.name);
             let ty = emitter.written_type(&parameter.ty, parameter.at)?;
@@ -141,7 +142,6 @@ impl Keys {
                  {indent}[[maybe_unused]] const auto& {name} = {read};\n"
             ));
         }
-        let mut scope = Scope::cold(emitter.program, body);
         let mut seen = HashSet::new();
         for key in &self.values {
             let value = emitter.expression(&mut scope, key);

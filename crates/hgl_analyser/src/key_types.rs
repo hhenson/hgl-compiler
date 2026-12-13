@@ -613,9 +613,7 @@ pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
             if !generic {
                 continue;
             }
-            if program
-                .inferred_key_exprs
-                .contains_key(&(module, declaration))
+            if program.has_inferred_key_exprs((module, declaration))
                 || declaration_key_inputs(program, (module, declaration))
                     .any(|input| names_a_parameter(&input.ty))
                 || declaration_struct_applications(program, (module, declaration))
@@ -687,12 +685,17 @@ pub(crate) fn instance_key_types(
         }
     }
 
-    if let Some(sites) = program.inferred_key_exprs.get(&declaration)
+    if let Some(sites) = program.inferred_key_exprs_of(declaration)
         && let Some(Some(body)) = unit.bodies.get(declaration.1)
     {
-        let site_set: HashSet<Location> = sites.iter().copied().collect();
+        let site_set: HashSet<TermKey> = sites.iter().copied().collect();
+        let owner = declared.typing_owner();
         walk_statements(&body.statements, &mut |expression| {
-            if !site_set.contains(&expression.at) || rejected.contains(&expression.at) {
+            if rejected.contains(&expression.at)
+                || !program
+                    .term_key_at(owner, expression.at)
+                    .is_some_and(|key| site_set.contains(&key))
+            {
                 return;
             }
             if let Some(projected) = project(&expression.ty) {

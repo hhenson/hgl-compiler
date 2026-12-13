@@ -7,7 +7,7 @@ use hgl_diagnostics::Location;
 use crate::emit::Emitter;
 use crate::emit::calls::changes;
 use crate::emit::expressions::reads_an_element;
-use crate::emit::names::{self, identifier};
+use crate::emit::names;
 use crate::emit::reasons;
 use crate::emit::statements::Scope;
 use crate::runtime;
@@ -211,10 +211,7 @@ impl Emitter<'_> {
         at: Location,
         indent: &str,
     ) -> Option<String> {
-        let names: Vec<_> = bound
-            .iter()
-            .map(|&local| identifier(&scope.body.locals[local].name))
-            .collect();
+        let names: Vec<_> = bound.iter().map(|&local| scope.local(local)).collect();
         let copied = bound.iter().any(|local| scope.copies.copied(*local));
         let (whole, binding) = match (&sequence.ty, names.as_slice()) {
             (Type::List { element, .. }, [name]) => {

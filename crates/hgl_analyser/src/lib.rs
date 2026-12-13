@@ -131,8 +131,9 @@ use hgl_source::Span;
 
 pub use declared::substitute_within;
 pub use program::{
-    Binding, Decision, Declaration, DeclarationKind, DependentPack, Import, ImportKind, LocalKind,
-    Module, ModuleFile, NameUse, OperatorRef, Phase, PreludeName, Program, RUN_CONFIG, Role, Test,
+    Binding, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode, Import, ImportKind,
+    LocalKind, Module, ModuleFile, NameUse, OperatorRef, Phase, PreludeName, Program, RUN_CONFIG,
+    Role, Test,
 };
 pub use types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, EnumMember, EnumOf, EnumType, Field,
@@ -676,14 +677,16 @@ pub mod codes {
     }
 }
 
-/// The semantic passes take only builder output, including TST-13 omissions.
+/// The semantic passes take only builder output, including TST-13 omissions
+/// and TST-20 file-owner flags.
 fn analyse_store(
     store: &Arc<body::BodyStore>,
     omitted: &[&[Span]],
+    rejection_owners: &[bool],
     diagnostics: &mut Diagnostics,
     tests: bool,
 ) -> Program {
-    let mut program = assemble::assemble(store, diagnostics);
+    let mut program = assemble::assemble(store, rejection_owners, diagnostics);
     for module in &mut program.modules {
         declare::declare(module, store, omitted, diagnostics);
     }
