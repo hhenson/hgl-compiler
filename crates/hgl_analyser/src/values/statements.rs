@@ -624,6 +624,26 @@ impl<'a> Typer<'a> {
         }
         let local = place.is_name().then(|| self.source_local(&place)).flatten();
         let Some(local) = local else {
+            // EXPR-3: "`let` is immutable; `var` may be assigned"; a
+            // constant is no `var`, and a compound assignment is an
+            // assignment too (EXPR-18, UNIT-13, GEN-20).
+            if let Some(declaration) = self.module_constant(&place) {
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::BINDING_IMMUTABLE,
+                        place.at(),
+                        format!(
+                            "`{}` is a constant and cannot be assigned: only a `var` can",
+                            place.text()
+                        ),
+                        "EXPR-3",
+                    )
+                    .with_related(declaration.at, "declared here"),
+                );
+                // The value is still read, for what it reports itself.
+                self.expression(&value, None);
+            }
             return self.unread(node);
         };
         let at = node.at();
@@ -632,7 +652,10 @@ impl<'a> Typer<'a> {
         // assignment, and admitted piecewise mutation ... `out` is read
         // in a `when` and in `stop`, and written only in a `when`".
         let is_out = Some(local) == self.flow.out;
-        if is_out && let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook {
+        let out_of_phase = is_out && matches!(self.modes.hook, Some(Hook::Start | Hook::Stop));
+        if let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook
+            && is_out
+        {
             self.out_lifecycle(
                 place.at(),
                 format!(
@@ -669,6 +692,43 @@ impl<'a> Typer<'a> {
                 value,
                 at,
             };
+        }
+        // EXPR-18: "Elsewhere than in a `when` it rejects, as a write of
+        // `out` does (`out.lifecycle`, TIME-7), and so does one on `out`
+        // of a `ref` result, which takes a designation and no value
+        // (`binding.immutable`, FN-16)." The place is named and not
+        // read, so one use draws one rejection.
+        if is_out && operator.is_some() {
+            if out_of_phase {
+                let value = self.expression(&value, Some(&target));
+                return Stmt::Assign {
+                    local,
+                    operator,
+                    value,
+                    at,
+                };
+            }
+            if self.env.signature.reference {
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::BINDING_IMMUTABLE,
+                        place.at(),
+                        "`out` of a `ref` result takes a designation and no value, so a compound \
+                         assignment does not read and write it"
+                            .to_string(),
+                        "FN-16",
+                    )
+                    .with_note("`out = items[idx]` or `return items[idx]` designates an endpoint"),
+                );
+                let value = self.expression(&value, Some(&target));
+                return Stmt::Assign {
+                    local,
+                    operator,
+                    value,
+                    at,
+                };
+            }
         }
         let value = match operator {
             // FN-16, proposed: "`out = items[idx]` designates as `return
@@ -779,6 +839,35 @@ impl<'a> Typer<'a> {
         }
         let local = root.is_name().then(|| self.source_local(&root)).flatten();
         let Some(local) = local else {
+            // EXPR-3: "A `let`, a parameter, and an iteration binding
+            // are read-only all the way down"; UNIT-13: so is a module
+            // constant, which is no `var` either.
+            if let Some(declaration) = self.module_constant(&root) {
+                let target = self.expression(place, None);
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::BINDING_IMMUTABLE,
+                        place.at(),
+                        format!(
+                            "`{}` is a constant and is read-only all the way down: no field or \
+                             element of it is assigned",
+                            root.text()
+                        ),
+                        "EXPR-3",
+                    )
+                    .with_related(declaration.at, "declared here")
+                    .with_note("copy it to a `var`, and assign into that"),
+                );
+                // The value is still read, for what it reports itself.
+                let value = self.expression(value, Some(&target.ty));
+                return Stmt::AssignPlace {
+                    place: target,
+                    operator,
+                    value,
+                    at: node.at(),
+                };
+            }
             return self.unread(node);
         };
         let at = node.at();
@@ -942,6 +1031,7 @@ impl<'a> Typer<'a> {
     /// value is reached: `items[0].size`, with `items` a list of a
     /// native type, is one. ERR-4: "`.context` is a read-only nullable
     /// record": an error's context and its parts are read-only too.
+    /// IDX-5: an `error`'s fields are read-only (GEN-20).
     pub(super) fn read_only_inside(place: &Expr) -> Option<(String, &'static str)> {
         if let ExprKind::ErrorPart { part, .. } = &place.kind {
             return match part {
@@ -949,7 +1039,7 @@ impl<'a> Typer<'a> {
                 ErrorPart::Node | ErrorPart::Phase | ErrorPart::EvaluationTime => {
                     Some(("an error's context".to_string(), "ERR-4"))
                 }
-                ErrorPart::Message | ErrorPart::Code => None,
+                ErrorPart::Message | ErrorPart::Code => Some(("an `error`".to_string(), "GEN-20")),
             };
         }
         let (ExprKind::Field { base, .. } | ExprKind::Index { base, .. }) = &place.kind else {

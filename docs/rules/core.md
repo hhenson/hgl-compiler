@@ -360,7 +360,10 @@ transpiler: unscheduled
 
 ## IDX-5
 
-analyser: unscheduled
+analyser: partial
+
+- An assignment to a field of an `error` rejects with `binding.immutable` (GEN-20), however the error is held.
+- Left: core's value candidate of `getattr_` for a struct or an `error` is not selected by reads yet.
 
 transpiler: unscheduled
 

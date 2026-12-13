@@ -12,7 +12,7 @@ use crate::body::terms::{
     Aggregate, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
 };
 use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, Term, TermId, TokenSite, Use, walk};
-use crate::program::{Binding, Declaration, Program};
+use crate::program::{Binding, Declaration, DeclarationKind, Program};
 
 /// An operand whose lifetime can outlast the typer that first read it.
 #[derive(Clone)]
@@ -458,6 +458,17 @@ impl<'a> Typer<'a> {
             } => Some((*module, declarations)),
             Binding::Local { .. } => None,
         }
+    }
+
+    /// UNIT-13: the module constant an operand names, if it names one.
+    /// A constant is no `var`, so neither it nor a place inside it is
+    /// assigned (EXPR-3, EXPR-18, GEN-20).
+    pub(super) fn module_constant(&self, node: &SourceUse) -> Option<&'a Declaration> {
+        let (module, declarations) = self.named_declarations(node)?;
+        declarations
+            .iter()
+            .map(|&declaration| &self.env.program.modules[module].declarations[declaration])
+            .find(|declaration| declaration.kind == DeclarationKind::Constant)
     }
 }
 
