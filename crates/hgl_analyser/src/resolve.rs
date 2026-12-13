@@ -80,6 +80,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             contextual_type_reports: HashMap::new(),
             default_type_reports: HashMap::new(),
             hidden_callables: Vec::new(),
+            hidden_callable_sites: HashMap::new(),
             prelude: Vec::new(),
             decisions: Vec::new(),
         };
@@ -92,6 +93,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             pack_key_loops,
             decided,
             hidden_callables,
+            hidden_callable_sites,
             contextual_type_reports,
             default_type_reports,
             ..
@@ -114,6 +116,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
         module.pack_key_loops = pack_key_loops;
         module.decided = decided;
         module.hidden_callables = crate::lookup::index_hidden_callables(hidden_callables);
+        module.hidden_callable_sites = hidden_callable_sites;
         module.contextual_type_reports = contextual_type_reports;
         module.default_type_reports = default_type_reports;
         for name in prelude {
@@ -161,10 +164,10 @@ pub(crate) fn warn_hidden_callables(
         };
         let mut report =
             |owners: &[OwnerId], name: &str, at: Location, ty: &Type, suppressed: bool| {
-                if let Some(hidden) = remaining.take_in(owners, at.span)
-                    && matches!(ty, Type::Function(_))
-                    && !suppressed
-                {
+                if !matches!(ty, Type::Function(_)) || suppressed {
+                    return;
+                }
+                if let Some(hidden) = remaining.take_in(owners, name, at.span) {
                     diagnostics.emit(
                         warning(
                             Category::Name,
@@ -263,8 +266,9 @@ struct Frame {
     /// True for the frame of an anonymous function. Looking a name up
     /// past it is a capture (FN-14).
     lambda: bool,
-    /// The bindings of this level.
-    bound: HashMap<String, (Location, LocalKind)>,
+    /// The bindings of this level: declaration location, binder site when it
+    /// hides a callable (UNIT-12), and local kind.
+    bound: HashMap<String, (Location, Option<Site>, LocalKind)>,
     /// Names this block declares further down. One used before then is
     /// used before its declaration (UNIT-6).
     later: HashMap<String, Location>,
@@ -316,7 +320,8 @@ struct Resolver<'a> {
     /// Value-only reports wait for the GEN-14 argument kind to be known.
     contextual_type_reports: HashMap<TermKey, Vec<hgl_diagnostics::Diagnostic>>,
     default_type_reports: HashMap<TermKey, Vec<hgl_diagnostics::Diagnostic>>,
-    hidden_callables: Vec<(Site, Span, Location)>,
+    hidden_callables: Vec<(Site, Box<str>, Span, Location)>,
+    hidden_callable_sites: HashMap<TermKey, Site>,
     prelude: Vec<PreludeName>,
     decisions: Vec<Decision>,
 }
@@ -2069,7 +2074,7 @@ impl Resolver<'_> {
             .enumerate()
             .rev()
             .find_map(|(depth, frame)| frame.bound.get(name).map(|found| (depth, *found)));
-        if let Some((depth, (first, first_kind))) = enclosing {
+        if let Some((depth, (first, _, first_kind))) = enclosing {
             // UNIT-5: "Duplicate ... parameter names ... or local
             // bindings in one scope are rejected."
             let rule = if depth == innermost {
@@ -2094,6 +2099,7 @@ impl Resolver<'_> {
             return;
         }
 
+        let mut hidden_site = None;
         if let Some(test_local) = self
             .test_declarations(name)
             .and_then(|bound| bound.first())
@@ -2114,10 +2120,14 @@ impl Resolver<'_> {
                 owner: self.owner(),
                 origin,
             };
-            self.hidden_callables.push((site, token.span, hidden));
+            hidden_site = Some(site);
+            self.hidden_callables
+                .push((site, name.into(), token.span, hidden));
         }
         if let Some(frame) = self.frames.last_mut() {
-            frame.bound.insert(name.to_string(), (at, kind));
+            frame
+                .bound
+                .insert(name.to_string(), (at, hidden_site, kind));
         }
     }
 
@@ -2332,15 +2342,15 @@ impl Resolver<'_> {
         let mut captured = false;
         let mut found = None;
         for frame in self.frames.iter().rev() {
-            if let Some(&(bound, kind)) = frame.bound.get(name) {
-                found = Some((bound, kind, captured));
+            if let Some(&(bound, hidden_site, kind)) = frame.bound.get(name) {
+                found = Some((bound, hidden_site, kind, captured));
                 break;
             }
             // Past the frame of an anonymous function, a binding is one
             // of the function around it.
             captured |= frame.lambda;
         }
-        if let Some((bound, kind, captured)) = found {
+        if let Some((bound, hidden_site, kind, captured)) = found {
             // FN-14: "From the functions and blocks around it, its body
             // uses only parameters, generic parameters, `let` locals,
             // and iteration bindings."
@@ -2358,6 +2368,9 @@ impl Resolver<'_> {
                     )
                     .with_related(bound, "declared here"),
                 );
+            }
+            if let (Some(term_key), Some(site)) = (key, hidden_site) {
+                self.hidden_callable_sites.insert(term_key, site);
             }
             return self.used(token, key, Binding::Local { at: bound, kind });
         }
@@ -2591,7 +2604,7 @@ impl Resolver<'_> {
             );
             return None;
         };
-        if let Some((at, kind)) = bound {
+        if let Some((at, _, kind)) = bound {
             self.diagnostics.emit(
                 error(
                     Category::Name,

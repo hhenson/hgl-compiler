@@ -145,7 +145,18 @@ const INPUT_DEPTH: usize = 64;
 
 /// Read a string for a source check without requiring the target to know it.
 pub(crate) fn known_store_key(program: &Program, expression: &Expr) -> Option<String> {
-    if program.is_runtime_store_key(expression.at) && !program.proven_store_input(expression) {
+    known_store_key_in(program, None, expression)
+}
+
+/// Read a string for a source check when the expression's owner is known.
+pub(crate) fn known_store_key_in(
+    program: &Program,
+    owner: Option<OwnerId>,
+    expression: &Expr,
+) -> Option<String> {
+    if program.is_runtime_store_key_in(owner, expression.at)
+        && !program.proven_store_input(expression)
+    {
         return None;
     }
     if let ExprKind::Literal(Value::Str(text)) = &expression.kind {

@@ -2,64 +2,80 @@
 //! The publication vectors keep diagnostic and dump order. Their keys
 //! travel with the records through sorting and trial rollback (#1442).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Diagnostic, Location};
-use hgl_source::Span;
+use hgl_source::{FileId, Span};
 
-use crate::body::{BodyStore, OwnerId, Site, TermKey, Use, walk};
+use crate::body::{BodyStore, OwnerBody, OwnerId, Site, TermKey, Use, walk};
 use crate::program::{Binding, Module, PairedDefaultName, Program};
 use crate::types::WrittenType;
 
-/// UNIT-10: the reference term of a reference, specialization, construction
+/// UNIT-10: the reference use of a reference, specialization, construction
 /// or selection. The latter three own a callee reference.
-fn reference_key(store: &BodyStore, owner: OwnerId, used: Use) -> TermKey {
-    let body = store.owner(owner);
+fn reference_use(body: &OwnerBody, used: Use) -> Use {
     let used = walk::own(body, used);
-    let reference = walk::written_callee(body, used).unwrap_or(used);
+    walk::written_callee(body, used).unwrap_or(used)
+}
+
+/// UNIT-10: the reference term key of a reference, specialization,
+/// construction or selection.
+fn reference_key(store: &BodyStore, owner: OwnerId, used: Use) -> TermKey {
+    let reference = reference_use(store.owner(owner), used);
     TermKey::new(owner, reference.term)
+}
+
+/// One owner's span in a file, paired with the running prefix maximum of
+/// `span.end` so HIR-only queries find containing owners in O(log K).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OwnerSpan {
+    span: Span,
+    max_end: u32,
+    owner: OwnerId,
 }
 
 /// UNIT-12: index hidden-callable bindings recorded during resolution by
 /// their binder site.
 pub(crate) fn index_hidden_callables(
-    entries: Vec<(Site, Span, Location)>,
-) -> HashMap<Site, Vec<(Span, Location)>> {
-    let mut indexed: HashMap<Site, Vec<(Span, Location)>> = HashMap::new();
-    for (site, span, hidden) in entries {
-        indexed.entry(site).or_default().push((span, hidden));
+    entries: Vec<(Site, Box<str>, Span, Location)>,
+) -> HashMap<Site, Vec<(Box<str>, Span, Location)>> {
+    let mut indexed: HashMap<Site, Vec<(Box<str>, Span, Location)>> = HashMap::new();
+    for (site, name, span, hidden) in entries {
+        indexed.entry(site).or_default().push((name, span, hidden));
     }
     indexed
 }
 
 /// UNIT-12: mutable working copy of one module's hidden-callable bindings,
-/// consumed once per function-typed binding when warnings are emitted.
+/// indexed once by `(owner, span) -> Site` so each lookup goes straight to
+/// its binder `Site` bucket in O(1) and disambiguates by name within it.
 pub(crate) struct HiddenCallables {
-    remaining: HashMap<Site, Vec<(Span, Location)>>,
+    by_site: HashMap<Site, Vec<(Box<str>, Span, Location)>>,
+    binder_sites: HashMap<(OwnerId, Span), Site>,
 }
 
 impl HiddenCallables {
-    /// Remove and return the callable hidden by the binding at `span` in any
-    /// of `owners` (an application's store statements share one body).
-    pub(crate) fn take_in(&mut self, owners: &[OwnerId], span: Span) -> Option<Location> {
-        let mut empty_site = None;
-        let mut found = None;
-        for (&site, entries) in &mut self.remaining {
-            if !owners.contains(&site.owner) {
-                continue;
-            }
-            if let Some(position) = entries.iter().position(|(entry, _)| *entry == span) {
-                found = Some(entries.swap_remove(position).1);
-                if entries.is_empty() {
-                    empty_site = Some(site);
-                }
-                break;
-            }
+    /// Remove and return the callable hidden by `name` at `span` in any of
+    /// `owners` (one owner for declarations/tests/run; store statements share
+    /// one body).
+    pub(crate) fn take_in(
+        &mut self,
+        owners: &[OwnerId],
+        name: &str,
+        span: Span,
+    ) -> Option<Location> {
+        let site = owners
+            .iter()
+            .find_map(|&owner| self.binder_sites.remove(&(owner, span)))?;
+        let entries = self.by_site.get_mut(&site)?;
+        let position = entries
+            .iter()
+            .position(|(entry_name, entry_span, _)| &**entry_name == name && *entry_span == span)?;
+        let (_, _, hidden) = entries.swap_remove(position);
+        if entries.is_empty() {
+            self.by_site.remove(&site);
         }
-        if let Some(site) = empty_site {
-            self.remaining.remove(&site);
-        }
-        found
+        Some(hidden)
     }
 }
 
@@ -164,34 +180,42 @@ impl Program {
             .is_some_and(|module| module.pack_key_loops.contains(&key))
     }
 
-    /// UNIT-12: the callable hidden by the local binding that `used` resolves to.
+    /// UNIT-12: the callable hidden by the local binding that `used` resolves
+    /// to. Looks up the retained binder `Site` directly by `TermKey` and
+    /// disambiguates multi-binder sites (such as `for k, v in d`) by name.
     pub(crate) fn hidden_callable_of(&self, owner: OwnerId, used: Use) -> Option<Location> {
         let module = self.module_of(owner)?;
-        if module.hidden_callables.is_empty() {
+        if module.hidden_callable_sites.is_empty() {
             return None;
         }
-        let Binding::Local { at, .. } = self.binding_of(owner, used)? else {
-            return None;
-        };
-        module.hidden_callables.iter().find_map(|(site, entries)| {
-            let body = self.body_tree.owner(site.owner);
-            (self.body_tree.files[body.key.file as usize].file == at.file)
-                .then(|| {
-                    entries
-                        .iter()
-                        .find(|(span, _)| *span == at.span)
-                        .map(|(_, hidden)| *hidden)
-                })
-                .flatten()
-        })
+        let body = self.body_tree.owner(owner);
+        let reference = reference_use(body, used);
+        let key = TermKey::new(owner, reference.term);
+        let site = module.hidden_callable_sites.get(&key)?;
+        let entries = module.hidden_callables.get(site)?;
+        let name = walk::name(body, reference)?;
+        entries
+            .iter()
+            .find(|(bound, _, _)| **bound == *name.text)
+            .map(|(_, _, hidden)| *hidden)
     }
 
-    /// UNIT-12: a consumable copy of `module`'s hidden-callable bindings, or
-    /// `None` when the module has none.
+    /// UNIT-12: a consumable copy of `module`'s hidden-callable bindings with
+    /// a one-time `(owner, span) -> Site` index, or `None` when none exist.
     pub(crate) fn hidden_callables_for(&self, module: usize) -> Option<HiddenCallables> {
         let hidden = &self.modules[module].hidden_callables;
-        (!hidden.is_empty()).then(|| HiddenCallables {
-            remaining: hidden.clone(),
+        if hidden.is_empty() {
+            return None;
+        }
+        let mut binder_sites = HashMap::with_capacity(hidden.len());
+        for (&site, entries) in hidden {
+            for (_, span, _) in entries {
+                binder_sites.insert((site.owner, *span), site);
+            }
+        }
+        Some(HiddenCallables {
+            by_site: hidden.clone(),
+            binder_sites,
         })
     }
 
@@ -209,23 +233,75 @@ impl Program {
         })
     }
 
-    /// The core term at `at` in any owner of `at.file`.
-    pub(crate) fn term_key_in_file(&self, at: Location) -> Option<TermKey> {
-        let store = &self.body_tree;
-        let file = store.files.iter().find(|file| file.file == at.file)?;
-        file.items
-            .iter()
-            .chain(&file.examples)
-            .find_map(|&owner| self.term_key_at(owner, at))
+    /// TIME-8: publish runtime store key terms and clear any cached owner index.
+    pub(crate) fn set_runtime_store_keys(&mut self, keys: HashSet<TermKey>) {
+        self.runtime_store_keys = keys;
+        self.runtime_store_key_owners = std::sync::OnceLock::new();
     }
 
-    /// TIME-8: whether the store key expression at `at` is left to execution.
-    pub(crate) fn is_runtime_store_key(&self, at: Location) -> bool {
+    /// TIME-8: whether the store key expression at `at` (inside `owner`, when
+    /// known) is left to execution. HIR-only queries (`owner == None`) locate
+    /// the containing owner in O(log K) via the lazily indexed owner spans.
+    pub(crate) fn is_runtime_store_key_in(&self, owner: Option<OwnerId>, at: Location) -> bool {
         if self.runtime_store_keys.is_empty() {
             return false;
         }
-        self.term_key_in_file(at)
-            .is_some_and(|key| self.runtime_store_keys.contains(&key))
+        if let Some(owner) = owner {
+            return self
+                .term_key_at(owner, at)
+                .is_some_and(|key| self.runtime_store_keys.contains(&key));
+        }
+        let index = self.runtime_store_key_owners.get_or_init(|| {
+            let store = &self.body_tree;
+            let unique_owners: HashSet<OwnerId> = self
+                .runtime_store_keys
+                .iter()
+                .map(|key| key.owner())
+                .collect();
+            let mut by_file: HashMap<FileId, Vec<OwnerSpan>> = HashMap::new();
+            for owner in unique_owners {
+                let body = store.owner(owner);
+                let file = store.files[body.key.file as usize].file;
+                let span = body.span();
+                by_file.entry(file).or_default().push(OwnerSpan {
+                    span,
+                    max_end: span.end,
+                    owner,
+                });
+            }
+            for owners in by_file.values_mut() {
+                owners.sort_by_key(|entry| (entry.span.start, std::cmp::Reverse(entry.span.end)));
+                let mut running_max = 0u32;
+                for entry in owners.iter_mut() {
+                    running_max = running_max.max(entry.span.end);
+                    entry.max_end = running_max;
+                }
+            }
+            by_file
+        });
+        let Some(owners) = index.get(&at.file) else {
+            return false;
+        };
+        let pos = owners.partition_point(|entry| entry.span.start <= at.span.start);
+        for entry in owners[..pos].iter().rev() {
+            if entry.max_end < at.span.end {
+                break;
+            }
+            if entry.span.end >= at.span.end
+                && self
+                    .term_key_at(entry.owner, at)
+                    .is_some_and(|key| self.runtime_store_keys.contains(&key))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// TIME-8: whether the store key expression at `at` is left to execution
+    /// (for HIR-only callers without an owner handle).
+    pub(crate) fn is_runtime_store_key(&self, at: Location) -> bool {
+        self.is_runtime_store_key_in(None, at)
     }
 
     /// FMT-3: record a pending module-constant format pattern term for retry.

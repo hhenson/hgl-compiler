@@ -53,6 +53,10 @@ pub struct Program {
     /// at an operation, and as an argument that hands a key to a helper
     /// with the store (TIME-8). The run decides them.
     pub(crate) runtime_store_keys: HashSet<TermKey>,
+    /// Owners holding any key in [`Program::runtime_store_keys`], indexed by
+    /// file and sorted by span with prefix-max ends for O(log K) HIR lookups.
+    pub(crate) runtime_store_key_owners:
+        std::sync::OnceLock<HashMap<FileId, Vec<crate::lookup::OwnerSpan>>>,
     /// The `const` slots of a cycle whose store key can differ between its
     /// calls (TIME-8).
     pub(crate) changing_store_slots: crate::const_inputs::ChangingSlots,
@@ -300,8 +304,10 @@ pub struct Module {
     /// GEN-8, CTRL-12: ordinary call arguments that must be read with the loop bindings.
     pub(crate) field_name_arguments: HashSet<TermKey>,
     /// Local bindings that hide a callable, keyed by binder site and mapped
-    /// to each hidden binding's name span and callable declaration (UNIT-12).
-    pub(crate) hidden_callables: HashMap<Site, Vec<(Span, Location)>>,
+    /// to each hidden binding's name, name span and callable declaration (UNIT-12).
+    pub(crate) hidden_callables: HashMap<Site, Vec<(Box<str>, Span, Location)>>,
+    /// Binder site for each resolved reference to a local that hides a callable (UNIT-12).
+    pub(crate) hidden_callable_sites: HashMap<TermKey, Site>,
     /// What each `name<...>(...)` the parser left undecided was decided
     /// to be (GEN-14).
     pub decisions: Vec<Decision>,

@@ -327,6 +327,7 @@ const FORBIDDEN_TABLES: &[&str] = &[
     "paired_default_names",
     "field_name_arguments",
     "hidden_callables",
+    "hidden_callable_sites",
     "pack_key_loops",
     "runtime_store_keys",
     "unplanned_module_patterns",
@@ -821,6 +822,7 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
                 | "pack_key_loops"
                 | "decided"
                 | "hidden_callables"
+                | "hidden_callable_sites"
                 | "contextual_type_reports"
                 | "default_type_reports",
             ) => true,
@@ -835,6 +837,94 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     struct PatternFinder<'a> {
         file: &'a str,
         found: Vec<(usize, &'static str)>,
+    }
+
+    impl PatternFinder<'_> {
+        /// Parse `matches!(expr, pat [if guard])` and visit its expression,
+        /// pattern and guard so none can hide a struct pattern (#1615).
+        fn visit_matches_tokens(&mut self, tokens: proc_macro2::TokenStream) {
+            let parser = |input: syn::parse::ParseStream<'_>| -> syn::Result<(
+                syn::Expr,
+                syn::Pat,
+                Option<syn::Expr>,
+            )> {
+                let expr: syn::Expr = input.parse()?;
+                let _comma: syn::Token![,] = input.parse()?;
+                let pat = syn::Pat::parse_multi_with_leading_vert(input)?;
+                let guard = if input.peek(syn::Token![if]) {
+                    let _if: syn::Token![if] = input.parse()?;
+                    Some(input.parse::<syn::Expr>()?)
+                } else {
+                    None
+                };
+                let _ = input.parse::<Option<syn::Token![,]>>();
+                Ok((expr, pat, guard))
+            };
+            if let Ok((expr, pat, guard)) = syn::parse::Parser::parse2(parser, tokens.clone()) {
+                self.visit_expr(&expr);
+                self.visit_pat(&pat);
+                if let Some(guard) = guard {
+                    self.visit_expr(&guard);
+                }
+            } else {
+                self.visit_macro_tokens(tokens);
+            }
+        }
+
+        /// Descend into arbitrary macro arguments (such as `debug_assert!`,
+        /// `assert!`, `vec!` or custom macros) so nested `matches!` and
+        /// struct patterns inside expressions, statements or groups are checked.
+        fn visit_macro_tokens(&mut self, tokens: proc_macro2::TokenStream) {
+            use proc_macro2::{Delimiter, TokenTree};
+
+            let expr_list =
+                syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+            if let Ok(exprs) = syn::parse::Parser::parse2(expr_list, tokens.clone()) {
+                for expr in &exprs {
+                    self.visit_expr(expr);
+                }
+                return;
+            }
+            if let Ok(stmts) = syn::parse::Parser::parse2(syn::Block::parse_within, tokens.clone())
+            {
+                for stmt in &stmts {
+                    self.visit_stmt(stmt);
+                }
+                return;
+            }
+            if let Ok(file) = syn::parse2::<syn::File>(tokens.clone()) {
+                self.visit_file(&file);
+                return;
+            }
+            let mut trees = tokens.into_iter().peekable();
+            while let Some(tree) = trees.next() {
+                match tree {
+                    TokenTree::Ident(ident) if ident.unraw() == "matches" => {
+                        let bang =
+                            matches!(trees.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!');
+                        if bang {
+                            trees.next();
+                            if let Some(TokenTree::Group(group)) = trees.next() {
+                                self.visit_matches_tokens(group.stream());
+                            }
+                        }
+                    }
+                    TokenTree::Group(group) => {
+                        if group.delimiter() == Delimiter::Brace
+                            && let Ok(stmts) =
+                                syn::parse::Parser::parse2(syn::Block::parse_within, group.stream())
+                        {
+                            for stmt in &stmts {
+                                self.visit_stmt(stmt);
+                            }
+                        } else {
+                            self.visit_macro_tokens(group.stream());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     impl<'ast> Visit<'ast> for PatternFinder<'_> {
@@ -853,19 +943,15 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
         }
 
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            if mac.path.is_ident("matches") {
-                let parser = |input: syn::parse::ParseStream<'_>| -> syn::Result<syn::Pat> {
-                    let _expr: syn::Expr = input.parse()?;
-                    let _comma: syn::Token![,] = input.parse()?;
-                    let pat = syn::Pat::parse_multi_with_leading_vert(input)?;
-                    while !input.is_empty() {
-                        let _: proc_macro2::TokenTree = input.parse()?;
-                    }
-                    Ok(pat)
-                };
-                if let Ok(pat) = syn::parse::Parser::parse2(parser, mac.tokens.clone()) {
-                    self.visit_pat(&pat);
-                }
+            let is_matches = mac
+                .path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident.unraw() == "matches");
+            if is_matches {
+                self.visit_matches_tokens(mac.tokens.clone());
+            } else {
+                self.visit_macro_tokens(mac.tokens.clone());
             }
             visit::visit_macro(self, mac);
         }
@@ -930,6 +1016,7 @@ mod tests {
                         | "paired_default_names"
                         | "field_name_arguments"
                         | "hidden_callables"
+                        | "hidden_callable_sites"
                         | "pack_key_loops"
                         | "runtime_store_keys"
                         | "unplanned_module_patterns"
@@ -1288,11 +1375,25 @@ mod tests {
                 "if let Some(crate::Module { TABLE: t, .. }) = opt {}",
                 "fn read(Module { TABLE, .. }: &Module) {}",
                 "let _ = matches!(module, Module { TABLE: _, .. });",
+                "let _ = std::matches!(module, Module { TABLE: t, .. } if t.contains_key(&key));",
+                "let _ = core::matches!(module, Module { TABLE: t, .. });",
+                "debug_assert!(matches!(module, Module { TABLE: t, .. }));",
+                "debug_assert!(std::matches!(module, Module { TABLE: t, .. } if t.is_empty()));",
+                "let _ = matches!({ let Module { TABLE: t, .. } = module; t.is_empty() }, true);",
+                "let _ = matches!(flag, true if { let Module { TABLE: t, .. } = module; t.is_empty() });",
+                "custom_macro!(tag => std::matches!(module, Module { TABLE: t, .. }));",
+                "custom_macro!(tag => { let Module { TABLE: t, .. } = module; t.is_empty() });",
             ] {
                 let text = pattern.replace("TABLE", table);
                 assert_eq!(violations(&text), [(1, *table)], "{text}");
             }
         }
+        assert_eq!(
+            violations(
+                "let _ = std::matches!(module, Module { bindings: t, .. } if { let Module { calls: c, .. } = module; t.len() == c.len() });"
+            ),
+            [(1, "bindings"), (1, "calls")]
+        );
         // Producer buffer destructures stay legal only in their own files.
         assert!(
             violations_in(
@@ -1315,7 +1416,7 @@ mod tests {
         assert!(
             violations_in(
                 "src/resolve.rs",
-                "let Resolver { uses, decisions, bindings, pack_key_loops, decided, hidden_callables, contextual_type_reports, default_type_reports, .. } = resolver;"
+                "let Resolver { uses, decisions, bindings, pack_key_loops, decided, hidden_callables, hidden_callable_sites, contextual_type_reports, default_type_reports, .. } = resolver;"
             )
             .is_empty()
         );

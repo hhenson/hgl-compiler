@@ -123,6 +123,7 @@ pub(crate) fn assemble(store: &Arc<BodyStore>, diagnostics: &mut Diagnostics) ->
             paired_default_names: Default::default(),
             field_name_arguments: Default::default(),
             hidden_callables: Default::default(),
+            hidden_callable_sites: Default::default(),
             decisions: Vec::new(),
             bindings: Default::default(),
             pack_key_loops: Default::default(),
