@@ -3041,13 +3041,9 @@ impl<'a> Typer<'a> {
                 .collect();
             let projected = domains.with_trial_keys(&bindings);
             let domains = projected.as_ref().unwrap_or(&domains);
-            let Some(member_choices) = self.stated_member_choices(
-                &evidence_types,
-                &bindings,
-                &relevant,
-                (&values, &[]),
-                domains,
-            ) else {
+            let Some(member_choices) =
+                self.stated_member_choices(&evidence_types, &bindings, &relevant, &values, domains)
+            else {
                 continue;
             };
             let mut member_trials = domains.member_trials(&member_choices);

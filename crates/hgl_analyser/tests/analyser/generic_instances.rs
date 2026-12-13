@@ -3714,11 +3714,6 @@ fn type_trials_follow_the_forwarded_value_parameter_identity() {
         "const fn matched<A, B>() -> bool requires type(A) in {i64, str} && type(B) in {i64, str} && type(A) == type(B) => true\n",
         "const fn same<N>() -> bool requires type(N) in {i64, str} => matched<N, N>()\n",
         "const fn different<N, M>() -> bool requires type(N) in {i64, str} && type(M) in {i64, str} => matched<N, M>()\n",
-        "const fn linked<N, M>() -> bool requires type(N) in {i64, str} && type(M) == type(N) => matched<N, M>()\n",
-        "test linked_types {\n",
-        "    assert linked<1, 2>()\n",
-        "    assert linked<\"a\", \"b\">()\n",
-        "}\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -3767,82 +3762,41 @@ fn type_trials_require_plain_types_and_exact_marked_slots() {
     }
 }
 
-/// GEN-7c: an equality links type(N) with an ordinary type or reflected
-/// member. A set naming a type parameter uses its admitted alternatives.
+/// GEN-3d and GEN-7c: a direct bound normalizes strip_null before
+/// trying every listed value type.
 #[test]
-fn type_trials_share_ordinary_and_reflected_domains() {
+fn type_trials_normalize_direct_strip_null_bounds() {
     let checked = module(concat!(
-        "const key: str = \"item\"\n",
-        "const fn configuration<N>() -> bool requires type(N) in {i64, str} => true\n",
-        "const fn to_value<T, N>(x: T) -> bool requires T in {i64, str} && type(N) == T => configuration<N>()\n",
-        "const fn through_set<T, N>(x: T) -> bool requires T in {i64} && type(N) in {T, str} => configuration<N>()\n",
-        "const fn through_member<N, ...Ps>(f: const fn(...{Ps}) -> i64) -> bool\n",
-        "    requires type(N) == Ps[key] && each k in arg_keys(Ps) { Ps[k] in {i64, str} } => configuration<N>()\n",
-        "const fn matches_type<T, A>(x: T) -> bool requires type(A) in {T, str} => true\n",
-        "const fn coupled<T, N>(x: T) -> bool requires T in {i64, f64} && type(N) in {T, str} => matches_type<T, N>(x)\n",
-        "test linked_types {\n",
-        "    assert to_value<i64, 1>(0)\n",
-        "    assert through_set<i64, 1>(0) && through_set<i64, \"a\">(0)\n",
-        "    assert coupled<f64, 1.5>(0.0) && coupled<i64, \"a\">(0)\n",
-        "}\n",
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-}
-
-/// GEN-3d and GEN-7c: bounds compare the resulting type of strip_null,
-/// including when an ordinary parameter or reflected key supplies it.
-#[test]
-fn type_trials_normalize_strip_null_bounds() {
-    let checked = module(concat!(
-        "const key: str = \"item\"\n",
         "const fn configuration<N>() -> bool requires type(N) in {i64, str} => true\n",
         "const fn not_int<M>() -> bool requires type(M) != i64 => true\n",
         "const fn equal<N>() -> bool requires type(N) == strip_null(i64?) => configuration<N>()\n",
         "const fn member<N>() -> bool requires type(N) in {strip_null(i64?), str} => configuration<N>()\n",
         "const fn bad_equal<N>() -> bool requires type(N) == strip_null(i64?) => not_int<N>()\n",
-        "const fn bad_ordinary<T, N>(x: T) -> bool requires T == strip_null(i64?) && type(N) == T => not_int<N>()\n",
-        "const fn bad_member<N, ...Ps>(f: const fn(...{Ps}) -> i64) -> bool\n",
-        "    requires Ps[key] in {strip_null(i64?)} && type(N) == Ps[key] => not_int<N>()\n",
-        "const fn bad_universal<N, ...Ps>(f: const fn(...{Ps}) -> i64) -> bool\n",
-        "    requires type(N) == Ps[key] && each k in arg_keys(Ps) { Ps[k] == strip_null(i64?) } => not_int<N>()\n",
         "test normalized_types {\n",
         "    assert equal<1>() && member<1>() && member<\"a\">()\n",
         "}\n",
     ));
     assert_eq!(
         checked.summary(),
-        [
-            "m.hgl:7:73 constraint/requires.unmet GEN-7",
-            "m.hgl:8:93 constraint/requires.unmet GEN-7",
-            "m.hgl:10:69 constraint/requires.unmet GEN-7",
-            "m.hgl:12:92 constraint/requires.unmet GEN-7",
-        ],
+        ["m.hgl:6:73 constraint/requires.unmet GEN-7"],
         "{}",
         checked.report,
     );
 }
 
-/// GEN-7c and GEN-17: membership correlations survive pack-key
-/// projection and allow type queries on either side of a membership.
+/// GEN-3d and GEN-7c: joining a value query to an ordinary parameter
+/// cannot discard i64 from a direct domain that also admits str.
 #[test]
-fn type_trials_correlate_reflected_membership_assignments() {
+fn type_trials_do_not_join_ordinary_and_value_types() {
     let checked = module(concat!(
-        "const key: str = \"item\"\n",
-        "const fn matches_type<T, A>(x: T) -> bool requires type(A) in {T, str} => true\n",
-        "const fn match_exactly<T, A>(x: T) -> bool requires type(A) == T => true\n",
-        "const fn coupled<N, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[key]) -> bool\n",
-        "    requires Ps[key] in {i64, f64} && type(N) in {Ps[key], str} => matches_type<Ps[key], N>(x)\n",
-        "const fn by_key<const K: str, N, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[K]) -> bool\n",
-        "    requires K == \"item\" && Ps[K] in {i64, f64} && type(N) in {Ps[K], str} => matches_type<Ps[K], N>(x)\n",
-        "const fn wider<N, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[key]) -> bool\n",
-        "    requires Ps[key] in {i64, f64} && type(N) in {Ps[key], str} => match_exactly<Ps[key], N>(x)\n",
-        "const fn matches_member<T, A>(x: T) -> bool requires T in {type(A), str} => true\n",
-        "const fn correlated_reverse<N, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[key]) -> bool\n",
-        "    requires type(N) in {i64, f64} && Ps[key] in {type(N), str} => matches_member<Ps[key], N>(x)\n",
+        "const fn only_str<M>() -> bool requires type(M) == str => true\n",
+        "const fn bad<T, N>(x: T) -> bool\n",
+        "    requires T in {strip_null(i64?), str} && type(N) == T && type(N) in {i64, str}\n",
+        "    => only_str<N>()\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:10:68 constraint/requires.unmet GEN-7"],
+        ["m.hgl:5:8 constraint/requires.unmet GEN-7"],
         "{}",
         checked.report,
     );

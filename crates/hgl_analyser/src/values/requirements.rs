@@ -10,7 +10,7 @@ mod solving;
 
 pub(crate) use categories::Categories;
 pub(super) use fields::{field_types, field_view, over_fields};
-use finite::{FiniteDomains, FiniteSlot};
+use finite::FiniteDomains;
 use solving::TrialFacts;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -919,28 +919,22 @@ impl<'a> Typer<'a> {
         let before = self.results.diagnostics.len();
         let cycles = self.solver.cycles();
         let past_requiring = self.solver.past_requiring();
-        let ordinary = self.check_requirement_trials(at, callee, arguments, condition, false);
+        let ordinary = self.check_requirement_trials(at, callee, arguments, condition);
         let reports = &self.results.diagnostics.as_slice()[before..];
         if reports.len() != 1
             || reports[0].code != Code::Catalogued(codes::REQUIRES_UNMET)
             || self.solver.cycles() != cycles
             || self.solver.past_requiring() != past_requiring
-            || !arguments
-                .0
-                .iter()
-                .any(|argument| forwarded_parameter(argument).is_some())
-            || self
-                .env
-                .declaration
-                .written_condition(self.env.program)
-                .is_none_or(|source| !source.operations().any(|term| term.type_query_operand()))
         {
             return ordinary;
         }
+        let Some(trials) = self.stated_type_trials(arguments.0) else {
+            return ordinary;
+        };
         let original = reports[0].clone();
         self.results.diagnostics.truncate(before);
         let mark = self.mark();
-        let stated = self.check_requirement_trials(at, callee, arguments, condition, true);
+        let stated = self.prove_stated_types(callee, arguments, &trials);
         if stated && self.results.diagnostics.len() == before {
             return true;
         }
@@ -955,7 +949,6 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
-        stated_types: bool,
     ) -> bool {
         let program = self.env.program;
         let own: Vec<Location> = self.env.generic_locations();
@@ -986,11 +979,17 @@ impl<'a> Typer<'a> {
                 passes_on(generics, &[*parameter]) || packs_pass_on(type_packs, &[*parameter])
             })
             .collect();
-        let domains = self.requirement_domains(stated_types);
-        let forwarded: Vec<_> = generics.iter().filter_map(forwarded_parameter).collect();
-        let choices = domains.call_choices(&relevant, &dependencies, &forwarded);
-        let mut trials = domains.call_trials(&choices);
-        if !choices.is_empty() && trials.is_empty() {
+        let domains = self.finite_domains();
+        let memberships: Vec<_> = domains
+            .memberships()
+            .into_iter()
+            .filter(|(parameter, choices)| {
+                relevant.contains(parameter)
+                    || (!choices.is_empty() && dependencies.contains(parameter))
+            })
+            .collect();
+        let mut combinations = domains.ordinary_trials(&memberships);
+        if !memberships.is_empty() && combinations.is_empty() {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
                 callee,
@@ -1000,16 +999,14 @@ impl<'a> Typer<'a> {
             ));
             return !reflected;
         }
-        if choices.is_empty() {
-            trials.push(Vec::new());
+        if memberships.is_empty() {
+            combinations.push(Vec::new());
         }
         let bound = self.flow.bound.clone();
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
-        let mut tried = false;
-        let used_value_type = Cell::new(false);
-        if trials.len() > remaining {
+        if combinations.len() > remaining {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
                 callee,
@@ -1019,43 +1016,17 @@ impl<'a> Typer<'a> {
             ));
             return !reflected;
         }
-        for trial in &trials {
-            let mut combination = Vec::new();
-            let mut value_types = Vec::new();
-            for (slot, argument) in trial {
-                match (slot, argument) {
-                    (FiniteSlot::Parameter(at), _) => combination.push((*at, argument.clone())),
-                    (FiniteSlot::ValueType(at), Argument::Type(ty)) => value_types.push((*at, ty)),
-                    _ => {}
-                }
-            }
+        for combination in &combinations {
             let given: Vec<(Location, &Argument)> = bound
                 .iter()
-                .chain(&combination)
+                .chain(combination)
                 .map(|(at, argument)| (*at, argument))
                 .collect();
-            // GEN-13: a mark can exclude a listed alternative. It does
-            // not supply an alternative on its own.
-            if value_types.iter().any(|(at, trial_type)| {
-                self.env
-                    .signature
-                    .generics
-                    .iter()
-                    .find(|generic| generic.at == *at)
-                    .and_then(|generic| declared_value_type(program, generic, &given))
-                    .is_some_and(|actual| same_type(&actual, trial_type) == Some(false))
-            }) {
-                continue;
-            }
             let projected = domains.with_trial_keys(&given);
             let domains = projected.as_ref().unwrap_or(&domains);
-            let Some(member_choices) = self.stated_member_choices(
-                &evidence_types,
-                &given,
-                &relevant,
-                (&values, &value_types),
-                domains,
-            ) else {
+            let Some(member_choices) =
+                self.stated_member_choices(&evidence_types, &given, &relevant, &values, domains)
+            else {
                 continue;
             };
             // ERR-9: "Failure during argument evaluation precedes later
@@ -1078,14 +1049,16 @@ impl<'a> Typer<'a> {
                 } else {
                     report.with_note(format!(
                         "for {}, which the `requires` of `{body}` admits",
-                        self.members_named(&combination).join(" and ")
+                        self.members_named(combination).join(" and ")
                     ))
                 });
                 return true;
             }
-            let (considered, member_trials) =
-                domains.call_member_trials(&member_choices, trial, remaining);
-            let Some(rest) = remaining.checked_sub(considered) else {
+            let mut member_trials = domains.member_trials(&member_choices);
+            if member_choices.is_empty() {
+                member_trials.push(Vec::new());
+            }
+            let Some(rest) = remaining.checked_sub(member_trials.len()) else {
                 self.results.diagnostics.emit(untold_with_reason(
                     program,
                     callee,
@@ -1096,20 +1069,6 @@ impl<'a> Typer<'a> {
                 return !reflected;
             };
             remaining = rest;
-            if member_trials.is_empty() {
-                continue;
-            }
-            tried = true;
-            let callee_value_types: Vec<_> = generics
-                .iter()
-                .enumerate()
-                .filter_map(|(index, argument)| {
-                    let origin = forwarded_parameter(argument)?;
-                    value_types
-                        .iter()
-                        .find_map(|(at, ty)| (*at == origin).then_some((index, *ty)))
-                })
-                .collect();
             let cycles_before = self.solver.cycles();
             let failed = member_trials.iter().find_map(|members| {
                 let member_type = |pack, _: &str, key: &Constant| {
@@ -1140,18 +1099,6 @@ impl<'a> Typer<'a> {
                         _ => given_in(program, argument, &given, &own),
                     })
                     .collect::<Vec<_>>();
-                if stated_types
-                    && !plain_forwarding(
-                        program,
-                        callee,
-                        generics,
-                        &placed_generics,
-                        &callee_value_types,
-                        &own,
-                    )
-                {
-                    return Some((None, self.solver.past_requiring()));
-                }
                 let placed_packs = type_packs
                     .iter()
                     .cloned()
@@ -1161,9 +1108,6 @@ impl<'a> Typer<'a> {
                         pack
                     })
                     .collect::<Vec<_>>();
-                let symbolic_member = members
-                    .iter()
-                    .any(|(_, ty)| matches!(ty, Type::Parameter { .. }));
                 let before = self.solver.past_requiring();
                 let held = self
                     .requires_for_trial(
@@ -1171,9 +1115,9 @@ impl<'a> Typer<'a> {
                         (&placed_generics, &placed_packs),
                         None,
                         TrialFacts {
-                            symbolic_member,
-                            value_types: &callee_value_types,
-                            used_value_type: stated_types.then_some(&used_value_type),
+                            symbolic_member: members
+                                .iter()
+                                .any(|(_, ty)| matches!(ty, Type::Parameter { .. })),
                             ..TrialFacts::default()
                         },
                     )
@@ -1194,18 +1138,7 @@ impl<'a> Typer<'a> {
             if held != Some(Some(false)) && self.report_past_requiring(before, at) {
                 return !reflected;
             }
-            let mut members = self.members_named(&combination);
-            for (at, ty) in value_types {
-                if let Some(parameter) = self
-                    .env
-                    .signature
-                    .generics
-                    .iter()
-                    .find(|param| param.at == at)
-                {
-                    members.push(format!("`type({})` = `{ty}`", parameter.name));
-                }
-            }
+            let members = self.members_named(combination);
             let message = match (held, members.is_empty()) {
                 (Some(Some(false)), false) => format!(
                     "the `requires` of `{name}` does not hold for this call for {}, which the \
@@ -1248,19 +1181,141 @@ impl<'a> Typer<'a> {
             );
             return !reflected;
         }
-        let empty_proof = if stated_types {
-            (!tried || !used_value_type.get()).then_some("no proof uses the stated value types")
-        } else {
-            (remaining == crate::INSTANCES)
-                .then_some("no combination satisfies the stated reflected member bounds")
-        };
-        if let Some(reason) = empty_proof {
-            self.results
-                .diagnostics
-                .emit(untold_with_reason(program, callee, at, condition, reason));
+        if !combinations.is_empty() && remaining == crate::INSTANCES {
+            self.results.diagnostics.emit(untold_with_reason(
+                program,
+                callee,
+                at,
+                condition,
+                "no combination satisfies the stated reflected member bounds",
+            ));
             return !reflected;
         }
         true
+    }
+
+    /// GEN-7c: try direct value-type evidence on the arguments of the
+    /// call. The ordinary D3 trials are independent of this proof.
+    fn prove_stated_types(
+        &mut self,
+        callee: (usize, usize),
+        (generics, packs): (&[Argument], &[hir::TypePackArgument]),
+        trials: &[Vec<(usize, Type)>],
+    ) -> bool {
+        let program = self.env.program;
+        let own = self.env.generic_locations();
+        let used_value_type = Cell::new(false);
+        trials.iter().all(|types| {
+            plain_forwarding(program, callee, generics, types, &own)
+                && self
+                    .requires_for_trial(
+                        callee,
+                        (generics, packs),
+                        None,
+                        TrialFacts {
+                            value_types: types,
+                            used_value_type: Some(&used_value_type),
+                            ..TrialFacts::default()
+                        },
+                    )
+                    .is_some_and(|(_, held, _)| held == Some(true))
+        }) && used_value_type.get()
+    }
+
+    /// GEN-7c: read direct closed type bounds on forwarded values. They
+    /// stay independent of the ordinary type and reflected member trials.
+    fn stated_type_trials(&self, generics: &[Argument]) -> Option<Vec<Vec<(usize, Type)>>> {
+        let program = self.env.program;
+        let own = self.env.generic_locations();
+        let forwarded: Vec<_> = generics
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, argument)| {
+                let at = forwarded_parameter(argument)?;
+                own.contains(&at).then_some((slot, at))
+            })
+            .collect();
+        if forwarded.is_empty() {
+            return None;
+        }
+        let condition = self.env.declaration.written_condition(program)?;
+        let mut relations = Vec::new();
+        conjoined_relations(&condition, &mut relations);
+        let read_type = |node: &SourceUse| {
+            let ty = strip_null(self.env.written_of(node.owner, node.used)?.clone())?;
+            (whole(&ty) && !names_parameter(&ty)).then_some(ty)
+        };
+        let subject = |node: &SourceUse| {
+            queried_parameter(program, node)
+                .filter(|at| forwarded.iter().any(|(_, source)| source == at))
+        };
+        let mut bounds: Vec<(Location, Vec<Type>)> = Vec::new();
+        for relation in relations {
+            let Some((left, right)) = relation.predicate_pair() else {
+                continue;
+            };
+            let bound = match relation.predicate() {
+                Some(Predicate::Membership) if right.constraint_set() => {
+                    subject(&left).zip(right.parts().map(|part| read_type(&part)).collect())
+                }
+                Some(Predicate::Equal) => subject(&left)
+                    .zip(read_type(&right))
+                    .or_else(|| subject(&right).zip(read_type(&left)))
+                    .map(|(at, ty)| (at, vec![ty])),
+                _ => None,
+            };
+            let Some((at, types)) = bound else { continue };
+            let parameter = self
+                .env
+                .signature
+                .generics
+                .iter()
+                .find(|parameter| parameter.at == at)?;
+            let GenericKind::Value(mark) = &parameter.kind else {
+                return None;
+            };
+            let types: Vec<_> = if *mark == Type::Unknown {
+                types
+            } else {
+                let mark = declared_value_type(program, parameter, &[])?;
+                types
+                    .into_iter()
+                    .filter(|ty| same_type(ty, &mark) != Some(false))
+                    .collect()
+            };
+            if !types.iter().all(plain_value_type) {
+                return None;
+            }
+            if let Some((_, current)) = bounds.iter_mut().find(|(slot, _)| *slot == at) {
+                current.retain(|ty| types.iter().any(|other| same_type(ty, other) == Some(true)));
+            } else {
+                bounds.push((at, types));
+            }
+        }
+        if forwarded
+            .iter()
+            .any(|(_, at)| !bounds.iter().any(|(source, _)| source == at))
+        {
+            return None;
+        }
+        let trials = super::candidates::combinations(&bounds);
+        if trials.is_empty() || trials.len() > crate::INSTANCES {
+            return None;
+        }
+        Some(
+            trials
+                .into_iter()
+                .map(|trial| {
+                    forwarded
+                        .iter()
+                        .filter_map(|(slot, at)| {
+                            let (_, ty) = trial.iter().find(|(source, _)| source == at)?;
+                            Some((*slot, ty.clone()))
+                        })
+                        .collect()
+                })
+                .collect(),
+        )
     }
 
     /// Positive equality and membership constrain a GEN-17 member's
@@ -1488,11 +1543,11 @@ impl<'a> Typer<'a> {
         types: &[&Type],
         given: &[(Location, &Argument)],
         relevant: &[Location],
-        (values, value_types): (&[Location], &[(Location, &Type)]),
+        values: &[Location],
         domains: &FiniteDomains,
     ) -> Option<Vec<MemberChoices>> {
         let mut bounds = self.stated_pack_members();
-        domains.add_member_bounds(&mut bounds, given, relevant, value_types)?;
+        domains.add_member_bounds(&mut bounds, given, relevant)?;
         if bounds.is_empty() {
             return Some(Vec::new());
         }
@@ -1522,19 +1577,12 @@ impl<'a> Typer<'a> {
                         .iter()
                         .map(|ty| {
                             let ty = substitute_within(ty, given);
-                            let ty = match member.key {
+                            match member.key {
                                 StatedPackKey::One(_) => ty,
                                 StatedPackKey::Every(bound) => substitute_within(
                                     &ty,
                                     &[(bound, &Argument::Constant(key.clone()))],
                                 ),
-                            };
-                            // GEN-3d: only a resolved strip_null contributes
-                            // a type once the trial supplies its arguments.
-                            if domains.stated_types {
-                                strip_null(ty).unwrap_or(Type::Unknown)
-                            } else {
-                                ty
                             }
                         })
                         .collect()
@@ -4953,8 +5001,7 @@ fn plain_forwarding(
     program: &Program,
     callee: (usize, usize),
     original: &[Argument],
-    placed: &[Argument],
-    value_types: &[(usize, &Type)],
+    value_types: &[(usize, Type)],
     own: &[Location],
 ) -> bool {
     let Some((parameters, _)) = required(program, callee) else {
@@ -4963,7 +5010,7 @@ fn plain_forwarding(
     if value_types.is_empty() {
         return false;
     }
-    let given: Vec<_> = parameters.iter().map(|p| p.at).zip(placed).collect();
+    let given: Vec<_> = parameters.iter().map(|p| p.at).zip(original).collect();
     parameters
         .iter()
         .zip(original)
@@ -6071,7 +6118,7 @@ struct Told<'t> {
     /// Whether this trial has established an outer type parameter's identity.
     symbolic_member: bool,
     /// GEN-7c: the stated type of each forwarded value by callee slot.
-    value_types: &'t [(usize, &'t Type)],
+    value_types: &'t [(usize, Type)],
     /// GEN-7c: whether the proof used any of those types.
     used_value_type: Option<&'t Cell<bool>>,
     /// The options of a candidate that are no generic parameters of it,
