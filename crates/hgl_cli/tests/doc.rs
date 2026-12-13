@@ -211,7 +211,7 @@ export enum Choice {
 #[test]
 fn declaration_fixture_preserves_interfaces_and_comment_structure() {
     let model: Value = serde_json::from_slice(&document(&[&fixture("doc")])).unwrap();
-    assert_eq!(model["schemaVersion"], 1);
+    assert_eq!(model["schemaVersion"], 2);
     let api = module(&model, "examples.apidoc");
     assert_eq!(
         api["parts"][0]["documentation"]["summary"],
@@ -757,8 +757,11 @@ fn test_local_declarations_are_not_part_of_an_operators_public_interface() {
     );
 }
 
-/// ERR-16, SDOC-1 and SDOC-9: a module's error codes are published by default
-/// with their source part, attached comments and runnable examples.
+/// ERR-16, SDOC-1, SDOC-9 and SDOC-10: a module's or application's error codes
+/// are omitted from the default exported interface and published with
+/// `--private` along with their source part, attached comments and runnable
+/// examples. Selectors with embedded `::` match bare and qualified forms while
+/// rejecting trailing suffixes (TST-14).
 #[test]
 fn error_codes_preserve_comments_parts_and_examples() {
     let root = scratch("documentation-error-codes");
@@ -792,6 +795,14 @@ errors {
     */
     "order.lot",
     "order.refused",
+    /** A code containing a separator.
+
+    Examples:
+        ~~~hgl
+        assert true
+        ~~~
+    */
+    "desk::lot",
 }
 "#,
     );
@@ -813,11 +824,30 @@ run entry()
     );
 
     let root_arg = argument(&root);
-    let model: Value = serde_json::from_slice(&document(&[&root_arg])).unwrap();
 
-    let orders = module(&model, "examples.orders");
+    // SDOC-10, ERR-16: error codes are not exported, so default output omits
+    // them for both modules and applications.
+    let public: Value = serde_json::from_slice(&document(&[&root_arg])).unwrap();
+    assert_eq!(public["schemaVersion"], 2);
+    assert!(
+        module(&public, "examples.orders")
+            .get("errorCodes")
+            .is_none()
+    );
+    assert!(module(&public, "examples.app").get("errorCodes").is_none());
+    assert!(
+        module(&public, "examples.plain")
+            .get("errorCodes")
+            .is_none()
+    );
+
+    // `--private` publishes module and application error codes under schema v2.
+    let private: Value = serde_json::from_slice(&document(&[&root_arg, "--private"])).unwrap();
+    assert_eq!(private["schemaVersion"], 2);
+
+    let orders = module(&private, "examples.orders");
     let codes = orders["errorCodes"].as_array().unwrap();
-    assert_eq!(codes.len(), 2);
+    assert_eq!(codes.len(), 3);
     assert_eq!(codes[0]["code"], "order.lot");
     assert_eq!(
         codes[0]["source"],
@@ -847,13 +877,14 @@ run entry()
     assert_eq!(codes[1]["code"], "order.refused");
     assert_eq!(codes[1]["source"]["line"], 14);
     assert!(codes[1]["documentation"].is_null());
+    assert_eq!(codes[2]["code"], "desk::lot");
 
-    // Modules without an `errors` block omit `errorCodes` (schemaVersion 1).
-    let plain = module(&model, "examples.plain");
+    // Modules without an `errors` block omit `errorCodes` (schemaVersion 2).
+    let plain = module(&private, "examples.plain");
     assert!(plain.get("errorCodes").is_none());
 
-    // UNIT-14, ERR-16: an application publishes its error codes too.
-    let app = module(&model, "examples.app");
+    // UNIT-14, ERR-16: an application publishes its error codes with `--private`.
+    let app = module(&private, "examples.app");
     let app_codes = app["errorCodes"].as_array().unwrap();
     assert_eq!(app_codes.len(), 1);
     assert_eq!(app_codes[0]["code"], "app.failed");
@@ -862,18 +893,37 @@ run entry()
         "Application refusal."
     );
 
-    // SDOC-9: a runnable example on an error code is listed and selectable.
-    let listed = hgl(&[
-        "test",
-        &root_arg,
-        "--test",
-        "examples.orders::[error order.lot]#example-1",
-    ]);
-    assert_eq!(listed.status.code(), Some(2), "{}", text(&listed.stderr));
+    // SDOC-9, TST-14: qualified and bare selectors match runnable examples on
+    // error codes, including codes containing `::`, while a trailing fragment
+    // is rejected as an unknown selector.
+    for (selector, expected) in [
+        (
+            "examples.orders::[error order.lot]#example-1",
+            "examples.orders::[error order.lot]#example-1",
+        ),
+        (
+            "[error desk::lot]#example-1",
+            "examples.orders::[error desk::lot]#example-1",
+        ),
+        (
+            "examples.orders::[error desk::lot]#example-1",
+            "examples.orders::[error desk::lot]#example-1",
+        ),
+    ] {
+        let listed = hgl(&["test", &root_arg, "--test", selector]);
+        assert_eq!(listed.status.code(), Some(2), "{}", text(&listed.stderr));
+        assert!(
+            text(&listed.stdout).contains(&format!("not run  executable  {expected}\n")),
+            "selector={selector}: {}",
+            text(&listed.stdout)
+        );
+    }
+
+    let suffix = hgl(&["test", &root_arg, "--test", "lot]#example-1"]);
+    assert_eq!(suffix.status.code(), Some(1), "{}", text(&suffix.stdout));
     assert!(
-        text(&listed.stdout)
-            .contains("not run  executable  examples.orders::[error order.lot]#example-1\n"),
+        text(&suffix.stderr).contains("no test is named `lot]#example-1`"),
         "{}",
-        text(&listed.stdout)
+        text(&suffix.stderr)
     );
 }

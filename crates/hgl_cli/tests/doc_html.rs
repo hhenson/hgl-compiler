@@ -1110,9 +1110,10 @@ fn documentation_navigation_associates_external_candidates_and_signature_types()
     internal_link_targets_exist(&private, &snapshot(&private));
 }
 
-/// ERR-16, SDOC-1 and SDOC-8: HTML pages publish a module's error codes with
-/// contents links, safe anchors and resolved code-span links, including on
-/// modules that declare only error codes.
+/// ERR-16, SDOC-1, SDOC-8 and SDOC-10: HTML pages omit error codes by default
+/// and publish them with `--private` using visible, unambiguous string labels,
+/// safe anchors and resolved code-span links, including empty and whitespace
+/// codes and applications.
 #[test]
 fn documentation_site_publishes_module_error_codes() {
     let root = tempdir().unwrap();
@@ -1130,8 +1131,11 @@ errors {
     */
     "order.lot",
     "order.refused",
-    /** A code with spaces and punctuation. */
-    "order/lot A",
+    /** Empty code. */
+    "",
+    "a b",
+    "a  b",
+    "a\tb",
 }
 
 export const fn whole_lots(quantity: i64) -> result<i64, error> {
@@ -1154,34 +1158,86 @@ errors {
 "#,
     )
     .unwrap();
+    fs::write(
+        source.join("app.hgl"),
+        r#"application guide.app
+
+errors {
+    /** Application refusal. */
+    "app.failed",
+}
+
+fn entry() -> i64 => 1
+
+run entry()
+"#,
+    )
+    .unwrap();
     fs::write(source.join("plain.hgl"), "module guide.plain\n").unwrap();
 
-    let site = write_site(root.path(), &source, &[]);
-    let files = snapshot(&site);
+    // SDOC-10, ERR-16: default output omits error codes and their comments for
+    // both modules and applications.
+    let public = write_site(root.path(), &source, &[]);
+    let public_files = snapshot(&public);
+    for (page, hidden) in [
+        ("modules/mod-guide.orders.html", "Pass a multiple of 100."),
+        ("modules/mod-guide.only_codes.html", "Standalone code."),
+        ("modules/mod-guide.app.html", "Application refusal."),
+    ] {
+        let html = fs::read_to_string(public.join(page)).unwrap();
+        assert!(!html.contains("Error codes"), "{page}: {html}");
+        assert!(!html.contains(hidden), "{page}: {html}");
+    }
+    internal_link_targets_exist(&public, &public_files);
 
-    let orders = fs::read_to_string(site.join("modules/mod-guide.orders.html")).unwrap();
+    // `--private` publishes module and application error codes.
+    let private = root.path().join("private");
+    write_site(root.path(), &source, &["--private", "--out", "private"]);
+    let private_files = snapshot(&private);
+
+    let orders = fs::read_to_string(private.join("modules/mod-guide.orders.html")).unwrap();
     assert!(orders.contains("<li>Error codes<ul>"));
     assert!(orders.contains("<h2>Error codes</h2>"));
-    assert!(orders.contains("href=\"#error-order.lot\">order.lot</a>"));
+    assert!(orders.contains("href=\"#error-order.lot\"><code>&quot;order.lot&quot;</code></a>"));
     assert!(orders.contains("<article id=\"error-order.lot\">"));
-    assert!(orders.contains("<h3><code>order.lot</code></h3>"));
+    assert!(orders.contains("<h3><code>&quot;order.lot&quot;</code></h3>"));
     // SDOC-8: code span inside an error code's comment links to `whole_lots`.
     assert!(orders.contains("<a href=\"#decl-whole_lots\"><code>whole_lots</code></a>"));
     // SDOC-7: headings inside the error code's comment stay below `<h3>`.
     assert!(orders.contains("<h4>Notes</h4>"));
     // Undocumented code still appears.
     assert!(orders.contains("<article id=\"error-order.refused\">"));
-    // Special characters encode into a safe, injective anchor id.
-    assert!(orders.contains("<article id=\"error-order~2flot~20~41\">"));
-    assert!(orders.contains("href=\"#error-order~2flot~20~41\">order/lot A</a>"));
+    // Empty and whitespace-bearing codes keep visible, distinct labels in both
+    // Contents and headings despite HTML whitespace collapsing.
+    for (anchor, label) in [
+        ("error-", "&quot;&quot;"),
+        ("error-a~20b", "&quot;a b&quot;"),
+        ("error-a~20~20b", "&quot;a\\u{20}\\u{20}b&quot;"),
+        ("error-a~09b", "&quot;a\\tb&quot;"),
+    ] {
+        assert!(
+            orders.contains(&format!("href=\"#{anchor}\"><code>{label}</code></a>")),
+            "missing contents entry for {anchor}: {orders}"
+        );
+        assert!(
+            orders.contains(&format!(
+                "<article id=\"{anchor}\">\n<h3><code>{label}</code></h3>"
+            )),
+            "missing heading for {anchor}: {orders}"
+        );
+    }
 
-    let only_codes = fs::read_to_string(site.join("modules/mod-guide.only_codes.html")).unwrap();
+    let only_codes = fs::read_to_string(private.join("modules/mod-guide.only_codes.html")).unwrap();
     assert!(only_codes.contains("<nav class=\"contents\""));
     assert!(only_codes.contains("<h2>Error codes</h2>"));
     assert!(only_codes.contains("Standalone code."));
 
-    let plain = fs::read_to_string(site.join("modules/mod-guide.plain.html")).unwrap();
+    let app = fs::read_to_string(private.join("modules/mod-guide.app.html")).unwrap();
+    assert!(app.contains("<h2>Error codes</h2>"));
+    assert!(app.contains("Application refusal."));
+
+    let plain = fs::read_to_string(private.join("modules/mod-guide.plain.html")).unwrap();
     assert!(!plain.contains("Error codes"));
 
-    internal_link_targets_exist(&site, &files);
+    internal_link_targets_exist(&private, &private_files);
 }

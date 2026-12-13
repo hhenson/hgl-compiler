@@ -12,7 +12,7 @@ parser: done
 
 docs: done
 
-- `hgl doc` publishes each code of a module's `errors` block with its attached comment in JSON (`errorCodes`) and HTML (#1301)
+- With `--private` (SDOC-10, ERR-16), `hgl doc` publishes each code of a module's or application's `errors` block with its attached comment in JSON (`errorCodes`, `schemaVersion: 2`) and HTML (#1301)
 
 ## SDOC-2
 

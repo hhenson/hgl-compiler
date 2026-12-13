@@ -96,19 +96,24 @@ pub(crate) fn build<'a>(
                     }
                 }
                 declarations.sort_by_key(|(position, _)| *position);
-                let mut code_comments = view::error_codes(data);
-                let error_codes = data
-                    .error_codes
-                    .iter()
-                    .map(|entry| {
-                        let part = &data.files[entry.file];
-                        ErrorCode {
-                            code: &entry.code,
-                            source: reader.source(&data.path, part, entry.at),
-                            documentation: code_comments.remove(&entry.at).map(Into::into),
-                        }
-                    })
-                    .collect();
+                // ERR-16, SDOC-10: error codes are not exported, so they
+                // appear only when private items are requested.
+                let error_codes = if private {
+                    let mut code_comments = view::error_codes(data);
+                    data.error_codes
+                        .iter()
+                        .map(|entry| {
+                            let part = &data.files[entry.file];
+                            ErrorCode {
+                                code: &entry.code,
+                                source: reader.source(&data.path, part, entry.at),
+                                documentation: code_comments.remove(&entry.at).map(Into::into),
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 Module {
                     name: &data.path,
                     application: data.application,
