@@ -68,10 +68,8 @@ export const fn changed_fields<S>(before: S, after: S) -> str
     return names
 }
 
-/** The changed field names followed by the values kept for the audit. */
-export struct AuditRow<...Ts> {
-    cells: tuple<str, ...Ts>
-}
+/** Read the changed field names from an audit row with any trailing values. */
+export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 
 test money_uses_its_own_operator_candidates {
     let small = Money(currency: "GBP", minor: 150)
@@ -116,11 +114,9 @@ test mean_of_fixed_size_lists {
 test changed_fields_compares_each_field_by_name {
     let before = Money(currency: "GBP", minor: 150)
     let after = Money(currency: "GBP", minor: 250)
-    let names = changed_fields(before, after)
-    let row = AuditRow<str, i64>(cells: (names, after.currency, after.minor))
-    assert row.cells[0] == "minor;"
-    assert row.cells[1] == "GBP"
-    assert row.cells[2] == 250
-    assert changed_fields(before, Money(currency: "EUR", minor: 250)) == "currency;minor;"
+    let row = (changed_fields(before, after), after.currency, after.minor)
+    assert audit_names(row) == "minor;"
+    let other = Money(currency: "EUR", minor: 250)
+    assert audit_names((changed_fields(before, other), other)) == "currency;minor;"
     assert changed_fields(before, before) == ""
 }

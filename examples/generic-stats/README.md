@@ -279,27 +279,24 @@ test mean_of_fixed_size_lists {
 ```
 
 `changed_fields` is instantiated for `Money`, whose fields are compared
-in declaration order. Each audit row starts with those names.
-The pack `...Ts` supplies the remaining cell types in order
-([GEN-10][generics]). For a change in minor units, the row stores
-the currency and the new amount after the names.
+in declaration order. Each audit row starts with the names of the
+changed fields. The pack `...Ts` supplies the types of the remaining
+cells ([GEN-10][generics]). The same `audit_names` function reads a
+row that stores the currency and amount separately and one that
+stores the whole `Money` value.
 
 ```hgl
-export struct AuditRow<...Ts> {
-    cells: tuple<str, ...Ts>
-}
+export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 ```
 
 ```hgl
 test changed_fields_compares_each_field_by_name {
     let before = Money(currency: "GBP", minor: 150)
     let after = Money(currency: "GBP", minor: 250)
-    let names = changed_fields(before, after)
-    let row = AuditRow<str, i64>(cells: (names, after.currency, after.minor))
-    assert row.cells[0] == "minor;"
-    assert row.cells[1] == "GBP"
-    assert row.cells[2] == 250
-    assert changed_fields(before, Money(currency: "EUR", minor: 250)) == "currency;minor;"
+    let row = (changed_fields(before, after), after.currency, after.minor)
+    assert audit_names(row) == "minor;"
+    let other = Money(currency: "EUR", minor: 250)
+    assert audit_names((changed_fields(before, other), other)) == "currency;minor;"
     assert changed_fields(before, before) == ""
 }
 ```
