@@ -262,33 +262,29 @@ fn the_specification_corpus_parses_cleanly() {
             } else {
                 Vec::new()
             };
-        let parse_expected = if !expected_parse.is_empty() && !outcome.findings.is_empty() {
-            // LEX-23: standalone `0x8000_0000_0000_0000` without unary `-` is
-            // checked semantically by `hgl_analyser`, not `hgl_parser`.
-            if path == "hgl_core/tests/conformance/language/rejected/lexical_literals.hgl" {
-                expected_parse
-                    .retain(|(line, code)| !(*line == 585 && code == "number.integer_range"));
-            }
-            let mut actual: Option<Vec<(usize, String)>> = outcome
-                .findings
-                .iter()
-                .map(|finding| {
-                    let line = finding
-                        .at
-                        .split_once(':')
-                        .and_then(|(l, _)| l.parse::<usize>().ok())?;
-                    Some((line, finding.code.clone()))
-                })
-                .collect();
-            if let Some(actual) = &mut actual {
+        // LEX-23: standalone `0x8000_0000_0000_0000` without unary `-` is
+        // checked semantically by `hgl_analyser`, not `hgl_parser`.
+        if path == "hgl_core/tests/conformance/language/rejected/lexical_literals.hgl" {
+            expected_parse.retain(|(line, code)| !(*line == 585 && code == "number.integer_range"));
+        }
+        let actual: Option<Vec<(usize, String)>> = outcome
+            .findings
+            .iter()
+            .map(|finding| {
+                let line = finding
+                    .at
+                    .split_once(':')
+                    .and_then(|(l, _)| l.parse::<usize>().ok())?;
+                Some((line, finding.code.clone()))
+            })
+            .collect();
+        let parse_expected = match actual {
+            Some(mut actual) => {
                 actual.sort();
                 expected_parse.sort();
-                *actual == expected_parse
-            } else {
-                false
+                actual == expected_parse
             }
-        } else {
-            false
+            None => false,
         };
         if let Some((index, pending)) = PENDING
             .iter()
@@ -301,11 +297,13 @@ fn the_specification_corpus_parses_cleanly() {
                 "{} now parses: remove its pending entry ({})",
                 sample.origin, pending.reason
             );
-        } else if !accepted && !parse_expected {
-            failures.push(format!(
-                "{} ({entry:?}):\n{}",
-                sample.origin, outcome.report
-            ));
+        } else if !parse_expected || (expected_parse.is_empty() && !accepted) {
+            let detail = if outcome.findings.is_empty() && !expected_parse.is_empty() {
+                format!("clean parse missed expected parse errors {expected_parse:?}")
+            } else {
+                outcome.report.clone()
+            };
+            failures.push(format!("{} ({entry:?}):\n{detail}", sample.origin));
         }
     }
     // Shown by `cargo test -- --nocapture`.

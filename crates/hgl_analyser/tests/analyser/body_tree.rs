@@ -160,15 +160,11 @@ const UNPARSED: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Returns true when `text`'s front-end diagnostics match the multiset of
-/// `# expect-error(parse, "<code>")` annotations in that file.
-fn all_parse_errors_annotated(name: &str, text: &str) -> bool {
+/// Returns the expected `(line, code)` `parse/...` annotations in `name`
+/// after excluding parser/analyser hand-off cases.
+fn expected_parse_errors(name: &str, text: &str) -> Vec<(usize, String)> {
     if !name.starts_with("hgl_core/tests/conformance/language/rejected/") {
-        return false;
-    }
-    let checked = common::check_broken(&[(name, text)]);
-    if checked.front_end_findings.is_empty() {
-        return false;
+        return Vec::new();
     }
     let mut expected: Vec<(usize, String)> = common::expected_rejections(text)
         .into_iter()
@@ -180,6 +176,16 @@ fn all_parse_errors_annotated(name: &str, text: &str) -> bool {
     if name == "hgl_core/tests/conformance/language/rejected/lexical_literals.hgl" {
         expected.retain(|(line, code)| !(*line == 585 && code == "number.integer_range"));
     }
+    expected
+}
+
+/// Returns true when `text`'s front-end diagnostics match `expected` as a
+/// multiset (including when `front_end_findings` is empty).
+fn all_parse_errors_annotated(name: &str, text: &str, mut expected: Vec<(usize, String)>) -> bool {
+    if !name.starts_with("hgl_core/tests/conformance/language/rejected/") {
+        return false;
+    }
+    let checked = common::check_broken(&[(name, text)]);
     let Some(mut actual): Option<Vec<(usize, String)>> = checked
         .front_end_findings
         .iter()
@@ -204,9 +210,19 @@ fn lower_files(files: &[common::Sample]) -> (Vec<String>, Vec<String>) {
     let mut faults = Vec::new();
     let mut unparsed = Vec::new();
     for sample in files {
+        let expected_parse = expected_parse_errors(&sample.origin, &sample.text);
         match common::clean_file(&sample.origin, &sample.text) {
-            Some(parsed) => faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed])),
-            None if all_parse_errors_annotated(&sample.origin, &sample.text) => {}
+            Some(parsed) => {
+                if !expected_parse.is_empty()
+                    && !all_parse_errors_annotated(&sample.origin, &sample.text, expected_parse)
+                {
+                    unparsed.push(sample.origin.clone());
+                } else {
+                    faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed]));
+                }
+            }
+            None if !expected_parse.is_empty()
+                && all_parse_errors_annotated(&sample.origin, &sample.text, expected_parse) => {}
             None => unparsed.push(sample.origin.clone()),
         }
     }

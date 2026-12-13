@@ -1598,7 +1598,7 @@ transpiler: planned
 
 transpiler: planned
 
-- Proposed: a native adaptor bound without `max_pending` has an unbounded queue.
+- A native adaptor without `max_pending` defaults to a bound of `10_000` pending arrivals.
 
 ## CSVC-11
 
@@ -1752,7 +1752,7 @@ transpiler: planned
 
 transpiler: planned
 
-- Proposed: marks a request answered as soon as its response is taken so its timeout does not fire.
+- Marks a request answered in the cycle its response is taken, regardless of delivery cycle, so it does not time out or schedule a timeout cycle.
 
 ## CSVC-36
 
@@ -1782,4 +1782,10 @@ transpiler: planned
 
 transpiler: planned
 
-- Proposed: defines what a stop under CSVC-34 leaves and what a reset clears.
+- A terminal `failed` discards queued settings, drops sends while closed, keeps prior arrivals pending, and starts a later reset with an empty status queue.
+
+## CSVC-42
+
+transpiler: planned
+
+- Proposed: specifies when `stop` and a reset's `start` run around a terminal `failed` and how cycle-of-reset sends and `CSVC-33` connections behave.

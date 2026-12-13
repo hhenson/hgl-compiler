@@ -418,7 +418,7 @@ analyser: done
 
 analyser: planned
 
-- Proposed: rejects a `var` or `const` modifier before a requirement type argument (`GEN-16g`, #1051).
+- Proposed: allows a `var` or `const` modifier before a type argument of an operator requirement (`GEN-16g`) and rejects it before a constraint predicate argument or non-type (#1051).
 
 ## GEN-26
 

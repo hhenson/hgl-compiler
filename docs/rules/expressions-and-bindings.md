@@ -276,9 +276,10 @@ transpiler: done
 
 ## EXPR-17
 
-parser: done
+parser: partial
 
 - Reads `[for name in iterable: expression]`.
+- Left: two-name dictionary comprehensions (`#1636`).
 
 analyser: partial
 
