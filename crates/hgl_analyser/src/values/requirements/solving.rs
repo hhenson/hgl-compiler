@@ -25,7 +25,7 @@ pub(super) struct TrialFacts<'a> {
     /// GEN-17 evidence for a type parameter's identity.
     pub(super) symbolic_member: bool,
     /// GEN-7c evidence for a forwarded value parameter's type.
-    pub(super) value_types: &'a [(Location, Type)],
+    pub(super) value_types: &'a [(usize, &'a Type)],
 }
 
 impl<'a> Typer<'a> {

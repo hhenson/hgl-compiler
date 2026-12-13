@@ -10,7 +10,7 @@ mod solving;
 
 pub(crate) use categories::Categories;
 pub(super) use fields::{field_types, field_view, over_fields};
-use finite::FiniteDomains;
+use finite::{FiniteDomains, FiniteSlot};
 use solving::TrialFacts;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -28,7 +28,7 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severit
 use hgl_source::FileId;
 
 use super::Typer;
-use super::candidates::{AtInstance, Given, Wanted, combinations};
+use super::candidates::{AtInstance, Given, Wanted};
 use super::dependent_packs::PackTypes;
 use super::fit::{open, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
@@ -944,16 +944,10 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
-        let memberships: Vec<_> = domains
-            .memberships()
-            .into_iter()
-            .filter(|(parameter, choices)| {
-                relevant.contains(parameter)
-                    || (!choices.is_empty() && dependencies.contains(parameter))
-            })
-            .collect();
-        let mut ordinary_trials = domains.ordinary_trials(&memberships);
-        if !memberships.is_empty() && ordinary_trials.is_empty() {
+        let forwarded: Vec<_> = generics.iter().filter_map(forwarded_parameter).collect();
+        let choices = domains.call_choices(&relevant, &dependencies, &forwarded);
+        let mut trials = domains.call_trials(&choices);
+        if !choices.is_empty() && trials.is_empty() {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
                 callee,
@@ -963,15 +957,14 @@ impl<'a> Typer<'a> {
             ));
             return !reflected;
         }
-        if memberships.is_empty() {
-            ordinary_trials.push(Vec::new());
+        if choices.is_empty() {
+            trials.push(Vec::new());
         }
-        let value_type_bounds = self.stated_value_types(generics, &own);
         let bound = self.flow.bound.clone();
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
-        if ordinary_trials.len() > remaining {
+        if trials.len() > remaining {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
                 callee,
@@ -981,48 +974,65 @@ impl<'a> Typer<'a> {
             ));
             return !reflected;
         }
-        for combination in &ordinary_trials {
+        for trial in &trials {
+            let mut combination = Vec::new();
+            let mut value_types = Vec::new();
+            for (slot, argument) in trial {
+                match (slot, argument) {
+                    (FiniteSlot::Parameter(at), _) => combination.push((*at, argument.clone())),
+                    (FiniteSlot::ValueType(at), Argument::Type(ty)) => value_types.push((*at, ty)),
+                    _ => {}
+                }
+            }
             let given: Vec<(Location, &Argument)> = bound
                 .iter()
-                .chain(combination)
+                .chain(&combination)
                 .map(|(at, argument)| (*at, argument))
                 .collect();
-            // A concrete value trial must also satisfy the stated type.
-            // Keep separate type choices for parameters still without a value.
-            let mut type_choices = value_type_bounds.clone();
-            type_choices.retain_mut(|(at, types)| {
-                let concrete = given.iter().find_map(|(parameter, arg)| match arg {
-                    Argument::Constant(constant) if parameter == at => {
-                        crate::constant::ordinary_type(program, &constant.value)
-                    }
-                    _ => None,
-                });
-                let Some(concrete) = concrete else {
-                    return true;
-                };
-                let admitted = types
+            // GEN-13: a known value retains the type of its generic slot,
+            // including a contextual nullable or collection type.
+            if value_types.iter().any(|(at, trial_type)| {
+                let actual = given
                     .iter()
-                    .any(|ty| same_type(&concrete, ty) != Some(false));
-                if !admitted {
-                    types.clear();
-                }
-                !admitted
-            });
-            let type_trials = if type_choices.is_empty() {
-                vec![Vec::new()]
-            } else {
-                combinations(&type_choices)
-            };
-            if type_trials.is_empty() {
+                    .find_map(|(parameter, argument)| match argument {
+                        Argument::Constant(constant) if parameter == at => Some(&constant.value),
+                        _ => None,
+                    });
+                self.env
+                    .signature
+                    .generics
+                    .iter()
+                    .find(|generic| generic.at == *at)
+                    .zip(actual)
+                    .and_then(|(generic, value)| {
+                        value_argument_type(program, generic, value, &given)
+                    })
+                    .is_some_and(|actual| same_type(&actual, trial_type) == Some(false))
+            }) {
                 continue;
             }
             let projected = domains.with_trial_keys(&given);
             let domains = projected.as_ref().unwrap_or(&domains);
-            let Some(member_choices) =
-                self.stated_member_choices(&evidence_types, &given, &relevant, &values, domains)
-            else {
+            let Some(member_choices) = self.stated_member_choices(
+                &evidence_types,
+                &given,
+                &relevant,
+                (&values, &value_types),
+                domains,
+            ) else {
                 continue;
             };
+            // Keep the type by callee slot across substitution of the value.
+            let callee_value_types: Vec<_> = generics
+                .iter()
+                .enumerate()
+                .filter_map(|(index, argument)| {
+                    let origin = forwarded_parameter(argument)?;
+                    value_types
+                        .iter()
+                        .find_map(|(at, ty)| (*at == origin).then_some((index, *ty)))
+                })
+                .collect();
             // ERR-9: "Failure during argument evaluation precedes later
             // admission checks": a generic argument worked out from the
             // body's parameters that fails for what the body admits.
@@ -1043,7 +1053,7 @@ impl<'a> Typer<'a> {
                 } else {
                     report.with_note(format!(
                         "for {}, which the `requires` of `{body}` admits",
-                        self.members_named(combination).join(" and ")
+                        self.members_named(&combination).join(" and ")
                     ))
                 });
                 return true;
@@ -1052,8 +1062,7 @@ impl<'a> Typer<'a> {
             if member_choices.is_empty() {
                 member_trials.push(Vec::new());
             }
-            let trial_count = member_trials.len().saturating_mul(type_trials.len());
-            let Some(rest) = remaining.checked_sub(trial_count) else {
+            let Some(rest) = remaining.checked_sub(member_trials.len()) else {
                 self.results.diagnostics.emit(untold_with_reason(
                     program,
                     callee,
@@ -1106,24 +1115,22 @@ impl<'a> Typer<'a> {
                 let symbolic_member = members
                     .iter()
                     .any(|(_, ty)| matches!(ty, Type::Parameter { .. }));
-                type_trials.iter().find_map(|value_types| {
-                    let before = self.solver.past_requiring();
-                    let held = self
-                        .requires_for_trial(
-                            callee,
-                            (&placed_generics, &placed_packs),
-                            None,
-                            TrialFacts {
-                                symbolic_member,
-                                value_types,
-                                ..TrialFacts::default()
-                            },
-                        )
-                        .map(|(_, held, _)| held);
-                    (held != Some(Some(true))).then_some((held, before, value_types))
-                })
+                let before = self.solver.past_requiring();
+                let held = self
+                    .requires_for_trial(
+                        callee,
+                        (&placed_generics, &placed_packs),
+                        None,
+                        TrialFacts {
+                            symbolic_member,
+                            value_types: &callee_value_types,
+                            ..TrialFacts::default()
+                        },
+                    )
+                    .map(|(_, held, _)| held);
+                (held != Some(Some(true))).then_some((held, before))
             });
-            let Some((held, before, value_types)) = failed else {
+            let Some((held, before)) = failed else {
                 continue;
             };
             // GEN-16: a cycle found under a member's trial is its
@@ -1137,14 +1144,14 @@ impl<'a> Typer<'a> {
             if held != Some(Some(false)) && self.report_past_requiring(before, at) {
                 return !reflected;
             }
-            let mut members = self.members_named(combination);
+            let mut members = self.members_named(&combination);
             for (at, ty) in value_types {
                 if let Some(parameter) = self
                     .env
                     .signature
                     .generics
                     .iter()
-                    .find(|param| param.at == *at)
+                    .find(|param| param.at == at)
                 {
                     members.push(format!("`type({})` = `{ty}`", parameter.name));
                 }
@@ -1191,7 +1198,7 @@ impl<'a> Typer<'a> {
             );
             return !reflected;
         }
-        if !ordinary_trials.is_empty() && remaining == crate::INSTANCES {
+        if remaining == crate::INSTANCES {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
                 callee,
@@ -1429,11 +1436,11 @@ impl<'a> Typer<'a> {
         types: &[&Type],
         given: &[(Location, &Argument)],
         relevant: &[Location],
-        values: &[Location],
+        (values, value_types): (&[Location], &[(Location, &Type)]),
         domains: &FiniteDomains,
     ) -> Option<Vec<MemberChoices>> {
         let mut bounds = self.stated_pack_members();
-        domains.add_member_bounds(&mut bounds, given, relevant)?;
+        domains.add_member_bounds(&mut bounds, given, relevant, value_types)?;
         if bounds.is_empty() {
             return Some(Vec::new());
         }
@@ -4870,6 +4877,17 @@ fn applied_in(
     }
 }
 
+/// GEN-7c: the declaration identity of a directly forwarded value.
+fn forwarded_parameter(argument: &Argument) -> Option<Location> {
+    match argument {
+        Argument::Constant(Constant {
+            value: ConstantValue::Parameter { at, .. },
+            ..
+        }) => Some(*at),
+        _ => None,
+    }
+}
+
 /// A key supplied as a value argument can constrain that argument's own trials.
 pub(super) fn passes_value_on(generics: &[Argument], parameter: Location) -> bool {
     generics.iter().any(
@@ -5938,8 +5956,8 @@ type QuantifiedCall<'a> = dyn Fn(&SourceUse, &RequirementType<'_>) -> Option<boo
 struct Told<'t> {
     /// Whether this trial has established an outer type parameter's identity.
     symbolic_member: bool,
-    /// GEN-7c: types of the caller's value parameters for this trial.
-    value_types: &'t [(Location, Type)],
+    /// GEN-7c: the stated type of each forwarded value by callee slot.
+    value_types: &'t [(usize, &'t Type)],
     /// The options of a candidate that are no generic parameters of it,
     /// each with its type and the value the call gives it (GEN-6).
     options: &'t [CandidateOption],
@@ -6022,25 +6040,21 @@ fn requires_holds(
             Argument::Type(_) | Argument::NoResult => None,
         }
     };
+    let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
+    let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
     let value_type = |query: &SourceUse| {
         let parameter = queried_parameter(program, query)?;
         let index = parameters
             .iter()
             .position(|generic| generic.at == parameter)?;
-        let Argument::Constant(Constant {
-            value: ConstantValue::Parameter { at, .. },
-            ..
-        }) = generics.get(index)?
-        else {
+        if let Some((_, ty)) = place.value_types.iter().find(|(slot, _)| *slot == index) {
+            return Some((*ty).clone());
+        }
+        let Argument::Constant(constant) = generics.get(index)? else {
             return None;
         };
-        place
-            .value_types
-            .iter()
-            .find_map(|(origin, ty)| (origin == at).then(|| ty.clone()))
+        value_argument_type(program, &parameters[index], &constant.value, &map)
     };
-    let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
-    let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
     // A caller's bare type parameter has an identity that GEN-3 may
     // compare. A nested open form may still normalize at instantiation.
     let told = |ty: Type| {
@@ -6396,6 +6410,26 @@ struct PackScope<'a> {
     named: &'a dyn Fn(&SourceUse) -> Option<Type>,
     /// GEN-7c: read a forwarded value's type using the caller's trial.
     value_type: &'a dyn Fn(&SourceUse) -> Option<Type>,
+}
+
+/// GEN-13: a resolved generic argument has the type of its written
+/// slot, or the ordinary type of the constant for an unmarked parameter.
+fn value_argument_type(
+    program: &Program,
+    parameter: &GenericParameter,
+    value: &ConstantValue,
+    given: &[(Location, &Argument)],
+) -> Option<Type> {
+    if !resolved_default_constant(value) || !crate::constant::worked_out(value) {
+        return None;
+    }
+    let GenericKind::Value(ty) = &parameter.kind else {
+        return None;
+    };
+    let ty = program.specialize_type(ty, given);
+    (whole(&ty) && !names_parameter(&ty))
+        .then_some(ty)
+        .or_else(|| crate::constant::ordinary_type(program, value))
 }
 
 /// GEN-13: a value parameter's type can be known before its value.

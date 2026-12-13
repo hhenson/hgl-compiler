@@ -3683,6 +3683,12 @@ fn a_call_can_use_the_stated_type_of_a_value_parameter() {
         "const fn overlap<N>() -> bool requires type(N) in {i64, str} && type(N) in {i64, f64} => one_type<N>()\n",
         "const fn disjoint<N>() -> bool requires type(N) == i64 && type(N) == str => one_type<N>()\n",
         "const fn either<N>() -> bool requires type(N) == i64 || type(N) == f64 => one_type<N>()\n",
+        "test concrete_types {\n",
+        "    assert stated<1>() && stated<\"a\">() && renamed<1>()\n",
+        "    assert subset<1>() && narrow<1>() && equal<1>() && marked<1>()\n",
+        "    assert stated_type<i64>() && stated_type<str>() && outer<1.0>()\n",
+        "}\n",
+        "const fn bad_instance() -> bool => stated<1.5>()\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -3692,6 +3698,8 @@ fn a_call_can_use_the_stated_type_of_a_value_parameter() {
             "m.hgl:16:71 constraint/requires.unmet GEN-7",
             "m.hgl:18:77 constraint/requires.unmet GEN-3",
             "m.hgl:19:75 constraint/requires.unmet GEN-7",
+            "m.hgl:25:36 constraint/requires.unmet GEN-3",
+            "m.hgl:25:36 constraint/requires.unmet GEN-3",
         ],
         "{}",
         checked.report,
@@ -3707,6 +3715,11 @@ fn type_trials_follow_the_forwarded_value_parameter_identity() {
         "const fn matched<A, B>() -> bool requires type(A) in {i64, str} && type(B) in {i64, str} && type(A) == type(B) => true\n",
         "const fn same<N>() -> bool requires type(N) in {i64, str} => matched<N, N>()\n",
         "const fn different<N, M>() -> bool requires type(N) in {i64, str} && type(M) in {i64, str} => matched<N, M>()\n",
+        "const fn linked<N, M>() -> bool requires type(N) in {i64, str} && type(M) == type(N) => matched<N, M>()\n",
+        "test linked_types {\n",
+        "    assert linked<1, 2>()\n",
+        "    assert linked<\"a\", \"b\">()\n",
+        "}\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -3714,6 +3727,54 @@ fn type_trials_follow_the_forwarded_value_parameter_identity() {
         "{}",
         checked.report,
     );
+}
+
+/// GEN-7c and GEN-13: substituting a concrete value keeps the type of
+/// its slot, including contextual collection and nullable types.
+#[test]
+fn type_trials_keep_the_type_of_concrete_values() {
+    let checked = module(concat!(
+        "const fn expects_list<const A: list<i64>>() -> bool requires type(A) == list<i64> && A == [1, 2] => true\n",
+        "const fn equal_list<const N: list<i64>>() -> bool requires type(N) == list<i64> && N == [1, 2] => expects_list<N>()\n",
+        "const fn member_list<const N: list<i64>>() -> bool requires type(N) == list<i64> && N in {[1, 2]} => expects_list<N>()\n",
+        "const fn expects_nullable<const A: i64?>() -> bool requires type(A) == i64? => true\n",
+        "const fn bound_int<const N: i64?>() -> bool requires type(N) == i64? && N == 1 => expects_nullable<N>()\n",
+        "const fn bound_null<const N: i64?>() -> bool requires type(N) == i64? && N == null => expects_nullable<N>()\n",
+        "const fn inferred_list<A>() -> bool requires type(A) == list<i64> => true\n",
+        "const fn forwards_list<const N: list<i64>>() -> bool requires type(N) == list<i64> && N == [1, 2] => inferred_list<N>()\n",
+        "test typed_values {\n",
+        "    assert equal_list<[1, 2]>() && member_list<[1, 2]>()\n",
+        "    assert bound_int<1>() && bound_null<null>()\n",
+        "    assert forwards_list<[1, 2]>()\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-7c: an equality links type(N) with an ordinary type or reflected
+/// member. A set naming a type parameter uses its admitted alternatives.
+#[test]
+fn type_trials_share_ordinary_and_reflected_domains() {
+    let checked = module(concat!(
+        "const key: str = \"item\"\n",
+        "const fn configuration<N>() -> bool requires type(N) in {i64, str} => true\n",
+        "const fn of_type<T>(x: T) -> bool requires T in {i64, str} => true\n",
+        "const fn to_value<T, N>(x: T) -> bool requires T in {i64, str} && type(N) == T => configuration<N>()\n",
+        "const fn to_type<T, N>(x: T) -> bool requires type(N) in {i64, str} && T == type(N) => of_type<T>(x)\n",
+        "const fn through_set<T, N>(x: T) -> bool requires T in {i64} && type(N) in {T, str} => configuration<N>()\n",
+        "const fn through_member<N, ...Ps>(f: const fn(...{Ps}) -> i64) -> bool\n",
+        "    requires type(N) == Ps[key] && each k in arg_keys(Ps) { Ps[k] in {i64, str} } => configuration<N>()\n",
+        "const fn through_value_type<N, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[key]) -> bool\n",
+        "    requires Ps[key] == type(N) && type(N) in {i64, str} => of_type<Ps[key]>(x)\n",
+        "const fn matches_type<T, A>(x: T) -> bool requires type(A) in {T, str} => true\n",
+        "const fn coupled<T, N>(x: T) -> bool requires T in {i64, f64} && type(N) in {T, str} => matches_type<T, N>(x)\n",
+        "test linked_types {\n",
+        "    assert to_value<i64, 1>(0) && to_type<str, \"a\">(\"b\")\n",
+        "    assert through_set<i64, 1>(0) && through_set<i64, \"a\">(0)\n",
+        "    assert coupled<f64, 1.5>(0.0) && coupled<i64, \"a\">(0)\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-2 and GEN-7: a graph instance fills the missing type argument
