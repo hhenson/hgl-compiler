@@ -341,15 +341,7 @@ impl SourceUse {
     /// The term in the enclosing slot. Only the primary use of a
     /// recovery gap stands for the whole expression, never an extra.
     pub(super) fn outer_term(&self) -> TermId {
-        let body = self.body();
-        let mut term = self.used.term;
-        while let Some((parent, walk::Edge::Surviving(0))) = body.parents.parent(term)
-            && walk::is_recovered(body, parent.term)
-            && body.origin(body.term_site(parent.term)).wrapped.is_some()
-        {
-            term = parent.term;
-        }
-        term
+        walk::outer_term(self.body(), self.used.term)
     }
 
     /// The enclosing operation and the role this occurrence plays in it.

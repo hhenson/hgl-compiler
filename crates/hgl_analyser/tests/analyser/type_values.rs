@@ -2293,6 +2293,112 @@ fn a_cold_field_query_reads_the_field_types_constants() {
     }
 }
 
+/// TYPE-18, TYPE-16, ERR-9: a delta missing its argument list writes
+/// its entire head in the header. A complete call keeps its lexical query.
+#[test]
+fn cold_header_query_resolves_a_delta_head_without_arguments() {
+    for arguments in ["", "()"] {
+        let source = format!(
+            r#"module m
+const X: i64 = 1
+struct Tag<const K: Type> {{ v: i64 }}
+struct S {{
+    a: list<i64, if type(delta<Tag<type(X)>>{arguments}) == type(1) {{ 1 }} else {{ 2 }}>
+}}
+"#
+        );
+        let checked = common::check_broken(&[("m.hgl", &source)]);
+        assert_eq!(checked.front_end_errors > 0, arguments.is_empty());
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        let written = checked
+            .program
+            .module("m")
+            .unwrap()
+            .written
+            .iter()
+            .find(|ty| checked.program.slice(ty.at) == Some("delta<Tag<type(X)>>"))
+            .unwrap();
+        let Type::Delta(payload) = &written.ty else {
+            panic!("expected delta")
+        };
+        let Type::Named {
+            arguments: args, ..
+        } = &**payload
+        else {
+            panic!("expected Tag")
+        };
+        let [Argument::Constant(key)] = args.as_slice() else {
+            panic!("expected Tag's key")
+        };
+        if arguments.is_empty() {
+            assert!(matches!(
+                &key.value,
+                ConstantValue::Type(ty) if **ty == Type::Scalar(Scalar::I64)
+            ));
+        } else {
+            assert!(matches!(key.value, ConstantValue::DeferredTypeQuery(_)));
+        }
+    }
+}
+
+/// ERR-9, TYPE-18, UNIT-13: recovery around a group or index keeps the
+/// field type dependency of the surviving base.
+#[test]
+fn cold_field_queries_through_recovered_bases_keep_cycles() {
+    for query in ["(L 0).boxes[0].items", "L.boxes[0 0].items"] {
+        let source = format!(
+            r#"module m
+struct Plain {{ items: list<i64, SIZE> }}
+struct Outer {{ boxes: list<Plain> }}
+const SIZE: i64 = if C == type(1) {{ 1 }} else {{ 2 }}
+const L: Outer = Outer(boxes: [Plain(items: [10])])
+const C: Type = type({query})
+"#
+        );
+        let checked = common::check_broken(&[("m.hgl", &source)]);
+        assert!(checked.front_end_errors > 0);
+        assert_eq!(
+            checked.summary(),
+            [
+                "m.hgl:4:7 name/constant.cycle UNIT-13",
+                "m.hgl:6:7 name/constant.cycle UNIT-13",
+            ],
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// TYPE-18, GEN-14, UNIT-13: the comparison reading of `C<b>(c)`
+/// depends on C's value. Querying C alone needs only its declared type.
+#[test]
+fn cold_queries_keep_the_value_edge_of_an_undecided_head() {
+    for operand in ["C<b>(c)", "C"] {
+        let source = format!(
+            r#"module m
+const b: i64 = 2
+const c: i64 = 3
+const C: i64 = if T == type(true) {{ 1 }} else {{ 0 }}
+const T: Type = type({operand})
+"#
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        if operand == "C" {
+            assert!(checked.findings.is_empty(), "{}", checked.report);
+        } else {
+            assert_eq!(
+                checked.summary(),
+                [
+                    "m.hgl:4:7 name/constant.cycle UNIT-13",
+                    "m.hgl:5:7 name/constant.cycle UNIT-13",
+                ],
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// TYPE-18 and UNIT-13: a cold `type(...)` query reads a typed constant's
 /// declared type without evaluating its value or reporting `constant.cycle`.
 #[test]

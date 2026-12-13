@@ -394,17 +394,27 @@ fn is_declaration_level(program: &Program, module_index: usize, key: crate::body
         return false;
     }
     let body = program.typing_tree().store.owner(key.owner());
-    // TYPE-18, GEN-14: a constructor publishes its specialized head as
-    // an annotation. The cold expression reads it with its arguments,
-    // even when the enclosing query occurs in a declaration header.
-    if matches!(
-        body.term(key.term()),
+    // TYPE-18, GEN-14: a constructor annotation covers just its
+    // specialized head. It belongs to the header only when that head
+    // is the whole expression, as in a delta missing its call (ERR-9).
+    match body.term(key.term()) {
+        Term::Select { .. } => return false,
         Term::Apply {
             head: crate::body::terms::Head::Callable(_),
             ..
-        } | Term::Select { .. }
-    ) {
-        return false;
+        } => {
+            let site = body.term_site(key.term());
+            let origin = body.origin(site);
+            if origin.arguments.is_some()
+                || origin.has_configuration
+                || body
+                    .use_at(site)
+                    .is_some_and(|used| crate::body::walk::is_recovered(body, used.term))
+            {
+                return false;
+            }
+        }
+        _ => {}
     }
     let root = body.parents.root(key.term());
     // TYPE-18: enum numbers and operator properties belong to the
