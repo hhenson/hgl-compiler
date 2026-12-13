@@ -338,3 +338,48 @@ fn attached_references_use_the_whole_application_and_its_binding() {
         checked.report
     );
 }
+
+/// GEN-14, GEN-8: the comma separates comparisons when lookup finds a constant.
+#[test]
+fn comparison_in_a_constant_argument_keeps_value_lookup() {
+    let checked = module(concat!(
+        "const a: i64 = 1\n",
+        "struct Tag<const P: tuple<bool, bool>> { x: i64 }\n",
+        "struct Example { field: Tag<(a<2, 3> -1)> }\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-14, FN-17: lookup can keep the comma inside the reference in a call.
+#[test]
+fn an_applied_reference_is_one_call_operand() {
+    let checked = module(concat!(
+        "const fn pick<A, B>(x: A, y: B) -> A => x\n",
+        "const fn take(x: i64) -> i64 => x\n",
+        "const fn many<T, U>() -> i64 => take(pick<T, U> - 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:38 type/function.value FN-17"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-14, FN-17: choosing a reference preserves both sides of subtraction.
+#[test]
+fn subtraction_checks_both_applied_references() {
+    let checked = module(concat!(
+        "const fn scale<A>(x: A) -> A => x\n",
+        "const fn both<T>() -> i64 => scale<T> - scale<i64>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:30 type/function.value FN-17",
+            "m.hgl:3:41 type/function.value FN-17",
+        ],
+        "{}",
+        checked.report
+    );
+}

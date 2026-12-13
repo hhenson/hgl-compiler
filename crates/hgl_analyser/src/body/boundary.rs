@@ -155,7 +155,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("declare.rs", 6),
     ("imports.rs", 0),
     ("documentation.rs", 1),
-    ("resolve.rs", 37),
+    ("resolve.rs", 36),
     // Slice 3 (#1439).
     ("forms.rs", 1),
     ("phases.rs", 3),
@@ -168,7 +168,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("read/declarations.rs", 9),
     ("read/forms.rs", 8),
     ("read/packs.rs", 6),
-    ("read/scan.rs", 23),
+    ("read/scan.rs", 24),
     ("types.rs", 0),
     ("constant.rs", 48),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).

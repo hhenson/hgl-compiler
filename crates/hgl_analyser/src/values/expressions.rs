@@ -661,7 +661,6 @@ impl<'a> Typer<'a> {
                         .declaration
                         .generic_list
                         .is_some()
-                    && self.env.module.decided(node.owner, node.used) != Some(true)
                     && node.before_less(false);
                 if !rejected_application {
                     self.reject_type_name_value(name.text.as_ref(), at, declared.at);
@@ -683,7 +682,6 @@ impl<'a> Typer<'a> {
                 .declaration
                 .generic_list
                 .is_some()
-                && self.env.module.decided(node.owner, node.used) != Some(true)
                 && node.before_less(true);
             if !applied {
                 let operator = declared.kind == DeclarationKind::Operator;

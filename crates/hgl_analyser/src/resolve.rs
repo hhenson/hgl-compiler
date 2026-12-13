@@ -326,7 +326,7 @@ struct Resolver<'a> {
     bindings: HashMap<TermKey, Binding>,
     /// Statement loops whose domain resolved as the GEN-17 pack form.
     pack_key_loops: HashSet<TermKey>,
-    /// GEN-14 decisions by constructor selection or reference name.
+    /// What each undecided `<…>` run was decided to be, by its `Select`.
     decided: HashMap<TermKey, Option<bool>>,
     /// GEN-14: publish each guard's reports when its occurrence is visited.
     guards: HashMap<TermKey, Guard>,
@@ -1230,8 +1230,6 @@ impl Resolver<'_> {
         };
         let named = match form {
             WrittenForm::Name => Named::Expression,
-            // GEN-14: a complete attached reference also reads as comparisons.
-            WrittenForm::UndecidedName => Named::Reference,
             WrittenForm::NamedType => Named::Type { arguments: false },
             WrittenForm::ConstraintValue => Named::ConstraintValue,
             WrittenForm::Instantiation => Named::Instantiation,
@@ -1240,26 +1238,13 @@ impl Resolver<'_> {
             _ => return,
         };
         let key = self.term_key(term);
-        let binding = self.name_use(WrittenName {
+        self.name_use(WrittenName {
             named,
             path,
             key,
             parent,
             within,
         });
-        // GEN-14: only an attached name resolved to a generic declaration
-        // takes the reference reading of an ambiguous comparison.
-        if named == Named::Reference {
-            let constructor = binding
-                .as_ref()
-                .map(|binding| self.is_generic_type(binding) || self.is_generic_callable(binding));
-            let span = self.body().origin(self.body().term_site(term)).span;
-            self.decisions.push(Decision {
-                at: Location::new(self.file_id, span),
-                constructor,
-            });
-            self.decided.insert(self.term_key(term), constructor);
-        }
     }
 
     /// The name a construct writes for itself: a construction's, a
@@ -1351,7 +1336,13 @@ impl Resolver<'_> {
                     for input in inputs {
                         match input.role {
                             InputRole::Operand(Operand::Callee) => {
-                                self.own_name(input.value, named, parent, within)
+                                // GEN-14: the guard already resolved a reference
+                                // whose angles could also have been comparisons.
+                                match self.publish_guard(input.value.term) {
+                                    Some(None) => return,
+                                    Some(Some(_)) => (),
+                                    None => self.own_name(input.value, named, parent, within),
+                                }
                             }
                             _ => self.argument(input, within),
                         }
@@ -1731,8 +1722,7 @@ impl Resolver<'_> {
             Some(true)
         } else {
             binding
-                .as_ref()
-                .map(|binding| self.is_generic_type(binding) || self.is_generic_callable(binding))
+                .map(|binding| self.is_generic_type(&binding) || self.is_generic_callable(&binding))
         };
         let decision = Decision {
             at: Location::new(self.file_id, body.origin(run).span),

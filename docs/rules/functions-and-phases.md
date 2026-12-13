@@ -255,7 +255,7 @@ transpiler: partial
 
 parser: done
 
-- Function types in parameter positions parse fixed inputs and the pack syntax, a result type and the optional `const fn` phase. Explicit generic function references are read as arguments, including a braced configuration entry (EXPR-10), and in expressions (FN-17d). A complete comparison reading retains the name for GEN-14 lookup.
+- Function types in parameter positions parse fixed inputs and the pack syntax, a result type and the optional `const fn` phase. Explicit generic function references are read as arguments, including a braced configuration entry (EXPR-10), and in expressions (FN-17d). When comparisons also parse, GEN-14 lookup selects a complete expression with its own operators and argument boundaries.
 
 analyser: partial
 

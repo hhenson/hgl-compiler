@@ -736,21 +736,19 @@ impl Parser<'_> {
             // FN-17d, GEN-14: keep a complete comparison reading when
             // both parse. The analyser can then resolve the leading name.
             if self.adjacent_at(after) {
-                match self.choose(Choice::Reference, Self::probe_reference) {
-                    Verdict::Yes => {
-                        self.start(FunctionReference);
-                        self.name();
-                        self.generic_args();
-                        self.finish();
-                        return;
+                let verdict = self.choose(Choice::Reference, Self::probe_reference);
+                if verdict != Verdict::No {
+                    let start = self.position;
+                    let mark = self.mark();
+                    self.name();
+                    self.generic_args();
+                    if verdict == Verdict::Both {
+                        self.undecided(start);
+                        self.wrap(mark, UndecidedReference);
+                    } else {
+                        self.wrap(mark, FunctionReference);
                     }
-                    Verdict::Both => {
-                        self.start(UndecidedName);
-                        self.name();
-                        self.finish();
-                        return;
-                    }
-                    Verdict::No => {}
+                    return;
                 }
             }
         }
@@ -789,9 +787,25 @@ impl Parser<'_> {
         if shape.commas.len() == shape.count || shape.count > 1 && !self.context.comma_list {
             return Verdict::Yes;
         }
+        // GEN-14, EXPR-1: in a comparison the closing angle needs a
+        // right operand. Keep the smallest complete suffix shared by
+        // both readings. In particular, subtraction becomes negation.
+        if self.at(Minus) {
+            self.bump();
+            self.operator_config();
+            self.binary_expr(ADDITIVE + 1);
+        } else if matches!(self.current(), LBracket | Dot) {
+            let mark = self.mark();
+            self.postfix_tail(mark, false);
+        }
+        let through = self.position;
+        if through == end || self.errors != errors {
+            return Verdict::Yes;
+        }
         self.rollback(&snapshot);
         self.no_generic_at = Some(start);
-        for comma in shape.commas {
+        self.comparison_end = Some(through);
+        for &comma in &shape.commas {
             self.expression();
             if self.position != comma || self.errors != errors {
                 return Verdict::Yes;
@@ -799,7 +813,8 @@ impl Parser<'_> {
             self.bump();
         }
         self.expression();
-        if self.errors == errors && self.position >= end {
+        if self.errors == errors && self.position == through {
+            self.retain_comparison(&snapshot, end, !shape.commas.is_empty());
             Verdict::Both
         } else {
             Verdict::Yes
@@ -910,7 +925,7 @@ impl Parser<'_> {
         let comparisons = self.position == end && !self.errors_between(first_report, end);
         match (attached, comparisons) {
             (true, true) => {
-                self.retain_comparison(&snapshot, !shape.commas.is_empty());
+                self.retain_comparison(&snapshot, end, !shape.commas.is_empty());
                 Verdict::Both
             }
             (false, true) => Verdict::No,

@@ -71,7 +71,7 @@ impl Lower<'_> {
         use SyntaxKind as K;
         match node.kind() {
             K::Literal => self.literal(node),
-            K::NameExpr | K::UndecidedName => self.name(node),
+            K::NameExpr => self.name(node),
             K::ImpliedMember => self.implied_member(node),
             K::ParenExpr | K::ConstraintParen => self.group(node),
             K::TupleExpr => self.aggregate(node, Aggregate::Product),
@@ -88,7 +88,7 @@ impl Lower<'_> {
             K::RangeExpr => self.range(node),
             K::TypedConstructor | K::DeltaConstructor | K::TypeCall => self.construction(node),
             K::UndecidedConstructor => self.construction(node),
-            K::FunctionReference => self.function_reference(node),
+            K::FunctionReference | K::UndecidedReference => self.function_reference(node),
             K::TypeOfExpr => self.type_query(node),
             K::FnExpr => self.lambda(node),
             K::IfExpr => self.conditional(node),
@@ -513,6 +513,9 @@ impl Lower<'_> {
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
         let callee = self.written_callee(node, &mut kids);
+        if node.kind() == SyntaxKind::UndecidedReference {
+            self.angles.guards.insert(node.span(), callee);
+        }
         let mut inputs = vec![operand(Operand::Callee, ReadMode::Value, callee)];
         if let Some(generics) = kids.kind(SyntaxKind::GenericArgs) {
             inputs.extend(self.generic_arguments(&generics));

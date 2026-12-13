@@ -577,18 +577,15 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
             .any(|name| name.name == "missing")
     );
 
-    // GEN-14: each decision by location has a selection or name site.
+    // GEN-14: each decision by location has a selection site.
     assert_eq!(module.decisions.len(), module.decided.len());
     for decision in &module.decisions {
         let found = module.decided.iter().find(|(key, constructor)| {
             let body = &built.store.owners[key.owner().index()];
-            let site = match body.term(key.term()) {
-                Term::Select { arms, .. } => arms[0].at,
-                _ if body.origin(body.term_site(key.term())).form == WrittenForm::UndecidedName => {
-                    body.term_site(key.term())
-                }
-                _ => return false,
+            let Term::Select { arms, .. } = body.term(key.term()) else {
+                return false;
             };
+            let site = arms[0].at;
             Location::new(files[0].file, body.origin(site).span) == decision.at
                 && **constructor == decision.constructor
                 && module.decided(
@@ -610,7 +607,10 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
         .iter()
         .filter(|decision| {
             let span = decision.at.span;
-            matches!(&text[span.start as usize..span.end as usize], "same" | "a")
+            matches!(
+                &text[span.start as usize..span.end as usize],
+                "same<T>" | "a<b>"
+            )
         })
         .map(|decision| decision.constructor)
         .collect();

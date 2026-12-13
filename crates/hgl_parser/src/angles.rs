@@ -101,9 +101,20 @@ impl Comparisons {
             .filter(|child| child.as_node().is_some())
             .count()
             > 1;
+        // GEN-14: the trial for a reference extends through the
+        // operand after its closing angle. Skip that suffix when
+        // joining operators, but still insert pending left operands.
+        let through = run.text_range().start() + fragment.text_len();
         let mut slot = run.clone();
         while let Some(parent) = slot.parent() {
             let left = parent.kind() != K::UnaryExpr && parent.first_child()? == slot;
+            if left && slot.text_range().end() < through {
+                if parent.text_range().end() > through {
+                    return None;
+                }
+                slot = parent;
+                continue;
+            }
             let tier = match parent.kind() {
                 K::BinaryExpr => precedence(&parent)?,
                 K::UnaryExpr => u8::MAX,

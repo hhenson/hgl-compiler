@@ -292,7 +292,7 @@ analyser: partial
 
 parser: done
 
-- `<` after a name read as generic arguments or comparison. When both parse, retain both subtrees through the enclosing operators and comma list (EXPR-1, EXPR-2). A nested comma can end an arrow (FN-10) or distinguish a set from a block (EXPR-9, CTRL-10). Delta labels and additive-only operands constrain the trial (TYPE-16, EXPR-16, GEN-3).
+- `<` after a name read as generic arguments or comparison. For calls and references (FN-17), retain both possible subtrees through the enclosing operators and comma list (EXPR-1, EXPR-2). A nested comma can end an arrow (FN-10) or distinguish a set from a block (EXPR-9, CTRL-10). Delta labels and additive-only operands constrain the trial (TYPE-16, EXPR-16, GEN-3).
 - A spaced `<` after a name can compare inside a generic argument (LEX-27). A bare `>` closes the current list, and parentheses admit a greater-than comparison (GEN-14c). An explicit reference must leave a closer for each enclosing list (LEX-8, GEN-14c). Each angle list isolates its runs from restrictions outside the list. Comparison trials distinguish a comma list from a single expression at the same source range.
 
 analyser: done

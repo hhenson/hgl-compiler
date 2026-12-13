@@ -303,9 +303,9 @@ define_syntax_kinds! {
         /// `a<b>(c)`. The parser guesses the constructor and the
         /// analyser confirms it (GEN-14).
         UndecidedConstructor,
-        /// The name in a comparison that could open a generic reference
+        /// A reference whose angles can also be comparisons,
         /// such as `scale<T> - 1`. Its binding decides (GEN-14).
-        UndecidedName,
+        UndecidedReference,
         /// A callable with explicit generic arguments, given to a parameter (FN-17).
         FunctionReference,
         /// `delta<list<f64>>(added: values)`

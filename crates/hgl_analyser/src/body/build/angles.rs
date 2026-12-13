@@ -61,8 +61,10 @@ impl<'a> Angles<'a> {
     }
 
     fn add(&mut self, node: &SyntaxNode) {
-        if node.kind() == SyntaxKind::UndecidedConstructor
-            && !self.pending.contains(&node.span())
+        if matches!(
+            node.kind(),
+            SyntaxKind::UndecidedConstructor | SyntaxKind::UndecidedReference
+        ) && !self.pending.contains(&node.span())
             && let Some(fork) = self.trials.fork(node)
         {
             self.active = true;
@@ -205,7 +207,10 @@ impl Lower<'_> {
                 continue;
             };
             let shared = shared.next().unwrap();
-            if node.kind() == SyntaxKind::UndecidedConstructor {
+            if matches!(
+                node.kind(),
+                SyntaxKind::UndecidedConstructor | SyntaxKind::UndecidedReference
+            ) {
                 runs.push(node.clone());
             }
             let at = if let Some(id) = shared {
