@@ -218,8 +218,70 @@ fn early(open: bool, value: i64) -> i64 {
     return v * 2
 }
 
+# UNIT-10, UNIT-12, CTRL-5, CTRL-14 (#1506): the branch local is resolved
+# before the enclosing `let` enters scope, so both bindings keep distinct
+# identities in the generated selection child.
+fn early_reused(open: bool, a: i64, b: i64) -> i64 {
+    let answer = if open {
+        return a
+    } else {
+        let answer = b + 1
+        answer
+    }
+    return answer
+}
+
+# UNIT-10, UNIT-12, CTRL-5, CTRL-14 (#1506): a nested selection captures
+# the branch local without colliding with or self-initializing the outer
+# binding of the same source spelling.
+fn early_nested_reused(open: bool, inner: bool, a: i64, b: i64, c: i64) -> i64 {
+    let answer = if open {
+        return a
+    } else {
+        let answer = b + 1
+        if inner {
+            return c
+        }
+        answer
+    }
+    return answer
+}
+
+# UNIT-10, UNIT-12, CTRL-5, CTRL-14 (#1506): an ordinary `var` branch local
+# carried into a nested continuation keeps its own identity beside the
+# enclosing connection `var` of the same name.
+fn early_ordinary_var_reused(open: bool, inner: bool, a: i64, b: i64) -> i64 {
+    var answer = if open {
+        return a
+    } else {
+        var answer = 1
+        if inner {
+            return b
+        }
+        answer = answer + 2
+        b + answer
+    }
+    answer = answer + 10
+    return answer
+}
+
 test a_let_of_a_returning_if_returns_or_goes_on {
     assert eval early(open: [true, false, _, true], value: [1, 2, 3, 4]) == [1, 14, 16, 4]
+    assert eval early_reused(open: [true, false, _, true], a: [1, 2, 3, 4], b: [10, 20, 30, 40]) ==
+        [1, 21, 31, 4]
+    assert eval early_nested_reused(
+        open: [true, false, false, true],
+        inner: [false, true, false, false],
+        a: [1, 2, 3, 4],
+        b: [10, 20, 30, 40],
+        c: [100, 200, 300, 400],
+    ) == [1, 200, 31, 4]
+    assert eval early_ordinary_var_reused(
+        open: [true, false, false, true],
+        inner: [false, true, false, false],
+        a: [1, 2, 3, 4],
+        b: [10, 20, 30, 40],
+    ) == [1, 20, 43, 4]
 }
 
 # CTRL-6: a `switch` with no `default` runs the case each value has.

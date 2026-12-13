@@ -1496,7 +1496,13 @@ fn analysis_finishes_before_syntax_is_attached() {
     for text in [GOLDENS[1].1, GOLDENS[5].1] {
         let files = parsed_alone(text);
         let built = build(&files);
-        let mut program = crate::analyse_store(&built.store, &[&[]], &mut Diagnostics::new(), true);
+        let mut program = crate::analyse_store(
+            &built.store,
+            &[&[]],
+            &[false],
+            &mut Diagnostics::new(),
+            true,
+        );
         assert!(Arc::ptr_eq(&program.body_tree, &built.store));
         let module = &program.modules[0];
         assert!(!module.files[0].syntax.attached());
@@ -2205,4 +2211,72 @@ fn a_missing_enum_number_does_not_hide_the_next_value() {
     };
     let values: Vec<_> = read.members.iter().map(|member| member.value).collect();
     assert_eq!(values, [Some(0), Some(1), Some(2)]);
+}
+
+/// LEX-17, UNIT-6: a local binding whose type closes with a glued `>=`
+/// recovers its initializer boundary on `Term::Bind` instead of placing the
+/// RHS in a `Recovered` gap after the binding (#1481).
+#[test]
+fn a_local_with_glued_type_close_keeps_its_initializer_on_the_binder() {
+    let body = store(concat!(
+        "module m\n",
+        "const fn f() {\n",
+        "    let xs: list<i64>=xs\n",
+        "    var ys: Box<i64>=ys\n",
+        "    let unclosed: list<list<i64>=unclosed\n",
+        "    let missing: list<i64>=\n",
+        "    var plain: list<i64>\n",
+        "    let broken: rolling_window<i64, a >=\n",
+        "}\n",
+    ));
+    let owner = &body.owners[0];
+    let root = owner.root(super::Slot::Body).expect("body root");
+    let Term::Region { steps, tail: None } = owner.term(root.term) else {
+        panic!("expected a block region without a tail");
+    };
+    assert_eq!(steps.len(), 6);
+
+    // The first three bindings each lower directly to `Term::Bind` (no
+    // `Recovered` wrapper) with both annotation and lexical RHS default.
+    for (index, expected) in [(0, "xs"), (1, "ys"), (2, "unclosed")] {
+        let step = steps[index];
+        assert_ne!(owner.origin(step.at).form, WrittenForm::Recovered);
+        let Term::Bind { binder } = owner.term(step.term) else {
+            panic!("step {index} should lower directly to Term::Bind");
+        };
+        assert!(binder.annotation.is_some());
+        let init = binder.default.expect("glued initializer recovered");
+        let Term::Ref(super::terms::NameKey::Lexical(path)) = owner.term(init.term) else {
+            panic!("step {index} initializer should be a lexical ref");
+        };
+        assert_eq!(path.len(), 1);
+        assert_eq!(&*path[0].text, expected);
+    }
+
+    // `let missing: list<i64>=` recovers a `Missing` initializer gap, matching
+    // `let missing: list<i64> =`.
+    let Term::Bind { binder } = owner.term(steps[3].term) else {
+        panic!("step 3 should lower directly to Term::Bind");
+    };
+    let missing_init = binder.default.expect("missing initializer after `>=`");
+    assert_eq!(owner.origin(missing_init.at).form, WrittenForm::Missing);
+    assert!(matches!(
+        owner.term(missing_init.term),
+        Term::Gap { surviving } if surviving.is_empty()
+    ));
+
+    // `var plain: list<i64>` has no `=` and no glued `>=`, so no initializer.
+    let Term::Bind { binder } = owner.term(steps[4].term) else {
+        panic!("step 4 should lower directly to Term::Bind");
+    };
+    assert!(binder.annotation.is_some());
+    assert!(binder.default.is_none());
+
+    // `let broken: rolling_window<i64, a >=` ends with a `BinaryExpr`'s `>=`,
+    // not a closing angle token, so it does not fabricate an initializer.
+    let Term::Bind { binder } = owner.term(steps[5].term) else {
+        panic!("step 5 should lower directly to Term::Bind");
+    };
+    assert!(binder.annotation.is_some());
+    assert!(binder.default.is_none());
 }

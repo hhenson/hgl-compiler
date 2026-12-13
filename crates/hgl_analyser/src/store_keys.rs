@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
+use crate::body::OwnerId;
 use crate::hir::{Argument as CallArgument, Body, Callee, Expr, ExprKind, walk_statements};
 use crate::program::Program;
 use crate::types::{Argument, Type};
@@ -34,7 +35,7 @@ pub(crate) struct KeyUses(Vec<KeyUse>);
 impl KeyUses {
     pub(crate) fn in_instance(&mut self, program: &Program, body: &Body, made_at: Location) {
         crate::values::walk_body_calls(body, &mut |expression| {
-            if let Some(found) = key_use(program, expression, Some(made_at)) {
+            if let Some(found) = key_use(program, None, expression, Some(made_at)) {
                 self.0.push(found);
             }
         });
@@ -55,14 +56,21 @@ pub(crate) fn key_types(
             file_order.insert(file.file, (module_index, file_index));
         }
         let bodies = module
-            .bodies
+            .declarations
             .iter()
-            .flatten()
-            .chain(module.test_bodies.iter().flatten())
-            .chain(&module.store_body);
-        for body in bodies {
+            .zip(&module.bodies)
+            .filter_map(|(declaration, body)| body.as_ref().map(|body| (declaration.owner, body)))
+            .chain(
+                module
+                    .tests
+                    .iter()
+                    .zip(&module.test_bodies)
+                    .filter_map(|(test, body)| body.as_ref().map(|body| (Some(test.owner), body))),
+            )
+            .chain(module.store_body.as_ref().map(|body| (None, body)));
+        for (owner, body) in bodies {
             walk_statements(&body.statements, &mut |expression| {
-                if let Some(found) = key_use(program, expression, None) {
+                if let Some(found) = key_use(program, owner, expression, None) {
                     uses.push(found);
                 }
             });
@@ -161,7 +169,7 @@ impl Program {
     /// key of an operation, or an argument that hands a helper with the
     /// store a key its cycle changes, in the declaration or an instance.
     pub fn store_key_at_execution(&self, key: &Expr) -> bool {
-        self.runtime_store_keys.contains(&key.at)
+        self.is_runtime_store_key(key.at)
     }
 
     /// A key the source checker can fix without evaluating value code.
@@ -189,7 +197,14 @@ impl Program {
             return None;
         }
         let unit = &self.modules[module];
-        if !store_operation(&unit.declarations[declaration].name) {
+        let declared = &unit.declarations[declaration];
+        // CAP-6, CRUN-8: Core's recorder writes through a private function.
+        // Only operators can be deferred, so deferred_key needs no such case.
+        let private_put = declared.name == "_store_put"
+            && declared.kind == crate::DeclarationKind::NativeFunction(crate::Role::Value)
+            && !declared.exported
+            && !declared.test_only;
+        if !private_put && !store_operation(&declared.name) {
             return None;
         }
         let crate::types::Detail::Callable(signature) = unit.details.get(declaration)? else {
@@ -241,7 +256,12 @@ fn store_operation(name: &str) -> bool {
 }
 
 /// The native get or put's known key, exact payload type and source place.
-fn key_use(program: &Program, expression: &Expr, made_at: Option<Location>) -> Option<KeyUse> {
+fn key_use(
+    program: &Program,
+    owner: Option<OwnerId>,
+    expression: &Expr,
+    made_at: Option<Location>,
+) -> Option<KeyUse> {
     let ExprKind::Call {
         callee, arguments, ..
     } = &expression.kind
@@ -249,7 +269,7 @@ fn key_use(program: &Program, expression: &Expr, made_at: Option<Location>) -> O
         return None;
     };
     let key = program.store_key_argument(callee, arguments)?;
-    // `V`: the candidate's one generic parameter, as the call gives it.
+    // `V`: the operation's one generic parameter, as the call gives it.
     let ty = match callee {
         Callee::Function { generics, .. } | Callee::Candidate { generics, .. } => {
             match generics.first()? {
@@ -267,7 +287,7 @@ fn key_use(program: &Program, expression: &Expr, made_at: Option<Location>) -> O
         return None;
     }
     Some(KeyUse {
-        key: crate::const_inputs::known_store_key(program, key)?,
+        key: crate::const_inputs::known_store_key_in(program, owner, key)?,
         ty,
         at: expression.at,
         made_at,

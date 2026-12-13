@@ -211,7 +211,7 @@ export enum Choice {
 #[test]
 fn declaration_fixture_preserves_interfaces_and_comment_structure() {
     let model: Value = serde_json::from_slice(&document(&[&fixture("doc")])).unwrap();
-    assert_eq!(model["schemaVersion"], 1);
+    assert_eq!(model["schemaVersion"], 2);
     let api = module(&model, "examples.apidoc");
     assert_eq!(
         api["parts"][0]["documentation"]["summary"],
@@ -755,4 +755,338 @@ fn test_local_declarations_are_not_part_of_an_operators_public_interface() {
             "demo.test_local_declarations::local_calendar::Closed",
         ]
     );
+}
+
+/// ERR-16, SDOC-1, SDOC-9 and SDOC-10: a module's or application's error codes
+/// are omitted from the default exported interface and published with
+/// `--private` along with their source part, attached comments and runnable
+/// examples. Selectors with embedded `::` match bare and qualified forms while
+/// rejecting trailing suffixes (TST-14).
+#[test]
+fn error_codes_preserve_comments_parts_and_examples() {
+    let root = scratch("documentation-error-codes");
+    write(
+        &root,
+        "orders.hgl",
+        r#"module examples.orders
+
+export const fn whole_lots(quantity: i64) -> result<i64, error> {
+    if quantity % 100 != 0 {
+        return err(error(message: "quantity must be whole lots", code: "order.lot"))
+    }
+    return ok(quantity // 100)
+}
+"#,
+    );
+    write(
+        &root,
+        "codes.hgl",
+        r#"module examples.orders part codes
+
+errors {
+    /** The quantity is not a whole number of lots.
+
+    Notes:
+        Raised by `whole_lots`.
+    Examples:
+        ~~~hgl
+        assert is_err(whole_lots(250))
+        ~~~
+    */
+    "order.lot",
+    "order.refused",
+    /** A code containing a separator.
+
+    Examples:
+        ~~~hgl
+        assert true
+        ~~~
+    */
+    "desk::lot",
+}
+"#,
+    );
+    write(&root, "plain.hgl", "module examples.plain\n");
+    write(
+        &root,
+        "app.hgl",
+        r#"application examples.app
+
+errors {
+    /** Application refusal. */
+    "app.failed",
+}
+
+fn entry() -> i64 => 1
+
+run entry()
+"#,
+    );
+
+    let root_arg = argument(&root);
+
+    // SDOC-10, ERR-16: error codes are not exported, so default output omits
+    // them for both modules and applications.
+    let public: Value = serde_json::from_slice(&document(&[&root_arg])).unwrap();
+    assert_eq!(public["schemaVersion"], 2);
+    assert!(
+        module(&public, "examples.orders")
+            .get("errorCodes")
+            .is_none()
+    );
+    assert!(module(&public, "examples.app").get("errorCodes").is_none());
+    assert!(
+        module(&public, "examples.plain")
+            .get("errorCodes")
+            .is_none()
+    );
+
+    // `--private` publishes module and application error codes under schema v2.
+    let private: Value = serde_json::from_slice(&document(&[&root_arg, "--private"])).unwrap();
+    assert_eq!(private["schemaVersion"], 2);
+
+    let orders = module(&private, "examples.orders");
+    let codes = orders["errorCodes"].as_array().unwrap();
+    assert_eq!(codes.len(), 3);
+    assert_eq!(codes[0]["code"], "order.lot");
+    assert_eq!(
+        codes[0]["source"],
+        json!({
+            "module": "examples.orders",
+            "part": "codes",
+            "file": "codes.hgl",
+            "line": 13,
+            "column": 5
+        })
+    );
+    assert_eq!(
+        codes[0]["documentation"]["summary"],
+        "The quantity is not a whole number of lots."
+    );
+    assert_eq!(
+        codes[0]["documentation"]["sections"],
+        json!([
+            {"heading": "Notes:", "recognized": true, "text": "Raised by `whole_lots`.", "entries": []},
+            {"heading": "Examples:", "recognized": true, "text": "~~~hgl\nassert is_err(whole_lots(250))\n~~~", "entries": []}
+        ])
+    );
+    assert_eq!(
+        codes[0]["documentation"]["examples"],
+        json!([{"code": "assert is_err(whole_lots(250))\n", "position": 1, "runnable": true}])
+    );
+    assert_eq!(codes[1]["code"], "order.refused");
+    assert_eq!(codes[1]["source"]["line"], 14);
+    assert!(codes[1]["documentation"].is_null());
+    assert_eq!(codes[2]["code"], "desk::lot");
+
+    // Modules without an `errors` block omit `errorCodes` (schemaVersion 2).
+    let plain = module(&private, "examples.plain");
+    assert!(plain.get("errorCodes").is_none());
+
+    // UNIT-14, ERR-16: an application publishes its error codes with `--private`.
+    let app = module(&private, "examples.app");
+    let app_codes = app["errorCodes"].as_array().unwrap();
+    assert_eq!(app_codes.len(), 1);
+    assert_eq!(app_codes[0]["code"], "app.failed");
+    assert_eq!(
+        app_codes[0]["documentation"]["summary"],
+        "Application refusal."
+    );
+
+    // SDOC-9, TST-14: qualified and bare selectors match runnable examples on
+    // error codes, including codes containing `::`, while a trailing fragment
+    // is rejected as an unknown selector.
+    for (selector, expected) in [
+        (
+            "examples.orders::[error order.lot]#example-1",
+            "examples.orders::[error order.lot]#example-1",
+        ),
+        (
+            "[error desk::lot]#example-1",
+            "examples.orders::[error desk::lot]#example-1",
+        ),
+        (
+            "examples.orders::[error desk::lot]#example-1",
+            "examples.orders::[error desk::lot]#example-1",
+        ),
+    ] {
+        let listed = hgl(&["test", &root_arg, "--test", selector]);
+        assert_eq!(listed.status.code(), Some(2), "{}", text(&listed.stderr));
+        assert!(
+            text(&listed.stdout).contains(&format!("not run  executable  {expected}\n")),
+            "selector={selector}: {}",
+            text(&listed.stdout)
+        );
+    }
+
+    let suffix = hgl(&["test", &root_arg, "--test", "lot]#example-1"]);
+    assert_eq!(suffix.status.code(), Some(1), "{}", text(&suffix.stdout));
+    assert!(
+        text(&suffix.stderr).contains("no test is named `lot]#example-1`"),
+        "{}",
+        text(&suffix.stderr)
+    );
+}
+
+/// SDOC-2, SDOC-3 and SDOC-9: colon-ended text beside the opening `/**`
+/// delimiter stays in `summary`, while headings on their own lines form
+/// sections and opening-line `Examples:` fences stay non-runnable.
+#[test]
+fn colon_ended_opening_line_stays_in_summary_and_later_headings_keep_sections() {
+    let extraction_source = include_str!("fixtures/doc_extraction.hgl");
+    let root = scratch("documentation-opening-colon");
+    let extraction = write(&root, "extraction.hgl", extraction_source);
+    let extraction_model: Value = serde_json::from_slice(&document(&[&extraction])).unwrap();
+    let prose_example = &declaration(
+        module(&extraction_model, "extraction_check"),
+        "prose_example",
+    )["documentation"];
+    assert_eq!(
+        prose_example["summary"],
+        "Examples:\n    ~~~hgl\n    assert false\n    ~~~"
+    );
+    assert_eq!(
+        prose_example["sections"],
+        json!([{
+            "heading": "Notes:",
+            "recognized": true,
+            "text": "The same-line heading remains prose in the model.",
+            "entries": []
+        }])
+    );
+    assert!(
+        prose_example["examples"].is_null(),
+        "{}",
+        prose_example["examples"]
+    );
+
+    let source = write(
+        &root,
+        "opening.hgl",
+        r#"module opening
+
+/** Notes:
+    Recognized spelling on the opening line.
+Rules:
+    Genuine later section.
+*/
+export const recognized_lead: i64 = 1
+
+/** Custom phrase:
+    Custom colon-ended opening summary.
+
+Own custom:
+    Indented body under an own-line custom heading.
+Notes:
+    Later recognized section.
+*/
+export const custom_lead: i64 = 2
+
+/** Examples:
+    ~~~hgl
+    assert false
+    ~~~
+*/
+export const opening_examples_fence: i64 = 3
+
+/**
+Own custom:
+    Indented body.
+Examples:
+    ~~~hgl
+    assert true
+    ~~~
+*/
+export const own_line_controls: i64 = 4
+"#,
+    );
+    let model: Value = serde_json::from_slice(&document(&[&source])).unwrap();
+    let opening = module(&model, "opening");
+
+    let recognized_lead = &declaration(opening, "recognized_lead")["documentation"];
+    assert_eq!(
+        recognized_lead["summary"],
+        "Notes:\n    Recognized spelling on the opening line."
+    );
+    assert_eq!(
+        recognized_lead["sections"],
+        json!([{
+            "heading": "Rules:",
+            "recognized": true,
+            "text": "Genuine later section.",
+            "entries": []
+        }])
+    );
+
+    let custom_lead = &declaration(opening, "custom_lead")["documentation"];
+    assert_eq!(
+        custom_lead["summary"],
+        "Custom phrase:\n    Custom colon-ended opening summary."
+    );
+    assert_eq!(
+        custom_lead["sections"],
+        json!([
+            {
+                "heading": "Own custom:",
+                "recognized": false,
+                "text": "Indented body under an own-line custom heading.",
+                "entries": []
+            },
+            {
+                "heading": "Notes:",
+                "recognized": true,
+                "text": "Later recognized section.",
+                "entries": []
+            }
+        ])
+    );
+
+    let opening_examples = &declaration(opening, "opening_examples_fence")["documentation"];
+    assert_eq!(opening_examples["summary"], "Examples:");
+    assert_eq!(
+        opening_examples["sections"],
+        json!([{
+            "heading": null,
+            "recognized": false,
+            "text": "~~~hgl\nassert false\n~~~",
+            "entries": []
+        }])
+    );
+    assert_eq!(
+        opening_examples["examples"],
+        json!([{"code": "assert false\n", "position": null, "runnable": false}])
+    );
+
+    let controls = &declaration(opening, "own_line_controls")["documentation"];
+    assert_eq!(controls["summary"], "");
+    assert_eq!(
+        controls["sections"],
+        json!([
+            {
+                "heading": "Own custom:",
+                "recognized": false,
+                "text": "Indented body.",
+                "entries": []
+            },
+            {
+                "heading": "Examples:",
+                "recognized": true,
+                "text": "~~~hgl\nassert true\n~~~",
+                "entries": []
+            }
+        ])
+    );
+    assert_eq!(
+        controls["examples"],
+        json!([{"code": "assert true\n", "position": 1, "runnable": true}])
+    );
+
+    let listed = hgl(&["test", &source]);
+    assert_eq!(listed.status.code(), Some(2), "{}", text(&listed.stderr));
+    let listing = text(&listed.stdout);
+    assert!(
+        listing.contains("not run  executable  opening::own_line_controls#example-1\n"),
+        "{listing}"
+    );
+    assert!(!listing.contains("opening_examples_fence"), "{listing}");
 }

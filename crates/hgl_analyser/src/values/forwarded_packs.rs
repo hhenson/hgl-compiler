@@ -44,7 +44,7 @@ pub(crate) fn defer_pack_branch_reports(
             .items
             .iter()
             .flat_map(|&owner| super::pack_key_branches(store, owner))
-            .map(|branch| store.origin(branch).span)
+            .map(|branch| (store.origin(branch).span, branch))
             .collect();
         if !found.is_empty() {
             branches.insert(file.file, found);
@@ -66,15 +66,12 @@ pub(crate) fn defer_pack_branch_reports(
         let branch = branches.get(&at.file).and_then(|branches| {
             branches
                 .iter()
-                .filter(|span| span.start <= at.span.start && at.span.end <= span.end)
-                .min_by_key(|span| span.end - span.start)
+                .filter(|(span, _)| span.start <= at.span.start && at.span.end <= span.end)
+                .min_by_key(|(span, _)| span.end - span.start)
+                .map(|&(_, site)| site)
         });
-        if let Some(branch) = branch {
-            program
-                .pack_branch_reports
-                .entry(Location::new(at.file, *branch))
-                .or_default()
-                .push(report);
+        if let Some(site) = branch {
+            program.record_pack_branch_report(site, report);
         } else {
             diagnostics.emit(report);
         }
@@ -119,7 +116,11 @@ impl<'a> Typer<'a> {
                 .then(|| Location::new(file, arm.span()))
             }),
         );
-        if let Some(reports) = self.env.program.pack_branch_reports.get(&branch.at()) {
+        if let Some(reports) = self
+            .env
+            .program
+            .pack_branch_reports_of(branch.owner, branch.used)
+        {
             for report in reports {
                 self.results.diagnostics.emit(report.clone());
             }
@@ -1914,7 +1915,7 @@ mod tests {
     /// value. Only the latter is subject to the pack value check.
     #[test]
     fn pack_entry_references_keep_their_input_mode() {
-        use crate::body::{OwnerId, Slot, Term};
+        use crate::body::{OwnerId, Slot};
 
         let tree = crate::body::tests::store(
             "module m\nconst fn f<...Ts>(xs: ...Ts) -> i64 =>\n\
@@ -1928,7 +1929,7 @@ mod tests {
         };
         let modes: Vec<_> = root
             .operations()
-            .filter(|node| matches!(node.term(), Term::Ref(_)) && node.text() == "Ts")
+            .filter(|node| node.bare_name() == Some("Ts"))
             .map(|node| node.type_input())
             .collect();
         assert_eq!(modes, [false, true, false]);

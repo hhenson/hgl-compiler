@@ -6,7 +6,7 @@ use hgl_lower::each::{Each, Over};
 use hgl_lower::selection::Step;
 
 use super::Emitter;
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::Role;
 use super::statements::Scope;
 use super::values::INDENT;
@@ -31,7 +31,7 @@ impl Emitter<'_> {
             let indent = INDENT.repeat(depth);
             let header = match over {
                 Over::Range { lower, upper } => {
-                    let name = identifier(&scope.body.locals[names[0]].name);
+                    let name = scope.local(names[0]);
                     emitter.range_header(scope, &lower, &upper, &name)
                 }
                 Over::Values(sequence) => {
@@ -104,7 +104,7 @@ impl Emitter<'_> {
                     format!("::{}::element_port({held}, {position})", runtime::NAMESPACE)
                 }))
             };
-        let name = identifier(&scope.body.locals[item].name);
+        let name = scope.local(item);
         let role = self.role(item);
         if let Some(context) = self.temporal.as_mut() {
             context.roles[item] = Role::Connection;

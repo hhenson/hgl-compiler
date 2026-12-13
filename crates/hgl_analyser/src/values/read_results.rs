@@ -6,6 +6,7 @@ use std::sync::Arc;
 use hgl_diagnostics::{Code, Diagnostics, Location};
 
 use super::{ResolvedWritten, Selecting, candidates::InstanceResultRead};
+use crate::body::TermKey;
 use crate::program::DirectAnonymous;
 use crate::types::Type;
 
@@ -24,11 +25,11 @@ pub(super) struct Results<'a> {
     /// Resolved types to write back to the module's written table (TYPE-18).
     pub(super) resolved_written: Option<&'a RefCell<ResolvedWritten>>,
     /// Inferred brace keys that need a concrete generic argument.
-    pub(super) inferred_key_exprs: Option<&'a RefCell<Vec<Location>>>,
+    pub(super) inferred_keys: Option<&'a RefCell<Vec<TermKey>>>,
     /// Directly invoked anonymous bodies for cycle checking (UNIT-8).
     pub(super) direct_anonymous: Option<&'a RefCell<Vec<DirectAnonymous>>>,
     /// Names seen during the lexical default audit (UNIT-7).
-    pub(super) default_name_visits: Option<Vec<Location>>,
+    pub(super) default_name_visits: Option<Vec<TermKey>>,
     /// Observed classifications of keys during a capability capture check.
     pub(super) capture_key_reads: Option<Vec<(Location, bool)>>,
     /// Whether a list size needs the concrete graph body (TYPE-10).
@@ -104,7 +105,7 @@ impl<'a> Results<'a> {
             generic_field_loop: None,
             deferred_type_fit: None,
             resolved_written: None,
-            inferred_key_exprs: None,
+            inferred_keys: None,
             direct_anonymous: None,
             default_name_visits: None,
             capture_key_reads: None,
@@ -132,7 +133,7 @@ impl<'a> Results<'a> {
                 self.generic_field_loop.is_some(),
                 self.deferred_type_fit.is_some(),
                 self.resolved_written.is_some(),
-                self.inferred_key_exprs.is_some(),
+                self.inferred_keys.is_some(),
                 self.direct_anonymous.is_some(),
                 self.default_name_visits.is_some(),
                 self.capture_key_reads.is_some(),
@@ -214,7 +215,7 @@ impl<'a> Results<'a> {
                 self.resolved_written.unwrap().borrow_mut().pop();
             }
             Change::InferredKey => {
-                self.inferred_key_exprs.unwrap().borrow_mut().pop();
+                self.inferred_keys.unwrap().borrow_mut().pop();
             }
             Change::DirectAnonymous => {
                 self.direct_anonymous.unwrap().borrow_mut().pop();
@@ -306,9 +307,9 @@ impl<'a> Results<'a> {
     }
 
     /// Records an inferred key that needs a check in an instance.
-    pub(super) fn record_inferred_key(&mut self, at: Location) {
-        if let Some(target) = self.inferred_key_exprs {
-            target.borrow_mut().push(at);
+    pub(super) fn record_inferred_key(&mut self, key: TermKey) {
+        if let Some(target) = self.inferred_keys {
+            target.borrow_mut().push(key);
             self.changes.get_mut().push(Change::InferredKey);
         }
     }
@@ -329,9 +330,9 @@ impl<'a> Results<'a> {
     }
 
     /// Records a name reached by the lexical default audit (UNIT-7).
-    pub(super) fn visit_default_name(&mut self, at: Location) {
+    pub(super) fn visit_default_name(&mut self, key: TermKey) {
         if let Some(visits) = &mut self.default_name_visits {
-            visits.push(at);
+            visits.push(key);
             self.changes.get_mut().push(Change::DefaultName);
         }
     }
@@ -373,10 +374,10 @@ pub(super) struct ResultsState {
     generic_field_loop: Option<bool>,
     deferred_type_fit: Option<bool>,
     resolved_written: Option<ResolvedWritten>,
-    inferred_key_exprs: Option<Vec<Location>>,
+    inferred_keys: Option<Vec<TermKey>>,
     direct_anonymous: Option<Vec<DirectAnonymous>>,
     selecting: Vec<Selecting>,
-    default_name_visits: Option<Vec<Location>>,
+    default_name_visits: Option<Vec<TermKey>>,
     capture_key_reads: Option<Vec<(Location, bool)>>,
     diagnostics: Diagnostics,
 }
@@ -397,9 +398,7 @@ impl Results<'_> {
             resolved_written: self
                 .resolved_written
                 .map(|resolved| resolved.borrow().clone()),
-            inferred_key_exprs: self
-                .inferred_key_exprs
-                .map(|inferred| inferred.borrow().clone()),
+            inferred_keys: self.inferred_keys.map(|inferred| inferred.borrow().clone()),
             direct_anonymous: self.direct_anonymous.map(|direct| direct.borrow().clone()),
             selecting: self.selections().to_vec(),
             default_name_visits: self.default_name_visits.clone(),
@@ -434,7 +433,7 @@ impl ResultsState {
             generic_field_loop,
             deferred_type_fit,
             resolved_written,
-            inferred_key_exprs,
+            inferred_keys,
             direct_anonymous,
             selecting,
             default_name_visits,

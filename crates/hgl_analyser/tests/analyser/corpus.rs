@@ -51,50 +51,73 @@ fn expected_rejections(text: &str) -> Vec<(usize, String)> {
 }
 
 /// The line, counted from 0, that an annotation standing before line
-/// `next` applies to. TST-12: "Where that line begins, after any spaces
-/// or tabs, with the documentation comment of a declaration (SDOC-1), the
-/// annotation applies to the line the declaration begins on". The comment
-/// is a declaration's when only whitespace follows it to code (SDOC-1);
-/// otherwise the annotation applies to `next`.
+/// `next` applies to. TST-12: "Where the documentation comment of a
+/// declaration (SDOC-1) begins on that line with only spaces, tabs or
+/// comments before it, the annotation applies to the line the
+/// declaration begins on". The comment is a declaration's when only
+/// whitespace follows it to code (SDOC-1); otherwise the annotation
+/// applies to `next`.
 fn annotated_line(lines: &[&str], next: usize) -> usize {
-    let Some(first) = lines.get(next) else {
+    let Some(mut rest) = lines.get(next).copied() else {
         return next;
     };
-    let first = first.trim_start_matches([' ', '\t']);
-    if !first.starts_with("/**") || first.starts_with("/**/") {
-        return next;
+    // Walk past leading spaces, tabs and comments on `next` (TST-12).
+    loop {
+        rest = rest.trim_start_matches([' ', '\t']);
+        if rest.starts_with("/**") && !rest.starts_with("/**/") {
+            if let Some(declaration) = documentation_declaration_line(lines, next, &rest[3..]) {
+                return declaration;
+            }
+            // Not attached (for example, an earlier repeated comment):
+            // if it closes on this line, keep scanning for a following
+            // attached documentation comment.
+            let Some(end) = rest[3..].find("*/") else {
+                return next;
+            };
+            rest = &rest[3 + end + 2..];
+        } else if let Some(after_open) = rest.strip_prefix("/*") {
+            let Some(end) = after_open.find("*/") else {
+                return next;
+            };
+            rest = &after_open[end + 2..];
+        } else {
+            return next;
+        }
     }
-    // The text after the comment's `*/`, and its line.
-    let mut line = next;
-    let mut rest = &first[3..];
+}
+
+/// The declaration's line for a documentation comment whose body starts
+/// with `rest` on `start_line`, or `None` when something other than
+/// whitespace stands between the comment and code (SDOC-1).
+fn documentation_declaration_line<'a>(
+    lines: &[&'a str],
+    start_line: usize,
+    mut rest: &'a str,
+) -> Option<usize> {
+    let mut line = start_line;
     loop {
         if let Some(end) = rest.find("*/") {
             rest = &rest[end + 2..];
             break;
         }
         line += 1;
-        let Some(text) = lines.get(line) else {
-            return next;
-        };
-        rest = text;
+        rest = lines.get(line)?;
     }
     // The first code after it, over whitespace only.
     loop {
         let code = rest.trim();
         if !code.is_empty() {
             let declaration = !code.starts_with('#') && !code.starts_with("/*");
-            return if declaration { line } else { next };
+            return declaration.then_some(line);
         }
         line += 1;
-        let Some(text) = lines.get(line) else {
-            return next;
-        };
-        rest = text;
+        rest = lines.get(line)?;
     }
 }
 
 /// TST-12: `expected_rejections` gives an annotation before a
-/// declaration's documentation comment the declaration's first line, and
+/// declaration's documentation comment the declaration's first line,
+/// even when spaces, tabs or comments precede it on its line, and gives
 /// one before a comment that documents nothing the comment's own line.
 #[test]
 fn an_annotation_before_documentation_expects_the_declarations_line() {
@@ -121,12 +144,21 @@ fn an_annotation_before_documentation_expects_the_declarations_line() {
         "const FOUR: i64 = 4\n",
         "# expect-error(type, \"constant.failure\")\n",
         "const FIVE: i64 = 7 // 0 /** Documents nothing. */\n",
+        "# expect-error(name, \"doc.unknown_key\")\n",
+        "/* note */ /** Summary.\n",
+        "Args:\n",
+        "    typo: Input.\n",
+        "*/\n",
+        "fn f(value: i64) -> i64 => value\n",
+        "# expect-error(type, \"constant.failure\")\n",
+        "/**/ /* first */ /** Summary. */\n",
+        "const SIX: i64 = 7 // 0\n",
     );
     let lines: Vec<usize> = expected_rejections(text)
         .into_iter()
         .map(|(line, _)| line)
         .collect();
-    assert_eq!(lines, [4, 10, 12, 14, 18, 22]);
+    assert_eq!(lines, [4, 10, 12, 14, 18, 22, 28, 31]);
 }
 
 /// The examples whose rejection the specification states in its prose and

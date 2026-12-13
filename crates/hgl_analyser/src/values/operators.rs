@@ -2619,7 +2619,7 @@ pub(super) fn public_inputs<'a>(public: &Signature, given: &'a [Given]) -> Vec<O
     inputs
 }
 
-/// The Core value candidate whose fallback must be supplied (ERR-6).
+/// The Core value candidate whose fallback must be supplied (IDX-4, ERR-6).
 pub(super) fn core_dictionary_fallback(
     program: &Program,
     module: usize,

@@ -25,6 +25,9 @@ use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
+#[path = "emit/private_natives.rs"]
+mod private_natives;
+
 /// What the target makes of a program.
 struct Emitted {
     /// The program's files, to say where a place is.
@@ -100,11 +103,25 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
 
 /// The checked input to the printer, including locations for its diagnostics.
 fn analysed(files: &[(&str, &str)]) -> (SourceMap, hgl_analyser::Program, Diagnostics) {
+    let (sources, program, diagnostics) =
+        read_program(files.iter().copied().chain(hgl_analyser::CORE_FILES));
+    assert!(
+        !diagnostics.has_errors(),
+        "the program is accepted:\n{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    (sources, program, diagnostics)
+}
+
+/// Read a complete program, including the supplied Core declarations.
+fn read_program<'a>(
+    files: impl Iterator<Item = (&'a str, &'a str)>,
+) -> (SourceMap, hgl_analyser::Program, Diagnostics) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
-    for (name, text) in files.iter().chain(&hgl_analyser::CORE_FILES) {
-        let file = sources.add(*name, *text).unwrap();
+    for (name, text) in files {
+        let file = sources.add(name, text).unwrap();
         let tokens = lex(&sources, file, &mut diagnostics);
         literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
         let tree = parse(
@@ -118,11 +135,6 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, hgl_analyser::Program, Diagno
         parsed.push(ParsedFile::new(file, tree.syntax()).with_source(sources.file(file).clone()));
     }
     let program = analyse(&parsed, &mut diagnostics);
-    assert!(
-        !diagnostics.has_errors(),
-        "the program is accepted:\n{}",
-        render::to_string(&sources, &diagnostics)
-    );
     (sources, program, diagnostics)
 }
 
@@ -626,6 +638,12 @@ fn control_flow_is_written() {
     assert!(unit.contains("::hgraph::compiled::switch_sink_("));
     // An ordinary value a branch reads is its configuration.
     assert!(unit.contains("::hgraph::Scalar<\"factor\", ::hgraph::Int> factor"));
+    // UNIT-10, UNIT-12, CTRL-5, CTRL-14 (#1506): distinct locals with the same
+    // source spelling get distinct C++ identifiers inside generated selection
+    // children, including across nested captures.
+    assert!(unit.contains("answer_hgl_l3_"));
+    assert!(unit.contains("answer_hgl_l4_ = answer_hgl_l3_;"));
+    assert!(unit.contains("::hgraph::Scalar<\"answer#l4\", ::hgraph::Int> configuration_04_"));
 }
 
 /// CTRL-15: both passes project from the one producer wired before them.
@@ -5943,5 +5961,126 @@ fn composite_atomic_field_constructors_emit_and_recursive_layouts_stay_reported(
             "m.hgl:2:8 the hgraph target does not write a struct that holds itself yet",
             "m.hgl:6:8 the hgraph target does not write a struct that holds itself yet",
         ]
+    );
+}
+
+/// TIME-9, UNIT-10, UNIT-12 (#1506): a state initializer before `inject scheduler`
+/// or `inject alarm` may bind a branch-local of the same name. Both the capability
+/// declaration and the `woken` check in `eval` use that injected local's identity,
+/// including for an alarm node with designation followers.
+#[test]
+fn injected_timer_after_same_name_state_local_matches_woken_check() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn scheduled_after_state_local(trigger: i64, const flag: bool) -> i64 {\n",
+                "    state seed: i64 = if flag {\n",
+                "        let scheduler = 10\n",
+                "        scheduler\n",
+                "    } else { 0 }\n",
+                "    inject scheduler\n",
+                "    when modified(trigger) {\n",
+                "        schedule(scheduler, 1s, \"ping\")\n",
+                "    }\n",
+                "    when scheduled() {\n",
+                "        return seed + 1\n",
+                "    }\n",
+                "}\n",
+                "fn alarm_ref_after_state_local(a: i64, b: i64, const flag: bool) -> ref i64 {\n",
+                "    state seed: i64 = if flag {\n",
+                "        let alarm = 1\n",
+                "        alarm\n",
+                "    } else { 0 }\n",
+                "    inject alarm\n",
+                "    when modified(a) {\n",
+                "        schedule(alarm, 1s)\n",
+                "        return a\n",
+                "    }\n",
+                "    when scheduled() {\n",
+                "        if seed > 0 { return b }\n",
+                "        return a\n",
+                "    }\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        !unit.contains("scheduler_hgl.is_scheduled_now()"),
+        "expected suffixed scheduler wake check:\n{unit}"
+    );
+    assert!(
+        unit.contains("const ::hglrt::Scheduler scheduler_hgl_l")
+            && unit.contains(".is_scheduled_now();"),
+        "expected matching suffixed scheduler declaration and wake check:\n{unit}"
+    );
+    assert!(
+        !unit.contains("alarm_hgl.was_due()"),
+        "expected suffixed alarm wake check:\n{unit}"
+    );
+    assert!(
+        unit.contains("const ::hglrt::Alarm alarm_hgl_l") && unit.contains(".was_due() &&"),
+        "expected matching suffixed alarm declaration and wake check:\n{unit}"
+    );
+}
+
+/// FN-14, FN-17, UNIT-10, UNIT-12 (#1506): an anonymous value helper that
+/// inherits a caller capture sharing a spelling with a branch-local inside its
+/// body declares its parameter using the body's local identity.
+#[test]
+fn anonymous_value_helper_parameters_match_disambiguated_captures() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+                "const fn through_lambda(f: const fn(i64) -> i64, input: i64) -> i64 =>\n",
+                "    apply(fn(n) => if n < 0 {\n",
+                "        let increment_by = 1\n",
+                "        n + increment_by\n",
+                "    } else {\n",
+                "        f(n)\n",
+                "    }, input)\n",
+                "const fn transitive_capture(input: i64) -> i64 {\n",
+                "    let increment_by = input + 1\n",
+                "    return through_lambda(fn(n) => n + increment_by, input)\n",
+                "}\n",
+                "test check_capture {\n",
+                "    assert transitive_capture(4) == 9\n",
+                "    assert transitive_capture(-3) == -2\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains(
+            "::hgraph::Int anonymous_00_([[maybe_unused]] ::hgraph::Int n_hgl, [[maybe_unused]] ::hgraph::Int increment_by_hgl_l1_)"
+        ),
+        "expected disambiguated capture parameter declaration on wrapper helper:\n{unit}"
+    );
+    assert!(
+        unit.contains("[[maybe_unused]] const ::hgraph::Int increment_by_hgl_l2_ = 1;")
+            && unit.contains("return anonymous_01_(n_hgl, increment_by_hgl_l1_);"),
+        "expected branch local and forwarded capture to keep distinct identities:\n{unit}"
     );
 }
