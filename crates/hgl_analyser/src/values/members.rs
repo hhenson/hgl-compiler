@@ -14,7 +14,9 @@ use crate::body::{
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
+use super::control::ValueUse;
 use super::dependent_packs::MemberFault;
+use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, hook_payload_type, is_atomic_field, not_null, open, whole};
 use super::forms::received_type;
 use super::forwarded_packs::BoundPack;
@@ -758,32 +760,28 @@ impl<'a> Typer<'a> {
         // result's, and a nullable list's, tuple's or dictionary's.
         let base = self.received(base, index_collection);
         self.check_index_base(&base.ty, base.at);
-        let key = index.ungrouped();
-        let (index, ty) = match &base.ty {
-            Type::List { .. } | Type::Dict { .. } => {
-                let (expected, place) =
-                    index_operand(&base.ty).expect("a list or dictionary index");
-                let index = self.expression_use(index, Some(expected));
-                let ty = index_result(&base.ty, None)
-                    .cloned()
-                    .unwrap_or(Type::Unknown);
-                (self.fit(index, expected, place), ty)
-            }
-            Type::Tuple(_) => {
-                let (integer, place) = index_operand(&base.ty).expect("a tuple index");
-                let mut value = self.expression_use(index, Some(integer));
-                let ty = self.tuple_index(&base.ty, &mut value, Some(index), true);
-                (self.fit(value, integer, place), ty)
-            }
-            _ => (
-                self.expression_use(index, Some(&Type::Unknown)),
-                Type::Unknown,
-            ),
+        let operand = index_operand(&base.ty);
+        let expected = operand.map_or(&Type::Unknown, |(ty, _)| ty);
+        let (mut value, source) = self.expression_with_fit(
+            &index.retain(),
+            Some(expected),
+            ValueUse::Required,
+            ExpressionFit::Value,
+        );
+        let ty = if matches!(base.ty, Type::Tuple(_)) {
+            self.tuple_index(&base.ty, &mut value, Some(index), true)
+        } else {
+            index_result(&base.ty, None)
+                .cloned()
+                .unwrap_or(Type::Unknown)
         };
-        self.retain_read(Read::Key, index.at, key);
+        if let Some((expected, place)) = operand {
+            value = self.fit(value, expected, place);
+        }
+        self.retain_read(Read::Key, value.at, index.to(source));
         let kind = ExprKind::Index {
             base: Box::new(base),
-            index: Box::new(index),
+            index: Box::new(value),
         };
         (kind, ty)
     }

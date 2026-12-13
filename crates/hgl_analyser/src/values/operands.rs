@@ -51,6 +51,7 @@ impl ReadSources {
 impl<'a> Typer<'a> {
     /// Retain the occurrence as the typed operand is made.
     pub(super) fn retain_read(&mut self, role: Read, at: Location, node: Written<'_>) {
+        debug_assert_eq!(node.at(), at);
         let key = (node.owner, role, at);
         let site = node.site();
         let records = self.sources.records.get_or_insert_default();

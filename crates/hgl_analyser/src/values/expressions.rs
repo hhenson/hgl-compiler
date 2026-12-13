@@ -72,15 +72,19 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
     ) -> Expr {
         self.expression_with_fit(node, expected, value_use, ExpressionFit::Value)
+            .0
     }
 
+    /// Return the occurrence that produced the expression alongside it.
+    /// EXPR-1 can remove a group, TIME-9 can keep it and CTRL-16 can
+    /// return a selected branch. All three stay in the operand's owner.
     pub(super) fn expression_with_fit(
         &mut self,
         node: &SourceUse,
         expected: Option<&Type>,
         value_use: ValueUse,
         fit: ExpressionFit,
-    ) -> Expr {
+    ) -> (Expr, Use) {
         // GEN-5, EXPR-5: a call whose result its place cannot shape is
         // read once, whatever its place (#1039). Reject other shapes at
         // dispatch before looking up or retaining a trial operand.
@@ -96,7 +100,8 @@ impl<'a> Typer<'a> {
             ) || node.callee().is_some())
             && let Some(result) = self.closed_result(node)
         {
-            return self.memoised_closed(node, expected, (value_use, fit), result);
+            let value = self.memoised_closed(node, expected, (value_use, fit), result);
+            return (value, node.used);
         }
         self.expression_with_fit_read(node, expected, value_use, fit)
     }
@@ -108,10 +113,10 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         value_use: ValueUse,
         fit: ExpressionFit,
-    ) -> Expr {
+    ) -> (Expr, Use) {
         self.expressing += 1;
         let reported = self.results.diagnostics.len();
-        let mut value = self.expression_read(node, expected, value_use, fit);
+        let (mut value, source) = self.expression_read(node, expected, value_use, fit);
         // A call with a settled type already has a result. Only an
         // unknown type needs the callee's signature to distinguish absence.
         if value_use == ValueUse::Required
@@ -140,10 +145,10 @@ impl<'a> Typer<'a> {
         }) {
             value.ty = Type::Unknown;
         }
-        match expected {
-            Some(expected) => self.endpoint_read_form(value, expected),
-            None => value,
+        if let Some(expected) = expected {
+            value = self.endpoint_read_form(value, expected);
         }
+        (value, source)
     }
 
     /// [`Typer::expression`], counted.
@@ -153,7 +158,7 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         value_use: ValueUse,
         fit: ExpressionFit,
-    ) -> Expr {
+    ) -> (Expr, Use) {
         // RUN-3 places an eval or run before TIME-9 reads an endpoint
         // argument. A forbidden one falls through to the placement check.
         let misplaced_run = matches!(
@@ -168,7 +173,7 @@ impl<'a> Typer<'a> {
         if let Some(Type::Endpoint(_)) = expected
             && !misplaced_run
         {
-            return self.endpoint_given(node);
+            return (self.endpoint_given(node), node.used);
         }
         // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
         // expected", and its atomic twin is W where a `delta<atomic<W?>>`
@@ -194,7 +199,7 @@ impl<'a> Typer<'a> {
             && (node.delta_literal() || takes_its_type(node))
             && !written_null(node)
         {
-            return self.read_literal_part(node, &lifted, fit);
+            return self.expression_with_fit(node, Some(&lifted), ValueUse::Required, fit);
         }
         let at = node.at();
         let own = node.view().own().used;
@@ -218,7 +223,7 @@ impl<'a> Typer<'a> {
                     Type::TypeValue,
                 )
             }
-            Term::Ref(NameKey::Lexical(_)) => return self.name(node),
+            Term::Ref(NameKey::Lexical(_)) => return (self.name(node), node.used),
             Term::Apply {
                 head: Head::Primitive(Primitive::Aggregate(Aggregate::Product)),
                 ..
@@ -328,7 +333,7 @@ impl<'a> Typer<'a> {
             }
             // A block or an `if` whose value is used.
             _ if node.block() || node.conditional() => {
-                let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
+                let (value, outcome, source) = self.flow_with_fit(node, expected, value_use, fit);
                 // CTRL-10: "A block whose last statement is an
                 // expression has that expression's value and type; any
                 // other block has none."
@@ -362,9 +367,9 @@ impl<'a> Typer<'a> {
                             "TYPE-14",
                         )),
                     }
-                    return value;
+                    return (value, source);
                 }
-                return value;
+                return (value, source);
             }
             _ => (ExprKind::Unread, Type::Unknown),
         };
@@ -382,9 +387,9 @@ impl<'a> Typer<'a> {
         };
         // TIME-1: a read in a hook of a temporal input's child.
         if node.projection() {
-            return self.child_read(node.view(), value);
+            return (self.child_read(node.view(), value), node.used);
         }
-        value
+        (value, node.used)
     }
 
     /// TYPE-18: check a cold `type(e)` operand without runtime effects,
@@ -1206,6 +1211,7 @@ impl<'a> Typer<'a> {
         fit: ExpressionFit,
     ) -> Expr {
         self.expression_with_fit(node, Some(ty), ValueUse::Required, fit)
+            .0
     }
 
     /// Fit a literal component after it has been read.
