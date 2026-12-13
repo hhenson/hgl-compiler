@@ -465,7 +465,7 @@ struct impl_
         [[maybe_unused]] const ::hglrt::Alarm alarm_hgl{capability_01_, ::hglrt::Hook::evaluation};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));
-        [[maybe_unused]] const bool timer_woke_ = !input_woke_;
+        [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
         // when, line 111 (TIME-3)
         if (timer_woke_)
         {
@@ -520,7 +520,7 @@ struct impl_
         [[maybe_unused]] const ::hglrt::Alarm alarm_hgl{capability_01_, ::hglrt::Hook::evaluation};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = false;
-        [[maybe_unused]] const bool timer_woke_ = !input_woke_;
+        [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
         // when, line 121 (TIME-3)
         if (timer_woke_)
         {
@@ -577,7 +577,7 @@ struct impl_
         [[maybe_unused]] const ::hglrt::Alarm alarm_hgl{capability_01_, ::hglrt::Hook::evaluation};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));
-        [[maybe_unused]] const bool timer_woke_ = !input_woke_;
+        [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
         // when, line 134 (TIME-3)
         if (timer_woke_)
         {
@@ -630,7 +630,7 @@ struct impl_
         [[maybe_unused]] const ::hglrt::Alarm alarm_hgl{capability_02_, ::hglrt::Hook::evaluation};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));
-        [[maybe_unused]] const bool timer_woke_ = !input_woke_;
+        [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
         // when, line 141 (TIME-3)
         if (timer_woke_)
         {
@@ -687,7 +687,7 @@ struct impl_
         [[maybe_unused]] const ::hglrt::Alarm alarm_hgl{capability_01_, ::hglrt::Hook::evaluation};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));
-        [[maybe_unused]] const bool timer_woke_ = !input_woke_;
+        [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
         // when, line 153 (TIME-3)
         if (timer_woke_)
         {
@@ -743,7 +743,7 @@ struct impl_
         [[maybe_unused]] const ::hglrt::Alarm alarm_hgl{capability_02_, ::hglrt::Hook::evaluation};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));
-        [[maybe_unused]] const bool timer_woke_ = !input_woke_;
+        [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
         // when, line 165 (TIME-3)
         if (timer_woke_)
         {

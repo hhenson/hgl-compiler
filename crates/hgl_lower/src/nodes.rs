@@ -18,8 +18,8 @@ pub enum Timer {
     /// `inject scheduler`: `scheduled()` is due where a wake it was
     /// asked for is due.
     Scheduler,
-    /// `inject alarm`: `scheduled()` holds when no active input woke
-    /// the node (TIME-9, TIME-11).
+    /// `inject alarm`: `scheduled()` holds at an alarm wake when no
+    /// active input woke the node (TIME-9, TIME-11).
     Alarm,
 }
 

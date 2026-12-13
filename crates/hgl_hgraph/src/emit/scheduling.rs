@@ -9,7 +9,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | `inject scheduler`, `inject alarm` (TIME-8) | the hook's `::hgraph::NodeScheduler`, and the library's `::hglrt::Scheduler` or `::hglrt::Alarm` made from it at the top of the hook with the hook it is made in, `::hglrt::Hook::evaluation`; in `eval` always, whether or not the handlers name it |
-//! | What woke the node (TIME-9, TIME-11) | `input_woke_` records any active publication or invalidation on entry. `timer_woke_` records a due scheduler wake or, for an alarm, the absence of an input wake |
+//! | What woke the node (TIME-9, TIME-11) | `input_woke_` records an active input wake on entry. `timer_woke_` records a due scheduler wake or a due alarm with no input wake |
 //! | A handler a wake by the timer runs: `scheduled()` in its header, or no input it subscribes to (TIME-3) | guarded by `timer_woke_` |
 //! | Any other handler in a node with a timer | guarded by `input_woke_`: "Such a wake alone runs no other handler" |
 //! | `scheduled()` read as a `bool` (TIME-9) | `timer_woke_` |
@@ -313,12 +313,7 @@ pub(super) fn made_in(name: &str, hook: Hook, dated: bool, parameters: &mut Vec<
 /// with neither. It is read once: a handler before another may ask for a
 /// wake under the tag that is due or passivate the input that ticked,
 /// and neither changes what woke the evaluation.
-pub(super) fn woken(
-    context: &Context,
-    body: &Body,
-    inputs: &[usize],
-    has_hidden_inputs: bool,
-) -> String {
+pub(super) fn woken(context: &Context, body: &Body, inputs: &[usize]) -> String {
     let Some((timer, timer_local)) = context.timer else {
         return String::new();
     };
@@ -343,12 +338,10 @@ pub(super) fn woken(
         // input has ticked in it". The library's scheduler, made above,
         // keeps that a wake was due.
         Timer::Scheduler => format!("{timer_name}.is_scheduled_now()"),
-        // A designation follower (FN-16) or failure watch (ERR-12,
-        // ERR-15) can evaluate the node without an HGL input wake.
-        // TIME-11: only a due alarm runs handlers in that case.
-        Timer::Alarm if has_hidden_inputs => format!("{timer_name}.was_due() && !{INPUT_WOKE}"),
-        // TIME-11: a simultaneous active input wake takes precedence.
-        Timer::Alarm => format!("!{INPUT_WOKE}"),
+        // Branch entry (CTRL-2), a designation follower (FN-16) or a
+        // failure watch (ERR-12, ERR-15) can evaluate the node without
+        // a wake. TIME-11: an input wake takes precedence over a due alarm.
+        Timer::Alarm => format!("{timer_name}.was_due() && !{INPUT_WOKE}"),
     };
     let indent = INDENT.repeat(2);
     format!(

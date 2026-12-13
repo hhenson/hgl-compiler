@@ -786,9 +786,8 @@ impl Emitter<'_> {
                 used
             })
             .collect();
-        // The scheduler or the alarm is made in every evaluation: what woke
-        // the node is read from the scheduler, or for an alarm from the
-        // inputs (`scheduling`).
+        // The scheduler or alarm records whether a wake is due on entry.
+        // For an alarm an input wake takes precedence (TIME-11).
         let Some(made) = self.capabilities(
             (body, &local_names),
             &injected,
@@ -800,12 +799,7 @@ impl Emitter<'_> {
             return;
         };
         written.push_str(&made);
-        written.push_str(&super::scheduling::woken(
-            &context,
-            body,
-            &inputs,
-            designated.holds() || !watched.is_empty(),
-        ));
+        written.push_str(&super::scheduling::woken(&context, body, &inputs));
         written.push_str(&self.designation_prologue(
             &designated,
             body,

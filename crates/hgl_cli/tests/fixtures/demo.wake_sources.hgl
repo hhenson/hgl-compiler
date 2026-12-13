@@ -157,6 +157,23 @@ test active_tick_spends_the_alarm {
     assert eval{length: 2s} sampled(price: [400ms: 10.0, 1s: 11.0]) == []
 }
 
+# CTRL-2, TIME-3, TIME-9, TIME-11: hgraph evaluates the new branch even
+# with its active input unset. The alarm is due only three steps later.
+fn delayed_alarm(a: i64) -> str {
+    inject alarm
+    start { schedule(alarm, 3us) }
+    when modified(a) { return "input" }
+    when scheduled() { return "alarm" }
+}
+
+fn alarm_while(open: bool, a: i64) -> str {
+    if open { delayed_alarm(a) }
+}
+
+test branch_entry_with_an_unset_input_waits_for_the_alarm {
+    assert eval alarm_while(open: [true, _, _, _], a: [_, _, _, _]) == [_, _, _, "alarm"]
+}
+
 # TIME-3, TIME-11, END-4: an active invalidation counts with or without
 # a passive publication. The next alarm is still due at 3us.
 fn produce(command: i64) -> i64 {
