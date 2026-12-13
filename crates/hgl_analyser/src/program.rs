@@ -312,8 +312,7 @@ pub struct Module {
     pub(crate) hidden_callables: HashMap<Site, Vec<(Box<str>, Span, Location)>>,
     /// Binder site for each resolved reference to a local that hides a callable (UNIT-12).
     pub(crate) hidden_callable_sites: HashMap<TermKey, Site>,
-    /// What each `name<...>(...)` the parser left undecided was decided
-    /// to be (GEN-14).
+    /// Decisions for ambiguous calls and references (GEN-14).
     pub decisions: Vec<Decision>,
     /// What each resolved reference is bound to (UNIT-10), by the key of
     /// its `Ref` term in the body store: the published form of
@@ -321,10 +320,8 @@ pub struct Module {
     pub(crate) bindings: HashMap<TermKey, Binding>,
     /// Statement loops that the resolver classified as GEN-17 pack loops.
     pub(crate) pack_key_loops: HashSet<TermKey>,
-    /// What each undecided `name<...>(...)` was decided to be (GEN-14),
-    /// by the key of its static selection's term: `Some(true)` for the
-    /// construction, `Some(false)` for the comparison, `None` for an
-    /// unresolved name. The published form of [`Module::decisions`].
+    /// GEN-14: [`Module::decisions`] keyed by the static selection
+    /// of a call or the reference name in a comparison.
     pub(crate) decided: HashMap<TermKey, Option<bool>>,
     /// What the types of each declaration are: its signature, or its
     /// fields. One for each of `declarations`, in the same order.
@@ -994,17 +991,15 @@ pub struct DependentPack {
     pub without: Vec<Location>,
 }
 
-/// What a `name<...>(...)` that reads two ways was decided to be
-/// (GEN-14). The parser guesses a constructor; the analyser confirms the
-/// guess when `name` is a generic type, function or operator.
+/// Whether an ambiguous `name<...>` opens arguments (GEN-14).
+/// The analyser resolves the name for both calls and references.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decision {
     /// Where the node starts.
     pub at: Location,
-    /// `Some(true)`: generic arguments and a call's arguments, of a
-    /// generic type's constructor or of a generic function or operator
-    /// (GEN-8). `Some(false)`: comparisons. `None`: `name` is left for
-    /// the prelude, so it is not known which.
+    /// `Some(true)` means generic arguments, with or without a call
+    /// (GEN-8, FN-17). `Some(false)` means comparisons. `None` means
+    /// the name is unresolved.
     pub constructor: Option<bool>,
 }
 

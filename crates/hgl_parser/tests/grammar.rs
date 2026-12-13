@@ -284,6 +284,7 @@ fn body(
     let ticks = [1s: 7]
     let quote = Quote<f64>(bid: 1.0)
     let either = a<b>(c)
+    let ambiguous = scale<T> - 1
     let change = delta<list<f64>>(added: values)
     let text = str(x)
     let next = fn(v: i64) -> i64 => v + 1

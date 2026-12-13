@@ -528,6 +528,8 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
         "const fn constructed(a: i64) -> i64 => same<Box<i64>>(Box(value: a)).value\n",
         "const fn unknown() -> i64 => missing\n",
         "const fn grouped(a: i64) -> i64 => (a)\n",
+        "const fn reference<T>() -> i64 => same<T> - 1\n",
+        "const fn comparisons(a: i64, b: i64) -> bool => a<b> -1\n",
     );
     let mut sources = SourceMap::new();
     let files = vec![parsed(&mut sources, "fixture.hgl", text)];
@@ -564,13 +566,14 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
             .any(|name| name.name == "missing")
     );
 
-    // Each decision by location is one by site, at its selection.
+    // GEN-14: each decision by location has a selection or name site.
     assert_eq!(module.decisions.len(), module.decided.len());
     for decision in &module.decisions {
         let found = module.decided.iter().find(|(key, constructor)| {
             let body = &built.store.owners[key.owner().index()];
             let site = body.term_site(key.term());
-            matches!(body.terms[key.term().index()], Term::Select { .. })
+            (matches!(body.terms[key.term().index()], Term::Select { .. })
+                || body.origin(site).form == WrittenForm::UndecidedName)
                 && Location::new(files[0].file, body.origin(site).span) == decision.at
                 && **constructor == decision.constructor
                 && module.decided(
@@ -587,6 +590,16 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
             decision.at
         );
     }
+    let references: Vec<_> = module
+        .decisions
+        .iter()
+        .filter(|decision| {
+            let span = decision.at.span;
+            matches!(&text[span.start as usize..span.end as usize], "same" | "a")
+        })
+        .map(|decision| decision.constructor)
+        .collect();
+    assert_eq!(references, [Some(true), Some(false)]);
     let decided: Vec<Option<bool>> = module.decisions.iter().map(|d| d.constructor).collect();
 
     // A reader that holds a use through a wrapper keys by its term, and

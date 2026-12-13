@@ -41,6 +41,9 @@
 //!   both ways. When only one reading parses, that is the result. When
 //!   both do, it guesses the constructor and marks the node
 //!   [`SyntaxKind::UndecidedConstructor`] for the analyser to confirm.
+//! * **`name<T> - 1` (GEN-14, FN-17)** can read as comparisons or
+//!   use a function reference. The comparison retains an
+//!   [`SyntaxKind::UndecidedName`] for declaration lookup.
 //! * **A bare name as a generic argument**, as in `list<T, N>`, is read as
 //!   a type. Whether it names a type or a constant is the analyser's to
 //!   say.

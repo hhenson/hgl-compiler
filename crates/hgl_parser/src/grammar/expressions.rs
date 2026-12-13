@@ -130,7 +130,7 @@ impl Parser<'_> {
             // GEN-17 membership is a comparison expression of its own.
             if tier < lowest
                 || membership && tier >= COMPARISON
-                || (operator == Gt && self.context.no_gt)
+                || (operator == Gt && self.context.angles > 0)
             {
                 break;
             }
@@ -368,11 +368,16 @@ impl Parser<'_> {
     fn postfix_expr(&mut self) -> bool {
         let mark = self.mark();
         let start = self.position;
-        let mut bare_fn = self.primary_expr();
+        let bare_fn = self.primary_expr();
         if self.position == start {
             // No operand, so nothing for a suffix to apply to.
             return false;
         }
+        self.postfix_tail(mark, bare_fn)
+    }
+
+    /// Continue from a primary expression already read.
+    fn postfix_tail(&mut self, mark: Mark, mut bare_fn: bool) -> bool {
         loop {
             let kind = match self.current() {
                 // LEX-27: a call's `(` and an index's `[` touch what they
@@ -707,20 +712,25 @@ impl Parser<'_> {
                 self.constructor(verdict);
                 return;
             }
-            // FN-17d: an adjacent `<...>` with no call after it is a
-            // function reference wherever an expression stands, where
-            // no operand follows the `>` for the comparison reading.
-            // `scale<i64>` at the end of an expression has none.
-            if self.adjacent_at(after)
-                && self.choose(Choice::ReferenceOnly, |parser| {
-                    parser.probe_reference_only()
-                }) == Verdict::Yes
-            {
-                self.start(FunctionReference);
-                self.name();
-                self.generic_args();
-                self.finish();
-                return;
+            // FN-17d, GEN-14: keep a complete comparison reading when
+            // both parse. The analyser can then resolve the leading name.
+            if self.adjacent_at(after) {
+                match self.choose(Choice::Reference, Self::probe_reference) {
+                    Verdict::Yes => {
+                        self.start(FunctionReference);
+                        self.name();
+                        self.generic_args();
+                        self.finish();
+                        return;
+                    }
+                    Verdict::Both => {
+                        self.start(UndecidedName);
+                        self.name();
+                        self.finish();
+                        return;
+                    }
+                    Verdict::No => {}
+                }
             }
         }
         self.start(NameExpr);
@@ -728,61 +738,78 @@ impl Parser<'_> {
         self.finish();
     }
 
-    /// The probe behind `name_expr`'s function reference: `name<...>`
-    /// with no call, where the comparison reading cannot take the tokens
-    /// (`scale<i64>` at the end of an expression, or `scale<i64> - 1`,
-    /// whose first comparison operand cannot be an expression). The
-    /// constructor probe has already found no call.
-    fn probe_reference_only(&mut self) -> Verdict {
+    /// FN-17d: try a reference after the constructor probe found no call.
+    /// An alternative comparison must consume the full application.
+    fn probe_reference(&mut self) -> Verdict {
         let start = self.position;
         let snapshot = self.snapshot();
         let errors = self.errors;
         self.name();
         let shape = self.generic_args_unchecked();
-        if !shape.closed || self.errors != errors {
+        if !shape.closed || self.errors != errors || self.at(LParen) && !self.nl() {
             return Verdict::No;
         }
-        // `name<...>(...)` is a constructor or a call. A `(` that
-        // begins a statement on the next line is no call's either
-        // (LEX-27), but neither is it an operand here.
-        if self.at(LParen) && !self.nl() {
-            return Verdict::No;
+        let end = self.position;
+        if self.context.angles > 0 {
+            return if self.leaves_angle_closers() {
+                Verdict::Yes
+            } else {
+                Verdict::No
+            };
         }
-        // GEN-14c: inside an enclosing generic argument list the `>`
-        // that closed these arguments may be the list's own closer,
-        // as in `Gate<1 + limit<4>`. Another `>` or `,` ahead, or a
-        // token that continues the expression, leaves the list a
-        // closer; otherwise the comparison keeps the `>`.
-        if self.context.no_gt
-            && !(self.at(Gt)
-                || self.at(GtEq)
-                || self.at(Comma)
-                || continues_expression(self.current()))
-        {
-            return Verdict::No;
-        }
-        // With no operand to follow, only the reference reads.
         if self.nl() || !can_start_expression(self.current()) {
             return Verdict::Yes;
         }
-        // An operand may follow, so the tokens also read as
-        // `name < args > operand`. Keep that reading where it parses;
-        // where even the first comparison operand is no expression
-        // (`scale<i64> - 1`, `scale<i64>[0]`, `scale<i64>.x`,
-        // `if scale<i64> { ... }`), the reference is the one left.
+        let continues =
+            continues_expression(self.current()) || self.context.no_brace && self.at(LBrace);
+        if !continues {
+            return Verdict::No;
+        }
+        if shape.commas.len() == shape.count || shape.count > 1 && !self.context.comma_list {
+            return Verdict::Yes;
+        }
         self.rollback(&snapshot);
-        let saved = self.no_generic_at;
         self.no_generic_at = Some(start);
-        let before = self.errors;
+        for comma in shape.commas {
+            self.expression();
+            if self.position != comma || self.errors != errors {
+                return Verdict::Yes;
+            }
+            self.bump();
+        }
         self.expression();
-        let comparison = self.errors == before;
-        self.rollback(&snapshot);
-        self.no_generic_at = saved;
-        if comparison {
-            Verdict::No
+        if self.errors == errors && self.position >= end {
+            Verdict::Both
         } else {
             Verdict::Yes
         }
+    }
+
+    /// GEN-14c, LEX-8: a reference must leave a closer for *each*
+    /// enclosing list, including after any remaining comma-separated
+    /// arguments. A second `>` alone is no proof in `list<Gate<1 + n<4>>`.
+    fn leaves_angle_closers(&mut self) -> bool {
+        self.angle_checks += 1;
+        let errors = self.errors;
+        while self.context.angles > 0 {
+            if !matches!(self.current(), Comma | Gt | GtEq) {
+                let mark = self.mark();
+                self.postfix_tail(mark, false);
+                self.binary_tail(mark, 1, false, false);
+            }
+            while self.eat(Comma) && !self.at(Gt) {
+                let start = self.position;
+                self.generic_argument();
+                if self.position == start {
+                    return false;
+                }
+            }
+            if self.errors != errors || !self.eat(Gt) {
+                return self.errors == errors && self.at(GtEq) && self.context.angles == 1;
+            }
+            self.context.angles -= 1;
+        }
+        true
     }
 
     /// Answers whether `name<...>(...)` starts at the cursor, and whether
@@ -818,7 +845,7 @@ impl Parser<'_> {
         // LEX-27: a spaced `<` compares. Inside an angle list, trying it
         // as a constructor could take the enclosing `>` and its call
         // suffix, even though that `>` ends the comparison (GEN-14).
-        if self.context.no_gt && !attached {
+        if self.context.angles > 0 && !attached {
             return Verdict::No;
         }
         let shape = self.generic_args_unchecked();
@@ -896,7 +923,7 @@ impl Parser<'_> {
             // arguments. It is kept in the same kind of node.
             self.start(GenericArgs);
             self.bump();
-            self.nested(Context::ANGLE, |parser| parser.type_());
+            self.nested(self.context.angle(), |parser| parser.type_());
             self.close_angle();
             self.finish();
         } else {

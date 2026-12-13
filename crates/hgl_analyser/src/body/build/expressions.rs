@@ -71,7 +71,7 @@ impl Lower<'_> {
         use SyntaxKind as K;
         match node.kind() {
             K::Literal => self.literal(node),
-            K::NameExpr => self.name(node),
+            K::NameExpr | K::UndecidedName => self.name(node),
             K::ImpliedMember => self.implied_member(node),
             K::ParenExpr | K::ConstraintParen => self.group(node),
             K::TupleExpr => self.aggregate(node, Aggregate::Product),

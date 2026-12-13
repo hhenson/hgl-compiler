@@ -325,7 +325,7 @@ struct Resolver<'a> {
     bindings: HashMap<TermKey, Binding>,
     /// Statement loops whose domain resolved as the GEN-17 pack form.
     pack_key_loops: HashSet<TermKey>,
-    /// What each undecided `<…>` run was decided to be, by its `Select`.
+    /// GEN-14 decisions by constructor selection or reference name.
     decided: HashMap<TermKey, Option<bool>>,
     /// Value-only reports wait for the GEN-14 argument kind to be known.
     contextual_type_reports: HashMap<TermKey, Vec<hgl_diagnostics::Diagnostic>>,
@@ -1191,6 +1191,8 @@ impl Resolver<'_> {
         };
         let named = match self.term_form(term) {
             WrittenForm::Name => Named::Expression,
+            // GEN-14: a complete attached reference also reads as comparisons.
+            WrittenForm::UndecidedName => Named::Reference,
             WrittenForm::NamedType => Named::Type { arguments: false },
             WrittenForm::ConstraintValue => Named::ConstraintValue,
             WrittenForm::Instantiation => Named::Instantiation,
@@ -1199,13 +1201,18 @@ impl Resolver<'_> {
             _ => return,
         };
         let key = self.term_key(term);
-        self.name_use(WrittenName {
+        let binding = self.name_use(WrittenName {
             named,
             path,
             key,
             parent,
             within,
         });
+        // GEN-14: only an attached name resolved to a generic declaration
+        // takes the reference reading of an ambiguous comparison.
+        if named == Named::Reference {
+            self.decide_application(term, binding.as_ref(), false);
+        }
     }
 
     /// The name a construct writes for itself: a construction's, a
@@ -1601,21 +1608,27 @@ impl Resolver<'_> {
             }
             _ => false,
         };
-        let constructor = if form {
+        self.decide_application(term, binding.as_ref(), form);
+        // The names inside are the same names under either reading, so
+        // they are resolved as they stand.
+        self.arguments(inputs, within);
+    }
+
+    /// GEN-14: publish the same choice by location and by term for
+    /// references and calls. Reserved call syntax fixes the call reading.
+    fn decide_application(&mut self, term: TermId, binding: Option<&Binding>, reserved: bool) {
+        let constructor = if reserved {
             Some(true)
         } else {
             binding
-                .map(|binding| self.is_generic_type(&binding) || self.is_generic_callable(&binding))
+                .map(|binding| self.is_generic_type(binding) || self.is_generic_callable(binding))
         };
-        let span = body.origin(body.term_site(term)).span;
+        let span = self.body().origin(self.body().term_site(term)).span;
         self.decisions.push(Decision {
             at: Location::new(self.file_id, span),
             constructor,
         });
         self.decided.insert(self.term_key(term), constructor);
-        // The names inside are the same names under either reading, so
-        // they are resolved as they stand.
-        self.arguments(inputs, within);
     }
 
     /// The binding of an undecided run's name.

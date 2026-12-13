@@ -37,7 +37,7 @@ use crate::input::Input;
 use crate::kind::SyntaxKind;
 
 /// What the enclosing construct lets the cursor's tokens mean.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Context {
     /// A line break can end what is being parsed (LEX-5). False inside
     /// parentheses, brackets, angle brackets and braces that hold a list.
@@ -45,9 +45,9 @@ pub(crate) struct Context {
     /// `{` opens the body of the enclosing `when` or `while`, so it cannot
     /// start an expression here (CTRL-9).
     pub(crate) no_brace: bool,
-    /// `>` closes the enclosing generic argument list, so it is not a
-    /// comparison here (GEN-14).
-    pub(crate) no_gt: bool,
+    /// Consecutive angle lists to close here. Parentheses and other
+    /// delimiters reset the count and allow comparisons (GEN-14c).
+    pub(crate) angles: usize,
     /// A comma here separates entries, so `a<b, c>(d)` could be two
     /// comparisons (GEN-14).
     pub(crate) comma_list: bool,
@@ -58,7 +58,7 @@ impl Context {
     pub(crate) const BLOCK: Context = Context {
         newlines: true,
         no_brace: false,
-        no_gt: false,
+        angles: 0,
         comma_list: false,
     };
     /// Comma-separated expressions: parentheses, sequence brackets,
@@ -66,7 +66,7 @@ impl Context {
     pub(crate) const LIST: Context = Context {
         newlines: false,
         no_brace: false,
-        no_gt: false,
+        angles: 0,
         comma_list: true,
     };
     /// Delimiters whose commas, if any, do not separate expressions: index
@@ -74,23 +74,15 @@ impl Context {
     pub(crate) const PLAIN: Context = Context {
         newlines: false,
         no_brace: false,
-        no_gt: false,
+        angles: 0,
         comma_list: false,
     };
-    /// Generic parameters or arguments.
-    pub(crate) const ANGLE: Context = Context {
-        newlines: false,
-        no_brace: false,
-        no_gt: true,
-        comma_list: false,
-    };
-
-    /// The four answers packed into one number, for use in a lookup key.
-    fn bits(self) -> u8 {
-        u8::from(self.newlines)
-            | u8::from(self.no_brace) << 1
-            | u8::from(self.no_gt) << 2
-            | u8::from(self.comma_list) << 3
+    /// One level further inside generic parameters or arguments (LEX-8).
+    pub(crate) fn angle(self) -> Context {
+        Context {
+            angles: self.angles + 1,
+            ..Self::PLAIN
+        }
     }
 }
 
@@ -101,8 +93,8 @@ pub(crate) enum Verdict {
     Yes,
     /// It does not.
     No,
-    /// It holds and so does the other reading. Only the constructor probe
-    /// gives this answer (GEN-14).
+    /// It holds and so does the other reading. The analyser resolves the name
+    /// for a constructor or reference (GEN-14).
     Both,
 }
 
@@ -113,9 +105,8 @@ pub(crate) enum Choice {
     Constructor,
     /// An argument that is a name with explicit generic arguments and no call (FN-17).
     FunctionReference,
-    /// A name with explicit generic arguments and no call, where no
-    /// operand follows the closing `>` for a comparison to take (FN-17d).
-    ReferenceOnly,
+    /// A reference in an expression, possibly also a comparison (FN-17d).
+    Reference,
     /// A generic argument is a type, rather than an expression.
     GenericArgument,
     /// A constraint operand is a type, rather than an expression.
@@ -216,7 +207,11 @@ pub(crate) struct Parser<'a> {
     /// Answers already worked out, so that probes nested in probes do not
     /// repeat work. The key is the question, the token position and the
     /// context.
-    decisions: HashMap<(Choice, usize, u8), Verdict>,
+    decisions: HashMap<(Choice, usize, Context), Verdict>,
+    /// GEN-14c: incremented when a probe needs the exact number of
+    /// enclosing angles. Other answers can be reused at any angle depth,
+    /// keeping long lists of comparisons linear.
+    pub(crate) angle_checks: usize,
     /// Number of probes in progress: more than one when a probe meets a
     /// question of its own.
     probing: usize,
@@ -224,7 +219,7 @@ pub(crate) struct Parser<'a> {
     /// started, in a list that then never reached its `>`. Any list with
     /// an entry starting at one of these reads the same tokens to the same
     /// end, so a probe that comes to one need not read on.
-    unclosed_from: HashSet<usize>,
+    unclosed_from: HashSet<(usize, usize)>,
     /// Current nesting depth.
     depth: usize,
     /// The depth past which nesting is reported, not read:
@@ -249,6 +244,7 @@ impl<'a> Parser<'a> {
             entry_start: None,
             no_generic_at: None,
             decisions: HashMap::new(),
+            angle_checks: 0,
             probing: 0,
             unclosed_from: HashSet::new(),
             depth: 0,
@@ -724,12 +720,27 @@ impl<'a> Parser<'a> {
         choice: Choice,
         probe: impl FnOnce(&mut Self) -> Verdict,
     ) -> Verdict {
-        let key = (choice, self.position, self.context.bits());
+        let checks = self.angle_checks;
+        let exact = (choice, self.position, self.context);
+        // A sentinel distinguishes any positive depth from a specific one.
+        let mut context = self.context;
+        if context.angles > 0 {
+            context.angles = usize::MAX;
+        }
+        let key = (choice, self.position, context);
         // While a name at this very token is being read as a plain name,
         // answers here are not the usual ones, so they are not shared.
         let shared = self.no_generic_at != Some(self.position);
-        if shared && let Some(verdict) = self.decisions.get(&key) {
-            return *verdict;
+        if shared {
+            if let Some(verdict) = self.decisions.get(&key) {
+                return *verdict;
+            }
+            if context.angles > 0
+                && let Some(verdict) = self.decisions.get(&exact)
+            {
+                self.angle_checks += 1;
+                return *verdict;
+            }
         }
         let snapshot = self.snapshot();
         let no_generic_at = self.no_generic_at;
@@ -742,7 +753,9 @@ impl<'a> Parser<'a> {
         self.rollback(&snapshot);
         self.no_generic_at = no_generic_at;
         if shared {
-            self.decisions.insert(key, verdict);
+            let depends = checks != self.angle_checks;
+            self.decisions
+                .insert(if depends { exact } else { key }, verdict);
         }
         verdict
     }
@@ -896,9 +909,11 @@ impl<'a> Parser<'a> {
             all_types: true,
         };
         // Where each entry of this list started.
-        let mut starts: Vec<usize> = Vec::new();
+        let mut starts = Vec::new();
+        let checks = self.angle_checks;
         self.bump();
-        let outer = std::mem::replace(&mut self.context, Context::ANGLE);
+        let outer = self.context;
+        self.context = outer.angle();
         loop {
             let at_close = |parser: &Self| parser.at(SyntaxKind::Gt) || parser.at(SyntaxKind::GtEq);
             if at_close(self) {
@@ -909,10 +924,16 @@ impl<'a> Parser<'a> {
             }
             let start = self.position;
             if arguments {
-                if self.probing > 0 && self.unclosed_from.contains(&start) {
-                    // No `>` is reached from here. Outside a probe the
-                    // list is read on all the same, for its diagnostics.
-                    break;
+                if self.probing > 0 {
+                    // Depth zero marks an unclosed suffix shared at any
+                    // depth. Outside probes we still read it for diagnostics.
+                    if self.unclosed_from.contains(&(start, 0)) {
+                        break;
+                    }
+                    if self.unclosed_from.contains(&(start, self.context.angles)) {
+                        self.angle_checks += 1;
+                        break;
+                    }
                 }
                 starts.push(start);
             }
@@ -941,7 +962,13 @@ impl<'a> Parser<'a> {
         self.context = outer;
         shape.closed = self.close_angle();
         if !shape.closed {
-            self.unclosed_from.extend(starts);
+            let depth = if checks == self.angle_checks {
+                0
+            } else {
+                outer.angles + 1
+            };
+            self.unclosed_from
+                .extend(starts.into_iter().map(|start| (start, depth)));
         }
         shape
     }

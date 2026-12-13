@@ -103,7 +103,7 @@ written_forms! {
         SignalType = SignalType, EndpointType = EndpointType, AtomicType = AtomicType,
         ResultType = ResultType, ErrorType = ErrorType, DeltaType = DeltaType,
         NullableType = NullableType,
-        Name = NameExpr, ImpliedMember = ImpliedMember, Paren = ParenExpr,
+        UndecidedName = UndecidedName, Name = NameExpr, ImpliedMember = ImpliedMember, Paren = ParenExpr,
         Tuple = TupleExpr, Sequence = SequenceExpr, Set = SetExpr, Keyed = KeyedExpr,
         ListComprehension = ListComprehension, PackComprehension = PackComprehension,
         PackKeyMembership = PackKeyMembership, Range = RangeExpr,

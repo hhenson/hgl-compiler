@@ -83,6 +83,12 @@ The parser therefore guesses and the analyser confirms (owner decision,
   comparisons. A generic type followed
   by a `<` that cannot open its arguments is an invalid application,
   reported with no fallback to comparison (GEN-14).
+- Without a call, `scale<T> - 1` can be a reference or comparisons.
+  The parser keeps the comparison tree with an `UndecidedName` when
+  that reading consumes the application. The resolver records whether
+  the attached name is generic. A generic reference used as a value
+  reports `function.value` (FN-17). Inside angle lists the probe must
+  leave each enclosing list its own closer (GEN-14c, LEX-8).
 - The formatter (planned) runs without the analyser, so it keeps the
   author's spacing inside an undecided node.
 

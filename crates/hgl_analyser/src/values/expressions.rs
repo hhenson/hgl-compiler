@@ -654,6 +654,7 @@ impl<'a> Typer<'a> {
                         .declaration
                         .generic_list
                         .is_some()
+                    && self.env.module.decided(node.owner, node.used) != Some(true)
                     && node.before_less(false);
                 if !rejected_application {
                     self.reject_type_name_value(name.text.as_ref(), at, declared.at);
@@ -675,6 +676,7 @@ impl<'a> Typer<'a> {
                 .declaration
                 .generic_list
                 .is_some()
+                && self.env.module.decided(node.owner, node.used) != Some(true)
                 && node.before_less(true);
             if !applied {
                 let operator = declared.kind == DeclarationKind::Operator;
@@ -767,13 +769,20 @@ impl<'a> Typer<'a> {
         );
     }
 
+    /// EXPR-1, FN-8, FN-17: grouping does not change whether an
+    /// argument needs a callable slot before it can be read.
+    pub(super) fn deferred_function(&self, node: &SourceUse) -> bool {
+        let inner = node.ungrouped();
+        inner.reference() || self.function_name(&inner).is_some()
+    }
+
     /// An operand whose place is not known, as in a call this pass does
     /// not read or for a parameter whose type was rejected. A function
     /// named there may be what a parameter takes (FN-17), so it is left
     /// unread rather than reported as a value. A function reference is
     /// left so too.
     pub(super) fn unknown_operand(&mut self, node: &SourceUse) -> Expr {
-        if self.function_name(node).is_some() || node.reference() {
+        if self.deferred_function(node) {
             return Expr {
                 kind: ExprKind::Unread,
                 ty: Type::Unknown,

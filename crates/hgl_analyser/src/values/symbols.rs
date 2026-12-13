@@ -211,7 +211,21 @@ impl<'a> Typer<'a> {
             // is its outermost link: a link inside is an operand, read
             // as an argument is.
             let place = if links.is_empty() { expected } else { None };
-            let (kind, ty) = self.binary_link(&link, inside.take(), place);
+            // GEN-14, FN-17: when lookup chose a generic reference, its
+            // angles are not comparisons and its arguments are not values.
+            let (kind, ty) = if self.opens_reference(&link) {
+                if inside.is_none()
+                    && let Some(left) = link.operand(Operand::Left)
+                {
+                    self.read_source(&left, None);
+                }
+                if links.last().and_then(binary) == Some(BinaryOperator::Greater) {
+                    links.pop();
+                }
+                (ExprKind::Unread, Type::Unknown)
+            } else {
+                self.binary_link(&link, inside.take(), place)
+            };
             if links.is_empty() {
                 return (kind, ty);
             }
@@ -226,6 +240,27 @@ impl<'a> Typer<'a> {
                 category: ValueCategory::Unsettled,
             });
         }
+    }
+
+    /// GEN-14: the name touching `<` can be the final operand of
+    /// a tighter operator, as in `1 + scale<T> - 1` (EXPR-1).
+    fn opens_reference(&self, link: &SourceUse) -> bool {
+        if binary(link) != Some(BinaryOperator::Less) {
+            return false;
+        }
+        let mut tail = link.operand(Operand::Left);
+        while let Some(node) = tail {
+            if node.is_name() {
+                return self.env.module.decided(node.owner, node.used) == Some(true);
+            }
+            if !node.direct() {
+                break;
+            }
+            tail = node
+                .operand(Operand::Right)
+                .or_else(|| node.operand(Operand::Sole));
+        }
+        false
     }
 
     /// One link of a chain of binary operators: `left operator right`.

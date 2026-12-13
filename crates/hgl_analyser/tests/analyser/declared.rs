@@ -1748,6 +1748,8 @@ fn an_enclosing_generic_closer_is_not_a_reference_argument() {
         "const limit: i64 = 2\n",
         "struct Gate<const B: bool> { v: i64 }\n",
         "struct Holder { g: Gate<1 + limit<4> }\n",
+        "struct Nested { g: list<Gate<1 + limit<4>> }\n",
+        "struct Multiple { g: tuple<Gate<1 + limit<4>, i64> }\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

@@ -191,6 +191,9 @@ fn a_forwarded_function_reaching_a_function_parameter_is_accepted() {
         "const fn named() -> i64 => pass(applied_value, member: 3, apply: twice)\n",
         // FN-17d: an explicit reference reaches the same callback slots.
         "const fn generic_positional() -> i64 => pass(applied_value, 3, scale<i64>)\n",
+        // EXPR-1: grouping a callback leaves its role unchanged.
+        "const fn grouped() -> i64 => pass(applied_value, 3, (scale<i64>))\n",
+        "const fn grouped_named() -> i64 => pass(applied_value, member: 3, apply: ((twice)))\n",
         "const fn generic_named() -> i64 => pass(applied_value, member: 3, apply: scale<i64>)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
@@ -289,6 +292,9 @@ fn a_reference_in_an_unread_call_is_left_unread() {
         "const fn scale<T>(x: T) -> T => x\n",
         "const fn take(x: Missing) -> i64 => 0\n",
         "const fn call() -> i64 => take(scale<i64>)\n",
+        "const fn grouped() -> i64 => take(((scale<i64>)))\n",
+        "const fn bare(x: i64) -> i64 => x\n",
+        "const fn grouped_bare() -> i64 => take((bare))\n",
     ));
     assert!(
         checked
@@ -305,5 +311,30 @@ fn a_reference_in_an_unread_call_is_left_unread() {
             .any(|finding| finding.code == "name/name.unknown"),
         "{}",
         checked.report,
+    );
+}
+
+/// GEN-14, FN-17: consume the full application and resolve an ambiguous name.
+#[test]
+fn attached_references_use_the_whole_application_and_its_binding() {
+    let checked = module(concat!(
+        "const fn pick<A, B>(x: A, y: B) -> A => x\n",
+        "const fn scale<A>(x: A) -> A => x\n",
+        "const fn many<T>() -> i64 => pick<T, i64> - 1\n",
+        "const fn one<T>() -> i64 => scale<T> - 1\n",
+        "const fn added<T>() -> i64 => 1 + scale<T> - 1\n",
+        // GEN-14: a value binding keeps the comparison reading.
+        "const fn compared(a: i64, b: i64, c: i64) -> bool => a<b> -c\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:30 type/function.value FN-17",
+            "m.hgl:5:29 type/function.value FN-17",
+            "m.hgl:6:35 type/function.value FN-17",
+            "m.hgl:7:57 operator/operator.no_candidate OPS-2",
+        ],
+        "{}",
+        checked.report
     );
 }

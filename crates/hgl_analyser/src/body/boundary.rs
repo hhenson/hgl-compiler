@@ -155,7 +155,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("declare.rs", 6),
     ("imports.rs", 0),
     ("documentation.rs", 1),
-    ("resolve.rs", 37),
+    ("resolve.rs", 38),
     // Slice 3 (#1439).
     ("forms.rs", 1),
     ("phases.rs", 3),
