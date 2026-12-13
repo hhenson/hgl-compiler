@@ -101,6 +101,12 @@ impl BodyStore {
             .find(|site| (scope.source_order..end).contains(&self.origin(*site).source_order))
     }
 
+    /// Migration check for #1645. Converted readers carry their own site
+    /// and compare it with the old index only in debug builds.
+    pub(crate) fn assert_read_site(&self, root: Site, at: Location, site: Option<Site>) {
+        debug_assert_eq!(site, self.site_at(root, at), "source of {at:?} in {root:?}");
+    }
+
     /// The owner `id`.
     pub(crate) fn owner(&self, id: OwnerId) -> &OwnerBody {
         &self.owners[id.index()]
