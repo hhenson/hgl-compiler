@@ -13,7 +13,7 @@ use crate::body::terms::{
     Aggregate, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
 };
 use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, Term, TermId, TokenSite, Use, walk};
-use crate::program::{Binding, Declaration, Program};
+use crate::program::{Binding, Declaration, DeclarationKind, Program};
 
 /// The role of a typed expression whose source a later check still needs.
 /// A capture shares its report location with the call it covers (ERR-7).
@@ -522,6 +522,29 @@ impl<'a> Typer<'a> {
             } => Some((*module, declarations)),
             Binding::Local { .. } => None,
         }
+    }
+
+    /// UNIT-13: the module constant an operand names, if it names one,
+    /// with the type it is written with. A constant is no `var`, so
+    /// neither it nor a place inside it is assigned (EXPR-3, EXPR-18,
+    /// GEN-20).
+    pub(super) fn module_constant(
+        &self,
+        node: &SourceUse,
+    ) -> Option<(&'a Declaration, Option<&'a crate::types::Type>)> {
+        let (module, declarations) = self.named_declarations(node)?;
+        let module = &self.env.program.modules[module];
+        let (declaration, position) = declarations.iter().find_map(|&position| {
+            let declaration = &module.declarations[position];
+            (declaration.kind == DeclarationKind::Constant).then_some((declaration, position))
+        })?;
+        // TYPE-14: the type the constant is written with is what the
+        // assigned expression is read against.
+        let ty = match module.details.get(position) {
+            Some(crate::types::Detail::Constant(ty)) => Some(ty),
+            _ => None,
+        };
+        Some((declaration, ty))
     }
 }
 

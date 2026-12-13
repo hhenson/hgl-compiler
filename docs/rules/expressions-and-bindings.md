@@ -301,9 +301,10 @@ parser: planned
 
 - Compound assignments with optional operator configuration (`#1051`).
 
-analyser: planned
+analyser: partial
 
-- Compound assignment operator identity binding, `var` endpoint calls, and evaluation order (`#1051`).
+- A compound assignment to a place that is never written rejects: a module `const` (`binding.immutable`, EXPR-3) and `out` of a `ref` result (`binding.immutable`, FN-16); one outside a `when` reports what a write of `out` does (`out.lifecycle`, TIME-7).
+- Left: compound assignment operator identity binding, `var` endpoint calls, and evaluation order (`#1051`).
 
 ## EXPR-19
 
