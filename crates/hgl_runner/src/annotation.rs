@@ -20,6 +20,8 @@
 //! characters of the comment, not tokens: the lexer has made the whole
 //! comment one token, and this module reads inside it.
 
+use std::collections::HashMap;
+
 use hgl_diagnostics::{Category, Location, catalogue};
 use hgl_lexer::literal::decode_string;
 use hgl_parser::documentation::attached;
@@ -109,11 +111,15 @@ pub(crate) fn read(
         found.push((line, category, code, at));
     }
 
+    if found.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
     // TST-12: an annotation "applies to the next physical source line
     // that is not itself an annotation, so several may precede one line".
     let annotated: Vec<usize> = found.iter().map(|(line, ..)| *line).collect();
     let documented = documented_comments(source, root);
-    let regions = match_regions(source, root, &documented);
+    let regions = match_regions(source, root, &documented.by_span);
     let lines = source.line_count() as usize;
     let mut expectations = Vec::new();
     for (line, category, code, at) in found {
@@ -133,9 +139,10 @@ pub(crate) fn read(
         // comments before it, the annotation applies to the line the
         // declaration begins on".
         let target = documented
-            .iter()
-            .find(|(_, comment_line, _)| *comment_line == target)
-            .map_or(target, |(_, _, declaration)| *declaration);
+            .by_start_line
+            .get(&target)
+            .copied()
+            .unwrap_or(target);
         expectations.push(Expectation {
             category,
             code,
@@ -167,36 +174,54 @@ pub(crate) fn match_line(source: &SourceFile, regions: &[MatchRegion], offset: u
     source.line_index(offset)
 }
 
+/// Indexed table of declaration documentation comments that satisfy TST-12,
+/// shared by TST-12 annotation targeting and TST-13 diagnostic matching.
+struct DocumentedComments {
+    /// Comment start line -> declaration start line.
+    by_start_line: HashMap<usize, usize>,
+    /// Comment token span -> declaration start line.
+    by_span: HashMap<Span, usize>,
+}
+
 /// Each documentation comment attached to a declaration (SDOC-1) that
 /// begins on its line with only spaces, tabs or comments before it
-/// (TST-12), as `(comment_span, comment_start_line, declaration_line)`.
+/// (TST-12).
 ///
 /// The parser makes a declaration's comment the first token of its node
 /// (`attached`), so a comment that documents nothing, or the earlier of
 /// two, is not listed. Any documented declaration counts, not only one
 /// that can own a case: a module, a field, an enum member, a
-/// declaration in a test. TST-12 and TST-13 share this list so both
+/// declaration in a test. TST-12 and TST-13 share this table so both
 /// choose the same comments.
-fn documented_comments(source: &SourceFile, root: &SyntaxNode) -> Vec<(Span, usize, usize)> {
-    root.descendants()
-        .filter_map(|node| {
-            // `?` gives `None` from the closure when the node has no
-            // comment: the node is skipped.
-            let comment = attached(&node)?;
-            let span = comment.span();
-            let line = source.line_index(span.start);
-            if !only_spaces_or_comments_before(source, line, &comment) {
-                return None;
-            }
-            // The declaration begins at its first token that is not
-            // trivia; the comment and the whitespace after it are.
-            let first = node
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .find(|token| !token.kind().is_trivia())?;
-            Some((span, line, source.line_index(first.span().start)))
-        })
-        .collect()
+fn documented_comments(source: &SourceFile, root: &SyntaxNode) -> DocumentedComments {
+    let mut by_start_line = HashMap::new();
+    let mut by_span = HashMap::new();
+    for node in root.descendants() {
+        let Some(comment) = attached(&node) else {
+            continue;
+        };
+        let span = comment.span();
+        let line = source.line_index(span.start);
+        if !only_spaces_or_comments_before(source, line, &comment) {
+            continue;
+        }
+        // The declaration begins at its first token that is not
+        // trivia; the comment and the whitespace after it are.
+        let Some(first) = node
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .find(|token| !token.kind().is_trivia())
+        else {
+            continue;
+        };
+        let decl_line = source.line_index(first.span().start);
+        by_start_line.entry(line).or_insert(decl_line);
+        by_span.insert(span, decl_line);
+    }
+    DocumentedComments {
+        by_start_line,
+        by_span,
+    }
 }
 
 /// Every text block, block comment and documentation comment of `root`,
@@ -205,7 +230,7 @@ fn documented_comments(source: &SourceFile, root: &SyntaxNode) -> Vec<(Span, usi
 fn match_regions(
     source: &SourceFile,
     root: &SyntaxNode,
-    documented: &[(Span, usize, usize)],
+    documented_by_span: &HashMap<Span, usize>,
 ) -> Vec<MatchRegion> {
     let mut regions = Vec::new();
     for token in root
@@ -219,10 +244,10 @@ fn match_regions(
                 // comment is matched at the declaration's line where
                 // TST-12 sends an annotation there, on whichever line
                 // of the comment it falls.
-                let line = documented
-                    .iter()
-                    .find(|(doc_span, _, _)| *doc_span == span)
-                    .map_or_else(|| source.line_index(span.start), |(_, _, decl)| *decl);
+                let line = documented_by_span
+                    .get(&span)
+                    .copied()
+                    .unwrap_or_else(|| source.line_index(span.start));
                 MatchRegion {
                     span,
                     line,

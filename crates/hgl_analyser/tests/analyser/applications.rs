@@ -689,4 +689,37 @@ fn duplicate_file_errors_report_once_in_the_rejection_owner() {
             .unwrap()
             .application
     );
+
+    // A colliding application rejection owner is still diagnosed for
+    // its own missing `run` statement and body errors, while the
+    // surviving module and its importers remain intact (TST-18, TST-20).
+    let checked = check_with_rejection_owner(
+        &[
+            (
+                "a.hgl",
+                "application examples.two_parts\nconst fn wrong() -> i64 => true\n",
+            ),
+            (
+                "b.hgl",
+                "module examples.two_parts part a\nexport const A: i64 = 1\n",
+            ),
+            (
+                "c.hgl",
+                "module examples.two_parts part b\nexport const B: i64 = 2\n",
+            ),
+            (
+                "d.hgl",
+                "module examples.consumer\nuse examples.two_parts::{A, B}\nconst SUM: i64 = A + B\n",
+            ),
+        ],
+        "a.hgl",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "a.hgl:1:13 module/application.duplicate_path UNIT-14",
+            "a.hgl:1:13 module/application.run_count UNIT-14",
+            "a.hgl:2:28 type/type.mismatch EXPR-5",
+        ]
+    );
 }

@@ -187,16 +187,16 @@ pub fn check_broken(files: &[(&str, &str)]) -> Checked {
 ///
 /// Core is the part of the language every program has (UNIT-11). A
 /// program given no `module core` of its own is analysed with the one
-/// Analyses `files` with the named file marked as a rejection-case owner
-/// (TST-18, TST-20).
-pub fn check_with_rejection_owner(files: &[(&str, &str)], owner: &str) -> Checked {
-    check_configured(files, |_, _| Vec::new(), Some(owner))
-}
-
 /// the compiler is built with, as `hgl check` does it; its files are
 /// named `<core>/...`.
 pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>) -> Checked {
     check_configured(files, omit, None)
+}
+
+/// Analyses `files` with the named file marked as a rejection-case owner
+/// (TST-18, TST-20).
+pub fn check_with_rejection_owner(files: &[(&str, &str)], owner: &str) -> Checked {
+    check_configured(files, |_, _| Vec::new(), Some(owner))
 }
 
 fn check_configured(

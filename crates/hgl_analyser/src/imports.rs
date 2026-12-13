@@ -31,13 +31,13 @@ pub(crate) fn resolve(program: &mut Program, diagnostics: &mut Diagnostics) {
 /// is reported once for its `use` line.
 fn find_modules(program: &mut Program, diagnostics: &mut Diagnostics) {
     // Looked up before the loop below, which changes the modules and so
-    // cannot also read them.
-    let positions: HashMap<String, usize> = program
-        .modules
-        .iter()
-        .enumerate()
-        .map(|(index, module)| (module.path.clone(), index))
-        .collect();
+    // cannot also read them. Keep the first module for each path: when a
+    // colliding rejection-case file owner shares a path with a surviving
+    // unit, the surviving unit comes first (TST-20).
+    let mut positions: HashMap<String, usize> = HashMap::new();
+    for (index, module) in program.modules.iter().enumerate() {
+        positions.entry(module.path.clone()).or_insert(index);
+    }
     // UNIT-14: "no `use` names" an application.
     let applications: HashSet<usize> = program
         .modules

@@ -785,6 +785,48 @@ fn rejections_only_matches_blocks_comments_and_owned_files() {
     );
 }
 
+/// UNIT-11, TST-13 and TST-18: when the only explicit `module core`
+/// file owns a rejection case, `hgl test` still supplies mandatory Core
+/// for surviving files so `use core as c` is accepted.
+#[test]
+fn an_owned_core_file_does_not_remove_mandatory_core_from_survivors() {
+    let root = scratch("owned_core_survivors");
+    let bad_core = write(
+        &root,
+        "bad_core.hgl",
+        concat!(
+            "# expect-error(parse, \"syntax.expected_token\")\n",
+            "module core part",
+        ),
+    );
+    let dup_core = write(
+        &root,
+        "dup_core.hgl",
+        concat!(
+            "# expect-error(module, \"module.duplicate_unnamed\")\n",
+            "module core\n",
+        ),
+    );
+    write(&root, "m.hgl", "module m\nuse core as c\n");
+
+    let output = hgl(&["test", "--rejections-only", &argument(&root)]);
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            concat!(
+                "passed   rejection   {bad_core}:2 module core\n",
+                "passed   rejection   {dup_core}:2 module core\n",
+                "rejection cases: 2 passed, 0 failed\n",
+                "executable cases: none selected\n",
+            ),
+            bad_core = bad_core,
+            dup_core = dup_core,
+        )
+    );
+}
+
 /// The directory to keep is the target's, and means nothing without
 /// one.
 #[test]

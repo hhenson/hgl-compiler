@@ -44,7 +44,8 @@ use std::sync::Arc;
 
 use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
-use hgl_source::{FileId, SourceMap};
+use hgl_parser::SyntaxNode;
+use hgl_source::{FileId, SourceFile, SourceMap};
 use serde::{Deserialize, Serialize};
 
 pub use annotation::Expectation;
@@ -257,6 +258,24 @@ impl Report {
                 .iter()
                 .all(|case| case.outcome == Outcome::Passed)
     }
+}
+
+/// True when an `# expect-error` annotation applies to the file's
+/// `module` or `application` line so that the whole file owns a
+/// rejection case (TST-18, TST-19).
+///
+/// The driver uses this during `hgl test` so an annotated `module core`
+/// file does not suppress the compiler-supplied mandatory Core module
+/// for surviving files (UNIT-11, TST-13).
+pub fn file_owns_case(source: &SourceFile, file: FileId, root: &SyntaxNode) -> bool {
+    let Some((_, header_lines)) = file_owner(source, file, root) else {
+        return false;
+    };
+    let mut ignored = Vec::new();
+    let (expectations, _) = annotation::read(source, file, root, &mut ignored);
+    expectations
+        .iter()
+        .any(|expectation| header_lines.contains(&expectation.line))
 }
 
 /// Runs the selected cases of a program.

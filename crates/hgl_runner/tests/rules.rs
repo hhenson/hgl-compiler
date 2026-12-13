@@ -289,10 +289,11 @@ fn an_annotation_with_no_owner_stops_the_run() {
     assert_eq!(ran.cases, NONE);
 }
 
-/// TST-12: "reliable source boundaries are required. Unnamed
-/// context/module headers cannot own a case." An item on a line with
-/// the `test {` or the `}` of its context shares that line with the
-/// context, so an error there is not surely its own and it owns no case.
+/// TST-12: "reliable source boundaries are required: an item that shares
+/// a line with another item, a module line, or a context's brace owns no
+/// case." An item on a line with the `test {` or the `}` of its context
+/// shares that line with the context, so an error there is not surely
+/// its own and it owns no case.
 #[test]
 fn an_item_on_a_line_with_its_contexts_braces_owns_no_case() {
     let ran = run_all(&[(
@@ -449,7 +450,7 @@ fn an_error_beside_an_owner_is_the_surviving_sources() {
     );
 }
 
-/// TST-12: "Unnamed context/module headers cannot own a case." A context
+/// TST-12: "An unnamed context's header cannot own a case." A context
 /// the end of the file cuts short is what that error is for, whether or
 /// not a line break ends the file: when none does, the file ends on the
 /// last line of the context's last item, and the error is still not that
@@ -788,7 +789,7 @@ fn an_error_at_the_end_of_the_file_is_on_its_last_line() {
     assert_eq!(ran.cases, ["passed rejection cases.hgl:4 fn open"]);
 }
 
-/// TST-12: "Unnamed context/module headers cannot own a case", and
+/// TST-12: "An unnamed context's header cannot own a case", and
 /// TST-14: "ambiguous boundaries, or surviving-source errors prevent
 /// execution." An unnamed context that the end of the file cuts short
 /// is what reaches the last line. The item before it does not own that
@@ -1705,6 +1706,27 @@ fn an_annotated_module_line_owns_its_file() {
         ran.cases,
         ["passed rejection b.hgl:2 module examples.shared_part part curves"]
     );
+    // TST-13, SDOC-1: a detached documentation comment at the top of an
+    // owned file is NOT attached to the `SourceFile` root or to `module`:
+    // its `doc.unattached` stays at line 1 and must not match an
+    // annotation on the `module` line (line 3).
+    let ran = run_all(&[(
+        "detached.hgl",
+        concat!(
+            "/** Detached. */\n",
+            "# expect-error(parse, \"doc.unattached\")\n",
+            "module m\n",
+        ),
+    )]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        [
+            "failed rejection detached.hgl:3 module m",
+            "  missing parse/doc.unattached detached.hgl:3",
+            "  unexpected parse/doc.unattached detached.hgl:1:1",
+        ]
+    );
 }
 
 /// TST-19 and TST-20: an `application` line is a module line in TST-12
@@ -1783,6 +1805,41 @@ fn an_annotated_application_line_owns_its_file() {
         assert_eq!(ran.stopped, NONE);
         assert_eq!(ran.cases, [format!("passed rejection {expected_id}")]);
     }
+
+    // TST-18, TST-20: a colliding application owner is still checked
+    // for its own UNIT-14 `application.run_count` and declarations.
+    let empty_colliding_both = concat!(
+        "# expect-error(module, \"application.duplicate_path\")\n",
+        "# expect-error(module, \"application.run_count\")\n",
+        "application examples.two_parts\n",
+    );
+    let ran = run_all(&[
+        ("a.hgl", empty_colliding_both),
+        ("b.hgl", part_a),
+        ("c.hgl", part_b),
+    ]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        ["passed rejection a.hgl:3 application examples.two_parts"]
+    );
+    let empty_colliding_only_dup = concat!(
+        "# expect-error(module, \"application.duplicate_path\")\n",
+        "application examples.two_parts\n",
+    );
+    let ran = run_all(&[
+        ("a.hgl", empty_colliding_only_dup),
+        ("b.hgl", part_a),
+        ("c.hgl", part_b),
+    ]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        [
+            "failed rejection a.hgl:2 application examples.two_parts",
+            "  unexpected module/application.run_count a.hgl:2:13",
+        ]
+    );
 
     // Annotated `module` file beside a surviving `application` of the
     // same path: one error at the module's path (TST-20).

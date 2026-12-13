@@ -1,0 +1,4 @@
+# expect-error(module, "application.run_count")
+application notes.missing_run
+
+const fn helper() -> i64 => 1

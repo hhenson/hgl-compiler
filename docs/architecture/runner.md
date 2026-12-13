@@ -5,41 +5,61 @@ not a stage: it drives the stages. A case is one of two kinds:
 
 | Kind | What it is | State |
 | --- | --- | --- |
-| Rejection | An import, declaration or named test expected to be rejected, marked with `# expect-error(category, "code")` | checked |
+| Rejection | A file (by its `module`/`application` line), import, declaration or named test expected to be rejected, marked with `# expect-error(category, "code")` | checked |
 | Executable | A named test | run on the target `--target` names; listed and reported `not run` with none |
 
 A rejection case is checked in four steps (TST-13):
 
 1. Every `# expect-error` comment is read. It applies to the next line
-   that is not an annotation. Where that line begins with a
-   declaration's documentation comment, it applies to the line the
-   declaration begins on: the annotation stands before the comment,
-   never between the comment and its declaration (SDOC-1).
-2. The *owner* of each is found: the import, declaration or named test
-   whose lines include that line. The `module` line, a blank or comment
-   line, and the `test {` and `}` lines of an unnamed context have no
-   owner. An item owns a case only when its lines are its own: one that
-   shares a line with another item, the `module` line or a context's
-   brace owns none, and that line has no owner.
-3. The program is analysed with every owner left out. This *surviving*
-   source must be accepted.
+   that is not an annotation. Where a declaration's documentation comment
+   begins on that line with only spaces, tabs or comments before it, it
+   applies to the line the declaration begins on: the annotation stands
+   before the comment, never between the comment and its declaration
+   (SDOC-1, TST-12).
+2. The *owner* of each is found:
+   - If an annotation applies to a file's `module` or `application` line,
+     the whole file owns one declaration-owned rejection case (TST-18,
+     TST-19, TST-21). Every line, annotation, and lexical or syntax error
+     in that file belongs to that case, and no item inside it owns a case
+     of its own.
+   - Otherwise, the owner is the import, declaration or named test whose
+     lines include that line. A blank or comment line, and the `test {`
+     and `}` lines of an unnamed context have no owner. An item owns a
+     case only when its lines are its own: one that shares a line with
+     another item, the `module` line or a context's brace owns none, and
+     that line has no owner.
+3. The program is analysed with every owner left out (whole-file owners
+   omitted completely). This *surviving* source must be accepted.
 4. For each owner the program is analysed again with that owner alone
    put back. Its errors and its annotations must match one to one, by
-   category, code, file and line.
+   category, code, file and matched line. A diagnostic inside a text
+   block or a block or documentation comment (including EOF inside an
+   unclosed one) is matched at the line the construct begins on, or at
+   the declaration's line where it falls in a declaration's documentation
+   comment that TST-12 redirects there (TST-13). For a file owner,
+   duplicate-file errors (`module.duplicate_unnamed`,
+   `module.duplicate_part`, `application.duplicate_path`) report once in
+   the owner's file and in no surviving file (TST-20).
 
-An annotation finds its owner by line. An error of the lexer or parser is
-an owner's only when it is inside the owner: within its node, or just
-after its last token for something missing there. A line is too coarse
-for that: text the parser could place nowhere may stand after an item on
-its line, and is still there with the item left out. Every other such
-error is the surviving source's.
+An annotation finds its owner by line. In a file that does not itself own
+a case, an error of the lexer or parser is an owner's only when it is
+inside the owner: within its node, or just after its last token for
+something missing there. A line is too coarse for that: text the parser
+could place nowhere may stand after an item on its line, and is still
+there with the item left out. Every other such error is the surviving
+source's.
 
-An error at the end of the file is on the file's last line (TST-13). It
-belongs to the item that ends the file, which also owns that line; the
-comments after an item the end of the file cut short are inside it. When
-an unnamed test context or unplaced text ends the file, nothing owns the
-line and the error is the surviving source's, whichever item's line the
-file ends on.
+An error at the end of the file is on the file's last line (TST-13),
+unless EOF is inside an unclosed text block or comment, in which case it
+is matched at that construct's opening line. In a file that owns a case,
+every lexical or syntax error (EOF included) belongs to the file's case
+whatever ends the file (TST-18). Otherwise, an EOF error belongs to the
+item that ends the file, which owns the last line and any lines between
+its own and the last line when EOF cuts it short (TST-12); comments
+after an item cut short by EOF are inside it, while a comment after a
+whole item is not (TST-13). When an unnamed test context or unplaced text
+ends a file that owns no case, nothing owns the line and the error is the
+surviving source's, whichever item's line the file ends on.
 
 Invalid metadata, an annotation with no owner, an unknown selector and an
 error in the surviving source stop the run before any case (TST-14). A
@@ -81,8 +101,8 @@ Only a catalogued category and code can be expected (TST-12).
 with the pinned chapter. Every code of the lexer and the analyser is one,
 so a case can expect a name or module rejection as it can a lexical one.
 The parser's code for its own nesting limit is local and can be expected
-by no case. Nor can an error that no item owns: a repeated documentation
-comment, or a second unnamed file of a module.
+by no case. Nor can an error that no owner covers, such as a repeated
+documentation comment outside a file-owned case.
 
 | Exit status of `hgl test` | When |
 | --- | --- |

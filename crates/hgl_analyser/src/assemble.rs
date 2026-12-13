@@ -23,6 +23,8 @@ struct Entry {
     part_at: Option<Location>,
     /// True for the file of an application (UNIT-14).
     application: bool,
+    /// True when `part` was written with no part name following it.
+    missing_part: bool,
     /// True when this file owns a rejection case checked alongside the
     /// surviving source (TST-18, TST-20).
     rejection_owner: bool,
@@ -78,6 +80,7 @@ pub(crate) fn assemble(
                 header: index,
             },
             application: line.application,
+            missing_part: line.missing_part,
             rejection_owner: rejection_owners.get(index).copied().unwrap_or(false),
         });
     }
@@ -101,14 +104,17 @@ pub(crate) fn assemble(
                 .cmp(&right.file.part)
                 .then(left.rejection_owner.cmp(&right.rejection_owner))
         });
+        let mut colliding_owners: Vec<Entry> = Vec::new();
         if entries.len() > 1 && entries.iter().any(|entry| entry.application) {
             if entries.iter().any(|entry| entry.rejection_owner)
                 && entries.iter().any(|entry| !entry.rejection_owner)
             {
                 // TST-20: report the collision once in each owner's file,
                 // never in a surviving file, however many surviving files
-                // hold the path. The surviving files stay assembled as the
-                // unit so nothing outside the owner is disturbed.
+                // hold the path. Keep the surviving files as the primary
+                // unit so nothing outside the owner is disturbed, and check
+                // each colliding owner as its own unit below so its
+                // declarations and run count are still diagnosed (TST-18).
                 let (owners, surviving): (Vec<_>, Vec<_>) =
                     entries.into_iter().partition(|entry| entry.rejection_owner);
                 for owner in &owners {
@@ -124,6 +130,7 @@ pub(crate) fn assemble(
                     );
                 }
                 entries = surviving;
+                colliding_owners = owners;
                 if entries.len() > 1 && entries.iter().any(|entry| entry.application) {
                     report_application_duplicates(&path, &mut entries, diagnostics);
                 } else {
@@ -135,63 +142,72 @@ pub(crate) fn assemble(
         } else {
             check_parts(&path, &entries, diagnostics);
         }
-        for entry in &entries {
-            program.module_by_header[entry.file.header] = Some(program.modules.len());
+        push_module(&mut program, path.clone(), entries);
+        for owner in colliding_owners {
+            push_module(&mut program, path.clone(), vec![owner]);
         }
-        let application = entries.first().is_some_and(|entry| entry.application);
-        program.modules.push(Module {
-            path,
-            application,
-            files: entries.into_iter().map(|entry| entry.file).collect(),
-            declarations: Vec::new(),
-            tests: Vec::new(),
-            prelude_names: Vec::new(),
-            uses: Vec::new(),
-            contextual_type_reports: Default::default(),
-            default_type_reports: Default::default(),
-            paired_default_names: Default::default(),
-            field_name_arguments: Default::default(),
-            hidden_callables: Default::default(),
-            decisions: Vec::new(),
-            bindings: Default::default(),
-            pack_key_loops: Default::default(),
-            decided: Default::default(),
-            details: Vec::new(),
-            dependent_packs: Default::default(),
-            bodies: Vec::new(),
-            test_bodies: Vec::new(),
-            constants: Vec::new(),
-            run: None,
-            run_body: None,
-            store: Vec::new(),
-            store_body: None,
-            defaults: Vec::new(),
-            phases: Vec::new(),
-            sources: Vec::new(),
-            written: Vec::new(),
-            references: Vec::new(),
-            annotation_keys: Vec::new(),
-            annotation_slots: Default::default(),
-            application_keys: Vec::new(),
-            delta_inputs: Vec::new(),
-            key_type_inputs: Vec::new(),
-            struct_applications: Vec::new(),
-            instantiation_checks: Vec::new(),
-            instantiation_requests: Vec::new(),
-            call_arguments: Vec::new(),
-            scope: Default::default(),
-            instantiations: Vec::new(),
-            instantiation_owners: Vec::new(),
-            error_blocks: Vec::new(),
-            error_block_owners: Vec::new(),
-            error_codes: Vec::new(),
-            accepted_codes: Default::default(),
-            selecting: Vec::new(),
-            direct_anonymous: Vec::new(),
-            graph_return_checks: Vec::new(),
-        });
     }
     program
+}
+
+/// Appends one assembled module or application unit to `program`.
+fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
+    let module_index = program.modules.len();
+    for entry in &entries {
+        program.module_by_header[entry.file.header] = Some(module_index);
+    }
+    let application = entries.first().is_some_and(|entry| entry.application);
+    program.modules.push(Module {
+        path,
+        application,
+        files: entries.into_iter().map(|entry| entry.file).collect(),
+        declarations: Vec::new(),
+        tests: Vec::new(),
+        prelude_names: Vec::new(),
+        uses: Vec::new(),
+        contextual_type_reports: Default::default(),
+        default_type_reports: Default::default(),
+        paired_default_names: Default::default(),
+        field_name_arguments: Default::default(),
+        hidden_callables: Default::default(),
+        decisions: Vec::new(),
+        bindings: Default::default(),
+        pack_key_loops: Default::default(),
+        decided: Default::default(),
+        details: Vec::new(),
+        dependent_packs: Default::default(),
+        bodies: Vec::new(),
+        test_bodies: Vec::new(),
+        constants: Vec::new(),
+        run: None,
+        run_body: None,
+        store: Vec::new(),
+        store_body: None,
+        defaults: Vec::new(),
+        phases: Vec::new(),
+        sources: Vec::new(),
+        written: Vec::new(),
+        references: Vec::new(),
+        annotation_keys: Vec::new(),
+        annotation_slots: Default::default(),
+        application_keys: Vec::new(),
+        delta_inputs: Vec::new(),
+        key_type_inputs: Vec::new(),
+        struct_applications: Vec::new(),
+        instantiation_checks: Vec::new(),
+        instantiation_requests: Vec::new(),
+        call_arguments: Vec::new(),
+        scope: Default::default(),
+        instantiations: Vec::new(),
+        instantiation_owners: Vec::new(),
+        error_blocks: Vec::new(),
+        error_block_owners: Vec::new(),
+        error_codes: Vec::new(),
+        accepted_codes: Default::default(),
+        selecting: Vec::new(),
+        direct_anonymous: Vec::new(),
+        graph_return_checks: Vec::new(),
+    });
 }
 
 /// UNIT-14: "An application's path is no module's and no other
@@ -221,9 +237,13 @@ fn report_application_duplicates(
 /// UNIT-1: at most one unnamed file, and unique part names. `entries` is
 /// sorted, so files that clash are next to one another.
 fn check_parts(path: &str, entries: &[Entry], diagnostics: &mut Diagnostics) {
+    // A header written `module p part` with no part name already failed
+    // parsing (`syntax.expected_token`) and is not an unnamed file.
+    let named_or_unnamed: Vec<&Entry> =
+        entries.iter().filter(|entry| !entry.missing_part).collect();
     // `windows(2)` gives each pair of neighbours.
-    for pair in entries.windows(2) {
-        let (first, later) = (&pair[0], &pair[1]);
+    for pair in named_or_unnamed.windows(2) {
+        let (first, later) = (pair[0], pair[1]);
         if first.file.part != later.file.part {
             continue;
         }

@@ -51,7 +51,8 @@ use hgl_diagnostics::{Diagnostics, Severity};
 use hgl_driver::replace::{self, Replacement};
 use hgl_driver::report::{count, print_empty_test_selection, print_report, report};
 use hgl_driver::source::{
-    CORE_MODULE, Parsed, ProgramSources, parse_program, parse_sources, read_source,
+    CORE_MODULE, Parsed, ProgramSources, parse_program, parse_test_program, parse_test_sources,
+    read_source,
 };
 use hgl_driver::target::{
     BuildArgs as TargetBuildArgs, BuildFormat as TargetBuildFormat, LimitArgs as TargetLimitArgs,
@@ -906,8 +907,8 @@ fn test(arguments: TestArgs) -> ExitCode {
     }
     let parsed = match paths {
         Some(paths) => ProgramSources::read_paths(&paths)
-            .and_then(|inputs| parse_sources(&inputs, arguments.limits.limits(), None, true)),
-        None => parse_program(&arguments.roots, arguments.limits.limits(), true),
+            .and_then(|inputs| parse_test_sources(&inputs, arguments.limits.limits(), None, true)),
+        None => parse_test_program(&arguments.roots, arguments.limits.limits(), true),
     };
     let Parsed {
         sources,

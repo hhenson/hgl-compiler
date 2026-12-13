@@ -16,7 +16,11 @@ impl TestCandidateScope {
         if !has_candidates(module) {
             return None;
         }
-        let index = program.module_index(&module.path)?;
+        let index = program
+            .modules
+            .iter()
+            .position(|candidate| std::ptr::eq(candidate, module))
+            .or_else(|| program.module_index(&module.path))?;
         NonZeroUsize::new(index + 1).map(Self)
     }
 
