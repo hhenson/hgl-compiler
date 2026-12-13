@@ -7,7 +7,7 @@ use std::{fs, path::Path};
 use common::{argument, hgl, scratch, text, write};
 
 /// An accepted program is written for the hgraph target, the one there
-/// is, where none is named: a header and a unit for each module, core's
+/// is, where none is named: a header and units for each module, core's
 /// among them, and an entry unit for its tests.
 #[test]
 fn an_accepted_program_is_written() {
@@ -26,10 +26,7 @@ fn an_accepted_program_is_written() {
     let out = directory.join("out");
     let output = hgl(&["emit", &source, "--out", &argument(&out)]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(
-        text(&output.stdout),
-        format!("wrote 6 files for hgraph to {}\n", argument(&out))
-    );
+    assert_eq!(text(&output.stdout), common::emit_summary(&out));
     for file in [
         "modules/type-core.h",
         "modules/mod-core.h",
@@ -108,6 +105,7 @@ fn case_distinct_modules_have_distinct_files() {
                 entry.file_name().into_string().unwrap()
             })
             .collect();
+        found.retain(|name| !name.starts_with("mod-core.part-"));
         found.sort();
         assert_eq!(found, expected, "{directory}");
     }
