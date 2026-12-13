@@ -559,12 +559,10 @@ impl<'a> Typer<'a> {
                 if direct.is_name()
                     && let Some(name) = direct.name()
                     && let Some(Binding::Local { at, .. }) = self.binding(&direct)
-                    && let Some(&hidden) = self
+                    && let Some(hidden) = self
                         .env
                         .program
-                        .modules
-                        .iter()
-                        .find_map(|module| module.hidden_callables.get(at))
+                        .hidden_callable_of(direct.owner, direct.used)
                 {
                     report = report
                         .with_related(*at, format!("`{}` is bound here", name.text.as_ref()))

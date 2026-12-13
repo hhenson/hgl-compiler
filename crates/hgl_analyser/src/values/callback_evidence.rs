@@ -19,6 +19,7 @@ use crate::declared::{
     weight,
 };
 use crate::hir::{Expr, TypePackArgument};
+use crate::program::Binding;
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, GenericParameter, Type};
 use crate::{Program, ReflectedPack};
 
@@ -227,7 +228,12 @@ impl CallbackEvidence {
                 ) else {
                     continue;
                 };
-                if view.text() != "arg_keys" || name.text() != source.name {
+                if view.bare_name() != Some("arg_keys")
+                    || !matches!(
+                        program.binding_of(name.owner, name.used),
+                        Some(Binding::Local { at, .. }) if *at == source.at
+                    )
+                {
                     continue;
                 }
                 let Some(key) = term.quantifier_name() else {

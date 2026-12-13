@@ -372,9 +372,15 @@ transpiler: unscheduled
 
 ## IDX-4
 
-analyser: unscheduled
+analyser: partial
 
-transpiler: unscheduled
+- Checks the exact fallback type and distinguishes a written `null` from a nullable expression (ERR-6).
+- Left: Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283). Pinned Core lacks that candidate and still calls `get<T>(store, key)` in the fallback body until hgl_core#498 is pinned.
+
+transpiler: partial
+
+- Emits strict dictionary reads and the result forms in ERR-6. The private `_dict_get` binding uses the two-argument read's result provider, preserving a held null.
+- Left: Emit the dictionary `getitem_` call for brackets (#1283). The three-argument `get` will use `_dict_get` once hgl_core#498 is pinned.
 
 ## IDX-5
 
@@ -462,6 +468,7 @@ transpiler: done
 transpiler: done
 
 - Emits core's rolling candidates and the calendar primitives on which they depend.
+- Core's private `rolling_number(value: Rolling) -> i64` reads the declared member number directly from enum metadata (TYPE-7).
 
 ## TEN-9
 
@@ -731,6 +738,7 @@ analyser: done
   another check needs still leaves the key to the run (TIME-8).
 - A known key is used with one type in a program. A `put` or a `get` of a
   different type than an earlier use is `store.key_type` (TIME-8).
+- Core's private `_store_put` participates in the same key and type checks as `put`.
 - A helper outside the cycle given a changing key is the run's on that
   route, even where it formats its key and an instance is made for each
   key: the instance records no fixed proof of a key its route leaves to
@@ -970,6 +978,7 @@ transpiler: partial
 
 - Adds recording to a result-bearing entry and retrieves the timestamped deltas after
   stop. Outputless entries have no recording.
+- The recorder may write the run's key through `_store_put`. Other calls check the key (CAP-6).
 - A program's key that names the recording key fails with
   `store.reserved_key` at its store operation, and earlier as the graph is
   built or the node attaches where those fix it (CAP-6).
@@ -1129,6 +1138,7 @@ transpiler: planned
 transpiler: done
 
 - The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update.
+- Core's private `_dict_keys` binds to the value candidate's provider.
 - Boolean-keyed dictionary cases cover both membership changes and silent value-only updates on the SDK.
 - A captured key set, direct or through an HGL graph, publishes the same changes and is silent on a value-only update (ERR-7, #897).
 
@@ -1252,13 +1262,13 @@ analyser: partial
 - Value calls admit `{wall_time}` and reject `{engine_time}` with `format.argument`. A marked place accepts `Marked<T>`.
 - A native call from a graph admits `{engine_time}` as a reserved datetime place; it consumes no supplied argument and uses datetime's checked specifiers.
 - Trace cells and const arguments supplied to an eval remain value code and reject `{engine_time}` (TST-3).
-- Core's private rendering call takes the graph node's injected `Clock`. The same checker validates the constant pattern for both rendering paths.
+- Core's private `_format` takes the graph node's injected `Clock`. The private `_format_value` checks forwarded packs like the public value candidate, including in `debug_print` (DBG-3).
 
 transpiler: partial
 
 - `{wall_time}` reads the process clock. A marked place writes the configured tick prefix when its argument ticked.
 - A lifted native format call reads `{engine_time}` from its node's output endpoint, once per call, with the checked pattern retained through lifting.
-- The private formatter reads the supplied clock's evaluation time once when the pattern requests it, and checks each requested endpoint before reading its payload. Only a marked place queries modification. An invalid input renders the configured replacement. A trigger candidate renders only in its trigger's cycles.
+- `_format_value` uses the public value renderer. The graph formatter `_format` reads the supplied clock's evaluation time once when the pattern requests it, and checks each requested endpoint before reading its payload. Only a marked place queries modification. An invalid input renders the configured replacement. A trigger candidate renders only in its trigger's cycles.
 
 ## DBG-1
 
