@@ -28,7 +28,7 @@ use super::Emitter;
 use super::calls::changes;
 use super::control::AlternativeBindings;
 use super::expressions::reads_an_element;
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::Kind;
 use super::reasons;
 use super::types::{by_value, cpp_type};
@@ -243,7 +243,7 @@ impl Emitter<'_> {
                 let Some(ty) = self.written_type(&declared.ty, declared.at) else {
                     return;
                 };
-                let name = identifier(&declared.name);
+                let name = names::local(&body.locals, *local);
                 let line = if declared.kind == LocalKind::Var {
                     // A place: it holds a value of its own, changed where
                     // it is.
@@ -272,13 +272,13 @@ impl Emitter<'_> {
                 };
                 text.push_str(&format!(
                     "{indent}[[maybe_unused]] {ty} {}{{}};\n",
-                    identifier(&declared.name)
+                    names::local(&body.locals, *local)
                 ));
             }
             // A local str can take the lowered in-place append (TYPE-1).
             // Other compound assignments write the selected symbol's value.
             Stmt::Assign { local, value, .. } => {
-                let name = identifier(&body.locals[*local].name);
+                let name = names::local(&body.locals, *local);
                 if let Some(parts) = scope.optimisations.text_append(self.program, statement) {
                     for part in parts {
                         let value = self.expression(scope, part);
@@ -462,7 +462,7 @@ impl Emitter<'_> {
             } => {
                 let header = match (&sequence.kind, bound.as_slice()) {
                     (ExprKind::Range { lower, upper }, [name]) => {
-                        let name = identifier(&body.locals[*name].name);
+                        let name = names::local(&body.locals, *name);
                         self.range_header(scope, lower, upper, &name)
                     }
                     _ => {
@@ -667,7 +667,7 @@ impl Emitter<'_> {
         match &place.kind {
             ExprKind::Local(local) => {
                 scope.read = true;
-                Some(identifier(&scope.body.locals[*local].name))
+                Some(names::local(&scope.body.locals, *local))
             }
             ExprKind::Index { base, index } => match &base.ty {
                 Type::Tuple(_) => {

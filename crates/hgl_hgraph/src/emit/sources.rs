@@ -20,7 +20,7 @@ use hgl_analyser::{Signature, Type};
 
 use super::Emitter;
 use super::forms::Family;
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::{
     Context, IMPLEMENTATION, Kind, OUT, Placed, RESULT_FORM, RESULT_OUT, ResultForm, ResultForms,
     nested, registration,
@@ -209,7 +209,7 @@ impl Emitter<'_> {
         let mut views = Vec::new();
         let mut given = hooked.given.clone();
         for (local, parameter) in signature.parameters.iter().enumerate() {
-            let name = identifier(&body.locals[local].name);
+            let name = names::local(&body.locals, local);
             let Some(ty) = self.written_type(&parameter.ty, parameter.at) else {
                 return;
             };

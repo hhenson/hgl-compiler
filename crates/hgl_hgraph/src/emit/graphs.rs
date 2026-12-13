@@ -32,7 +32,7 @@ use super::Emitter;
 use super::anonymous::{anonymous_arguments, anonymous_signature};
 use super::calls::{changes, may_fail};
 use super::forms::Family;
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::{Context, IMPLEMENTATION, Kind, Placed, ResultForm, Role, nested};
 use super::statements::Scope;
 use super::values::INDENT;
@@ -134,7 +134,7 @@ impl Emitter<'_> {
         context.result = signature.result.clone();
         let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
         for (local, parameter) in signature.parameters.iter().enumerate() {
-            let name = identifier(&body.locals[local].name);
+            let name = names::local(&body.locals, local);
             if parameter.constant {
                 let ty = self.written_type(&parameter.ty, parameter.at)?;
                 let taken = super::values::parameter_type(program, &parameter.ty, false, &ty);
@@ -666,7 +666,11 @@ impl Family for Graphs {
                     emitter.unsupported(declared.at, "a `var` connection");
                     return true;
                 }
-                let (ty, at, name) = (declared.ty.clone(), declared.at, identifier(&declared.name));
+                let (ty, at, name) = (
+                    declared.ty.clone(),
+                    declared.at,
+                    names::local(&scope.body.locals, *local),
+                );
                 let port = emitter.connection(scope, value, &ty);
                 if let Some(schema) = emitter.temporal_schema(&ty, at) {
                     text.push_str(&format!(
@@ -747,7 +751,7 @@ impl Family for Graphs {
     ) -> Option<String> {
         match &value.kind {
             ExprKind::Local(local) if emitter.role(*local) == Role::Connection => {
-                Some(identifier(&scope.body.locals[*local].name))
+                Some(names::local(&scope.body.locals, *local))
             }
             ExprKind::Block {
                 statements,

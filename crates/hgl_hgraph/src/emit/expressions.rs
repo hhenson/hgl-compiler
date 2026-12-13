@@ -33,7 +33,7 @@ use hgl_diagnostics::Location;
 use super::Emitter;
 use super::calls::{changes, may_fail};
 use super::control::AlternativeBindings;
-use super::names::{self, identifier};
+use super::names;
 use super::reasons;
 use super::statements::Scope;
 use super::types::enum_member;
@@ -72,7 +72,7 @@ impl Emitter<'_> {
             ExprKind::Literal(literal) => self.literal(literal, &value.ty, value.at),
             ExprKind::Local(local) => {
                 let declared = &scope.body.locals[*local];
-                let name = identifier(&declared.name);
+                let name = names::local(&scope.body.locals, *local);
                 // ERR-12: a binding a test has proved is not null is read
                 // as its payload's type there.
                 match &declared.ty {
@@ -173,10 +173,10 @@ impl Emitter<'_> {
                         super::configuration::read(
                             self.program,
                             &declared.ty,
-                            &identifier(&declared.name),
+                            &names::local(&scope.body.locals, local),
                         )
                     } else {
-                        identifier(&declared.name)
+                        names::local(&scope.body.locals, local)
                     };
                     return if equal {
                         format!("(!{name}.has_value())")
@@ -534,7 +534,7 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let form = self.input_reader(local)?.clone();
         let underlying = super::lifting::reader_operand(&form);
-        let name = identifier(&scope.body.locals[local].name);
+        let name = names::local(&scope.body.locals, local);
         let value = self.temporal_read(&underlying.ty, &name, at);
         let value = self.apply_reader_chain(&form, &value);
         Some(match &form.ty {

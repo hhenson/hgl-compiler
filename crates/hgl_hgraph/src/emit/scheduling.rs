@@ -244,7 +244,7 @@ impl Family for Scheduling {
                         format!(
                             "::{}::fn_modified({})",
                             runtime::NAMESPACE,
-                            identifier(&scope.body.locals[local].name)
+                            names::local(&scope.body.locals, local)
                         )
                     })
                     .collect();
@@ -262,7 +262,7 @@ impl Family for Scheduling {
                 scope.read = true;
                 Some(format!(
                     "{SLOT}.{}.get()",
-                    identifier(&scope.body.locals[*local].name)
+                    names::local(&scope.body.locals, *local)
                 ))
             }
             _ => None,
@@ -330,7 +330,7 @@ pub(super) fn woken(
     let library = runtime::NAMESPACE;
     let views: Vec<String> = inputs
         .iter()
-        .map(|&local| identifier(&body.locals[local].name))
+        .map(|&local| names::local(&body.locals, local))
         .collect();
     // TIME-3: "Passivating an input removes it as a wake source": where
     // the node passivates one, an input woke it where it ticked and is
@@ -518,7 +518,7 @@ impl Emitter<'_> {
         for (local, _) in &states {
             let declared = &body.locals[*local];
             let ty = self.written_type(&declared.ty, declared.at)?;
-            let name = identifier(&declared.name);
+            let name = names::local(&body.locals, *local);
             members.push_str(&format!("{two}{ty} {name}{{}};\n"));
             bound.push_str(&format!(
                 "{two}[[maybe_unused]] auto& {name} = {SLOT}.{name};\n"
@@ -532,7 +532,7 @@ impl Emitter<'_> {
         for &local in &lent {
             let name = &body.locals[local].name;
             let (view, made) = super::endpoints::capability(name)?;
-            let member = identifier(name);
+            let member = names::local(&body.locals, local);
             members.push_str(&format!("{two}::{library}::Lent<{made}> {member}{{}};\n"));
             let parameter = names::temporary("capability", local);
             eval_parameters.push(format!("{view} {parameter}"));
@@ -644,7 +644,7 @@ impl Emitter<'_> {
             configs.push(format!(
                 "[[maybe_unused]] ::hgraph::Scalar<{}, {held}> {}",
                 names::string(&parameter.name),
-                identifier(&body.locals[local].name)
+                names::local(&body.locals, local)
             ));
         }
         Some(configs)

@@ -37,7 +37,7 @@ use hgl_lower::nodes::{
 
 use super::Emitter;
 use super::forms::Family;
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::{Kind, OUT, STATE};
 use super::statements::Scope;
 use super::values::INDENT;
@@ -535,7 +535,7 @@ impl Emitter<'_> {
             .iter()
             .filter(|local| changes || active.contains(local))
             .map(|&local| {
-                let input = identifier(&body.locals[local].name);
+                let input = names::local(&body.locals, local);
                 if changes {
                     format!("(({input}.modified() || {input}.invalidated()) && {input}.active())")
                 } else {
@@ -566,7 +566,7 @@ impl Emitter<'_> {
         followed(signature, body)
             .into_iter()
             .map(|place| {
-                let port = identifier(&body.locals[place.local].name);
+                let port = names::local(&body.locals, place.local);
                 match &place.projection {
                     Projection::Whole | Projection::Key | Projection::Element => port,
                     Projection::Position(position) => {
@@ -704,7 +704,7 @@ impl Emitter<'_> {
                     if !following.is_empty() {
                         text.push_str(&format!("{indent}{DESIGNATES} = -1;\n"));
                     }
-                    text.push_str(&published(&identifier(&body.locals[local].name)));
+                    text.push_str(&published(&names::local(&body.locals, local)));
                     return Some(text);
                 }
                 // FN-16: "Returning an ordinary input ... designates the

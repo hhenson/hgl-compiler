@@ -626,6 +626,12 @@ fn control_flow_is_written() {
     assert!(unit.contains("::hgraph::compiled::switch_sink_("));
     // An ordinary value a branch reads is its configuration.
     assert!(unit.contains("::hgraph::Scalar<\"factor\", ::hgraph::Int> factor"));
+    // UNIT-10, UNIT-12, CTRL-5, CTRL-14 (#1506): distinct locals with the same
+    // source spelling get distinct C++ identifiers inside generated selection
+    // children, including across nested captures.
+    assert!(unit.contains("answer_hgl_l3_"));
+    assert!(unit.contains("answer_hgl_l4_ = answer_hgl_l3_;"));
+    assert!(unit.contains("::hgraph::Scalar<\"answer#l4\", ::hgraph::Int> configuration_04_"));
 }
 
 /// CTRL-15: both passes project from the one producer wired before them.

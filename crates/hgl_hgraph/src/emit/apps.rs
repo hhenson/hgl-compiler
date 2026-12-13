@@ -29,7 +29,7 @@ use super::Emitter;
 use super::calls::{changes, may_fail};
 use super::forms::Family;
 use super::graphs::WIRING;
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::{Context, Kind};
 use super::statements::Scope;
 use super::values::INDENT;
@@ -101,7 +101,7 @@ impl Emitter<'_> {
                     Stmt::Inject { local, config, at }
                         if store.locals[*local].name == RUN_CONFIG =>
                     {
-                        let name = identifier(&store.locals[*local].name);
+                        let name = names::local(&store.locals, *local);
                         let value = self.run_config_value(&mut setting, config);
                         // Each line given the HGL file and line of the
                         // `inject` (`stamped`), as a held argument's is.
@@ -122,7 +122,7 @@ impl Emitter<'_> {
                     }
                     Stmt::Inject { local, .. } => text.push_str(&format!(
                         "{INDENT}[[maybe_unused]] const ::{library}::GlobalState {}{{{SET}.view()}};\n",
-                        identifier(&store.locals[*local].name)
+                        names::local(&store.locals, *local)
                     )),
                     _ => self.statement(&mut setting, statement, 1, &mut text),
                 }
@@ -364,7 +364,7 @@ impl Family for Apps {
             text.push_str(&format!(
                 "{indent}[[maybe_unused]] const ::{}::RunConfig {} = {value};\n",
                 runtime::NAMESPACE,
-                identifier(name)
+                names::local(&scope.body.locals, *local)
             ));
             return true;
         }
@@ -375,7 +375,7 @@ impl Family for Apps {
             "{}[[maybe_unused]] const ::{}::GlobalState {}{{{WIRING}.global_state()}};\n",
             INDENT.repeat(depth),
             runtime::NAMESPACE,
-            identifier(name)
+            names::local(&scope.body.locals, *local)
         ));
         true
     }

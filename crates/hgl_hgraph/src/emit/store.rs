@@ -18,7 +18,7 @@ use hgl_lower::calls::{LeftOut, left_out};
 use hgl_lower::instances::Instances;
 
 use super::Emitter;
-use super::names::{self, identifier};
+use super::names;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
@@ -130,7 +130,7 @@ impl Keys {
             if !parameter.constant || !read_slots.contains(&slot) {
                 continue;
             }
-            let name = identifier(&body.locals[slot].name);
+            let name = names::local(&body.locals, slot);
             let scalar = names::temporary("store_config", slot);
             let label = names::string(&parameter.name);
             let ty = emitter.written_type(&parameter.ty, parameter.at)?;

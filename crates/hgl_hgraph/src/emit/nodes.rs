@@ -31,7 +31,7 @@ use hgl_lower::nodes::{Handler, Timer, is_input, is_out, required_inputs, subscr
 
 use super::Emitter;
 use super::forms::Family;
-use super::names::{self, identifier};
+use super::names;
 use super::readers::{Reading, watches_failure};
 use super::scheduling::{DROPPED_WAKES, DatedWakes, dated_wakes, drop_log};
 use super::statements::{Scope, statement_at};
@@ -291,7 +291,7 @@ impl Emitter<'_> {
     /// a temporal input, named as it is, or `out`.
     pub(super) fn view(&self, locals: &[Local], local: usize) -> Option<String> {
         match self.role(local) {
-            Role::Input => Some(identifier(&locals[local].name)),
+            Role::Input => Some(names::local(locals, local)),
             Role::Out => Some(OUT.to_string()),
             _ => None,
         }
@@ -652,7 +652,7 @@ impl Emitter<'_> {
             };
             members.push_str(&format!(
                 "{INDENT}{INDENT}{ty} {}{{}};\n",
-                identifier(&declared.name)
+                names::local(&body.locals, *local)
             ));
         }
         members.push_str(&designated.members());
@@ -799,7 +799,7 @@ impl Emitter<'_> {
                 wakes.push(super::scheduling::TIMER_WOKE.to_string());
             }
             for &local in &inputs {
-                let name = identifier(&body.locals[local].name);
+                let name = names::local(&body.locals, local);
                 wakes.push(format!(
                     "(::{library}::fn_is_active({name}) && ::{library}::ticked({name}))"
                 ));
@@ -974,7 +974,7 @@ impl Emitter<'_> {
     ) -> Option<Vec<String>> {
         let mut written = Vec::new();
         for (local, parameter) in signature.parameters.iter().enumerate() {
-            let name = identifier(&body.locals[local].name);
+            let name = names::local(&body.locals, local);
             let label = names::string(&parameter.name);
             if parameter.constant {
                 let ty = self.written_type(&parameter.ty, parameter.at)?;
@@ -1038,7 +1038,7 @@ impl Emitter<'_> {
             parameters.push(format!("{view} {parameter}"));
             written.push_str(&format!(
                 "{INDENT}{INDENT}[[maybe_unused]] const {made} {}{{{parameter}{}}};\n",
-                identifier(name),
+                names::local(&body.locals, local),
                 super::scheduling::made_in(name, hook, dated, parameters)
             ));
         }
@@ -1254,7 +1254,7 @@ impl Emitter<'_> {
         // `compose` takes each as a value function takes it.
         let node = wired.starts_with("::hgraph::wire<");
         for (local, parameter) in signature.parameters.iter().enumerate() {
-            let name = identifier(&body.locals[local].name);
+            let name = names::local(&body.locals, local);
             if parameter.constant {
                 let ty = self.written_type(&parameter.ty, parameter.at)?;
                 let taken = super::values::parameter_type(program, &parameter.ty, false, &ty);
@@ -1282,7 +1282,7 @@ impl Emitter<'_> {
             given.push(port);
         }
         for &local in watched {
-            let port = identifier(&body.locals[local].name);
+            let port = names::local(&body.locals, local);
             wired_arguments.push((None, port.clone()));
             given.push(port);
         }
@@ -1509,7 +1509,7 @@ fn prologue(body: &Body, states: &[(usize, Option<&Expr>)]) -> String {
             "{indent}state_type_& {KEPT} = {STATE}.modify();\n"
         ));
         for (local, _) in states {
-            let name = identifier(&body.locals[*local].name);
+            let name = names::local(&body.locals, *local);
             text.push_str(&format!(
                 "{indent}[[maybe_unused]] auto& {name} = {KEPT}.{name};\n"
             ));

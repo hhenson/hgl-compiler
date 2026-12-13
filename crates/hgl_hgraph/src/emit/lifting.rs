@@ -1068,7 +1068,7 @@ impl Emitter<'_> {
     fn captured(&mut self, scope: &mut Scope, capture: &Expr, error: bool) -> String {
         let boundary = match &capture.kind {
             ExprKind::Local(local) if self.role(*local) == Role::Connection => {
-                identifier(&scope.body.locals[*local].name)
+                names::local(&scope.body.locals, *local)
             }
             ExprKind::Capture(call) => self.capture(scope, capture, call),
             _ => return self.missing(capture.at, "a read of a capture"),
@@ -1191,7 +1191,7 @@ impl Family for Lifting {
             return false;
         }
         let indent = INDENT.repeat(depth);
-        let name = identifier(&scope.body.locals[*local].name);
+        let name = names::local(&scope.body.locals, *local);
         let boundary = emitter.capture(scope, value, call);
         text.push_str(&format!(
             "{indent}[[maybe_unused]] const auto {name} = {boundary};\n"

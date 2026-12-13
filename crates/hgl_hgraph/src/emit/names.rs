@@ -11,6 +11,7 @@
 //! such as `m_`, `t_`, `impl_`, `out_` and `wiring_`, end with `_`, a
 //! form [`identifier`] gives no HGL name.
 
+use hgl_analyser::hir::{Local, LocalId};
 use hgl_analyser::{
     Declaration, DeclarationKind, Detail, Parameter, Program, Signature, Test, Type,
 };
@@ -56,6 +57,54 @@ pub(crate) fn identifier(written: &str) -> String {
         format!("{written}_hgl")
     } else {
         format!("{}_1hgl", written.replace('_', "_1"))
+    }
+}
+
+/// True when `locals` contains another binding with the same source spelling
+/// as `id` (UNIT-10, UNIT-12).
+fn has_duplicate_local(locals: &[Local], id: LocalId) -> bool {
+    let written = &locals[id].name;
+    locals
+        .iter()
+        .enumerate()
+        .any(|(other, declared)| other != id && declared.name == *written)
+}
+
+/// The C++ identifier of local binding `id` within `locals` (UNIT-10, UNIT-12).
+///
+/// When `locals` has only one binding with `locals[id].name`, this is
+/// [`identifier`]. When two distinct bindings in the same body share a
+/// source spelling — for example a branch-local binding and the enclosing
+/// `let` it initializes — each takes an `_l{id}_` suffix so generated
+/// selection children keep them separate even across nested captures.
+///
+/// No disambiguated name collides with [`identifier`] (which ends with
+/// `hgl`), [`temporary`] (`_0{n}_`), [`input_watch`] (`input_watch_{n}_`),
+/// [`template_parameter`] (`_p_`), `candidate_identifier` (`_d{n}_`), or
+/// fixed target-owned names.
+pub(crate) fn local(locals: &[Local], id: LocalId) -> String {
+    let base = identifier(&locals[id].name);
+    if has_duplicate_local(locals, id) {
+        if base.ends_with('_') {
+            format!("{base}l{id}_")
+        } else {
+            format!("{base}_l{id}_")
+        }
+    } else {
+        base
+    }
+}
+
+/// The `hgraph::Scalar` field label for a captured configuration local in a
+/// generated child graph. When `locals` holds more than one binding with the
+/// same source spelling, include the binding identity so two captured
+/// configurations cannot collide in the child's scalar bundle.
+pub(crate) fn local_scalar_label(locals: &[Local], id: LocalId) -> String {
+    let written = &locals[id].name;
+    if has_duplicate_local(locals, id) {
+        string(&format!("{written}#l{id}"))
+    } else {
+        string(written)
     }
 }
 
@@ -415,5 +464,70 @@ mod tests {
     fn a_string_is_a_literal() {
         assert_eq!(string("demo.calc::sums"), "\"demo.calc::sums\"");
         assert_eq!(string("a\"b\\c\né"), "\"a\\\"b\\\\c\\n\\303\\251\"");
+    }
+
+    /// UNIT-10, UNIT-12 (#1506): unique locals keep their plain `identifier`,
+    /// while distinct locals sharing a source spelling take disjoint `_l{id}_`
+    /// names and scalar labels without creating `__` or reserved prefixes.
+    #[test]
+    fn duplicate_locals_get_distinct_identity_names() {
+        use hgl_analyser::hir::{Local, ValueCategory};
+        use hgl_analyser::{LocalKind, Scalar, Type};
+        use hgl_diagnostics::Location;
+        use hgl_source::{SourceMap, Span};
+
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.hgl", "").expect("test file");
+        let make = |name: &str| Local {
+            name: name.to_string(),
+            kind: LocalKind::Let,
+            ty: Type::Scalar(Scalar::I64),
+            at: Location::new(file, Span::new(0, 0)),
+            category: ValueCategory::Connection,
+        };
+        let locals = vec![
+            make("unique"),
+            make("answer"),
+            make("answer"),
+            make("_x"),
+            make("_x"),
+            make("a__b"),
+            make("a__b"),
+            make("answer_l1"),
+        ];
+        assert_eq!(super::local(&locals, 0), "unique_hgl");
+        assert_eq!(super::local(&locals, 1), "answer_hgl_l1_");
+        assert_eq!(super::local(&locals, 2), "answer_hgl_l2_");
+        assert_eq!(super::local(&locals, 3), "_1x_1hgl_l3_");
+        assert_eq!(super::local(&locals, 4), "_1x_1hgl_l4_");
+        assert_eq!(super::local(&locals, 5), "a_1_1b_1hgl_l5_");
+        assert_eq!(super::local(&locals, 6), "a_1_1b_1hgl_l6_");
+        assert_eq!(super::local(&locals, 7), "answer_l1_hgl");
+
+        assert_eq!(super::local_scalar_label(&locals, 0), "\"unique\"");
+        assert_eq!(super::local_scalar_label(&locals, 1), "\"answer#l1\"");
+        assert_eq!(super::local_scalar_label(&locals, 2), "\"answer#l2\"");
+
+        let mut given: Vec<String> = (0..locals.len())
+            .map(|id| super::local(&locals, id))
+            .collect();
+        for written in &given {
+            assert!(!written.contains("__"), "{written}");
+            assert!(
+                !written
+                    .strip_prefix('_')
+                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase())),
+                "{written}"
+            );
+        }
+        given.extend([
+            super::temporary("answer", 1),
+            super::input_watch(1),
+            super::template_parameter("answer"),
+        ]);
+        let mut unique = given.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), given.len(), "{given:?}");
     }
 }
