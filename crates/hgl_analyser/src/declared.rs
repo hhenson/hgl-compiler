@@ -2666,6 +2666,10 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
 /// comparison sees the canonical types and values after substitution.
 /// A form the comparison does not read is no evidence that two defaults
 /// differ; the rule's remaining gaps are listed in `docs/rules`.
+/// A parent that has the field: its id, the arguments the child gives
+/// it, and the default it gives the field.
+type DefaultParent = ((usize, usize), Vec<Argument>, Option<FieldRef>);
+
 pub(crate) fn check_default_conflicts(program: &Program, diagnostics: &mut Diagnostics) {
     for (module_index, module) in program.modules.iter().enumerate() {
         for (declaration_index, detail) in module.details.iter().enumerate() {
@@ -2685,8 +2689,7 @@ pub(crate) fn check_default_conflicts(program: &Program, diagnostics: &mut Diagn
                 // Every parent that has the field, its arguments and its
                 // default, whether or not it gives one: the field's type
                 // must agree on all of them (TYPE-4, UNIT-16).
-                let mut parents: Vec<((usize, usize), Vec<Argument>, Option<FieldRef>)> =
-                    Vec::new();
+                let mut parents: Vec<DefaultParent> = Vec::new();
                 let mut agrees = true;
                 for parent in &read.parents {
                     let Type::Named {
@@ -2913,7 +2916,7 @@ fn default_arguments(
     let mut to_do: Vec<((usize, usize), Vec<Argument>)> = vec![(start, arguments.to_vec())];
     while let Some((current, arguments)) = to_do.pop() {
         let seen = visited.entry(current).or_default();
-        if seen.len() >= ARGUMENTS_PER_STRUCT || seen.iter().any(|seen| *seen == arguments) {
+        if seen.len() >= ARGUMENTS_PER_STRUCT || seen.contains(&arguments) {
             continue;
         }
         seen.push(arguments.clone());
