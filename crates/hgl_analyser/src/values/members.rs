@@ -143,8 +143,29 @@ struct AnonymousIndexContext<'a> {
     dependent_locals: HashSet<&'a str>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Visits in the outer FN-7 search and the lambda evidence walk.
+    pub(crate) static INDEX_VISITS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// EXPR-15: the store and its generated update share the place. Follow
+/// only the first incoming edge recorded by the owner, in both FN-7 walks.
+fn scan_children(node: Written<'_>) -> impl Iterator<Item = Written<'_>> {
+    let parent = node.own().used.term;
+    node.term()
+        .edges()
+        .into_iter()
+        .filter_map(move |(edge, child)| {
+            let (holder, first) = node.body().parents.parent(child.term)?;
+            (holder.term == parent && first == edge).then(|| node.to(child))
+        })
+}
+
 impl AnonymousIndexContext<'_> {
     fn scan(&self, node: Written<'_>) -> bool {
+        #[cfg(test)]
+        INDEX_VISITS.update(|(outer, inner)| (outer + 1, inner));
         // EXPR-1, FN-7: a discarded lambda points to its own site,
         // inside both an expression statement and any parentheses.
         let used = node.own().used;
@@ -178,10 +199,7 @@ impl AnonymousIndexContext<'_> {
             }
             _ => {}
         }
-        node.term()
-            .edges()
-            .into_iter()
-            .any(|(_, part)| self.scan(node.to(part)))
+        scan_children(node).any(|part| self.scan(part))
     }
 
     /// Only an indexed lambda needs lexical evidence. TYPE-18 queries
@@ -217,6 +235,8 @@ impl AnonymousIndexContext<'_> {
         shadowed: &mut HashSet<&'p str>,
         evidence: &mut IndexEvidence,
     ) {
+        #[cfg(test)]
+        INDEX_VISITS.update(|(outer, inner)| (outer, inner + 1));
         let mut added = Vec::new();
         match node.term() {
             Term::Apply {
@@ -249,8 +269,8 @@ impl AnonymousIndexContext<'_> {
             }
             _ => {}
         }
-        for (_, part) in node.term().edges() {
-            self.scan_anonymous_body(node.to(part), shadowed, evidence);
+        for part in scan_children(node) {
+            self.scan_anonymous_body(part, shadowed, evidence);
         }
         for name in added {
             shadowed.remove(name);

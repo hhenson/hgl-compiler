@@ -130,6 +130,8 @@ mod written;
 use operands::SourceUse;
 use written::Written;
 mod modes;
+#[cfg(test)]
+pub(crate) use members::INDEX_VISITS;
 pub(crate) use members::has_dependent_index;
 // A node's body and a source's: hooks, headers, admission (FN-2, TIME-3).
 mod node;
