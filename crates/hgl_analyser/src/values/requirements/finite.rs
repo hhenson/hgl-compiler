@@ -4,7 +4,7 @@
 
 use super::{
     MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, conjoined_relations,
-    pack_view,
+    pack_view, queried_parameter,
 };
 use crate::body::terms::Predicate;
 use crate::declared::{same_type, substitute_within};
@@ -17,6 +17,67 @@ use crate::values::{SourceUse, operands::ungrouped};
 use hgl_diagnostics::Location;
 
 impl Typer<'_> {
+    /// GEN-7c: the finite types a declaration states for forwarded value
+    /// parameters. Positive equalities and memberships intersect by binding.
+    pub(super) fn stated_value_types(
+        &self,
+        generics: &[Argument],
+        own: &[Location],
+    ) -> Vec<(Location, Vec<Type>)> {
+        let forwarded: Vec<_> = generics
+            .iter()
+            .filter_map(|arg| match arg {
+                Argument::Constant(Constant {
+                    value: ConstantValue::Parameter { at, .. },
+                    ..
+                }) if own.contains(at) => Some(*at),
+                _ => None,
+            })
+            .collect();
+        let mut bounds: Vec<(Location, Vec<Type>)> = Vec::new();
+        if forwarded.is_empty() {
+            return bounds;
+        }
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return bounds;
+        };
+        let mut relations = Vec::new();
+        conjoined_relations(&condition, &mut relations);
+        let read_type = |node: &SourceUse| {
+            let ty = self.env.written_of(node.owner, node.used)?;
+            (whole(ty) && !mentions(ty, own)).then(|| ty.clone())
+        };
+        let subject = |node: &SourceUse| {
+            queried_parameter(self.env.program, node).filter(|at| forwarded.contains(at))
+        };
+        for relation in relations {
+            let Some((left, right)) = relation.predicate_pair() else {
+                continue;
+            };
+            let bound = match relation.predicate() {
+                Some(Predicate::Membership) if right.constraint_set() => {
+                    subject(&left).zip(right.parts().map(|part| read_type(&part)).collect())
+                }
+                Some(Predicate::Equal) => subject(&left)
+                    .zip(read_type(&right))
+                    .or_else(|| subject(&right).zip(read_type(&left)))
+                    .map(|(at, ty)| (at, vec![ty])),
+                _ => None,
+            };
+            let Some((at, types)) = bound else { continue };
+            if let Some((_, current)) = bounds.iter_mut().find(|(parameter, _)| *parameter == at) {
+                current.retain(|ty| {
+                    types
+                        .iter()
+                        .any(|other| same_type(ty, other) != Some(false))
+                });
+            } else {
+                bounds.push((at, types));
+            }
+        }
+        bounds
+    }
+
     /// The finite choices that hold throughout this declaration's requirements.
     pub(in crate::values) fn finite_domains(&self) -> FiniteDomains {
         let mut domains = FiniteDomains::default();

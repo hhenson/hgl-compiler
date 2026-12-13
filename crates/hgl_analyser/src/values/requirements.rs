@@ -11,6 +11,7 @@ mod solving;
 pub(crate) use categories::Categories;
 pub(super) use fields::{field_types, field_view, over_fields};
 use finite::FiniteDomains;
+use solving::TrialFacts;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -27,7 +28,7 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severit
 use hgl_source::FileId;
 
 use super::Typer;
-use super::candidates::{AtInstance, Given, Wanted};
+use super::candidates::{AtInstance, Given, Wanted, combinations};
 use super::dependent_packs::PackTypes;
 use super::fit::{open, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
@@ -151,6 +152,15 @@ impl SourceUse {
                     ..
                 }
             )
+    }
+
+    /// GEN-13: the unqualified name in a direct type query.
+    fn queried_name(&self) -> Option<Self> {
+        if !self.type_query_operand() {
+            return None;
+        }
+        let subject = ungrouped(self.operand(Operand::Sole)?);
+        (subject.is_name() && !subject.qualified()).then_some(subject)
     }
 
     /// GEN-16: the written argument types, excluding the callee and result.
@@ -883,7 +893,8 @@ impl<'a> Typer<'a> {
     /// `requires` states" (hhenson/hgl_spec#144: a call of another generic
     /// function whose `requires` the body's own stated requirements do not
     /// make known to hold rejects where the body is declared). What the
-    /// body states: an equality that binds a parameter (GEN-3), and a
+    /// body states: an equality that binds a parameter (GEN-3), or a bound
+    /// on the type of a value parameter (GEN-7c, GEN-13), and a
     /// membership, every member of which, and every combination of them
     /// for two parameters, must make the callee's `requires` hold. So under
     /// `requires Y in {i64, f64}` a call of `inner<X>` under `requires X in
@@ -936,8 +947,8 @@ impl<'a> Typer<'a> {
                     || (!choices.is_empty() && dependencies.contains(parameter))
             })
             .collect();
-        let mut combinations = domains.ordinary_trials(&memberships);
-        if !memberships.is_empty() && combinations.is_empty() {
+        let mut ordinary_trials = domains.ordinary_trials(&memberships);
+        if !memberships.is_empty() && ordinary_trials.is_empty() {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
                 callee,
@@ -948,13 +959,14 @@ impl<'a> Typer<'a> {
             return !reflected;
         }
         if memberships.is_empty() {
-            combinations.push(Vec::new());
+            ordinary_trials.push(Vec::new());
         }
+        let value_type_bounds = self.stated_value_types(generics, &own);
         let bound = self.flow.bound.clone();
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
-        if combinations.len() > remaining {
+        if ordinary_trials.len() > remaining {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
                 callee,
@@ -964,12 +976,41 @@ impl<'a> Typer<'a> {
             ));
             return !reflected;
         }
-        for combination in &combinations {
+        for combination in &ordinary_trials {
             let given: Vec<(Location, &Argument)> = bound
                 .iter()
                 .chain(combination)
                 .map(|(at, argument)| (*at, argument))
                 .collect();
+            // A concrete value trial must also satisfy the stated type.
+            // Keep separate type choices for parameters still without a value.
+            let mut type_choices = value_type_bounds.clone();
+            type_choices.retain_mut(|(at, types)| {
+                let concrete = given.iter().find_map(|(parameter, arg)| match arg {
+                    Argument::Constant(constant) if parameter == at => {
+                        crate::constant::ordinary_type(program, &constant.value)
+                    }
+                    _ => None,
+                });
+                let Some(concrete) = concrete else {
+                    return true;
+                };
+                let admitted = types
+                    .iter()
+                    .any(|ty| same_type(&concrete, ty) != Some(false));
+                if !admitted {
+                    types.clear();
+                }
+                !admitted
+            });
+            let type_trials = if type_choices.is_empty() {
+                vec![Vec::new()]
+            } else {
+                combinations(&type_choices)
+            };
+            if type_trials.is_empty() {
+                continue;
+            }
             let projected = domains.with_trial_keys(&given);
             let domains = projected.as_ref().unwrap_or(&domains);
             let Some(member_choices) =
@@ -1006,7 +1047,8 @@ impl<'a> Typer<'a> {
             if member_choices.is_empty() {
                 member_trials.push(Vec::new());
             }
-            let Some(rest) = remaining.checked_sub(member_trials.len()) else {
+            let trial_count = member_trials.len().saturating_mul(type_trials.len());
+            let Some(rest) = remaining.checked_sub(trial_count) else {
                 self.results.diagnostics.emit(untold_with_reason(
                     program,
                     callee,
@@ -1056,21 +1098,27 @@ impl<'a> Typer<'a> {
                         pack
                     })
                     .collect::<Vec<_>>();
-                let before = self.solver.past_requiring();
-                let held = self
-                    .requires_for_trial(
-                        callee,
-                        (&placed_generics, &placed_packs),
-                        None,
-                        (&[], &[]),
-                        members
-                            .iter()
-                            .any(|(_, ty)| matches!(ty, Type::Parameter { .. })),
-                    )
-                    .map(|(_, held, _)| held);
-                (held != Some(Some(true))).then_some((held, before))
+                let symbolic_member = members
+                    .iter()
+                    .any(|(_, ty)| matches!(ty, Type::Parameter { .. }));
+                type_trials.iter().find_map(|value_types| {
+                    let before = self.solver.past_requiring();
+                    let held = self
+                        .requires_for_trial(
+                            callee,
+                            (&placed_generics, &placed_packs),
+                            None,
+                            TrialFacts {
+                                symbolic_member,
+                                value_types,
+                                ..TrialFacts::default()
+                            },
+                        )
+                        .map(|(_, held, _)| held);
+                    (held != Some(Some(true))).then_some((held, before, value_types))
+                })
             });
-            let Some((held, before)) = failed else {
+            let Some((held, before, value_types)) = failed else {
                 continue;
             };
             // GEN-16: a cycle found under a member's trial is its
@@ -1084,7 +1132,18 @@ impl<'a> Typer<'a> {
             if held != Some(Some(false)) && self.report_past_requiring(before, at) {
                 return !reflected;
             }
-            let members = self.members_named(combination);
+            let mut members = self.members_named(combination);
+            for (at, ty) in value_types {
+                if let Some(parameter) = self
+                    .env
+                    .signature
+                    .generics
+                    .iter()
+                    .find(|param| param.at == *at)
+                {
+                    members.push(format!("`type({})` = `{ty}`", parameter.name));
+                }
+            }
             let message = match (held, members.is_empty()) {
                 (Some(Some(false)), false) => format!(
                     "the `requires` of `{name}` does not hold for this call for {}, which the \
@@ -1127,13 +1186,13 @@ impl<'a> Typer<'a> {
             );
             return !reflected;
         }
-        if !combinations.is_empty() && remaining == crate::INSTANCES {
+        if !ordinary_trials.is_empty() && remaining == crate::INSTANCES {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
                 callee,
                 at,
                 condition,
-                "no combination satisfies the stated reflected member bounds",
+                "no combination satisfies the stated finite requirements",
             ));
             return !reflected;
         }
@@ -5860,6 +5919,8 @@ type QuantifiedCall<'a> = dyn Fn(&SourceUse, &RequirementType<'_>) -> Option<boo
 struct Told<'t> {
     /// Whether this trial has established an outer type parameter's identity.
     symbolic_member: bool,
+    /// GEN-7c: types of the caller's value parameters for this trial.
+    value_types: &'t [(Location, Type)],
     /// The options of a candidate that are no generic parameters of it,
     /// each with its type and the value the call gives it (GEN-6).
     options: &'t [CandidateOption],
@@ -5896,6 +5957,7 @@ pub(super) fn declared_requirement(
         &condition,
         &Told {
             symbolic_member: false,
+            value_types: &[],
             options: &[],
             constant: &|node, ty| crate::constant::read((node.owner, node.used), ty, scope).ok(),
             callable: &|_| None,
@@ -5940,6 +6002,23 @@ fn requires_holds(
             Argument::Constant(constant) => Some(constant.value.clone()),
             Argument::Type(_) | Argument::NoResult => None,
         }
+    };
+    let value_type = |query: &SourceUse| {
+        let parameter = queried_parameter(program, query)?;
+        let index = parameters
+            .iter()
+            .position(|generic| generic.at == parameter)?;
+        let Argument::Constant(Constant {
+            value: ConstantValue::Parameter { at, .. },
+            ..
+        }) = generics.get(index)?
+        else {
+            return None;
+        };
+        place
+            .value_types
+            .iter()
+            .find_map(|(origin, ty)| (origin == at).then(|| ty.clone()))
     };
     let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
@@ -6106,6 +6185,7 @@ fn requires_holds(
             callable: &callable,
             constant: place.constant,
             named: &named,
+            value_type: &value_type,
         }),
         &[],
     )
@@ -6292,6 +6372,23 @@ struct PackScope<'a> {
     /// The type a name written in the condition declares, a struct
     /// that takes no generic argument (GEN-10's `field_types(Row)`).
     named: &'a dyn Fn(&SourceUse) -> Option<Type>,
+    /// GEN-7c: read a forwarded value's type using the caller's trial.
+    value_type: &'a dyn Fn(&SourceUse) -> Option<Type>,
+}
+
+/// GEN-13: a value parameter's type can be known before its value.
+fn queried_type(
+    operand: &SourceUse,
+    of: &Condition,
+    scope: Option<&PackScope<'_>>,
+) -> Option<Type> {
+    scope
+        .and_then(|scope| (scope.value_type)(operand))
+        .or_else(|| {
+            let name = queried_option(operand)?;
+            let value = (of.value_of)(&name)?;
+            crate::constant::ordinary_type(of.program, &value)
+        })
 }
 
 /// GEN-3: a disjunction of category memberships of one operand, written
@@ -6330,13 +6427,10 @@ fn category_membership(
     // the type it describes, and told only where that is
     // resolved. An unevaluated query is not told.
     if left.type_query_operand() {
-        let ty = queried_option(left)
-            .and_then(|name| (of.value_of)(&name))
-            .and_then(|value| crate::constant::ordinary_type(of.program, &value))
-            .or_else(|| match (scope?.constant)(left, None)? {
-                ConstantValue::Type(ty) => Some(*ty),
-                _ => None,
-            });
+        let ty = queried_type(left, of, scope).or_else(|| match (scope?.constant)(left, None)? {
+            ConstantValue::Type(ty) => Some(*ty),
+            _ => None,
+        });
         return category_holds(of.program, &ty?, category);
     }
     if option(left).and_then(|name| (of.value_of)(&name)).is_some()
@@ -6475,7 +6569,9 @@ fn holds_with_packs(
                 }
             }
             let written = |operand: &SourceUse| {
-                (of.annotation)(operand).or_else(|| (scope?.annotation)(operand, keys))
+                (of.annotation)(operand)
+                    .or_else(|| queried_type(operand, of, scope))
+                    .or_else(|| (scope?.annotation)(operand, keys))
             };
             // A generic parameter of the candidate: the condition is of
             // the type it stands for. `T == i64`, `T in {i64, f64}`.
@@ -6484,15 +6580,11 @@ fn holds_with_packs(
             // while `X` is not given.
             // GEN-13: `type(N)` of a value parameter is the ordinary type
             // of the value the call gives it, and says nothing of what
-            // that value is. With no value given it is not told.
-            let queried = |operand: &SourceUse| -> Option<Type> {
-                let name = queried_option(operand)?;
-                let value = (of.value_of)(&name)?;
-                crate::constant::ordinary_type(of.program, &value)
-            };
+            // that value is. A declaration-time trial can supply just
+            // its type (GEN-7c).
             if let Some(ty) = option(left)
                 .and_then(|name| (of.type_of)(&name))
-                .or_else(|| queried(left))
+                .or_else(|| queried_type(left, of, scope))
                 .or_else(|| (scope?.annotation)(left, keys))
             {
                 return if matches!(
@@ -6545,7 +6637,7 @@ fn holds_with_packs(
                 Some(Predicate::Equal | Predicate::NotEqual)
             )) && let Some(ty) = option(right)
                 .and_then(|name| (of.type_of)(&name))
-                .or_else(|| queried(right))
+                .or_else(|| queried_type(right, of, scope))
                 .or_else(|| (scope?.annotation)(right, keys))
             {
                 return typed_alike(&written(left)?, &ty, of)
@@ -6613,14 +6705,20 @@ fn holds_with_packs(
 /// GEN-13: the name `N` of a requirement operand `type(N)`, the query of
 /// one name, which constrains the ordinary type of a value parameter.
 pub(super) fn queried_option(operand: &SourceUse) -> Option<String> {
-    if !operand.type_query_operand() {
+    Some(operand.queried_name()?.name()?.text.to_string())
+}
+
+/// GEN-7c: identify the binding a type query supplies evidence for.
+fn queried_parameter(program: &Program, query: &SourceUse) -> Option<Location> {
+    let subject = query.queried_name()?;
+    let Binding::Local {
+        at,
+        kind: LocalKind::GenericParameter,
+    } = program.binding_of(subject.owner, subject.used)?
+    else {
         return None;
-    }
-    let subject = ungrouped(operand.operand(Operand::Sole)?);
-    if !subject.is_name() || subject.qualified() {
-        return None;
-    }
-    Some(subject.name()?.text.to_string())
+    };
+    Some(*at)
 }
 
 /// GEN-10: test every selected type, with the quantifier's name bound

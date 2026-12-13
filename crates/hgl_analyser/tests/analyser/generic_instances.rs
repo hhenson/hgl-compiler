@@ -3659,6 +3659,63 @@ fn a_call_of_another_generic_function_is_judged_by_what_the_body_states() {
     }
 }
 
+/// GEN-7c: every stated type of a forwarded value parameter must satisfy
+/// the callee. Type evidence supplies no value, and GEN-14 still checks
+/// the argument kind when the caller leaves the parameter unmarked.
+#[test]
+fn a_call_can_use_the_stated_type_of_a_value_parameter() {
+    let checked = module(concat!(
+        "const fn configuration<N>() -> bool requires type(N) in {i64, str} => true\n",
+        "const fn one_type<M>() -> bool requires type(M) == i64 => true\n",
+        "const fn stated<N>() -> bool requires type(N) in {i64, str} => configuration<N>()\n",
+        "const fn renamed<K>() -> bool requires type(K) in {i64, str} => configuration<K>()\n",
+        "const fn subset<N>() -> bool requires type(N) in {i64} => configuration<N>()\n",
+        "const fn narrow<N>() -> bool requires type(N) == i64 => configuration<N>()\n",
+        "const fn equal<N>() -> bool requires type(N) == i64 => one_type<N>()\n",
+        "const fn marked<const N: i64>() -> bool requires type(N) in {i64, str} => configuration<N>()\n",
+        "const fn of_type<T>() -> bool requires T in {i64, str} => true\n",
+        "const fn stated_type<U>() -> bool requires U in {i64, str} => of_type<U>()\n",
+        "const fn one_only<const X: f64>() -> bool requires X == 1.0 => true\n",
+        "const fn outer<const Y: f64>() -> bool requires Y == 1.0 => one_only<Y>()\n",
+        "const fn wider<N>() -> bool requires type(N) in {i64, f64} => configuration<N>()\n",
+        "const fn bare<N>() -> bool => configuration<N>()\n",
+        "const fn type_only<const Y: f64>() -> bool requires type(Y) == f64 => one_only<Y>()\n",
+        "const fn overlap<N>() -> bool requires type(N) in {i64, str} && type(N) in {i64, f64} => one_type<N>()\n",
+        "const fn disjoint<N>() -> bool requires type(N) == i64 && type(N) == str => one_type<N>()\n",
+        "const fn either<N>() -> bool requires type(N) == i64 || type(N) == f64 => one_type<N>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:63 constraint/requires.unmet GEN-7",
+            "m.hgl:15:45 type/generic.argument_kind GEN-14",
+            "m.hgl:16:71 constraint/requires.unmet GEN-7",
+            "m.hgl:18:77 constraint/requires.unmet GEN-3",
+            "m.hgl:19:75 constraint/requires.unmet GEN-7",
+        ],
+        "{}",
+        checked.report,
+    );
+    assert!(checked.report.contains("for `type(N)` = `f64`"));
+}
+
+/// GEN-7c: trials use the same type for two callee slots supplied by one
+/// source parameter, and independently try each distinct parameter.
+#[test]
+fn type_trials_follow_the_forwarded_value_parameter_identity() {
+    let checked = module(concat!(
+        "const fn matched<A, B>() -> bool requires type(A) in {i64, str} && type(B) in {i64, str} && type(A) == type(B) => true\n",
+        "const fn same<N>() -> bool requires type(N) in {i64, str} => matched<N, N>()\n",
+        "const fn different<N, M>() -> bool requires type(N) in {i64, str} && type(M) in {i64, str} => matched<N, M>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:95 constraint/requires.unmet GEN-7"],
+        "{}",
+        checked.report,
+    );
+}
+
 /// GEN-2 and GEN-7: a graph instance fills the missing type argument
 /// without changing explicit and defaulted arguments. GEN-3 checks the
 /// newly concrete call's requirement.
