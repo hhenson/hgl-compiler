@@ -214,14 +214,14 @@ fn read_test(
         return None;
     }
     let mut comparisons = crate::Comparisons::default();
-    for (span, (fragment, split)) in parsed.comparisons.0 {
+    for ((span, comma_list), (fragment, split)) in parsed.comparisons.0 {
         let mapped = positions.span(span);
         let tree = at_source_positions(
             &SyntaxNode::new_root(fragment),
             &positions,
             span.start as usize,
         );
-        comparisons.0.insert(mapped, (tree, split));
+        comparisons.0.insert((mapped, comma_list), (tree, split));
     }
     Some((
         start,

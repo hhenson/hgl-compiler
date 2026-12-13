@@ -2484,3 +2484,21 @@ fn angle_reading_limit_preserves_loop_body_resolution() {
             .any(|u| u.name == "item")
     );
 }
+
+/// GEN-14c, EXPR-16, GEN-3: the parenthesized constant comparison
+/// in a generic argument is independent of the outer additive slot.
+#[test]
+fn angle_reading_in_a_generic_argument_survives_additive_restrictions() {
+    let checked = module(
+        "const A:i64 = 1\n\
+         const fn outer<T,const P:bool>(n:i64) -> i64 => n\n\
+         fn bounds() { for i in 0 ..< outer<i64,(A<1>(false))>(3) {} }\n\
+         fn constraint<const N:i64>() requires outer<i64,(A<1>(false))>(N) == 3 {}\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let decisions = &checked.program.module("m").unwrap().decisions;
+    assert_eq!(
+        decisions.iter().map(|d| d.constructor).collect::<Vec<_>>(),
+        [Some(false), Some(false)]
+    );
+}

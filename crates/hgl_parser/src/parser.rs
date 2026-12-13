@@ -300,7 +300,11 @@ impl<'a> Parser<'a> {
             })
             .collect();
         self.comparisons.insert(
-            (snapshot.position, self.position),
+            (
+                snapshot.position,
+                self.position,
+                snapshot.context.comma_list,
+            ),
             Trial {
                 events,
                 split,
@@ -311,7 +315,10 @@ impl<'a> Parser<'a> {
 
     /// GEN-14: record the event before wrapping the application.
     pub(crate) fn undecided(&mut self, start: usize) {
-        self.runs.push((self.events.len(), (start, self.position)));
+        self.runs.push((
+            self.events.len(),
+            (start, self.position, self.context.comma_list),
+        ));
     }
 
     /// EXPR-9: a comma can stand inside a nested comparison trial.
@@ -1000,47 +1007,50 @@ impl<'a> Parser<'a> {
         // Where each entry of this list started.
         let mut starts: Vec<usize> = Vec::new();
         self.bump();
-        let outer = std::mem::replace(&mut self.context, Context::ANGLE);
-        loop {
-            let at_close = |parser: &Self| parser.at(SyntaxKind::Gt) || parser.at(SyntaxKind::GtEq);
-            if at_close(self) {
-                if shape.count == 0 {
-                    self.expected(what);
-                }
-                break;
-            }
-            let start = self.position;
-            if arguments {
-                if self.probing > 0 && self.unclosed_from.contains(&start) {
-                    // No `>` is reached from here. Outside a probe the
-                    // list is read on all the same, for its diagnostics.
+        // GEN-14: restrictions on an enclosing range or constraint
+        // stop at the angle delimiter, just as at parentheses.
+        self.nested(Context::ANGLE, |parser| {
+            loop {
+                let at_close =
+                    |parser: &Self| parser.at(SyntaxKind::Gt) || parser.at(SyntaxKind::GtEq);
+                if at_close(parser) {
+                    if shape.count == 0 {
+                        parser.expected(what);
+                    }
                     break;
                 }
-                starts.push(start);
-            }
-            let errors = self.errors;
-            let is_type = entry(self);
-            if self.position == start {
-                if self.errors == errors {
-                    self.expected(what);
+                let start = parser.position;
+                if arguments {
+                    if parser.probing > 0 && parser.unclosed_from.contains(&start) {
+                        // No `>` is reached from here. Outside a probe the
+                        // list is read on all the same, for its diagnostics.
+                        break;
+                    }
+                    starts.push(start);
                 }
-                break;
-            }
-            shape.count += 1;
-            shape.all_types &= is_type;
-            if !self.at(SyntaxKind::Comma) {
-                break;
-            }
-            shape.commas.push(self.position);
-            self.bump();
-            if at_close(self) {
-                if !trailing {
-                    self.expected(what);
+                let errors = parser.errors;
+                let is_type = entry(parser);
+                if parser.position == start {
+                    if parser.errors == errors {
+                        parser.expected(what);
+                    }
+                    break;
                 }
-                break;
+                shape.count += 1;
+                shape.all_types &= is_type;
+                if !parser.at(SyntaxKind::Comma) {
+                    break;
+                }
+                shape.commas.push(parser.position);
+                parser.bump();
+                if at_close(parser) {
+                    if !trailing {
+                        parser.expected(what);
+                    }
+                    break;
+                }
             }
-        }
-        self.context = outer;
+        });
         shape.closed = self.close_angle();
         if !shape.closed {
             self.unclosed_from.extend(starts);
@@ -1244,4 +1254,26 @@ fn starts_a_line(kind: SyntaxKind) -> bool {
             | SyntaxKind::KwModule
             | SyntaxKind::KwAbstract
     )
+}
+
+/// GEN-14: a run registered by an angle-list entry must never be
+/// rewritten by an enclosing additive restriction (EXPR-16, GEN-3).
+#[test]
+fn angle_list_keeps_entry_runs_local() {
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("angles.hgl", "<A<1>(2)>").unwrap();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+    let input = Input::new(sources.file(file), &tokens);
+    let mut parser = Parser::new(&input, file, crate::Limits::DEFAULT.nesting);
+    // Exercise the delimiter boundary independently of the grammar's
+    // verdict on a bare greater-than at this nesting level (GEN-14c).
+    let shape = parser.angle_list("an argument", true, true, |entry| {
+        let start = entry.position;
+        entry.expression();
+        entry.undecided(start);
+        false
+    });
+    assert!(shape.closed);
+    assert!(parser.runs.is_empty());
 }

@@ -11,6 +11,23 @@ use super::{Lower, Origin, OriginId, TokenRole, TokenSite, form_of, tokens};
 use crate::body::owner::ComparisonOrder;
 use crate::body::terms::{Arm, Match, StaticChoice, Term, TermId, Use};
 
+/// GEN-14: retained origins and work have separate bounds. Nested
+/// calls can visit a shared expression once per delimiter level. A
+/// chain of overlapping choices cannot visit it once per combination.
+struct Allowance {
+    origins: usize,
+    visits: usize,
+}
+
+impl Allowance {
+    fn new(written: usize) -> Self {
+        Self {
+            origins: 10_000 + 16 * written,
+            visits: 10_000 + hgl_parser::Limits::DEFAULT.nesting * written,
+        }
+    }
+}
+
 /// Scratch for one owner's forks. The guard belongs to the run even
 /// when both arms occupy a surrounding operator or invocation.
 pub(super) struct Angles<'a> {
@@ -19,7 +36,7 @@ pub(super) struct Angles<'a> {
     pending: Vec<Span>,
     /// Remaining alternate nodes for the outermost fork. None means
     /// the whole expression must be rejected, whichever arm wins.
-    remaining: Option<usize>,
+    remaining: Option<Allowance>,
     forks: HashMap<SyntaxNode, Vec<(SyntaxNode, SyntaxNode)>>,
     pub(super) guards: HashMap<Span, Use>,
     pub(super) names: HashMap<Span, TermId>,
@@ -70,7 +87,7 @@ impl Lower<'_> {
         // recurses, charging shared subtrees by reference.
         if self.angles.pending.is_empty() {
             let written = self.body.origin(at).written_node_count as usize;
-            self.angles.remaining = Some(10_000 + 16 * written);
+            self.angles.remaining = Some(Allowance::new(written));
         }
         let Some(shared) = self.reserve_alternate(node, &other) else {
             return self.dispatch(node);
@@ -124,6 +141,10 @@ impl Lower<'_> {
         other: &SyntaxNode,
     ) -> Option<Vec<Option<OriginId>>> {
         let mut left = self.angles.remaining.take()?;
+        // Charge the larger preorder. Each side takes a fixed number
+        // of passes, including indexing and recording the alternate.
+        let written = self.body.origin(self.origin(slot)).written_node_count as usize;
+        left.visits = left.visits.checked_sub(written)?;
         let key = |node: &SyntaxNode| (node.kind(), node.span());
         let common: HashMap<_, _> = slot
             .descendants()
@@ -133,14 +154,22 @@ impl Lower<'_> {
         let mut end = 0;
         let mut next = None;
         for (offset, node) in other.descendants().enumerate() {
+            if offset >= written {
+                left.visits = left.visits.checked_sub(1)?;
+            }
             let origin = common
                 .get(&key(&node))
-                .filter(|(_, original)| original.green() == node.green())
+                // A matching parent already compared every child.
+                .filter(|(_, original)| {
+                    offset < end
+                        || std::ptr::eq(original.green(), node.green())
+                        || original.green() == node.green()
+                })
                 .map(|(id, _)| *id);
             // Charge each new node, each reference to an unchanged
             // subtree and each break in its stored preorder.
             if offset >= end || origin.is_none() || origin != next {
-                left = left.checked_sub(1)?;
+                left.origins = left.origins.checked_sub(1)?;
             }
             if offset >= end
                 && let Some(id) = origin
@@ -163,7 +192,19 @@ impl Lower<'_> {
         let mut order = ComparisonOrder::default();
         let base = self.body.origin(self.origin(slot)).clone();
         let mut runs = Vec::new();
-        for (offset, (node, shared)) in other.descendants().zip(shared).enumerate() {
+        // As in Builder::walk, measure subtrees on leave. Counting
+        // descendants separately at each changed ancestor repeats work.
+        let mut offset = 0;
+        let mut shared = shared.into_iter();
+        let mut starts: Vec<Option<(usize, u32)>> = Vec::new();
+        for event in other.preorder() {
+            let rowan::WalkEvent::Enter(node) = event else {
+                if let Some((at, start)) = starts.pop().unwrap() {
+                    self.body.origins[at].written_node_count = offset - start;
+                }
+                continue;
+            };
+            let shared = shared.next().unwrap();
             if node.kind() == SyntaxKind::UndecidedConstructor {
                 runs.push(node.clone());
             }
@@ -197,8 +238,8 @@ impl Lower<'_> {
                             )
                         })
                         .collect(),
-                    written_node_count: node.descendants().count() as u32,
-                    source_order: base.source_order + offset as u32,
+                    written_node_count: 0,
+                    source_order: base.source_order + offset,
                     wrapped: None,
                     has_configuration: false,
                     arguments: None,
@@ -216,6 +257,8 @@ impl Lower<'_> {
                 self.body.origins[application.index()].arguments = Some(at);
                 self.body.origins[at.index()].application = Some(application);
             }
+            starts.push(shared.is_none().then_some((at.index(), offset)));
+            offset += 1;
             self.index.insert(node, at);
             order.push(at);
         }

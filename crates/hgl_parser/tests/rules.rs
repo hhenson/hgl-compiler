@@ -3666,3 +3666,30 @@ fn pair_restricts_only_the_run_that_splits() {
             .any(|n| n.kind() == SyntaxKind::UndecidedConstructor)
     );
 }
+
+/// GEN-14c: at the current generic nesting level a bare greater-than
+/// closes an argument list. Parentheses admit the comparison trial.
+/// EXPR-16 and GEN-3 restrict only the outer additive expression.
+#[test]
+fn angle_readings_inside_generic_arguments_keep_their_delimiter() {
+    for source in [
+        "f(outer<A<b<1,2>(E)>(F)>(5))",
+        "for i in 0 ..< outer<i64,A<1>(2)>(3) {}",
+        "fn read<const N:i64>() requires outer<i64,A<1>(2)>(N) == 3 {}",
+    ] {
+        let parse = |text: &str| {
+            if source.starts_with("fn ") {
+                declarations(text)
+            } else {
+                statements(text)
+            }
+        };
+        let bare = parse(source);
+        assert!(bare.contains("TypedConstructor[\"A\""), "{bare}");
+        let grouped = source
+            .replace("A<b<1,2>(E)>(F)", "(A<b<1,2>(E)>(F))")
+            .replace("A<1>(2)", "(A<1>(2))");
+        let grouped = parse(&grouped);
+        assert!(grouped.contains("UndecidedConstructor[\"A\""), "{grouped}");
+    }
+}

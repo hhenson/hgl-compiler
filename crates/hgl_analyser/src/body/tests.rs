@@ -2401,3 +2401,24 @@ fn angle_reading_nested_calls_share_the_inner_preorder() {
         }
     }
 }
+
+/// GEN-14: shared storage does not make traversal free. Bound the
+/// actual sizes of the preorders visited across all overlapping arms.
+#[test]
+fn angle_overlap_charges_visits_to_a_wide_shared_argument() {
+    let big = ["1"; 1_000].join(",");
+    let runs = ["a<b,c>(d)"; 20].join(",");
+    let text = format!("module m\nconst fn read() -> bool => f([{big}],{runs})\n");
+    let store = store(&text);
+    let body = &store.owners[0];
+    let [outer] = body.limited_choices.as_slice() else {
+        panic!("the overlapping arguments exceed the allowance")
+    };
+    let written = |term| body.origin(body.term_site(term)).written_node_count as usize;
+    let visits: usize = body
+        .comparisons
+        .iter()
+        .map(|(term, order)| written(*term).max(order.ids().count()))
+        .sum();
+    assert!(visits <= 10_000 + hgl_parser::Limits::DEFAULT.nesting * written(*outer));
+}

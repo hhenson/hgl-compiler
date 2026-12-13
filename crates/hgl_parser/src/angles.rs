@@ -14,8 +14,9 @@ use crate::grammar::expressions::binary_tier;
 use crate::input::Input;
 use crate::{HasSpan, Limits, SyntaxKind as K, SyntaxNode};
 
-/// A probe's significant token range.
-pub(crate) type RangeKey = (usize, usize);
+/// A probe's significant token range and whether its context admits
+/// another expression after a comma (GEN-14).
+pub(crate) type RangeKey = (usize, usize, bool);
 
 /// Successful probes before event replay.
 pub(crate) type Trials = HashMap<RangeKey, Trial>;
@@ -43,10 +44,10 @@ impl Trial {
     }
 }
 
-/// Comparison fragments indexed by the original run's byte range.
-/// Nested choices use the same table under either reading.
+/// Comparison fragments indexed by the run's byte range and comma
+/// context. The same bytes may occur in two different trials.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Comparisons(pub(crate) HashMap<Span, (GreenNode, bool)>);
+pub struct Comparisons(pub(crate) HashMap<(Span, bool), (GreenNode, bool)>);
 
 /// GEN-14: two expressions with the same byte range. The original
 /// undecided name may be several operators below the fork.
@@ -62,7 +63,7 @@ impl Comparisons {
         Self(
             trials
                 .into_iter()
-                .map(|((start, end), trial)| {
+                .map(|((start, end, comma_list), trial)| {
                     let span = Span::new(input.span(start).start, input.span(end - 1).end);
                     let fragment = event::replay(
                         input,
@@ -72,7 +73,7 @@ impl Comparisons {
                         file,
                         &mut Vec::new(),
                     );
-                    (span, (fragment, trial.may_split()))
+                    ((span, comma_list), (fragment, trial.may_split()))
                 })
                 .collect(),
         )
@@ -81,7 +82,20 @@ impl Comparisons {
     /// Finish the retained trial for an undecided node. No token is
     /// parsed again. Rowan shares the unchanged children of each fork.
     pub fn fork(&self, run: &SyntaxNode) -> Option<Fork> {
-        let (mut fragment, may_split) = self.0.get(&run.span())?.clone();
+        let span = run.span();
+        let (mut fragment, may_split) =
+            match (self.0.get(&(span, false)), self.0.get(&(span, true))) {
+                (Some(single), Some(list)) => {
+                    if in_comma_list(run) {
+                        list
+                    } else {
+                        single
+                    }
+                }
+                (Some(trial), None) | (None, Some(trial)) => trial,
+                (None, None) => return None,
+            }
+            .clone();
         let split = fragment
             .children()
             .filter(|child| child.as_node().is_some())
@@ -190,6 +204,40 @@ impl Comparisons {
     }
 }
 
+/// Only needed when two probes retained different contexts for the
+/// same run. Operators and arrow bodies inherit their delimiter (FN-10).
+fn in_comma_list(run: &SyntaxNode) -> bool {
+    let mut slot = run.clone();
+    while let Some(parent) = slot.parent() {
+        match parent.kind() {
+            K::BinaryExpr | K::UnaryExpr | K::ArrowBody | K::FnExpr => {}
+            K::CallExpr | K::IndexExpr | K::MemberExpr => {
+                if parent.first_child().as_ref() != Some(&slot) {
+                    return false;
+                }
+            }
+            K::Arg | K::PackSpreadArg => {
+                return parent
+                    .parent()
+                    .and_then(|list| list.parent())
+                    .is_some_and(|call| call.kind() != K::DeltaConstructor);
+            }
+            K::TupleExpr | K::ParenExpr | K::SequenceExpr | K::SetExpr | K::SequencePair => {
+                return true;
+            }
+            // EXPR-9, CTRL-10: a single tail can also read as a set.
+            K::ExprStmt => {
+                return parent.parent().is_some_and(|block| {
+                    block.kind() == K::Block && block.children().count() == 1
+                });
+            }
+            _ => return false,
+        }
+        slot = parent;
+    }
+    false
+}
+
 // Rowan's replace_with requires equal kinds. Replace at the parent
 // because the two readings can differ at the root (GEN-14).
 fn replace(node: &SyntaxNode, replacement: GreenNode) -> Option<GreenNode> {
@@ -269,4 +317,40 @@ fn split_list(slot: &SyntaxNode, fragment: GreenNode) -> Option<(SyntaxNode, Gre
         _ => return None,
     }
     Some((parent, replacement))
+}
+
+/// GEN-14, CTRL-10, EXPR-9: the brace probe reads a list before
+/// the second statement establishes that the braces hold a block.
+#[test]
+fn list_probe_and_block_keep_distinct_comparison_trials() {
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources
+        .add("block.hgl", "let x = { a<b<c,d>(e)>(f)\ntrue }\n")
+        .unwrap();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+    let parsed = crate::parse(
+        &sources,
+        file,
+        &tokens,
+        crate::Entry::Statements,
+        Limits::default(),
+        &mut diagnostics,
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let run = parsed
+        .syntax()
+        .descendants()
+        .find(|n| n.kind() == K::UndecidedConstructor)
+        .unwrap();
+    let trials = &parsed.comparisons;
+    assert!(trials.0[&(run.span(), true)].1);
+    assert!(!trials.0[&(run.span(), false)].1);
+    let fork = trials.fork(&run).unwrap();
+    assert_eq!(fork.constructor, run);
+    assert!(
+        fork.comparison
+            .descendants()
+            .any(|n| n.kind() == K::TypedConstructor)
+    );
 }
