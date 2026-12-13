@@ -428,9 +428,12 @@ fn queried_field_types(
     };
     let mut ty = declared.clone();
     let mut reads = Vec::new();
-    // Groups share their operand's term. Follow only the base edge.
+    // ERR-9: a recovered group or index still supplies its primary
+    // term as the base. Follow only that edge through the wrapper.
     let mut base = node;
-    while let Some((parent, walk::Edge::Input(index))) = body.parents.parent(base.term) {
+    while let Some((parent, walk::Edge::Input(index))) =
+        body.parents.parent(walk::outer_term(body, base.term))
+    {
         let Term::Apply {
             head: Head::Identity(head),
             inputs,
@@ -642,37 +645,36 @@ fn named_constants(
             term,
             at: body.term_site(term),
         });
-        let mut targets = if !constants.is_empty() {
-            if let Some(node) = node {
-                // TYPE-18: a cold `type(e)` query reads the operand's declared
-                // type without evaluating its constant value.
-                if is_unevaluated_type_query_use(program, owner, body, node) {
-                    constants
-                        .into_iter()
-                        .flat_map(|target| match target {
-                            Part::Constant(declared) => {
-                                let mut reads = vec![Part::ConstantType(declared)];
-                                reads.extend(queried_field_types(program, declared, body, node));
-                                reads
-                            }
-                            other => vec![other],
-                        })
-                        .collect()
-                } else {
-                    constants
-                }
-            } else {
-                constants
-            }
+        let form = node.map(|node| walk::form(body, node));
+        let named_type = form == Some(WrittenForm::NamedType);
+        // TYPE-18, UNIT-13: only a name in a cold operand reads the
+        // constant's declared type. A reference made for a constructor
+        // head (including a GEN-14 choice) keeps its value dependency.
+        let mut targets = if !constants.is_empty()
+            && let Some(node) = node
+            && (named_type || form == Some(WrittenForm::Name))
+            && is_unevaluated_type_query_use(program, owner, body, node)
+        {
+            constants
+                .into_iter()
+                .flat_map(|target| match target {
+                    Part::Constant(declared) => {
+                        let mut reads = vec![Part::ConstantType(declared)];
+                        reads.extend(queried_field_types(program, declared, body, node));
+                        reads
+                    }
+                    other => vec![other],
+                })
+                .collect()
         } else {
-            Vec::new()
+            constants
         };
         // GEN-2: a bare `NamedType` for a struct with generic value defaults
         // applies those defaults when forming the declared type.
         if !bare_structs.is_empty()
             && let Some(node) = node
             && matches!(body.term(node.term), Term::Ref(_))
-            && walk::form(body, node) == WrittenForm::NamedType
+            && named_type
             && body
                 .use_at(node.at)
                 .is_some_and(|name| name.term == node.term)
