@@ -4,7 +4,8 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
 use crate::body::terms::{
-    CoreName, Head, Match, NameKey, Operand, Primitive, Role, StaticChoice, Term, TypeConstructor,
+    CoreName, Head, Match, NameKey, Operand, Passing, Predicate, Primitive, Role, StaticChoice,
+    Term, TypeConstructor,
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerRole, TermId, TokenSite, Use, WrittenForm};
@@ -13,9 +14,7 @@ use crate::types::{Argument, CallArguments, DeltaInput, InstantiationCheck, Type
 use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms, parameters};
-use super::{
-    Around, Holds, Id, Position, Reader, binder_tokens, is_const, names_before_colon, type_position,
-};
+use super::{Around, Holds, Id, Position, Reader, type_position};
 
 /// The generic arguments written in the list of the application `used`:
 /// each `<…>` entry, in written order, the tokens the parser could not
@@ -543,9 +542,17 @@ impl Reader<'_> {
         self.relation_operands(set)
     }
 
-    /// True when the relation `relation` holds a token `wanted` accepts.
-    fn relation_has(&self, relation: Use, wanted: impl Fn(&TokenSite) -> bool) -> bool {
-        walk::tokens(self.body(), relation).any(wanted)
+    /// GEN-3: the builder has already distinguished membership,
+    /// equality, inequality and identity.
+    fn predicate(&self, relation: Use) -> Option<Predicate> {
+        let body = self.body();
+        match body.term(walk::own(body, relation).term) {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(predicate)),
+                ..
+            } => Some(*predicate),
+            _ => None,
+        }
     }
 
     /// TIME-8 admits a capability type listed directly in the type set
@@ -568,9 +575,7 @@ impl Reader<'_> {
             return false;
         };
         right.term == set.term
-            && self.relation_has(relation, |token| {
-                token.is_identifier() && &*token.text == "in"
-            })
+            && self.predicate(relation) == Some(Predicate::Membership)
             && self.body().parents.root(relation.term) == Some(crate::body::Slot::Requires)
             && self.body().declaration.role == crate::body::OwnerRole::Operator
             && self.constraint_type(*left)
@@ -619,9 +624,10 @@ impl Reader<'_> {
             |operand: Use| !type_position(self.body(), operand) || self.names_a_constant(operand);
         let compared = self.holds(node) == Holds::Relation
             && self.parent_use(node).is_some_and(|relation| {
-                self.relation_has(relation, |token| {
-                    token.is_equal_equal() || (token.is_identifier() && &*token.text == "in")
-                }) && self
+                matches!(
+                    self.predicate(relation),
+                    Some(Predicate::Equal | Predicate::Membership)
+                ) && self
                     .relation_operands(relation)
                     .into_iter()
                     .filter(|operand| operand.term != node.term)
@@ -656,8 +662,8 @@ impl Reader<'_> {
             return false;
         }
         let Some((parameter, configuration)) = parameters(body).find(|(parameter, _)| {
-            names_before_colon(binder_tokens(body, parameter))
-                .last()
+            parameter
+                .parameter_name()
                 .is_some_and(|declared| declared.span.start == at.span.start)
         }) else {
             return false;
@@ -667,7 +673,7 @@ impl Reader<'_> {
         if configuration {
             return false;
         }
-        if is_const(body, parameter) {
+        if parameter.passing == Passing::Const {
             return true;
         }
         // A value candidate. GEN-6: "Every parameter of a value
@@ -683,12 +689,14 @@ impl Reader<'_> {
             return false;
         };
         let declared = parameters(operator).find(|(parameter, _)| {
-            names_before_colon(binder_tokens(operator, parameter))
-                .last()
+            parameter
+                .parameter_name()
                 .is_some_and(|declared| *declared.text == *name.text)
         });
         match declared {
-            Some((parameter, configuration)) => !configuration && is_const(operator, parameter),
+            Some((parameter, configuration)) => {
+                !configuration && parameter.passing == Passing::Const
+            }
             None => true,
         }
     }
@@ -739,11 +747,10 @@ impl Reader<'_> {
             .into_iter()
             .filter(|operand| operand.term != inside.term)
             .collect();
-        let compares = self.relation_has(relation, |token| {
-            token.is_equal_equal()
-                || token.is_bang_equal()
-                || (token.is_identifier() && &*token.text == "in")
-        });
+        let compares = matches!(
+            self.predicate(relation),
+            Some(Predicate::Equal | Predicate::NotEqual | Predicate::Membership)
+        );
         compares
             && !others.is_empty()
             && others.iter().all(|other| {

@@ -503,31 +503,6 @@ fn default_of(body: &OwnerBody, binder: &Binder) -> Option<Use> {
     binder.default.filter(|default| !missing(body, *default))
 }
 
-/// The names directly inside a written node before its `:`.
-fn names_before_colon(tokens: &[(crate::body::TokenRole, TokenSite)]) -> Vec<&TokenSite> {
-    tokens
-        .iter()
-        .map(|(_, token)| token)
-        .take_while(|token| !token.is_colon())
-        .filter(|token| token.is_identifier())
-        .collect()
-}
-
-/// The written tokens of a binder's own node.
-fn binder_tokens<'b>(
-    body: &'b OwnerBody,
-    binder: &Binder,
-) -> &'b [(crate::body::TokenRole, TokenSite)] {
-    &body.origin(binder.at).tokens
-}
-
-/// True when a binder's node holds a token `wanted` accepts.
-fn binder_has(body: &OwnerBody, binder: &Binder, wanted: impl Fn(&TokenSite) -> bool) -> bool {
-    binder_tokens(body, binder)
-        .iter()
-        .any(|(_, token)| wanted(token))
-}
-
 /// GEN-2: generic parameter defaults applied when a bare struct `NamedType`
 /// omits `<...>`, if every generic parameter is a value parameter with a
 /// default: the struct's file and owner, and each default's use there.
@@ -574,14 +549,6 @@ fn is_empty_collection(body: &OwnerBody, expression: Use) -> bool {
 fn is_null(body: &OwnerBody, expression: Use) -> bool {
     let used = walk::ungrouped(body, expression);
     matches!(body.term(used.term), Term::Atom(Literal::Null))
-}
-
-/// True when a parameter is marked `const`. In `const: i64` the word is
-/// the parameter's name (FN-5), so the mark is a `const` with a name
-/// after it.
-fn is_const(body: &OwnerBody, parameter: &Binder) -> bool {
-    let names = names_before_colon(binder_tokens(body, parameter));
-    names.len() > 1 && &*names[0].text == "const"
 }
 
 impl<'a> Reader<'a> {

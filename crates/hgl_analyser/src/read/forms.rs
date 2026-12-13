@@ -3,7 +3,7 @@
 use hgl_diagnostics::Category;
 use hgl_source::Span;
 
-use crate::body::terms::{Head, Literal, NameKey, Primitive, Term, TypeConstructor};
+use crate::body::terms::{Head, Literal, NameKey, Passing, Primitive, Term, TypeConstructor};
 use crate::body::walk;
 use crate::body::{OwnerRole, Policy, Slot, Use, WrittenForm};
 use crate::constant::{Fault, Typed};
@@ -13,7 +13,7 @@ use crate::types::{
 };
 use crate::{codes, error};
 
-use super::{Around, Holds, Position, Reader, binder_has, binder_tokens, is_const, type_position};
+use super::{Around, Holds, Position, Reader, type_position};
 
 impl Reader<'_> {
     /// Reads a type that stands in no other type, once.
@@ -48,7 +48,7 @@ impl Reader<'_> {
                 let Some(parameter) = self.parameter_of(used) else {
                     return Position::INPUT;
                 };
-                let pack = binder_has(body, parameter, |token| token.is_ellipsis());
+                let pack = parameter.policy == Policy::Pack;
                 if self.value_function {
                     // FN-1: a `const fn` "computes ordinary values": its
                     // parameter types are ordinary value types.
@@ -65,7 +65,7 @@ impl Reader<'_> {
                         signal: true,
                         ..Position::PACK
                     }
-                } else if is_const(body, parameter) {
+                } else if parameter.passing == Passing::Const {
                     // FN-1: "Parameter-level `const` instead fixes
                     // configuration."
                     Position::value("a `const` parameter", "FN-1")
@@ -405,7 +405,7 @@ impl Reader<'_> {
         {
             // A property's name is its first token. It may be a reserved
             // word (LEX-9).
-            let Some((_, name)) = binder_tokens(body, property).first() else {
+            let Some(name) = property.name.as_ref() else {
                 continue;
             };
             let ty = super::written_type(body, property.annotation)

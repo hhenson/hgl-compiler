@@ -550,12 +550,6 @@ fn parameters(body: &OwnerBody) -> Vec<&Binder> {
     parameters
 }
 
-/// The name a binder declares, when it is an identifier: in `const n:
-/// i64` that is `n`, and in `const: i64` it is `const` (FN-5).
-fn binder_name(binder: &Binder) -> Option<&TokenSite> {
-    binder.name.as_ref().filter(|name| name.is_identifier())
-}
-
 impl Resolver<'_> {
     // ---- Reporting ----
 
@@ -765,7 +759,7 @@ impl Resolver<'_> {
         // arguments".
         self.hidden = parameters
             .iter()
-            .filter_map(|parameter| binder_name(parameter))
+            .filter_map(|parameter| parameter.parameter_name())
             .map(|name| Hidden {
                 name: name.text.to_string(),
                 at: self.at(name),
@@ -786,9 +780,9 @@ impl Resolver<'_> {
         }
         self.hidden.clear();
         for parameter in &parameters {
-            if let Some(name) = binder_name(parameter) {
+            if let Some(name) = parameter.parameter_name() {
                 // FN-14, FN-15: a `var` parameter names a mutable place.
-                let kind = if parameter.modifiers.iter().any(TokenSite::is_var) {
+                let kind = if parameter.passing == crate::body::terms::Passing::Var {
                     LocalKind::Var
                 } else {
                     LocalKind::Parameter
@@ -870,7 +864,7 @@ impl Resolver<'_> {
         // before any type is read, so that in `<const N: T, T>` the
         // type of `N` finds the `T` written after it.
         for parameter in generics {
-            if let Some(name) = binder_name(parameter) {
+            if let Some(name) = parameter.parameter_name() {
                 self.bind(parameter.at, name, LocalKind::GenericParameter);
             }
         }
@@ -1045,7 +1039,7 @@ impl Resolver<'_> {
             .declaration
             .generics
             .iter()
-            .filter_map(binder_name)
+            .filter_map(Binder::parameter_name)
             .map(|name| &*name.text)
             .collect();
         body.roots
@@ -1529,7 +1523,7 @@ impl Resolver<'_> {
             Policy::Cache => LocalKind::Cache,
             _ => LocalKind::Let,
         };
-        if let Some(name) = binder.name.as_ref().filter(|name| name.is_identifier()) {
+        if let Some(name) = binder.parameter_name() {
             self.bind(binder.at, name, kind);
         }
     }
@@ -2084,7 +2078,11 @@ impl Resolver<'_> {
             .declaration
             .generics
             .iter()
-            .find(|generic| binder_name(generic).is_some_and(|name| name.span == declared.span))
+            .find(|generic| {
+                generic
+                    .parameter_name()
+                    .is_some_and(|name| name.span == declared.span)
+            })
             .is_some_and(|generic| {
                 matches!(generic.policy, Policy::GenericPack | Policy::GenericValue)
             })

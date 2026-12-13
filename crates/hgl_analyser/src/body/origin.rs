@@ -377,36 +377,6 @@ impl TokenSite {
     pub(crate) fn is_bang(&self) -> bool {
         self.kind == SyntaxKind::Bang
     }
-
-    /// True for `&&`.
-    pub(crate) fn is_and(&self) -> bool {
-        self.kind == SyntaxKind::AmpAmp
-    }
-
-    /// True for `==`.
-    pub(crate) fn is_equal_equal(&self) -> bool {
-        self.kind == SyntaxKind::EqEq
-    }
-
-    /// True for `!=`.
-    pub(crate) fn is_bang_equal(&self) -> bool {
-        self.kind == SyntaxKind::BangEq
-    }
-
-    /// True for the `when` keyword (TIME-3, NATIVE-3).
-    pub(crate) fn is_when(&self) -> bool {
-        self.kind == SyntaxKind::KwWhen
-    }
-
-    /// True for the `start` keyword (TIME-5).
-    pub(crate) fn is_start(&self) -> bool {
-        self.kind == SyntaxKind::KwStart
-    }
-
-    /// True for the `stop` keyword (TIME-5).
-    pub(crate) fn is_stop(&self) -> bool {
-        self.kind == SyntaxKind::KwStop
-    }
 }
 
 /// An origin's position in its owner's origin table. Local to the owner

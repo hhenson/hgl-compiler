@@ -390,6 +390,14 @@ Only the builder receives parsed files. Semantic passes use stored spans and the
 
 The syntax check discovers every Rust file outside `src/body.rs` and `src/body/`. Its exceptions are exact lines for documentation text, test input and stack sizing. The rule 7 rows are unchanged. Macro bodies are tokens. The check counts `WrittenForm::` paths and checks literal imports and renames there. Review covers aliases inside macros (#1592, option b).
 
+### Header readers (#1646, #1648)
+
+Type positions come from root slots, annotations, input modes and type heads. A quantifier domain and a surviving recovery child have no mode. GEN-10 and ERR-9 keep the written distinction between a type name and a value on those edges. The resolver identifies Boolean requirements by their enclosing predicate, clause or quantifier. Configuration inputs have their own role.
+
+Binders carry their passing mode. Modifier tokens still identify errors and report sites. The phase and signature readers take hook and predicate identities from the head. The type-reader rows fall from 75 to 20, resolution from 37 to 23, laws from 11 to 5 and signatures from 7 to 3. The early constant reader keeps its 48 paths until #1041.
+
+`TOKEN_READS` counts method and associated-path uses of the builder's `TokenSite::is_*` predicates outside the builder. Unlisted files have zero reads. The check collects predicate names from the implementation and counts those spellings in Rust tokens, including macro bodies. A same-named method on another type would also count.
+
 ### Acceptance evidence
 
 **Mechanical boundary.** A check lists the converted files and grows with each slice. It fails if a listed file names `SyntaxNode` or `SyntaxKind`, uses rowan, the parser’s AST or its tokens directly, or reaches them through a renamed import or a re-export. After slice 7 the list is **all Rust in `crates/hgl_analyser`, tests included, except the builder module**, and the check requires zero matches; beyond today’s allowed line it allows only what #1443 gives `tests/`, listed line by line. Test fixtures enter through the builder. `documentation/` keeps no rowan reader (#1557). Slice 7 also runs analysis with the parse handles unreachable from every pass after building, and exercises `hgl_doc`’s extraction and the driver’s run-config replacement through the four accessors, which stay until #1043.

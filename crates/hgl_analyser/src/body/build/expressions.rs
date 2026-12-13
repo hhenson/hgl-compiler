@@ -353,6 +353,7 @@ impl Lower<'_> {
                 name: Some(TokenSite::of(token)),
                 at: site,
                 policy: Policy::Iteration,
+                passing: Default::default(),
                 modifiers: Vec::new(),
                 annotation: None,
                 default: None,
