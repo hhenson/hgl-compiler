@@ -544,7 +544,10 @@ impl<'a> Typer<'a> {
         };
         // A field-name argument can fail at the same source in several passes.
         if let Some(report) = report
-            && (!self.env.module.field_name_arguments.contains(&expr_at)
+            && (!self
+                .env
+                .program
+                .is_field_name_argument(node.owner, node.used)
                 || !self.results.diagnostics.as_slice().contains(&report))
         {
             self.results.diagnostics.emit(report);
@@ -1033,17 +1036,7 @@ pub(super) fn check_default_names(
         Some((generic_default(program, declaration, generic)?, Some(ty)))
     }));
     for (default, expected) in defaults {
-        let span = default.span();
-        let mut pending: Vec<_> = module
-            .paired_default_names
-            .keys()
-            .copied()
-            .filter(|at| {
-                at.file == declaration.at.file
-                    && span.start <= at.span.start
-                    && at.span.end <= span.end
-            })
-            .collect();
+        let mut pending = module.paired_default_names_in(&program.body_tree, default.site());
         if pending.is_empty() {
             continue;
         }
@@ -1084,18 +1077,17 @@ pub(super) fn check_default_names(
             })
         {
             if let Some(visits) = &typer.results.default_name_visits {
-                for at in &visits[visited..] {
-                    pending.retain(|other| other != at);
+                for key in &visits[visited..] {
+                    pending.retain(|other| other != key);
                 }
                 visited = visits.len();
             }
             if pending.is_empty() {
                 break;
             }
-            let range = site.span();
             if pending
                 .iter()
-                .any(|at| range.start <= at.span.start && at.span.end <= range.end)
+                .any(|&key| program.body_tree.contains_term(site.site(), key))
             {
                 typer.expression_use(site, None);
             }
@@ -1103,11 +1095,7 @@ pub(super) fn check_default_names(
         // The normal default reader owns all other diagnostics.
         let selected: Vec<_> = typer.results.diagnostics.as_slice()[before..]
             .iter()
-            .filter(|report| {
-                module.paired_default_names.values().any(|readings| {
-                    readings.type_errors.contains(report) || readings.value_error == **report
-                })
-            })
+            .filter(|report| module.is_paired_default_report(report))
             .cloned()
             .collect();
         typer.take_back(mark, false);

@@ -2,11 +2,86 @@
 //! The publication vectors keep diagnostic and dump order. Their keys
 //! travel with the records through sorting and trial rollback (#1442).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::body::{BodyStore, OwnerId, TermKey, Use, walk};
-use crate::program::{Binding, Module, Program};
+use hgl_diagnostics::{Diagnostic, Location};
+use hgl_source::{FileId, Span};
+
+use crate::body::{BodyStore, OwnerBody, OwnerId, Site, TermKey, Use, walk};
+use crate::program::{Binding, Module, PairedDefaultName, Program};
 use crate::types::WrittenType;
+
+/// UNIT-10: the reference use of a reference, specialization, construction
+/// or selection. The latter three own a callee reference.
+fn reference_use(body: &OwnerBody, used: Use) -> Use {
+    let used = walk::own(body, used);
+    walk::written_callee(body, used).unwrap_or(used)
+}
+
+/// UNIT-10: the reference term key of a reference, specialization,
+/// construction or selection.
+fn reference_key(store: &BodyStore, owner: OwnerId, used: Use) -> TermKey {
+    let reference = reference_use(store.owner(owner), used);
+    TermKey::new(owner, reference.term)
+}
+
+/// One owner's span in a file, paired with the running prefix maximum of
+/// `span.end` so HIR-only queries find containing owners in O(log K).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OwnerSpan {
+    span: Span,
+    max_end: u32,
+    owner: OwnerId,
+}
+
+/// UNIT-12: index hidden-callable bindings recorded during resolution by
+/// their binder site.
+pub(crate) fn index_hidden_callables(
+    entries: Vec<(Site, Box<str>, Span, Location)>,
+) -> HashMap<Site, Vec<(Box<str>, Span, Location)>> {
+    let mut indexed: HashMap<Site, Vec<(Box<str>, Span, Location)>> = HashMap::new();
+    for (site, name, span, hidden) in entries {
+        indexed.entry(site).or_default().push((name, span, hidden));
+    }
+    indexed
+}
+
+/// UNIT-12: mutable working copy of one module's hidden-callable bindings,
+/// indexed once by `(owner, span) -> Site` (and `(file, span) -> Site` for an
+/// application's shared store body) so every lookup goes straight to its binder
+/// `Site` bucket in O(1) and disambiguates by name within it.
+pub(crate) struct HiddenCallables {
+    by_site: HashMap<Site, Vec<(Box<str>, Span, Location)>>,
+    binder_sites: HashMap<(OwnerId, Span), Site>,
+    store_sites: HashMap<(FileId, Span), Site>,
+}
+
+impl HiddenCallables {
+    /// Remove and return the callable hidden by `name` at `span` in `owner`.
+    pub(crate) fn take(&mut self, owner: OwnerId, name: &str, span: Span) -> Option<Location> {
+        let site = self.binder_sites.remove(&(owner, span))?;
+        self.take_at_site(site, name, span)
+    }
+
+    /// Remove and return the callable hidden by `name` at `at` in an
+    /// application's shared store body.
+    pub(crate) fn take_store(&mut self, name: &str, at: Location) -> Option<Location> {
+        let site = self.store_sites.remove(&(at.file, at.span))?;
+        self.take_at_site(site, name, at.span)
+    }
+
+    fn take_at_site(&mut self, site: Site, name: &str, span: Span) -> Option<Location> {
+        let entries = self.by_site.get_mut(&site)?;
+        let position = entries
+            .iter()
+            .position(|(entry_name, entry_span, _)| &**entry_name == name && *entry_span == span)?;
+        let (_, _, hidden) = entries.swap_remove(position);
+        if entries.is_empty() {
+            self.by_site.remove(&site);
+        }
+        Some(hidden)
+    }
+}
 
 /// UNIT-10: the binding of a reference, also available while the resolver
 /// is still building the table. Wrappers share their inner term's binding.
@@ -50,10 +125,258 @@ impl Program {
     /// UNIT-10: the name written by a reference, specialization,
     /// construction or selection. The latter three own a callee reference.
     pub(crate) fn binding_of(&self, owner: OwnerId, used: Use) -> Option<&Binding> {
+        let key = reference_key(&self.body_tree, owner, used);
+        self.module_of(owner)?.bindings.get(&key)
+    }
+
+    /// GEN-14, TYPE-5: saved ordinary-name lookup reports for a contextual
+    /// `Type` argument or bare braced field key.
+    pub(crate) fn contextual_type_reports_of(
+        &self,
+        owner: OwnerId,
+        used: Use,
+    ) -> Option<&[Diagnostic]> {
+        let key = reference_key(&self.body_tree, owner, used);
+        self.module_of(owner)?
+            .contextual_type_reports
+            .get(&key)
+            .map(Vec::as_slice)
+    }
+
+    /// UNIT-7: ordinary type lookup reports when a default's bare generic
+    /// argument is read as a type.
+    pub(crate) fn default_type_reports_of(
+        &self,
+        owner: OwnerId,
+        used: Use,
+    ) -> Option<&[Diagnostic]> {
+        let key = reference_key(&self.body_tree, owner, used);
+        self.module_of(owner)?
+            .default_type_reports
+            .get(&key)
+            .map(Vec::as_slice)
+    }
+
+    /// UNIT-7, GEN-14: deferred readings for a bare generic argument in a
+    /// temporal/value pair call inside a default.
+    pub(crate) fn paired_default_name_of(
+        &self,
+        owner: OwnerId,
+        used: Use,
+    ) -> Option<&PairedDefaultName> {
+        let key = self.body_tree.annotation_key(owner, used);
+        self.module_of(owner)?.paired_default_names.get(&key)
+    }
+
+    /// GEN-8, CTRL-12: whether `used` is a call generic argument that reads
+    /// an enclosing `for` loop's field-name binding.
+    pub(crate) fn is_field_name_argument(&self, owner: OwnerId, used: Use) -> bool {
+        let key = self.body_tree.annotation_key(owner, used);
+        self.module_of(owner)
+            .is_some_and(|module| module.field_name_arguments.contains(&key))
+    }
+
+    /// GEN-17: whether the `for` statement `used` was classified as a pack
+    /// key loop by resolution.
+    pub(crate) fn is_pack_key_loop(&self, owner: OwnerId, used: Use) -> bool {
+        let key = self.body_tree.annotation_key(owner, used);
+        self.module_of(owner)
+            .is_some_and(|module| module.pack_key_loops.contains(&key))
+    }
+
+    /// UNIT-12: the callable hidden by the local binding that `used` resolves
+    /// to. Looks up the retained binder `Site` directly by `TermKey` and
+    /// disambiguates multi-binder sites (such as `for k, v in d`) by name.
+    pub(crate) fn hidden_callable_of(&self, owner: OwnerId, used: Use) -> Option<Location> {
+        let module = self.module_of(owner)?;
+        if module.hidden_callable_sites.is_empty() {
+            return None;
+        }
         let body = self.body_tree.owner(owner);
-        let used = walk::own(body, used);
-        let reference = walk::written_callee(body, used).unwrap_or(used);
-        self.module_of(owner)?.binding_of(owner, reference)
+        let reference = reference_use(body, used);
+        let key = TermKey::new(owner, reference.term);
+        let site = module.hidden_callable_sites.get(&key)?;
+        let entries = module.hidden_callables.get(site)?;
+        let name = walk::name(body, reference)?;
+        entries
+            .iter()
+            .find(|(bound, _, _)| **bound == *name.text)
+            .map(|(_, _, hidden)| *hidden)
+    }
+
+    /// UNIT-12: a consumable copy of `module`'s hidden-callable bindings with
+    /// one-time O(1) site indexes for single-owner bodies and the shared store
+    /// body, or `None` when none exist.
+    pub(crate) fn hidden_callables_for(&self, module: usize) -> Option<HiddenCallables> {
+        let unit = &self.modules[module];
+        let hidden = &unit.hidden_callables;
+        if hidden.is_empty() {
+            return None;
+        }
+        let store_owners: HashSet<OwnerId> =
+            unit.store.iter().map(|statement| statement.owner).collect();
+        let mut binder_sites = HashMap::with_capacity(hidden.len());
+        let mut store_sites = HashMap::new();
+        for (&site, entries) in hidden {
+            if store_owners.contains(&site.owner) {
+                let file =
+                    self.body_tree.files[self.body_tree.owner(site.owner).key.file as usize].file;
+                for (_, span, _) in entries {
+                    store_sites.insert((file, *span), site);
+                }
+            } else {
+                for (_, span, _) in entries {
+                    binder_sites.insert((site.owner, *span), site);
+                }
+            }
+        }
+        Some(HiddenCallables {
+            by_site: hidden.clone(),
+            binder_sites,
+            store_sites,
+        })
+    }
+
+    /// The core term at `at` in `owner` (or its nested owners), skipping
+    /// equal-span wrappers that carry no term of their own.
+    pub(crate) fn term_key_at(&self, owner: OwnerId, at: Location) -> Option<TermKey> {
+        let store = &self.body_tree;
+        let body = store.owner(owner);
+        if store.files[body.key.file as usize].file != at.file {
+            return None;
+        }
+        body.sites.all_at(at.span).find_map(|site| {
+            let used = store.owner(site.owner).use_at(site.origin)?;
+            Some(store.annotation_key(site.owner, used))
+        })
+    }
+
+    /// TIME-8: publish runtime store key terms and clear any cached owner index.
+    pub(crate) fn set_runtime_store_keys(&mut self, keys: HashSet<TermKey>) {
+        self.runtime_store_keys = keys;
+        self.runtime_store_key_owners = std::sync::OnceLock::new();
+    }
+
+    /// TIME-8: whether the store key expression at `at` (inside `owner`, when
+    /// known) is left to execution. HIR-only queries (`owner == None`) locate
+    /// the containing owner in O(log K) via the lazily indexed owner spans.
+    pub(crate) fn is_runtime_store_key_in(&self, owner: Option<OwnerId>, at: Location) -> bool {
+        if self.runtime_store_keys.is_empty() {
+            return false;
+        }
+        if let Some(owner) = owner {
+            return self
+                .term_key_at(owner, at)
+                .is_some_and(|key| self.runtime_store_keys.contains(&key));
+        }
+        let index = self.runtime_store_key_owners.get_or_init(|| {
+            let store = &self.body_tree;
+            let unique_owners: HashSet<OwnerId> = self
+                .runtime_store_keys
+                .iter()
+                .map(|key| key.owner())
+                .collect();
+            let mut by_file: HashMap<FileId, Vec<OwnerSpan>> = HashMap::new();
+            for owner in unique_owners {
+                let body = store.owner(owner);
+                let file = store.files[body.key.file as usize].file;
+                let span = body.span();
+                by_file.entry(file).or_default().push(OwnerSpan {
+                    span,
+                    max_end: span.end,
+                    owner,
+                });
+            }
+            for owners in by_file.values_mut() {
+                owners.sort_by_key(|entry| (entry.span.start, std::cmp::Reverse(entry.span.end)));
+                let mut running_max = 0u32;
+                for entry in owners.iter_mut() {
+                    running_max = running_max.max(entry.span.end);
+                    entry.max_end = running_max;
+                }
+            }
+            by_file
+        });
+        let Some(owners) = index.get(&at.file) else {
+            return false;
+        };
+        let pos = owners.partition_point(|entry| entry.span.start <= at.span.start);
+        for entry in owners[..pos].iter().rev() {
+            if entry.max_end < at.span.end {
+                break;
+            }
+            if entry.span.end >= at.span.end
+                && self
+                    .term_key_at(entry.owner, at)
+                    .is_some_and(|key| self.runtime_store_keys.contains(&key))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// TIME-8: whether the store key expression at `at` is left to execution
+    /// (for HIR-only callers without an owner handle).
+    pub(crate) fn is_runtime_store_key(&self, at: Location) -> bool {
+        self.is_runtime_store_key_in(None, at)
+    }
+
+    /// FMT-3: record a pending module-constant format pattern term for retry.
+    pub(crate) fn record_unplanned_module_pattern(
+        &self,
+        key: TermKey,
+        graph: bool,
+        value_code: bool,
+    ) {
+        self.unplanned_module_patterns
+            .borrow_mut()
+            .entry(key)
+            .or_insert((graph, value_code));
+    }
+
+    /// FMT-3: take all pending module-constant format patterns for retry.
+    pub(crate) fn take_unplanned_module_patterns(&mut self) -> HashMap<TermKey, (bool, bool)> {
+        std::mem::take(self.unplanned_module_patterns.get_mut())
+    }
+
+    /// CTRL-16: source diagnostics deferred to a pack-membership branch.
+    pub(crate) fn pack_branch_reports_of(
+        &self,
+        owner: OwnerId,
+        used: Use,
+    ) -> Option<&[Diagnostic]> {
+        let origin = walk::own(self.body_tree.owner(owner), used).at;
+        self.pack_branch_reports
+            .get(&Site { owner, origin })
+            .map(Vec::as_slice)
+    }
+
+    /// CTRL-16: attach a deferred source diagnostic to its innermost pack branch.
+    pub(crate) fn record_pack_branch_report(&mut self, site: Site, report: Diagnostic) {
+        self.pack_branch_reports
+            .entry(site)
+            .or_default()
+            .push(report);
+    }
+
+    /// TYPE-1: whether a generic declaration has inferred key expressions to
+    /// recheck in its instances.
+    pub(crate) fn has_inferred_key_exprs(&self, declaration: (usize, usize)) -> bool {
+        self.inferred_key_exprs.contains_key(&declaration)
+    }
+
+    /// TYPE-1: inferred key expression terms recorded for `declaration`.
+    pub(crate) fn inferred_key_exprs_of(&self, declaration: (usize, usize)) -> Option<&[TermKey]> {
+        self.inferred_key_exprs.get(&declaration).map(Vec::as_slice)
+    }
+
+    /// TYPE-1: publish inferred key expression terms collected during typing.
+    pub(crate) fn extend_inferred_key_exprs(
+        &mut self,
+        entries: HashMap<(usize, usize), Vec<TermKey>>,
+    ) {
+        self.inferred_key_exprs.extend(entries);
     }
 
     /// The type recorded by the written-type pass, before projection.
@@ -131,5 +454,32 @@ impl Module {
     /// TYPE-18: replace only the type, keeping its original site and order.
     pub(crate) fn resolve_annotation(&mut self, slot: usize, ty: crate::Type) {
         self.written[slot].ty = ty;
+    }
+
+    /// UNIT-7: whether the module recorded any deferred paired-default names.
+    pub(crate) fn has_paired_default_names(&self) -> bool {
+        !self.paired_default_names.is_empty()
+    }
+
+    /// UNIT-7: paired-default name terms written inside `root`.
+    pub(crate) fn paired_default_names_in(&self, store: &BodyStore, root: Site) -> Vec<TermKey> {
+        self.paired_default_names
+            .keys()
+            .copied()
+            .filter(|&key| store.contains_term(root, key))
+            .collect()
+    }
+
+    /// UNIT-7: whether `report` is one of the deferred diagnostics stored for
+    /// a paired-default name in this module.
+    pub(crate) fn is_paired_default_report(&self, report: &Diagnostic) -> bool {
+        self.paired_default_names.values().any(|readings| {
+            readings.type_errors.contains(report) || readings.value_error == *report
+        })
+    }
+
+    /// GEN-8, CTRL-12: whether the module recorded any field-name generic arguments.
+    pub(crate) fn has_field_name_arguments(&self) -> bool {
+        !self.field_name_arguments.is_empty()
     }
 }

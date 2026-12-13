@@ -40,7 +40,8 @@ use crate::body::terms::Binder;
 use crate::body::terms::{Aggregate, Head, Literal, Predicate, Primitive, TypeConstructor};
 use crate::body::walk::{self, own};
 use crate::body::{
-    BodyStore, OwnerBody, OwnerId, OwnerRole, Policy, Slot, Term, TokenSite, Use, WrittenForm,
+    BodyStore, OwnerBody, OwnerId, OwnerRole, Policy, Slot, Term, TermKey, TokenSite, Use,
+    WrittenForm,
 };
 use crate::constant::Constants;
 use crate::program::{Binding, DeclarationKind, DependentPack, Module, OperatorRef, Program};
@@ -304,8 +305,8 @@ struct Reader<'a> {
     /// (GEN-8).
     calls: Vec<(crate::body::TermKey, CallArguments)>,
     /// Written call arguments whose constant value depends on a loop binding.
-    field_name_arguments: HashSet<Location>,
-    paired_default_names: HashMap<Location, crate::program::PairedDefaultName>,
+    field_name_arguments: HashSet<TermKey>,
+    paired_default_names: HashMap<TermKey, crate::program::PairedDefaultName>,
     /// The values of the constants the module's types have named
     /// (UNIT-13).
     constants: Constants,

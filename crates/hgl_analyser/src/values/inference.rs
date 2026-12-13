@@ -543,8 +543,11 @@ impl<'a> Typer<'a> {
             };
             let place = format!("the generic value parameter `{}`", generics[*index].name);
             let expected = type_of(*index, found);
-            let at = node.at();
-            if self.env.module.field_name_arguments.contains(&at) {
+            if self
+                .env
+                .program
+                .is_field_name_argument(node.owner, node.used)
+            {
                 // CTRL-12, GEN-8: a written field-dependent constant now has
                 // its final place, even if its type parameter came later.
                 if whole(&expected)
@@ -773,12 +776,19 @@ impl<'a> Typer<'a> {
     ) -> Option<CallArguments> {
         // Ordinary calls retain the borrowed records. Only a descriptor
         // at a value/undetermined slot can need another interpretation.
+        let has_paired = self.env.module.has_paired_default_names();
         if !given
             .arguments
             .iter()
             .enumerate()
             .any(|(index, (at, argument))| {
-                self.env.module.paired_default_names.contains_key(at)
+                (has_paired
+                    && self.operand_at(*at).is_some_and(|node| {
+                        self.env
+                            .program
+                            .paired_default_name_of(node.owner, node.used)
+                            .is_some()
+                    }))
                     || *argument == Argument::Type(Type::TypeValue)
                         && signature.generics.get(index).is_some_and(|generic| {
                             !matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. })
@@ -795,7 +805,13 @@ impl<'a> Typer<'a> {
             .collect();
         let mut given = given.clone();
         for (index, (at, argument)) in given.arguments.iter_mut().enumerate() {
-            if let Some(readings) = self.env.module.paired_default_names.get(at) {
+            if has_paired
+                && let Some(node) = self.operand_at(*at)
+                && let Some(readings) = self
+                    .env
+                    .program
+                    .paired_default_name_of(node.owner, node.used)
+            {
                 let kind = signature.generics.get(index).or_else(|| {
                     signature
                         .generics
@@ -803,7 +819,8 @@ impl<'a> Typer<'a> {
                         .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
                 });
                 let Some(generic) = kind else { continue };
-                self.results.visit_default_name(*at);
+                self.results
+                    .visit_default_name(self.env.tree().annotation_key(node.owner, node.used));
                 let value_slot = matches!(generic.kind, GenericKind::Value(_))
                     || generic.kind == GenericKind::Plain
                         && matches!(argument, Argument::Type(Type::Unknown | Type::TypeValue));
@@ -841,7 +858,6 @@ impl<'a> Typer<'a> {
             }) else {
                 continue;
             };
-            let name = node.name().expect("the contextual name");
             let binding = self.binding(&node);
             let value = match binding {
                 Some(Binding::Local {
@@ -867,18 +883,17 @@ impl<'a> Typer<'a> {
                 Some(_) => true,
                 None => self
                     .env
-                    .module
-                    .contextual_type_reports
-                    .contains_key(&Location::new(at.file, name.span)),
+                    .program
+                    .contextual_type_reports_of(node.owner, node.used)
+                    .is_some(),
             };
             if !value {
                 continue;
             }
             if let Some(reports) = self
                 .env
-                .module
-                .contextual_type_reports
-                .get(&Location::new(at.file, name.span))
+                .program
+                .contextual_type_reports_of(node.owner, node.used)
             {
                 for report in reports {
                     if !self.results.diagnostics.as_slice().contains(report) {
@@ -979,7 +994,12 @@ impl<'a> Typer<'a> {
                 _ => {
                     // GEN-8, TYPE-18 and CTRL-12: the declaration reader
                     // cannot resolve a type query or the current field name.
-                    let field_argument = self.env.module.field_name_arguments.contains(at);
+                    let field_argument = self.env.module.has_field_name_arguments()
+                        && self.operand_at(*at).is_some_and(|node| {
+                            self.env
+                                .program
+                                .is_field_name_argument(node.owner, node.used)
+                        });
                     if let Argument::Constant(constant) = argument
                         && (field_argument
                             || crate::constant::has_deferred_type_query(&constant.value))
@@ -1293,9 +1313,9 @@ impl<'a> Typer<'a> {
                             key.retain().field_name().is_some()
                                 && self
                                     .env
-                                    .module
-                                    .contextual_type_reports
-                                    .contains_key(&key.at())
+                                    .program
+                                    .contextual_type_reports_of(key.owner, key.used)
+                                    .is_some()
                         }));
             if takes_its_type(node)
                 || waits_for_schema
@@ -1474,7 +1494,11 @@ impl<'a> Typer<'a> {
             if takes_its_type(node) || !mentions(pattern, &unfound) || !self.may_reread() {
                 continue;
             }
-            if self.env.module.field_name_arguments.contains(&node.at()) {
+            if self
+                .env
+                .program
+                .is_field_name_argument(node.owner, node.used)
+            {
                 // A bare value generic can have type-position syntax. Read
                 // its constant type in the field pass that supplies it.
                 if let Ok(value) = self.typed_value(node.view(), None)

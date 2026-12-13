@@ -302,7 +302,8 @@ impl<'a> Typer<'a> {
                     self.results.diagnostics,
                 )
             {
-                self.results.record_inferred_key(at);
+                self.results
+                    .record_inferred_key(self.env.tree().annotation_key(list.owner, list.used));
             }
             let checked_from = self.results.diagnostics.len();
             self.requires_met(at, (module, declaration), applied);

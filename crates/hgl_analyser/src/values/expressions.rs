@@ -247,7 +247,7 @@ impl<'a> Typer<'a> {
                     Type::List { element, .. } => {
                         let set = Type::Set(element);
                         self.check_collection_constants(node.view().entries(), &set);
-                        self.check_inferred_key(&set, at);
+                        self.check_inferred_key(&set, node);
                         set
                     }
                     other => other,
@@ -588,7 +588,10 @@ impl<'a> Typer<'a> {
     fn name(&mut self, node: &SourceUse) -> Expr {
         let at = node.at();
         if node.keyed_field()
-            && let Some(reports) = self.env.module.contextual_type_reports.get(&at)
+            && let Some(reports) = self
+                .env
+                .program
+                .contextual_type_reports_of(node.owner, node.used)
         {
             for report in reports {
                 self.results.diagnostics.emit(report.clone());
@@ -1230,15 +1233,19 @@ impl<'a> Typer<'a> {
             key: Box::new(key.unwrap_or(Type::Unknown)),
             value: Box::new(value.unwrap_or(Type::Unknown)),
         };
-        let at = node.at();
-        self.check_inferred_key(&ty, at);
+        self.check_inferred_key(&ty, node);
         self.pairs(&items, Some(&ty), fit)
     }
 
-    fn check_inferred_key(&mut self, ty: &Type, at: Location) {
-        if crate::key_types::check_inferred_key(self.env.program, ty, at, self.results.diagnostics)
-        {
-            self.results.record_inferred_key(at);
+    fn check_inferred_key(&mut self, ty: &Type, node: &SourceUse) {
+        if crate::key_types::check_inferred_key(
+            self.env.program,
+            ty,
+            node.at(),
+            self.results.diagnostics,
+        ) {
+            self.results
+                .record_inferred_key(self.env.tree().annotation_key(node.owner, node.used));
         }
     }
 
