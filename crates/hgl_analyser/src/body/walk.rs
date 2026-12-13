@@ -146,6 +146,18 @@ pub(crate) fn is_recovered(body: &OwnerBody, term: TermId) -> bool {
         && body.origin(body.term_site(term)).form == WrittenForm::Recovered
 }
 
+/// ERR-9: the term occupying the enclosing slot. Only the primary
+/// child of a recovery wrapper stands for the whole expression.
+pub(crate) fn outer_term(body: &OwnerBody, mut term: TermId) -> TermId {
+    while let Some((parent, Edge::Surviving(0))) = body.parents.parent(term)
+        && is_recovered(body, parent.term)
+        && body.origin(body.term_site(parent.term)).wrapped.is_some()
+    {
+        term = parent.term;
+    }
+    term
+}
+
 /// The children the parser left a recovered node with beyond its
 /// grammar, by the origin of the node's own use: the surviving children
 /// of each `Recovered` gap after the first.

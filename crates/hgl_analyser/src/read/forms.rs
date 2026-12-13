@@ -29,10 +29,13 @@ impl Reader<'_> {
 
     pub(super) fn record(&mut self, used: Use, span: Span, ty: Type) -> Type {
         self.read.insert(used.term, ty.clone());
-        self.written.push(WrittenType {
-            at: self.at(span),
-            ty: ty.clone(),
-        });
+        self.written.push((
+            crate::body::TermKey::new(self.owner, used.term),
+            WrittenType {
+                at: self.at(span),
+                ty: ty.clone(),
+            },
+        ));
         ty
     }
 
@@ -194,6 +197,7 @@ impl Reader<'_> {
                     let element = self.inner(used, Position::value("a set's element", "TYPE-9"));
                     if let Some(element_node) = element_node {
                         self.key_type_inputs.push(KeyTypeInput {
+                            key: crate::body::TermKey::new(self.owner, element_node.term),
                             at: self.location(element_node),
                             ty: element.clone(),
                             dict: false,
@@ -628,6 +632,7 @@ impl Reader<'_> {
             self.key(key_node, "a dictionary's key");
             let ty = self.type_(key_node, Position::value("a dictionary's key", "TYPE-9"));
             self.key_type_inputs.push(KeyTypeInput {
+                key: crate::body::TermKey::new(self.owner, key_node.term),
                 at: self.location(key_node),
                 ty: ty.clone(),
                 dict: true,
@@ -843,6 +848,7 @@ impl Reader<'_> {
         // TYPE-16/18: normalization may erase this application, while
         // the payload's stored fields are not all resolved yet.
         self.delta_inputs.push(DeltaInput {
+            key: crate::body::TermKey::new(self.owner, used.term),
             at: self.location(used),
             payload: payload.clone(),
         });

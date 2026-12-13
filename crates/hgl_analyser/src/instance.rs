@@ -107,7 +107,7 @@ pub(crate) struct CheckedInstance {
     pub(crate) signature: Signature,
     /// The body with its concrete types and callees.
     pub(crate) body: Body,
-    /// The instance read the body from its syntax with concrete types.
+    /// The instance read the body from its store root with concrete types.
     pub(crate) reread_body: bool,
     /// Pack-key branches selected by this body for folded dependencies (CTRL-16).
     pub(crate) selected_pack_branches: Vec<Location>,
@@ -242,7 +242,7 @@ impl Program {
             return default.clone();
         };
         // UNIT-8, EXPR-5: a literal's declaration-time type is provisional
-        // when the omitted parameter was generic. Read its syntax again
+        // when the omitted parameter was generic. Read its default root again
         // once the selected parameter supplies a concrete context.
         let reread = default.needs_contextual_specialization(&parameter.ty);
         let type_packs = if reread { type_packs } else { &[] };
@@ -475,7 +475,7 @@ impl Program {
         // CTRL-6: labels a generic pass could not judge (a generic value
         // parameter, CTRL-12) come to the value the call gives them once
         // placed (GEN-13); two of one value reject in the instance. A
-        // reread judged the labels from the syntax with the concrete
+        // reread judged the labels from the store with the concrete
         // values already, and reported them with the body's other checks.
         let mut label_reports = Diagnostics::new();
         if !reread_body {

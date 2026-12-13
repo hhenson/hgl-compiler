@@ -862,7 +862,7 @@ pub(crate) fn reread_parameter_default(
     let branches = if type_packs.is_empty() {
         Vec::new()
     } else {
-        super::pack_key_branches(&program.typing_tree().store, initialized.body())
+        super::pack_key_branches(&program.typing_tree().store, initialized.owner)
     };
     let projected = tables::project_instance(
         program,
@@ -873,12 +873,11 @@ pub(crate) fn reread_parameter_default(
         &branches,
         project,
     );
-    let (bindings, written, calls) = projected.tables();
+    let (written, calls) = projected.tables();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {
-        bindings,
-        written: &written,
-        calls: &calls,
+        annotations: &written,
+        applications: &calls,
         selecting: &selecting,
     };
     let env = super::Env {

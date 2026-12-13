@@ -273,12 +273,11 @@ fn witness_ties<'a>(
 ) {
     let module = &program.modules[operator.module];
     let declaration = &module.declarations[operator.declaration];
-    let (bindings, written, calls) = tables(module);
+    let (written, calls) = tables(module);
     let selecting = RefCell::new(Vec::new());
     let tables = Tables {
-        bindings: &bindings,
-        written: &written,
-        calls: &calls,
+        annotations: &written,
+        applications: &calls,
         selecting: &selecting,
     };
     let empty = Signature {

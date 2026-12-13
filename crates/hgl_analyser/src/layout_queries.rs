@@ -78,7 +78,7 @@ impl Program {
             return layout;
         }
         for module in &self.modules {
-            for written in &module.written {
+            for written in module.annotations() {
                 layout.ty(&written.ty);
             }
             for detail in &module.details {

@@ -63,17 +63,15 @@ pub struct Program {
     /// The fixed store inputs of the callable instance currently checked.
     pub(crate) store_input_contexts:
         std::cell::RefCell<Vec<crate::const_inputs::StoreInputContext>>,
-    /// Lexical parameter provenance shared by source and target store checks.
-    pub(crate) store_input_bindings: std::sync::OnceLock<HashMap<(FileId, u32), Location>>,
     /// Bodies that read a generic value to fix a run-store key.
     pub(crate) generic_store_bodies: HashSet<(usize, usize)>,
     /// Lexical lookup ranges reused across concrete checks of one body.
     pub(crate) instance_sites: Vec<crate::values::InstanceSites>,
     /// Concrete selected calls already examined for an ordinary const slot.
     pub(crate) selected_const_demands: crate::const_inputs::SelectedDemands,
-    /// Formerly unread module format operands and their original
-    /// `(graph, value_code)` contexts, retried once typed helpers exist.
-    pub(crate) unplanned_module_patterns: std::cell::RefCell<HashMap<Location, (bool, bool)>>,
+    /// FMT-3: original owner and modes of pending HIR format operands.
+    pub(crate) unplanned_module_patterns:
+        std::cell::RefCell<HashMap<Location, (OwnerId, bool, bool)>>,
     /// Source diagnostics for a branch selected only by a pack key (CTRL-16).
     pub(crate) pack_branch_reports: HashMap<Location, Vec<Diagnostic>>,
     /// The instances of generic declarations, each made once by its key
@@ -294,6 +292,9 @@ pub struct Module {
     /// constraints that resolved, with what it resolved to (UNIT-10), in
     /// file order and then source order.
     pub uses: Vec<NameUse>,
+    /// UNIT-10: owner and reference in publication order. A recovered pack
+    /// name can have a token without a reference term (GEN-17).
+    pub(crate) references: Vec<(OwnerId, Option<crate::body::TermId>)>,
     /// GEN-14 and TYPE-5: saved ordinary-name lookup errors for a contextual
     /// Type argument or braced field. Only the value interpretation emits them.
     pub(crate) contextual_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
@@ -330,6 +331,12 @@ pub struct Module {
     /// order and then source order. A type inside another is part of
     /// that one and not listed again.
     pub written: Vec<WrittenType>,
+    /// The owner and term of each annotation in publication order.
+    pub(crate) annotation_keys: Vec<TermKey>,
+    /// First publication of a written type, including cold queries (TYPE-18).
+    pub(crate) annotation_slots: HashMap<TermKey, usize>,
+    /// GEN-8: the owner and term of each explicit application.
+    pub(crate) application_keys: Vec<TermKey>,
     /// Delta operands retained before normalization, so TYPE-16/18 can
     /// check their resolved storage after struct fields have been read.
     pub(crate) delta_inputs: Vec<DeltaInput>,
@@ -337,7 +344,7 @@ pub struct Module {
     /// after struct fields have resolved.
     pub(crate) key_type_inputs: Vec<KeyTypeInput>,
     /// Written generic struct applications checked for unstable keys (TYPE-1).
-    pub(crate) struct_applications: Vec<WrittenType>,
+    pub(crate) struct_applications: Vec<(crate::body::TermKey, WrittenType)>,
     /// `instantiate` requests checked for unstable keys (TYPE-1).
     pub(crate) instantiation_checks: Vec<InstantiationCheck>,
     /// Concrete callable and operator-candidate instances requested by

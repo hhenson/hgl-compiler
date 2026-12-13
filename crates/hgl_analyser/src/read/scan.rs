@@ -208,6 +208,8 @@ impl Reader<'_> {
             let callee = targets[0];
             let arguments = self.check_instantiation_target(&list, at, callee);
             self.instantiation_checks.push(InstantiationCheck {
+                owner: self.owner,
+                request: node,
                 at: self.location(node),
                 callee,
                 arguments,
@@ -262,6 +264,8 @@ impl Reader<'_> {
             self.check_instantiation_target(&list, at, chosen);
             for (callee, arguments, _) in admitting {
                 self.instantiation_checks.push(InstantiationCheck {
+                    owner: self.owner,
+                    request: node,
                     at: self.location(node),
                     callee,
                     arguments,
@@ -759,10 +763,13 @@ impl Reader<'_> {
             let paired = self.callable_has_pair(node);
             let arguments = self.arguments(&list, Position::ARGUMENT, None, callee, paired);
             self.read.insert(node.term, Type::Unknown);
-            self.calls.push(CallArguments {
-                at: self.at(span),
-                arguments: places.into_iter().zip(arguments).collect(),
-            });
+            self.calls.push((
+                crate::body::TermKey::new(self.owner, node.term),
+                CallArguments {
+                    at: self.at(span),
+                    arguments: places.into_iter().zip(arguments).collect(),
+                },
+            ));
             return;
         }
         let ty = self.named(node, Position::PLAIN);
@@ -855,6 +862,7 @@ impl Reader<'_> {
         // TYPE-16/18: retain the same operand evidence as a written
         // delta type before normalizing the constructor's result type.
         self.delta_inputs.push(DeltaInput {
+            key: crate::body::TermKey::new(self.owner, node.term),
             at: self.at(span),
             payload: shape.clone(),
         });

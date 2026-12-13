@@ -54,7 +54,31 @@ fn parsed(sources: &mut SourceMap, name: &str, text: &str) -> ParsedFile {
     parsed
 }
 
-/// Builds `text` alone, and verifies it.
+/// Build the source inputs of analyser unit tests without exposing parse handles.
+pub(crate) fn analyse_files(
+    sources: &SourceMap,
+    files: &[hgl_source::FileId],
+    diagnostics: &mut Diagnostics,
+) -> Program {
+    let parsed: Vec<_> = files
+        .iter()
+        .map(|&file| {
+            let tokens = lex(sources, file, diagnostics);
+            let tree = parse(
+                sources,
+                file,
+                &tokens,
+                Entry::SourceFile,
+                Limits::default(),
+                diagnostics,
+            );
+            ParsedFile::new(file, tree.syntax())
+        })
+        .collect();
+    crate::analyse(&parsed, diagnostics)
+}
+
+/// Builds the text alone, and verifies it.
 pub(crate) fn built(text: &str) -> (Vec<ParsedFile>, Built) {
     let mut sources = SourceMap::new();
     let files = vec![parsed(&mut sources, "fixture.hgl", text)];
@@ -2234,4 +2258,71 @@ fn missing_candidate_result_reports_the_name() {
         .expect("GEN-6 missing candidate result");
     let start = source.rfind("score").unwrap() as u32;
     assert_eq!(report.primary.span, Span::new(start, start + 5));
+}
+
+/// GEN-7: invalidating one declaration's cached obligations leaves its
+/// neighbour alone. A repeated read and a shared report site are distinct cases.
+#[test]
+fn deferred_reads_keep_their_uses_and_owners() {
+    use crate::obligations::Entry;
+
+    let program = analyse_callback(
+        "module m\nconst fn a<T>(x: T) -> T => x\nconst fn b<T>(x: T) -> T => x\n",
+    );
+    let declarations = &program.modules[0].declarations;
+    let first = declarations[0].typing_owner();
+    let second = declarations[1].typing_owner();
+    let store = &program.typing_tree().store;
+    let used = store.owner(first).root(super::Slot::Body).unwrap();
+    let other = store.owner(second).root(super::Slot::Body).unwrap();
+    let cached = program.obligations((0, 0));
+    let untouched = program.obligations((0, 1));
+    let at = declarations[0].at;
+    program.defer_to_instances(first, (first, used), Entry::ResultUse, at);
+    let updated = program.obligations((0, 0));
+    assert!(!Arc::ptr_eq(&cached, &updated));
+    assert!(Arc::ptr_eq(&untouched, &program.obligations((0, 1))));
+    program.defer_to_instances(first, (first, used), Entry::ResultUse, declarations[1].at);
+    assert!(Arc::ptr_eq(&updated, &program.obligations((0, 0))));
+    program.defer_to_instances(second, (second, other), Entry::ResultUse, at);
+    assert_eq!(program.deferred_uses(at).len(), 1);
+    assert_eq!(program.deferred_in(first)[0].origin, (first, Some(used)));
+    assert_eq!(program.deferred_in(second)[0].origin, (second, Some(other)));
+}
+
+/// TYPE-18: published locations are for reports. Changing them cannot
+/// redirect a cold annotation lookup into a different declaration.
+#[test]
+fn annotation_lookup_ignores_equal_report_sites() {
+    let mut program = analyse_callback("module m\nconst a: i64 = 1\nconst b: bool = true\n");
+    let module = &mut program.modules[0];
+    assert_eq!(module.written.len(), 2);
+    module.written[1].at = module.written[0].at;
+    for (&key, expected) in program.modules[0]
+        .annotation_keys
+        .iter()
+        .zip(["i64", "bool"])
+    {
+        let body = program.typing_tree().store.owner(key.owner());
+        let used = body.use_at(body.term_site(key.term())).unwrap();
+        let annotation = program.written_of(key.owner(), used).unwrap();
+        assert_eq!(annotation.ty.to_string(), expected);
+    }
+}
+
+/// ERR-9, TYPE-7: a missing number leaves the implicit sequence intact.
+#[test]
+fn a_missing_enum_number_does_not_hide_the_next_value() {
+    let mut sources = SourceMap::new();
+    let file = sources
+        .add("m.hgl", "module m\nenum E { a, b = , c }\n")
+        .unwrap();
+    let mut diagnostics = Diagnostics::new();
+    let program = analyse_files(&sources, &[file], &mut diagnostics);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let crate::Detail::Enum(read) = &program.modules[0].details[0] else {
+        panic!("the enum is still present");
+    };
+    let values: Vec<_> = read.members.iter().map(|member| member.value).collect();
+    assert_eq!(values, [Some(0), Some(1), Some(2)]);
 }

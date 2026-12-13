@@ -43,7 +43,8 @@ pub(crate) fn defer_pack_branch_reports(
         let found: Vec<_> = file
             .items
             .iter()
-            .flat_map(|&owner| super::pack_key_branches(store, store.owner(owner)))
+            .flat_map(|&owner| super::pack_key_branches(store, owner))
+            .map(|branch| store.origin(branch).span)
             .collect();
         if !found.is_empty() {
             branches.insert(file.file, found);

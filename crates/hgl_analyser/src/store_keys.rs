@@ -118,10 +118,7 @@ impl Program {
             .collect();
         let mut slots = std::collections::BTreeSet::new();
         value.walk(&mut |part| {
-            if let Some(binding) = self
-                .store_bindings()
-                .get(&(part.at.file, part.at.span.start))
-            {
+            if let Some(binding) = self.store_binding(part.at) {
                 if let Some(slot) = declared.get(binding) {
                     slots.insert(*slot);
                 }
