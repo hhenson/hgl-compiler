@@ -627,7 +627,7 @@ impl<'a> Typer<'a> {
             // EXPR-3: "`let` is immutable; `var` may be assigned"; a
             // constant is no `var`, and a compound assignment is an
             // assignment too (EXPR-18, UNIT-13, GEN-20).
-            if let Some(declaration) = self.module_constant(&place) {
+            if let Some((declaration, ty)) = self.module_constant(&place) {
                 self.results.diagnostics.emit(
                     error(
                         Category::Name,
@@ -641,8 +641,9 @@ impl<'a> Typer<'a> {
                     )
                     .with_related(declaration.at, "declared here"),
                 );
-                // The value is still read, for what it reports itself.
-                self.expression(&value, None);
+                // The value is still read, against the constant's type,
+                // for what it reports itself (UNIT-13, TYPE-14).
+                self.expression(&value, ty);
             }
             return self.unread(node);
         };
@@ -842,7 +843,7 @@ impl<'a> Typer<'a> {
             // EXPR-3: "A `let`, a parameter, and an iteration binding
             // are read-only all the way down"; UNIT-13: so is a module
             // constant, which is no `var` either.
-            if let Some(declaration) = self.module_constant(&root) {
+            if let Some((declaration, _)) = self.module_constant(&root) {
                 let target = self.expression(place, None);
                 self.results.diagnostics.emit(
                     error(
