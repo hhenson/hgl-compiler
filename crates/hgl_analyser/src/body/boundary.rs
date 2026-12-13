@@ -340,6 +340,9 @@ const FORBIDDEN_TABLES: &[&str] = &[
     "uses",
     "call_arguments",
     "decisions",
+    "annotation_slots",
+    "annotations",
+    "applications",
 ];
 
 /// The one use of the parser a converted file may make: its reader of a
@@ -739,6 +742,14 @@ fn forbidden_tokens(text: &str) -> Vec<(usize, &'static str)> {
         let Some(&table) = FORBIDDEN_TABLES.iter().find(|&&item| item == word) else {
             continue;
         };
+        // ERR-10: the descriptor's warning annotations are not a type table.
+        if word == "annotations"
+            && (index.saturating_sub(4)..index)
+                .map(name)
+                .eq(["body", ".", "declaration", "."])
+        {
+            continue;
+        }
         let field = index > 0 && name(index - 1) == ".";
         // Resolution passes its unfinished table directly to the same
         // lookup as a published module. No alias escapes that call.
@@ -822,10 +833,19 @@ mod tests {
             let text = std::fs::read_to_string(format!("{root}{file}"))
                 .unwrap_or_else(|error| panic!("{file} is listed and cannot be read: {error}"));
             for (line, word) in violations(&text) {
-                // The lookup implementation itself provides access to the
-                // publication vectors. Syntax and offset joins stay forbidden.
-                if *file == "lookup.rs" && FORBIDDEN_TABLES.contains(&word) {
-                    continue;
+                // #1442: only a table's provider reads the raw records.
+                // Syntax and the former offset joins stay forbidden there.
+                match (*file, word) {
+                    (
+                        "lookup.rs",
+                        "bindings" | "decided" | "uses" | "written" | "call_arguments"
+                        | "annotation_slots",
+                    )
+                    | ("read.rs", "annotation_slots")
+                    | ("values/env.rs" | "values/tables.rs", "annotations" | "applications") => {
+                        continue;
+                    }
+                    _ => {}
                 }
                 report.push(format!("{file}:{line}: {word}"));
             }
