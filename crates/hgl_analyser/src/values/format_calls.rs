@@ -10,7 +10,7 @@ use hgl_source::Span;
 use super::requirements::Unconverted;
 use super::{Tables, Typer, fit::not_null, tables};
 use crate::body::{
-    Slot, Term,
+    Slot, Term, TermKey,
     terms::{CoreName, Head, Operand},
 };
 use crate::declared::names_parameter;
@@ -27,7 +27,7 @@ use crate::{ConstantValue, DeclarationKind, Detail, Role, Scalar, Signature, Typ
 /// Do this before the usual const-demand and instance checks, so any
 /// newly selected text conversion still receives those checks.
 pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &mut Diagnostics) {
-    let pending = std::mem::take(&mut *program.unplanned_module_patterns.borrow_mut());
+    let pending = program.take_unplanned_module_patterns();
     if pending.is_empty() {
         return;
     }
@@ -50,6 +50,11 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
         // application's store, one for each statement (#1469).
         let mut retry = |body: &Body, owners: &[crate::Declaration], signature: &Signature| {
             let mut ready = std::collections::HashSet::new();
+            let pattern_key = |at: Location| {
+                owners
+                    .iter()
+                    .find_map(|owner| program.term_key_at(owner.typing_owner(), at))
+            };
             super::walk_body_calls(body, &mut |call| {
                 let ExprKind::Call {
                     callee,
@@ -65,10 +70,11 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 };
                 if let Some(pattern) =
                     formatting::argument(renderer.signature, arguments, "fmt_str")
-                    && pending.contains_key(&pattern.value.at)
+                    && let Some(key) = pattern_key(pattern.value.at)
+                    && pending.contains_key(&key)
                     && formatting::constant_pattern_in(program, &pattern.value, &[]).is_ok()
                 {
-                    ready.insert(pattern.value.at);
+                    ready.insert(key);
                 }
             });
             if ready.is_empty() {
@@ -80,8 +86,8 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 value: &mut Expr,
                 typer: &mut Typer<'a>,
                 owners: &'a [crate::Declaration],
-                ready: &std::collections::HashSet<Location>,
-                pending: &std::collections::HashMap<Location, (crate::body::OwnerId, bool, bool)>,
+                ready: &std::collections::HashSet<TermKey>,
+                pending: &std::collections::HashMap<TermKey, (bool, bool)>,
             ) {
                 if let ExprKind::Call {
                     callee,
@@ -92,13 +98,20 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                     && let Some(renderer) = formatting::renderer(typer.env.program, callee)
                     && let Some(pattern) =
                         formatting::argument(renderer.signature, arguments, "fmt_str")
-                    && ready.contains(&pattern.value.at)
-                    && let Some(&(id, graph, value_code)) = pending.get(&pattern.value.at)
+                    && let Some(key) = owners.iter().find_map(|owner| {
+                        typer
+                            .env
+                            .program
+                            .term_key_at(owner.typing_owner(), pattern.value.at)
+                    })
+                    && ready.contains(&key)
+                    && let Some(&(graph, value_code)) = pending.get(&key)
                 {
                     // Eval targets and nested value operands may have different
                     // phases from their enclosing declaration (FMT-9, TST-3).
                     typer.modes.graph = graph;
                     typer.modes.value_code = value_code;
+                    let id = key.owner();
                     let owner = owners
                         .iter()
                         .find(|owner| owner.owner == Some(id))
@@ -281,17 +294,18 @@ impl Typer<'_> {
                 pattern.value.walk(&mut |value| {
                     module_constant |= matches!(value.kind, ExprKind::Constant { .. });
                 });
-                if module_constant && self.is_fixed(&pattern.value, &[]) {
-                    self.env
+                if module_constant
+                    && self.is_fixed(&pattern.value, &[])
+                    && let Some(key) = self
+                        .env
                         .program
-                        .unplanned_module_patterns
-                        .borrow_mut()
-                        .entry(pattern.value.at)
-                        .or_insert((
-                            self.env.read_root().owner,
-                            self.modes.graph,
-                            self.modes.value_code,
-                        ));
+                        .term_key_at(self.env.read_root().owner, pattern.value.at)
+                {
+                    self.env.program.record_unplanned_module_pattern(
+                        key,
+                        self.modes.graph,
+                        self.modes.value_code,
+                    );
                 }
                 if (self.modes.graph || self.modes.value_code)
                     && !self.is_fixed(&pattern.value, &[])

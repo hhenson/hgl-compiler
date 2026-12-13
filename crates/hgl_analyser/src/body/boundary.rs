@@ -333,9 +333,10 @@ const FORBIDDEN_TOKENS: &[&str] = &[
 ];
 
 /// Lexical tables a converted reader must ask about by owner and use
-/// (#1553). Their producers still populate them and roll back trials.
-/// Any field read can give a reference to a table. The check therefore
-/// allows only the operations used to publish and roll back records.
+/// (#1553, #1644). Their producers still populate them and roll back trials.
+/// Any field read or struct pattern (#1615) can give a reference to a table.
+/// The check therefore allows only the operations used to publish and roll
+/// back records (`len` and `truncate` on `written` and `calls` only).
 /// A local named `written` can also be a walk of the written origins.
 const FORBIDDEN_TABLES: &[&str] = &[
     "bindings",
@@ -348,6 +349,18 @@ const FORBIDDEN_TABLES: &[&str] = &[
     "annotation_slots",
     "annotations",
     "applications",
+    // Side tables re-keyed by owner and term or site (#1644).
+    "contextual_type_reports",
+    "default_type_reports",
+    "paired_default_names",
+    "field_name_arguments",
+    "hidden_callables",
+    "hidden_callable_sites",
+    "pack_key_loops",
+    "runtime_store_keys",
+    "unplanned_module_patterns",
+    "pack_branch_reports",
+    "inferred_key_exprs",
 ];
 
 /// SDOC-2, SDOC-3: the comment layout reader works on text.
@@ -777,11 +790,14 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
                 .eq(LOOKUP.iter().copied());
         // Check the field itself. A copy of a shared reference needs
         // no `&`, and a later lookup can use any local name (#1553).
+        // Rollback length/truncation is restricted to `written` and `calls` (#1615).
         let direct = match name(index + 1) {
             "(" => false, // A method such as `module.decided(owner, used)`.
             "=" if !matches!(name(index + 2), "=" | ">") => false,
             "." if name(index + 3) == "("
-                && matches!(name(index + 2), "push" | "insert" | "len" | "truncate") =>
+                && (matches!(name(index + 2), "push" | "insert")
+                    || matches!(word, "written" | "calls")
+                        && matches!(name(index + 2), "len" | "truncate")) =>
             {
                 false
             }
@@ -797,8 +813,189 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
             found.push((token.line, table));
         }
     }
+    if lexical {
+        found.extend(pattern_tables(file, text));
+    }
     found.sort();
+    found.dedup();
     found
+}
+
+/// Struct patterns that bind a published lexical table field (#1615): both
+/// named (`Module { bindings: table, .. }`) and shorthand (`Module { bindings, .. }`),
+/// including borrowed and nested patterns and `matches!`. Producer buffer
+/// destructures in `read.rs` (`Reader`) and `resolve.rs` (`Resolver`), and
+/// `EnumOf { written, .. }` (an enum's written name, not a table), stay legal.
+fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
+    use syn::ext::IdentExt;
+    use syn::visit::{self, Visit};
+
+    fn allowed_struct_field(file: &str, path: &syn::Path, field: &str) -> bool {
+        let type_name = path
+            .segments
+            .last()
+            .map(|segment| segment.ident.unraw().to_string());
+        match (file, type_name.as_deref(), field) {
+            (
+                "src/read.rs",
+                Some("Reader"),
+                "written" | "calls" | "field_name_arguments" | "paired_default_names",
+            ) => true,
+            (
+                "src/resolve.rs",
+                Some("Resolver"),
+                "uses"
+                | "decisions"
+                | "bindings"
+                | "pack_key_loops"
+                | "decided"
+                | "hidden_callables"
+                | "hidden_callable_sites"
+                | "contextual_type_reports"
+                | "default_type_reports",
+            ) => true,
+            // Non-table struct/enum fields that share a name (#1615).
+            (_, Some("EnumOf"), "written") => true,
+            (_, Some("InstanceTypeQuery"), "bindings") => true,
+            ("src/values/function_arguments.rs", Some("Operator"), "written") => true,
+            _ => false,
+        }
+    }
+
+    struct PatternFinder<'a> {
+        file: &'a str,
+        found: Vec<(usize, &'static str)>,
+    }
+
+    impl PatternFinder<'_> {
+        /// Parse `matches!(expr, pat [if guard])` and visit its expression,
+        /// pattern and guard so none can hide a struct pattern (#1615).
+        fn visit_matches_tokens(&mut self, tokens: proc_macro2::TokenStream) {
+            let parser = |input: syn::parse::ParseStream<'_>| -> syn::Result<(
+                syn::Expr,
+                syn::Pat,
+                Option<syn::Expr>,
+            )> {
+                let expr: syn::Expr = input.parse()?;
+                let _comma: syn::Token![,] = input.parse()?;
+                let pat = syn::Pat::parse_multi_with_leading_vert(input)?;
+                let guard = if input.peek(syn::Token![if]) {
+                    let _if: syn::Token![if] = input.parse()?;
+                    Some(input.parse::<syn::Expr>()?)
+                } else {
+                    None
+                };
+                let _ = input.parse::<Option<syn::Token![,]>>();
+                Ok((expr, pat, guard))
+            };
+            if let Ok((expr, pat, guard)) = syn::parse::Parser::parse2(parser, tokens.clone()) {
+                self.visit_expr(&expr);
+                self.visit_pat(&pat);
+                if let Some(guard) = guard {
+                    self.visit_expr(&guard);
+                }
+            } else {
+                self.visit_macro_tokens(tokens);
+            }
+        }
+
+        /// Descend into arbitrary macro arguments (such as `debug_assert!`,
+        /// `assert!`, `vec!` or custom macros) so nested `matches!` and
+        /// struct patterns inside expressions, statements or groups are checked.
+        fn visit_macro_tokens(&mut self, tokens: proc_macro2::TokenStream) {
+            use proc_macro2::{Delimiter, TokenTree};
+
+            let expr_list =
+                syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+            if let Ok(exprs) = syn::parse::Parser::parse2(expr_list, tokens.clone()) {
+                for expr in &exprs {
+                    self.visit_expr(expr);
+                }
+                return;
+            }
+            if let Ok(stmts) = syn::parse::Parser::parse2(syn::Block::parse_within, tokens.clone())
+            {
+                for stmt in &stmts {
+                    self.visit_stmt(stmt);
+                }
+                return;
+            }
+            if let Ok(file) = syn::parse2::<syn::File>(tokens.clone()) {
+                self.visit_file(&file);
+                return;
+            }
+            let mut trees = tokens.into_iter().peekable();
+            while let Some(tree) = trees.next() {
+                match tree {
+                    TokenTree::Ident(ident) if ident.unraw() == "matches" => {
+                        let bang =
+                            matches!(trees.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!');
+                        if bang {
+                            trees.next();
+                            if let Some(TokenTree::Group(group)) = trees.next() {
+                                self.visit_matches_tokens(group.stream());
+                            }
+                        }
+                    }
+                    TokenTree::Group(group) => {
+                        if group.delimiter() == Delimiter::Brace
+                            && let Ok(stmts) =
+                                syn::parse::Parser::parse2(syn::Block::parse_within, group.stream())
+                        {
+                            for stmt in &stmts {
+                                self.visit_stmt(stmt);
+                            }
+                        } else {
+                            self.visit_macro_tokens(group.stream());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl<'ast> Visit<'ast> for PatternFinder<'_> {
+        fn visit_pat_struct(&mut self, pat: &'ast syn::PatStruct) {
+            for field in &pat.fields {
+                if let syn::Member::Named(ident) = &field.member {
+                    let word = ident.unraw().to_string();
+                    if let Some(&table) = FORBIDDEN_TABLES.iter().find(|&&item| item == word)
+                        && !allowed_struct_field(self.file, &pat.path, table)
+                    {
+                        self.found.push((ident.span().start().line, table));
+                    }
+                }
+            }
+            visit::visit_pat_struct(self, pat);
+        }
+
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            let is_matches = mac
+                .path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident.unraw() == "matches");
+            if is_matches {
+                self.visit_matches_tokens(mac.tokens.clone());
+            } else {
+                self.visit_macro_tokens(mac.tokens.clone());
+            }
+            visit::visit_macro(self, mac);
+        }
+    }
+
+    // Real files parse directly; unit-test snippets may be bare statements
+    // or expressions, which keep their exact line numbers inside a wrapper.
+    let parsed = syn::parse_file(text)
+        .or_else(|_| syn::parse_file(&format!("fn _snippet() {{{text}\n}}")))
+        .unwrap_or_else(|error| panic!("{file} does not parse as Rust: {error}"));
+    let mut finder = PatternFinder {
+        file,
+        found: Vec::new(),
+    };
+    finder.visit_file(&parsed);
+    finder.found
 }
 
 #[cfg(test)]
@@ -836,8 +1033,23 @@ mod tests {
                 match (file.strip_prefix("src/").unwrap_or(&file), word) {
                     (
                         "lookup.rs",
-                        "bindings" | "decided" | "uses" | "written" | "call_arguments"
-                        | "annotation_slots",
+                        "bindings"
+                        | "decided"
+                        | "uses"
+                        | "written"
+                        | "call_arguments"
+                        | "annotation_slots"
+                        | "contextual_type_reports"
+                        | "default_type_reports"
+                        | "paired_default_names"
+                        | "field_name_arguments"
+                        | "hidden_callables"
+                        | "hidden_callable_sites"
+                        | "pack_key_loops"
+                        | "runtime_store_keys"
+                        | "unplanned_module_patterns"
+                        | "pack_branch_reports"
+                        | "inferred_key_exprs",
                     )
                     | ("read.rs", "annotation_slots")
                     | ("values/env.rs" | "values/tables.rs", "annotations" | "applications") => {
@@ -1199,6 +1411,118 @@ mod tests {
         }
         assert!(violations("module.written = written; module.call_arguments = calls;").is_empty());
         assert!(violations("let n = self.written.len(); self.written.truncate(n);").is_empty());
+        assert!(violations("let n = self.calls.len(); self.calls.truncate(n);").is_empty());
+    }
+
+    /// #1615: `len` and `truncate` are restricted to the producer's rollback
+    /// buffers (`written` and `calls`); other tables reject them.
+    #[test]
+    fn rollback_methods_only_pass_for_written_and_calls() {
+        assert_eq!(
+            violations("let n = module.decisions.len();"),
+            [(1, "decisions")]
+        );
+        assert_eq!(violations("module.uses.truncate(0);"), [(1, "uses")]);
+        assert_eq!(
+            violations("let n = module.bindings.len();"),
+            [(1, "bindings")]
+        );
+        assert_eq!(
+            violations("module.pack_key_loops.len();"),
+            [(1, "pack_key_loops")]
+        );
+        assert!(violations("let n = self.written.len(); self.written.truncate(n);").is_empty());
+        assert!(violations("let n = self.calls.len(); self.calls.truncate(n);").is_empty());
+    }
+
+    /// #1615, #1644: struct patterns (named, shorthand, borrowed, nested,
+    /// raw identifiers and `matches!`) cannot extract lexical tables.
+    /// Producer buffer destructures and `EnumOf { written, .. }` stay legal.
+    #[test]
+    fn converted_readers_cannot_destructure_lexical_tables() {
+        for table in FORBIDDEN_TABLES {
+            for pattern in [
+                "let Module { TABLE: table, .. } = module; table.get(&key);",
+                "let Module { TABLE, .. } = module;",
+                "let &Module { ref TABLE, .. } = module;",
+                "let Module { r#TABLE: t, .. } = module;",
+                "if let Some(crate::Module { TABLE: t, .. }) = opt {}",
+                "fn read(Module { TABLE, .. }: &Module) {}",
+                "let _ = matches!(module, Module { TABLE: _, .. });",
+                "let _ = std::matches!(module, Module { TABLE: t, .. } if t.contains_key(&key));",
+                "let _ = core::matches!(module, Module { TABLE: t, .. });",
+                "debug_assert!(matches!(module, Module { TABLE: t, .. }));",
+                "debug_assert!(std::matches!(module, Module { TABLE: t, .. } if t.is_empty()));",
+                "let _ = matches!({ let Module { TABLE: t, .. } = module; t.is_empty() }, true);",
+                "let _ = matches!(flag, true if { let Module { TABLE: t, .. } = module; t.is_empty() });",
+                "custom_macro!(tag => std::matches!(module, Module { TABLE: t, .. }));",
+                "custom_macro!(tag => { let Module { TABLE: t, .. } = module; t.is_empty() });",
+            ] {
+                let text = pattern.replace("TABLE", table);
+                assert_eq!(violations(&text), [(1, *table)], "{text}");
+            }
+        }
+        assert_eq!(
+            violations(
+                "let _ = std::matches!(module, Module { bindings: t, .. } if { let Module { calls: c, .. } = module; t.len() == c.len() });"
+            ),
+            [(1, "bindings"), (1, "calls")]
+        );
+        // Producer buffer destructures stay legal only in their own files.
+        assert!(
+            violations_in(
+                "src/read.rs",
+                "let Reader { written, calls, field_name_arguments, paired_default_names, .. } = reader;"
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            violations_in(
+                "src/values/expressions.rs",
+                "let Reader { written, .. } = reader;"
+            ),
+            [(1, "written")]
+        );
+        assert_eq!(
+            violations_in("src/read.rs", "let Reader { bindings, .. } = reader;"),
+            [(1, "bindings")]
+        );
+        assert!(
+            violations_in(
+                "src/resolve.rs",
+                "let Resolver { uses, decisions, bindings, pack_key_loops, decided, hidden_callables, hidden_callable_sites, contextual_type_reports, default_type_reports, .. } = resolver;"
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            violations_in(
+                "src/values/expressions.rs",
+                "let Resolver { bindings, .. } = resolver;"
+            ),
+            [(1, "bindings")]
+        );
+        // `EnumOf { written, .. }` is an enum's written name, not a table.
+        assert!(
+            violations_in(
+                "src/constant.rs",
+                "if let Some(EnumOf { written, .. }) = of {}"
+            )
+            .is_empty()
+        );
+        assert!(
+            violations_in(
+                "src/type_values.rs",
+                "if let Some(crate::EnumOf { written, .. }) = of {}"
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            violations_in(
+                "src/constant.rs",
+                "if let Some(EnumOf { bindings, .. }) = of {}"
+            ),
+            [(1, "bindings")]
+        );
     }
 
     /// #1443: exemptions are scoped to files and lines. Token matching
