@@ -218,7 +218,7 @@ fn a_function_reference_read_as_a_value_rejects() {
         "    let b = scale<i64>\n",
         "    return 1\n",
         "}\n",
-        "const fn returned() -> i64 => scale<i64>\n",
+        "const fn returned() -> i64 => scale<i64>\n\n",
         "const fn listed() -> list<i64> => [scale<i64>]\n",
         "const fn ordinary() -> i64 => ident(scale<i64>)\n",
         "const fn grouped() -> i64 => apply((scale<i64>), 2)\n",
@@ -231,11 +231,11 @@ fn a_function_reference_read_as_a_value_rejects() {
             "m.hgl:9:13 type/function.value FN-17",
             "m.hgl:10:13 type/function.value FN-17",
             "m.hgl:13:31 type/function.value FN-17",
-            "m.hgl:14:36 type/function.value FN-17",
-            "m.hgl:15:37 type/function.value FN-17",
-            "m.hgl:17:27 type/function.value FN-17",
-            "m.hgl:18:26 type/function.value FN-17",
-            "m.hgl:18:40 type/function.value FN-17",
+            "m.hgl:15:36 type/function.value FN-17",
+            "m.hgl:16:37 type/function.value FN-17",
+            "m.hgl:18:27 type/function.value FN-17",
+            "m.hgl:19:26 type/function.value FN-17",
+            "m.hgl:19:40 type/function.value FN-17",
         ],
         "{}",
         checked.report,
@@ -303,6 +303,11 @@ fn references_leave_comparisons_and_angle_lists_intact() {
         "const fn spaced(a: i64, b: i64) -> bool => a<2 && b> [1][0]\n",
         "const fn attached(a: i64, b: i64) -> bool => a<2 && b>[1, 2][0]\n",
         "const fn continued(a: i64, b: i64) -> bool => a<2 && b>\n    3\n",
+        "const fn block(a: i64, b: i64, c: i64) -> bool {\n",
+        "    let h = a<2 && b>\n        c\n    return h\n}\n",
+        // LEX-5: parentheses suppress even blank-line separation.
+        "const fn grouped(a: i64, b: i64) -> bool => (a<2 && b>\n\n    3)\n",
+        "const fn indexed(a: i64, b: i64) -> bool => a<2 && b>\n    [3][0]\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

@@ -749,15 +749,17 @@ impl Parser<'_> {
     fn probe_reference_only(&mut self) -> Verdict {
         let errors = self.errors;
         self.name();
-        // GEN-14: an operand is required after each comparison sign.
-        let first_operand = can_start_expression(self.nth(1));
         let shape = self.generic_args_unchecked();
         if !shape.closed || self.errors != errors {
             return Verdict::No;
         }
-        // LEX-5: one newline can end a reference before a declaration,
-        // but cannot separate a comparison from its required operand.
-        if can_start_expression(self.current()) && (!self.nl() || first_operand && !self.cut()) {
+        // LEX-27: leave calls to the constructor probe.
+        if self.at(LParen) && !self.nl() {
+            return Verdict::No;
+        }
+        // LEX-5: a comparison requires its right operand. Only a
+        // blank line can separate it from the closing angle.
+        if !self.cut() && can_start_expression(self.current()) {
             return Verdict::No;
         }
         Verdict::Yes

@@ -256,8 +256,8 @@ transpiler: partial
 parser: partial
 
 - Function types in parameter positions parse fixed inputs and the pack syntax, a result type and the optional `const fn` phase. Explicit generic function references are read as arguments, including a braced configuration entry (EXPR-10).
-- Elsewhere a reference needs an attached `<`, a complete argument list and no following call or comparison operand (FN-17d, GEN-14). Directly inside an angle list, `>` closes the list (GEN-14c). A line break can end a reference but a single newline can still precede a required operand (LEX-5).
-- References followed by a possible operand, including `scale<i64> - 1`, still use comparison diagnostics (hgl-compiler#1703).
+- Elsewhere a reference needs an attached `<`, a complete argument list and no following call or comparison operand (FN-17d, GEN-14). Directly inside an angle list, `>` closes the list (GEN-14c). A possible operand on the next line continues a comparison. A blank line separates it where line breaks count (LEX-5).
+- References followed by a possible operand, including `scale<i64> - 1` and a name on the next line, still use comparison diagnostics (hgl-compiler#1703).
 
 analyser: partial
 
