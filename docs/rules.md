@@ -68,7 +68,8 @@ sample in the parser corpus test.
 The parser reads `value_type` and its variants as `type`. Which types are
 value types is the analyser's to check (TYPE-12, TYPE-14).
 When both readings of `name<…>(…)` parse, the parser retains both trees
-and the analyser selects one by name binding (GEN-14).
+and the analyser selects one by name binding (GEN-14). Overlapping
+choices are subject to the local `generic.choice_limit` during lowering.
 
 ## Chapters
 

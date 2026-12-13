@@ -423,6 +423,7 @@ impl Builder {
             roots: Vec::new(),
             primary: 0,
             comparisons: Vec::new(),
+            limited_choices: Vec::new(),
             order: Vec::new(),
             terms: Vec::new(),
             parents: Default::default(),

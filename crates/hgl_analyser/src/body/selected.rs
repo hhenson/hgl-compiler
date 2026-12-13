@@ -3,7 +3,10 @@
 //! scans, see the same selected edges and written preorder. Unchanged
 //! owners share their storage with the original.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+use super::terms::{Head, Match, StaticChoice};
 
 use super::{
     BodyStore, OriginId, OwnerBody, OwnerId, Site, Term, TermKey, Use, sites::SiteIndex, walk,
@@ -29,7 +32,14 @@ pub(crate) fn select(program: &mut Program) -> Arc<BodyStore> {
         // Inner choices finish first, so the root of a selected arm
         // can itself be the result of an earlier selection.
         let choices = std::mem::take(&mut body.comparisons);
+        let mut unresolved = HashSet::new();
         for (term, _) in &choices {
+            if body.limited_choices.contains(term) {
+                body.terms[term.index()] = Term::Gap {
+                    surviving: Vec::new(),
+                };
+                continue;
+            }
             let Some(decision) = module.decided.get(&TermKey::new(owner, *term)) else {
                 continue;
             };
@@ -37,15 +47,14 @@ pub(crate) fn select(program: &mut Program) -> Arc<BodyStore> {
             let Term::Select { arms, .. } = body.term(*term) else {
                 unreachable!()
             };
-            let Some(constructor) = decision else {
-                // No binding: resolution owns the report. Neither arm
-                // contributes type uses or further diagnostics.
-                body.terms[term.index()] = Term::Gap {
-                    surviving: Vec::new(),
-                };
-                continue;
-            };
-            if *constructor && arms[0].at == at && arms[0].body.at == at {
+            // With no binding retain the surrounding expression. Only
+            // the original application becomes a gap (UNIT-10).
+            if decision.is_none()
+                && let Match::Static(StaticChoice::Constructor(guard)) = arms[0].test
+            {
+                unresolved.insert(guard.term);
+            }
+            if *decision == Some(true) && arms[0].at == at && arms[0].body.at == at {
                 // Keep the original application key for GEN-8 and
                 // deferred replay (#1629), exposing only its one arm.
                 if let Term::Select { arms, .. } = &mut body.terms[term.index()] {
@@ -53,15 +62,31 @@ pub(crate) fn select(program: &mut Program) -> Arc<BodyStore> {
                 }
                 continue;
             }
-            let selected = arms[usize::from(!constructor)].body;
+            let selected = arms[usize::from(*decision == Some(false))].body;
             body.terms[term.index()] = body.term(selected.term).clone();
             let site = body.term_site(selected.term);
             body.term_sites[term.index()] = if site == selected.at { at } else { site };
         }
+        // A moved choice can place the unresolved application below
+        // another selection. Remove every copy by its shared callee.
+        if !unresolved.is_empty() {
+            for term in &mut body.terms {
+                if let Term::Apply {
+                    head: Head::Callable(callee),
+                    ..
+                } = term
+                    && unresolved.contains(&callee.term)
+                {
+                    *term = Term::Gap {
+                        surviving: Vec::new(),
+                    };
+                }
+            }
+        }
         // The enclosing slot keeps its ID on incoming edges. Replace
         // its written subtree from the outside in, including the list
         // to application link used by deferred calls.
-        let mut slots = std::collections::HashMap::new();
+        let mut slots = HashMap::new();
         for (term, order) in choices.into_iter().rev() {
             if module.decided.get(&TermKey::new(owner, term)) != Some(&Some(false)) {
                 continue;
@@ -133,6 +158,15 @@ impl OwnerBody {
                 continue;
             }
             let id = own.next().unwrap();
+            // A shared operand may have moved into or out of the
+            // first arrow or statement scope (FN-10).
+            let scope = ancestors
+                .last()
+                .and_then(|&parent| self.origin(parent).enclosing_scope)
+                .filter(|&scope| scope != self.at)
+                .or_else(|| self.origin(id).form.is_scope().then_some(id))
+                .unwrap_or(self.at);
+            self.origins[id.index()].enclosing_scope = Some(scope);
             self.origins[id.index()].source_order = order;
             ancestors.push(id);
             sites.push((span, order, Site { owner, origin: id }));
@@ -140,6 +174,9 @@ impl OwnerBody {
             if let Some(Use { term, at }) = self.use_at(id)
                 && at == id
                 && matches!(self.term(term), Term::Ref(_))
+                // TYPE-18: the qualified path below a comparison
+                // name shares its Ref, but is not its expression site.
+                && self.comparison_origin(id)
                 && self.origin(id).wrapped.is_none()
             {
                 self.term_sites[term.index()] = id;

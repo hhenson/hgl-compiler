@@ -2300,3 +2300,70 @@ fn a_local_with_glued_type_close_keeps_its_initializer_on_the_binder() {
     assert!(binder.annotation.is_some());
     assert!(binder.default.is_none());
 }
+
+/// GEN-14: a 24-way overlap must not allocate all 2^24 subtrees.
+/// Count actual retained nodes rather than measuring elapsed time.
+#[test]
+fn angle_expansion_stays_within_the_expression_allowance() {
+    let list = ["a<b,c>(d)"; 24].join(",");
+    for expr in [
+        format!("f({list})"),
+        format!("[{list}]"),
+        ["a<b>(c)"; 24].join(" + "),
+    ] {
+        let text = format!("module m\nconst fn f() -> bool => {expr}\n");
+        let store = store(&text);
+        let body = &store.owners[0];
+        let [choice] = body.limited_choices.as_slice() else {
+            panic!("{expr}")
+        };
+        let written = body.origin(body.term_site(*choice)).written_node_count as usize;
+        let covered: usize = body.comparisons.iter().map(|(_, order)| order.len()).sum();
+        assert!(covered <= 10_000 + 16 * written);
+        assert!(body.origins.len() <= body.primary + covered);
+        assert!(body.terms.len() <= 2 * (body.primary + covered));
+    }
+}
+
+/// GEN-14, FN-10: an arrow exposed in a default opens the first scope.
+/// The second argument belongs to the enclosing call.
+#[test]
+fn angle_split_opens_the_alternate_arrow_scope() {
+    let text = "module m\nfn f(v:bool = g(fn(x) => x<b,c>(d))) {}\n";
+    let store = store(text);
+    let body = &store.owners[0];
+    let [(_, order)] = body.comparisons.as_slice() else {
+        panic!("one choice")
+    };
+    let site = |slice: &str| {
+        *order
+            .iter()
+            .find(|&&id| {
+                let span = body.origin(id).span;
+                &text[span.start as usize..span.end as usize] == slice
+            })
+            .unwrap()
+    };
+    let arrow = site("=> x<b");
+    assert_eq!(body.origin(arrow).enclosing_scope, Some(arrow));
+    assert_eq!(body.origin(site("x<b")).enclosing_scope, Some(arrow));
+    assert_eq!(body.origin(site("c>(d)")).enclosing_scope, Some(body.at));
+}
+
+/// GEN-14, FN-14, UNIT-10: inspect publication order before any
+/// sorting by source position. An unresolved run leaves its neighbours.
+#[test]
+fn angle_reports_wait_for_the_guard_occurrence() {
+    let source = "module m\nconst fn outer(b:i64,c:i64) -> bool {\nvar x = 1\nvar y = 2\nlet f = fn() => x + y<b>(c)\nreturn left + unknown<b>(c) * right\n}\n";
+    let diagnostics = typed_diagnostics(source);
+    let names: Vec<_> = diagnostics
+        .as_slice()
+        .iter()
+        .filter(|d| matches!(d.code.as_str(), "name.captured" | "name.unknown"))
+        .map(|d| {
+            let span = d.primary.span;
+            &source[span.start as usize..span.end as usize]
+        })
+        .collect();
+    assert_eq!(names, ["x", "y", "left", "unknown", "right"]);
+}

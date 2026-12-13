@@ -181,6 +181,8 @@ pub(crate) struct OwnerBody {
     pub(super) primary: usize,
     /// GEN-14: the written preorder of each alternate subtree by selection.
     pub(super) comparisons: Vec<(super::TermId, Vec<OriginId>)>,
+    /// GEN-14 choices whose expansion exhausted the enclosing expression's allowance.
+    pub(crate) limited_choices: Vec<super::TermId>,
     /// Written preorder after resolution when a comparison was selected.
     pub(super) order: Vec<OriginId>,
     /// The terms. A parent's ID is reserved before its children's.

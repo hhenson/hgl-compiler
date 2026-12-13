@@ -3537,6 +3537,12 @@ fn comparison_forks_end_at_the_first_common_expression() {
         ("f(x, -a<b,c>(d) + y, z)", "f(x, -a < b,c > (d) + y, z)"),
         ("a<b>(c)[i]", "a < b > (c)[i]"),
         ("lib::a<b>(c)", "lib::a < b > (c)"),
+        // FN-10: the arrow stops before the comma.
+        ("f(fn(x) => x<b,c>(d))", "f(fn(x) => x < b,c > (d))"),
+        ("(fn(x) => a<b,c>(d))", "(fn(x) => a < b,c > (d))"),
+        ("[fn(x) => a<b,c>(d)]", "[fn(x) => a < b,c > (d)]"),
+        // EXPR-9, CTRL-10: the same braces can hold a block or set.
+        ("{ a<b,c>(d) }", "{ a < b,c > (d) }"),
     ];
     for (written, spaced) in cases {
         let mut sources = hgl_source::SourceMap::new();
@@ -3571,5 +3577,39 @@ fn comparison_forks_end_at_the_first_common_expression() {
             statements(spaced),
             "{written}"
         );
+    }
+}
+
+/// GEN-14: only retain a comparison if it fits the enclosing grammar.
+#[test]
+fn angle_readings_respect_the_expression_slot() {
+    for source in [
+        // TYPE-16, EXPR-10, EXPR-9, TST-4: no unlabelled next entry.
+        "delta<Row>(flag:a<b,c>(d))",
+        "f{opt:a<b,c>(d)}()",
+        "[1:a<b,c>(d)]",
+        "{key:a<b,c>(d)}",
+        "assert raises(a<b,c>(d)) {}",
+        // EXPR-16: both bounds stop at additive expressions.
+        "for i in 0..<a<b>(c) {}",
+        "for i in a<b>(c) + 1..<10 {}",
+    ] {
+        let tree = statements(source);
+        assert!(tree.contains("TypedConstructor"), "{tree}");
+        assert!(!tree.contains("UndecidedConstructor"), "{tree}");
+    }
+    for source in [
+        // GEN-3, FN-8: additive operands and parameter defaults.
+        "fn f() requires a<b>(c) == true {}",
+        "fn f() requires pred(a<b,c>(d)) {}",
+        "fn f(v:i64 = a<b,c>(d)) {}",
+        "fn f{v:i64 = a<b,c>(d)}() {}",
+    ] {
+        let tree = declarations(source);
+        assert!(tree.contains("TypedConstructor"), "{tree}");
+    }
+    // Parentheses reset the grammar. A plain iterable is unrestricted.
+    for source in ["for i in 0..<(a<b>(c)) {}", "for i in a<b>(c) {}"] {
+        assert!(statements(source).contains("UndecidedConstructor"));
     }
 }

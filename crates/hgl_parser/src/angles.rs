@@ -15,12 +15,12 @@ use crate::input::Input;
 use crate::{HasSpan, Limits, SyntaxKind as K, SyntaxNode};
 
 /// Successful probes by significant token range, before event replay.
-pub(crate) type Trials = HashMap<(usize, usize), Vec<Event>>;
+pub(crate) type Trials = HashMap<(usize, usize), (Vec<Event>, bool)>;
 
 /// Comparison fragments indexed by the original run's byte range.
 /// Nested choices use the same table under either reading.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Comparisons(pub(crate) HashMap<Span, GreenNode>);
+pub struct Comparisons(pub(crate) HashMap<Span, (GreenNode, bool)>);
 
 /// GEN-14: two expressions with the same byte range. The original
 /// undecided name may be several operators below the fork.
@@ -36,7 +36,7 @@ impl Comparisons {
         Self(
             trials
                 .into_iter()
-                .map(|((start, end), events)| {
+                .map(|((start, end), (events, split))| {
                     let span = Span::new(input.span(start).start, input.span(end - 1).end);
                     let fragment = event::replay(
                         input,
@@ -46,7 +46,7 @@ impl Comparisons {
                         file,
                         &mut Vec::new(),
                     );
-                    (span, fragment)
+                    (span, (fragment, split))
                 })
                 .collect(),
         )
@@ -55,7 +55,7 @@ impl Comparisons {
     /// Finish the retained trial for an undecided node. No token is
     /// parsed again. Rowan shares the unchanged children of each fork.
     pub fn fork(&self, run: &SyntaxNode) -> Option<Fork> {
-        let mut fragment = self.0.get(&run.span())?.clone();
+        let (mut fragment, may_split) = self.0.get(&run.span())?.clone();
         let split = fragment
             .children()
             .filter(|child| child.as_node().is_some())
@@ -90,7 +90,7 @@ impl Comparisons {
                     operand.first_child()?
                 };
             }
-            if operand == edge && !split {
+            if operand == edge && !may_split {
                 break;
             }
             let joined = parent
@@ -100,6 +100,28 @@ impl Comparisons {
             slot = parent;
         }
 
+        // FN-10: the first expression stays in the arrow body.
+        // Following entries belong to the list outside the function.
+        while may_split
+            && slot
+                .parent()
+                .is_some_and(|node| node.kind() == K::ArrowBody)
+        {
+            let arrow = slot.parent()?;
+            let lambda = arrow.parent()?;
+            if lambda.kind() != K::FnExpr {
+                return None;
+            }
+            let first = SyntaxNode::new_root(fragment).first_child()?;
+            let body = arrow
+                .green()
+                .replace_child(slot.index(), first.green().to_owned().into());
+            fragment = replace(
+                &first,
+                lambda.green().replace_child(arrow.index(), body.into()),
+            )?;
+            slot = lambda;
+        }
         let alternate = if split {
             let (outer, replacement) = split_list(&slot, fragment)?;
             slot = outer;
@@ -118,6 +140,21 @@ impl Comparisons {
         let mut comparison = SyntaxNode::new_root(replace(&slot, alternate)?);
         for index in path.into_iter().rev() {
             comparison = comparison.children_with_tokens().nth(index)?.into_node()?;
+        }
+        // GEN-14: a nested trial can still expose a comma after this
+        // choice. Carry both roots to its list so the builder visits
+        // the nested selection under the comparison arm.
+        if may_split && !split {
+            let levels = match slot.parent()?.kind() {
+                K::Arg | K::PackSpreadArg => 3,
+                K::ExprStmt => 2,
+                K::TupleExpr | K::ParenExpr | K::SequenceExpr | K::SetExpr => 1,
+                _ => return None,
+            };
+            for _ in 0..levels {
+                slot = slot.parent()?;
+                comparison = comparison.parent()?;
+            }
         }
         debug_assert_eq!(slot.span(), comparison.span());
         Some(Fork {
@@ -154,6 +191,19 @@ fn precedence(node: &SyntaxNode) -> Option<u8> {
 /// written label or spread. A group becomes a tuple.
 fn split_list(slot: &SyntaxNode, fragment: GreenNode) -> Option<(SyntaxNode, GreenNode)> {
     let parent = slot.parent()?;
+    if parent.kind() == K::ExprStmt {
+        // CTRL-10, EXPR-9: the single tail becomes set entries.
+        let block = parent.parent()?;
+        let entries = block.green().splice_children(
+            parent.index()..=parent.index(),
+            fragment.children().map(|child| child.to_owned()),
+        );
+        let set = GreenNode::new(
+            rowan::SyntaxKind(K::SetExpr.to_raw()),
+            entries.children().map(|child| child.to_owned()),
+        );
+        return Some((block, set));
+    }
     if matches!(parent.kind(), K::Arg | K::PackSpreadArg) {
         let list = parent.parent()?;
         let call = list.parent()?;

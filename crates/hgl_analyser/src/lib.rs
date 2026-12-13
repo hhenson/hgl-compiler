@@ -658,10 +658,8 @@ pub mod codes {
     /// where it supplies types (GEN-16).
     pub const REQUIREMENT_OPERAND: &str = "requirement.operand";
 
-    /// Codes local to this compiler: the specification rejects what
-    /// they report and its catalogue has no row for it. Each is
-    /// proposed to the specification, and is replaced by the catalogued
-    /// code when one is agreed.
+    /// Codes local to this compiler for implementation limits and
+    /// rejections without a corresponding catalogue row.
     pub mod local {
         /// A return or an assignment to an outer `var` in a graph
         /// loop that still makes a child per member. The pinned CTRL-15
@@ -671,8 +669,11 @@ pub mod codes {
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
+        /// GEN-14 alternatives exceed the compiler's lowering allowance.
+        pub const CHOICE_LIMIT: &str = "generic.choice_limit";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 2] = [LOOP_CARRIED, SCHEMAS_FORM];
+        pub const ALL: [&str; 3] = [LOOP_CARRIED, SCHEMAS_FORM, CHOICE_LIMIT];
     }
 }
 

@@ -2642,3 +2642,26 @@ fn bare_generic_struct_and_spelled_default_agree_in_cold_queries() {
         );
     }
 }
+
+/// TYPE-18, UNIT-13, GEN-14: qualifying a constant must not restore
+/// the constructor's value dependency. The self-import has its own
+/// UNIT-3 diagnostic under both spellings.
+#[test]
+fn angle_reading_qualified_cold_name_has_no_constant_cycle() {
+    for operand in ["alias::C<b>(c)", "alias::C < b > (c)"] {
+        let text = format!(
+            "module m\nuse m as alias\nexport const C:i64 = if T == type(true) {{1}} else {{0}}\nconst b:i64 = 1\nconst c:i64 = 2\nconst T:Type = type({operand})\n"
+        );
+        let checked = check(&[("m.hgl", &text)]);
+        assert_eq!(
+            checked
+                .findings
+                .iter()
+                .map(|f| f.code.as_str())
+                .collect::<Vec<_>>(),
+            ["module/import.cycle", "operator/operator.no_candidate"],
+            "{}",
+            checked.report
+        );
+    }
+}

@@ -77,7 +77,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             bindings: HashMap::new(),
             pack_key_loops: HashSet::new(),
             decided: HashMap::new(),
-            guards: HashSet::new(),
+            guards: HashMap::new(),
             contextual_type_reports: HashMap::new(),
             default_type_reports: HashMap::new(),
             hidden_callables: HashMap::new(),
@@ -299,14 +299,22 @@ struct Resolver<'a> {
     pack_key_loops: HashSet<Location>,
     /// What each undecided `<…>` run was decided to be, by its `Select`.
     decided: HashMap<TermKey, Option<bool>>,
-    /// GEN-14: references looked up to select an enclosing expression.
-    guards: HashSet<TermKey>,
+    /// GEN-14: publish each guard's reports when its occurrence is visited.
+    guards: HashMap<TermKey, Guard>,
     /// Value-only reports wait for the GEN-14 argument kind to be known.
     contextual_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
     default_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
     hidden_callables: HashMap<Location, Location>,
     prelude: Vec<PreludeName>,
     decisions: Vec<Decision>,
+}
+
+/// Resolution looks ahead only to choose a subtree. Earlier operands
+/// must still publish their diagnostics first (UNIT-10, FN-14).
+struct Guard {
+    decision: Decision,
+    prelude: Option<PreludeName>,
+    reports: Vec<hgl_diagnostics::Diagnostic>,
 }
 
 // ---- Reading the store ----
@@ -1115,6 +1123,9 @@ impl Resolver<'_> {
         } else {
             parent
         };
+        let Some(at) = self.chosen(at, within) else {
+            return;
+        };
         match body.term(at.term) {
             Term::Atom(_) => {}
             Term::Ref(_) => self.reference(at, parent, within),
@@ -1132,7 +1143,7 @@ impl Resolver<'_> {
                 result,
                 body: inner,
             } => self.function_expression(params, *result, *inner, within),
-            Term::Select { subject, arms } => self.select(at.term, *subject, arms, within),
+            Term::Select { subject, arms } => self.select(*subject, arms, within),
             Term::Iterate {
                 kind,
                 domain,
@@ -1159,7 +1170,7 @@ impl Resolver<'_> {
     #[inline(never)]
     fn reference(&mut self, at: Use, parent: Parent, within: Within) {
         let term = at.term;
-        if self.guards.contains(&self.term_key(term)) {
+        if self.publish_guard(term).is_some() {
             return;
         }
         let store = self.store;
@@ -1252,13 +1263,12 @@ impl Resolver<'_> {
                     WrittenForm::TypedConstructor => {
                         self.own_name(*callee, Named::Constructor, parent, within)
                     }
-                    // GEN-14: a list which requires labels may admit
-                    // only the constructor once the whole slot is known.
-                    WrittenForm::UndecidedConstructor
-                        if !self.guards.contains(&self.term_key(callee.term)) =>
-                    {
-                        self.own_name(*callee, Named::Undecided, parent, within);
-                    }
+                    WrittenForm::UndecidedConstructor => match self.publish_guard(callee.term) {
+                        // UNIT-10: an unresolved guard hides only this run.
+                        Some(None) => return,
+                        Some(Some(_)) => (),
+                        None => self.own_name(*callee, Named::Undecided, parent, within),
+                    },
                     // `delta<T>(…)`, `error(…)`, `str(v)` and the `arg_keys`
                     // of a pack-key membership name a form, and nothing
                     // the scope binds.
@@ -1525,22 +1535,11 @@ impl Resolver<'_> {
         }
     }
 
-    /// A selection: an `if`, a `switch`, or the static choice of an
-    /// undecided `name<…>(…)` (GEN-14).
+    /// An if or switch after static GEN-14 selections have been followed.
     #[inline(never)]
-    fn select(
-        &mut self,
-        term: TermId,
-        subject: Option<Use>,
-        arms: &[crate::body::terms::Arm],
-        within: Within,
-    ) {
+    fn select(&mut self, subject: Option<Use>, arms: &[crate::body::terms::Arm], within: Within) {
         if let Some(subject) = subject {
             self.walk(subject, Parent::Other, within);
-        }
-        if matches!(arms.first().map(|arm| &arm.test), Some(Match::Static(_))) {
-            self.undecided(term, arms, within);
-            return;
         }
         for arm in arms {
             if let Match::Boolean(test) | Match::Label(test) = &arm.test {
@@ -1550,19 +1549,115 @@ impl Resolver<'_> {
         }
     }
 
+    /// Follow the static selections before inspecting a call form.
+    /// Keep the enclosing context, including quantifiers and pack loops.
+    fn chosen(&mut self, mut at: Use, within: Within) -> Option<Use> {
+        let body = self.store.owner(self.owner());
+        while let Term::Select { arms, .. } = body.term(at.term)
+            && let Some(Match::Static(StaticChoice::Constructor(callee))) =
+                arms.first().map(|arm| &arm.test)
+        {
+            if body.limited_choices.contains(&at.term) {
+                self.diagnostics.emit(
+                    crate::local_error(
+                        Category::Type,
+                        codes::local::CHOICE_LIMIT,
+                        Location::new(self.file_id, body.origin(at.at).span),
+                        "too many overlapping generic or comparison readings in one expression"
+                            .to_string(),
+                        "GEN-14",
+                    )
+                    .with_note(
+                        "separate the expressions or put spaces around comparison operators",
+                    ),
+                );
+                return None;
+            }
+            let constructor = self.undecided(at.term, *callee, arms[0].at, within);
+            at = arms[usize::from(constructor == Some(false))].body;
+        }
+        Some(at)
+    }
+
+    /// Flush the guard at its written position. An unbound guard
+    /// still has a decision record but no binding (UNIT-10).
+    fn publish_guard(&mut self, term: TermId) -> Option<Option<bool>> {
+        let guard = self.guards.remove(&self.term_key(term))?;
+        if let Some(name) = guard.prelude
+            && !self.prelude.iter().any(|known| known.name == name.name)
+        {
+            self.prelude.push(name);
+        }
+        for report in guard.reports {
+            self.diagnostics.emit(report);
+        }
+        let constructor = guard.decision.constructor;
+        self.decisions.push(guard.decision);
+        Some(constructor)
+    }
+
     /// `name<...>(...)` that reads two ways (GEN-14). Resolution decides
     /// once, for the selection's term: a reserved call name is the
     /// form; otherwise the name's binding decides, and an unresolved
     /// name gives no decision.
     #[inline(never)]
-    fn undecided(&mut self, term: TermId, arms: &[crate::body::terms::Arm], within: Within) {
-        let store = self.store;
-        let body = store.owner(self.owner());
-        let Match::Static(StaticChoice::Constructor(callee)) = arms[0].test else {
-            return;
-        };
+    fn undecided(
+        &mut self,
+        term: TermId,
+        callee: Use,
+        run: crate::body::OriginId,
+        within: Within,
+    ) -> Option<bool> {
+        let body = self.store.owner(self.owner());
+        // FN-10, FN-14: a comma can carry the selection past an arrow.
+        // Account for that function's parameters and capture boundary
+        // during lookahead. The real walk checks the binders once.
+        let depth = self.frames.len();
+        let slot = body.origin(body.term_site(term)).span;
+        let lambdas: Vec<_> = body
+            .parents
+            .ancestors(callee.term)
+            .take_while(|parent| {
+                parent.term != term && {
+                    let span = body.origin(parent.at).span;
+                    span.start >= slot.start && span.end <= slot.end
+                }
+            })
+            .filter_map(|parent| match body.term(parent.term) {
+                Term::Lambda { params, .. } => Some(params),
+                _ => None,
+            })
+            .collect();
+        for params in lambdas.into_iter().rev() {
+            let mut frame = Frame {
+                lambda: true,
+                ..Frame::default()
+            };
+            for name in params.iter().filter_map(binder_name) {
+                if !self
+                    .frames
+                    .iter()
+                    .any(|scope| scope.bound.contains_key(&*name.text))
+                {
+                    frame
+                        .bound
+                        .entry(name.text.to_string())
+                        .or_insert((self.at(name), LocalKind::Parameter));
+                }
+            }
+            self.frames.push(frame);
+        }
+        let before = self.diagnostics.len();
+        let known = self.prelude.len();
         let binding = self.own_name_binding(callee, within);
-        self.guards.insert(self.term_key(callee.term));
+        let prelude = if self.prelude.len() > known {
+            self.prelude.pop()
+        } else {
+            None
+        };
+        self.frames.truncate(depth);
+        let reports = self.diagnostics.as_slice()[before..].to_vec();
+        self.diagnostics.truncate(before);
         // ERR-13 and TIME-9: a reserved call is still the form when
         // generic arguments are written. The typing pass reports those
         // arguments; the brackets do not become a comparison.
@@ -1581,14 +1676,20 @@ impl Resolver<'_> {
             binding
                 .map(|binding| self.is_generic_type(&binding) || self.is_generic_callable(&binding))
         };
-        self.decisions.push(Decision {
-            at: Location::new(self.file_id, body.origin(arms[0].at).span),
+        let decision = Decision {
+            at: Location::new(self.file_id, body.origin(run).span),
             constructor,
-        });
+        };
+        self.guards.insert(
+            self.term_key(callee.term),
+            Guard {
+                decision,
+                prelude,
+                reports,
+            },
+        );
         self.decided.insert(self.term_key(term), constructor);
-        if let Some(constructs) = constructor {
-            self.walk(arms[usize::from(!constructs)].body, Parent::Other, within);
-        }
+        constructor
     }
 
     /// The binding of an undecided run's name.
@@ -1728,6 +1829,11 @@ impl Resolver<'_> {
         parent: Parent,
         within: Within,
     ) {
+        // GEN-10, GEN-17, FN-19: inspect the selected call, including
+        // its actual argument list, before classifying the domain.
+        let Some(domain) = self.chosen(domain, within) else {
+            return;
+        };
         match (kind, collect) {
             (IterationKind::While, _) => {
                 self.walk(domain, Parent::Other, within);

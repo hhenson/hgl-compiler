@@ -2228,3 +2228,159 @@ fn angle_reading_nested_and_sibling_choices() {
         );
     }
 }
+
+/// GEN-14, EXPR-1, EXPR-2, EXPR-8, EXPR-9: the inner split can
+/// change the outermost call, tuple or list.
+#[test]
+fn angle_reading_exposes_a_nested_comma() {
+    for (expr, result) in [
+        ("g(a<b<c,d>(e)>(f))", "bool"),
+        ("(a<b<c,d>(e)>(f))", "tuple<bool,bool>"),
+        ("[a<b<c,d>(e)>(f)]", "list<bool>"),
+    ] {
+        let checked = module(&format!(
+            "impl const fn gt_(l:bool,r:i64) -> bool => l\n\
+             impl const fn lt_(l:bool,r:i64) -> bool => l\n\
+             const fn g(x:bool,y:bool) -> bool => x && y\n\
+             const fn read(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64) -> {result} => {expr}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let decisions = &checked.program.module("m").unwrap().decisions;
+        assert_eq!(decisions.len(), 2);
+        assert!(decisions.iter().all(|d| d.constructor == Some(false)));
+    }
+}
+
+/// GEN-14, CTRL-10, EXPR-9, FN-10 and FN-14: both brace readings
+/// and a lambda parameter whose scope ends at the exposed comma.
+#[test]
+fn angle_reading_selects_a_set_block_or_shorter_arrow() {
+    let checked = module(
+        "const fn make(a:i64,b:i64,c:i64,d:i64) -> set<bool> => { a<b,c>(d) }\n\
+         const fn build<const B:i64,const C:i64>(d:i64) -> i64 => d\n\
+         const fn block(d:i64) -> i64 => { build<1,2>(d) }\n\
+         const fn apply(f:const fn(i64) -> bool, rhs:bool) -> bool => f(1) && rhs\n\
+         const fn call(b:i64,c:i64,d:i64) -> bool => apply(fn(x) => x<b,c>(d))\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let decisions: Vec<_> = checked
+        .program
+        .module("m")
+        .unwrap()
+        .decisions
+        .iter()
+        .map(|d| d.constructor)
+        .collect();
+    assert_eq!(decisions, [Some(false), Some(true), Some(false)]);
+}
+
+/// GEN-14, TYPE-16, EXPR-16 and GEN-3: no bare comparison fits.
+#[test]
+fn angle_reading_cannot_bypass_a_required_label_or_additive_bound() {
+    for source in [
+        "struct Row { flag:bool }\nconst fn foo(a:i64,b:i64,c:i64,d:i64) -> delta<Row> => delta<Row>(flag:a<b,c>(d))",
+        "fn foo(a:i64,b:i64,c:i64) { for i in 0..<a<b>(c) {} }",
+        "fn foo(a:i64,b:i64,c:i64) { for i in a<b>(c)..<10 {} }",
+        "fn foo<T>(a:i64,b:i64,c:i64) requires a<b>(c) == true {}",
+    ] {
+        let checked = module(source);
+        assert!(checked.program.module("m").unwrap().decisions.is_empty());
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|f| f.code == "type/type.not_a_type" && f.primary == "a"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// UNIT-10, GEN-14, FN-14: losing the binding of a run loses neither
+/// surrounding names nor the type error on a sibling argument.
+#[test]
+fn angle_reading_keeps_unrelated_diagnostics_in_order() {
+    let checked = module(
+        "const fn good(x:i64,y:i64) -> bool => true\n\
+         const fn call() -> bool => good(\"bad\",unknown_a<b,c>(d))\n\
+         const fn callee() -> bool => missing_fn(\"bad\",unknown_a<b,c>(d))\n\
+         const fn binary() -> bool => missing_x + unknown_a<b>(c) * missing_y\n\
+         const fn captures(b:i64,c:i64) -> bool {\n\
+             var x = 1\nvar y = 2\nlet f = fn() => x + y<b>(c)\nreturn true\n}\n",
+    );
+    let reports: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|f| (f.primary.as_str(), f.code.as_str()))
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("\"bad\"", "type/type.mismatch"),
+            ("unknown_a", "name/name.unknown"),
+            ("missing_fn", "name/name.unknown"),
+            ("unknown_a", "name/name.unknown"),
+            ("missing_x", "name/name.unknown"),
+            ("unknown_a", "name/name.unknown"),
+            ("missing_y", "name/name.unknown"),
+            ("x", "name/name.captured"),
+            ("y", "name/name.captured"),
+            (">", "operator/operator.no_candidate"),
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10, GEN-17, FN-19: a moved selection preserves the domain's
+/// contextual call, including the arity after comparison selection.
+#[test]
+fn angle_reading_keeps_contextual_domains() {
+    for (body, codes) in [
+        ("requires each U in types(a<b,c>(d)) { U == T } {}", &[][..]),
+        (
+            "requires each U in field_types(a<b,c>(d)) { U == T } {}",
+            &["type/field_types.form"][..],
+        ),
+        (
+            "{ for i in arg_keys(a<b,c>(d)) {} }",
+            &["type/type.mismatch"][..],
+        ),
+        (
+            "{ let names = {for k in arg_keys(a<b,c>(d)): 1} }",
+            &["type/type.mismatch"][..],
+        ),
+    ] {
+        let checked = module(&format!("fn foo<T>(a:i64,b:i64,c:i64,d:i64) {body}\n"));
+        assert_eq!(
+            checked
+                .findings
+                .iter()
+                .map(|f| f.code.as_str())
+                .collect::<Vec<_>>(),
+            codes,
+            "{}",
+            checked.report
+        );
+        let decisions = &checked.program.module("m").unwrap().decisions;
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].constructor, Some(false));
+    }
+}
+
+/// GEN-14: the implementation limit rejects one overlapping expression
+/// and resets for the next. No guessed arm supplies a diagnostic.
+#[test]
+fn angle_reading_limit_is_local_to_the_expression() {
+    let list = ["a<b,c>(d)"; 24].join(",");
+    let checked = module(&format!(
+        "const fn foo(a:i64,b:i64,c:i64,d:i64) -> bool {{\nlet many = [{list}]\nreturn (a<b,c>(d)) == (true,true)\n}}\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:12 local:type/generic.choice_limit GEN-14"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.program.module("m").unwrap().decisions.len(), 1);
+}

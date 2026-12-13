@@ -62,7 +62,7 @@ impl Context {
         comma_list: false,
     };
     /// Comma-separated expressions: parentheses, sequence brackets,
-    /// arguments, operator configuration.
+    /// ordinary call arguments.
     pub(crate) const LIST: Context = Context {
         newlines: false,
         no_brace: false,
@@ -159,6 +159,7 @@ pub(crate) struct Report {
 pub(crate) struct Snapshot {
     position: usize,
     events: usize,
+    runs: usize,
     reports: usize,
     errors: usize,
     last_error_at: Option<usize>,
@@ -189,6 +190,9 @@ pub(crate) struct Parser<'a> {
     /// Index of the significant token the cursor stands on.
     pub(crate) position: usize,
     events: Vec<Event>,
+    /// GEN-14: undecided openings at the current delimiter level and
+    /// whether their comparison could introduce a comma there.
+    runs: Vec<(usize, bool)>,
     reports: Vec<Report>,
     /// Number of errors found, counting those not reported because one was
     /// already reported at the same token. Grammar functions compare it
@@ -243,6 +247,7 @@ impl<'a> Parser<'a> {
             file,
             position: 0,
             events: Vec::new(),
+            runs: Vec::new(),
             reports: Vec::new(),
             errors: 0,
             last_error_at: None,
@@ -272,7 +277,7 @@ impl<'a> Parser<'a> {
 
     /// Keep a successful trial across rollback (GEN-14). Its marks
     /// become local to a fragment starting at the original name.
-    pub(crate) fn retain_comparison(&mut self, snapshot: &Snapshot) {
+    pub(crate) fn retain_comparison(&mut self, snapshot: &Snapshot, split: bool) {
         let first = snapshot.events;
         let mut events = vec![Event::Start(SyntaxKind::Fragment)];
         events.extend(self.events[first..].iter().map(|event| match *event {
@@ -280,8 +285,45 @@ impl<'a> Parser<'a> {
             other => other,
         }));
         events.push(Event::Finish);
+        let split = split || self.runs[snapshot.runs..].iter().any(|&(_, split)| split);
         self.comparisons
-            .insert((snapshot.position, self.position), events);
+            .insert((snapshot.position, self.position), (events, split));
+    }
+
+    /// GEN-14: record the event before wrapping the application.
+    pub(crate) fn undecided(&mut self, start: usize) {
+        let split = self
+            .comparisons
+            .get(&(start, self.position))
+            .is_some_and(|trial| trial.1);
+        self.runs.push((self.events.len(), split));
+    }
+
+    /// EXPR-9: a comma can stand inside a nested comparison trial.
+    pub(crate) fn may_split(&self, mark: Mark) -> bool {
+        self.runs
+            .iter()
+            .rev()
+            .take_while(|(event, _)| *event >= mark.0)
+            .any(|&(_, split)| split)
+    }
+
+    /// EXPR-16, GEN-3 and EXPR-9: the delimiter following a prefix
+    /// can rule out comparisons or comma splits at this level. Nested
+    /// calls and parentheses retain their own choices.
+    pub(crate) fn restrict_runs(&mut self, mark: Mark, additive: bool) {
+        for &(index, split) in self
+            .runs
+            .iter()
+            .rev()
+            .take_while(|(event, _)| *event >= mark.0)
+        {
+            if (additive || split)
+                && let Event::StartAt(_, kind) = &mut self.events[index]
+            {
+                *kind = SyntaxKind::TypedConstructor;
+            }
+        }
     }
 
     // ---- Cursor ----
@@ -555,7 +597,9 @@ impl<'a> Parser<'a> {
     /// be called once with the parser and gives an `R`".
     pub(crate) fn nested<R>(&mut self, context: Context, parse: impl FnOnce(&mut Self) -> R) -> R {
         let outer = std::mem::replace(&mut self.context, context);
+        let runs = self.runs.len();
         let result = parse(self);
+        self.runs.truncate(runs);
         self.context = outer;
         result
     }
@@ -708,6 +752,7 @@ impl<'a> Parser<'a> {
         Snapshot {
             position: self.position,
             events: self.events.len(),
+            runs: self.runs.len(),
             reports: self.reports.len(),
             errors: self.errors,
             last_error_at: self.last_error_at,
@@ -722,6 +767,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn rollback(&mut self, snapshot: &Snapshot) {
         self.position = snapshot.position;
         self.events.truncate(snapshot.events);
+        self.runs.truncate(snapshot.runs);
         self.reports.truncate(snapshot.reports);
         self.errors = snapshot.errors;
         self.last_error_at = snapshot.last_error_at;

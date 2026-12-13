@@ -16,6 +16,9 @@ pub(super) struct Angles<'a> {
     trials: &'a Comparisons,
     /// Outer choices already made on this path through a shared slot.
     pending: Vec<Span>,
+    /// Remaining alternate nodes for the outermost fork. None means
+    /// the whole expression must be rejected, whichever arm wins.
+    remaining: Option<usize>,
     forks: HashMap<SyntaxNode, Vec<(SyntaxNode, SyntaxNode)>>,
     pub(super) guards: HashMap<Span, Use>,
     pub(super) names: HashMap<Span, TermId>,
@@ -27,6 +30,7 @@ impl<'a> Angles<'a> {
         let mut angles = Self {
             trials,
             pending: Vec::new(),
+            remaining: None,
             forks: HashMap::new(),
             guards: HashMap::new(),
             names: HashMap::new(),
@@ -60,6 +64,20 @@ impl Lower<'_> {
             return self.dispatch(node);
         };
         let at = self.origin(node);
+        // GEN-14: overlapping choices can have exponentially many
+        // distinct roots. Charge each alternate preorder before either
+        // child recurses, even when some of its nodes will be shared.
+        if self.angles.pending.is_empty() {
+            let written = self.body.origin(at).written_node_count as usize;
+            self.angles.remaining = Some(10_000 + 16 * written);
+        }
+        self.angles.remaining = self
+            .angles
+            .remaining
+            .and_then(|left| left.checked_sub(other.descendants().take(left + 1).count()));
+        if self.angles.remaining.is_none() {
+            return self.dispatch(node);
+        }
         let term = self.reserve(at);
         self.angles.pending.push(run.span());
         let constructor = self.lower(node);
@@ -67,6 +85,9 @@ impl Lower<'_> {
         let order = self.alternate(node, &other);
         let comparison = self.lower(&other);
         self.angles.pending.pop();
+        if self.angles.pending.is_empty() && self.angles.remaining.is_none() {
+            self.body.limited_choices.push(term);
+        }
         self.body.comparisons.push((term, order));
         self.set(
             term,
@@ -111,8 +132,23 @@ impl Lower<'_> {
                 *id
             } else {
                 let id = OriginId(self.body.origins.len() as u32);
+                let form = form_of(&node);
+                // As in Builder::walk, the first scope wins. FN-10
+                // can put a new arrow inside an unscoped default.
+                let inherited = if node == *other {
+                    base.enclosing_scope
+                } else {
+                    self.body
+                        .origin(self.origin(&node.parent().unwrap()))
+                        .enclosing_scope
+                };
+                let enclosing_scope = if inherited == Some(self.body.at) && form.is_scope() {
+                    Some(id)
+                } else {
+                    inherited
+                };
                 self.body.origins.push(Origin {
-                    form: form_of(&node),
+                    form,
                     span: node.span(),
                     tokens: tokens(&node)
                         .map(|token| {
@@ -128,7 +164,7 @@ impl Lower<'_> {
                     has_configuration: false,
                     arguments: None,
                     application: None,
-                    enclosing_scope: base.enclosing_scope,
+                    enclosing_scope,
                     written: true,
                 });
                 self.uses.resize(self.body.origins.len(), None);
@@ -144,8 +180,10 @@ impl Lower<'_> {
             self.index.insert(node, at);
             order.push(at);
         }
-        for run in runs.iter().rev() {
-            self.angles.add(run);
+        if self.angles.remaining.is_some() {
+            for run in runs.iter().rev() {
+                self.angles.add(run);
+            }
         }
         order
     }
