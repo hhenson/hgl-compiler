@@ -6,8 +6,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::terms::{Head, Match, StaticChoice};
-
 use super::{
     BodyStore, OriginId, OwnerBody, OwnerId, Site, Term, TermKey, Use, sites::SiteIndex, walk,
 };
@@ -49,10 +47,8 @@ pub(crate) fn select(program: &mut Program) -> Arc<BodyStore> {
             };
             // With no binding retain the surrounding expression. Only
             // the original application becomes a gap (UNIT-10).
-            if decision.is_none()
-                && let Match::Static(StaticChoice::Constructor(guard)) = arms[0].test
-            {
-                unresolved.insert(guard.term);
+            if decision.is_none() {
+                unresolved.insert(arms[0].at);
             }
             if *decision == Some(true) && arms[0].at == at && arms[0].body.at == at {
                 // Keep the original application key for GEN-8 and
@@ -67,15 +63,12 @@ pub(crate) fn select(program: &mut Program) -> Arc<BodyStore> {
             let site = body.term_site(selected.term);
             body.term_sites[term.index()] = if site == selected.at { at } else { site };
         }
-        // A moved choice can place the unresolved application below
-        // another selection. Remove every copy by its shared callee.
+        // Include selections moved up from arguments of the unresolved
+        // application. The resolver deliberately skipped those inputs.
         if !unresolved.is_empty() {
-            for term in &mut body.terms {
-                if let Term::Apply {
-                    head: Head::Callable(callee),
-                    ..
-                } = term
-                    && unresolved.contains(&callee.term)
+            for (term, site) in body.terms.iter_mut().zip(&body.term_sites) {
+                if unresolved.contains(site)
+                    && matches!(term, Term::Apply { .. } | Term::Select { .. })
                 {
                     *term = Term::Gap {
                         surviving: Vec::new(),
@@ -93,7 +86,9 @@ pub(crate) fn select(program: &mut Program) -> Arc<BodyStore> {
             }
             let slot = original.term_site(term);
             let slot = slots.get(&slot).copied().unwrap_or(slot);
-            slots.insert(order[0], slot);
+            let mut origins = order.ids();
+            let first = origins.next().expect("comparison root");
+            slots.insert(first, slot);
             if body.order.is_empty() {
                 body.order = (0..body.primary)
                     .map(|index| OriginId(index as u32))
@@ -106,11 +101,11 @@ pub(crate) fn select(program: &mut Program) -> Arc<BodyStore> {
                 .expect("selected slot");
             let end = start + body.origin(slot).written_node_count as usize;
             let root = body.order[start];
-            body.origins[root.index()] = body.origin(order[0]).clone();
+            body.origins[root.index()] = body.origin(first).clone();
             if let Some(args) = body.origin(root).arguments {
                 body.origins[args.index()].application = Some(root);
             }
-            body.order.splice(start + 1..end, order.into_iter().skip(1));
+            body.order.splice(start + 1..end, origins);
         }
         if child_changed && body.order.is_empty() {
             body.order = (0..body.primary)

@@ -169,6 +169,31 @@ pub(crate) struct SourceOwner {
     pub(crate) example: bool,
 }
 
+/// GEN-14 alternate preorder. Contiguous origins in a shared subtree
+/// need just one range even when many outer choices refer to it.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ComparisonOrder {
+    pub(super) ranges: Vec<std::ops::Range<u32>>,
+}
+
+impl ComparisonOrder {
+    pub(super) fn push(&mut self, id: OriginId) {
+        if let Some(last) = self.ranges.last_mut()
+            && last.end == id.0
+        {
+            last.end += 1;
+        } else {
+            self.ranges.push(id.0..id.0 + 1);
+        }
+    }
+
+    pub(super) fn ids(&self) -> impl Iterator<Item = OriginId> + '_ {
+        self.ranges
+            .iter()
+            .flat_map(|range| range.clone().map(OriginId))
+    }
+}
+
 /// One owner's body: its descriptor, roots, terms and origins.
 #[derive(Debug, Clone)]
 pub(crate) struct OwnerBody {
@@ -183,7 +208,7 @@ pub(crate) struct OwnerBody {
     /// Length of the lossless tree's written prefix in the origin table.
     pub(super) primary: usize,
     /// GEN-14: the written preorder of each alternate subtree by selection.
-    pub(super) comparisons: Vec<(super::TermId, Vec<OriginId>)>,
+    pub(super) comparisons: Vec<(super::TermId, ComparisonOrder)>,
     /// GEN-14 choices whose expansion exhausted the enclosing expression's allowance.
     pub(crate) limited_choices: Vec<super::TermId>,
     /// Written preorder after resolution when a comparison was selected.

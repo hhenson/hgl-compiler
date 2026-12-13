@@ -226,7 +226,7 @@ fn an_undecided_run_is_a_static_selection_with_every_recorded_site() {
         })
         .expect("a static selection");
     assert_eq!(select.len(), 2);
-    let Match::Static(StaticChoice::Constructor(guard)) = select[0].test else {
+    let Match::Static(StaticChoice::Constructor { guard, .. }) = select[0].test else {
         panic!("missing guard")
     };
     assert_eq!(body.origin(select[0].at).span, Span::new(start, start + 10));
@@ -2324,10 +2324,15 @@ fn angle_expansion_stays_within_the_expression_allowance() {
             panic!("{expr}")
         };
         let written = body.origin(body.term_site(*choice)).written_node_count as usize;
-        let covered: usize = body.comparisons.iter().map(|(_, order)| order.len()).sum();
-        assert!(covered <= 10_000 + 16 * written);
-        assert!(body.origins.len() <= body.primary + covered);
-        assert!(body.terms.len() <= 2 * (body.primary + covered));
+        let covered: usize = body
+            .comparisons
+            .iter()
+            .map(|(_, order)| order.ranges.len())
+            .sum();
+        let allowance = 10_000 + 16 * written;
+        assert!(covered <= allowance);
+        assert!(body.origins.len() <= body.primary + allowance);
+        assert!(body.terms.len() <= 2 * (body.primary + allowance));
     }
 }
 
@@ -2342,9 +2347,9 @@ fn angle_split_opens_the_alternate_arrow_scope() {
         panic!("one choice")
     };
     let site = |slice: &str| {
-        *order
-            .iter()
-            .find(|&&id| {
+        order
+            .ids()
+            .find(|&id| {
                 let span = body.origin(id).span;
                 &text[span.start as usize..span.end as usize] == slice
             })
@@ -2372,4 +2377,27 @@ fn angle_reports_wait_for_the_guard_occurrence() {
         })
         .collect();
     assert_eq!(names, ["x", "y", "left", "unknown", "right"]);
+}
+
+/// GEN-14: nested calls share the entire inner expression. Both the
+/// number of selections and the space for their preorders stay linear.
+#[test]
+fn angle_reading_nested_calls_share_the_inner_preorder() {
+    for (depth, leaf) in [
+        (80, "1".to_owned()),
+        (20, format!("[{}]", ["1"; 3500].join(","))),
+    ] {
+        let text = format!(
+            "module m\nconst fn read() -> i64 => {}{leaf}{}\n",
+            "id<1>(".repeat(depth),
+            ")".repeat(depth)
+        );
+        let store = store(&text);
+        let body = &store.owners[0];
+        assert!(body.limited_choices.is_empty());
+        assert_eq!(body.comparisons.len(), depth);
+        for (_, order) in &body.comparisons {
+            assert!(order.ranges.len() < 16);
+        }
+    }
 }

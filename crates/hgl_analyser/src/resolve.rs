@@ -312,6 +312,7 @@ struct Resolver<'a> {
 /// Resolution looks ahead only to choose a subtree. Earlier operands
 /// must still publish their diagnostics first (UNIT-10, FN-14).
 struct Guard {
+    run: crate::body::OriginId,
     decision: Decision,
     prelude: Option<PreludeName>,
     reports: Vec<hgl_diagnostics::Diagnostic>,
@@ -1123,9 +1124,21 @@ impl Resolver<'_> {
         } else {
             parent
         };
-        let Some(at) = self.chosen(at, within) else {
+        let at = self.chosen(at, within);
+        if body.limited_choices.contains(&at.term) {
+            self.diagnostics.emit(
+                crate::local_error(
+                    Category::Type,
+                    codes::local::CHOICE_LIMIT,
+                    Location::new(self.file_id, body.origin(at.at).span),
+                    "too many overlapping generic or comparison readings in one expression"
+                        .to_string(),
+                    "GEN-14",
+                )
+                .with_note("separate the expressions or put spaces around comparison operators"),
+            );
             return;
-        };
+        }
         match body.term(at.term) {
             Term::Atom(_) => {}
             Term::Ref(_) => self.reference(at, parent, within),
@@ -1551,32 +1564,33 @@ impl Resolver<'_> {
 
     /// Follow the static selections before inspecting a call form.
     /// Keep the enclosing context, including quantifiers and pack loops.
-    fn chosen(&mut self, mut at: Use, within: Within) -> Option<Use> {
+    fn chosen(&mut self, mut at: Use, within: Within) -> Use {
         let body = self.store.owner(self.owner());
         while let Term::Select { arms, .. } = body.term(at.term)
-            && let Some(Match::Static(StaticChoice::Constructor(callee))) =
+            && let Some(Match::Static(StaticChoice::Constructor { guard, lambdas })) =
                 arms.first().map(|arm| &arm.test)
         {
+            // A limited domain still has a loop body. Leave the
+            // diagnostic to dispatch when it walks this slot.
             if body.limited_choices.contains(&at.term) {
-                self.diagnostics.emit(
-                    crate::local_error(
-                        Category::Type,
-                        codes::local::CHOICE_LIMIT,
-                        Location::new(self.file_id, body.origin(at.at).span),
-                        "too many overlapping generic or comparison readings in one expression"
-                            .to_string(),
-                        "GEN-14",
-                    )
-                    .with_note(
-                        "separate the expressions or put spaces around comparison operators",
-                    ),
-                );
-                return None;
+                break;
             }
-            let constructor = self.undecided(at.term, *callee, arms[0].at, within);
+            // UNIT-10: a split in an argument can put its selection
+            // on the unresolved application itself. Reach the original
+            // Apply to publish its guard without looking into its inputs.
+            let slot = body.term_site(at.term);
+            if self
+                .guards
+                .values()
+                .any(|pending| pending.run == slot && pending.decision.constructor.is_none())
+            {
+                at = arms[0].body;
+                continue;
+            }
+            let constructor = self.undecided(at.term, *guard, lambdas, arms[0].at, within);
             at = arms[usize::from(constructor == Some(false))].body;
         }
-        Some(at)
+        at
     }
 
     /// Flush the guard at its written position. An unbound guard
@@ -1605,6 +1619,7 @@ impl Resolver<'_> {
         &mut self,
         term: TermId,
         callee: Use,
+        lambdas: &[TermId],
         run: crate::body::OriginId,
         within: Within,
     ) -> Option<bool> {
@@ -1613,22 +1628,10 @@ impl Resolver<'_> {
         // Account for that function's parameters and capture boundary
         // during lookahead. The real walk checks the binders once.
         let depth = self.frames.len();
-        let slot = body.origin(body.term_site(term)).span;
-        let lambdas: Vec<_> = body
-            .parents
-            .ancestors(callee.term)
-            .take_while(|parent| {
-                parent.term != term && {
-                    let span = body.origin(parent.at).span;
-                    span.start >= slot.start && span.end <= slot.end
-                }
-            })
-            .filter_map(|parent| match body.term(parent.term) {
-                Term::Lambda { params, .. } => Some(params),
-                _ => None,
-            })
-            .collect();
-        for params in lambdas.into_iter().rev() {
+        for &lambda in lambdas.iter().rev() {
+            let Term::Lambda { params, .. } = body.term(lambda) else {
+                continue;
+            };
             let mut frame = Frame {
                 lambda: true,
                 ..Frame::default()
@@ -1683,6 +1686,7 @@ impl Resolver<'_> {
         self.guards.insert(
             self.term_key(callee.term),
             Guard {
+                run,
                 decision,
                 prelude,
                 reports,
@@ -1831,9 +1835,7 @@ impl Resolver<'_> {
     ) {
         // GEN-10, GEN-17, FN-19: inspect the selected call, including
         // its actual argument list, before classifying the domain.
-        let Some(domain) = self.chosen(domain, within) else {
-            return;
-        };
+        let domain = self.chosen(domain, within);
         match (kind, collect) {
             (IterationKind::While, _) => {
                 self.walk(domain, Parent::Other, within);

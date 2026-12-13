@@ -8,6 +8,7 @@ use hgl_parser::{Comparisons, HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::Span;
 
 use super::{Lower, Origin, OriginId, TokenRole, TokenSite, form_of, tokens};
+use crate::body::owner::ComparisonOrder;
 use crate::body::terms::{Arm, Match, StaticChoice, Term, TermId, Use};
 
 /// Scratch for one owner's forks. The guard belongs to the run even
@@ -65,24 +66,28 @@ impl Lower<'_> {
         };
         let at = self.origin(node);
         // GEN-14: overlapping choices can have exponentially many
-        // distinct roots. Charge each alternate preorder before either
-        // child recurses, even when some of its nodes will be shared.
+        // distinct roots. Reserve the alternate before either child
+        // recurses, charging shared subtrees by reference.
         if self.angles.pending.is_empty() {
             let written = self.body.origin(at).written_node_count as usize;
             self.angles.remaining = Some(10_000 + 16 * written);
         }
-        self.angles.remaining = self
-            .angles
-            .remaining
-            .and_then(|left| left.checked_sub(other.descendants().take(left + 1).count()));
-        if self.angles.remaining.is_none() {
+        let Some(shared) = self.reserve_alternate(node, &other) else {
             return self.dispatch(node);
-        }
+        };
         let term = self.reserve(at);
         self.angles.pending.push(run.span());
         let constructor = self.lower(node);
         let guard = self.angles.guards[&run.span()];
-        let order = self.alternate(node, &other);
+        // FN-10: the same guard can be inside an arrow in one
+        // reading and after its terminating comma in another.
+        let lambdas = run
+            .ancestors()
+            .take_while(|parent| parent != node)
+            .filter(|parent| parent.kind() == SyntaxKind::FnExpr)
+            .filter_map(|parent| self.uses[self.origin(&parent).index()].map(|used| used.term))
+            .collect();
+        let order = self.alternate(node, &other, shared);
         let comparison = self.lower(&other);
         self.angles.pending.pop();
         if self.angles.pending.is_empty() && self.angles.remaining.is_none() {
@@ -95,7 +100,7 @@ impl Lower<'_> {
                 subject: None,
                 arms: vec![
                     Arm {
-                        test: Match::Static(StaticChoice::Constructor(guard)),
+                        test: Match::Static(StaticChoice::Constructor { guard, lambdas }),
                         body: constructor,
                         at: self.origin(&run),
                     },
@@ -113,23 +118,57 @@ impl Lower<'_> {
     /// Index the comparison in its own preorder. Reuse a node only
     /// when its entire subtree agrees. Equal spans alone do not imply
     /// the same grouping or comma ownership (EXPR-1, EXPR-2).
-    fn alternate(&mut self, slot: &SyntaxNode, other: &SyntaxNode) -> Vec<OriginId> {
+    fn reserve_alternate(
+        &mut self,
+        slot: &SyntaxNode,
+        other: &SyntaxNode,
+    ) -> Option<Vec<Option<OriginId>>> {
+        let mut left = self.angles.remaining.take()?;
         let key = |node: &SyntaxNode| (node.kind(), node.span());
         let common: HashMap<_, _> = slot
             .descendants()
             .filter_map(|node| Some((key(&node), (self.index.get(&node).copied()?, node))))
             .collect();
-        let mut order = Vec::new();
+        let mut shared = Vec::new();
+        let mut end = 0;
+        let mut next = None;
+        for (offset, node) in other.descendants().enumerate() {
+            let origin = common
+                .get(&key(&node))
+                .filter(|(_, original)| original.green() == node.green())
+                .map(|(id, _)| *id);
+            // Charge each new node, each reference to an unchanged
+            // subtree and each break in its stored preorder.
+            if offset >= end || origin.is_none() || origin != next {
+                left = left.checked_sub(1)?;
+            }
+            if offset >= end
+                && let Some(id) = origin
+            {
+                end = offset + self.body.origin(id).written_node_count as usize;
+            }
+            next = origin.map(|id| OriginId(id.0 + 1));
+            shared.push(origin);
+        }
+        self.angles.remaining = Some(left);
+        Some(shared)
+    }
+
+    fn alternate(
+        &mut self,
+        slot: &SyntaxNode,
+        other: &SyntaxNode,
+        shared: Vec<Option<OriginId>>,
+    ) -> ComparisonOrder {
+        let mut order = ComparisonOrder::default();
         let base = self.body.origin(self.origin(slot)).clone();
         let mut runs = Vec::new();
-        for node in other.descendants() {
+        for (offset, (node, shared)) in other.descendants().zip(shared).enumerate() {
             if node.kind() == SyntaxKind::UndecidedConstructor {
                 runs.push(node.clone());
             }
-            let at = if let Some((id, original)) = common.get(&key(&node))
-                && original.green() == node.green()
-            {
-                *id
+            let at = if let Some(id) = shared {
+                id
             } else {
                 let id = OriginId(self.body.origins.len() as u32);
                 let form = form_of(&node);
@@ -159,7 +198,7 @@ impl Lower<'_> {
                         })
                         .collect(),
                     written_node_count: node.descendants().count() as u32,
-                    source_order: base.source_order + order.len() as u32,
+                    source_order: base.source_order + offset as u32,
                     wrapped: None,
                     has_configuration: false,
                     arguments: None,

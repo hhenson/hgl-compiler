@@ -175,7 +175,7 @@ impl SourceUse {
             && let Some(arm) = arms.first()
             && matches!(
                 arm.test,
-                Match::Static(crate::body::terms::StaticChoice::Constructor(_))
+                Match::Static(crate::body::terms::StaticChoice::Constructor { .. })
             )
         {
             return self.to(arm.body);

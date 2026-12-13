@@ -30,6 +30,7 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 use hgl_lexer::TokenKind;
 use hgl_source::{FileId, Span};
 
+use crate::angles::{RangeKey, Split, Trial};
 use crate::codes;
 use crate::event::Event;
 use crate::grammar::{can_begin, is_reserved_word};
@@ -191,8 +192,8 @@ pub(crate) struct Parser<'a> {
     pub(crate) position: usize,
     events: Vec<Event>,
     /// GEN-14: undecided openings at the current delimiter level and
-    /// whether their comparison could introduce a comma there.
-    runs: Vec<(usize, bool)>,
+    /// the retained trial for each opening.
+    runs: Vec<(usize, RangeKey)>,
     reports: Vec<Report>,
     /// Number of errors found, counting those not reported because one was
     /// already reported at the same token. Grammar functions compare it
@@ -285,18 +286,32 @@ impl<'a> Parser<'a> {
             other => other,
         }));
         events.push(Event::Finish);
-        let split = split || self.runs[snapshot.runs..].iter().any(|&(_, split)| split);
-        self.comparisons
-            .insert((snapshot.position, self.position), (events, split));
+        let nested = self.runs[snapshot.runs..]
+            .iter()
+            .filter_map(|&(event, key)| {
+                let trial = self.comparisons.get(&key)?;
+                if trial.split {
+                    Some(Split::Here(event - first + 1))
+                } else if trial.may_split() {
+                    Some(Split::Nested(key))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.comparisons.insert(
+            (snapshot.position, self.position),
+            Trial {
+                events,
+                split,
+                nested,
+            },
+        );
     }
 
     /// GEN-14: record the event before wrapping the application.
     pub(crate) fn undecided(&mut self, start: usize) {
-        let split = self
-            .comparisons
-            .get(&(start, self.position))
-            .is_some_and(|trial| trial.1);
-        self.runs.push((self.events.len(), split));
+        self.runs.push((self.events.len(), (start, self.position)));
     }
 
     /// EXPR-9: a comma can stand inside a nested comparison trial.
@@ -305,24 +320,45 @@ impl<'a> Parser<'a> {
             .iter()
             .rev()
             .take_while(|(event, _)| *event >= mark.0)
-            .any(|&(_, split)| split)
+            .any(|(_, key)| self.comparisons.get(key).is_some_and(Trial::may_split))
     }
 
     /// EXPR-16, GEN-3 and EXPR-9: the delimiter following a prefix
     /// can rule out comparisons or comma splits at this level. Nested
     /// calls and parentheses retain their own choices.
     pub(crate) fn restrict_runs(&mut self, mark: Mark, additive: bool) {
-        for &(index, split) in self
+        let mut pending = Vec::new();
+        for &(index, key) in self
             .runs
             .iter()
             .rev()
             .take_while(|(event, _)| *event >= mark.0)
         {
-            if (additive || split)
-                && let Event::StartAt(_, kind) = &mut self.events[index]
-            {
-                *kind = SyntaxKind::TypedConstructor;
+            if additive || self.comparisons.get(&key).is_some_and(|trial| trial.split) {
+                Self::require_constructor(&mut self.events[index]);
+            } else {
+                pending.push(key);
             }
+        }
+        // In a pair, a<b<c,d>(e)>(f) may still compare a if b takes
+        // its comma as a generic separator. Restrict just the run that
+        // would expose the comma, even several trials down.
+        while let Some(key) = pending.pop() {
+            let Some(trial) = self.comparisons.get_mut(&key) else {
+                continue;
+            };
+            for split in trial.nested.drain(..) {
+                match split {
+                    Split::Here(event) => Self::require_constructor(&mut trial.events[event]),
+                    Split::Nested(child) => pending.push(child),
+                }
+            }
+        }
+    }
+
+    fn require_constructor(event: &mut Event) {
+        if let Event::StartAt(_, kind) = event {
+            *kind = SyntaxKind::TypedConstructor;
         }
     }
 

@@ -146,10 +146,10 @@ pub(super) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
         assert_eq!(body.primary, written);
         let mut alternate = HashSet::new();
         for (term, order) in &body.comparisons {
-            let root = body.origin(order[0]);
+            let root = body.origin(order.ids().next().unwrap());
             assert_eq!(root.span, body.origin(body.term_site(*term)).span);
-            assert_eq!(root.written_node_count as usize, order.len());
-            for &at in order {
+            assert_eq!(root.written_node_count as usize, order.ids().count());
+            for at in order.ids() {
                 assert!(body.origin(at).written);
                 alternate.insert(at);
             }

@@ -2384,3 +2384,103 @@ fn angle_reading_limit_is_local_to_the_expression() {
     );
     assert_eq!(checked.program.module("m").unwrap().decisions.len(), 1);
 }
+
+/// FN-10, FN-14, GEN-14: the second guard stands outside the arrow
+/// after the first comparison exposes the enclosing argument separator.
+#[test]
+fn angle_reading_guard_uses_the_selected_arrow_scope() {
+    let apply = "const fn apply(cb:const fn(i64) -> bool, rhs:bool) -> bool => cb(1) && rhs\n";
+    let call = "const fn foo(a:i64,b:i64,c:i64) -> bool => apply(fn(x) => a<b,c>(1) + x<1,2>(3))\n";
+    let missing = module(&format!("{apply}{call}"));
+    assert!(
+        missing
+            .findings
+            .iter()
+            .any(|f| f.primary == "x" && f.code == "name/name.unknown"),
+        "{}",
+        missing.report
+    );
+    let generic = module(&format!(
+        "{apply}const fn x<const A:i64,const B:i64>(e:i64) -> i64 => e\n{call}"
+    ));
+    let local = module(
+        "const fn three(cb:const fn(i64) -> bool, p:bool, q:bool) -> bool => cb(1) && p && q\n\
+         impl const fn lt_(l:bool,r:i64) -> bool => l\n\
+         const fn foo(a:i64,b:i64,c:i64) -> bool {\nvar v = 1\nreturn three(fn(x) => a<b,c>(1) + v<1,2>(3))\n}\n",
+    );
+    for (checked, decision) in [
+        (&missing, None),
+        (&generic, Some(true)),
+        (&local, Some(false)),
+    ] {
+        if decision.is_some() {
+            assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        }
+        let decisions = &checked.program.module("m").unwrap().decisions;
+        assert_eq!(
+            decisions.iter().map(|d| d.constructor).collect::<Vec<_>>(),
+            [Some(false), decision]
+        );
+    }
+}
+
+/// EXPR-9, GEN-14: each key and value holds a single expression.
+/// The nested generic call keeps its own comma.
+#[test]
+fn angle_reading_pairs_admit_a_nested_generic_comma() {
+    for (expr, ty) in [
+        ("{1:a<b<1,2>(e)>(f)}", "dict<i64,bool>"),
+        ("[1:a<b<1,2>(e)>(f)]", "dict<i64,bool>"),
+        ("{a<b<1,2>(e)>(f):1}", "dict<bool,i64>"),
+        ("[a<b<1,2>(e)>(f):1]", "dict<bool,i64>"),
+    ] {
+        let checked = module(&format!(
+            "impl const fn gt_(l:bool,r:i64) -> bool => l\n\
+             const fn b<const C:i64,const D:i64>(e:i64) -> i64 => e\n\
+             const fn foo(a:i64,e:i64,f:i64) -> {ty} => {expr}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let decisions = &checked.program.module("m").unwrap().decisions;
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].constructor, Some(false));
+    }
+}
+
+/// UNIT-10, GEN-14: skip the arguments of an unresolved application,
+/// including a selection hoisted from an argument onto the call itself.
+#[test]
+fn angle_reading_skips_hidden_guards() {
+    for prefix in ["", "1 + "] {
+        let checked = module(&format!(
+            "const fn foo(inner:i64) -> bool => {prefix}unknown<1>(inner<1,2>(3))\n"
+        ));
+        let m = checked.program.module("m").unwrap();
+        assert!(m.uses.is_empty(), "{:?}", m.uses);
+        assert_eq!(m.decisions.len(), 1);
+        assert_eq!(m.decisions[0].constructor, None);
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].primary, "unknown");
+    }
+}
+
+/// UNIT-10, GEN-14: a rejected domain leaves its binders and body.
+#[test]
+fn angle_reading_limit_preserves_loop_body_resolution() {
+    let list = ["a<b,c>(d)"; 24].join(",");
+    let checked = module(&format!(
+        "const fn foo(a:i64,b:i64,c:i64,d:i64) {{ for item in [{list}] {{ let value = missing(item) }} }}\n"
+    ));
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "local:type/generic.choice_limit");
+    assert_eq!(checked.findings[1].code, "name/name.unknown");
+    assert_eq!(checked.findings[1].primary, "missing");
+    assert!(
+        checked
+            .program
+            .module("m")
+            .unwrap()
+            .uses
+            .iter()
+            .any(|u| u.name == "item")
+    );
+}

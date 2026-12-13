@@ -14,8 +14,34 @@ use crate::grammar::expressions::binary_tier;
 use crate::input::Input;
 use crate::{HasSpan, Limits, SyntaxKind as K, SyntaxNode};
 
-/// Successful probes by significant token range, before event replay.
-pub(crate) type Trials = HashMap<(usize, usize), (Vec<Event>, bool)>;
+/// A probe's significant token range.
+pub(crate) type RangeKey = (usize, usize);
+
+/// Successful probes before event replay.
+pub(crate) type Trials = HashMap<RangeKey, Trial>;
+
+/// A comma can belong to this reading or to another undecided run
+/// exposed only under this reading (GEN-14, EXPR-9).
+pub(crate) struct Trial {
+    pub(crate) events: Vec<Event>,
+    pub(crate) split: bool,
+    /// Runs exposed by this comparison at the same delimiter level.
+    pub(crate) nested: Vec<Split>,
+}
+
+/// Where to restrict a comma once a pair delimiter is known (EXPR-9).
+pub(crate) enum Split {
+    /// Local opening event of a constructor whose comparison splits.
+    Here(usize),
+    /// A trial that can expose another run with a comma.
+    Nested(RangeKey),
+}
+
+impl Trial {
+    pub(crate) fn may_split(&self) -> bool {
+        self.split || !self.nested.is_empty()
+    }
+}
 
 /// Comparison fragments indexed by the original run's byte range.
 /// Nested choices use the same table under either reading.
@@ -36,17 +62,17 @@ impl Comparisons {
         Self(
             trials
                 .into_iter()
-                .map(|((start, end), (events, split))| {
+                .map(|((start, end), trial)| {
                     let span = Span::new(input.span(start).start, input.span(end - 1).end);
                     let fragment = event::replay(
                         input,
-                        &events,
+                        &trial.events,
                         limits.tree_depth,
                         Some(start),
                         file,
                         &mut Vec::new(),
                     );
-                    (span, (fragment, split))
+                    (span, (fragment, trial.may_split()))
                 })
                 .collect(),
         )

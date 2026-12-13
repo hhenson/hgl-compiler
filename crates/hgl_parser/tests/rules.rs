@@ -3613,3 +3613,43 @@ fn angle_readings_respect_the_expression_slot() {
         assert!(statements(source).contains("UndecidedConstructor"));
     }
 }
+
+/// GEN-14, EXPR-9: an entry's colon rules out the reading that
+/// exposes a comma, even if several other comparisons lead to it.
+#[test]
+fn pair_restricts_only_the_run_that_splits() {
+    use hgl_parser::{Limits, parse};
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources
+        .add("pair.hgl", "let answer = {1:a<b<c<d,e>(f)>(g)>(h)}\n")
+        .unwrap();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+    let parsed = parse(
+        &sources,
+        file,
+        &tokens,
+        Entry::Statements,
+        Limits::default(),
+        &mut diagnostics,
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let mut root = parsed.syntax();
+    for name in ["a", "b"] {
+        let run = root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::UndecidedConstructor)
+            .unwrap();
+        assert!(run.text().to_string().starts_with(name));
+        root = parsed.comparisons.fork(&run).unwrap().comparison;
+    }
+    assert!(
+        root.descendants()
+            .any(|n| n.kind() == SyntaxKind::TypedConstructor && n.text() == "c<d,e>(f)")
+    );
+    assert!(
+        !root
+            .descendants()
+            .any(|n| n.kind() == SyntaxKind::UndecidedConstructor)
+    );
+}
