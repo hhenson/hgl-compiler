@@ -25,6 +25,9 @@ use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
+#[path = "emit/private_natives.rs"]
+mod private_natives;
+
 /// What the target makes of a program.
 struct Emitted {
     /// The program's files, to say where a place is.
@@ -100,11 +103,25 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
 
 /// The checked input to the printer, including locations for its diagnostics.
 fn analysed(files: &[(&str, &str)]) -> (SourceMap, hgl_analyser::Program, Diagnostics) {
+    let (sources, program, diagnostics) =
+        read_program(files.iter().copied().chain(hgl_analyser::CORE_FILES));
+    assert!(
+        !diagnostics.has_errors(),
+        "the program is accepted:\n{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    (sources, program, diagnostics)
+}
+
+/// Read a complete program, including the supplied Core declarations.
+fn read_program<'a>(
+    files: impl Iterator<Item = (&'a str, &'a str)>,
+) -> (SourceMap, hgl_analyser::Program, Diagnostics) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
-    for (name, text) in files.iter().chain(&hgl_analyser::CORE_FILES) {
-        let file = sources.add(*name, *text).unwrap();
+    for (name, text) in files {
+        let file = sources.add(name, text).unwrap();
         let tokens = lex(&sources, file, &mut diagnostics);
         literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
         let tree = parse(
@@ -118,11 +135,6 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, hgl_analyser::Program, Diagno
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
     let program = analyse(&parsed, &mut diagnostics);
-    assert!(
-        !diagnostics.has_errors(),
-        "the program is accepted:\n{}",
-        render::to_string(&sources, &diagnostics)
-    );
     (sources, program, diagnostics)
 }
 
