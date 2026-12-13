@@ -163,27 +163,29 @@ impl<'a> Typer<'a> {
         deferred: bool,
     ) {
         debug_assert_eq!(sites.len(), arguments.len());
-        // EXPR-1 removes a group unless the place takes the group
-        // itself (TIME-9). CTRL-16 can leave only a selected branch.
         for (site, argument) in sites.iter_mut().zip(arguments) {
             let at = argument.value.at;
-            let Some(node) = site.and_then(|site| self.env.program.at_site(site)) else {
-                continue;
-            };
-            let node = if node.at() == at {
-                node
-            } else {
-                node.ungrouped()
-            };
-            let source = if node.at() == at {
-                Some(node)
-            } else {
-                self.retained_operand(Read::Branch, at)
-            };
+            let source = self.fitted_operand(*site, at);
             *site = source.map(Written::site);
             if deferred && let Some(source) = source {
                 self.retain_read(Read::Checked, at, source);
             }
+        }
+    }
+
+    /// EXPR-1 removes a group unless the place takes the group
+    /// itself (TIME-9). CTRL-16 can leave only a selected branch.
+    pub(super) fn fitted_operand(&self, site: Option<Site>, at: Location) -> Option<Written<'a>> {
+        let node = self.env.program.at_site(site?)?;
+        let node = if node.at() == at {
+            node
+        } else {
+            node.ungrouped()
+        };
+        if node.at() == at {
+            Some(node)
+        } else {
+            self.retained_operand(Read::Branch, at)
         }
     }
 

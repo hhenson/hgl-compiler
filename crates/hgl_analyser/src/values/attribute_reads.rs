@@ -52,7 +52,7 @@ impl<'a> Typer<'a> {
             // The value is read once to learn its type. The read is
             // taken back when the language has no member of it to read.
             let mark = self.mark();
-            let base = self.expression_use(value, None);
+            let base = self.projection_base(value);
             if language_member(&base.ty) {
                 return Some(self.member_of(base, &field, at));
             }

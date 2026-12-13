@@ -107,8 +107,11 @@ impl BodyStore {
     /// written order. Keep the outer occurrence within this read (#1617).
     pub(crate) fn outer_site(&self, root: Site, mut site: Site) -> Site {
         let body = self.owner(site.owner);
-        while site != root && site.origin.index() > 0 {
-            let previous = OriginId(site.origin.0 - 1);
+        for position in (0..body.written_position(site.origin)).rev() {
+            if site == root {
+                break;
+            }
+            let previous = body.written_id(position);
             let outer = body.origin(previous);
             if outer.span != body.origin(site.origin).span || !outer.is_written() {
                 break;

@@ -3982,6 +3982,35 @@ fn graph_instances_check_dependent_function_defaults() {
     assert!(found);
 }
 
+/// GEN-13, TYPE-18: the default depends on the inferred parameter only
+/// through a descriptor inside a constant argument of its element type.
+#[test]
+fn graph_instances_check_descriptor_dependent_defaults() {
+    let checked = module(
+        r#"operator live_helper<T>(value: T) -> i64
+impl const fn live_helper<T>(value: T) -> i64 => 5
+impl fn live_helper(value: i64) -> i64 { when { return value } }
+struct Tag<const K: Type> { x: i64 }
+const fn rows<T>() -> list<T> => []
+const fn deferred<T, const Z: list<Tag<type(rows<T>())>> = []>(input: T) -> T => input
+fn through<T>(const value: T) -> f64 {
+    let chosen = if live_helper(value) > 0 { 2.5 }
+    let copied = deferred(chosen)
+    return copied
+}
+fn run_it() -> f64 => through(1)
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    let [Argument::Type(ty), Argument::Constant(default)] = arguments.as_slice() else {
+        panic!("expected the settled call, got {arguments:?}");
+    };
+    assert_eq!(ty.to_string(), "f64");
+    assert!(matches!(&default.value, ConstantValue::List(items) if items.is_empty()));
+}
+
 /// GEN-3 and GEN-13: a call completed in a graph instance must follow
 /// the same downstream requirements as a call already concrete in source.
 #[test]

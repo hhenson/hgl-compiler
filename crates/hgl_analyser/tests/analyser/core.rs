@@ -1758,3 +1758,31 @@ fn render(input: i64) -> i64 {
     )]);
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
+
+/// GEN-14, FMT-5: the comparison reading reuses the list literal under
+/// a new argument wrapper. Its conversion belongs to that reading.
+#[test]
+fn formatting_keeps_the_argument_exposed_by_a_comparison() {
+    let checked = with_core(
+        r#"const fn show(a: i64, b: i64, c: i64, d: i64) -> str => format("{} {} {}", a<b, [1], c>(d))"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-19, FN-1: a reread for the format pattern substitutes the
+/// struct, but the grouped base is still the enclosing const input.
+#[test]
+fn getattr_keeps_the_const_binding_of_a_grouped_base() {
+    let checked = with_core(
+        r#"struct Config { pattern: str }
+const fn take(const text: str) -> str => text
+const fn show(const cfg: Config) -> str {
+    let tag = take(getattr_((cfg), "pattern"))
+    return format(cfg.pattern, 1)
+}
+const CONFIG: Config = Config(pattern: "{}")
+const fn run_it() -> str => show(CONFIG)
+"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}

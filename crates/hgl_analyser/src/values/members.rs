@@ -302,7 +302,7 @@ fn index_base_shape(mut ty: &Type) -> &Type {
 impl Typer<'_> {
     /// FN-1: only a reread with substituted inputs can need the original
     /// binding of a projection base after it has become a typed aggregate.
-    fn projection_base(&mut self, base: Written<'_>) -> Expr {
+    pub(super) fn projection_base(&mut self, base: Written<'_>) -> Expr {
         let (value, source) = self.expression_with_fit(
             &base.retain(),
             None,

@@ -2076,9 +2076,11 @@ impl<'a> Typer<'a> {
         } else {
             Vec::new()
         };
+        // GEN-13, TYPE-18: settlement also follows dependencies inside
+        // descriptor constants. Any of these parameters may be left open.
         if self.modes.graph
             && generics.iter().any(
-                |generic| matches!(&generic.kind, GenericKind::Value(ty) if names_parameter(ty)),
+                |generic| matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &own)),
             )
         {
             self.retain_read(Read::Defaults, list.at(), list.view());
