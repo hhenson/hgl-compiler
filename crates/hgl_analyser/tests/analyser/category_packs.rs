@@ -321,13 +321,37 @@ fn ambiguous(items: dict<i64, str>) -> i64 => select(count, items)
     );
 }
 
+/// GEN-17: the selected callback's reflected inputs in declaration order.
+fn reflected_inputs(checked: &common::Checked, name: &str) -> Vec<String> {
+    use hgl_analyser::hir::{ExprKind, Stmt};
+
+    let [
+        Stmt::Return {
+            value: Some(value), ..
+        },
+    ] = common::body(checked, name).statements.as_slice()
+    else {
+        panic!("{name} returns a value");
+    };
+    let ExprKind::Call { callee, .. } = &value.kind else {
+        panic!("{name} returns a call");
+    };
+    callee
+        .type_packs()
+        .iter()
+        .find(|pack| pack.reflected.is_some())
+        .expect("Ps")
+        .types
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// GEN-5m, FN-17: both receivers can select an implementation of typed.
 /// Only one gives value the element type the list supplies. GEN-17
 /// orders the reflected inputs by declaration even for reversed arguments.
 #[test]
 fn exact_reflected_callback_input_beats_nullable_in_either_order() {
-    use hgl_analyser::hir::{ExprKind, Stmt};
-
     let plain = r#"impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
     requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 1"#;
     let nullable = r#"impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
@@ -350,24 +374,34 @@ fn written(items: list<i64, 2>) -> i64 => visit(typed<i64, i64?>, true, items)
         let checked = check(&[("m.hgl", &source)]);
         assert!(!checked.rejected, "{}", checked.report);
         for (name, expected) in [("named", "i64"), ("positional", "i64"), ("written", "i64?")] {
-            let [
-                Stmt::Return {
-                    value: Some(value), ..
-                },
-            ] = common::body(&checked, name).statements.as_slice()
-            else {
-                panic!("{name} returns a value");
-            };
-            let ExprKind::Call { callee, .. } = &value.kind else {
-                panic!("{name} returns a call");
-            };
-            let inputs = callee
-                .type_packs()
-                .iter()
-                .find(|pack| pack.reflected.is_some())
-                .expect("Ps");
-            assert_eq!(inputs.types[1].to_string(), expected, "{name}");
+            assert_eq!(reflected_inputs(&checked, name)[1], expected, "{name}");
         }
+    }
+}
+
+/// GEN-5m, GEN-5e: the dictionary supplies two different exact readings.
+/// The list still favors the receiver that takes its element as i64,
+/// whether that preference comes before or after the dictionary key.
+#[test]
+fn distinct_exact_readings_preserve_the_preference_at_another_key() {
+    let checked = common::module(
+        r#"operator typed<O, A, B>(x: A, y: B) -> O
+impl const fn typed(x: i64?, y: i64?) -> i64 => 500
+impl const fn typed(x: i64, y: i64) -> i64 => x
+operator visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {list<Ps[k], 2>, dict<Ps[k], i64?>} } => 1
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) {
+        As[k] in {list<Ps[k], 2>, list<strip_null(Ps[k]), 2>, dict<i64, Ps[k]>}
+    } => 2
+fn first(xs: list<i64, 2>, d: dict<i64, i64?>) -> i64 => visit(typed<i64>, xs, d)
+fn last(xs: list<i64, 2>, d: dict<i64, i64?>) -> i64 => visit(typed<i64>, d, xs)
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    for name in ["first", "last"] {
+        assert_eq!(reflected_inputs(&checked, name), ["i64", "i64"], "{name}");
     }
 }
 

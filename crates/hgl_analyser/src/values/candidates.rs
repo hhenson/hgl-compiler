@@ -5502,6 +5502,8 @@ fn reflected_match(left: (&Chosen, usize), right: (&Chosen, usize)) -> Specific 
     if left.keys != right.keys {
         return Specific::Same;
     }
+    // GEN-5e, GEN-5m: distinct exact readings tie only at their own key.
+    // Keep preferences from other keys, including opposing widenings.
     let mut order = Specific::Same;
     for ((key, a), b) in left.keys.iter().zip(&left.types).zip(&right.types) {
         if a == b {
@@ -5514,8 +5516,6 @@ fn reflected_match(left: (&Chosen, usize), right: (&Chosen, usize)) -> Specific 
             order = order.and(Specific::More);
         } else if matches!(a, Type::Nullable(inner) if inner.as_ref() == b) && supplied(b) {
             order = order.and(Specific::Less);
-        } else {
-            return Specific::Same;
         }
     }
     order
