@@ -1343,7 +1343,12 @@ fn a_graph_instance_recovers_a_deferred_captures_output() {
 /// the reported site of a capture checked only in an instance.
 #[test]
 fn deferred_capture_at_a_wrapper_keeps_its_report() {
-    for call in ["capture(helper, input)", "consume(capture(helper, input))"] {
+    for (call, subject) in [
+        ("let seen = capture(helper, input)", "`helper`"),
+        ("consume((capture(helper, input)))", "`helper`"),
+        ("capture(helper, input)", "the captured call"),
+        ("consume(capture(helper, input))", "the captured call"),
+    ] {
         let checked = module(&format!(
             "operator helper<T>(input: T) -> i64\n\
              impl const fn helper<T>(input: T) -> i64 => 5\n\
@@ -1361,7 +1366,7 @@ fn deferred_capture_at_a_wrapper_keeps_its_report() {
         assert!(
             checked
                 .report
-                .contains("the captured call is ordinary work here"),
+                .contains(&format!("{subject} is ordinary work here")),
             "{}",
             checked.report
         );

@@ -260,6 +260,36 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("layout_queries.rs", 0),
 ];
 
+/// Calls to the four exact-span helpers and the sparse HIR reader (#1645).
+/// An unlisted file has zero calls. Only HIR without a use needs the last
+/// column. D4 removes the first four columns and forbids their helpers.
+const SPAN_READS: &[(&str, [usize; 5])] = &[
+    // source_at, operand_at, operation_at, site_at, retained_operand
+    ("values/children.rs", [0, 0, 0, 0, 3]),
+    ("values/constants.rs", [0, 0, 0, 0, 0]),
+    ("values/results.rs", [0, 0, 0, 0, 1]),
+    ("values/members.rs", [0, 0, 0, 0, 1]),
+    ("values/candidates/sequence_readings.rs", [0, 0, 0, 0, 0]),
+    ("values/calls.rs", [3, 0, 0, 0, 0]),
+    // #1668: CallArguments supplies locations for two paired-default
+    // reads and one field-name read. D2 takes all six inference calls.
+    ("values/inference.rs", [3, 3, 0, 0, 0]),
+    ("values/format_calls.rs", [3, 0, 0, 0, 0]),
+    ("values/call_checks.rs", [2, 0, 0, 0, 0]),
+    ("values/function_arguments.rs", [1, 0, 0, 0, 0]),
+    ("values/type_queries.rs", [1, 0, 0, 0, 0]),
+    ("values/symbols.rs", [4, 0, 0, 0, 0]),
+    ("values/operators.rs", [1, 0, 1, 1, 0]),
+    ("values/provisional_types.rs", [0, 2, 0, 0, 0]),
+    ("values/graph_instance.rs", [1, 1, 0, 0, 0]),
+    ("values/expressions.rs", [0, 0, 0, 1, 0]),
+    ("values/lifting.rs", [0, 0, 0, 1, 0]),
+    ("values/endpoints.rs", [1, 0, 0, 0, 0]),
+    ("values.rs", [0, 0, 0, 2, 0]),
+    ("values/written.rs", [0, 0, 0, 2, 0]),
+    ("values/operands.rs", [0, 1, 0, 0, 0]),
+];
+
 /// The type whose paths [`WRITTEN_FORMS`] counts.
 const WRITTEN_FORM: &str = "WrittenForm";
 
@@ -1094,6 +1124,52 @@ mod tests {
             }
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
+    }
+
+    /// #1645: include qualified calls and macro bodies. A declaration or
+    /// the HIR field named `operand_at` is not a call.
+    fn span_reads(text: &str) -> [usize; 5] {
+        let mut counts = [0; 5];
+        let names = [
+            "source_at",
+            "operand_at",
+            "operation_at",
+            "site_at",
+            "retained_operand",
+        ];
+        let code = tokens(text);
+        for (i, pair) in code.windows(2).enumerate() {
+            if pair[1].text != "(" || (i > 0 && code[i - 1].text == "fn") {
+                continue;
+            }
+            let word = pair[0].text.trim_start_matches("r#");
+            if let Some(index) = names.iter().position(|&name| name == word) {
+                counts[index] += 1;
+            }
+        }
+        counts
+    }
+
+    #[test]
+    fn span_reads_match_their_rows() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut rows = std::collections::BTreeMap::from_iter(SPAN_READS.iter().copied());
+        assert_eq!(rows.len(), SPAN_READS.len());
+        for file in outside_builder(root) {
+            let path = file.strip_prefix("src/").unwrap_or(&file);
+            let expected = rows.remove(path).unwrap_or_default();
+            let text = std::fs::read_to_string(root.join(&file)).unwrap();
+            assert_eq!(span_reads(&text), expected, "{file}");
+        }
+        assert!(rows.is_empty(), "missing readers {rows:?}");
+    }
+
+    #[test]
+    fn span_reads_count_calls_only() {
+        let code = r#"fn operand_at() { use_it!(x.r#operand_at ()); }
+            Typer::site_at(x, at); x.retained_operand(role, at); // x.source_at()
+            let operand_at = "operation_at()";"#;
+        assert_eq!(span_reads(code), [0, 1, 0, 1, 1]);
     }
 
     /// Every converted file reads the written form exactly as often as

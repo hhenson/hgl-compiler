@@ -409,11 +409,16 @@ impl<'a> Typer<'a> {
     /// fail, including an operand that a short-circuiting guard now reaches.
     pub(super) fn check_default_evaluation(
         &mut self,
+        source: Option<Written<'_>>,
         at: Location,
         parameter: &Parameter,
         arguments: &[Argument],
     ) {
-        let Some(written) = self.operand_at(at) else {
+        let site = source.map(|node| node.ungrouped().site());
+        let Some(written) = self
+            .carried_site(site, at)
+            .and_then(|site| self.env.program.at_site(site))
+        else {
             return;
         };
         let generics = &self.env.signature.generics;

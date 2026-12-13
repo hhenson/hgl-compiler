@@ -661,6 +661,7 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         }
         self.check_capture_phase(&call, self.category(&call), Some(callee.text.as_ref()));
+        self.retain_read(super::Read::Capture, at, application);
         (ExprKind::Capture(Box::new(call)), Type::Unknown)
     }
 
@@ -701,7 +702,10 @@ impl<'a> Typer<'a> {
 
     /// The callable named by a capture whose phase is checked in an instance.
     fn capture_name(&self, call: &Expr) -> Option<String> {
-        let (_, callable) = self.operation_at(call.at)?.arguments().next()?;
+        let (_, callable) = self
+            .retained_operand(super::Read::Capture, call.at)?
+            .arguments()
+            .next()?;
         Some(callable.name()?.text.to_string())
     }
 

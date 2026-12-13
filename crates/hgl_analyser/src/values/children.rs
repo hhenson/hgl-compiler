@@ -27,7 +27,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable, window_value};
 use super::node::RefRead;
-use super::{BOOL, Fact, Typer};
+use super::{BOOL, Fact, Read, Typer};
 use crate::hir::{
     EndpointOperation, Expr, ExprKind, Hook, LabelValue, LocalId, PackEndpointSelection, PackKey,
     ValueCategory,
@@ -245,7 +245,7 @@ impl Typer<'_> {
     /// A structural entry has children of its own (FN-19, TIME-1).
     /// Use the input's endpoint type before any hook payload projection.
     fn packed_child_root(&self, value: &Expr) -> Option<(ChildOrigin, Location)> {
-        let written = self.operation_at(value.at)?;
+        let written = self.retained_operand(Read::Pack, value.at)?;
         let root = written.operand(Operand::Base)?.ungrouped();
         let input = self.local_use(root)?;
         let (key, ty) = match &value.kind {
@@ -305,7 +305,7 @@ impl Typer<'_> {
             ExprKind::PackEntry { pack, key } => self.packed_input_type(*pack, Some(key)),
             ExprKind::DeferredPackRead => {
                 let base = self
-                    .operation_at(value.at)?
+                    .retained_operand(Read::Pack, value.at)?
                     .operand(Operand::Base)?
                     .ungrouped();
                 self.packed_input_type(self.local_use(base)?, None)
@@ -472,7 +472,7 @@ impl Typer<'_> {
             Type::Dict { key, .. } => (**key).clone(),
             _ => Type::Scalar(Scalar::I64),
         };
-        let written = self.operand_at(index.at)?;
+        let written = self.retained_operand(Read::Key, index.at)?;
         let value = self.read_value(written, Some(&key)).ok()?;
         match super::label(self.env.program, &value, &key)? {
             LabelValue::Int(value) => Some(Step::Position(value)),
