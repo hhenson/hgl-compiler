@@ -49,7 +49,7 @@ fn parsed(sources: &mut SourceMap, name: &str, text: &str) -> ParsedFile {
         &mut diagnostics,
     );
     let root = tree.syntax();
-    let mut parsed = ParsedFile::new(file, root.clone());
+    let mut parsed = ParsedFile::new(file, &tree);
     parsed.examples = parse_examples(sources, file, &root, Limits::default(), &mut diagnostics);
     parsed
 }
@@ -72,7 +72,7 @@ pub(crate) fn analyse_files(
                 Limits::default(),
                 diagnostics,
             );
-            ParsedFile::new(file, tree.syntax())
+            ParsedFile::new(file, &tree)
         })
         .collect();
     crate::analyse(&parsed, diagnostics)
@@ -226,25 +226,36 @@ fn an_undecided_run_is_a_static_selection_with_every_recorded_site() {
         })
         .expect("a static selection");
     assert_eq!(select.len(), 2);
-    assert_eq!(select[0].test, Match::Static(StaticChoice::Constructor));
-    assert!(matches!(
-        body.terms[select[0].body.term.index()],
-        Term::Apply {
-            head: Head::Callable(_),
-            ..
-        }
-    ));
+    let Match::Static(StaticChoice::Constructor { guard, .. }) = select[0].test else {
+        panic!("missing guard")
+    };
+    assert_eq!(body.origin(select[0].at).span, Span::new(start, start + 10));
     assert_eq!(select[1].test, Match::Static(StaticChoice::Comparison));
-    assert!(matches!(
-        &body.terms[select[1].body.term.index()],
-        Term::Gap { surviving } if surviving.is_empty()
-    ));
-    let unread = body.origin(select[1].body.at);
-    assert_eq!(unread.form, WrittenForm::UnreadComparison);
-    assert_eq!(unread.span, Span::new(start, start + 10));
-    assert_eq!(unread.written_node_count, 0);
-    let sites: Vec<&str> = unread.tokens.iter().map(|(_, site)| &*site.text).collect();
-    assert_eq!(sites, ["a", "<", ",", ">", "(", ")"]);
+    let [one, two] = [0, 1].map(|index| {
+        let Term::Apply {
+            head: Head::Callable(_),
+            inputs,
+        } = body.term(select[index].body.term)
+        else {
+            panic!("both arms call g")
+        };
+        inputs
+    });
+    assert_eq!(one.len(), 1);
+    assert_eq!(two.len(), 2);
+    let Term::Apply { inputs, .. } = body.term(two[0].value.term) else {
+        panic!("comparison")
+    };
+    assert_eq!(inputs[0].value.term, guard.term);
+    let comma = body.origin(body.origin(select[1].body.at).arguments.unwrap());
+    assert_eq!(
+        comma
+            .tokens
+            .iter()
+            .map(|(_, token)| token.text.as_ref())
+            .collect::<Vec<_>>(),
+        ["(", ",", ")"]
+    );
 }
 
 #[test]
@@ -569,9 +580,11 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
     for decision in &module.decisions {
         let found = module.decided.iter().find(|(key, constructor)| {
             let body = &built.store.owners[key.owner().index()];
-            let site = body.term_site(key.term());
-            matches!(body.terms[key.term().index()], Term::Select { .. })
-                && Location::new(files[0].file, body.origin(site).span) == decision.at
+            let Term::Select { arms, .. } = body.term(key.term()) else {
+                return false;
+            };
+            let site = arms[0].at;
+            Location::new(files[0].file, body.origin(site).span) == decision.at
                 && **constructor == decision.constructor
                 && module.decided(
                     key.owner(),
@@ -1078,11 +1091,10 @@ fn files_that_share_a_syntax_tree_verify() {
     // The documentation fixture: a declaration with a runnable example.
     let text = GOLDENS[7].1;
     let first = parsed(&mut sources, "first.hgl", text);
-    let mut second = ParsedFile::new(
-        sources.add("second.hgl", text).expect("a source file"),
-        first.root.clone(),
-    );
-    second.examples = first.examples.clone();
+    let second = ParsedFile {
+        file: sources.add("second.hgl", text).expect("a source file"),
+        ..first.clone()
+    };
     assert!(!first.examples.is_empty());
     let files = vec![first, second];
     let built = build(&files);
@@ -1130,10 +1142,10 @@ fn constant_reads_use_the_retained_application() {
     );
     let mut sources = SourceMap::new();
     let first = parsed(&mut sources, "first.hgl", text);
-    let second = ParsedFile::new(
-        sources.add("second.hgl", text).expect("a source file"),
-        first.root.clone(),
-    );
+    let second = ParsedFile {
+        file: sources.add("second.hgl", text).expect("a source file"),
+        ..first.clone()
+    };
     let files = [first, second];
     let mut diagnostics = Diagnostics::new();
     let program = crate::analyse(&files, &mut diagnostics);
@@ -1824,7 +1836,7 @@ mod dependent_indices {
             Limits::default(),
             &mut diagnostics,
         );
-        analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics)
+        analyse(&[ParsedFile::new(file, &tree)], &mut diagnostics)
     }
 
     fn dependent_index_for(program: &Program, name: &str) -> bool {
@@ -2014,7 +2026,7 @@ mod dependent_indices {
                     Limits::default(),
                     &mut diagnostics,
                 );
-                ParsedFile::new(file, tree.syntax())
+                ParsedFile::new(file, &tree)
             })
             .collect();
         let program = analyse(&parsed, &mut diagnostics);
@@ -2089,7 +2101,7 @@ pub(crate) fn check_with_phase_count(body: &str) -> (Diagnostics, usize, usize) 
     PHASE_PROBES.set(0);
     PHASE_ROOTS.set(0);
     ANONYMOUS_READS.set(0);
-    analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics);
+    analyse(&[ParsedFile::new(file, &tree)], &mut diagnostics);
     (diagnostics, PHASE_ROOTS.get(), PHASE_PROBES.get())
 }
 
@@ -2132,7 +2144,7 @@ pub(crate) fn check_with_read_counts(body: &str) -> (Diagnostics, usize, usize, 
             trees.push((file, tree));
             let parsed: Vec<_> = trees
                 .iter()
-                .map(|(file, tree)| ParsedFile::new(*file, tree.syntax()))
+                .map(|(file, tree)| ParsedFile::new(*file, tree))
                 .collect();
             PHASE_PROBES.set(0);
             PHASE_ROOTS.set(0);
@@ -2164,7 +2176,7 @@ pub(crate) fn analyse_callback(source: &str) -> Program {
         Limits::default(),
         &mut diagnostics,
     );
-    let program = analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics);
+    let program = analyse(&[ParsedFile::new(file, &tree)], &mut diagnostics);
     assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
     program
 }
@@ -2254,6 +2266,20 @@ fn a_missing_enum_number_does_not_hide_the_next_value() {
     assert_eq!(values, [Some(0), Some(1), Some(2)]);
 }
 
+#[test]
+fn comparison_in_a_runnable_example_keeps_the_comment_sites() {
+    // SDOC-9, GEN-14: a multiline comparison trial must have the same
+    // margin mapping as the lossless test. OPS-2 reports the second sign.
+    let source = "module m\n/**\nExamples:\n    > ~~~hgl\n    > let a = 1\n    > let b = 2\n    > let c = 3\n    > assert (a<b\n    >     >(c))\n    > ~~~\n*/\nexport const fn helper() -> i64 => 1\n";
+    let diagnostics = typed_diagnostics(source);
+    let [report] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}")
+    };
+    assert_eq!(report.code.as_str(), "operator.no_candidate");
+    let gt = source.find(">(c)").unwrap() as u32;
+    assert_eq!(report.primary.span, Span::new(gt, gt + 1));
+}
+
 /// LEX-17, UNIT-6: a local binding whose type closes with a glued `>=`
 /// recovers its initializer boundary on `Term::Bind` instead of placing the
 /// RHS in a `Recovered` gap after the binding (#1481).
@@ -2320,4 +2346,136 @@ fn a_local_with_glued_type_close_keeps_its_initializer_on_the_binder() {
     };
     assert!(binder.annotation.is_some());
     assert!(binder.default.is_none());
+}
+
+/// GEN-14: a 24-way overlap must not allocate all 2^24 subtrees.
+/// Count actual retained nodes rather than measuring elapsed time.
+#[test]
+fn angle_expansion_stays_within_the_expression_allowance() {
+    let list = ["a<b,c>(d)"; 24].join(",");
+    for expr in [
+        format!("f({list})"),
+        format!("[{list}]"),
+        ["a<b>(c)"; 24].join(" + "),
+    ] {
+        let text = format!("module m\nconst fn f() -> bool => {expr}\n");
+        let store = store(&text);
+        let body = &store.owners[0];
+        let [choice] = body.limited_choices.as_slice() else {
+            panic!("{expr}")
+        };
+        let written = body.origin(body.term_site(*choice)).written_node_count as usize;
+        let covered: usize = body
+            .comparisons
+            .iter()
+            .map(|(_, order)| order.ranges.len())
+            .sum();
+        let allowance = 10_000 + 16 * written;
+        assert!(covered <= allowance);
+        assert!(body.origins.len() <= body.primary + allowance);
+        assert!(body.terms.len() <= 2 * (body.primary + allowance));
+    }
+}
+
+/// GEN-14, FN-10: an arrow exposed in a default opens the first scope.
+/// The second argument belongs to the enclosing call.
+#[test]
+fn angle_split_opens_the_alternate_arrow_scope() {
+    let text = "module m\nfn f(v:bool = g(fn(x) => x<b,c>(d))) {}\n";
+    let store = store(text);
+    let body = &store.owners[0];
+    let [(_, order)] = body.comparisons.as_slice() else {
+        panic!("one choice")
+    };
+    let site = |slice: &str| {
+        order
+            .ids()
+            .find(|&id| {
+                let span = body.origin(id).span;
+                &text[span.start as usize..span.end as usize] == slice
+            })
+            .unwrap()
+    };
+    let arrow = site("=> x<b");
+    assert_eq!(body.origin(arrow).enclosing_scope, Some(arrow));
+    assert_eq!(body.origin(site("x<b")).enclosing_scope, Some(arrow));
+    assert_eq!(body.origin(site("c>(d)")).enclosing_scope, Some(body.at));
+}
+
+/// GEN-14, FN-14, UNIT-10: inspect publication order before any
+/// sorting by source position. An unresolved run leaves its neighbours.
+#[test]
+fn angle_reports_wait_for_the_guard_occurrence() {
+    let source = "module m\nconst fn outer(b:i64,c:i64) -> bool {\nvar x = 1\nvar y = 2\nlet f = fn() => x + y<b>(c)\nreturn left + unknown<b>(c) * right\n}\n";
+    let diagnostics = typed_diagnostics(source);
+    let names: Vec<_> = diagnostics
+        .as_slice()
+        .iter()
+        .filter(|d| matches!(d.code.as_str(), "name.captured" | "name.unknown"))
+        .map(|d| {
+            let span = d.primary.span;
+            &source[span.start as usize..span.end as usize]
+        })
+        .collect();
+    assert_eq!(names, ["x", "y", "left", "unknown", "right"]);
+}
+
+/// GEN-14: nested calls share the entire inner expression. Both the
+/// number of selections and the space for their preorders stay linear.
+#[test]
+fn angle_reading_nested_calls_share_the_inner_preorder() {
+    for (depth, leaf) in [
+        (80, "1".to_owned()),
+        (20, format!("[{}]", ["1"; 3500].join(","))),
+    ] {
+        let text = format!(
+            "module m\nconst fn read() -> i64 => {}{leaf}{}\n",
+            "id<1>(".repeat(depth),
+            ")".repeat(depth)
+        );
+        let store = store(&text);
+        let body = &store.owners[0];
+        assert!(body.limited_choices.is_empty());
+        assert_eq!(body.comparisons.len(), depth);
+        for (_, order) in &body.comparisons {
+            assert!(order.ranges.len() < 16);
+        }
+    }
+}
+
+/// GEN-14: shared storage does not make traversal free. Bound the
+/// actual sizes of the preorders visited across all overlapping arms.
+#[test]
+fn angle_overlap_charges_visits_to_a_wide_shared_argument() {
+    let big = ["1"; 1_000].join(",");
+    let runs = ["a<b,c>(d)"; 20].join(",");
+    let text = format!("module m\nconst fn read() -> bool => f([{big}],{runs})\n");
+    let store = store(&text);
+    let body = &store.owners[0];
+    let [outer] = body.limited_choices.as_slice() else {
+        panic!("the overlapping arguments exceed the allowance")
+    };
+    let written = |term| body.origin(body.term_site(term)).written_node_count as usize;
+    let visits: usize = body
+        .comparisons
+        .iter()
+        .map(|(term, order)| written(*term).max(order.ids().count()))
+        .sum();
+    assert!(visits <= 10_000 + hgl_parser::Limits::DEFAULT.nesting * written(*outer));
+}
+
+/// UNIT-12, FN-10, GEN-14: lookahead through the arrow records the
+/// same parameter site the selected lambda uses to hide the callable.
+#[test]
+fn angle_guard_keeps_the_hidden_callable_site() {
+    let text = "module m\n\
+        const fn x() -> i64 => 1\n\
+        const fn apply(f:const fn(i64) -> bool, rhs:bool) -> bool => f(1) && rhs\n\
+        const fn call(b:i64,c:i64,d:i64) -> bool => apply(fn(x) => x<b,c>(d))\n";
+    let (files, _) = built(text);
+    let program = crate::analyse(&files, &mut Diagnostics::new());
+    let module = program.module("m").unwrap();
+    assert_eq!(module.hidden_callable_sites.len(), 1);
+    let site = module.hidden_callable_sites.values().next().unwrap();
+    assert_eq!(&*module.hidden_callables[site][0].0, "x");
 }

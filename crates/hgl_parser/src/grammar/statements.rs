@@ -255,6 +255,7 @@ impl Parser<'_> {
     pub(crate) fn subject(&mut self) {
         let context = Context {
             no_brace: true,
+            comma_list: false,
             ..self.context
         };
         self.nested(context, |parser| parser.expression());
@@ -303,7 +304,7 @@ impl Parser<'_> {
                 // LEX-27: the opening parenthesis directly follows `raises`.
                 self.attached(Bracket::Call);
                 self.bump();
-                self.nested(Context::LIST, |parser| {
+                self.nested(Context::PLAIN, |parser| {
                     parser.expression();
                     parser.close(RParen);
                 });

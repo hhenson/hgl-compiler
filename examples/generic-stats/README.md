@@ -219,9 +219,14 @@ test money_uses_its_own_operator_candidates {
     let large = Money(currency: "GBP", minor: 250)
     assert small + large == Money(currency: "GBP", minor: 400)
     assert small < large
+    assert (small<large, large.minor>(small.minor)) == (true, true)
     assert larger(small, large) == large
 }
 ```
+
+The last pair of comparisons checks the ordering in both directions.
+Since `small` is a local value, `<` compares and the comma separates the
+two results ([GEN-14][generics]).
 
 `assert eval` runs `summary` over dense traces, with `_` marking a
 silent cycle ([TST-5][tests], [TST-6][tests]). For `i64` and `f64`,

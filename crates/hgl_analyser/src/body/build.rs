@@ -12,6 +12,7 @@
 //!
 //! The builder resolves no name and decides no type.
 
+mod angles;
 mod declarations;
 mod expressions;
 mod statements;
@@ -45,7 +46,7 @@ pub(super) fn build(files: &[ParsedFile]) -> Built {
     Built {
         store: Arc::new(BodyStore {
             files: builder.files,
-            owners: builder.owners,
+            owners: builder.owners.into_iter().map(Arc::new).collect(),
         }),
         roots: builder.roots,
     }
@@ -174,7 +175,19 @@ impl Builder {
             &parsed.omit,
         );
         for owner in first..self.owners.len() {
-            self.lower(OwnerId(owner as u32));
+            let comparisons = if owner < examples {
+                &parsed.comparisons
+            } else {
+                let mut parent = OwnerId(owner as u32);
+                while !self.owners[parent.index()].key.example {
+                    parent = self.owners[parent.index()]
+                        .key
+                        .parent
+                        .expect("example owner");
+                }
+                &parsed.examples[self.owners[parent.index()].key.ordinal as usize].comparisons
+            };
+            self.lower(OwnerId(owner as u32), comparisons);
         }
         for owner in (first..self.owners.len()).rev() {
             self.index(OwnerId(owner as u32));
@@ -408,6 +421,10 @@ impl Builder {
             },
             at: OriginId(0),
             roots: Vec::new(),
+            primary: 0,
+            comparisons: Vec::new(),
+            limited_choices: Vec::new(),
+            order: Vec::new(),
             terms: Vec::new(),
             parents: Default::default(),
             run_configurations: Default::default(),
@@ -427,9 +444,10 @@ impl Builder {
 
     /// Lowers one owner's node to its descriptor, roots and terms, and
     /// records the use at each origin.
-    fn lower(&mut self, owner: OwnerId) {
+    fn lower(&mut self, owner: OwnerId, comparisons: &hgl_parser::Comparisons) {
         let nodes = std::mem::take(&mut self.written[owner.index()]);
         let body = &mut self.owners[owner.index()];
+        body.primary = nodes.len();
         let mut lower = Lower {
             body,
             index: nodes
@@ -440,6 +458,7 @@ impl Builder {
             owner_nodes: &self.owner_nodes,
             lambdas: Vec::new(),
             uses: vec![None; nodes.len()],
+            angles: angles::Angles::new(&nodes, comparisons),
         };
         let root = nodes[0].clone();
         declarations::owner(&mut lower, &root);
@@ -458,7 +477,7 @@ impl Builder {
             .origins
             .iter()
             .enumerate()
-            .filter(|(_, origin)| origin.written)
+            .take(body.primary)
             .map(|(index, origin)| {
                 (
                     origin.span,
@@ -547,6 +566,7 @@ pub(super) struct Lower<'a> {
     pub(super) body: &'a mut OwnerBody,
     index: HashMap<SyntaxNode, OriginId>,
     owner_nodes: &'a HashMap<SyntaxNode, OwnerId>,
+    angles: angles::Angles<'a>,
     /// The function expressions being lowered, innermost last: the
     /// target of a `return` inside one.
     pub(super) lambdas: Vec<TermId>,
@@ -587,6 +607,21 @@ impl Lower<'_> {
 
     /// A term with no children, made at `site`, used there.
     pub(super) fn leaf(&mut self, term: Term, site: OriginId) -> Use {
+        // GEN-14: a name can be a callee or type in one arm and an
+        // expression in the other. Both edges name one occurrence.
+        if self.angles.active
+            && let Term::Ref(super::terms::NameKey::Lexical(path)) = &term
+            && let Some(first) = path.first()
+        {
+            let next = TermId(self.body.terms.len() as u32);
+            let shared = *self.angles.names.entry(first.span).or_insert(next);
+            if shared != next {
+                return Use {
+                    term: shared,
+                    at: site,
+                };
+            }
+        }
         let id = self.reserve(site);
         self.set(id, term);
         Use { term: id, at: site }
@@ -683,7 +718,10 @@ impl Lower<'_> {
     /// Lowers any node, asking for more stack first when the nesting is
     /// deep, and records the use it lowered to.
     pub(super) fn lower(&mut self, node: &SyntaxNode) -> Use {
-        let used = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || self.dispatch(node));
+        if let Some(used) = self.uses[self.origin(node).index()] {
+            return used;
+        }
+        let used = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || self.reading(node));
         self.record(node, used);
         used
     }
