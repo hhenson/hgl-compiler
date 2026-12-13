@@ -105,7 +105,7 @@ pub const WIRE_CALL: Reason = Reason {
     name: "WIRE_CALL",
     text: "this call",
     rule: Some("FN-3"),
-    issue: Some(1656),
+    issue: None,
 };
 
 /// FN-17: an anonymous function with no enclosing capture.
@@ -113,7 +113,7 @@ pub const WIRE_CAPTURE: Reason = Reason {
     name: "WIRE_CAPTURE",
     text: "an anonymous function with no enclosing capture",
     rule: Some("FN-17"),
-    issue: Some(1656),
+    issue: None,
 };
 
 /// GEN-2: a call of an instance that is not written.
@@ -121,7 +121,7 @@ pub const WIRE_INSTANCE: Reason = Reason {
     name: "WIRE_INSTANCE",
     text: "a call of an instance that is not written",
     rule: Some("GEN-2"),
-    issue: Some(1656),
+    issue: None,
 };
 
 /// GEN-10: an argument given to a pack.
@@ -129,7 +129,7 @@ pub const WIRE_PACK: Reason = Reason {
     name: "WIRE_PACK",
     text: "an argument given to a pack",
     rule: Some("GEN-10"),
-    issue: Some(1656),
+    issue: None,
 };
 
 /// UNIT-8: a call that leaves out `{}`.
@@ -137,7 +137,7 @@ pub const WIRE_ARGUMENT: Reason = Reason {
     name: "WIRE_ARGUMENT",
     text: "a call that leaves out `{}`",
     rule: Some("UNIT-8"),
-    issue: Some(1656),
+    issue: None,
 };
 
 /// UNIT-8: a call that leaves out a temporal input.
@@ -145,7 +145,7 @@ pub const WIRE_TEMPORAL: Reason = Reason {
     name: "WIRE_TEMPORAL",
     text: "a call that leaves out a temporal input",
     rule: Some("UNIT-8"),
-    issue: Some(1656),
+    issue: None,
 };
 
 /// FN-7: a `return` with a value here.
@@ -153,7 +153,7 @@ pub const WIRE_RETURN: Reason = Reason {
     name: "WIRE_RETURN",
     text: "a `return` with a value here",
     rule: Some("FN-7"),
-    issue: Some(1656),
+    issue: None,
 };
 
 /// FN-9: an `inject` in a graph.
@@ -161,7 +161,7 @@ pub const WIRE_INJECT: Reason = Reason {
     name: "WIRE_INJECT",
     text: "an `inject` in a graph",
     rule: Some("FN-9"),
-    issue: Some(1656),
+    issue: None,
 };
 
 /// Refusals for wiring a graph in lowering.

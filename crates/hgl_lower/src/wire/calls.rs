@@ -2,12 +2,12 @@
 //! then omitted parameters in declaration order (EXPR-2, UNIT-8).
 
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, Value};
-use hgl_analyser::{Detail, Parameter, Type};
+use hgl_analyser::{DeclarationKind, Detail, Parameter, Type};
 use hgl_diagnostics::Location;
 
 use super::{
     Builder, Call, Held, Input, Operand, Unwritten, Wired, anonymous_arguments,
-    anonymous_signature, reader_operand,
+    anonymous_signature, hir, reader_operand,
 };
 use crate::calls::{DefaultValue, LeftOut, left_out, may_fail, runtime_arguments};
 use crate::reasons;
@@ -55,6 +55,21 @@ impl Builder<'_, '_> {
                 else {
                     return Err(unknown());
                 };
+                // NATIVE-7: only a candidate with fixed, supplied inputs can
+                // be wired here. Leave other natives (including MAP-6 packs)
+                // to the target to diagnose at the call, before binding slots.
+                let kind = &program.modules[module].declarations[declaration].kind;
+                if matches!(kind, DeclarationKind::NativeFunction(_))
+                    || matches!(kind, DeclarationKind::NativeCandidate(..))
+                        && (declared.parameters.iter().any(|p| p.pack.is_some())
+                            || arguments.len() != declared.parameters.len()
+                            || arguments.iter().any(|arg| {
+                                arg.pack.is_some()
+                                    || arg.parameter.is_none_or(|i| i >= declared.parameters.len())
+                            }))
+                {
+                    return Ok(hir(expr));
+                }
                 let instance = if site.instances.instanced_call(program, callee) {
                     Some(
                         site.instances

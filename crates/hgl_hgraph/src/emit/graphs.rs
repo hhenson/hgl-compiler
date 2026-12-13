@@ -401,6 +401,16 @@ impl<'a> Printer<'a> {
         }
     }
 
+    // Only a mapping returned directly by held_call owns these positions.
+    // Nested mappings have their own arguments, even after we take the last step.
+    fn mapping_inputs(&self) -> HeldInputs<'a> {
+        if self.steps.is_empty() {
+            self.held
+        } else {
+            HeldInputs::default()
+        }
+    }
+
     fn operand(
         &mut self,
         emitter: &mut Emitter,
@@ -423,10 +433,10 @@ impl<'a> Printer<'a> {
             Operand::Hir { value, local, .. } => {
                 Some(match wire::mapping(emitter.program, value) {
                     Some(Mapping::Map(source, map)) => {
-                        emitter.keyed_map(scope, source, map, self.held)
+                        emitter.keyed_map(scope, source, map, self.mapping_inputs())
                     }
                     Some(Mapping::Reduction(reduction)) => {
-                        emitter.ordered_reduction(scope, value, &reduction, self.held)
+                        emitter.ordered_reduction(scope, value, &reduction, self.mapping_inputs())
                     }
                     None => emitter.remaining_wiring(scope, value, *local),
                 })
@@ -495,7 +505,11 @@ impl<'a> Printer<'a> {
         let order = call.evaluation_order();
         let mut written = vec![String::new(); call.inputs.len()];
         for &(index, input) in &order {
-            let mut text = self.operand(emitter, scope, &input.from, ResultForm::Whole)?;
+            // A refused producer has reported its own location. Keep visiting
+            // later arguments so each independent refusal is reported.
+            let mut text = self
+                .operand(emitter, scope, &input.from, ResultForm::Whole)
+                .unwrap_or_else(|| "0".into());
             if let Some((list, at)) = &input.entries {
                 let Some(ty) = emitter.named_type(list) else {
                     return Some(
@@ -579,4 +593,19 @@ impl Family for Graphs {
         (emitter.kind() == Some(Kind::Graph) && value.is_connection())
             .then(|| emitter.missing_reason(value.at, &reasons::CONNECTION_HERE))
     }
+}
+
+/// MAP-1, RED-5: argument positions belong to a single call.
+#[test]
+fn only_a_root_mapping_takes_held_inputs() {
+    let given = [(1, "outer".to_owned())];
+    let held = HeldInputs {
+        given: &given,
+        ..HeldInputs::default()
+    };
+    let mut printer = Printer::new(Vec::new(), held);
+    assert_eq!(printer.mapping_inputs().given, given);
+    // The enclosing call has been taken from its slot for printing.
+    printer.steps.push(None);
+    assert!(printer.mapping_inputs().given.is_empty());
 }
