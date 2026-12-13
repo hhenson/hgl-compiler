@@ -33,6 +33,8 @@ pub(super) type InstanceArguments = Rc<[(Location, Argument)]>;
 /// Inputs supplied when a read needs an instance or a restricted result view.
 #[derive(Clone, Default)]
 pub(super) struct InstanceInputs<'a> {
+    /// GEN-13: types of unmarked generic value arguments supplied by the call.
+    pub(super) generic_value_types: &'a [(usize, crate::types::Type)],
     /// What the instance supplies for the declaration's generic parameters.
     pub(super) arguments: Option<InstanceArguments>,
     /// Locations where a written generic takes a type the instance has no result for (GEN-1).

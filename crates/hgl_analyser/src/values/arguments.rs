@@ -336,6 +336,15 @@ impl<'a> Typer<'a> {
             declaration,
             arguments,
             infer_types: inferring,
+            generic_value_types: match &ty {
+                Type::Named { arguments, .. } => super::requirements::inherited_value_types(
+                    program,
+                    (module, declaration),
+                    arguments,
+                    value_types.to_vec(),
+                ),
+                _ => Vec::new(),
+            },
         };
         (kind, ty)
     }

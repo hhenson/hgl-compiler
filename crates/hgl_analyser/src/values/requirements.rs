@@ -235,8 +235,13 @@ impl<'a> Typer<'a> {
                 else {
                     return None;
                 };
-                let ty =
-                    instance_value_type(self.env.program, &self.env.signature.generics, &map, *at)?;
+                let ty = instance_value_type(
+                    self.env.program,
+                    &self.env.signature.generics,
+                    &map,
+                    self.env.inputs.generic_value_types,
+                    *at,
+                )?;
                 Some((index, ty))
             })
             .collect()
@@ -257,6 +262,7 @@ impl<'a> Typer<'a> {
             self.env.program,
             &self.env.signature.generics,
             &map,
+            self.env.inputs.generic_value_types,
             arguments,
         )
     }
@@ -744,6 +750,12 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         value_types: &[(usize, Type)],
     ) -> bool {
+        if let Some(report) =
+            forwarded_type_mismatch(self.env.program, callee, at, generics, value_types)
+        {
+            self.results.diagnostics.emit(report);
+            return true;
+        }
         // GEN-16: a `requires` that names no operator requirement begins
         // no whole test of its own, so a repeat an earlier test met must
         // not name its cycle here: the records of a whole test belong to
@@ -781,6 +793,16 @@ impl<'a> Typer<'a> {
         let function =
             program.modules[callee.0].declarations[callee.1].kind != DeclarationKind::Struct;
         match held {
+            Some(true)
+                if function && forwards_to_declared_slot(program, callee, generics, &own) =>
+            {
+                return self.check_stated_requirements(
+                    at,
+                    callee,
+                    (generics, &[]),
+                    (&condition, false),
+                );
+            }
             Some(false) => {
                 let mut report = unmet(program, callee, at, &condition);
                 // GEN-16: the test that began at this call's requirement
@@ -796,7 +818,12 @@ impl<'a> Typer<'a> {
             // generic arguments a call of it gives" (hhenson/hgl_spec#144:
             // so is a call in it of another generic function).
             None if function && (passes_on(generics, &own) || reflects(generics, &own)) => {
-                return self.check_stated_requirements(at, callee, (generics, &[]), &condition);
+                return self.check_stated_requirements(
+                    at,
+                    callee,
+                    (generics, &[]),
+                    (&condition, true),
+                );
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
             // is not told, and the call is not taken to hold. A struct
@@ -839,6 +866,12 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         value_types: &[(usize, Type)],
     ) -> bool {
+        if let Some(report) =
+            forwarded_type_mismatch(self.env.program, callee, at, generics, value_types)
+        {
+            self.results.diagnostics.emit(report);
+            return true;
+        }
         if type_packs.iter().any(|pack| {
             pack.forwarded_from.is_some_and(|source| {
                 !pack
@@ -882,6 +915,14 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let own: Vec<_> = self.env.generic_locations();
         let report = match held {
+            Some(true) if forwards_to_declared_slot(program, callee, generics, &own) => {
+                return self.check_stated_requirements(
+                    at,
+                    callee,
+                    (generics, type_packs),
+                    (&condition, false),
+                );
+            }
             Some(true) => return true,
             Some(false) => unmet(program, callee, at, &condition),
             None if passes_on(generics, &own)
@@ -892,7 +933,7 @@ impl<'a> Typer<'a> {
                     at,
                     callee,
                     (generics, type_packs),
-                    &condition,
+                    (&condition, true),
                 );
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
@@ -1010,7 +1051,7 @@ impl<'a> Typer<'a> {
         at: Location,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        condition: &SourceUse,
+        (condition, check_condition): (&SourceUse, bool),
     ) -> bool {
         let program = self.env.program;
         let own: Vec<Location> = self.env.generic_locations();
@@ -1027,6 +1068,7 @@ impl<'a> Typer<'a> {
             .copied()
             .filter(|at| passes_value_on(generics, *at))
             .collect();
+        let forwarded: Vec<_> = generics.iter().filter_map(forwarded_parameter).collect();
         let dependencies = self.stated_member_dependencies(&evidence_types, &values);
         let reflected = evidence_types.iter().any(|ty| {
             ty.any_part(
@@ -1039,10 +1081,13 @@ impl<'a> Typer<'a> {
             .copied()
             .filter(|parameter| {
                 passes_on(generics, &[*parameter]) || packs_pass_on(type_packs, &[*parameter])
+                    || self.env.signature.generics.iter().any(|generic| {
+                        forwarded.contains(&generic.at)
+                            && matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &[*parameter]))
+                    })
             })
             .collect();
         let branches = self.call_domains();
-        let forwarded: Vec<_> = generics.iter().filter_map(forwarded_parameter).collect();
         let mut trials = Vec::new();
         for domains in &branches {
             let choices = domains.call_choices(&relevant, &dependencies, &forwarded);
@@ -1090,8 +1135,8 @@ impl<'a> Typer<'a> {
                 .chain(&combination)
                 .map(|(at, argument)| (*at, argument))
                 .collect();
-            // GEN-13: a known value retains the type of its generic slot,
-            // including a contextual nullable or collection type.
+            // GEN-13: the declared source slot narrows explicit bounds
+            // even when this trial supplies no value.
             if value_types.iter().any(|(at, trial_type)| {
                 let actual = given
                     .iter()
@@ -1104,9 +1149,9 @@ impl<'a> Typer<'a> {
                     .generics
                     .iter()
                     .find(|generic| generic.at == *at)
-                    .zip(actual)
-                    .and_then(|(generic, value)| {
-                        value_argument_type(program, generic, value, &given)
+                    .and_then(|generic| {
+                        declared_value_type(program, generic, &given)
+                            .or_else(|| value_argument_type(program, generic, actual?, &given))
                     })
                     .is_some_and(|actual| same_type(&actual, trial_type) == Some(false))
             }) {
@@ -1157,6 +1202,7 @@ impl<'a> Typer<'a> {
             let made = Made {
                 callee,
                 generics: generics.to_vec(),
+                generic_value_types: Vec::new(),
                 type_packs: type_packs.to_vec(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
@@ -1225,6 +1271,9 @@ impl<'a> Typer<'a> {
                     &callee_value_types,
                 ) {
                     return Some(Err(report));
+                }
+                if !check_condition {
+                    return None;
                 }
                 let symbolic_member = members
                     .iter()
@@ -1333,6 +1382,14 @@ impl<'a> Typer<'a> {
     /// Positive equality and membership constrain a GEN-17 member's
     /// type. An `each` over the same pack's keys constrains every member.
     fn stated_pack_members(&self) -> Vec<StatedPackMember> {
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return Vec::new();
+        };
+        self.stated_pack_members_under(&condition)
+    }
+
+    /// Read reflected bounds in the current GEN-7c branch.
+    fn stated_pack_members_under(&self, condition: &SourceUse) -> Vec<StatedPackMember> {
         if !self
             .env
             .signature
@@ -1342,12 +1399,9 @@ impl<'a> Typer<'a> {
         {
             return Vec::new();
         }
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
-            return Vec::new();
-        };
         let mut terms = Vec::new();
         conjoined_terms(
-            &condition,
+            condition,
             &|kind| kind.relation() || kind.quantifier() == Some(CollectionMode::All),
             &mut terms,
         );
@@ -1558,7 +1612,7 @@ impl<'a> Typer<'a> {
         (values, value_types): (&[Location], &[(Location, &Type)]),
         domains: &FiniteDomains,
     ) -> Option<Vec<MemberChoices>> {
-        let mut bounds = self.stated_pack_members();
+        let mut bounds = domains.pack_members.clone();
         domains.add_member_bounds(&mut bounds, given, relevant, value_types)?;
         if bounds.is_empty() {
             return Some(Vec::new());
@@ -1996,6 +2050,14 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         value_types: &[(usize, Type)],
     ) {
+        if let Some(report) =
+            forwarded_type_mismatch(self.env.program, callee, at, generics, value_types)
+        {
+            self.results
+                .diagnostics
+                .emit(report.with_related(made, "the generic application is here"));
+            return;
+        }
         let past_requiring = self.solver.past_requiring();
         let cycles_before = self.solver.cycles();
         let Some((condition, held, unvalued)) = self.requires_for_trial(
@@ -2855,12 +2917,14 @@ fn required_calls(node: &SourceUse, calls: &mut Vec<SourceUse>) {
 type MemberChoices = ((Location, Constant), Vec<Type>);
 
 /// A reflected member type stated by a positive requirement (GEN-17).
+#[derive(Clone)]
 struct StatedPackMember {
     pack: Location,
     key: StatedPackKey,
     types: StatedMemberTypes,
 }
 
+#[derive(Clone)]
 enum StatedMemberTypes {
     Equal(Type),
     Alternatives(Vec<Type>),
@@ -2876,6 +2940,7 @@ impl StatedMemberTypes {
 }
 
 /// One declared key, or the key parameter of a universal requirement.
+#[derive(Clone)]
 enum StatedPackKey {
     One(Constant),
     Every(Location),
@@ -3043,6 +3108,7 @@ fn result_sets(
 pub(super) struct Made {
     callee: (usize, usize),
     generics: Vec<Argument>,
+    generic_value_types: Vec<(usize, Type)>,
     type_packs: Vec<hir::TypePackArgument>,
     constants: ConstArguments,
     /// What answers each requirement the callee states at this call
@@ -3814,6 +3880,7 @@ pub(super) fn instances_hold(
                 .map(|call| Resolved {
                     callee: call.callee,
                     generics: call.generics,
+                    generic_value_types: call.generic_value_types,
                     type_packs: call.type_packs,
                     constants: call.constants,
                     forwarded: false,
@@ -3920,9 +3987,19 @@ pub(super) fn instances_hold(
                     pack.place_types(|ty| placed(substitute_within(ty, &map), &declared));
                     enclosing_packs.place_forwarded(pack);
                 }
+                // GEN-13: preserve the source type of this application's
+                // own arguments before their bindings are substituted.
+                let generic_value_types = types_of_forwarded_values(
+                    program,
+                    generic_parameters(program, made.callee),
+                    &map,
+                    &made.generic_value_types,
+                    &call.generics,
+                );
                 calls.push(Resolved {
                     callee,
                     generics,
+                    generic_value_types,
                     type_packs,
                     constants: call.constants.clone(),
                     forwarded,
@@ -4053,6 +4130,7 @@ pub(super) fn instances_hold(
                             calls.push(Resolved {
                                 callee: (module, declaration),
                                 generics,
+                                generic_value_types: Vec::new(),
                                 type_packs,
                                 constants,
                                 forwarded: false,
@@ -4070,55 +4148,13 @@ pub(super) fn instances_hold(
                 }
             }
             let mut link = None;
-            for Resolved {
-                callee,
-                generics,
-                type_packs,
-                constants,
-                forwarded,
-                answers,
-                test_candidates,
-                at,
-                via,
-            } in calls
-            {
-                // GEN-13: an argument past the bound on how long or how
-                // deep it grows makes no instance.
-                if bounded_instance_key(callee, &generics, &type_packs, &answers).is_none() {
+            for mut call in calls {
+                if call.outgrown() {
                     exhausted = true;
                     break;
                 }
-                // Traversal budgets leave an input unread. A concrete text
-                // that outgrows its argument budget exhausts this walk.
-                if constants.outgrown {
-                    exhausted = true;
-                    break;
-                }
-                let parts = (&generics[..], &type_packs[..], &answers[..]);
-                let key = resolved_key(program, callee, parts, &constants, test_candidates);
-                // GEN-7: a call of a function or a candidate in a generic
-                // body was judged where the body is declared, under what
-                // it states. Struct applications and forwarded parameter
-                // packs are told here, where their arguments are known.
-                let applied = program.modules[callee.0].declarations[callee.1].kind
-                    == DeclarationKind::Struct;
-                if forwarded || applied && required(program, callee).is_some() {
-                    let value_types = match unit.details.get(made.callee.1) {
-                        Some(Detail::Callable(signature)) if applied => inner
-                            .iter()
-                            .find(|call| call.callee == callee && call.at == at)
-                            .map(|call| {
-                                types_of_forwarded_values(
-                                    program,
-                                    &signature.generics,
-                                    &map,
-                                    &call.generics,
-                                )
-                            })
-                            .unwrap_or_default(),
-                        _ => Vec::new(),
-                    };
-                    let (module, declaration) = callee;
+                if call.checks_instance_requirements(program) {
+                    let (module, declaration) = call.callee;
                     let unit = &program.modules[module];
                     let (written, arguments) = &tables[module];
                     let sink = std::cell::RefCell::new(Vec::new());
@@ -4130,24 +4166,31 @@ pub(super) fn instances_hold(
                     // TST-1: a struct's requires sees the making call's candidates.
                     let item = &unit.declarations[declaration];
                     let env = super::Env::new(program, unit, item, &empty, found)
-                        .with_test_candidates(test_candidates);
+                        .with_test_candidates(call.test_candidates);
                     let mut typer = Typer::from_env(env, found.selecting, diagnostics);
-                    let before = typer.results.diagnostics.len();
-                    for &root in &from {
-                        if forwarded {
-                            let reported = typer.results.diagnostics.len();
-                            typer.check_forwarded_packs(root, callee, &generics, &type_packs);
-                            if typer.results.diagnostics.len() == reported {
-                                typer.pack_requires_met(root, callee, &generics, &type_packs);
-                            }
-                        } else {
-                            typer.instance_met((root, at), callee, &generics, &value_types);
-                        }
-                    }
-                    if forwarded && typer.results.diagnostics.len() != before {
+                    if !call.check_requirements(&mut typer, &from) {
                         continue;
                     }
                 }
+                call.generic_value_types = inherited_value_types(
+                    program,
+                    call.callee,
+                    &call.generics,
+                    call.generic_value_types,
+                );
+                let key = call.key(program);
+                let Resolved {
+                    callee,
+                    generics,
+                    generic_value_types,
+                    type_packs,
+                    constants,
+                    answers,
+                    test_candidates,
+                    at,
+                    via,
+                    ..
+                } = call;
                 let child_calls = untold(&told, &key, &making);
                 if checks_instance(callee, &generics, test_candidates)
                     && !child_calls.is_empty()
@@ -4181,6 +4224,7 @@ pub(super) fn instances_hold(
                         Made {
                             callee,
                             generics,
+                            generic_value_types,
                             type_packs,
                             constants,
                             answers,
@@ -4692,25 +4736,6 @@ fn read_instance(
     Some(instance)
 }
 
-/// The key of the instance a call an instance makes asks for: what it
-/// calls, its generic arguments, packs and answers, its const inputs
-/// and whose test candidates it sees.
-fn resolved_key(
-    program: &Program,
-    callee: (usize, usize),
-    (generics, type_packs, answers): (&[Argument], &[hir::TypePackArgument], &[hir::Answer]),
-    constants: &ConstArguments,
-    test_candidates: Option<crate::TestCandidateScope>,
-) -> InstanceKey {
-    let inputs = crate::InstanceInputs {
-        type_packs,
-        constants: &constants.values,
-        test_candidates,
-        ..crate::InstanceInputs::default()
-    };
-    program.instance_key(callee, generics, answers, inputs)
-}
-
 /// GEN-7: whether the admission of `declaration` left a use to each
 /// of its instances ([`Program::defer_to_instances`]): each instance
 /// reads it, and reports what it finds at the call that makes it.
@@ -4735,6 +4760,7 @@ fn made_inputs(made: &Made) -> crate::InstanceInputs<'_> {
     crate::InstanceInputs {
         type_packs: &made.type_packs,
         constants: &made.constants.values,
+        generic_value_types: &made.generic_value_types,
         test_candidates: made.test_candidates,
         ..crate::InstanceInputs::default()
     }
@@ -4746,6 +4772,7 @@ pub(crate) fn bounded_instance_key(
     generics: &[Argument],
     type_packs: &[hir::TypePackArgument],
     answers: &[hir::Answer],
+    generic_value_types: &[(usize, Type)],
 ) -> Option<String> {
     if generics
         .iter()
@@ -4754,10 +4781,22 @@ pub(crate) fn bounded_instance_key(
             .iter()
             .flat_map(hir::TypePackArgument::types_with_prefix)
             .any(|ty| nesting(ty) > NESTING)
+        || generic_value_types
+            .iter()
+            .any(|(_, ty)| nesting(ty) > NESTING)
     {
         return None;
     }
-    let key = generic_instance_key(callee, generics, type_packs, answers);
+    let mut key = generic_instance_key(callee, generics, type_packs, answers);
+    if !generic_value_types.is_empty() {
+        key.push_str(&format!(
+            "{:?}",
+            generic_value_types
+                .iter()
+                .map(|(slot, ty)| (slot, by_value(ty)))
+                .collect::<Vec<_>>()
+        ));
+    }
     (key.len() <= ARGUMENTS).then_some(key)
 }
 
@@ -4803,6 +4842,7 @@ fn generic_instance_key(
 struct Resolved {
     callee: (usize, usize),
     generics: Vec<Argument>,
+    generic_value_types: Vec<(usize, Type)>,
     type_packs: Vec<hir::TypePackArgument>,
     constants: ConstArguments,
     forwarded: bool,
@@ -4810,6 +4850,74 @@ struct Resolved {
     test_candidates: Option<crate::TestCandidateScope>,
     at: Location,
     via: Option<Rc<MakingPath>>,
+}
+
+impl Resolved {
+    /// GEN-13: stop following a call whose arguments exceed the walk's bounds.
+    fn outgrown(&self) -> bool {
+        self.constants.outgrown
+            || bounded_instance_key(
+                self.callee,
+                &self.generics,
+                &self.type_packs,
+                &self.answers,
+                &self.generic_value_types,
+            )
+            .is_none()
+    }
+
+    /// GEN-7: struct applications and forwarded packs are checked when
+    /// the instance supplies their arguments.
+    fn checks_instance_requirements(&self, program: &Program) -> bool {
+        let (module, declaration) = self.callee;
+        self.forwarded
+            || program.modules[module].declarations[declaration].kind == DeclarationKind::Struct
+                && (!self.generic_value_types.is_empty()
+                    || required(program, self.callee).is_some())
+    }
+
+    /// Check the concrete arguments at each call that asks for this instance.
+    fn check_requirements(&self, typer: &mut Typer<'_>, roots: &[Location]) -> bool {
+        let before = typer.results.diagnostics.len();
+        for &root in roots {
+            if self.forwarded {
+                let reported = typer.results.diagnostics.len();
+                typer.check_forwarded_packs(root, self.callee, &self.generics, &self.type_packs);
+                if typer.results.diagnostics.len() == reported {
+                    typer.pack_requires_met_with_types(
+                        root,
+                        self.callee,
+                        (&self.generics, &self.type_packs),
+                        &self.generic_value_types,
+                    );
+                }
+            } else {
+                typer.instance_met(
+                    (root, self.at),
+                    self.callee,
+                    &self.generics,
+                    &self.generic_value_types,
+                );
+            }
+        }
+        !self.forwarded || typer.results.diagnostics.len() == before
+    }
+
+    /// GEN-2: identify the requested instance by its resolved inputs.
+    fn key(&self, program: &Program) -> InstanceKey {
+        program.instance_key(
+            self.callee,
+            &self.generics,
+            &self.answers,
+            crate::InstanceInputs {
+                type_packs: &self.type_packs,
+                constants: &self.constants.values,
+                generic_value_types: &self.generic_value_types,
+                test_candidates: self.test_candidates,
+                ..crate::InstanceInputs::default()
+            },
+        )
+    }
 }
 
 /// The constants in `argument`, a generic argument a call in a generic
@@ -5011,6 +5119,7 @@ fn applied_in(
             made.push(Made {
                 callee,
                 generics,
+                generic_value_types: Vec::new(),
                 type_packs: Vec::new(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
@@ -5032,6 +5141,25 @@ fn forwarded_parameter(argument: &Argument) -> Option<Location> {
         }) => Some(*at),
         _ => None,
     }
+}
+
+/// EXPR-5: a true condition still leaves each forwarded value held to
+/// the receiving slot for every type the caller admits.
+fn forwards_to_declared_slot(
+    program: &Program,
+    callee: (usize, usize),
+    generics: &[Argument],
+    own: &[Location],
+) -> bool {
+    required(program, callee).is_some_and(|(parameters, _)| {
+        parameters
+            .iter()
+            .zip(generics)
+            .any(|(parameter, argument)| {
+                matches!(&parameter.kind, GenericKind::Value(ty) if *ty != Type::Unknown)
+                    && forwarded_parameter(argument).is_some_and(|at| own.contains(&at))
+            })
+    })
 }
 
 /// A key supplied as a value argument can constrain that argument's own trials.
@@ -5507,6 +5635,7 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
         ExprKind::Construct {
             module,
             declaration,
+            generic_value_types,
             ..
         } if let Type::Named { arguments, .. } = &expression.ty
             && !arguments.is_empty() =>
@@ -5514,6 +5643,7 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
             made.push(Made {
                 callee: (*module, *declaration),
                 generics: arguments.clone(),
+                generic_value_types: generic_value_types.clone(),
                 type_packs: Vec::new(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
@@ -5560,6 +5690,7 @@ fn make_call(callee: &Callee, at: Location, constants: ConstArguments, made: &mu
             made.push(Made {
                 callee: (*module, *declaration),
                 generics: generics.clone(),
+                generic_value_types: callee.generic_value_types().to_vec(),
                 type_packs: type_packs.clone(),
                 constants,
                 answers: requirements.clone(),
@@ -5574,6 +5705,7 @@ fn make_call(callee: &Callee, at: Location, constants: ConstArguments, made: &mu
         Callee::Required { requirement, .. } => made.push(Made {
             callee: (usize::MAX, usize::MAX),
             generics: Vec::new(),
+            generic_value_types: Vec::new(),
             type_packs: Vec::new(),
             constants: ConstArguments::default(),
             answers: Vec::new(),
@@ -6082,13 +6214,23 @@ fn required(
     (module, declaration): (usize, usize),
 ) -> Option<(&[GenericParameter], SourceUse)> {
     let declared_in = &program.modules[module];
-    let parameters: &[GenericParameter] = match declared_in.details.get(declaration)? {
-        Detail::Callable(signature) => &signature.generics,
-        Detail::Struct(read) => &read.generics,
-        _ => return None,
-    };
     let declared = &declared_in.declarations[declaration];
-    Some((parameters, declared.written_condition(program)?))
+    Some((
+        generic_parameters(program, (module, declaration)),
+        declared.written_condition(program)?,
+    ))
+}
+
+/// GEN-13: both functions and structs can declare generic value slots.
+fn generic_parameters(
+    program: &Program,
+    (module, declaration): (usize, usize),
+) -> &[GenericParameter] {
+    match program.modules[module].details.get(declaration) {
+        Some(Detail::Callable(signature)) => &signature.generics,
+        Some(Detail::Struct(read)) => &read.generics,
+        _ => &[],
+    }
 }
 
 /// An option of a candidate, by its name, with its type and the value a
@@ -6609,19 +6751,28 @@ fn instance_value_type(
     program: &Program,
     parameters: &[GenericParameter],
     map: &[(Location, &Argument)],
+    inherited: &[(usize, Type)],
     at: Location,
 ) -> Option<Type> {
-    let parameter = parameters.iter().find(|parameter| parameter.at == at)?;
+    let (slot, parameter) = parameters
+        .iter()
+        .enumerate()
+        .find(|(_, parameter)| parameter.at == at)?;
     map.iter().find(|(parameter, argument)| {
         *parameter == at && matches!(argument, Argument::Constant(_))
     })?;
-    declared_value_type(program, parameter, map)
+    declared_value_type(program, parameter, map).or_else(|| {
+        inherited
+            .iter()
+            .find_map(|(index, ty)| (*index == slot).then(|| ty.clone()))
+    })
 }
 
 fn types_of_forwarded_values(
     program: &Program,
     parameters: &[GenericParameter],
     map: &[(Location, &Argument)],
+    inherited: &[(usize, Type)],
     arguments: &[Argument],
 ) -> Vec<(usize, Type)> {
     arguments
@@ -6629,9 +6780,51 @@ fn types_of_forwarded_values(
         .enumerate()
         .filter_map(|(slot, arg)| {
             let at = forwarded_parameter(arg)?;
-            Some((slot, instance_value_type(program, parameters, map, at)?))
+            Some((
+                slot,
+                instance_value_type(program, parameters, map, inherited, at)?,
+            ))
         })
         .collect()
+}
+
+/// GEN-13: read each concretely supplied generic value's type before
+/// placing its argument into a call of a different declaration.
+pub(crate) fn placed_value_types(
+    program: &Program,
+    owner: (usize, usize),
+    bindings: &[(Location, &Argument)],
+    inherited: &[(usize, Type)],
+    arguments: &[Argument],
+) -> Vec<(usize, Type)> {
+    types_of_forwarded_values(
+        program,
+        generic_parameters(program, owner),
+        bindings,
+        inherited,
+        arguments,
+    )
+}
+
+/// GEN-13: carry only the evidence that an unmarked receiver cannot
+/// already read from the value. Canonicalize the order for instance keys.
+pub(crate) fn inherited_value_types(
+    program: &Program,
+    callee: (usize, usize),
+    arguments: &[Argument],
+    mut types: Vec<(usize, Type)>,
+) -> Vec<(usize, Type)> {
+    let parameters = generic_parameters(program, callee);
+    types.retain(|(slot, ty)| {
+        parameters
+            .get(*slot)
+            .is_some_and(|parameter| matches!(parameter.kind, GenericKind::Value(Type::Unknown)))
+            && matches!(arguments.get(*slot), Some(Argument::Constant(constant)) if
+                crate::constant::ordinary_type(program, &constant.value)
+                    .is_none_or(|ordinary| same_type(&ordinary, ty) != Some(true)))
+    });
+    types.sort_unstable_by_key(|(slot, _)| *slot);
+    types
 }
 
 /// GEN-7c and EXPR-5: report a forwarded value type that cannot give a
@@ -6646,7 +6839,7 @@ fn forwarded_type_mismatch(
     if value_types.is_empty() {
         return None;
     }
-    let (parameters, _) = required(program, callee)?;
+    let parameters = generic_parameters(program, callee);
     let given: Vec<_> = parameters
         .iter()
         .map(|parameter| parameter.at)
@@ -6658,8 +6851,15 @@ fn forwarded_type_mismatch(
         let Argument::Constant(constant) = generics.get(*slot)? else {
             return None;
         };
-        let read = crate::constant::Typed::of(constant.value.clone(), Some(ty.clone()));
-        let fault = crate::constant::fit(read, Some(&expected), program).err()?;
+        let mismatch = !forwarded_identity(ty, &expected)
+            || (!resolved_default_constant(&constant.value)
+                && super::fit::unsized_at_sized_pattern(&expected, ty));
+        let fault = if mismatch {
+            crate::constant::Fault::Mismatch(Some(Box::new(ty.clone())))
+        } else {
+            let read = crate::constant::Typed::of(constant.value.clone(), Some(ty.clone()));
+            crate::constant::fit(read, Some(&expected), program).err()?
+        };
         let name = &program.modules[callee.0].declarations[callee.1].name;
         fault.report(
             at,
@@ -6667,6 +6867,19 @@ fn forwarded_type_mismatch(
             &expected,
         )
     })
+}
+
+/// TYPE-3: contextual fitting does not change a generic struct's
+/// identity, including inside a nullable, list or tuple.
+fn forwarded_identity(actual: &Type, expected: &Type) -> bool {
+    match (actual, expected) {
+        (Type::Nullable(actual), Type::Nullable(expected)) => forwarded_identity(actual, expected),
+        (actual, Type::Nullable(expected)) => forwarded_identity(actual, expected),
+        (Type::List { element: a, .. }, Type::List { element: b, .. }) => forwarded_identity(a, b),
+        (Type::Tuple(a), Type::Tuple(b)) => a.iter().zip(b).all(|(a, b)| forwarded_identity(a, b)),
+        (Type::Named { .. }, Type::Named { .. }) => same_type(actual, expected) == Some(true),
+        _ => true,
+    }
 }
 
 /// GEN-13: a value parameter's type can be known before its value.

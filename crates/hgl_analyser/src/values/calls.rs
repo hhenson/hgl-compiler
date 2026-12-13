@@ -1062,6 +1062,7 @@ impl<'a> Typer<'a> {
             module,
             declaration,
             generics: Vec::new(),
+            generic_value_types: Vec::new(),
             type_packs: Vec::new(),
             requirements: Vec::new(),
             defer_pack_members: false,
@@ -1714,6 +1715,7 @@ impl<'a> Typer<'a> {
                 module,
                 declaration,
                 generics: Vec::new(),
+                generic_value_types: Vec::new(),
                 type_packs: Vec::new(),
                 requirements,
                 defer_pack_members: false,
@@ -2043,6 +2045,7 @@ impl<'a> Typer<'a> {
         // resolved, including the separate sequence in each type pack.
         // Not where something else was reported of the call (ERR-9).
         let mut defer_pack_members = false;
+        let value_types = self.forwarded_instance_types(list, &values);
         if judged
             && unresolved.is_empty()
             && type_packs.iter().all(|pack| !pack.infer_from_arguments)
@@ -2063,7 +2066,6 @@ impl<'a> Typer<'a> {
             ) {
                 // GEN-18 handled the condition with its function identity.
             } else {
-                let value_types = self.forwarded_instance_types(list, &values);
                 defer_pack_members = if first_pack.is_none() {
                     !self.requires_met_with_types(
                         at,
@@ -2091,6 +2093,12 @@ impl<'a> Typer<'a> {
         let callee = Callee::Function {
             module,
             declaration,
+            generic_value_types: super::requirements::inherited_value_types(
+                program,
+                (module, declaration),
+                &resolved,
+                value_types,
+            ),
             generics: resolved,
             type_packs,
             requirements,
@@ -2182,6 +2190,7 @@ impl<'a> Typer<'a> {
                     module,
                     declaration,
                     generics,
+                    generic_value_types,
                     type_packs,
                     requirements,
                     defer_pack_members,
@@ -2464,9 +2473,15 @@ impl<'a> Typer<'a> {
             {
                 self.pack_member_fault(call.at, &missing);
             } else if packs.is_empty() {
-                *defer_pack_members = !self.requires_met(call.at, callee, &resolved);
+                *defer_pack_members =
+                    !self.requires_met_with_types(call.at, callee, &resolved, generic_value_types);
             } else {
-                *defer_pack_members = !self.pack_requires_met(call.at, callee, &resolved, &packs);
+                *defer_pack_members = !self.pack_requires_met_with_types(
+                    call.at,
+                    callee,
+                    (&resolved, &packs),
+                    generic_value_types,
+                );
             }
         }
         if packs.is_empty() {

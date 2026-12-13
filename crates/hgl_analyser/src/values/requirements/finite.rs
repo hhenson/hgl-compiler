@@ -59,7 +59,10 @@ impl Typer<'_> {
     }
 
     fn domains_under(&self, condition: &SourceUse) -> FiniteDomains {
-        let mut domains = FiniteDomains::default();
+        let mut domains = FiniteDomains {
+            pack_members: self.stated_pack_members_under(condition),
+            ..FiniteDomains::default()
+        };
         let own: Vec<_> = self
             .env
             .signature
@@ -233,7 +236,7 @@ impl Typer<'_> {
         present: &[(Location, Constant)],
         own: &[Location],
     ) {
-        for member in self.stated_pack_members() {
+        for member in domains.pack_members.clone() {
             let StatedPackKey::Every(bound) = member.key else {
                 continue;
             };
@@ -408,6 +411,8 @@ type MemberTrial = Vec<((Location, Constant), Type)>;
 /// Absence of a finite bound differs from an empty intersection (GEN-3, GEN-7).
 #[derive(Default)]
 pub(in crate::values) struct FiniteDomains {
+    /// Reflected bounds stated in the same conjunctive branch as these domains.
+    pub(super) pack_members: Vec<StatedPackMember>,
     groups: Vec<FiniteDomain>,
     dependent: Vec<(FiniteSlot, Vec<TypeAlternative>)>,
 }
@@ -621,7 +626,10 @@ impl FiniteDomains {
             ),
             slot => slot.clone(),
         };
-        let mut projected = Self::default();
+        let mut projected = Self {
+            pack_members: self.pack_members.clone(),
+            ..Self::default()
+        };
         for domain in &self.groups {
             let mut slots = domain.slots.iter().map(&project);
             let Some(first) = slots.next() else { continue };

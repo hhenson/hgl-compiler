@@ -54,6 +54,8 @@ use crate::values::PackTypes;
 /// The compile-time call inputs that specialize a declaration (FN-17, FN-19).
 #[derive(Clone, Copy, Default)]
 pub struct InstanceInputs<'a> {
+    /// GEN-13: contextual types inherited by unmarked generic value arguments.
+    pub generic_value_types: &'a [(usize, Type)],
     /// Each function supplied at an original parameter slot.
     pub functions: &'a [(usize, Callee)],
     /// Generic type and reflected packs of the declaration.
@@ -72,6 +74,7 @@ struct InstanceArguments<'a> {
     program: &'a Program,
     declaration: (usize, usize),
     generics: &'a [Argument],
+    generic_value_types: &'a [(usize, Type)],
     types: &'a Map<'a>,
     packs: &'a PackTypes<'a>,
     type_packs: &'a [TypePackArgument],
@@ -275,6 +278,7 @@ impl Program {
             program: self,
             declaration: operator,
             generics,
+            generic_value_types: &[],
             types: &types,
             packs: &packs,
             type_packs,
@@ -377,6 +381,7 @@ impl Program {
             program: self,
             declaration: (module, declaration),
             generics,
+            generic_value_types: inputs.generic_value_types,
             types: &map,
             packs: &packs,
             type_packs: inputs.type_packs,
@@ -479,7 +484,7 @@ impl Program {
             destinations.settle(
                 self,
                 (module, declaration),
-                (&taken, &map, inputs.test_candidates),
+                (&taken, &map, inputs),
                 &mut body,
                 body_diagnostics,
                 &|expression| self.place(expression, &arguments, &functions),
@@ -1170,6 +1175,16 @@ fn place_callee(
             *argument = place(argument);
         }
     }
+    let forwarded_value_types = match callee {
+        Callee::Function { generics, .. } => crate::values::placed_value_types(
+            instance.program,
+            instance.declaration,
+            instance.types,
+            instance.generic_value_types,
+            generics,
+        ),
+        _ => Vec::new(),
+    };
     match callee {
         Callee::Function {
             generics,
@@ -1223,6 +1238,26 @@ fn place_callee(
         | Callee::DeferredValue
         | Callee::UnreadWithConnection
         | Callee::Unread => {}
+    }
+    if !forwarded_value_types.is_empty()
+        && let Callee::Function {
+            module,
+            declaration,
+            generics,
+            generic_value_types,
+            ..
+        } = callee
+    {
+        let mut value_types = std::mem::take(generic_value_types);
+        value_types
+            .retain(|(slot, _)| !forwarded_value_types.iter().any(|(other, _)| slot == other));
+        value_types.extend(forwarded_value_types);
+        *generic_value_types = crate::values::inherited_value_types(
+            instance.program,
+            (*module, *declaration),
+            generics,
+            value_types,
+        );
     }
 }
 

@@ -155,7 +155,9 @@ mod readings;
 mod requirement_solver;
 mod requirements;
 mod selection;
-pub(crate) use requirements::{bounded_instance_key, check_requirement_operands};
+pub(crate) use requirements::{
+    bounded_instance_key, check_requirement_operands, inherited_value_types, placed_value_types,
+};
 // The result forms, the parts of a result and of an error, and `capture` (ERR-2 to ERR-7).
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).
@@ -677,6 +679,7 @@ pub(crate) fn reread_instance_body(
     let env = Env {
         inputs: InstanceInputs {
             arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
+            generic_value_types: inputs.generic_value_types,
             absent_type_uses: Some(&projected.absent_type_uses),
             guarded_pack_faults: Some(&projected.guarded_pack_faults),
             const_inputs: &const_inputs,
