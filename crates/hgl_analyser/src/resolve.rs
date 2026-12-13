@@ -380,7 +380,7 @@ struct Within {
 }
 
 /// How a reference was written, where the rules of a name depend on it.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Named {
     /// A name in an expression.
     Expression,
@@ -399,6 +399,57 @@ enum Named {
     ConstraintValue,
     /// The name an `instantiate` item asks for.
     Instantiation,
+}
+
+/// GEN-3: a single reference can be a Boolean requirement at the
+/// clause root, in a conjunction or negation, or as a quantifier body.
+/// GEN-8 instantiation targets are read directly by `apply`.
+fn reference_class(body: &OwnerBody, term: TermId) -> Named {
+    use crate::body::walk::{self, Edge, Holder};
+    let at = Use {
+        term,
+        at: body.term_site(term),
+    };
+    if crate::read::type_position(body, at) {
+        return Named::Type { arguments: false };
+    }
+    let condition = match body.parents.holder(walk::outer_term(body, term)) {
+        Some((Holder::Root(Slot::Requires), _)) => true,
+        Some((
+            Holder::Term {
+                parent,
+                edge: Edge::Input(_),
+            },
+            _,
+        )) => matches!(
+            body.term(parent.term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(
+                    Predicate::And | Predicate::Or | Predicate::Not
+                )),
+                ..
+            }
+        ),
+        Some((
+            Holder::Term {
+                parent,
+                edge: Edge::Body,
+            },
+            _,
+        )) => matches!(
+            body.term(parent.term),
+            Term::Iterate {
+                collect: CollectionMode::All | CollectionMode::Any,
+                ..
+            }
+        ),
+        _ => false,
+    };
+    if condition {
+        Named::ConstraintValue
+    } else {
+        Named::Expression
+    }
 }
 
 /// How lookup treats a name after ordinary scope and prelude checks.
@@ -1189,15 +1240,20 @@ impl Resolver<'_> {
         let Term::Ref(NameKey::Lexical(path)) = body.term(term) else {
             return;
         };
-        let named = match self.term_form(term) {
-            WrittenForm::Name => Named::Expression,
-            WrittenForm::NamedType => Named::Type { arguments: false },
-            WrittenForm::ConstraintValue => Named::ConstraintValue,
-            WrittenForm::Instantiation => Named::Instantiation,
-            // A name made at a construct of its own is that construct's,
-            // which looks it up ([`Resolver::own_name`]).
-            _ => return,
-        };
+        let named = reference_class(body, term);
+        debug_assert_eq!(
+            Some(named),
+            match self.term_form(term) {
+                WrittenForm::Name => Some(Named::Expression),
+                WrittenForm::NamedType => Some(Named::Type { arguments: false }),
+                WrittenForm::ConstraintValue => Some(Named::ConstraintValue),
+                WrittenForm::Instantiation => Some(Named::Instantiation),
+                _ => None,
+            },
+            "{:?} {:?}",
+            self.term_form(term),
+            body.parents.holder(term)
+        );
         let key = self.term_key(term);
         self.name_use(WrittenName {
             named,
@@ -1292,10 +1348,21 @@ impl Resolver<'_> {
             }
             Head::Primitive(primitive) => match primitive {
                 Primitive::Specialize => {
-                    let named = match form {
-                        WrittenForm::NamedType => Named::Type { arguments: true },
-                        _ => Named::Reference,
+                    let named = if inputs
+                        .first()
+                        .is_some_and(|input| input.mode == crate::body::terms::ReadMode::Type)
+                    {
+                        Named::Type { arguments: true }
+                    } else {
+                        Named::Reference
                     };
+                    debug_assert_eq!(
+                        named,
+                        match form {
+                            WrittenForm::NamedType => Named::Type { arguments: true },
+                            _ => Named::Reference,
+                        }
+                    );
                     for input in inputs {
                         match input.role {
                             InputRole::Operand(Operand::Callee) => {
