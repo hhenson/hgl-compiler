@@ -232,10 +232,7 @@ impl Reader<'_> {
         }
         let list = generic_list(body, node);
         let name = self.name_of(node);
-        if let Some(reports) = name
-            .as_ref()
-            .and_then(|name| self.module.default_type_reports.get(&self.at(name.span)))
-        {
+        if let Some(reports) = self.program.default_type_reports_of(self.owner, node) {
             for report in reports {
                 if !self.diagnostics.as_slice().contains(report) {
                     self.diagnostics.emit(report.clone());
@@ -730,11 +727,10 @@ impl Reader<'_> {
                 && at_least > 0
                 && kind == WrittenForm::NamedType
                 && (self.text(argument) == "Type"
-                    || self.name_of(argument).is_some_and(|name| {
-                        self.module
-                            .contextual_type_reports
-                            .contains_key(&self.at(name.span))
-                    }))
+                    || self
+                        .program
+                        .contextual_type_reports_of(self.owner, argument)
+                        .is_some())
                 && let Some(kinds) = values_of.and_then(|id| self.kinds.get(&id))
             {
                 want = kinds
@@ -839,12 +835,9 @@ impl Reader<'_> {
             if defer_contextual
                 && kind == WrittenForm::NamedType
                 && !self.specialized(argument)
-                && let Some(name) = self.name_of(argument)
-                && let name_at = self.at(name.span)
                 && let Some(value_error) = self
-                    .module
-                    .contextual_type_reports
-                    .get(&name_at)
+                    .program
+                    .contextual_type_reports_of(self.owner, argument)
                     .and_then(|reports| {
                         reports
                             .iter()
@@ -859,7 +852,7 @@ impl Reader<'_> {
                 let reports = self.diagnostics.as_slice()[before..].to_vec();
                 self.diagnostics.truncate(before);
                 self.paired_default_names.insert(
-                    self.location(argument),
+                    self.program.body_tree.annotation_key(self.owner, argument),
                     crate::program::PairedDefaultName {
                         value_error,
                         type_errors: reports,
@@ -1126,9 +1119,9 @@ impl Reader<'_> {
         let contextual_type = &*name.text == "Type" && !self.qualified(node);
         let type_required = matches!(want, Kind::Type | Kind::Pack);
         let has_value_report = self
-            .module
-            .contextual_type_reports
-            .contains_key(&self.at(name.span));
+            .program
+            .contextual_type_reports_of(self.owner, node)
+            .is_some();
         if type_required && (contextual_type || has_value_report) {
             return None;
         }
@@ -1301,8 +1294,7 @@ impl Reader<'_> {
         // lookup failures cannot reject a valid descriptor argument there.
         // Keep ordinary UNIT/FN diagnostics when this path selects a value.
         if self.form(node) == WrittenForm::NamedType
-            && let Some(name) = self.name_of(node)
-            && let Some(reports) = self.module.contextual_type_reports.get(&self.at(name.span))
+            && let Some(reports) = self.program.contextual_type_reports_of(self.owner, node)
         {
             for report in reports {
                 if !self.diagnostics.as_slice().contains(report) {
@@ -1341,7 +1333,8 @@ impl Reader<'_> {
             Err(Fault::NotConstant)
                 if place.is_some() && self.may_read_field_name_at_call(node) =>
             {
-                self.field_name_arguments.insert(self.location(node));
+                self.field_name_arguments
+                    .insert(self.program.body_tree.annotation_key(self.owner, node));
                 ConstantValue::Unevaluated
             }
             Err(Fault::NotConstant) if place.is_some() => {
