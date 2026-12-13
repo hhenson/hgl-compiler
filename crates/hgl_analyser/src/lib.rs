@@ -692,6 +692,8 @@ fn analyse_store(
     error_codes::check(&mut program, diagnostics);
     let before_bodies = diagnostics.len();
     resolve::resolve(&mut program, store, diagnostics);
+    let selected = body::select(&mut program);
+    let store = &selected;
     forms::check(&program, store, diagnostics);
     phases::classify(&mut program, store);
     read::read(&mut program, diagnostics);

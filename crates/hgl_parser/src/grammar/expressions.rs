@@ -21,7 +21,7 @@ const COMPARISON: u8 = 4;
 ///
 /// EXPR-1 gives the order: `||`, `&&`, equality, comparison, additive,
 /// multiplicative. EXPR-11 puts `<=>` with the comparisons.
-fn binary_tier(kind: SyntaxKind) -> Option<u8> {
+pub(crate) fn binary_tier(kind: SyntaxKind) -> Option<u8> {
     Some(match kind {
         PipePipe => 1,
         AmpAmp => 2,
@@ -62,7 +62,7 @@ impl Parser<'_> {
     pub(crate) fn expression(&mut self) {
         let mark = self.mark();
         self.binary_expr(1);
-        if self.at(RangeUntil) && !self.nl() {
+        if self.comparison_end != Some(self.position) && self.at(RangeUntil) && !self.nl() {
             self.error(
                 "a range is only written as the iterable of a loop",
                 "EXPR-16",
@@ -113,7 +113,7 @@ impl Parser<'_> {
 
     /// Continue an expression from its already-read left operand.
     fn binary_tail(&mut self, mark: Mark, lowest: u8, mut bare_fn: bool, membership: bool) -> bool {
-        loop {
+        while self.comparison_end != Some(self.position) {
             let operator = self.current();
             let Some(tier) = binary_tier(operator) else {
                 break;
@@ -160,7 +160,7 @@ impl Parser<'_> {
         }
         let mark = self.mark();
         let bare_fn = self.binary_expr(ADDITIVE);
-        if self.at(RangeUntil) && !self.nl() {
+        if self.comparison_end != Some(self.position) && self.at(RangeUntil) && !self.nl() {
             if bare_fn {
                 self.error(BARE_FN, "FN-10", None);
             }
@@ -365,7 +365,7 @@ impl Parser<'_> {
             // No operand, so nothing for a suffix to apply to.
             return false;
         }
-        loop {
+        while self.comparison_end != Some(self.position) {
             let kind = match self.current() {
                 // LEX-27: a call's `(` and an index's `[` touch what they
                 // apply to. On a later line they begin a statement of
@@ -718,7 +718,7 @@ impl Parser<'_> {
     /// * `a < b`: no `>` and `(` follow, so only the comparison reads.
     ///   `No`.
     /// * `a<b>(c)` and `f(a<b, c>(d))`: both read. `Both`, and the
-    ///   analyser confirms or re-reads.
+    ///   analyser selects one of the two trees.
     /// * `a < b > (c)`: the `(` stands apart from the `>`, so it is no
     ///   call's (LEX-27), and only the comparison reads. `No`.
     fn probe_constructor(&mut self) -> Verdict {
@@ -769,6 +769,7 @@ impl Parser<'_> {
         self.rollback(&snapshot);
         // The name itself is read as a plain name this time.
         self.no_generic_at = Some(start);
+        self.comparison_end = Some(end);
         for comma in &shape.commas {
             self.expression();
             if self.position != *comma || self.errors != errors {
@@ -778,9 +779,12 @@ impl Parser<'_> {
         }
         self.expression();
         // Errors past `end` are in what follows, under either reading.
-        let comparisons = self.position >= end && !self.errors_between(first_report, end);
+        let comparisons = self.position == end && !self.errors_between(first_report, end);
         match (attached, comparisons) {
-            (true, true) => Verdict::Both,
+            (true, true) => {
+                self.retain_comparison(&snapshot);
+                Verdict::Both
+            }
             (false, true) => Verdict::No,
             (_, false) => Verdict::Yes,
         }

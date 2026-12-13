@@ -2369,11 +2369,11 @@ const C: Type = type({query})
     }
 }
 
-/// TYPE-18, GEN-14, UNIT-13: the comparison reading of `C<b>(c)`
-/// depends on C's value. Querying C alone needs only its declared type.
+/// TYPE-18, GEN-14, UNIT-13: a cold comparison reads C's declared
+/// type as it does with spaces. OPS-2 still checks the second operator.
 #[test]
-fn cold_queries_keep_the_value_edge_of_an_undecided_head() {
-    for operand in ["C<b>(c)", "C"] {
+fn cold_queries_read_a_selected_comparison_without_a_value_dependency() {
+    for operand in ["C<b>(c)", "C < b > (c)", "C"] {
         let source = format!(
             r#"module m
 const b: i64 = 2
@@ -2386,15 +2386,9 @@ const T: Type = type({operand})
         if operand == "C" {
             assert!(checked.findings.is_empty(), "{}", checked.report);
         } else {
-            assert_eq!(
-                checked.summary(),
-                [
-                    "m.hgl:4:7 name/constant.cycle UNIT-13",
-                    "m.hgl:5:7 name/constant.cycle UNIT-13",
-                ],
-                "{}",
-                checked.report
-            );
+            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+            assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+            assert_eq!(checked.findings[0].primary, ">");
         }
     }
 }

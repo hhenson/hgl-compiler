@@ -285,7 +285,9 @@ impl<'a> Typer<'a> {
                 }
                 _ => self.typed_constructor(node, expected),
             },
-            // GEN-14: replay only the selected construction.
+            // GEN-14: comparisons and wider choices already dispatch
+            // through their selected operators and calls. A construction
+            // at the original run retains its application key.
             Term::Select { .. }
                 if !node.conditional()
                     && self.env.module.decided(node.owner, node.used) == Some(true) =>

@@ -956,6 +956,10 @@ fn a_generic_types_name_decides_an_undecided_constructor() {
         checked.summary(),
         [
             "m.hgl:5:27 type/argument.unexpected TYPE-5",
+            // EXPR-1: the second comparison takes the first one's bool.
+            "m.hgl:6:23 operator/operator.no_candidate OPS-2",
+            "m.hgl:7:17 type/type.mismatch GEN-13",
+            "m.hgl:7:24 operator/operator.no_candidate OPS-2",
             "m.hgl:8:16 name/name.unknown UNIT-10",
             "m.hgl:9:19 type/generic.invalid_application GEN-14",
         ]
@@ -1891,5 +1895,136 @@ test override {{ assert ordinary(9,(11,),12)==12 }}
             &[]
         };
         assert_eq!(codes, expected, "{entry}\n{}", checked.report);
+    }
+}
+
+/// GEN-14, EXPR-1, EXPR-2: the same tokens under both bindings. Print
+/// each typed call with its operands' exact source slices, outer first.
+#[test]
+fn angle_reading_goldens() {
+    use hgl_analyser::hir::{Callee, ExprKind, Node, walk_statement_nodes};
+    for (declarations, source, result, expected) in [
+        (
+            "const fn a<const B: i64, const C: i64>(v: i64) -> i64 => v\nconst fn f(v: i64) -> i64 => v",
+            "f(a<b,c>(d))",
+            "i64",
+            &["f(a<b,c>(d))", "a(d)"][..],
+        ),
+        (
+            "const a: i64 = 1\nconst fn f(l: bool, r: bool) -> bool => l && r",
+            "f(a<b,c>(d))",
+            "bool",
+            &["f(a<b, c>(d))", "lt_(a, b)", "gt_(c, d)"][..],
+        ),
+        (
+            "const fn a<const B: i64>(v: i64) -> i64 => v",
+            "x + a<b>(c) * y",
+            "i64",
+            &["add_(x, a<b>(c) * y)", "mul_(a<b>(c), y)", "a(c)"][..],
+        ),
+        (
+            "const a: i64 = 1\nimpl const fn gt_(lhs: bool, rhs: i64) -> bool => lhs",
+            "x + a<b>(c) * y",
+            "bool",
+            &[
+                "gt_(x + a<b, (c) * y)",
+                "lt_(x + a, b)",
+                "add_(x, a)",
+                "mul_(c, y)",
+            ][..],
+        ),
+    ] {
+        let checked = module(&format!(
+            "const b: i64 = 2\nconst c: i64 = 3\n{declarations}\nconst fn read(x: i64, y: i64, d: i64) -> {result} => {source}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let [decision] = checked.program.module("m").unwrap().decisions.as_slice() else {
+            panic!("one choice")
+        };
+        assert_eq!(decision.constructor, Some(result == "i64"));
+        let file = checked.sources.file(decision.at.file);
+        assert_eq!(
+            file.slice(decision.at.span),
+            if source.starts_with('f') {
+                "a<b,c>(d)"
+            } else {
+                "a<b>(c)"
+            }
+        );
+        let mut calls = Vec::new();
+        walk_statement_nodes(&common::body(&checked, "read").statements, &mut |node| {
+            let Node::Expression(expr) = node else { return };
+            let ExprKind::Call {
+                callee, arguments, ..
+            } = &expr.kind
+            else {
+                return;
+            };
+            let (Callee::Function {
+                module,
+                declaration,
+                ..
+            }
+            | Callee::Candidate {
+                module,
+                declaration,
+                ..
+            }) = callee
+            else {
+                panic!("concrete callee")
+            };
+            let name = &checked.program.modules[*module].declarations[*declaration].name;
+            let values = arguments
+                .iter()
+                .map(|arg| file.slice(arg.value.at.span))
+                .collect::<Vec<_>>()
+                .join(", ");
+            calls.push(format!("{name}({values})"));
+        });
+        assert_eq!(calls, expected, "{source}");
+    }
+}
+
+/// GEN-14: the losing arm contributes neither a lookup nor a type error.
+#[test]
+fn angle_reading_diagnostics() {
+    let checked =
+        module("const fn a<T>(v: T) -> T => v\nconst fn bad(x:i64) -> i64 => x + a<3>(x) * x\n");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:37 type/generic.argument_kind GEN-14"],
+        "{}",
+        checked.report
+    );
+    let checked = module(
+        "const fn f(l:bool,r:bool) -> bool => l && r\nconst fn bad(a:i64,c:i64,d:i64) -> bool => f(a<missing,c>(d))\n",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].primary, "missing");
+    assert_eq!(checked.findings[0].code, "name/name.unknown");
+}
+
+/// GEN-14, EXPR-2: shared nested choices resolve once. Two independent
+/// comma boundaries can also change the same call.
+#[test]
+fn angle_reading_nested_and_sibling_choices() {
+    for (call, count) in [
+        ("f(a<b,c>(id<1>(d)))", 2),
+        ("id<1>(f(a<b,c>(d)))", 2),
+        ("g(a<b,c>(d),a<b,c>(d))", 2),
+        ("(a<b,c>(d)) == (true, false)", 1),
+        ("(id<1>(d)) == d", 1),
+        ("h<1>(a<b,c>(d))", 2),
+        ("f(a<b,c>(d)) && f(a<b,c>(d))", 2),
+    ] {
+        let checked = module(&format!(
+            "const fn id<const N: i64,T>(value:T) -> T => value\nconst fn f(l:bool,r:bool) -> bool => l && r\nconst fn h<const N:i64>(p:bool,q:bool) -> bool => p && q\nconst fn g(p:bool,q:bool,r:bool,s:bool) -> bool => p && q && r && s\nconst fn read(a:i64,b:i64,c:i64,d:i64) -> bool => {call}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{call}\n{}", checked.report);
+        assert_eq!(
+            checked.program.module("m").unwrap().decisions.len(),
+            count,
+            "{call}"
+        );
     }
 }

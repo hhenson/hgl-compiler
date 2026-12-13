@@ -208,7 +208,7 @@ pub fn parse_sources(
                 limits,
                 diagnostics,
             );
-            ParsedFile::new(file, parse.syntax()).with_source(sources.file(file).clone())
+            ParsedFile::new(file, &parse).with_source(sources.file(file).clone())
         };
     for (name, bytes) in &inputs.files {
         let file = match replaced {

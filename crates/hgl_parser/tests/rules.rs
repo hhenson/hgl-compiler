@@ -3521,3 +3521,55 @@ fn an_errors_block_stands_among_declarations_not_in_a_test() {
     // It is not exported: `export` takes a declaration of a name.
     rejected(Entry::Declarations, "export errors { \"a.b\" }");
 }
+
+/// GEN-14, EXPR-1 and EXPR-2: the retained comparison must group just
+/// like a directly written comparison. Both forks keep the same bytes.
+#[test]
+fn comparison_forks_end_at_the_first_common_expression() {
+    use hgl_parser::{HasSpan, Limits, outline, parse};
+    let cases = [
+        ("f(a<b,c>(d))", "f(a < b,c > (d))"),
+        ("x + a<b>(c) * y", "x + a < b > (c) * y"),
+        ("-a<b>(c).v", "-a < b > (c).v"),
+        ("x <= a<b>(c)", "x <= a < b > (c)"),
+        ("(a<b,c>(d))", "(a < b,c > (d))"),
+        ("[x, a<b,c>(d), y]", "[x, a < b,c > (d), y]"),
+        ("f(x, -a<b,c>(d) + y, z)", "f(x, -a < b,c > (d) + y, z)"),
+        ("a<b>(c)[i]", "a < b > (c)[i]"),
+        ("lib::a<b>(c)", "lib::a < b > (c)"),
+    ];
+    for (written, spaced) in cases {
+        let mut sources = hgl_source::SourceMap::new();
+        let file = sources
+            .add(
+                "angles.hgl",
+                format!("let answer = flag && {written} == true\n"),
+            )
+            .unwrap();
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+        let parsed = parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::Statements,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let run = parsed
+            .syntax()
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::UndecidedConstructor)
+            .unwrap();
+        let fork = parsed.comparisons.fork(&run).unwrap();
+        assert_eq!(fork.constructor.text().to_string(), written);
+        assert_eq!(fork.comparison.text().to_string(), written);
+        assert_eq!(fork.comparison.span(), fork.constructor.span());
+        assert_eq!(
+            format!("ExprStmt[{}]", outline(&fork.comparison)),
+            statements(spaced),
+            "{written}"
+        );
+    }
+}

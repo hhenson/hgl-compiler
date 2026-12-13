@@ -77,6 +77,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             bindings: HashMap::new(),
             pack_key_loops: HashSet::new(),
             decided: HashMap::new(),
+            guards: HashSet::new(),
             contextual_type_reports: HashMap::new(),
             default_type_reports: HashMap::new(),
             hidden_callables: HashMap::new(),
@@ -298,6 +299,8 @@ struct Resolver<'a> {
     pack_key_loops: HashSet<Location>,
     /// What each undecided `<…>` run was decided to be, by its `Select`.
     decided: HashMap<TermKey, Option<bool>>,
+    /// GEN-14: references looked up to select an enclosing expression.
+    guards: HashSet<TermKey>,
     /// Value-only reports wait for the GEN-14 argument kind to be known.
     contextual_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
     default_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
@@ -1114,7 +1117,7 @@ impl Resolver<'_> {
         };
         match body.term(at.term) {
             Term::Atom(_) => {}
-            Term::Ref(_) => self.reference(at.term, parent, within),
+            Term::Ref(_) => self.reference(at, parent, within),
             Term::Apply { head, inputs } => self.apply(at.term, head, inputs, parent, within),
             Term::Region { .. } => {
                 if self.term_form(at.term) == WrittenForm::Block {
@@ -1154,13 +1157,25 @@ impl Resolver<'_> {
 
     /// A reference: looked up as how it was written says.
     #[inline(never)]
-    fn reference(&mut self, term: TermId, parent: Parent, within: Within) {
+    fn reference(&mut self, at: Use, parent: Parent, within: Within) {
+        let term = at.term;
+        if self.guards.contains(&self.term_key(term)) {
+            return;
+        }
         let store = self.store;
         let body = store.owner(self.owner());
         let Term::Ref(NameKey::Lexical(path)) = body.term(term) else {
             return;
         };
-        let named = match self.term_form(term) {
+        // GEN-14: a shared reference in the comparison subtree is a
+        // value name even when its first occurrence is a type operand.
+        let inner = crate::body::walk::ungrouped(body, at);
+        let form = if body.comparison_origin(inner.at) {
+            self.form(inner)
+        } else {
+            self.term_form(term)
+        };
+        let named = match form {
             WrittenForm::Name => Named::Expression,
             WrittenForm::NamedType => Named::Type { arguments: false },
             WrittenForm::ConstraintValue => Named::ConstraintValue,
@@ -1237,13 +1252,12 @@ impl Resolver<'_> {
                     WrittenForm::TypedConstructor => {
                         self.own_name(*callee, Named::Constructor, parent, within)
                     }
-                    WrittenForm::UndecidedConstructor => {
-                        // GEN-14: "directly following (LEX-27) a name
-                        // resolved to a generic type, function, or
-                        // operator in an expression, `<` opens generic
-                        // arguments rather than a comparison." The
-                        // selection records the decision.
-                        self.own_name(*callee, Named::Undecided, parent, within)
+                    // GEN-14: a list which requires labels may admit
+                    // only the constructor once the whole slot is known.
+                    WrittenForm::UndecidedConstructor
+                        if !self.guards.contains(&self.term_key(callee.term)) =>
+                    {
+                        self.own_name(*callee, Named::Undecided, parent, within);
                     }
                     // `delta<T>(…)`, `error(…)`, `str(v)` and the `arg_keys`
                     // of a pack-key membership name a form, and nothing
@@ -1524,7 +1538,7 @@ impl Resolver<'_> {
         if let Some(subject) = subject {
             self.walk(subject, Parent::Other, within);
         }
-        if self.term_form(term) == WrittenForm::UndecidedConstructor {
+        if matches!(arms.first().map(|arm| &arm.test), Some(Match::Static(_))) {
             self.undecided(term, arms, within);
             return;
         }
@@ -1544,20 +1558,11 @@ impl Resolver<'_> {
     fn undecided(&mut self, term: TermId, arms: &[crate::body::terms::Arm], within: Within) {
         let store = self.store;
         let body = store.owner(self.owner());
-        let Some(constructor) = arms
-            .iter()
-            .find(|arm| arm.test == Match::Static(StaticChoice::Constructor))
-        else {
+        let Match::Static(StaticChoice::Constructor(callee)) = arms[0].test else {
             return;
         };
-        let Term::Apply {
-            head: Head::Callable(callee),
-            inputs,
-        } = body.term(constructor.body.term)
-        else {
-            return;
-        };
-        let binding = self.own_name_binding(*callee, within);
+        let binding = self.own_name_binding(callee, within);
+        self.guards.insert(self.term_key(callee.term));
         // ERR-13 and TIME-9: a reserved call is still the form when
         // generic arguments are written. The typing pass reports those
         // arguments; the brackets do not become a comparison.
@@ -1576,15 +1581,14 @@ impl Resolver<'_> {
             binding
                 .map(|binding| self.is_generic_type(&binding) || self.is_generic_callable(&binding))
         };
-        let span = body.origin(body.term_site(term)).span;
         self.decisions.push(Decision {
-            at: Location::new(self.file_id, span),
+            at: Location::new(self.file_id, body.origin(arms[0].at).span),
             constructor,
         });
         self.decided.insert(self.term_key(term), constructor);
-        // The names inside are the same names under either reading, so
-        // they are resolved as they stand.
-        self.arguments(inputs, within);
+        if let Some(constructs) = constructor {
+            self.walk(arms[usize::from(!constructs)].body, Parent::Other, within);
+        }
     }
 
     /// The binding of an undecided run's name.

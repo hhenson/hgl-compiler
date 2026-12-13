@@ -177,6 +177,12 @@ pub(crate) struct OwnerBody {
     pub(crate) at: OriginId,
     /// The roots, in slot order (written order).
     pub(crate) roots: Vec<(Slot, Use)>,
+    /// Length of the lossless tree's written prefix in the origin table.
+    pub(super) primary: usize,
+    /// GEN-14: the written preorder of each alternate subtree by selection.
+    pub(super) comparisons: Vec<(super::TermId, Vec<OriginId>)>,
+    /// Written preorder after resolution when a comparison was selected.
+    pub(super) order: Vec<OriginId>,
     /// The terms. A parent's ID is reserved before its children's.
     pub(crate) terms: Vec<Term>,
     /// RUN-6: the braces of each injection binder and run form. Empty
@@ -188,8 +194,8 @@ pub(crate) struct OwnerBody {
     /// For each term, the origin it was made at: its written node, or the
     /// source operation a generated term is blamed on.
     pub(crate) term_sites: Vec<OriginId>,
-    /// The origins. Those of written nodes come first, in the owner's
-    /// preorder; synthetic ones follow.
+    /// The lossless tree's origins in preorder, followed by synthetic
+    /// origins and the additional written nodes of GEN-14 alternatives.
     pub(crate) origins: Vec<Origin>,
     /// The owners written inside this one, in order: a test context's
     /// items, a test's helpers. An example is no child of the
@@ -230,11 +236,33 @@ impl OwnerBody {
         let end = origin
             .source_order
             .saturating_add(origin.written_node_count);
-        self.origins[root.index()..]
-            .iter()
-            .take_while(move |item| item.is_written() && item.source_order < end)
-            .enumerate()
-            .map(move |(index, item)| (OriginId(root.0 + index as u32), item))
+        let selected = !self.order.is_empty();
+        let offset = if selected {
+            self.order
+                .partition_point(|&id| self.origin(id).source_order < origin.source_order)
+        } else {
+            root.index()
+        };
+        let limit = if selected {
+            self.order.len()
+        } else {
+            self.primary
+        };
+        (offset..limit)
+            .map(move |index| {
+                let id = if selected {
+                    self.order[index]
+                } else {
+                    OriginId(index as u32)
+                };
+                (id, self.origin(id))
+            })
+            .take_while(move |(_, item)| item.source_order < end)
+    }
+
+    /// GEN-14: a written node of a retained comparison trial.
+    pub(crate) fn comparison_origin(&self, id: OriginId) -> bool {
+        id.index() >= self.primary && self.origin(id).written
     }
 
     /// The use written at this exact site, including an erased wrapper.

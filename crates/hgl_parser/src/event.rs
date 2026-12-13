@@ -96,11 +96,24 @@ pub(crate) fn build(
     max_depth: usize,
     reports: &mut Vec<Diagnostic>,
 ) -> GreenNode {
+    replay(input, events, max_depth, None, file, reports)
+}
+
+/// GEN-14: replay a retained fragment over just its own tokens. The
+/// complete file owns documentation diagnostics.
+pub(crate) fn replay(
+    input: &Input<'_>,
+    events: &[Event],
+    max_depth: usize,
+    start: Option<usize>,
+    file: FileId,
+    reports: &mut Vec<Diagnostic>,
+) -> GreenNode {
     let mut tree = TreeBuilder {
         input,
         builder: GreenNodeBuilder::new(),
-        raw: 0,
-        significant: 0,
+        raw: start.map_or(0, |start| input.raw_index(start)),
+        significant: start.unwrap_or(0),
         docs: HashMap::new(),
         heights: Vec::new(),
         parents: Vec::new(),
@@ -171,7 +184,7 @@ pub(crate) fn build(
                 // A mark left inside this node stays inside it.
                 tree.place(&mut pending, &mut marks);
                 let in_tree = open.pop().expect("Finish closes a started node");
-                if open.is_empty() {
+                if open.is_empty() && start.is_none() {
                     // The root takes whatever is left, so the tree's text
                     // is the source text unconditionally.
                     tree.trivia_up_to(input.raw_tokens().len());
@@ -183,7 +196,9 @@ pub(crate) fn build(
         }
     }
     tree.report_depth(file, reports);
-    tree.report_documentation(file, reports);
+    if start.is_none() {
+        tree.report_documentation(file, reports);
+    }
     tree.builder.finish()
 }
 

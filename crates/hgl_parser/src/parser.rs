@@ -210,6 +210,11 @@ pub(crate) struct Parser<'a> {
     /// the start of generic arguments. Set while the comparison reading of
     /// `name < ...` is tried (GEN-14).
     pub(crate) no_generic_at: Option<usize>,
+    /// GEN-14: resume both readings at this token, with the surrounding
+    /// operators and suffixes still pending.
+    pub(crate) comparison_end: Option<usize>,
+    /// The expression nodes and commas of successful comparison trials.
+    comparisons: crate::angles::Trials,
     /// Answers already worked out, so that probes nested in probes do not
     /// repeat work. The key is the question, the token position and the
     /// context.
@@ -246,6 +251,8 @@ impl<'a> Parser<'a> {
             entry_start: None,
             no_generic_at: None,
             decisions: HashMap::new(),
+            comparison_end: None,
+            comparisons: Default::default(),
             probing: 0,
             unclosed_from: HashSet::new(),
             depth: 0,
@@ -254,13 +261,27 @@ impl<'a> Parser<'a> {
     }
 
     /// Ends the parse, giving the events and the errors found.
-    pub(crate) fn finish_parse(self) -> (Vec<Event>, Vec<Diagnostic>) {
+    pub(crate) fn finish_parse(self) -> (Vec<Event>, Vec<Diagnostic>, crate::angles::Trials) {
         let reports = self
             .reports
             .into_iter()
             .map(|report| report.diagnostic)
             .collect();
-        (self.events, reports)
+        (self.events, reports, self.comparisons)
+    }
+
+    /// Keep a successful trial across rollback (GEN-14). Its marks
+    /// become local to a fragment starting at the original name.
+    pub(crate) fn retain_comparison(&mut self, snapshot: &Snapshot) {
+        let first = snapshot.events;
+        let mut events = vec![Event::Start(SyntaxKind::Fragment)];
+        events.extend(self.events[first..].iter().map(|event| match *event {
+            Event::StartAt(mark, kind) => Event::StartAt(mark - first + 1, kind),
+            other => other,
+        }));
+        events.push(Event::Finish);
+        self.comparisons
+            .insert((snapshot.position, self.position), events);
     }
 
     // ---- Cursor ----
@@ -730,6 +751,7 @@ impl<'a> Parser<'a> {
         }
         let snapshot = self.snapshot();
         let no_generic_at = self.no_generic_at;
+        let comparison_end = self.comparison_end;
         // Inside the probe every error counts, including one at a token
         // that already has a report.
         self.last_error_at = None;
@@ -738,6 +760,7 @@ impl<'a> Parser<'a> {
         self.probing -= 1;
         self.rollback(&snapshot);
         self.no_generic_at = no_generic_at;
+        self.comparison_end = comparison_end;
         if shared {
             self.decisions.insert(key, verdict);
         }

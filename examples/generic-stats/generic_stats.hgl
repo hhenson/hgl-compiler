@@ -73,6 +73,7 @@ test money_uses_its_own_operator_candidates {
     let large = Money(currency: "GBP", minor: 250)
     assert small + large == Money(currency: "GBP", minor: 400)
     assert small < large
+    assert (small<large, large.minor>(small.minor)) == (true, true)
     assert larger(small, large) == large
 }
 

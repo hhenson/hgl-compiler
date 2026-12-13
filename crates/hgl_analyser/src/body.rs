@@ -48,6 +48,8 @@ mod handle;
 pub(crate) mod input;
 pub(crate) mod origin;
 pub(crate) mod owner;
+mod selected;
+pub(crate) use selected::select;
 mod sites;
 pub(crate) mod terms;
 #[cfg(test)]
@@ -75,7 +77,7 @@ pub(crate) struct BodyStore {
     /// One header per parsed file, in the order the files were given.
     pub(crate) files: Vec<FileHeader>,
     /// Every owner. An [`owner::OwnerId`] is a position here.
-    pub(crate) owners: Vec<OwnerBody>,
+    pub(crate) owners: Vec<std::sync::Arc<OwnerBody>>,
 }
 
 impl BodyStore {
