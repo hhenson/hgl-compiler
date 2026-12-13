@@ -90,6 +90,7 @@ shadowing (UNIT-10, UNIT-12).
 - [Errors and diagnostics](rules/errors-and-diagnostics.md)
 - [Tests and eval](rules/tests-and-eval.md)
 - [Program execution](rules/program-execution.md)
+- [Services and adaptors](rules/services-and-adaptors.md)
 - [Source documentation](rules/source-documentation.md)
 - [Core](rules/core.md)
 

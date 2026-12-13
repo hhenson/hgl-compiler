@@ -328,7 +328,8 @@ fn written_operator_arguments_complete_inputs_without_breaking_ties() {
     let public = r#"module library
 export operator typed<O, T>(value: T) -> O
 impl const fn typed(value: f64) -> i64 => 0
-impl const fn typed(value: i64?) -> i64 => 1
+# Use an unrelated ordinary type here because Core's MAP-8 `map` candidate now admits `i64?` for `list<i64, 2>`.
+impl const fn typed(value: bool) -> i64 => 1
 "#;
     let caller = r#"module caller
 use library as lib
@@ -369,7 +370,7 @@ impl const fn typed(value: i64) -> i64 => 2
                 .collect::<Vec<_>>(),
             [
                 ("warning/operator.candidates_tie", "GEN-6"),
-                ("type/type.mismatch", "FN-17"),
+                ("operator/operator.no_candidate", "GEN-5"),
                 ("type/type.mismatch", "FN-17"),
                 ("warning/operator.candidates_tie", "GEN-6"),
             ],

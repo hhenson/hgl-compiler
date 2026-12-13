@@ -15,7 +15,7 @@ use super::super::terms::{
     Arm, Binder, CollectionMode, Head, Hook, Input, IterationKind, Literal, Match, Operand, Policy,
     Primitive, ReadMode, Role, Term, Use,
 };
-use super::expressions::{binary_identity, operand};
+use super::expressions::{binary_identity, is_type, operand};
 use super::{Kids, Lower, tokens};
 
 impl Lower<'_> {
@@ -96,17 +96,31 @@ impl Lower<'_> {
         let id = self.reserve(site);
         let name = tokens(node).find(|token| token.kind() == SyntaxKind::Ident);
         let equals = tokens(node).find(|token| token.kind() == SyntaxKind::Eq);
-        let split = equals.as_ref().map_or(u32::MAX, |token| token.span().start);
         let mut kids = Kids::of(node);
-        let annotation = kids
-            .take(|kid| kid.span().end <= split)
-            .map(|annotation| self.lower(&annotation));
-        let init = equals
-            .as_ref()
-            .map(|equals| match kids.after(equals.span().end, |_| true) {
-                Some(init) => self.lower(&init),
-                None => self.missing(node, equals.span().end),
-            });
+        let (annotation, init) = match equals {
+            Some(equals) => {
+                let split = equals.span().start;
+                let annotation = kids
+                    .take(|kid| kid.span().end <= split)
+                    .map(|annotation| self.lower(&annotation));
+                let init = match kids.after(equals.span().end, |_| true) {
+                    Some(init) => self.lower(&init),
+                    None => self.missing(node, equals.span().end),
+                };
+                (annotation, Some(init))
+            }
+            None => {
+                // Keep a recovered initializer (such as after `>=` in place of
+                // `> =`) attached to the binding so reads are not flagged unassigned.
+                let annotation = kids
+                    .take(|kid| is_type(kid.kind()))
+                    .map(|annotation| self.lower(&annotation));
+                let init = kids
+                    .take(|kid| !is_type(kid.kind()))
+                    .map(|init| self.lower(&init));
+                (annotation, init)
+            }
+        };
         let binder = Binder {
             name: name.as_ref().map(TokenSite::of),
             at: site,

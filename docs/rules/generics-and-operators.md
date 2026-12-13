@@ -491,3 +491,15 @@ analyser: planned
 analyser: planned
 
 - Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-37
+
+analyser: planned
+
+- Proposed: rejects a `getattr_` or `setattr_` candidate outside core declared for a struct, `error`, native type, or their `T?`/`result` with `impl.member` (#1620).
+
+## GEN-38
+
+analyser: planned
+
+- Proposed: rejects a `getitem_` or `setitem_` candidate outside core declared for a list, dictionary, tuple, or their `T?`/`result` with `impl.index` (#1610, #1620).

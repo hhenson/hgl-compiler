@@ -294,6 +294,16 @@ transpiler: partial
 - C++ emits the selected branch of a resolved pack-key condition in a graph, node or value function.
 - C++ emits selected constant branches of each pass over an ordinary struct.
 
+## CTRL-17
+
+analyser: planned
+
+- `for` evaluates its iterable once before the first pass and iterates over the value it gave (#1453).
+
+transpiler: planned
+
+- Evaluates the iterable once before the first pass so mutations to the source place during the loop do not affect its iterations.
+
 ## SOURCE-1
 
 analyser: done

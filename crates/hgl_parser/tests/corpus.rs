@@ -19,7 +19,9 @@
 mod common;
 
 use common::{corpus, entry_for, hgl_blocks, run};
-use hgl_parser::Entry;
+use hgl_parser::documentation::attached;
+use hgl_parser::{Entry, HasSpan, SyntaxNode};
+use hgl_source::SourceMap;
 
 /// A sample that awaits specific grammar work or a documentation correction.
 struct Pending {
@@ -31,15 +33,23 @@ struct Pending {
     reason: &'static str,
 }
 
+const COLLECTION_OPS: &str = "hgl_core/spec/collection-operations.md";
+
 const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
 
 const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
+
+const MAPPING: &str = "hgl_core/spec/mapping.md";
+
+const EXPLANATIONS_SERVICES: &str = "hgl_spec/explanations/services-and-adaptors.md";
 
 const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
 const FUNCTIONS: &str = "hgl_spec/spec/language/functions-and-phases.md";
+
+const SERVICES: &str = "hgl_spec/spec/language/services-and-adaptors.md";
 
 const PENDING: &[Pending] = &[
     Pending {
@@ -122,7 +132,133 @@ const PENDING: &[Pending] = &[
         opening: "module examples.pack_patterns",
         reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
     },
+    Pending {
+        file: COLLECTION_OPS,
+        opening: "export operator len<C>(values: C) -> i64",
+        reason: "EXPR-21, COLL-7: illustrative reference declaration block (`impl const fn make_set_` without body)",
+    },
+    Pending {
+        file: COLLECTION_OPS,
+        opening: "module examples.collections",
+        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
+    },
+    Pending {
+        file: MAPPING,
+        opening: "export enum Join { inner, outer, left }",
+        reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
+    },
+    Pending {
+        file: FUNCTIONS,
+        opening: "module examples.loop_forms",
+        reason: "EXPR-17: `loop_entries` with `iteration_pattern` (`for key, price in prices`) (#1636)",
+    },
+    Pending {
+        file: EXPLANATIONS_SERVICES,
+        opening: "module market",
+        reason: "SVC-1 to SVC-31: services and adaptors syntax",
+    },
+    Pending {
+        file: EXPLANATIONS_SERVICES,
+        opening: "application desk.live",
+        reason: "SVC-11, SVC-20: `bind` statement syntax",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "export feed ticks() -> Tick",
+        reason: "SVC-1 to SVC-31: services and adaptors declaration syntax",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "application examples.market.live",
+        reason: "SVC-11: `bind` statement syntax",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "export subscribe latest<T>(key: str) -> T",
+        reason: "SVC-2, SVC-10: `subscribe` and `adaptor` syntax",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "module examples.services.desk",
+        reason: "SVC-1 to SVC-31: services and adaptors syntax",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "module examples.services.wire",
+        reason: "SVC-1 to SVC-31: services and adaptors syntax",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "module examples.services.wire part provider",
+        reason: "SVC-30: `native adaptor` syntax",
+    },
 ];
+
+/// Each 0-based `(comment_line, declaration_line)` pair where a documentation
+/// comment stands alone on its line and attaches to a declaration (TST-12).
+fn documented_lines(source: &hgl_source::SourceFile, root: &SyntaxNode) -> Vec<(usize, usize)> {
+    root.descendants()
+        .filter_map(|node| {
+            let comment = attached(&node)?;
+            let start = comment.span().start;
+            let line = source.line_index(start);
+            let range = source.line_range(line)?;
+            if !source.text()[range.start..start as usize]
+                .chars()
+                .all(|character| character == ' ' || character == '\t')
+            {
+                return None;
+            }
+            let first = node
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .find(|token| !token.kind().is_trivia())?;
+            Some((line, source.line_index(first.span().start)))
+        })
+        .collect()
+}
+
+/// 1-based `(line, code)` pairs from `# expect-error(parse, "<code>")` annotations.
+fn expected_parse_errors(text: &str, root: &SyntaxNode) -> Vec<(usize, String)> {
+    let mut sources = SourceMap::new();
+    let file = sources.add("rejected.hgl", text).unwrap();
+    let source = sources.file(file);
+    let documented = documented_lines(source, root);
+    let mut found = Vec::new();
+    for line in 0..source.line_count() as usize {
+        let Some(range) = source.line_range(line) else {
+            continue;
+        };
+        let Some(inside) = source.text()[range]
+            .trim()
+            .strip_prefix("# expect-error(")
+            .and_then(|rest| rest.strip_suffix(')'))
+        else {
+            continue;
+        };
+        let Some((category, code)) = inside.split_once(',') else {
+            continue;
+        };
+        if category.trim() == "parse" {
+            found.push((line, code.trim().trim_matches('"').to_string()));
+        }
+    }
+    let annotated: Vec<usize> = found.iter().map(|(line, _)| *line).collect();
+    found
+        .into_iter()
+        .map(|(line, code)| {
+            let mut target = line + 1;
+            while annotated.contains(&target) {
+                target += 1;
+            }
+            let target = documented
+                .iter()
+                .find(|(comment, _)| *comment == target)
+                .map_or(target, |(_, declaration)| *declaration);
+            (target + 1, code)
+        })
+        .collect()
+}
 
 #[test]
 fn the_specification_corpus_parses_cleanly() {
@@ -142,6 +278,24 @@ fn the_specification_corpus_parses_cleanly() {
             .rsplit_once(':')
             .map_or(sample.origin.as_str(), |(path, _)| path);
         let opening = sample.text.trim_start().lines().next().unwrap_or("");
+        let expected_parse = if path.starts_with("hgl_core/tests/conformance/language/rejected/") {
+            expected_parse_errors(&sample.text, &outcome.tree)
+        } else {
+            Vec::new()
+        };
+        let parse_expected = !expected_parse.is_empty()
+            && !outcome.findings.is_empty()
+            && outcome.findings.iter().all(|finding| {
+                let line = finding
+                    .at
+                    .split_once(':')
+                    .and_then(|(l, _)| l.parse::<usize>().ok());
+                line.is_some_and(|line| {
+                    expected_parse
+                        .iter()
+                        .any(|(l, c)| *l == line && c == &finding.code)
+                })
+            });
         if let Some((index, pending)) = PENDING
             .iter()
             .enumerate()
@@ -153,7 +307,7 @@ fn the_specification_corpus_parses_cleanly() {
                 "{} now parses: remove its pending entry ({})",
                 sample.origin, pending.reason
             );
-        } else if !accepted {
+        } else if !accepted && !parse_expected {
             failures.push(format!(
                 "{} ({entry:?}):\n{}",
                 sample.origin, outcome.report

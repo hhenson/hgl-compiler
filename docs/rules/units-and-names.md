@@ -178,3 +178,9 @@ transpiler: done
 analyser: unscheduled
 
 - Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+
+## UNIT-16
+
+analyser: planned
+
+- Proposed: rejects a struct that inherits conflicting defaults for a field whose type and optionality agree without an explicit child override (`field.default_conflict`; #1642).

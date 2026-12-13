@@ -353,3 +353,21 @@ parser: planned
 analyser: planned
 
 - Checks `expect` where declared and where a call compiles, #1331, #1333. Runtime guards are #1332.
+
+## FN-21
+
+analyser: planned
+
+- Proposed: a parameter a function type writes is plain and rejects `var`, `const` or `ref` arguments with `type.mismatch`.
+
+## FN-22
+
+analyser: planned
+
+- Proposed: selects the unique best `requires` alternatives for argument-to-parameter relationships compatible with the function type and known types.
+
+## FN-23
+
+analyser: planned
+
+- Proposed: allows a less specific `requires` alternative to select a candidate or resolve a generic when a more specific one contradicts known input or result types.

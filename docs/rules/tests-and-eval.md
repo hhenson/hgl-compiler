@@ -257,3 +257,31 @@ runner: done
 
 - An integration test and its rejection case are selected only when asked for. `--integration` adds integration cases, `--test` names one, and `--integration-only` selects only integration cases.
 - Debugger launches use the same selectors. Their integration tests can pause at a breakpoint without a host-clock limit.
+
+## TST-18
+
+runner: planned
+
+- An annotation on a file's `module` line makes that file the owner of one rejection case, left out of surviving source and checked alongside it (#1594).
+
+## TST-19
+
+runner: planned
+
+- An annotated `application` line owns its file as a `module` line does (#1594).
+
+## TST-20
+
+analyser: planned
+
+- Duplicate module, part or application-path errors involving a file-owned rejection case are reported once, at the owner's file (#1594).
+
+runner: planned
+
+- Matches the single duplicate error on the file-owned rejection case (#1594).
+
+## TST-21
+
+runner: planned
+
+- A file-owned rejection case is declaration-owned and identified by its file and module line (#1594).

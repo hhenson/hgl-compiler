@@ -35,6 +35,24 @@ docs: unscheduled
 
 docs: unscheduled
 
+## CORE-9
+
+docs: unscheduled
+
+- Scope of core's operations.
+
+## CORE-10
+
+analyser: planned
+
+- Prefers a `const fn` reached by lifting where an operation keeps no state and needs no lifecycle hooks.
+
+## CORE-11
+
+analyser: planned
+
+- Keeps calls in core bodies closed to outside declarations.
+
 ## NUM-1
 
 analyser: done
@@ -369,6 +387,14 @@ transpiler: unscheduled
 analyser: unscheduled
 
 transpiler: unscheduled
+
+## IDX-7
+
+analyser: unscheduled
+
+transpiler: unscheduled
+
+- Structural dictionary/list writes, nested and atomic member writes, and the list-write option.
 
 ## TEN-1
 
@@ -1326,6 +1352,26 @@ transpiler: planned
 
 - Lifted `len` and `has` in a graph, and `remove` rejected with a connection (#1337).
 
+## COLL-6
+
+analyser: planned
+
+- Binds `entry in values` to `in_(entry, values)` for lists, sets, dictionary keys and dictionary entries (#1339).
+
+transpiler: planned
+
+- Emits `in_` over lists, sets and dictionaries.
+
+## COLL-7
+
+analyser: planned
+
+- Evaluates `make_set_` and `make_dict_` in value code and lifts them for connection entries or keys (#1597).
+
+transpiler: planned
+
+- Emits `make_set_` and `make_dict_` whole publications and set deltas (#1597).
+
 ## LIFT-1
 
 transpiler: planned
@@ -1481,3 +1527,265 @@ transpiler: planned
 transpiler: planned
 
 - OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+
+## CSVC-1
+
+transpiler: planned
+
+- Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
+
+## CSVC-2
+
+transpiler: planned
+
+- Native adaptor connector queue holds pending arrivals per instance bounded by `max_pending`.
+
+## CSVC-3
+
+transpiler: planned
+
+- Channel call takes pending arrivals as the cycle begins and publishes its result in that cycle.
+
+## CSVC-4
+
+analyser: planned
+
+- Exposes `channel_status` as a connection to the adaptor calling the channel.
+
+transpiler: planned
+
+- Publishes and maintains `channel_status` per channel instance.
+
+## CSVC-5
+
+transpiler: planned
+
+- Delivers a feedback publication one smallest step later and schedules that cycle.
+
+## CSVC-6
+
+analyser: planned
+
+- Provides core native types `requestor_id` and `request_id`.
+
+transpiler: planned
+
+- Generates unique `requestor_id` per client and `request_id` per request.
+
+## CSVC-7
+
+analyser: planned
+
+- Provides core struct `response<Req, Resp>`.
+
+transpiler: planned
+
+- Answers timed-out requests with an `err` and delivers at most one response per cycle to a call.
+
+## CSVC-8
+
+transpiler: planned
+
+- Runs channel-free adaptors and HGL-served channels identically in simulation and real time.
+
+## CSVC-9
+
+transpiler: planned
+
+- Instantiates a target native adaptor once per served channel instance with direction-specific entry and offer hooks.
+
+## CSVC-10
+
+transpiler: planned
+
+- Proposed: a native adaptor bound without `max_pending` has an unbounded queue.
+
+## CSVC-11
+
+transpiler: planned
+
+- A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
+
+## CSVC-12
+
+transpiler: planned
+
+- An HGL adaptor's arrival is pending from the end of the cycle it is made in without a `max_pending` bound.
+
+## CSVC-13
+
+transpiler: planned
+
+- Delivers each status setting in order, one per cycle, waking real-time runs on native adaptor settings.
+
+## CSVC-14
+
+transpiler: planned
+
+- Guarantees unique `requestor_id` across a run and unique `request_id` per client without reuse.
+
+## CSVC-15
+
+transpiler: planned
+
+- Removes an answered request from `requests` one smallest step after the cycle its response is taken.
+
+## CSVC-16
+
+transpiler: planned
+
+- Sets the `err` of a timed-out request to an `error` with code `request.timeout`.
+
+## CSVC-17
+
+transpiler: planned
+
+- Routes each response to its request, delivering at most one per cycle to a call.
+
+## CSVC-18
+
+transpiler: planned
+
+- Calls native adaptor `start` after graph start and `stop` before node stop on teardown.
+
+## CSVC-19
+
+transpiler: planned
+
+- A non-live channel call in an unselected branch takes and sends nothing in that cycle.
+
+## CSVC-20
+
+transpiler: planned
+
+- Sends and delivers channel values only when the connection is readable whole.
+
+## CSVC-21
+
+transpiler: planned
+
+- Leaves status management to the native adaptor without run-generated status changes.
+
+## CSVC-22
+
+transpiler: planned
+
+- Publishes `not_connected` at graph start for a native-served channel instance.
+
+## CSVC-23
+
+analyser: planned
+
+- Rejects ordering or arithmetic on `requestor_id` and `request_id` while allowing `convert<str>`.
+
+transpiler: planned
+
+- Formats `requestor_id` and `request_id` as strings consistently within a run.
+
+## CSVC-24
+
+transpiler: planned
+
+- Initializes `keys` and `requests` as valid empty collections at adaptor graph start.
+
+## CSVC-25
+
+transpiler: planned
+
+- Schedules and processes a request time-out at evaluation time plus `timeout`.
+
+## CSVC-26
+
+transpiler: planned
+
+- Resolves a response in the timeout cycle in favour of the response.
+
+## CSVC-27
+
+transpiler: planned
+
+- Proposed: specifies the cycles in which responses taken for a call are delivered.
+
+## CSVC-28
+
+transpiler: planned
+
+- Resolves a client removal in the timeout cycle in favour of the timeout.
+
+## CSVC-29
+
+transpiler: planned
+
+- Holds a subscriber key only while the client's argument is valid as an atomic value.
+
+## CSVC-30
+
+transpiler: planned
+
+- Propagates native adaptor `start`, input-entry and `stop` failures with adaptor and channel context.
+
+## CSVC-31
+
+transpiler: planned
+
+- Tracks native-served instance open/closed lifetime between `start` and `stop` or `start` failure.
+
+## CSVC-32
+
+transpiler: planned
+
+- Proposed: publishes each `requests` entry once on addition as `return` publishes to an endpoint.
+
+## CSVC-33
+
+transpiler: planned
+
+- Proposed: retains one connection per parameterized channel holding the last value sent.
+
+## CSVC-34
+
+transpiler: planned
+
+- Bounds pending status changes by `max_status_pending` (default 100) and stops on overflow.
+
+## CSVC-35
+
+transpiler: planned
+
+- Proposed: marks a request answered as soon as its response is taken so its timeout does not fire.
+
+## CSVC-36
+
+transpiler: planned
+
+- Proposed: cancels outstanding non-due requests in the cycle their client is removed.
+
+## CSVC-37
+
+transpiler: planned
+
+- Proposed: defines delta offers, takes and `burst` elements for native adaptors.
+
+## CSVC-38
+
+transpiler: planned
+
+- Proposed: delivers an HGL adaptor's status setting one smallest step later, at most one per cycle.
+
+## CSVC-39
+
+transpiler: planned
+
+- Proposed: drops offers and HGL assignments to an instance named by no channel call.
+
+## CSVC-40
+
+transpiler: planned
+
+- Proposed: defines what a stop under CSVC-34 leaves and what a reset clears.
+
+## CSVC-41
+
+transpiler: planned
+
+- Proposed: admits a delta offer that joins a pending arrival even when `max_pending` is full.

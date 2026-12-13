@@ -119,6 +119,8 @@ pub struct Checked {
     pub program: Program,
     /// The analyser's diagnostics, in order of file name and position.
     pub findings: Vec<Finding>,
+    /// The lexer and parser diagnostics, in order of file name and position.
+    pub front_end_findings: Vec<Finding>,
     /// How many diagnostics the lexer and parser reported.
     pub front_end_errors: usize,
     /// Every diagnostic as `hgl` prints it; empty when there are none.
@@ -214,69 +216,78 @@ pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>
     let front_end_errors = diagnostics.len();
 
     let program = analyse(&parsed, &mut diagnostics);
+    let to_findings = |slice: &[hgl_diagnostics::Diagnostic], require_rule: bool| -> Vec<Finding> {
+        let mut items = slice.to_vec();
+        items.sort_by_key(|diagnostic| {
+            (
+                sources.file(diagnostic.primary.file).name().to_string(),
+                diagnostic.primary.span.start,
+            )
+        });
+        items
+            .iter()
+            .map(|diagnostic| {
+                let source = sources.file(diagnostic.primary.file);
+                let span = diagnostic.primary.span;
+                assert!(
+                    span.start <= span.end && span.end as usize <= source.text().len(),
+                    "a diagnostic points inside its file"
+                );
+                // "A diagnostic uses the catalogued category and code when
+                // the specification has one, and is marked local when it has
+                // not."
+                let code = diagnostic.code.as_str();
+                let local = !diagnostic.code.is_catalogued();
+                let warned = diagnostic.severity == hgl_diagnostics::Severity::Warning;
+                if local {
+                    assert!(
+                        hgl_analyser::codes::local::ALL.contains(&code),
+                        "`{code}` is one of the analyser's local codes"
+                    );
+                    assert!(
+                        catalogue::category_of(code).is_none(),
+                        "`{code}` is not marked local when the catalogue has it"
+                    );
+                } else if warned {
+                    assert!(
+                        catalogue::is_warning(code),
+                        "`{code}` is a row of the warning catalogue"
+                    );
+                } else {
+                    assert!(
+                        catalogue::contains(diagnostic.category, code),
+                        "{}/{code} is a row of the diagnostic catalogue",
+                        diagnostic.category.as_str()
+                    );
+                }
+                // A warning is written `warning/code`: the catalogue gives
+                // it no category.
+                let category = if warned {
+                    "warning"
+                } else {
+                    diagnostic.category.as_str()
+                };
+                let rule = if require_rule {
+                    diagnostic
+                        .rule
+                        .expect("every analyser diagnostic cites a rule")
+                } else {
+                    diagnostic.rule.unwrap_or("")
+                };
+                Finding {
+                    at: format!("{}:{}", source.name(), source.line_col(span.start)),
+                    primary: source.slice(span).to_owned(),
+                    code: format!("{}{category}/{code}", if local { "local:" } else { "" }),
+                    rule,
+                    message: diagnostic.message.clone(),
+                }
+            })
+            .collect()
+    };
+    let front_end_findings = to_findings(&diagnostics.as_slice()[..front_end_errors], false);
     // The analyser's diagnostics are the ones after the front end's, here
     // put in order of file and position.
-    let mut reported: Vec<_> = diagnostics.as_slice()[front_end_errors..].to_vec();
-    reported.sort_by_key(|diagnostic| {
-        (
-            sources.file(diagnostic.primary.file).name().to_string(),
-            diagnostic.primary.span.start,
-        )
-    });
-    let findings: Vec<Finding> = reported
-        .iter()
-        .map(|diagnostic| {
-            let source = sources.file(diagnostic.primary.file);
-            let span = diagnostic.primary.span;
-            assert!(
-                span.start <= span.end && span.end as usize <= source.text().len(),
-                "a diagnostic points inside its file"
-            );
-            // "A diagnostic uses the catalogued category and code when
-            // the specification has one, and is marked local when it has
-            // not."
-            let code = diagnostic.code.as_str();
-            let local = !diagnostic.code.is_catalogued();
-            let warned = diagnostic.severity == hgl_diagnostics::Severity::Warning;
-            if local {
-                assert!(
-                    hgl_analyser::codes::local::ALL.contains(&code),
-                    "`{code}` is one of the analyser's local codes"
-                );
-                assert!(
-                    catalogue::category_of(code).is_none(),
-                    "`{code}` is not marked local when the catalogue has it"
-                );
-            } else if warned {
-                assert!(
-                    catalogue::is_warning(code),
-                    "`{code}` is a row of the warning catalogue"
-                );
-            } else {
-                assert!(
-                    catalogue::contains(diagnostic.category, code),
-                    "{}/{code} is a row of the diagnostic catalogue",
-                    diagnostic.category.as_str()
-                );
-            }
-            // A warning is written `warning/code`: the catalogue gives
-            // it no category.
-            let category = if warned {
-                "warning"
-            } else {
-                diagnostic.category.as_str()
-            };
-            Finding {
-                at: format!("{}:{}", source.name(), source.line_col(span.start)),
-                primary: source.slice(span).to_owned(),
-                code: format!("{}{category}/{code}", if local { "local:" } else { "" }),
-                rule: diagnostic
-                    .rule
-                    .expect("every analyser diagnostic cites a rule"),
-                message: diagnostic.message.clone(),
-            }
-        })
-        .collect();
+    let findings = to_findings(&diagnostics.as_slice()[front_end_errors..], true);
     diagnostics.sort_by_location();
     let rejected = diagnostics.has_errors();
     let report = if diagnostics.is_empty() {
@@ -287,6 +298,7 @@ pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>
     Checked {
         program,
         findings,
+        front_end_findings,
         front_end_errors,
         report,
         sources,
@@ -432,7 +444,10 @@ fn files_under(directory: &Path, found: &mut Vec<PathBuf>) {
     paths.sort();
     for path in paths {
         if path.is_dir() {
-            files_under(&path, found);
+            // `hgl_core` has its own nested `spec/hgl_spec` submodule; test only top-level `spec/`.
+            if !path.ends_with(Path::new("hgl_core").join("spec").join("hgl_spec")) {
+                files_under(&path, found);
+            }
         } else {
             found.push(path);
         }
@@ -569,4 +584,109 @@ pub fn hgl_files(directory: &str) -> Vec<Sample> {
         "no HGL found under spec/{directory}; run `git submodule update --init`"
     );
     samples
+}
+
+/// Splits `text` into lines at LF, CRLF, or lone CR (LEX-15).
+pub fn split_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            lines.push(&text[start..i]);
+            if bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            start = i;
+        } else if bytes[i] == b'\n' {
+            lines.push(&text[start..i]);
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < text.len() || lines.is_empty() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+/// The rejections a sample says it has (TST-12): for each
+/// `# expect-error(category, "code")` line, the number of the line it
+/// applies to, counted from 1, and `category/code`.
+pub fn expected_rejections(text: &str) -> Vec<(usize, String)> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let lines = split_lines(text);
+    let mut found = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(inside) = line
+            .trim()
+            .strip_prefix("# expect-error(")
+            .and_then(|rest| rest.strip_suffix(')'))
+        else {
+            continue;
+        };
+        let (category, code) = inside.split_once(',').expect("a category, then a code");
+        found.push((
+            index,
+            format!("{}/{}", category.trim(), code.trim().trim_matches('"')),
+        ));
+    }
+    let annotated: Vec<usize> = found.iter().map(|(line, _)| *line).collect();
+    found
+        .into_iter()
+        .map(|(index, expected)| {
+            // TST-12: consecutive annotations apply to the first non-annotation line.
+            let mut next = index + 1;
+            while annotated.contains(&next) {
+                next += 1;
+            }
+            (annotated_line(&lines, next) + 1, expected)
+        })
+        .collect()
+}
+
+/// The line, counted from 0, that an annotation standing before line
+/// `next` applies to (TST-12, SDOC-1).
+fn annotated_line(lines: &[&str], next: usize) -> usize {
+    let Some(first) = lines.get(next) else {
+        return next;
+    };
+    let first = first.trim_start_matches([' ', '\t']);
+    if !first.starts_with("/**") || first.starts_with("/**/") {
+        return next;
+    }
+    let mut line = next;
+    let mut rest = &first[3..];
+    loop {
+        if let Some(end) = rest.find("*/") {
+            rest = &rest[end + 2..];
+            break;
+        }
+        line += 1;
+        let Some(text) = lines.get(line) else {
+            return next;
+        };
+        rest = text;
+    }
+    loop {
+        let code = rest.trim();
+        if !code.is_empty() {
+            let declaration = !code.starts_with('#')
+                && !code.starts_with("/*")
+                && !code.starts_with('}')
+                && !code.starts_with("let ")
+                && !code.starts_with("let\t");
+            return if declaration { line } else { next };
+        }
+        line += 1;
+        let Some(text) = lines.get(line) else {
+            return next;
+        };
+        rest = text;
+    }
 }

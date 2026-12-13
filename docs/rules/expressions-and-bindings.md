@@ -326,3 +326,81 @@ parser: planned
 analyser: planned
 
 - Binds `x in c` to core's `in_`, #1339.
+
+## EXPR-22
+
+analyser: planned
+
+- Proposed: rejects duplicate constant entries in a set literal with `set.duplicate_member` (EXPR-9).
+
+## EXPR-23
+
+analyser: planned
+
+- Proposed: rejects compound assignment whose `out`-rooted place is not an endpoint of its own, such as a field of `atomic<S>` (EXPR-18).
+
+## EXPR-24
+
+analyser: planned
+
+- Proposed: compound assignment into an `out`-rooted place reads the place under the usual `out` guard and validity rules (`payload.unguarded`, `value.unset_read`; EXPR-18).
+
+## EXPR-25
+
+parser: planned
+
+- Proposed: sparse delta fields use the shared sequence-of-pairs syntax, including empty brackets.
+
+analyser: planned
+
+- Proposed: reads sparse delta field entries in the shared sequence-of-pairs form.
+
+## EXPR-26
+
+analyser: planned
+
+- Proposed: allows any expression of the key, member or position type inside a sparse delta field (EXPR-25).
+
+## EXPR-27
+
+analyser: planned
+
+- Proposed: retains the exact originating shape on sparse delta field entries (EXPR-25).
+
+## EXPR-28
+
+analyser: planned
+
+- Proposed: checks key, member and position types in delta constructors at compile time.
+
+transpiler: planned
+
+- Proposed: resolves duplicate keys or members at publication as EXPR-9 does, without checking at publication.
+
+## EXPR-30
+
+transpiler: planned
+
+- Proposed: evaluates delta constructor construction and payload in written order.
+
+## EXPR-31
+
+transpiler: planned
+
+- Proposed: delta constructor construction and payload evaluation retain independent values.
+
+## EXPR-32
+
+analyser: planned
+
+- Proposed: rejects compound assignment into an `out`-rooted place when the output is a `rolling_window` (EXPR-18, TIME-7).
+
+## EXPR-33
+
+analyser: planned
+
+- Lowers a set or dictionary literal with a connection entry or key to a call of core's `make_set_` or `make_dict_` (#1597).
+
+transpiler: planned
+
+- Emits lifted set and dictionary construction through `make_set_` and `make_dict_` (#1597).

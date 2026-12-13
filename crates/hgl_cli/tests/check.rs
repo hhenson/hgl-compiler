@@ -329,6 +329,167 @@ fn unrejected() -> Vec<String> {
         .collect()
 }
 
+/// Expected warnings in Core's conformance packs (`#1572`), from the list
+/// shared with `hgl_analyser/tests/analyser/corpus.rs`.
+struct ExpectedWarning {
+    file: String,
+    declaration: String,
+    code: String,
+    count: usize,
+}
+
+fn expected_warnings() -> Vec<ExpectedWarning> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../hgl_analyser/tests/conformance_warnings.toml");
+    let text = fs::read_to_string(path).expect("the list of expected conformance warnings");
+    text.lines()
+        .filter_map(|line| {
+            let entry = line.trim().strip_prefix('"')?.strip_suffix("\",")?;
+            let mut parts = entry.split('|').map(str::trim);
+            let file = parts.next()?.to_string();
+            let declaration = parts.next()?.to_string();
+            let code = parts.next()?.to_string();
+            let count = parts.next()?.parse().expect("warning count");
+            assert!(parts.next().is_none(), "unexpected extra field in {entry}");
+            Some(ExpectedWarning {
+                file,
+                declaration,
+                code,
+                count,
+            })
+        })
+        .collect()
+}
+
+/// Every 1-based line range of declarations or tests named `name` in `text`.
+fn declaration_ranges(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
+    let lines: Vec<&str> = text.split('\n').flat_map(|line| line.split('\r')).collect();
+    let starts = |line: &str| {
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        [
+            "fn ",
+            "const fn ",
+            "impl ",
+            "struct ",
+            "abstract struct ",
+            "enum ",
+            "native ",
+            "operator ",
+            "test ",
+        ]
+        .iter()
+        .any(|word| line.starts_with(word))
+    };
+    let matches_name = |line: &str| {
+        let Some((_, rest)) = line.split_once(&format!(" {name}")) else {
+            return false;
+        };
+        rest.is_empty()
+            || rest.starts_with('(')
+            || rest.starts_with('<')
+            || rest.starts_with('{')
+            || rest.starts_with(':')
+            || rest.starts_with(char::is_whitespace)
+    };
+    let mut ranges = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if starts(lines[index]) && matches_name(lines[index]) {
+            let end = lines[index + 1..]
+                .iter()
+                .position(|line| starts(line) || line.starts_with("/**"))
+                .map_or(lines.len(), |after| index + 1 + after);
+            ranges.push(index + 1..end + 1);
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    assert!(!ranges.is_empty(), "no declaration `{name}`");
+    ranges
+}
+
+/// Parses `(file_name, 1-based line, code)` from `hgl check` stderr warnings
+/// and verifies they match `conformance_warnings.toml` for `files`.
+fn check_pack_warnings(
+    module: &str,
+    directory: &str,
+    files: &[(String, String)],
+    stderr: &str,
+) -> usize {
+    assert!(!stderr.contains("error["), "{module}:\n{stderr}");
+    let mut found: Vec<(String, usize, String)> = Vec::new();
+    let mut pending_code: Option<String> = None;
+    for line in stderr.lines() {
+        if let Some(rest) = line.strip_prefix("warning[") {
+            let code = rest
+                .split_once(']')
+                .unwrap_or_else(|| panic!("{module}: malformed warning line: {line}"))
+                .0
+                .to_string();
+            assert!(
+                pending_code.is_none(),
+                "{module}: missing location for warning\n{stderr}"
+            );
+            pending_code = Some(code);
+        } else if let Some(loc) = line.trim_start().strip_prefix("┌─ ")
+            && let Some(code) = pending_code.take()
+        {
+            let (path, _rest) = loc.rsplit_once(':').unwrap();
+            let (path, line_str) = path.rsplit_once(':').unwrap();
+            let file_name = Path::new(path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let line_num: usize = line_str.parse().unwrap();
+            found.push((file_name, line_num, code));
+        }
+    }
+    assert!(
+        pending_code.is_none(),
+        "{module}: trailing warning without location\n{stderr}"
+    );
+
+    let mut expected_total = 0usize;
+    for entry in expected_warnings() {
+        let Some(relative) = entry.file.strip_prefix(&format!("{directory}/")) else {
+            continue;
+        };
+        if relative.contains('/') {
+            continue;
+        }
+        let Some((_, text)) = files.iter().find(|(name, _)| name == relative) else {
+            // Listed file is not in this pinned pack: skip (#1572).
+            continue;
+        };
+        let ranges = declaration_ranges(text, &entry.declaration);
+        let mut matched = 0usize;
+        found.retain(|(file_name, line_num, code)| {
+            let hits = file_name == relative
+                && code == &entry.code
+                && ranges.iter().any(|range| range.contains(line_num));
+            if hits {
+                matched += 1;
+                false
+            } else {
+                true
+            }
+        });
+        assert_eq!(
+            matched, entry.count,
+            "{module}: expected {} `{}` warning(s) in `{}` of `{}`, found {matched}\n{stderr}",
+            entry.count, entry.code, entry.declaration, entry.file
+        );
+        expected_total += entry.count;
+    }
+    assert!(
+        found.is_empty(),
+        "{module}: unexpected warnings: {found:?}\n{stderr}"
+    );
+    expected_total
+}
+
 /// The modules of core's conformance packs other than the language pack's
 /// rejected root, each with its directory under `tests/conformance/`, one
 /// of its parts and one of its tests.
@@ -383,7 +544,7 @@ fn each_conformance_pack_is_its_own_module() {
     assert!(
         stdout.contains(&format!(
             "rejection cases: {} passed, {} failed\n",
-            97 - listed.len(),
+            593 - listed.len(),
             listed.len()
         )),
         "{stdout}"
@@ -395,15 +556,18 @@ fn each_conformance_pack_is_its_own_module() {
             .split('/')
             .fold(core.clone(), |path, step| path.join(step));
         let cases = scratch(&module.replace('.', "_"));
+        let mut copied = Vec::new();
         for entry in fs::read_dir(&source).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|extension| extension == "hgl") {
                 let name = path.file_name().unwrap().to_str().unwrap().to_string();
-                write(&cases, &name, &fs::read_to_string(&path).unwrap());
+                let contents = fs::read_to_string(&path).unwrap();
+                write(&cases, &name, &contents);
+                copied.push((name, contents));
             }
         }
         let output = hgl(&["check", &argument(&cases), "--modules"]);
-        assert_eq!(text(&output.stderr), "", "{module}");
+        let warnings = check_pack_warnings(module, directory, &copied, &text(&output.stderr));
         assert_eq!(output.status.code(), Some(0), "{module}");
         let stdout = text(&output.stdout);
         assert!(
@@ -413,7 +577,12 @@ fn each_conformance_pack_is_its_own_module() {
         assert_eq!(stdout.matches("\nmodule ").count(), 0, "{stdout}");
         assert!(stdout.contains(&format!(" part {part}\n")), "{stdout}");
         assert!(stdout.contains(&format!("\n  test {test}\n")), "{stdout}");
-        assert!(stdout.contains(" in 1 module: no errors\n"), "{stdout}");
+        let summary = match warnings {
+            0 => " in 1 module: no errors\n".to_string(),
+            1 => " in 1 module: no errors, 1 warning\n".to_string(),
+            n => format!(" in 1 module: no errors, {n} warnings\n"),
+        };
+        assert!(stdout.contains(&summary), "{stdout}");
     }
 }
 

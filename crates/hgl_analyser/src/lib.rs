@@ -770,7 +770,7 @@ fn warning(
 /// `include_str!` puts a file's text in the compiler when the compiler
 /// is built, so the module is the one at the `spec/hgl_core` pin. A
 /// test fails when the pin adds a file this list does not have.
-pub const CORE_FILES: [(&str, &str); 16] = [
+pub const CORE_FILES: [(&str, &str); 17] = [
     (
         "<core>/core/calendar.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/calendar.hgl"),
@@ -778,6 +778,10 @@ pub const CORE_FILES: [(&str, &str); 16] = [
     (
         "<core>/core/collection_text.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/collection_text.hgl"),
+    ),
+    (
+        "<core>/core/collections.hgl",
+        include_str!("../../../spec/hgl_core/hgl/core/collections.hgl"),
     ),
     (
         "<core>/core/core.hgl",
