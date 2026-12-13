@@ -365,15 +365,15 @@ fn has_any_declared_deferred(program: &Program) -> bool {
                 return true;
             }
         }
-        if module.annotations().any(|written| {
+        if module.annotations().enumerate().any(|(slot, written)| {
             type_has_deferred_query(&written.ty)
-                && is_declaration_level(program, module_index, written.at)
+                && is_declaration_level(program, module_index, module.annotation_keys[slot])
         }) {
             return true;
         }
         if module.delta_inputs.iter().any(|input| {
             type_has_deferred_query(&input.payload)
-                && is_declaration_level(program, module_index, input.at)
+                && is_declaration_level(program, module_index, input.key)
         }) {
             return true;
         }
@@ -381,18 +381,32 @@ fn has_any_declared_deferred(program: &Program) -> bool {
     false
 }
 
-/// True when `at` lies in a declaration header (signature, struct parents or
-/// field types, constant type, `requires` clause, or generic parameter
-/// default), rather than inside a body, anonymous function, test, run/store
-/// statement, or default/constant initializer expression.
-fn is_declaration_level(program: &Program, module_index: usize, at: Location) -> bool {
-    let module = &program.modules[module_index];
-    let Some((_, node)) = program.declaration_operand(module, at) else {
-        return false;
-    };
+/// TYPE-18: queries in declaration headers settle before body typing.
+/// Initializers and anonymous functions have their own typing context.
+fn is_declaration_level(program: &Program, module_index: usize, key: crate::body::TermKey) -> bool {
     use crate::body::{OwnerRole, Slot, Term};
-    let body = node.body();
-    let root = body.parents.root(node.used.term);
+    let module = &program.modules[module_index];
+    if !module
+        .declarations
+        .iter()
+        .any(|item| item.owner == Some(key.owner()))
+    {
+        return false;
+    }
+    let body = program.typing_tree().store.owner(key.owner());
+    // TYPE-18, GEN-14: a constructor publishes its specialized head as
+    // an annotation. The cold expression reads it with its arguments,
+    // even when the enclosing query occurs in a declaration header.
+    if matches!(
+        body.term(key.term()),
+        Term::Apply {
+            head: crate::body::terms::Head::Callable(_),
+            ..
+        } | Term::Select { .. }
+    ) {
+        return false;
+    }
+    let root = body.parents.root(key.term());
     // TYPE-18: enum numbers and operator properties belong to the
     // header. Only a struct member's value is a field default.
     if matches!(root, Some(Slot::MemberValue(_))) && body.declaration.role == OwnerRole::Struct {
@@ -401,14 +415,9 @@ fn is_declaration_level(program: &Program, module_index: usize, at: Location) ->
     !matches!(
         root,
         None | Some(Slot::Body | Slot::ParamDefault(_) | Slot::ConfigDefault(_) | Slot::Value)
-    ) && !std::iter::once(node.used)
-        .chain(body.parents.ancestors(node.used.term))
-        .any(|used| {
-            matches!(
-                body.term(used.term),
-                Term::Lambda { .. } | Term::Region { .. }
-            )
-        })
+    ) && !std::iter::once(key.term())
+        .chain(body.parents.ancestors(key.term()).map(|used| used.term))
+        .any(|term| matches!(body.term(term), Term::Lambda { .. } | Term::Region { .. }))
 }
 
 /// An unresolved constant compares unequal even to itself. Only replacing
@@ -563,7 +572,7 @@ fn resolve_pass(
         }
         for (slot, written) in module.annotations().enumerate() {
             if type_has_deferred_query(&written.ty)
-                && is_declaration_level(program, module_index, written.at)
+                && is_declaration_level(program, module_index, module.annotation_keys[slot])
             {
                 let next = resolve_type_declared(program, &written.ty, sink.as_deref_mut(), pass);
                 if next != written.ty {
@@ -573,7 +582,7 @@ fn resolve_pass(
         }
         for (slot, input) in module.delta_inputs.iter().enumerate() {
             if type_has_deferred_query(&input.payload)
-                && is_declaration_level(program, module_index, input.at)
+                && is_declaration_level(program, module_index, input.key)
             {
                 let next =
                     resolve_type_declared(program, &input.payload, sink.as_deref_mut(), pass);
@@ -1145,8 +1154,12 @@ fn member_queries_keep_their_declaration_level() {
             program.modules[0].files[0].file,
             hgl_source::Span::new(start, start + 7),
         );
+        let (_, node) = program
+            .declaration_operand(&program.modules[0], at)
+            .unwrap();
+        let key = crate::body::TermKey::new(node.owner, node.used.term);
         assert_eq!(
-            is_declaration_level(&program, 0, at),
+            is_declaration_level(&program, 0, key),
             header,
             "{declaration}"
         );

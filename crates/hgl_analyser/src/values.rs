@@ -39,9 +39,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
-use crate::body::{
-    BodyStore, Built, OwnerBody, OwnerId, Site as WrittenSite, Term, Use, WrittenForm, walk,
-};
+use crate::body::{BodyStore, Built, OwnerId, Site as WrittenSite, Term, Use, WrittenForm, walk};
 use crate::hir::{self, Local, LocalId, ValueCategory};
 use crate::program::{
     Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, Role,
@@ -197,7 +195,8 @@ impl Program {
 
 impl Declaration {
     /// The owner of an actual declaration. A cold query supplies its own root.
-    fn typing_owner(&self) -> OwnerId {
+    /// The source owner assigned during declaration collection.
+    pub(crate) fn typing_owner(&self) -> OwnerId {
         required(self.owner)
     }
 }
@@ -208,7 +207,11 @@ pub(crate) fn check(
     diagnostics: &mut Diagnostics,
 ) -> crate::store_keys::KeyUses {
     let tree = Rc::clone(program.typing_tree());
-    program.instance_sites = program.modules.iter().map(InstanceSites::new).collect();
+    program.instance_sites = program
+        .modules
+        .iter()
+        .map(|module| InstanceSites::new(module, &tree.store))
+        .collect();
     // The signature of what has none: a test, a run statement, a
     // constant.
     let empty = Signature {
@@ -223,14 +226,13 @@ pub(crate) fn check(
     // does (CTRL-6: "compared by resolved value").
     for index in 0..program.modules.len() {
         let module = &program.modules[index];
-        let (bindings, written, calls) = tables(module);
+        let (written, calls) = tables(module);
         let selecting = RefCell::new(Vec::new());
         let direct = RefCell::new(Vec::new());
         let resolved_written = RefCell::new(Vec::new());
         let found = Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
+            annotations: &written,
+            applications: &calls,
             selecting: &selecting,
         };
         let constants = module
@@ -258,14 +260,13 @@ pub(crate) fn check(
     }
     for index in 0..program.modules.len() {
         let module = &program.modules[index];
-        let (bindings, written, calls) = tables(module);
+        let (written, calls) = tables(module);
         let selecting = RefCell::new(Vec::new());
         let direct = RefCell::new(Vec::new());
         let resolved_written = RefCell::new(Vec::new());
         let found = Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
+            annotations: &written,
+            applications: &calls,
             selecting: &selecting,
         };
         let mut bodies = Vec::with_capacity(module.declarations.len());
@@ -606,8 +607,8 @@ pub(crate) fn check(
 }
 
 /// Non-generic body written types whose deferred `type(...)` arguments
-/// resolved during body typing, with their full published locations.
-type ResolvedWritten = Vec<(Location, Type)>;
+/// resolved during body typing, by owner and term.
+type ResolvedWritten = Vec<(crate::body::TermKey, Type)>;
 
 /// Check the lexical body with the concrete types of an instance
 /// (GEN-7). Endpoint admission and forwarded calls use the same local
@@ -623,7 +624,6 @@ pub(crate) fn reread_instance_body(
     let owner = &program.modules[module];
     let declared = &owner.declarations[declaration];
     let store = &program.typing_tree().store;
-    let body = store.owner(declared.typing_owner());
     let reading = Signature {
         generics: match &owner.details[declaration] {
             Detail::Callable(declared) => candidates::in_instance(declared, map).generics,
@@ -635,7 +635,7 @@ pub(crate) fn reread_instance_body(
     let branches: Vec<_> = if inputs.type_packs.is_empty() {
         Vec::new()
     } else {
-        pack_key_branches(store, body)
+        pack_key_branches(store, declared.typing_owner())
     };
     let projected = tables::project_instance(
         program,
@@ -646,12 +646,11 @@ pub(crate) fn reread_instance_body(
         &branches,
         project,
     );
-    let (bindings, written, calls) = projected.tables();
+    let (written, calls) = projected.tables();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {
-        bindings,
-        written: &written,
-        calls: &calls,
+        annotations: &written,
+        applications: &calls,
         selecting: &selecting,
     };
     let const_inputs: Vec<_> = inputs
@@ -720,18 +719,17 @@ fn independent_source_body(
     program: &Program,
     module: &Module,
     position: usize,
-    unsettled: &HashSet<Location>,
+    unsettled: &HashSet<crate::body::Site>,
 ) -> Option<hir::Body> {
     let Detail::Callable(signature) = &module.details[position] else {
         return None;
     };
-    let (bindings, written, calls) = tables(module);
+    let (written, calls) = tables(module);
     let mut diagnostics = Diagnostics::new();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {
-        bindings: &bindings,
-        written: &written,
-        calls: &calls,
+        annotations: &written,
+        applications: &calls,
         selecting: &selecting,
     };
     let env = Env {
@@ -793,8 +791,9 @@ fn stand_in(
     )
 }
 
-/// CTRL-16: written branch spans of conditionals guarded by pack membership.
-fn pack_key_branches(store: &BodyStore, body: &OwnerBody) -> Vec<hgl_source::Span> {
+/// CTRL-16: written branch sites of conditionals guarded by pack membership.
+pub(crate) fn pack_key_branches(store: &BodyStore, owner: OwnerId) -> Vec<WrittenSite> {
+    let body = store.owner(owner);
     use crate::body::terms::Match;
     let mut branches = Vec::new();
     let extras = walk::extras(body);
@@ -810,15 +809,15 @@ fn pack_key_branches(store: &BodyStore, body: &OwnerBody) -> Vec<hgl_source::Spa
                     .into_iter()
                     .flat_map(|extra| extra.iter().copied()),
             ) {
-                let origin = body.origin(walk::own(body, used).at);
-                if origin.is_written() {
-                    branches.push(origin.span);
+                let origin = walk::own(body, used).at;
+                if body.origin(origin).is_written() {
+                    branches.push(WrittenSite { owner, origin });
                 }
             }
         }
     }
     for &child in &body.children {
-        branches.extend(pack_key_branches(store, store.owner(child)));
+        branches.extend(pack_key_branches(store, child));
     }
     branches
 }
@@ -1046,7 +1045,8 @@ impl<'a> Typer<'a> {
         }
         let at = self.env.program.written_of(owner, used)?.at;
         let resolved = self.resolve_deferred_in_type(at, written);
-        self.results.record_written(at, &resolved);
+        self.results
+            .record_written(self.env.tree().store.annotation_key(owner, used), &resolved);
         Some(Cow::Owned(resolved))
     }
 

@@ -2100,6 +2100,28 @@ struct Route<T, const N: i64> {
     for (arguments, valid) in [("i64, 2", true), ("str, 2", false), ("i64, 3", false)] {
         let source = format!("{definitions}test make {{ let x = Route<{arguments}>() }}\n");
         let checked = check(&[("m.hgl", &source)]);
+        // TYPE-18: the nested constructor keeps its lexical query.
+        // Only the concrete reading supplies the tuple's two values.
+        let tagged = checked
+            .program
+            .module("m")
+            .unwrap()
+            .written
+            .iter()
+            .find(|ty| {
+                checked.program.slice(ty.at) == Some("Tagged<(type(select(rows<T>())), N*2+1)>")
+            })
+            .unwrap();
+        let Type::Named { arguments, .. } = &tagged.ty else {
+            panic!("expected Tagged")
+        };
+        assert!(matches!(
+            arguments.as_slice(),
+            [Argument::Constant(Constant {
+                value: ConstantValue::DeferredTypeQuery(_),
+                ..
+            })]
+        ));
         if valid {
             assert!(checked.findings.is_empty(), "{}", checked.report);
         } else {

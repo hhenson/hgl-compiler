@@ -111,6 +111,7 @@ mod resolve;
 mod signals;
 mod signatures;
 mod store_keys;
+#[cfg(test)]
 mod syntax;
 mod test_candidates;
 pub use test_candidates::TestCandidateScope;

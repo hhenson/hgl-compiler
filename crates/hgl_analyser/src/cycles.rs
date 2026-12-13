@@ -46,18 +46,17 @@ mod callbacks;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::body::terms::{CoreName, Head, Operand, Role as InputRole};
+use crate::body::{OwnerBody, Slot, Term, TermKey, Use, WrittenForm, walk};
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
-use hgl_source::{FileId, Span};
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::NodeFiltered;
 
+use crate::constant::is_unevaluated_type_query_use;
 use crate::hir::{Callee, Expr, ExprKind, Value, walk_statements};
 use crate::program::{Binding, DeclarationKind, Program, Role};
-use crate::syntax::{bare_struct_generic_defaults, default_of, parameters, type_child};
-use crate::syntax::{child, name_node_for_span, pack_key_branches, tokens};
-use crate::syntax::{is_unevaluated_type_query_use, literal};
+use crate::read::bare_struct_generic_defaults;
 use crate::types::{Detail, NamedKind, Type};
 use crate::values::{
     ForwardingInstance, ParameterDefaultRead, has_forwarded_calls, reread_parameter_default,
@@ -410,15 +409,6 @@ fn read_parameter_defaults(
     }
 }
 
-/// The members a struct declaration writes, in the order of
-/// `StructType::fields`: each `StructMember` that has a name.
-fn struct_members(declaration: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
-    declaration
-        .children()
-        .filter(|member| member.kind() == SyntaxKind::StructMember)
-        .filter(|member| tokens(member).next().is_some())
-}
-
 /// TYPE-18 and UNIT-13: the field types a cold query of `constant`
 /// reads through the members it selects. `type(L.items)` is the
 /// declared type of `items`, so it reads the constants written in that
@@ -426,21 +416,35 @@ fn struct_members(declaration: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> 
 /// selects an element type: `type(L.boxes[0].items)` reads the type of
 /// `items` too. `type(L)` reads no field.
 /// `node` is the name of `constant` in the query's operand.
-fn queried_field_types(program: &Program, constant: Declared, node: &SyntaxNode) -> Vec<Part> {
+fn queried_field_types(
+    program: &Program,
+    constant: Declared,
+    body: &OwnerBody,
+    node: Use,
+) -> Vec<Part> {
     let Some(Detail::Constant(declared)) = program.modules[constant.0].details.get(constant.1)
     else {
         return Vec::new();
     };
     let mut ty = declared.clone();
     let mut reads = Vec::new();
-    let mut base = node.clone();
-    while let Some(parent) = base.parent() {
-        match parent.kind() {
-            SyntaxKind::ParenExpr => {}
-            // `base.name`, where `base` is the value read so far.
-            SyntaxKind::MemberExpr if parent.children().next().as_ref() == Some(&base) => {
-                // The member's name is the last token: any word (LEX-9).
-                let Some(name) = tokens(&parent).last() else {
+    // Groups share their operand's term. Follow only the base edge.
+    let mut base = node;
+    while let Some((parent, walk::Edge::Input(index))) = body.parents.parent(base.term) {
+        let Term::Apply {
+            head: Head::Identity(head),
+            inputs,
+        } = body.term(parent.term)
+        else {
+            break;
+        };
+        if inputs[index].role != InputRole::Operand(Operand::Base) {
+            break;
+        }
+        match head {
+            CoreName::GetAttr => {
+                // LEX-9: the last word can be a reserved member name.
+                let Some(name) = walk::tokens(body, parent).last() else {
                     break;
                 };
                 let Type::Named {
@@ -460,7 +464,7 @@ fn queried_field_types(program: &Program, constant: Declared, node: &SyntaxNode)
                 let Some(position) = structure
                     .members
                     .iter()
-                    .position(|member| member.name == name.text())
+                    .position(|member| member.name == name.text.as_ref())
                 else {
                     break;
                 };
@@ -477,8 +481,8 @@ fn queried_field_types(program: &Program, constant: Declared, node: &SyntaxNode)
             // `base[index]`: the element type a list, dictionary or tuple
             // declares (TYPE-10, EXPR-7). An index reads no field, but a
             // member selected after it does: `type(L.boxes[0].items)`.
-            SyntaxKind::IndexExpr if parent.children().next().as_ref() == Some(&base) => {
-                let Some(next) = indexed_type(&ty, &parent) else {
+            CoreName::GetItem => {
+                let Some(next) = indexed_type(&ty, body, parent) else {
                     break;
                 };
                 ty = next;
@@ -493,18 +497,26 @@ fn queried_field_types(program: &Program, constant: Declared, node: &SyntaxNode)
 /// The type `index` selects from a value of type `ty`: a list's element,
 /// a dictionary's value, or the tuple element a literal position names.
 /// `None` for anything else, which ends a cold query's member walk.
-fn indexed_type(ty: &Type, index: &SyntaxNode) -> Option<Type> {
+fn indexed_type(ty: &Type, body: &OwnerBody, index: Use) -> Option<Type> {
     match ty {
         Type::List { element, .. } => Some(element.as_ref().clone()),
         Type::Dict { value, .. } => Some(value.as_ref().clone()),
         Type::Tuple(elements) => {
-            // The position operand: the index node's second child.
-            let position = index.children().nth(1)?;
-            if position.kind() != SyntaxKind::Literal {
+            let Term::Apply { inputs, .. } = body.term(index.term) else {
+                return None;
+            };
+            let key = inputs
+                .iter()
+                .find(|input| input.role == InputRole::Operand(Operand::Key))?
+                .value;
+            let Term::Atom(atom) = body.term(key.term) else {
+                return None;
+            };
+            // EXPR-7: this dependency walk follows only a direct literal.
+            if key.at != body.term_site(key.term) {
                 return None;
             }
-            let token = tokens(&position).next()?;
-            let (Value::Int(position), _) = literal(&token)? else {
+            let (Value::Int(position), _) = crate::constant::literal(atom)? else {
                 return None;
             };
             elements.get(usize::try_from(position).ok()?).cloned()
@@ -551,82 +563,21 @@ fn named_constants(
     packs: &mut PackBodies,
 ) -> Vec<(Part, Vec<Part>)> {
     let module = &program.modules[index];
-    // Within each file, order source ranges separately for ordinary
-    // declarations and example-local declarations. An example's code
-    // shares the positions of its owner's comment (SDOC-6).
-    let mut written = HashMap::new();
-    for (position, declaration) in module.declarations.iter().enumerate() {
-        let in_example = declaration
-            .test_owner
-            .is_some_and(|test| module.tests[test].documentation_example);
-        written
-            .entry((module.files[declaration.file].file, in_example))
-            .or_insert_with(Vec::new)
-            .push((declaration.syntax.syntax_node().span(), position));
-    }
-    for declarations in written.values_mut() {
-        declarations.sort_unstable();
-    }
-    // Where each function writes the default of each of its parameters.
-    let defaults: Vec<Vec<Option<Span>>> = module
+    // SDOC-6: a helper declared in an example owns its references even
+    // when the example overlaps the containing declaration's comment.
+    let store = &program.typing_tree().store;
+    let positions: HashMap<_, _> = module
         .declarations
         .iter()
-        .map(|declaration| {
-            parameters(declaration.syntax.syntax_node())
-                .iter()
-                .map(|parameter| default_of(parameter).map(|default| default.span()))
-                .collect()
-        })
+        .enumerate()
+        .map(|(position, declaration)| (declaration.typing_owner(), position))
         .collect();
-    // The part a name at `at` of `file` is written in.
-    let owner = |file: FileId, at: u32, in_example: bool| -> Option<Part> {
-        let declarations = written.get(&(file, in_example))?;
-        // `partition_point` gives how many start at or before `at`: the
-        // last of them is the only one that can hold it.
-        let before = declarations.partition_point(|&(span, _)| span.start <= at);
-        let &(span, position) = declarations.get(before.checked_sub(1)?)?;
-        if at >= span.end {
-            return None;
-        }
-        let declared = (index, position);
-        if module.declarations[position].kind == DeclarationKind::Constant {
-            return Some(Part::Constant(declared));
-        }
-        if let Some(Detail::Struct(structure)) = module.details.get(position) {
-            let field = structure.fields.iter().position(|field| {
-                field
-                    .default_at
-                    .is_some_and(|default| default.span.start <= at && at < default.span.end)
-            });
-            if let Some(field) = field {
-                return Some(Part::FieldDefault(declared, field));
-            }
-            // A name in a field's written type is read by that field's
-            // type, which the struct reads in turn.
-            let field = struct_members(module.declarations[position].syntax.syntax_node())
-                .position(|member| {
-                    type_child(&member).is_some_and(|written| {
-                        let span = written.span();
-                        span.start <= at && at < span.end
-                    })
-                });
-            return Some(match field {
-                Some(field) => Part::FieldType(declared, field),
-                None => Part::Struct(declared),
-            });
-        }
-        let default = defaults[position]
-            .iter()
-            .position(|default| default.is_some_and(|span| span.start <= at && at < span.end));
-        Some(match default {
-            Some(parameter) => Part::Default(declared, parameter),
-            None => Part::Body(declared),
-        })
-    };
-
     let mut found = Vec::new();
-    let mut branches = HashMap::<usize, Vec<Span>>::new();
-    for used in &module.uses {
+    let mut branches = HashMap::new();
+    for (owner, reference, used) in module.resolved_names() {
+        let Some(&position) = positions.get(&owner) else {
+            continue;
+        };
         let Binding::Declarations {
             module: bound,
             declarations,
@@ -651,98 +602,113 @@ fn named_constants(
         if constants.is_empty() && bare_structs.is_empty() {
             continue;
         }
-        if let Some(part) = owner(used.at.file, used.at.span.start, used.documentation_example) {
-            let declaration_syntax = module.declarations[part.declaration().1]
-                .syntax
-                .syntax_node();
-            let in_constant_type = matches!(part, Part::Constant(_))
-                && type_child(declaration_syntax).is_some_and(|written| {
-                    let span = written.span();
-                    span.start <= used.at.span.start && used.at.span.end <= span.end
-                });
-            let in_struct_generic_defaults = matches!(part, Part::Struct(declared)
-                if bare_struct_generic_defaults(program, declared.0, declared.1).is_some())
-                && child(declaration_syntax, SyntaxKind::GenericParams).is_some_and(|params| {
-                    let span = params.span();
-                    span.start <= used.at.span.start && used.at.span.end <= span.end
-                });
-            let source_part = if in_constant_type {
-                Part::ConstantType(part.declaration())
-            } else if in_struct_generic_defaults {
-                Part::StructDefaults(part.declaration())
-            } else {
-                part
+        let body = store.owner(owner);
+        let declared = (index, position);
+        let slot = reference.and_then(|term| body.parents.root(term));
+        let source_part = if module.declarations[position].kind == DeclarationKind::Constant {
+            match slot {
+                Some(Slot::Type) => Part::ConstantType(declared),
+                _ => Part::Constant(declared),
+            }
+        } else if let Some(Detail::Struct(_)) = module.details.get(position) {
+            // TYPE-4: only named fields occupy a position in the checked layout.
+            let field = |n: u32| {
+                body.declaration.members[..n as usize]
+                    .iter()
+                    .filter(|member| member.name.is_some())
+                    .count()
             };
-            let node = name_node_for_span(declaration_syntax, used.at.span);
-            let mut targets = if !constants.is_empty() {
-                if let Some(node) = &node {
-                    // TYPE-18: a cold `type(e)` query reads the operand's declared
-                    // type without evaluating its constant value.
-                    if is_unevaluated_type_query_use(program, used.at.file, node) {
-                        constants
-                            .into_iter()
-                            .flat_map(|target| match target {
-                                Part::Constant(declared) => {
-                                    let mut reads = vec![Part::ConstantType(declared)];
-                                    reads.extend(queried_field_types(program, declared, node));
-                                    reads
-                                }
-                                other => vec![other],
-                            })
-                            .collect()
-                    } else {
-                        constants
-                    }
+            match slot {
+                Some(Slot::MemberValue(n)) => Part::FieldDefault(declared, field(n)),
+                Some(Slot::MemberType(n)) => Part::FieldType(declared, field(n)),
+                Some(Slot::GenericDefault(_) | Slot::GenericType(_))
+                    if bare_struct_generic_defaults(program, index, position).is_some() =>
+                {
+                    Part::StructDefaults(declared)
+                }
+                _ => Part::Struct(declared),
+            }
+        } else {
+            // UNIT-8: configuration parameters precede ordinary parameters.
+            match slot {
+                Some(Slot::ConfigDefault(n)) => Part::Default(declared, n as usize),
+                Some(Slot::ParamDefault(n)) => {
+                    Part::Default(declared, body.declaration.configuration.len() + n as usize)
+                }
+                _ => Part::Body(declared),
+            }
+        };
+        let node = reference.map(|term| Use {
+            term,
+            at: body.term_site(term),
+        });
+        let mut targets = if !constants.is_empty() {
+            if let Some(node) = node {
+                // TYPE-18: a cold `type(e)` query reads the operand's declared
+                // type without evaluating its constant value.
+                if is_unevaluated_type_query_use(program, owner, body, node) {
+                    constants
+                        .into_iter()
+                        .flat_map(|target| match target {
+                            Part::Constant(declared) => {
+                                let mut reads = vec![Part::ConstantType(declared)];
+                                reads.extend(queried_field_types(program, declared, body, node));
+                                reads
+                            }
+                            other => vec![other],
+                        })
+                        .collect()
                 } else {
                     constants
                 }
             } else {
-                Vec::new()
-            };
-            // GEN-2: a bare `NamedType` for a struct with generic value defaults
-            // applies those defaults when forming the declared type.
-            if !bare_structs.is_empty()
-                && let Some(node) = &node
-                && node.kind() == SyntaxKind::NamedType
-                && child(node, SyntaxKind::GenericArgs).is_none()
-                && !node.ancestors().any(|ancestor| {
-                    matches!(
-                        ancestor.kind(),
-                        SyntaxKind::RequiresClause | SyntaxKind::InstantiateDecl
-                    )
-                })
-            {
-                targets.extend(bare_structs);
+                constants
             }
-            if targets.is_empty() {
+        } else {
+            Vec::new()
+        };
+        // GEN-2: a bare `NamedType` for a struct with generic value defaults
+        // applies those defaults when forming the declared type.
+        if !bare_structs.is_empty()
+            && let Some(node) = node
+            && matches!(body.term(node.term), Term::Ref(_))
+            && walk::form(body, node) == WrittenForm::NamedType
+            && body
+                .use_at(node.at)
+                .is_some_and(|name| name.term == node.term)
+            && !matches!(slot, Some(Slot::Requires | Slot::Instantiation(_)))
+        {
+            targets.extend(bare_structs);
+        }
+        if targets.is_empty() {
+            continue;
+        }
+        if let Part::Body(declaration @ (_, position)) = source_part
+            && packs.forwarding.contains(&declaration)
+        {
+            let arms = branches
+                .entry(position)
+                .or_insert_with(|| crate::values::pack_key_branches(store, owner));
+            if let Some(term) = reference
+                && let Some(&arm) = arms
+                    .iter()
+                    .filter(|&&site| store.contains_term(site, TermKey::new(owner, term)))
+                    .min_by_key(|&&site| store.origin(site).written_node_count)
+            {
+                // Folded uses retain the dependency only in the
+                // concrete body whose pack selects this arm (CTRL-16).
+                packs
+                    .guarded_constants
+                    .entry((
+                        declaration,
+                        Location::new(used.at.file, store.origin(arm).span),
+                    ))
+                    .or_default()
+                    .extend(targets);
                 continue;
             }
-            if let Part::Body(declaration @ (_, position)) = source_part
-                && packs.forwarding.contains(&declaration)
-            {
-                let arms = branches.entry(position).or_insert_with(|| {
-                    pack_key_branches(module.declarations[position].syntax.syntax_node())
-                        .map(|arm| arm.span())
-                        .collect()
-                });
-                let at = used.at;
-                let arm = arms
-                    .iter()
-                    .filter(|span| span.start <= at.span.start && at.span.end <= span.end)
-                    .min_by_key(|span| span.end - span.start);
-                if let Some(arm) = arm {
-                    // Folded uses retain the dependency only in the
-                    // concrete body whose pack selects this arm (CTRL-16).
-                    packs
-                        .guarded_constants
-                        .entry((declaration, Location::new(at.file, *arm)))
-                        .or_default()
-                        .extend(targets);
-                    continue;
-                }
-            }
-            found.push((source_part, targets));
         }
+        found.push((source_part, targets));
     }
     found
 }

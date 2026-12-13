@@ -4,8 +4,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::body::{
+    Term,
+    terms::{Head, Primitive},
+};
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_parser::{HasSpan, SyntaxKind};
 
 use crate::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Program,
@@ -70,11 +73,21 @@ pub(crate) fn has_instance_query(program: &Program, declaration: (usize, usize))
     matches!(
         &program.modules[declaration.0].details[declaration.1],
         Detail::Callable(signature) if !signature.generics.is_empty()
-    ) && program.modules[declaration.0].declarations[declaration.1]
-        .syntax
-        .syntax_node()
-        .descendants()
-        .any(|node| node.kind() == SyntaxKind::TypeOfExpr)
+    ) && program
+        .typing_tree()
+        .store
+        .owner(program.modules[declaration.0].declarations[declaration.1].typing_owner())
+        .terms
+        .iter()
+        .any(|term| {
+            matches!(
+                term,
+                Term::Apply {
+                    head: Head::Primitive(Primitive::TypeQuery),
+                    ..
+                }
+            )
+        })
 }
 
 /// TYPE-18 and GEN-13: an unmarked function parameter may be a value named
@@ -135,7 +148,7 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
             .copied()
             .collect();
         rejected = outermost;
-        for written in &module.written {
+        for written in module.annotations() {
             let limits = std::cell::RefCell::new(Diagnostics::new());
             let forbidden = written.ty.any_part(
                 &|part| matches!(part, Type::Delta(payload) if holds_or_report(program, payload, written.at, &mut limits.borrow_mut())),
@@ -185,12 +198,10 @@ fn declaration_deltas(
 ) -> impl Iterator<Item = &crate::types::DeltaInput> {
     let unit = &program.modules[module];
     let declared = &unit.declarations[declaration];
-    let span = declared.syntax.syntax_node().span();
-    unit.delta_inputs.iter().filter(move |input| {
-        input.at.file == declared.at.file
-            && span.start <= input.at.span.start
-            && input.at.span.end <= span.end
-    })
+    let owner = declared.typing_owner();
+    unit.delta_inputs
+        .iter()
+        .filter(move |input| input.key.owner() == owner)
 }
 
 /// Declarations whose deltas, cold queries or deferred Type parameter names
@@ -550,9 +561,9 @@ fn value_spelling(value: &ConstantValue) -> Option<String> {
     Some(match value {
         ConstantValue::Type(ty) => ty.canonical_spelling(),
         ConstantValue::Member(member) => match &member.of {
-            Some(of) => format!(
+            Some(crate::EnumOf { written, .. }) => format!(
                 "{}.{}",
-                of.written.rsplit("::").next().unwrap_or(&of.written),
+                written.rsplit("::").next().unwrap_or(written),
                 member.name
             ),
             None => format!(".{}", member.name),

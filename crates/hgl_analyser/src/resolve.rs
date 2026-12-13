@@ -107,8 +107,10 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             .enumerate()
             .map(|(position, file)| (file.file, position))
             .collect();
-        uses.sort_by_key(|used| (position[&used.at.file], used.at.span.start));
-        module.uses = uses;
+        uses.sort_by_key(|(_, used)| (position[&used.at.file], used.at.span.start));
+        let (references, records) = uses.into_iter().unzip();
+        module.references = references;
+        module.uses = records;
         module.decisions = decisions;
         module.bindings = bindings;
         module.pack_key_loops = pack_key_loops;
@@ -291,7 +293,7 @@ struct Resolver<'a> {
     /// out once per module and kept (see `inherited_fields`).
     inherited: HashMap<(usize, usize), Vec<Hidden>>,
     diagnostics: &'a mut Diagnostics,
-    uses: Vec<NameUse>,
+    uses: Vec<((OwnerId, Option<TermId>), NameUse)>,
     /// What each resolved reference is bound to, by its `Ref` term.
     bindings: HashMap<TermKey, Binding>,
     /// Statement loops whose domain resolved as the GEN-17 pack form.
@@ -519,14 +521,17 @@ impl Resolver<'_> {
         key: Option<TermKey>,
         binding: Binding,
     ) -> Option<Binding> {
-        self.uses.push(NameUse {
-            name: token.text.to_string(),
-            at: self.at(token),
-            binding: binding.clone(),
-            documentation_example: self
-                .test_owner
-                .is_some_and(|test| self.module.tests[test].documentation_example),
-        });
+        self.uses.push((
+            (self.owner(), key.map(TermKey::term)),
+            NameUse {
+                name: token.text.to_string(),
+                at: self.at(token),
+                binding: binding.clone(),
+                documentation_example: self
+                    .test_owner
+                    .is_some_and(|test| self.module.tests[test].documentation_example),
+            },
+        ));
         if let Some(key) = key {
             self.bindings.insert(key, binding.clone());
         }

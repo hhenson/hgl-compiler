@@ -11,10 +11,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::body::{BodyStore, Slot, Term, terms::Literal, walk};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
-use hgl_parser::HasSpan;
-use hgl_parser::ast::AstNode;
 
 use crate::program::{Module, Program};
 use crate::{codes, error};
@@ -30,7 +29,7 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
     let own: Vec<Vec<Declared>> = program
         .modules
         .iter()
-        .map(|module| registry(module, diagnostics))
+        .map(|module| registry(module, &program.typing_tree().store, diagnostics))
         .collect();
     for index in 0..program.modules.len() {
         let reachable = imported(&program.modules, index);
@@ -70,10 +69,11 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
 /// The codes of the module's first block, each once, in order. Rejects a
 /// second block, a code written twice and a code of the catalogue's
 /// execution codes; what is rejected is left out.
-fn registry(module: &Module, diagnostics: &mut Diagnostics) -> Vec<Declared> {
+fn registry(module: &Module, store: &BodyStore, diagnostics: &mut Diagnostics) -> Vec<Declared> {
     let mut declared: Vec<Declared> = Vec::new();
-    for (position, (file, block)) in module.error_blocks.iter().enumerate() {
-        let file = module.files[*file].file;
+    for (position, &owner) in module.error_block_owners.iter().enumerate() {
+        let body = store.owner(owner);
+        let file = store.files[body.key.file as usize].file;
         if position > 0 {
             // ERR-16: "A module has one block: a second, in the same file
             // or in another of its files, rejects": the later block, and
@@ -81,18 +81,25 @@ fn registry(module: &Module, diagnostics: &mut Diagnostics) -> Vec<Declared> {
             diagnostics.emit(error(
                 Category::Name,
                 codes::ERROR_CODE_DUPLICATE,
-                Location::new(file, block.syntax_node().syntax().span()),
+                Location::new(file, body.origin(body.at).span),
                 "a module declares its error codes in one `errors` block".to_string(),
                 "ERR-16",
             ));
             continue;
         }
-        for token in block.syntax_node().codes() {
-            // A literal the lexer could not read is reported there.
-            let Ok(code) = decode_string(token.text()) else {
+        for &(slot, used) in &body.roots {
+            if !matches!(slot, Slot::ErrorCode(_)) {
+                continue;
+            }
+            let used = walk::own(body, used);
+            let Term::Atom(Literal::String(raw)) = body.term(used.term) else {
                 continue;
             };
-            let at = Location::new(file, token.span());
+            // A literal the lexer could not read is reported there.
+            let Ok(code) = decode_string(raw) else {
+                continue;
+            };
+            let at = Location::new(file, body.origin(used.at).span);
             let why = if declared.iter().any(|(earlier, _)| *earlier == code) {
                 "is written twice in the block"
             } else if hgl_diagnostics::catalogue::is_execution(&code) {

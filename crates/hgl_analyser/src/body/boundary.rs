@@ -125,6 +125,25 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/read_flow.rs",
     "values/read_results.rs",
     "values/selection.rs",
+    // Slice 6 (#1442): lexical tables.
+    "values/env.rs",
+    "lookup.rs",
+    // Slice 6: instance reads.
+    "values/tables.rs",
+    "obligations.rs",
+    "instance.rs",
+    "instance_set.rs",
+    // Slice 6: remaining store readers.
+    "values/graph_instance.rs",
+    "const_inputs.rs",
+    "store_keys.rs",
+    "declared.rs",
+    "key_types.rs",
+    "type_values.rs",
+    "cycles.rs",
+    "cycles/callbacks.rs",
+    "error_codes.rs",
+    "layout_queries.rs",
 ];
 
 /// The `WrittenForm::` reads of each converted file's code, counted by
@@ -231,6 +250,25 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/read_flow.rs", 0),
     ("values/read_results.rs", 0),
     ("values/selection.rs", 0),
+    // Slice 6 (#1442): lexical tables.
+    ("values/env.rs", 0),
+    ("lookup.rs", 0),
+    // Slice 6: instance reads.
+    ("values/tables.rs", 0),
+    ("obligations.rs", 0),
+    ("instance.rs", 0),
+    ("instance_set.rs", 0),
+    // Slice 6: remaining store readers.
+    ("values/graph_instance.rs", 0),
+    ("const_inputs.rs", 0),
+    ("store_keys.rs", 0),
+    ("declared.rs", 2),
+    ("key_types.rs", 0),
+    ("type_values.rs", 0),
+    ("cycles.rs", 1),
+    ("cycles/callbacks.rs", 0),
+    ("error_codes.rs", 0),
+    ("layout_queries.rs", 0),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -302,6 +340,9 @@ const FORBIDDEN_TABLES: &[&str] = &[
     "uses",
     "call_arguments",
     "decisions",
+    "annotation_slots",
+    "annotations",
+    "applications",
 ];
 
 /// The one use of the parser a converted file may make: its reader of a
@@ -701,6 +742,14 @@ fn forbidden_tokens(text: &str) -> Vec<(usize, &'static str)> {
         let Some(&table) = FORBIDDEN_TABLES.iter().find(|&&item| item == word) else {
             continue;
         };
+        // ERR-10: the descriptor's warning annotations are not a type table.
+        if word == "annotations"
+            && (index.saturating_sub(4)..index)
+                .map(name)
+                .eq(["body", ".", "declaration", "."])
+        {
+            continue;
+        }
         let field = index > 0 && name(index - 1) == ".";
         // Resolution passes its unfinished table directly to the same
         // lookup as a published module. No alias escapes that call.
@@ -761,17 +810,12 @@ fn contains_word(code: &str, word: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// Slice 5 (#1441) leaves only the three instance readers to slice 6.
+    /// Slice 6 (#1442) includes every value reader.
     #[test]
     fn all_lexical_value_readers_are_checked() {
         let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
         for path in outside_builder(root) {
-            if path.starts_with("values/")
-                && !matches!(
-                    path.as_str(),
-                    "values/env.rs" | "values/tables.rs" | "values/graph_instance.rs"
-                )
-            {
+            if path.starts_with("values/") {
                 assert!(
                     CONVERTED.contains(&path.as_str()),
                     "unchecked reader {path}"
@@ -789,7 +833,21 @@ mod tests {
             let text = std::fs::read_to_string(format!("{root}{file}"))
                 .unwrap_or_else(|error| panic!("{file} is listed and cannot be read: {error}"));
             for (line, word) in violations(&text) {
-                report.push(format!("{file}:{line}: `{word}`"));
+                // #1442: only a table's provider reads the raw records.
+                // Syntax and the former offset joins stay forbidden there.
+                match (*file, word) {
+                    (
+                        "lookup.rs",
+                        "bindings" | "decided" | "uses" | "written" | "call_arguments"
+                        | "annotation_slots",
+                    )
+                    | ("read.rs", "annotation_slots")
+                    | ("values/env.rs" | "values/tables.rs", "annotations" | "applications") => {
+                        continue;
+                    }
+                    _ => {}
+                }
+                report.push(format!("{file}:{line}: {word}"));
             }
         }
         assert!(report.is_empty(), "{}", report.join("\n"));

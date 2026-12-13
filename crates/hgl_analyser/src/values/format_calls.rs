@@ -39,12 +39,11 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
     };
     for index in 0..program.modules.len() {
         let module = &program.modules[index];
-        let (bindings, written, calls) = tables(module);
+        let (written, calls) = tables(module);
         let selecting = RefCell::new(Vec::new());
         let found = Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
+            annotations: &written,
+            applications: &calls,
             selecting: &selecting,
         };
         // `owners` holds the stand-in a body is read under, or, for an
@@ -82,7 +81,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 typer: &mut Typer<'a>,
                 owners: &'a [crate::Declaration],
                 ready: &std::collections::HashSet<Location>,
-                pending: &std::collections::HashMap<Location, (bool, bool)>,
+                pending: &std::collections::HashMap<Location, (crate::body::OwnerId, bool, bool)>,
             ) {
                 if let ExprKind::Call {
                     callee,
@@ -94,13 +93,16 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                     && let Some(pattern) =
                         formatting::argument(renderer.signature, arguments, "fmt_str")
                     && ready.contains(&pattern.value.at)
-                    && let Some(&(graph, value_code)) = pending.get(&pattern.value.at)
+                    && let Some(&(id, graph, value_code)) = pending.get(&pattern.value.at)
                 {
                     // Eval targets and nested value operands may have different
                     // phases from their enclosing declaration (FMT-9, TST-3).
                     typer.modes.graph = graph;
                     typer.modes.value_code = value_code;
-                    let owner = tables::format_owner(typer.env.program, owners, value.at);
+                    let owner = owners
+                        .iter()
+                        .find(|owner| owner.owner == Some(id))
+                        .unwrap_or(&owners[0]);
                     let env = super::env::Env {
                         declaration: owner,
                         ..super::env::Env::clone(&typer.env)
@@ -285,7 +287,11 @@ impl Typer<'_> {
                         .unplanned_module_patterns
                         .borrow_mut()
                         .entry(pattern.value.at)
-                        .or_insert((self.modes.graph, self.modes.value_code));
+                        .or_insert((
+                            self.env.read_root().owner,
+                            self.modes.graph,
+                            self.modes.value_code,
+                        ));
                 }
                 if (self.modes.graph || self.modes.value_code)
                     && !self.is_fixed(&pattern.value, &[])
@@ -581,7 +587,7 @@ impl Typer<'_> {
             }
             _ => return Err(Unread),
         };
-        let (bindings, written, calls) = tables(unit);
+        let (written, calls) = tables(unit);
         let selecting = RefCell::new(Vec::new());
         let mut diagnostics = Diagnostics::new();
         let typer = Typer::bare(
@@ -590,9 +596,8 @@ impl Typer<'_> {
             owner,
             signature,
             Tables {
-                bindings: &bindings,
-                written: &written,
-                calls: &calls,
+                annotations: &written,
+                applications: &calls,
                 selecting: &selecting,
             },
             &mut diagnostics,

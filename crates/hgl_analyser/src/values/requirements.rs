@@ -3730,12 +3730,11 @@ pub(super) fn instances_hold(
                     }
                     _ => empty.clone(),
                 };
-                let (bindings, written, arguments) = &tables[module];
+                let (written, arguments) = &tables[module];
                 let sink = std::cell::RefCell::new(Vec::new());
                 let found = super::Tables {
-                    bindings,
-                    written,
-                    calls: arguments,
+                    annotations: written,
+                    applications: arguments,
                     selecting: &sink,
                 };
                 let item = &unit.declarations[declaration];
@@ -3890,12 +3889,11 @@ pub(super) fn instances_hold(
                 if forwarded || applied && required(program, callee).is_some() {
                     let (module, declaration) = callee;
                     let unit = &program.modules[module];
-                    let (bindings, written, arguments) = &tables[module];
+                    let (written, arguments) = &tables[module];
                     let sink = std::cell::RefCell::new(Vec::new());
                     let found = super::Tables {
-                        bindings,
-                        written,
-                        calls: arguments,
+                        annotations: written,
+                        applications: arguments,
                         selecting: &sink,
                     };
                     // TST-1: a struct's requires sees the making call's candidates.
@@ -4487,7 +4485,7 @@ fn resolved_key(
 /// reads it, and reports what it finds at the call that makes it.
 fn defers_to_instances(program: &Program, (module, declaration): (usize, usize)) -> bool {
     !program
-        .deferred_uses(program.modules[module].declarations[declaration].at)
+        .deferred_in(program.modules[module].declarations[declaration].typing_owner())
         .is_empty()
 }
 
@@ -4907,15 +4905,17 @@ pub(super) fn independent_source_bodies(program: &Program) -> IndependentSourceB
                     .enumerate()
                     .map(|(position, (body, selecting))| {
                         let body = body.as_ref()?;
+                        let owner = module.declarations[position].typing_owner();
+                        let sites = &program.typing_tree().store.owner(owner).sites;
                         let mut unsettled: HashSet<_> = selecting
                             .iter()
                             .filter(|call| call.result.is_some())
-                            .map(|call| call.at)
+                            .filter_map(|call| sites.at(call.at))
                             .collect();
                         super::walk_body_calls(body, &mut |value| {
                             if matches!(called_or_referenced(value), Some(Callee::DeferredPackCall))
                             {
-                                unsettled.insert(value.at);
+                                unsettled.extend(sites.at(value.at));
                             }
                         });
                         if unsettled.is_empty()

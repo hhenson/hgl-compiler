@@ -3843,15 +3843,14 @@ pub(crate) fn select_in_instance(
         .zip(generics)
         .collect();
     let signature = in_instance(declared, &map);
-    let (bindings, written, arguments) = super::tables(unit);
+    let (written, arguments) = super::tables(unit);
     let selecting = std::cell::RefCell::new(Vec::new());
     // What is reported here has been reported where the program was
     // checked, if it is to be at all.
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let found = super::Tables {
-        bindings: &bindings,
-        written: &written,
-        calls: &arguments,
+        annotations: &written,
+        applications: &arguments,
         selecting: &selecting,
     };
     let env = super::Env {

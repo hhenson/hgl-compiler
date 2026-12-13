@@ -8,8 +8,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::body::{Slot, TermKey};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
-use hgl_parser::HasSpan;
 
 use crate::declared::{names_one_of, substitute_storage, substitute_within};
 use crate::hir::walk_statements;
@@ -408,7 +408,11 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
                 pending.push(key_diagnostic(input.at, &input.ty, input.dict));
             }
         }
-        let mut applications: Vec<&WrittenType> = module.struct_applications.iter().collect();
+        let mut applications: Vec<&WrittenType> = module
+            .struct_applications
+            .iter()
+            .map(|(_, written)| written)
+            .collect();
         applications.sort_by_key(|written| {
             (
                 files.get(&written.at.file).copied(),
@@ -615,7 +619,7 @@ pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
                 || declaration_key_inputs(program, (module, declaration))
                     .any(|input| names_a_parameter(&input.ty))
                 || declaration_struct_applications(program, (module, declaration))
-                    .any(|written| names_a_parameter(&written.ty))
+                    .any(|(_, written)| names_a_parameter(&written.ty))
             {
                 declarations.push((module, declaration));
             }
@@ -635,22 +639,12 @@ pub(crate) fn instance_key_types(
 ) {
     let unit = &program.modules[declaration.0];
     let declared = &unit.declarations[declaration.1];
-    let body_start = declared
-        .syntax
-        .syntax_node()
-        .children()
-        .find(|child| {
-            matches!(
-                child.kind(),
-                hgl_parser::SyntaxKind::Block | hgl_parser::SyntaxKind::ArrowBody
-            )
-        })
-        .map(|body| body.span().start);
-    let in_body = |at: Location| body_start.is_some_and(|start| at.span.start >= start);
+    let body = program.typing_tree().store.owner(declared.typing_owner());
+    let in_body = |key: TermKey| body.parents.root(key.term()) == Some(Slot::Body);
     let mut rejected: Vec<Location> = Vec::new();
 
     let mut inputs: Vec<&KeyTypeInput> = declaration_key_inputs(program, declaration)
-        .filter(|input| check_signature || in_body(input.at))
+        .filter(|input| check_signature || in_body(input.key))
         .collect();
     inputs.sort_by_key(|input| {
         (
@@ -678,8 +672,8 @@ pub(crate) fn instance_key_types(
         }
     }
 
-    for written in declaration_struct_applications(program, declaration) {
-        if !check_signature && !in_body(written.at) {
+    for (key, written) in declaration_struct_applications(program, declaration) {
+        if !check_signature && !in_body(*key) {
             continue;
         }
         if rejected.contains(&written.at) || !names_a_parameter(&written.ty) {
@@ -743,26 +737,21 @@ fn declaration_key_inputs(
 ) -> impl Iterator<Item = &KeyTypeInput> {
     let unit = &program.modules[module];
     let declared = &unit.declarations[declaration];
-    let span = declared.syntax.syntax_node().span();
-    unit.key_type_inputs.iter().filter(move |input| {
-        input.at.file == declared.at.file
-            && span.start <= input.at.span.start
-            && input.at.span.end <= span.end
-    })
+    let owner = declared.typing_owner();
+    unit.key_type_inputs
+        .iter()
+        .filter(move |input| input.key.owner() == owner)
 }
 
 fn declaration_struct_applications(
     program: &Program,
     (module, declaration): (usize, usize),
-) -> impl Iterator<Item = &WrittenType> {
+) -> impl Iterator<Item = &(TermKey, WrittenType)> {
     let unit = &program.modules[module];
-    let declared = &unit.declarations[declaration];
-    let span = declared.syntax.syntax_node().span();
-    unit.struct_applications.iter().filter(move |written| {
-        written.at.file == declared.at.file
-            && span.start <= written.at.span.start
-            && written.at.span.end <= span.end
-    })
+    let owner = unit.declarations[declaration].typing_owner();
+    unit.struct_applications
+        .iter()
+        .filter(move |(key, _)| key.owner() == owner)
 }
 
 struct KeyFault {

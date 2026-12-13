@@ -27,7 +27,7 @@ impl Typer<'_> {
     /// is the declaration's (D1, D3) and stays. True where it was left.
     pub(super) fn defer_provisional_use(
         &mut self,
-        at: Location,
+        (source, at): (&super::SourceUse, Location),
         (callee, applied): ((usize, usize), &[Argument]),
         arguments: &[hir::Argument],
         from: usize,
@@ -69,7 +69,8 @@ impl Typer<'_> {
         }
         self.results.diagnostics.truncate(from);
         self.env.program.defer_to_instances(
-            self.env.declaration.at,
+            self.env.declaration.typing_owner(),
+            (source.owner, source.used),
             crate::obligations::Entry::ResultUse,
             at,
         );

@@ -18,16 +18,16 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::body::terms::{Aggregate, Head, Primitive};
+use crate::body::{OwnerId, Slot, Term, WrittenForm, walk};
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::FileId;
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
 use crate::constant::{Constants, Scope};
 use crate::program::{Declaration, DeclarationKind, Program};
-use crate::syntax::is_type;
-use crate::syntax::{child, has_token, tokens};
+use crate::read::written_type;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldRef, GenericKind, Member,
     Scalar, StructType, Type,
@@ -65,7 +65,7 @@ pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics)
                     constants: &constants,
                 };
                 Detail::Enum(enum_members(
-                    declaration.syntax.syntax_node(),
+                    declaration.typing_owner(),
                     &scope,
                     diagnostics,
                 ))
@@ -178,36 +178,42 @@ fn build_structs<'a>(
 /// TYPE-7: "Unnumbered numbering starts at zero and increments the
 /// previous member; explicit numbers reset the next value. Values fit
 /// signed `i64`; duplicates and overflow reject."
-fn enum_members(node: &SyntaxNode, scope: &Scope, diagnostics: &mut Diagnostics) -> EnumType {
+fn enum_members(owner: OwnerId, scope: &Scope, diagnostics: &mut Diagnostics) -> EnumType {
     let file = scope.file;
     let mut members: Vec<EnumMember> = Vec::new();
     // The number of the member before: `None` when there is none yet,
     // `Some(None)` when it is not known.
     let mut previous: Option<Option<i64>> = None;
-    for member in node
-        .children()
-        .filter(|member| member.kind() == SyntaxKind::EnumMember)
-    {
+    let body = scope.program.typing_tree().store.owner(owner);
+    for member in &body.declaration.members {
         // A member's name is its first token. It may be a reserved word
         // (LEX-9).
-        let Some(name) = tokens(&member).next() else {
+        let Some(name) = &member.name else {
             continue;
         };
-        let at = Location::new(file, name.span());
-        if let Some(first) = members.iter().find(|first| first.name == name.text()) {
+        let at = Location::new(file, name.span);
+        if let Some(first) = members
+            .iter()
+            .find(|first| first.name == name.text.as_ref())
+        {
             diagnostics.emit(
                 error(
                     Category::Type,
                     codes::ENUM_DUPLICATE_MEMBER,
                     at,
-                    format!("this enum has two members named `{}`", name.text()),
+                    format!("this enum has two members named `{}`", name.text.as_ref()),
                     "TYPE-7",
                 )
                 .with_related(first.at, "first declared here"),
             );
         }
 
-        let value = match member.children().next() {
+        // ERR-9, TYPE-7: a missing expression after the equals sign
+        // has no written number. Keep numbering the surviving members.
+        let number = member
+            .default
+            .filter(|used| walk::form(body, *used) != WrittenForm::Missing);
+        let value = match number {
             // `buy = 1`: the number written. LEX-7: "Enum numbering
             // admits the full signed minimum", which `fold` reads as a
             // minus before 2^63.
@@ -215,14 +221,18 @@ fn enum_members(node: &SyntaxNode, scope: &Scope, diagnostics: &mut Diagnostics)
             // = member_name, [ "=", const_expression ]`), read as an `i64`.
             Some(number) => {
                 let integer = Type::Scalar(Scalar::I64);
-                match crate::syntax::constant_typed(&number, Some(&integer), scope) {
+                match crate::constant::typed((owner, number), Some(&integer), scope) {
                     Ok(read) => match (&read.value, read.ty()) {
                         // One of another type than `i64`, a `const A:
                         // i64? = 0` among them (TYPE-14: "It does not
                         // make null an admitted value of unqualified T").
                         (value, Some(ty)) if *ty != integer && *ty != Type::Unknown => {
                             let what = crate::constant::kind_of(value, ty);
-                            not_an_integer(&number, file, &what, diagnostics);
+                            not_an_integer(
+                                Location::new(file, body.origin(number.at).span),
+                                &what,
+                                diagnostics,
+                            );
                             None
                         }
                         (ConstantValue::Int(value), _) => Some(*value),
@@ -245,7 +255,7 @@ fn enum_members(node: &SyntaxNode, scope: &Scope, diagnostics: &mut Diagnostics)
                             at,
                             format!(
                                 "`{}` would be numbered one more than the largest i64",
-                                name.text()
+                                name.text.as_ref()
                             ),
                             "TYPE-7",
                         ));
@@ -264,7 +274,7 @@ fn enum_members(node: &SyntaxNode, scope: &Scope, diagnostics: &mut Diagnostics)
                     at,
                     format!(
                         "`{}` has the number {number}, which `{}` has",
-                        name.text(),
+                        name.text.as_ref(),
                         first.name
                     ),
                     "TYPE-7",
@@ -274,7 +284,7 @@ fn enum_members(node: &SyntaxNode, scope: &Scope, diagnostics: &mut Diagnostics)
         }
         previous = Some(value);
         members.push(EnumMember {
-            name: name.text().to_string(),
+            name: name.text.as_ref().to_string(),
             at,
             value,
         });
@@ -282,11 +292,11 @@ fn enum_members(node: &SyntaxNode, scope: &Scope, diagnostics: &mut Diagnostics)
     EnumType { members }
 }
 
-fn not_an_integer(number: &SyntaxNode, file: FileId, what: &str, diagnostics: &mut Diagnostics) {
+fn not_an_integer(at: Location, what: &str, diagnostics: &mut Diagnostics) {
     diagnostics.emit(error(
         Category::Type,
         codes::ENUM_VALUE,
-        Location::new(file, number.span()),
+        at,
         format!("an enum member's number is an integer, and this is {what}"),
         "TYPE-7",
     ));
@@ -412,7 +422,7 @@ struct Held {
     may_be_empty: bool,
     /// The struct the type names that leads to it: itself, or the
     /// abstract struct it inherits from.
-    written: Id,
+    declared_in: Id,
 }
 
 /// How many fields of generic structs are followed for one field's
@@ -939,23 +949,40 @@ impl Structs<'_> {
         let Some((owner, index)) = field.default_of else {
             return false;
         };
-        let Some(initializer) = self.struct_type(owner).and_then(|declaration| {
-            crate::syntax::field_initializer(
-                self.declaration(owner).syntax.syntax_node(),
-                declaration.fields.get(index)?,
-            )
-        }) else {
+        let body = self
+            .program
+            .typing_tree()
+            .store
+            .owner(self.declaration(owner).typing_owner());
+        // TYPE-4: the field index counts named members, including overrides.
+        let Some(initializer) = body
+            .declaration
+            .members
+            .iter()
+            .filter(|member| member.name.is_some())
+            .nth(index)
+            .and_then(|member| member.default)
+        else {
             return false;
         };
         let mut payload = &field.ty;
         while let Type::Atomic(inner) | Type::Nullable(inner) = payload {
             payload = inner;
         }
-        match crate::syntax::ungrouped(initializer).kind() {
-            SyntaxKind::SetExpr => matches!(payload, Type::Set(_)),
-            SyntaxKind::KeyedExpr => matches!(payload, Type::Dict { .. }),
-            _ => true, // Empty brackets take their kind from the field.
+        let value = walk::ungrouped(body, initializer);
+        if let Term::Apply {
+            head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
+            ..
+        } = body.term(value.term)
+        {
+            // EXPR-9, TYPE-5: keyed braces and an explicit set have different defaults.
+            return if walk::form(body, value) == WrittenForm::Keyed {
+                matches!(payload, Type::Dict { .. })
+            } else {
+                matches!(payload, Type::Set(_))
+            };
         }
+        true // Empty brackets take their kind from the field.
     }
 
     /// What was read of the struct `id`.
@@ -998,15 +1025,15 @@ impl Structs<'_> {
         let file = self.file(id);
         // Where each parent is written, in the order `read.parents` has
         // them.
-        let written: Vec<Location> = child(
-            self.declaration(id).syntax.syntax_node(),
-            SyntaxKind::StructBases,
-        )
-        .into_iter()
-        .flat_map(|bases| bases.children())
-        .filter(|parent| is_type(parent.kind()))
-        .map(|parent| Location::new(file, parent.span()))
-        .collect();
+        let store = &self.program.typing_tree().store;
+        let body = store.owner(self.declaration(id).typing_owner());
+        let written: Vec<Location> = body
+            .roots
+            .iter()
+            .filter(|(slot, _)| matches!(slot, Slot::Base(_)))
+            .filter_map(|(_, base)| written_type(body, Some(*base)))
+            .map(|parent| Location::new(file, body.origin(parent.at).span))
+            .collect();
 
         let mut parents = Vec::new();
         let mut problems = Vec::new();
@@ -1025,7 +1052,10 @@ impl Structs<'_> {
                     let declared = self.declaration(parent);
                     let what = match declared.kind {
                         DeclarationKind::Struct
-                            if has_token(declared.syntax.syntax_node(), SyntaxKind::KwAbstract) =>
+                            if store
+                                .owner(declared.typing_owner())
+                                .declaration
+                                .abstract_struct =>
                         {
                             // TYPE-3: a parent is listed once.
                             let listed =
@@ -1583,7 +1613,7 @@ impl Structs<'_> {
                         id: *child,
                         in_collection,
                         may_be_empty,
-                        written: id,
+                        declared_in: id,
                     });
                 }
                 // What the child is applied to, for its own children:
@@ -1641,7 +1671,7 @@ impl Structs<'_> {
                     id,
                     in_collection,
                     may_be_empty,
-                    written: id,
+                    declared_in: id,
                 });
                 // TYPE-6: "A field whose type is an abstract struct
                 // holds every struct that inherits from it."
@@ -1817,7 +1847,7 @@ impl Structs<'_> {
             // "Recursive fields stay within their defining module." A
             // struct of another module is reached back through an
             // abstract struct declared there.
-            let abroad = back.iter().find(|held| held.written.0 != edge.owner.0);
+            let abroad = back.iter().find(|held| held.declared_in.0 != edge.owner.0);
             // "Cycles through ... collection elements outside the
             // `atomic<...>`" are rejected; inside it a collection is
             // part of one snapshot.
@@ -1842,8 +1872,8 @@ impl Structs<'_> {
                     format!(
                         " through `{}` of module `{}`: a recursive field stays within its \
                          module",
-                        self.declaration(held.written).name,
-                        self.program.modules[held.written.0].path
+                        self.declaration(held.declared_in).name,
+                        self.program.modules[held.declared_in.0].path
                     ),
                 ));
             } else if through_collection {

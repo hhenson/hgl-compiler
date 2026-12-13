@@ -352,10 +352,13 @@ impl Reader<'_> {
                 } = &ty
                     && !arguments.is_empty()
                 {
-                    self.struct_applications.push(WrittenType {
-                        at: self.location(node),
-                        ty: ty.clone(),
-                    });
+                    self.struct_applications.push((
+                        crate::body::TermKey::new(self.owner, node.term),
+                        WrittenType {
+                            at: self.location(node),
+                            ty: ty.clone(),
+                        },
+                    ));
                 }
                 ty
             }
