@@ -222,6 +222,7 @@ fn documented_name(
 ) -> String {
     let (origin, owner) = match documents {
         Documented::Header(origin) => {
+            // SDOC-9: a file header names the module or part in the selector.
             let origin = header.origin(origin);
             if matches!(
                 origin.form,

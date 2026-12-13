@@ -52,6 +52,7 @@ impl<'a> Reader<'a> {
         let Term::Gap { surviving } = body.term(input.value.term) else {
             return None;
         };
+        // GEN-10: select the written bounds after the pack.
         surviving
             .iter()
             .skip(1)

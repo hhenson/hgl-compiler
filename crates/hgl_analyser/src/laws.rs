@@ -99,12 +99,12 @@ pub(crate) fn predicate_term(body: &OwnerBody, term: TermId) -> Option<(Law, Str
                 .collect();
             (path, operands)
         }
+        // GEN-18 requires a plain call, even when EXPR-10 left empty
+        // configuration braces without any input edges.
         Term::Apply {
             head: Head::Callable(callee),
             inputs,
         } if origin.form == WrittenForm::Call => {
-            // GEN-18 requires a plain call, even when EXPR-10 left empty
-            // configuration braces without any input edges.
             if origin.has_configuration || body.origin(callee.at).form != WrittenForm::Name {
                 return None;
             }

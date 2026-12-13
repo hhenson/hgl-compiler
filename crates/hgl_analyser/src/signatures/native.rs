@@ -240,8 +240,8 @@ fn finite_membership<'a>(
     (owner, requires): (crate::body::OwnerId, Use),
 ) -> Option<(usize, Vec<&'a Type>)> {
     let body = store.owner(owner);
-    // The clause's condition, without what the parser could not place
-    // after it.
+    // NATIVE-2, GEN-3: compare a written membership relation, ignoring
+    // what the parser could not place after it.
     let relation = own(body, requires);
     let site = body.origin(relation.at);
     if site.form != WrittenForm::ConstraintRelation
@@ -262,6 +262,7 @@ fn finite_membership<'a>(
         .iter()
         .position(|generic| generic.at == *at)?;
     let set = operands.next()?;
+    // GEN-3: only an explicit set enumerates the admitted types here.
     if body.origin(set.at).form != WrittenForm::ConstraintSet {
         return None;
     }
