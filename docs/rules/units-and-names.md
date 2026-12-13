@@ -103,7 +103,7 @@ analyser: partial
 - Clock properties resolve on the capability. Unbound `types` in an `each` or `any` view call and unbound `schemas` in a runtime call are checked as language forms (GEN-10). Bare uses of either name require a binding.
 - A bare `arg_keys` call in a statement loop domain uses ordinary lookup, including through parentheses around the domain. An import alias reports `alias.unqualified` (UNIT-2). An absent name selects the pack-key form (CTRL-12, GEN-17).
 - An unqualified `scheduled()` keeps its wake selector meaning (TIME-9).
-- A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed.
+- A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed (`UNIT-15`).
 
 ## UNIT-11
 

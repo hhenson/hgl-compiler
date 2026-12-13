@@ -19,8 +19,8 @@
 mod common;
 
 use common::{corpus, entry_for, hgl_blocks, run};
-use hgl_parser::documentation::attached;
-use hgl_parser::{Entry, HasSpan, SyntaxNode};
+use hgl_parser::documentation::documented_lines;
+use hgl_parser::{Entry, SyntaxNode};
 use hgl_source::SourceMap;
 
 /// A sample that awaits specific grammar work or a documentation correction.
@@ -194,36 +194,13 @@ const PENDING: &[Pending] = &[
     },
 ];
 
-/// Each 0-based `(comment_line, declaration_line)` pair where a documentation
-/// comment stands alone on its line and attaches to a declaration (TST-12).
-fn documented_lines(source: &hgl_source::SourceFile, root: &SyntaxNode) -> Vec<(usize, usize)> {
-    root.descendants()
-        .filter_map(|node| {
-            let comment = attached(&node)?;
-            let start = comment.span().start;
-            let line = source.line_index(start);
-            let range = source.line_range(line)?;
-            if !source.text()[range.start..start as usize]
-                .chars()
-                .all(|character| character == ' ' || character == '\t')
-            {
-                return None;
-            }
-            let first = node
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .find(|token| !token.kind().is_trivia())?;
-            Some((line, source.line_index(first.span().start)))
-        })
-        .collect()
-}
-
-/// 1-based `(line, code)` pairs from `# expect-error(parse, "<code>")` annotations.
+/// 1-based `(line, code)` pairs from front-end `# expect-error(parse, "<code>")` annotations.
 fn expected_parse_errors(text: &str, root: &SyntaxNode) -> Vec<(usize, String)> {
     let mut sources = SourceMap::new();
     let file = sources.add("rejected.hgl", text).unwrap();
     let source = sources.file(file);
     let documented = documented_lines(source, root);
+    let mut annotated = Vec::new();
     let mut found = Vec::new();
     for line in 0..source.line_count() as usize {
         let Some(range) = source.line_range(line) else {
@@ -236,14 +213,15 @@ fn expected_parse_errors(text: &str, root: &SyntaxNode) -> Vec<(usize, String)> 
         else {
             continue;
         };
+        annotated.push(line);
         let Some((category, code)) = inside.split_once(',') else {
             continue;
         };
+        let code = code.trim().trim_matches('"');
         if category.trim() == "parse" {
-            found.push((line, code.trim().trim_matches('"').to_string()));
+            found.push((line, code.to_string()));
         }
     }
-    let annotated: Vec<usize> = found.iter().map(|(line, _)| *line).collect();
     found
         .into_iter()
         .map(|(line, code)| {
@@ -278,24 +256,40 @@ fn the_specification_corpus_parses_cleanly() {
             .rsplit_once(':')
             .map_or(sample.origin.as_str(), |(path, _)| path);
         let opening = sample.text.trim_start().lines().next().unwrap_or("");
-        let expected_parse = if path.starts_with("hgl_core/tests/conformance/language/rejected/") {
-            expected_parse_errors(&sample.text, &outcome.tree)
-        } else {
-            Vec::new()
-        };
-        let parse_expected = !expected_parse.is_empty()
-            && !outcome.findings.is_empty()
-            && outcome.findings.iter().all(|finding| {
-                let line = finding
-                    .at
-                    .split_once(':')
-                    .and_then(|(l, _)| l.parse::<usize>().ok());
-                line.is_some_and(|line| {
-                    expected_parse
-                        .iter()
-                        .any(|(l, c)| *l == line && c == &finding.code)
+        let mut expected_parse =
+            if path.starts_with("hgl_core/tests/conformance/language/rejected/") {
+                expected_parse_errors(&sample.text, &outcome.tree)
+            } else {
+                Vec::new()
+            };
+        let parse_expected = if !expected_parse.is_empty() && !outcome.findings.is_empty() {
+            // LEX-23: standalone `0x8000_0000_0000_0000` without unary `-` is
+            // checked semantically by `hgl_analyser`, not `hgl_parser`.
+            if path == "hgl_core/tests/conformance/language/rejected/lexical_literals.hgl" {
+                expected_parse
+                    .retain(|(line, code)| !(*line == 585 && code == "number.integer_range"));
+            }
+            let mut actual: Option<Vec<(usize, String)>> = outcome
+                .findings
+                .iter()
+                .map(|finding| {
+                    let line = finding
+                        .at
+                        .split_once(':')
+                        .and_then(|(l, _)| l.parse::<usize>().ok())?;
+                    Some((line, finding.code.clone()))
                 })
-            });
+                .collect();
+            if let Some(actual) = &mut actual {
+                actual.sort();
+                expected_parse.sort();
+                *actual == expected_parse
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         if let Some((index, pending)) = PENDING
             .iter()
             .enumerate()

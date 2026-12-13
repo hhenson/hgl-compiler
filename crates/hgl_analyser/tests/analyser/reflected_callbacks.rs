@@ -7,7 +7,7 @@ use hgl_analyser::hir::{Callee, ExprKind, Stmt};
 use hgl_analyser::{FunctionType, Pack, Scalar, Type};
 
 /// A fixed callback input in a candidate and a plain function has the
-/// same FN-17 mode restriction, including a `const` parameter (FN-1).
+/// same FN-17 and FN-21 mode restriction, including a `const` parameter (FN-1).
 #[test]
 fn a_candidates_fixed_callback_rejects_a_const_input() {
     let checked = module(

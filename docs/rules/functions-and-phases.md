@@ -356,9 +356,9 @@ analyser: planned
 
 ## FN-21
 
-analyser: planned
+analyser: done
 
-- Proposed: a parameter a function type writes is plain and rejects `var`, `const` or `ref` arguments with `type.mismatch`.
+- Proposed: a parameter written by a function type is plain and rejects functions or candidates marking `var`, `const` or `ref` at that position with `type/type.mismatch` (`values/function_arguments.rs`, tested in `reflected_callbacks.rs`). Named packs retain `FN-17` reflection.
 
 ## FN-22
 

@@ -1,6 +1,6 @@
 # control-flow-and-sources.md
 block = "{", [ NL ], [ statement, { NL, statement }, [ NL ] ], "}" ;
-statement = local_decl | assignment | return_statement | expression | state_decl | cache_decl | inject_decl | lifecycle_block | when_statement | for_statement | while_statement | yield_statement | switch_statement | assert_statement | output_assignment ;
+statement = local_decl | assignment | return_statement | expression | state_decl | cache_decl | inject_decl | lifecycle_block | when_statement | for_statement | while_statement | yield_statement | switch_statement | assert_statement | output_assignment | status_assignment (* proposed: SVC-49 *) ;
 return_statement = "return", [ expression ] ;
 if_expression = "if", expression, block, [ "else", ( block | if_expression ) ] ;
 for_statement = "for", iteration_pattern, "in", iterable, block ;
@@ -128,6 +128,7 @@ bind_statement = "bind", [ operator_configuration ], bind_target, [ "at", const_
 bind_target = ( IDENTIFIER | qualified_name ), [ generic_arguments ], [ operator_configuration ] ;
 interface_reference = ( IDENTIFIER | qualified_name ), [ generic_arguments ], operator_configuration ;
 output_assignment = ( IDENTIFIER | qualified_name ), "=", expression ;
+status_assignment = ( IDENTIFIER | qualified_name ), ".", member_name, "=", expression ;
 # source-text.md
 NL = ? one or more significant line breaks after continuation handling ? ;
 EOF = ? end of the source file ? ;

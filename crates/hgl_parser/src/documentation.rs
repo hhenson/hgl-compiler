@@ -1,11 +1,12 @@
 //! The layout of SDOC comments on the lossless tree. The analyser checks
 //! names in this layout and the documentation stage publishes its text.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
-use hgl_source::{Span, line_break_length};
+use hgl_source::{SourceFile, Span, line_break_length};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 
+use crate::ast::{AstNode, Item, SourceFile as AstSourceFile};
 use crate::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 mod examples;
@@ -18,6 +19,74 @@ pub fn attached(node: &SyntaxNode) -> Option<SyntaxToken> {
         .next()
         .and_then(|element| element.into_token())
         .filter(|token| token.kind() == SyntaxKind::DocComment)
+}
+
+/// Each 0-based line that begins, with only spaces, tabs or comments
+/// before it, with the documentation comment of a declaration (SDOC-1,
+/// TST-12), paired with the 0-based line the declaration begins on.
+///
+/// The parser makes a declaration's comment the first token of its node
+/// (`attached`), so a comment that documents nothing, or the earlier of
+/// two, is not listed.
+pub fn documented_lines(source: &SourceFile, root: &SyntaxNode) -> Vec<(usize, usize)> {
+    root.descendants()
+        .filter_map(|node| {
+            let comment = attached(&node)?;
+            let start = comment.span().start;
+            let line = source.line_index(start);
+            let range = source.line_range(line)?;
+            let mut before = comment.prev_token();
+            while let Some(token) = before {
+                if token.span().end as usize <= range.start {
+                    break;
+                }
+                if !matches!(
+                    token.kind(),
+                    SyntaxKind::Whitespace
+                        | SyntaxKind::LineContinuation
+                        | SyntaxKind::BlockComment
+                        | SyntaxKind::DocComment
+                        | SyntaxKind::LineComment
+                ) {
+                    return None;
+                }
+                before = token.prev_token();
+            }
+            let first = node
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .find(|token| !token.kind().is_trivia())?;
+            Some((line, source.line_index(first.span().start)))
+        })
+        .collect()
+}
+
+/// Each item in `root` (flattening unnamed `test { ... }` contexts) as
+/// its 1-based inclusive line range and exact AST byte span.
+pub fn owner_line_spans(
+    source: &SourceFile,
+    root: &SyntaxNode,
+) -> Vec<(RangeInclusive<usize>, Span)> {
+    let Some(tree) = AstSourceFile::cast(root.clone()) else {
+        return Vec::new();
+    };
+    let mut pending: Vec<Item> = tree.items().collect();
+    pending.reverse();
+    let mut found = Vec::new();
+    while let Some(item) = pending.pop() {
+        if let Item::TestContext(context) = item {
+            let mut inner: Vec<Item> = context.items().collect();
+            inner.reverse();
+            pending.extend(inner);
+            continue;
+        }
+        let span = item.syntax().span();
+        let last = span.end.saturating_sub(1).max(span.start);
+        let first_line = source.line_index(span.start) + 1;
+        let last_line = source.line_index(last) + 1;
+        found.push((first_line..=last_line, span));
+    }
+    found
 }
 
 const HEADINGS: [&str; 13] = [

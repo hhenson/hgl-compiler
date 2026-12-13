@@ -328,10 +328,10 @@ const ALLOWED: &[&str] = &["use hgl_parser::documentation::Comment;"];
 const COMMON: &str = "tests/analyser/common/mod.rs";
 
 /// Exact lines of the test input adapter. Its root goes only to
-/// `ParsedFile::new` and the SDOC-9 example parser.
+/// `ParsedFile::new`, the SDOC-9 example parser, and TST-12/13 test metadata.
 const PARSING: &[&str] = &[
     "use hgl_analyser::{Detail, ParsedFile, Program, analyse};",
-    "use hgl_parser::documentation::parse_examples;",
+    "use hgl_parser::documentation::{documented_lines, owner_line_spans, parse_examples};",
     "use hgl_parser::{Entry, Limits, parse};",
     ") -> ParsedFile {",
     ") -> Vec<ParsedFile> {",
@@ -344,6 +344,8 @@ const PARSING: &[&str] = &[
     "let examples = parse_examples(&sources, file, &parsed_root, limits, &mut diagnostics);",
     "let mut parsed = ParsedFile::new(file, parsed_root).with_source(sources.file(file).clone());",
     "parsed.examples = examples;",
+    "documented_lines(sources.file(file), &parsed_root)",
+    "owner_line_spans(sources.file(file), &parsed_root)",
 ];
 
 /// Other integration tests need limits only to size their stack.

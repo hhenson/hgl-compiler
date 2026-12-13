@@ -294,7 +294,7 @@ parser: done
 - `<` after a name read as generic arguments or comparison; marked undecided when both parse
 - A spaced `<` after a name can compare inside a generic argument (LEX-27). A bare `>` closes the current list, and parentheses admit a greater-than comparison.
 
-analyser: done
+analyser: partial
 
 - Decides an undecided constructor from what its name resolves to and checks each argument against its parameter's kind. Rejects an invalid application when `<` touches a generic function or operator name. A generic type name used in a comparison also rejects.
 - A contextual `Type` argument supplies the descriptor in a known type slot and uses ordinary value lookup in a value slot. Callable signatures and constraints settle their declared slots before call arguments are read, including operator and pack slots. Where the call supplies the kind, module/imported constants and local value bindings take precedence over the descriptor fallback. Value-only lookup diagnostics are retained only on the value path; GEN-8 still requires a constant.
@@ -303,6 +303,7 @@ analyser: done
 - A named constant or generic value parameter supplied to a type slot reports `generic.argument_kind` in a written named type, constructor, call or `instantiate` request (#1393). The first operand of built-in `list` is a written type and keeps the UNIT-10 name check.
 - After a pack argument whose length is a range, the next argument reports `generic.argument_kind` if every permitted length puts it in a slot of the other kind. If some length fits, the application is left for the pass that resolves the pack (GEN-10).
 - Checks the generic arguments of an `instantiate` request against the target callable (or pair) parameter kinds, arity, pack bounds, and dependent value-parameter types (#1018).
+- Left: a parameter or local binding name written as a generic type argument in a call or constructor is not yet rejected with `generic.argument_kind` (#1622).
 
 ## GEN-15
 
@@ -396,39 +397,40 @@ analyser: planned
 
 ## GEN-22
 
-analyser: planned
+analyser: done
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Proposed rule (#1356): rejects a candidate that declares a fixed parameter where its operator declares a pack (`impl.pack`, GEN-6a), reported in `signatures.rs` and tested in `forms.rs`.
 
 ## GEN-23
 
-analyser: planned
+analyser: partial
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Proposed rule (#1356): rejects a candidate that omits `const` or `var` on a parameter or callback type (`impl.parameter`, GEN-6c), reported in `values/candidate_contracts.rs` and tested in `forms.rs`.
+- Left: rejecting a candidate whose parameter writes a type other than its operator's (`GEN-6b`, #812, #1052).
 
 ## GEN-24
 
-analyser: planned
+analyser: done
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Proposed rule (#1356): rejects requirement-evaluation cycles through a negation (`GEN-16e`), through a candidate admission flip (`GEN-16f`), or through `field_types` (`GEN-10g`) with `constraint/requires.cycle`, reported in `values/requirements.rs` and tested in `requirements.rs` and `field_types.rs`.
 
 ## GEN-25
 
 analyser: planned
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Proposed: rejects a `var` or `const` modifier before a requirement type argument (`GEN-16g`, #1051).
 
 ## GEN-26
 
 analyser: planned
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Proposed (#1356): `setitem_` list `outside` option (`GEN-20c`: kind and `.fail`/`.skip` values settled by Core's declarations).
 
 ## GEN-27
 
 analyser: planned
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Proposed (#1356): parameter names of `setitem_` and `setattr_` written in GEN-20 and GEN-21 illustrations, settled by Core's declarations.
 
 ## GEN-28
 

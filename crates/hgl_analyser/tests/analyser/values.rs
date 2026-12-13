@@ -3586,24 +3586,18 @@ fn an_abstract_parent_widens_what_an_earlier_argument_decided() {
             .map(|generic| generic.to_string())
             .collect::<Vec<_>>()
     };
-    // Equality selects Core's OPS-12 mixed candidate (`Round`, `Shape`) or
-    // same-type `eq_<T>` (`Shape`), mirroring `ne_` below.
-    let (eq_signature, eq_expected) = match call_of(&checked, value(0)).0.as_str() {
-        "eq_<T>(lhs: T, rhs: T) -> bool" => ("same-type", &["Shape"][..]),
-        "eq_<L, R>(lhs: L, rhs: R) -> bool" => ("mixed", &["Shape", "Round"][..]),
-        other => panic!("the native or OPS-12 equality candidate: {other}"),
-    };
-    assert_eq!(generics_of(value(0)), eq_expected, "{eq_signature}");
-    // Current Core's native `ne_<T>` widens to `Shape` too. OPS-12's mixed
-    // candidate instead keeps `Round, Shape`, an exact match under GEN-5,
-    // and requires equality of those same two types. Both are valid at the
-    // respective Core pins.
-    let (signature, expected) = match call_of(&checked, value(1)).0.as_str() {
-        "ne_<T>(lhs: T, rhs: T) -> bool" => ("same-type", &["Shape"][..]),
-        "ne_<L, R>(lhs: L, rhs: R) -> bool" => ("mixed", &["Round", "Shape"][..]),
-        other => panic!("the native or OPS-12 inequality candidate: {other}"),
-    };
-    assert_eq!(generics_of(value(1)), expected, "{signature}");
+    // Core supplies OPS-14's abstract `compare_<S>`, so OPS-12's mixed
+    // candidate fits and beats widening under GEN-5l.
+    assert_eq!(
+        call_of(&checked, value(0)).0,
+        "eq_<L, R>(lhs: L, rhs: R) -> bool"
+    );
+    assert_eq!(generics_of(value(0)), ["Shape", "Round"]);
+    assert_eq!(
+        call_of(&checked, value(1)).0,
+        "ne_<L, R>(lhs: L, rhs: R) -> bool"
+    );
+    assert_eq!(generics_of(value(1)), ["Round", "Shape"]);
     assert_eq!(
         locals(&checked, "uses")[3..7],
         [

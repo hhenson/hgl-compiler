@@ -60,6 +60,7 @@ pub(crate) fn check_candidate_contracts(
                 continue;
             }
             if let Some((parameter, given, mode)) = missing_modifier(public, signature) {
+                // GEN-23: candidate parameter omits the operator's `const` or `var`.
                 diagnostics.emit(
                     error(
                         Category::Operator,

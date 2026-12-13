@@ -22,7 +22,7 @@
 
 use hgl_diagnostics::{Category, Location, catalogue};
 use hgl_lexer::literal::decode_string;
-use hgl_parser::documentation::attached;
+use hgl_parser::documentation::documented_lines;
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::{FileId, SourceFile};
 
@@ -125,36 +125,6 @@ pub(crate) fn read(
         });
     }
     expectations
-}
-
-/// Each line that begins, after spaces or tabs, with the documentation
-/// comment of a declaration (SDOC-1), paired with the line the
-/// declaration begins on, both counted from 0.
-///
-/// The parser makes a declaration's comment the first token of its node
-/// (`attached`), so a comment that documents nothing, or the earlier of
-/// two, is not listed. Any documented declaration counts, not only one
-/// that can own a case: a field, an enum member, a declaration in a test.
-fn documented_lines(source: &SourceFile, root: &SyntaxNode) -> Vec<(usize, usize)> {
-    root.descendants()
-        .filter_map(|node| {
-            // `?` gives `None` from the closure when the node has no
-            // comment: the node is skipped.
-            let comment = attached(&node)?;
-            let start = comment.span().start;
-            let line = source.line_index(start);
-            if !alone_on_line(source, line, start) {
-                return None;
-            }
-            // The declaration begins at its first token that is not
-            // trivia; the comment and the whitespace after it are.
-            let first = node
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .find(|token| !token.kind().is_trivia())?;
-            Some((line, source.line_index(first.span().start)))
-        })
-        .collect()
 }
 
 /// True when only spaces and tabs stand before byte `offset` on line

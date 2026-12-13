@@ -45,13 +45,13 @@ docs: unscheduled
 
 analyser: planned
 
-- Prefers a `const fn` reached by lifting where an operation keeps no state and needs no lifecycle hooks.
+- Authoring preference: a lifted `const fn` is preferred over a temporal candidate when an operation keeps no state, controls no activation, and needs no `start` or `stop` (dispatch itself follows GEN-5o).
 
 ## CORE-11
 
 analyser: planned
 
-- Keeps calls in core bodies closed to outside declarations.
+- Calls inside Core bodies stay closed to outside declarations in four ways (single function, private operator, concrete Core candidate matching the operands, or an exported operator requested by `requires`), plus built-in bracket/dot accesses and hook child reads.
 
 ## NUM-1
 
@@ -322,8 +322,8 @@ transpiler: done
 
 transpiler: partial
 
-- Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. The pinned core does not declare the candidate yet (hgl_core#198), so the tests bring a core that does (#1433).
-- Left: a program's own `compare_` for a field's type is not consulted through the parent (#1436); the list, tuple, concrete struct, set and dictionary candidates wait for their core declarations (hgl_core#198).
+- Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
+- Left: a program's own `compare_` for a field's type is not consulted through the parent (#1436); the list, tuple, concrete struct, set and dictionary candidates await their core implementations.
 
 ## LIST-1
 
@@ -1783,9 +1783,3 @@ transpiler: planned
 transpiler: planned
 
 - Proposed: defines what a stop under CSVC-34 leaves and what a reset clears.
-
-## CSVC-41
-
-transpiler: planned
-
-- Proposed: admits a delta offer that joins a pending arrival even when `max_pending` is full.

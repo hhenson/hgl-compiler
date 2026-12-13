@@ -1,5 +1,5 @@
-//! EXPR-9 rejects a repeated constant dictionary key or set member at its
-//! second occurrence. Runtime expressions continue to use collection equality.
+//! EXPR-9 and EXPR-22 reject a repeated constant dictionary key or set member
+//! at its second occurrence. Runtime expressions continue to use collection equality.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;

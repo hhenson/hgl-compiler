@@ -204,7 +204,7 @@ analyser: planned
 
 runner: planned
 
-- Records and replays `feed` and `subscribe` streams and matched `request` replies.
+- Records and replays `feed` outputs and `subscribe` keys/assigned dictionaries (`request` has no replay wrapper and matches only recorded requests).
 
 ## SVC-30
 
@@ -284,7 +284,7 @@ analyser: planned
 
 analyser: planned
 
-- Rejects `rolling_window`, `signal`, and non-ordinary nullables in channel parameter and result types.
+- Rejects `rolling_window`, `signal` (outside a `delta` argument), and non-ordinary `T?` nullables in channel parameter and result types.
 
 ## SVC-42
 
@@ -315,3 +315,19 @@ analyser: planned
 analyser: planned
 
 - Proposed: checks `reset` on a channel call as a `signal`-mode connection parameter.
+
+## SVC-48
+
+analyser: planned
+
+- Proposed: rejects a channel parameter named `status` at declaration (`subscribe` and `request` parameters may still be named `status`).
+
+## SVC-49
+
+parser: planned
+
+- Proposed: parses `status_assignment` (`name.member = expression`) as a statement (`grammar.ebnf`).
+
+analyser: planned
+
+- Proposed: admits `wire.status = value` in an HGL adaptor serving channel `wire`.

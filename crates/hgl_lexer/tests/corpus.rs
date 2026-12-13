@@ -256,14 +256,22 @@ fn the_specification_corpus_lexes_cleanly() {
 
         let origin = sample.origin.replace('\\', "/");
         if origin.starts_with("hgl_core/tests/conformance/language/rejected/") {
-            let expected = expected_parse_errors(&sample.text);
+            let mut remaining = expected_parse_errors(&sample.text);
+            let mut unexpected_char_lines = Vec::new();
             let source = sources.file(file);
             for diagnostic in diagnostics.as_slice() {
                 let line = source.line_col(diagnostic.primary.span.start).line as usize;
                 let code = diagnostic.code.as_str();
-                if diagnostic.category != hgl_diagnostics::Category::Parse
-                    || !expected.iter().any(|(l, c)| *l == line && c == code)
-                {
+                if diagnostic.category != hgl_diagnostics::Category::Parse {
+                    failures.push(render::to_string(&sources, &diagnostics));
+                    break;
+                }
+                if let Some(pos) = remaining.iter().position(|(l, c)| *l == line && c == code) {
+                    remaining.remove(pos);
+                    if code == "syntax.unexpected_character" {
+                        unexpected_char_lines.push(line);
+                    }
+                } else {
                     failures.push(render::to_string(&sources, &diagnostics));
                     break;
                 }
@@ -273,9 +281,11 @@ fn the_specification_corpus_lexes_cleanly() {
                 .filter(|token| token.kind == TokenKind::Unknown)
             {
                 let line = source.line_col(token.span.start).line as usize;
-                if !expected.iter().any(|(l, _)| *l == line) {
+                if let Some(pos) = unexpected_char_lines.iter().position(|l| *l == line) {
+                    unexpected_char_lines.remove(pos);
+                } else {
                     failures.push(format!(
-                        "{origin}:{line}: unexpected Unknown token outside annotated line"
+                        "{origin}:{line}: unexpected Unknown token without `syntax.unexpected_character`"
                     ));
                 }
             }

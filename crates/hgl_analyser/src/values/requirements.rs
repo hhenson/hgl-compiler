@@ -4367,9 +4367,9 @@ pub(super) fn cycle_reported(diagnostics: &Diagnostics, at: Location) -> bool {
 
 /// The rejection of a test of a requirement that comes, with a negation
 /// on the way, back to a candidate whose `requires` it is already
-/// testing with the same types (GEN-16), at the call or the requirement
-/// that began the whole test, `at`; `repeat` is where the requirement
-/// the test comes back to is written, where it is known. The
+/// testing with the same types (GEN-16, GEN-24), at the call or the
+/// requirement that began the whole test, `at`; `repeat` is where the
+/// requirement the test comes back to is written, where it is known. The
 /// catalogue's row for `requires.cycle` is proposed.
 pub(super) fn cycle(
     program: &Program,
@@ -4398,9 +4398,9 @@ pub(super) fn cycle(
 /// negation on the way, back to a candidate whose `requires` it is
 /// already testing with the same types, where a requirement tested on
 /// the way holds with that candidate left out and does not hold with
-/// it counted (GEN-10, GEN-16), at the call or the requirement that
-/// began the whole test, `at`; `repeat` is where the requirement the
-/// test comes back to is written. The catalogue's row for
+/// it counted (GEN-10, GEN-16, GEN-24), at the call or the requirement
+/// that began the whole test, `at`; `repeat` is where the requirement
+/// the test comes back to is written. The catalogue's row for
 /// `requires.cycle` is proposed.
 pub(super) fn cycle_flip(
     program: &Program,

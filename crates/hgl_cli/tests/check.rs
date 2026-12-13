@@ -361,9 +361,38 @@ fn expected_warnings() -> Vec<ExpectedWarning> {
         .collect()
 }
 
+/// Splits `text` into lines at LF, CRLF, or lone CR (LEX-15).
+fn split_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            lines.push(&text[start..i]);
+            i += if bytes.get(i + 1) == Some(&b'\n') {
+                2
+            } else {
+                1
+            };
+            start = i;
+        } else if bytes[i] == b'\n' {
+            lines.push(&text[start..i]);
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < text.len() || lines.is_empty() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
 /// Every 1-based line range of declarations or tests named `name` in `text`.
 fn declaration_ranges(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
-    let lines: Vec<&str> = text.split('\n').flat_map(|line| line.split('\r')).collect();
+    let lines = split_lines(text);
     let starts = |line: &str| {
         let line = line.strip_prefix("export ").unwrap_or(line);
         [
@@ -544,7 +573,7 @@ fn each_conformance_pack_is_its_own_module() {
     assert!(
         stdout.contains(&format!(
             "rejection cases: {} passed, {} failed\n",
-            593 - listed.len(),
+            599 - listed.len(),
             listed.len()
         )),
         "{stdout}"

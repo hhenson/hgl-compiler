@@ -14,7 +14,7 @@ use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes
 use hgl_analyser::{Detail, ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
 use hgl_lexer::{lex, literal};
-use hgl_parser::documentation::parse_examples;
+use hgl_parser::documentation::{documented_lines, owner_line_spans, parse_examples};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::{SourceMap, Span};
 
@@ -182,6 +182,194 @@ pub fn check(files: &[(&str, &str)]) -> Checked {
 /// As [`check`], for files the parser may reject.
 pub fn check_broken(files: &[(&str, &str)]) -> Checked {
     check_with(files, |_, _| Vec::new())
+}
+
+/// Checks `files`, isolating every rejection owner in files whose origin
+/// ends with any suffix in `isolated` against surviving source (TST-13)
+/// while checking the remaining files together.
+pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Checked {
+    use std::sync::Arc;
+
+    let mut sources = SourceMap::new();
+    let mut front_end = Diagnostics::new();
+    let own_core = files.iter().any(|(_, text)| {
+        text.lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .is_some_and(|line| line == "module core" || line.starts_with("module core "))
+    });
+    let supplied: &[(&str, &str)] = if own_core {
+        &[]
+    } else {
+        &hgl_analyser::CORE_FILES
+    };
+    let mut parsed_base = Vec::new();
+    for (name, text) in files.iter().chain(supplied) {
+        let input = parse_file(&mut sources, name, text, &mut front_end);
+        let source = Arc::new(sources.file(input.file).clone());
+        parsed_base.push(input.with_shared_source(source));
+    }
+
+    // Collect every owner whose lines hold a `# expect-error` target.
+    let mut rejection_owners: Vec<(usize, std::ops::RangeInclusive<usize>, Span)> = Vec::new();
+    let mut isolated_indices: Vec<usize> = Vec::new();
+    for (file_idx, (name, text)) in files.iter().enumerate() {
+        let targets: Vec<usize> = expected_rejections(text)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
+        if targets.is_empty() {
+            continue;
+        }
+        let is_isolated = isolated.iter().any(|suffix| name.ends_with(suffix));
+        for (lines, span) in owner_spans(text) {
+            if targets.iter().any(|line| lines.contains(line)) {
+                let idx = rejection_owners.len();
+                rejection_owners.push((file_idx, lines, span));
+                if is_isolated {
+                    isolated_indices.push(idx);
+                }
+            }
+        }
+    }
+
+    let without = |kept: Option<usize>, only_isolated: bool| -> Vec<_> {
+        parsed_base
+            .iter()
+            .enumerate()
+            .map(|(file_idx, base)| {
+                let mut file = base.clone();
+                if only_isolated {
+                    file.omit.extend(
+                        isolated_indices
+                            .iter()
+                            .map(|&idx| &rejection_owners[idx])
+                            .filter(|(owner_file, _, _)| *owner_file == file_idx)
+                            .map(|(_, _, span)| *span),
+                    );
+                } else {
+                    file.omit.extend(
+                        rejection_owners
+                            .iter()
+                            .enumerate()
+                            .filter(|&(idx, (owner_file, _, _))| {
+                                *owner_file == file_idx && Some(idx) != kept
+                            })
+                            .map(|(_, &(_, _, span))| span),
+                    );
+                }
+                file
+            })
+            .collect()
+    };
+
+    let format_findings =
+        |slice: &[hgl_diagnostics::Diagnostic], require_rule: bool| -> Vec<Finding> {
+            let mut items = slice.to_vec();
+            items.sort_by_key(|diagnostic| {
+                (
+                    sources.file(diagnostic.primary.file).name().to_string(),
+                    diagnostic.primary.span.start,
+                )
+            });
+            items
+                .iter()
+                .map(|diagnostic| {
+                    let source = sources.file(diagnostic.primary.file);
+                    let span = diagnostic.primary.span;
+                    let code = diagnostic.code.as_str();
+                    let local = !diagnostic.code.is_catalogued();
+                    let warned = diagnostic.severity == hgl_diagnostics::Severity::Warning;
+                    let category = if warned {
+                        "warning"
+                    } else {
+                        diagnostic.category.as_str()
+                    };
+                    let rule = if require_rule {
+                        diagnostic
+                            .rule
+                            .expect("every analyser diagnostic cites a rule")
+                    } else {
+                        diagnostic.rule.unwrap_or("")
+                    };
+                    Finding {
+                        at: format!("{}:{}", source.name(), source.line_col(span.start)),
+                        primary: source.slice(span).to_owned(),
+                        code: format!("{}{category}/{code}", if local { "local:" } else { "" }),
+                        rule,
+                        message: diagnostic.message.clone(),
+                    }
+                })
+                .collect()
+        };
+
+    let front_end_errors = front_end.len();
+    let front_end_findings = format_findings(front_end.as_slice(), false);
+
+    let mut main_diagnostics = front_end.clone();
+    let program = analyse(&without(None, true), &mut main_diagnostics);
+    let mut findings = format_findings(&main_diagnostics.as_slice()[front_end_errors..], true);
+
+    let mut report = if main_diagnostics.is_empty() {
+        String::new()
+    } else {
+        main_diagnostics.sort_by_location();
+        render::to_string(&sources, &main_diagnostics)
+    };
+    let mut rejected = main_diagnostics.has_errors();
+
+    for &idx in &isolated_indices {
+        let (owner_file_idx, ref owner_lines, _) = rejection_owners[idx];
+        let owner_file = parsed_base[owner_file_idx].file;
+        let in_owner = |diagnostic: &hgl_diagnostics::Diagnostic| {
+            diagnostic.primary.file == owner_file
+                && owner_lines.contains(
+                    &(sources
+                        .file(owner_file)
+                        .line_index(diagnostic.primary.span.start)
+                        + 1),
+                )
+        };
+        let mut isolated_diagnostics = Diagnostics::new();
+        analyse(&without(Some(idx), false), &mut isolated_diagnostics);
+        rejected |= isolated_diagnostics.has_errors();
+        let owned: Vec<_> = isolated_diagnostics
+            .as_slice()
+            .iter()
+            .filter(|diagnostic| {
+                if diagnostic.severity == hgl_diagnostics::Severity::Error {
+                    assert!(
+                        in_owner(diagnostic),
+                        "isolated owner leaked error outside its lines: {}",
+                        render::to_string(&sources, &isolated_diagnostics)
+                    );
+                    true
+                } else {
+                    in_owner(diagnostic)
+                }
+            })
+            .cloned()
+            .collect();
+        findings.extend(format_findings(&owned, true));
+        if !isolated_diagnostics.is_empty() {
+            isolated_diagnostics.sort_by_location();
+            if !report.is_empty() {
+                report.push('\n');
+            }
+            report.push_str(&render::to_string(&sources, &isolated_diagnostics));
+        }
+    }
+
+    Checked {
+        program,
+        findings,
+        front_end_findings,
+        front_end_errors,
+        report,
+        sources,
+        core_supplied: !own_core,
+        rejected,
+    }
 }
 
 /// Lexes, parses and analyses a program. `omit` is asked, for each file
@@ -615,11 +803,51 @@ pub fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
+/// Parses `text` and returns SDOC-1 documented-line mappings (TST-12).
+fn parse_documented_lines(text: &str) -> Vec<(usize, usize)> {
+    let mut sources = SourceMap::new();
+    let file = sources.add("<sample>", text).expect("a source file");
+    let mut diagnostics = Diagnostics::new();
+    let tokens = lex(&sources, file, &mut diagnostics);
+    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
+    let tree = parse(
+        &sources,
+        file,
+        &tokens,
+        Entry::SourceFile,
+        Limits::default(),
+        &mut diagnostics,
+    );
+    let parsed_root = tree.syntax();
+    documented_lines(sources.file(file), &parsed_root)
+}
+
+/// Parses `text` and returns each top-level (or test-context) item's
+/// 1-based inclusive line range paired with its byte span.
+pub fn owner_spans(text: &str) -> Vec<(std::ops::RangeInclusive<usize>, Span)> {
+    let mut sources = SourceMap::new();
+    let file = sources.add("<sample>", text).expect("a source file");
+    let mut diagnostics = Diagnostics::new();
+    let tokens = lex(&sources, file, &mut diagnostics);
+    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
+    let tree = parse(
+        &sources,
+        file,
+        &tokens,
+        Entry::SourceFile,
+        Limits::default(),
+        &mut diagnostics,
+    );
+    let parsed_root = tree.syntax();
+    owner_line_spans(sources.file(file), &parsed_root)
+}
+
 /// The rejections a sample says it has (TST-12): for each
 /// `# expect-error(category, "code")` line, the number of the line it
 /// applies to, counted from 1, and `category/code`.
 pub fn expected_rejections(text: &str) -> Vec<(usize, String)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let documented = parse_documented_lines(text);
     let lines = split_lines(text);
     let mut found = Vec::new();
     for (index, line) in lines.iter().enumerate() {
@@ -645,48 +873,11 @@ pub fn expected_rejections(text: &str) -> Vec<(usize, String)> {
             while annotated.contains(&next) {
                 next += 1;
             }
-            (annotated_line(&lines, next) + 1, expected)
+            let target = documented
+                .iter()
+                .find(|(comment, _)| *comment == next)
+                .map_or(next, |(_, declaration)| *declaration);
+            (target + 1, expected)
         })
         .collect()
-}
-
-/// The line, counted from 0, that an annotation standing before line
-/// `next` applies to (TST-12, SDOC-1).
-fn annotated_line(lines: &[&str], next: usize) -> usize {
-    let Some(first) = lines.get(next) else {
-        return next;
-    };
-    let first = first.trim_start_matches([' ', '\t']);
-    if !first.starts_with("/**") || first.starts_with("/**/") {
-        return next;
-    }
-    let mut line = next;
-    let mut rest = &first[3..];
-    loop {
-        if let Some(end) = rest.find("*/") {
-            rest = &rest[end + 2..];
-            break;
-        }
-        line += 1;
-        let Some(text) = lines.get(line) else {
-            return next;
-        };
-        rest = text;
-    }
-    loop {
-        let code = rest.trim();
-        if !code.is_empty() {
-            let declaration = !code.starts_with('#')
-                && !code.starts_with("/*")
-                && !code.starts_with('}')
-                && !code.starts_with("let ")
-                && !code.starts_with("let\t");
-            return if declaration { line } else { next };
-        }
-        line += 1;
-        let Some(text) = lines.get(line) else {
-            return next;
-        };
-        rest = text;
-    }
 }

@@ -147,7 +147,7 @@ fn a_declaration_accepts_one_pack_of_each_kind() {
     );
 }
 
-/// GEN-6: a fixed parameter cannot replace a pack. A pack with
+/// GEN-6, GEN-22: a fixed parameter cannot replace a pack. A pack with
 /// cardinality one is legal, including in a candidate with configuration.
 #[test]
 fn a_candidate_keeps_the_operator_pack_slot() {
@@ -170,7 +170,7 @@ fn a_candidate_keeps_the_operator_pack_slot() {
     );
 }
 
-/// GEN-6: a public const parameter or callback keeps its mode.
+/// GEN-6, GEN-23: a public const parameter or callback keeps its mode.
 #[test]
 fn a_candidate_keeps_the_operators_parameter_modifiers() {
     let checked = module(concat!(

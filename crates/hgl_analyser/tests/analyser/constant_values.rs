@@ -706,7 +706,7 @@ fn a_string_set_is_identified_by_its_members() {
     assert_eq!(found(&checked), ["4 type.mismatch"], "{}", checked.report);
 }
 
-/// EXPR-9: repeated constant strings reject at the later member,
+/// EXPR-9, EXPR-22: repeated constant strings reject at the later member,
 /// including in a default or an explicit operator configuration.
 #[test]
 fn a_string_set_rejects_repeated_constant_members() {

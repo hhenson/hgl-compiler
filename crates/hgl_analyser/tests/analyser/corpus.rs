@@ -10,7 +10,10 @@ use crate::common;
 
 use std::collections::BTreeMap;
 
-use common::{check_broken, example_modules, expected_rejections, hgl_files, split_lines};
+use common::{
+    check_broken, check_broken_isolated, example_modules, expected_rejections, hgl_files,
+    split_lines,
+};
 
 /// The module path and part name on a sample's `module` line.
 fn header(text: &str) -> (String, Option<String>) {
@@ -161,11 +164,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "EXPR-17: two-name dictionary comprehension and list-size checks (#1636)",
     ),
     (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.generic_argument_kinds",
-        "GEN-14a: lone non-type names in a type's place (#1622)",
-    ),
-    (
         "hgl_spec/spec/language/services-and-adaptors.md",
         "examples.services.desk",
         "SVC-1 to SVC-31: services and adaptors syntax",
@@ -174,11 +172,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/services-and-adaptors.md",
         "examples.services.wire",
         "SVC-1 to SVC-31: services and adaptors syntax",
-    ),
-    (
-        "hgl_spec/spec/language/temporal-model.md",
-        "examples.selectors",
-        "TIME-3: scheduler used in an input-triggered handler (#1583)",
     ),
 ];
 
@@ -241,6 +234,7 @@ fn expected_warnings() -> Vec<ExpectedWarning> {
 fn declaration_ranges(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
     let lines = split_lines(text);
     let starts = |line: &str| {
+        let line = line.trim_start();
         let line = line.strip_prefix("export ").unwrap_or(line);
         [
             "fn ",
@@ -445,6 +439,67 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 format!("{line} {}", finding.code)
             })
             .collect();
+        // #1622: `examples.generic_argument_kinds` is checked except for `parameter` and `local`.
+        if module == "examples.generic_argument_kinds" {
+            let in_gap = |entry: &str| {
+                let Some((file, rest)) = entry.rsplit_once(':') else {
+                    return false;
+                };
+                let line: usize = rest.split_once(' ').unwrap().0.parse().unwrap();
+                let (_, text) = files.iter().find(|(origin, _)| *origin == file).unwrap();
+                declaration_lines(text, "parameter").contains(&line)
+                    || declaration_lines(text, "local").contains(&line)
+            };
+            let mut omitted_expected = 0usize;
+            expected.retain(|entry| {
+                if in_gap(entry) {
+                    omitted_expected += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            assert_eq!(
+                omitted_expected, 2,
+                "{module}: expected #1622 lines in parameter and local"
+            );
+            let mut gap_findings = Vec::new();
+            found.retain(|entry| {
+                if in_gap(entry) {
+                    gap_findings.push(entry.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            assert!(
+                gap_findings
+                    .iter()
+                    .any(|e| e.ends_with(" type/generic.argument_constant"))
+                    && gap_findings
+                        .iter()
+                        .any(|e| e.ends_with(" type/type.not_a_type")),
+                "{module}: #1622 gap changed: {gap_findings:?}"
+            );
+        }
+        // #1583: `examples.selectors` still warns `node.no_activation` in `later` only.
+        if module == "examples.selectors" {
+            let later = declaration_lines(first_text, "later");
+            let warning_line = checked
+                .findings
+                .iter()
+                .find_map(|finding| {
+                    if finding.code != "warning/node.no_activation" {
+                        return None;
+                    }
+                    let line_num: usize = finding.at.rsplit(':').nth(1)?.parse().ok()?;
+                    later.contains(&line_num).then_some(line_num)
+                })
+                .expect("examples.selectors later should warn node.no_activation (#1583)");
+            expected.push(format!(
+                "{first_file}:{warning_line} warning/node.no_activation"
+            ));
+        }
         expected.sort();
         found.sort();
         let accepted = checked.front_end_errors == 0 && found == expected;
@@ -584,7 +639,16 @@ fn the_conformance_rejections_are_rejected_as_annotated() {
             .iter()
             .map(|sample| (sample.origin.as_str(), sample.text.as_str()))
             .collect();
-        let checked = check_broken(&files);
+        // Files whose rejection owners interact across declarations when not
+        // isolated against surviving source per TST-13.
+        let checked = check_broken_isolated(
+            &files,
+            &[
+                "conformance/language/rejected/rejection_owners.hgl",
+                "conformance/language/rejected/error_codes.hgl",
+                "conformance/language/rejected/comprehension_phases.hgl",
+            ],
+        );
         // Each listed case the compiler does not yet reject, as the lines its
         // expectations stand on: none is reported, and none is expected.
         let listed: Vec<(String, std::ops::Range<usize>)> = unrejected()
@@ -608,35 +672,9 @@ fn the_conformance_rejections_are_rejected_as_annotated() {
                 expected_rejections(text)
                     .into_iter()
                     .filter(|(line, _)| !is_listed(name, *line))
-                    // Whole-pack analysis does not exclude TST-13 owners:
-                    // `calling_a_rejected_function` still sees `flag_from_owner_count`.
-                    .filter(|(line, code)| {
-                        !(name.ends_with("conformance/language/rejected/rejection_owners.hgl")
-                            && *line == 37
-                            && code == "name/name.unknown")
-                    })
                     .map(move |(line, code)| format!("{name}:{line} {code}"))
             })
             .collect();
-        // Whole-pack effects absent when TST-13 isolates each owner:
-        // - `error_codes.hgl:29`: second `errors` block because lines 13-19 are not omitted.
-        // - `comprehension_phases.hgl:29`: checked once as a generic value body and once
-        //   under generic graph checking across the pack.
-        let origin_of = |suffix: &str| -> &str {
-            files
-                .iter()
-                .find(|(name, _)| name.ends_with(suffix))
-                .unwrap_or_else(|| panic!("no file ending in {suffix}"))
-                .0
-        };
-        expected.push(format!(
-            "{}:29 name/error_code.duplicate",
-            origin_of("conformance/language/rejected/error_codes.hgl")
-        ));
-        expected.push(format!(
-            "{}:29 phase/connection.as_constant",
-            origin_of("conformance/language/rejected/comprehension_phases.hgl")
-        ));
         let warnings: Vec<&common::Finding> = checked
             .findings
             .iter()

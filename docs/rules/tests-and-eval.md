@@ -171,9 +171,10 @@ runner: planned
 
 ## TST-12
 
-runner: done
+runner: partial
 
-- `# expect-error` annotations read from line comments, one before a declaration's documentation comment applying to the declaration's first line (hgl_spec#350); the owner of each case
+- `# expect-error` annotations read from line comments, one before a declaration's documentation comment applying to the declaration's first line (hgl_spec#350); the owner of each case.
+- Left: `module` line file owners (`TST-18`, #1594) and comment/text-block primary location matching (#1600).
 
 diagnostics: done
 
@@ -185,9 +186,10 @@ parser: done
 
 - An error at the end of the file points at the end of the file
 
-runner: done
+runner: partial
 
-- Rejection owners excluded; diagnostics and annotations matched one to one
+- Rejection owners excluded; diagnostics and annotations matched one to one.
+- Left: matching at comment/text-block openings and across file owners (#1594, #1600).
 
 ## TST-14
 
