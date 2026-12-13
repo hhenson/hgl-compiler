@@ -120,7 +120,7 @@ impl Lower<'_> {
             | K::NativeContractBody
             | K::NativeHook => self.statement(node),
             kind if is_type(kind) => self.type_term(node),
-            K::ReturnType | K::RequiresClause => self.annotation(node),
+            K::ReturnType | K::RequiresClause | K::TypeExpansion => self.annotation(node),
             K::ConstraintBinary
             | K::ConstraintNot
             | K::ConstraintRelation
@@ -803,6 +803,8 @@ impl Lower<'_> {
 
     /// The generic arguments `<i64, 3>`, each a generic input: a type is
     /// read as a type operand, anything else as a value (GEN-8, GEN-13).
+    /// GEN-10: keep the expansion on the input and the type it wraps on
+    /// the value, so `...Ts` and `Ts` share the same pack reference.
     pub(super) fn generic_arguments(&mut self, list: &SyntaxNode) -> Vec<Input> {
         let entries: Vec<SyntaxNode> = list.children().collect();
         entries
@@ -813,7 +815,11 @@ impl Lower<'_> {
                     role: Role::Generic,
                     mode: mode_of(entry),
                     value,
-                    at: value.at,
+                    at: if entry.kind() == SyntaxKind::TypeExpansion {
+                        self.origin(entry)
+                    } else {
+                        value.at
+                    },
                 }
             })
             .collect()
@@ -977,7 +983,7 @@ pub(super) fn positional(value: Use) -> Input {
 
 /// The read mode of a written operand: a type node is a type operand.
 pub(super) fn mode_of(node: &SyntaxNode) -> ReadMode {
-    if is_type(node.kind()) {
+    if is_type(node.kind()) || node.kind() == SyntaxKind::TypeExpansion {
         ReadMode::Type
     } else {
         ReadMode::Value

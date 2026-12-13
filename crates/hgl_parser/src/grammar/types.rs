@@ -147,8 +147,27 @@ impl Parser<'_> {
         self.finish();
     }
 
+    /// GEN-10, GEN-30: `type_expansion = "...", type ;`. The analyser
+    /// decides which pack the pattern names. GEN-32: a brace after the
+    /// ellipsis starts no type, so `...{Ks}` fails at the brace.
+    pub(crate) fn type_expansion(&mut self) {
+        self.start(TypeExpansion);
+        self.bump();
+        self.type_();
+        self.finish();
+    }
+
+    /// GEN-10: `tuple_member` and `value_tuple_member` both admit expansions.
+    fn tuple_member(&mut self) {
+        if self.at(Ellipsis) {
+            self.type_expansion();
+        } else {
+            self.type_();
+        }
+    }
+
     /// ```text
-    /// tuple_type = "tuple", "<", [ type, { ",", type } ], ">" ;
+    /// tuple_type = "tuple", "<", [ tuple_member, { ",", tuple_member } ], ">" ;
     /// list_type = "list", "<", type, [ ",", size_expression ], ">" ;
     /// size_expression = additive_expr | "unbounded" ;
     /// set_type = "set", "<", value_type, ">" ;
@@ -179,9 +198,9 @@ impl Parser<'_> {
                 // EXPR-8: `tuple<>` is the empty tuple type, so the
                 // element list may be empty.
                 if !parser.at(Gt) && !parser.at(GtEq) {
-                    parser.type_();
+                    parser.tuple_member();
                     while parser.eat(Comma) {
-                        parser.type_();
+                        parser.tuple_member();
                     }
                 }
             }

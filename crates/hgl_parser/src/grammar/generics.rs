@@ -83,6 +83,7 @@ impl Parser<'_> {
 
     /// ```text
     /// generic_arguments = "<", generic_argument, { ",", generic_argument }, [ "," ], ">" ;
+    /// generic_argument = type | const_expression | type_expansion ;
     /// ```
     ///
     /// The cursor is on the `<`. The answer describes the list, for the
@@ -99,17 +100,24 @@ impl Parser<'_> {
     pub(crate) fn generic_args_unchecked(&mut self) -> AngleList {
         self.start(GenericArgs);
         let shape = self.angle_list("a type or a value", true, true, |parser| {
-            parser.generic_argument()
+            // GEN-10, GEN-29: an expansion is always a type argument.
+            // GEN-8 materialization arguments omit this alternative.
+            if parser.at(Ellipsis) {
+                parser.type_expansion();
+                true
+            } else {
+                parser.type_or_value_argument()
+            }
         });
         self.finish();
         shape
     }
 
-    /// `generic_argument = type | const_expression ;`
+    /// The `type | const_expression` alternatives shared with `instantiate`.
     ///
     /// True when the argument was parsed as a type. Parses nothing when
     /// neither can start at the cursor.
-    pub(crate) fn generic_argument(&mut self) -> bool {
+    fn type_or_value_argument(&mut self) -> bool {
         let kind = self.current();
         if !(can_start_type(kind) || can_start_expression(kind)) {
             return false;
@@ -167,7 +175,7 @@ impl Parser<'_> {
             self.leaf(Hole);
             false
         } else {
-            self.generic_argument()
+            self.type_or_value_argument()
         }
     }
 

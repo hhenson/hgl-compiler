@@ -1,4 +1,4 @@
-//! Reads the declarations and types of dependent call packs (FN-8, GEN-17).
+//! Reads type expansions and dependent call packs in the analyser (GEN-10, FN-8, GEN-17).
 
 use hgl_diagnostics::{Category, Location};
 
@@ -13,19 +13,40 @@ use crate::types::{Constant, GenericKind, Parameter, ReflectedPack, Scalar, Type
 use crate::{codes, error};
 
 impl<'a> Reader<'a> {
+    /// GEN-10: only `...Ts` naming a type pack of this declaration can
+    /// use the existing bare-pack reading. Decline other patterns until
+    /// #1349, even when the operand alone would be a valid argument.
+    pub(super) fn check_expansions(&mut self, inputs: &[Input]) {
+        for input in inputs.iter().filter(|input| input.role == Role::Generic) {
+            let origin = self.body().origin(input.at);
+            if origin.form != WrittenForm::TypeExpansion {
+                continue;
+            }
+            let ty = input.value;
+            if self.form(ty) == WrittenForm::NamedType
+                && self.bare_named_type(ty)
+                && self.pack_binding(ty).is_some()
+            {
+                continue;
+            }
+            self.diagnostics.emit(crate::local_error(
+                Category::Type,
+                codes::local::PACK_PATTERN,
+                self.at(origin.span),
+                "this compiler can expand only the name of a declared type pack".to_string(),
+                "GEN-10",
+            ));
+        }
+    }
+
     /// GEN-17: the named pack in a function type names a generic type
     /// pack. `input` is the function type's input that writes it, and
     /// `pack` its pack type.
     pub(super) fn reflected_pack(&mut self, input: &Input, pack: Use) -> Option<ReflectedPack> {
         let body = self.body();
         let written = type_input(body, pack)?;
-        // A bare name: no qualification and no generic arguments.
-        let bare = match body.term(walk::own(body, written).term) {
-            Term::Ref(NameKey::Lexical(path)) => !path.iter().any(TokenSite::is_qualifier),
-            _ => false,
-        };
         if self.form(written) == WrittenForm::NamedType
-            && bare
+            && self.bare_named_type(written)
             && let Some(name) = self.name_of(written)
             && let Some(at) = self.pack_binding(written)
         {

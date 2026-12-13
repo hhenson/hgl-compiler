@@ -218,10 +218,12 @@ optimiser: planned
 
 parser: partial
 
+- `type_expansion` accepts a type after `...` in tuples and generic argument lists, including calls and callable references. The parser keeps the pattern and its ellipsis together.
 - A cardinality after a pack parameter or a generic pack parameter; `each` and `any` quantifiers. `any` remains a scalar type outside the quantifier form.
 
 analyser: partial
 
+- A declared type pack written as `...Ts` in a tuple or generic argument list uses the same binding as `Ts`, including beside fixed arguments. The bare spelling remains for pinned Core until #1353. Other patterns receive the local `pack.pattern` diagnostic pending #1349. Mixed-list inference, keys and checking the caller's bounds remain in #1350–#1352.
 - `tuple<Ts>` captures and expands a type pack in element order, including nested types, explicit arguments, cardinalities and repeated captures. Ordinary type parameters remain one element even when their type is itself a tuple. Tuple captures share the existing specialization path with ordinary calls and independently typed callbacks. Forwarded sequences retain their splice position among fixed tuple elements, and must prove the callee's category requirements under the wrapper's stated bounds. Every independent source pack survives specialization. A decisive existential witness or false conjunction needs a guaranteed element: declared bounds and a written cardinality can supply that minimum; an exact `tuple<Us>` parameter admits the empty pack (EXPR-8) and supplies none, and a pack beside fixed tuple elements cannot. Ordinary value-pack forwarding remains checked in the concrete instance (GEN-7). Tuple indices select a guaranteed member by its pack key, never a sequence marker; positions whose member cannot be determined for every admitted length reject at the declaration. The same effective minimum proves call cardinality. Tuple partition equations reuse settled argument types to a fixed point, tuple operands expand in requirements, and a pack cannot stand beneath an element's `?`. When the pack is empty `tuple<Ts>` is `tuple<>`, and passing `()` to a parameter of that type binds `Ts` to the empty pack.
 - A cardinality bounds the arguments a generic type's pack takes, and has its upper bound at least its lower
 - Function and operator calls check the cardinality of captured arguments against the value parameter and its generic type pack. Explicit positional type sequences also constrain the argument count. The HIR records the resolved sequence of types for each captured type pack.
@@ -438,15 +440,19 @@ analyser: planned
 
 ## GEN-29
 
-parser: planned
+parser: done
 
-- An expansion among type arguments, GEN-10 slice 1 #1336.
+- Calls and callable references accept expansions among generic arguments.
 
 analyser: planned
 
 - Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
 
 ## GEN-30
+
+parser: done
+
+- The operand of an expansion is a type, including a pattern such as `list<Ts>`.
 
 analyser: planned
 
@@ -460,9 +466,9 @@ analyser: planned
 
 ## GEN-32
 
-parser: planned
+parser: done
 
-- An expansion among type arguments, GEN-10 slice 1 #1336.
+- The parser rejects `tuple<...{Ks}>` at the opening brace with `syntax.expected_token`.
 
 analyser: planned
 

@@ -83,7 +83,7 @@ impl Lower<'_> {
         }
     }
 
-    /// `-> T` or `requires c`: the written type or requirement, which the
+    /// `-> T`, `...Ts` or `requires c`: the type or requirement, which the
     /// wrapper's origin records it stands around.
     pub(super) fn annotation(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
@@ -91,7 +91,14 @@ impl Lower<'_> {
         let inner = match kids.take(|_| true) {
             Some(inner) => self.lower(&inner),
             None => {
-                let after = self.insertion(node, &[SyntaxKind::Arrow, SyntaxKind::KwRequires]);
+                let after = self.insertion(
+                    node,
+                    &[
+                        SyntaxKind::Arrow,
+                        SyntaxKind::KwRequires,
+                        SyntaxKind::Ellipsis,
+                    ],
+                );
                 self.missing(node, after)
             }
         };
@@ -145,19 +152,7 @@ impl Lower<'_> {
     fn constructed(&mut self, node: &SyntaxNode, constructor: TypeConstructor) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);
-        let operands: Vec<SyntaxNode> = node.children().collect();
-        let inputs = operands
-            .iter()
-            .map(|operand| {
-                let value = self.lower(operand);
-                Input {
-                    role: Role::Generic,
-                    mode: mode_of(operand),
-                    value,
-                    at: value.at,
-                }
-            })
-            .collect();
+        let inputs = self.generic_arguments(node);
         self.set(
             id,
             Term::Apply {

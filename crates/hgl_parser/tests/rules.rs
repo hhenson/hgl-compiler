@@ -2216,6 +2216,34 @@ fn an_underscore_keeps_an_instantiate_parameter_open() {
 // ---- GEN-10 ----
 
 #[test]
+fn type_expansions_keep_the_pattern_in_each_argument_position() {
+    // GEN-10, GEN-29, GEN-30: tuples (including value tuples), named
+    // types, calls and FN-17 references all take an expansion.
+    let types = declarations(
+        "struct Row<...Ts> { cells: tuple<str, ...Ts> }\n\
+         const fn f<...Ts>(xs: tuple<...list<Ts>>) -> Pair<...Ts> => make<...Ts>(xs)",
+    );
+    assert_eq!(types.matches("TypeExpansion[").count(), 4);
+    assert!(types.contains(r#"TypeExpansion["..." ListType["list" "<" NamedType["Ts"] ">"]]"#));
+    assert!(types.contains(r#"GenericArgs["<" TypeExpansion["..." NamedType["Ts"]] ">"]"#));
+    let refs = statements("apply(echo<...Ts>, ops::pick<i64, ...Us>)");
+    assert_eq!(refs.matches("FunctionReference[").count(), 2);
+    assert_eq!(refs.matches("TypeExpansion[").count(), 2);
+}
+
+#[test]
+fn an_expansion_requires_a_type_and_a_type_argument_position() {
+    // GEN-32: the named parameter pack form fails at the opening brace.
+    let outcome = run(Entry::Statements, "let x: tuple<...{Ks}> = ()");
+    assert_eq!(outcome.findings[0].code, "syntax.expected_token");
+    assert_eq!(outcome.findings[0].at, "1:17");
+    // GEN-10, GEN-8: neither a list element nor a materialization
+    // argument is a list of type arguments.
+    rejected(Entry::Statements, "let x: list<...Ts> = []");
+    rejected(Entry::Declarations, "instantiate echo<...Ts>");
+}
+
+#[test]
 fn a_cardinality_follows_the_pack_it_bounds() {
     // GEN-10: "A cardinality follows the pack it bounds, on a pack
     // parameter or a generic pack parameter: `{n}`, `{n:*}`, and `{n:m}`

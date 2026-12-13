@@ -66,7 +66,8 @@ sample in the parser corpus test.
 | All others | parser | partial |
 
 The parser reads `value_type` and its variants as `type`. Which types are
-value types is the analyser's to check (TYPE-12, TYPE-14).
+value types is the analyser's to check (TYPE-12, TYPE-14). Both tuple
+productions accept type expansions, as do generic argument lists (GEN-10).
 
 ## Chapters
 

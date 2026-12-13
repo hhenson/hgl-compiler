@@ -486,6 +486,53 @@ fn invalid(items: list<i64, 2>) -> i64 => choose(true, identity, items)
     );
 }
 
+#[test]
+fn a_declared_pack_expands_in_tuples_structs_and_calls() {
+    // GEN-10: the same pack reference in each position, with the bare
+    // spelling still in Core (#1353). Include the empty pack and a
+    // fixed type beside the expansion.
+    for dots in ["...", ""] {
+        accepts(&format!(
+            r#"module m
+struct Pair<A, B> {{
+    first: A
+    second: B
+}}
+struct Tagged<...Ts> {{ cells: tuple<str, {dots}Ts> }}
+const fn echo<...Ts>(value: tuple<{dots}Ts>) -> tuple<{dots}Ts> => value
+const fn relay<...Us>(xs: tuple<{dots}Us>) -> tuple<{dots}Us> => echo<{dots}Us>(xs)
+const fn pairs<...Ts{{2}}>(value: tuple<{dots}Ts>) -> bool {{
+    let pair: Pair<{dots}Ts>? = null
+    return true
+}}
+test expansion {{
+    let same = relay((1, "a"))
+    let typed: tuple<i64, str> = same
+    let empty: tuple<> = echo(())
+    let tagged = Tagged<i64, bool>(cells: ("n", 1, true))
+    assert tagged.cells[2]
+    assert pairs(typed)
+}}"#
+        ));
+    }
+}
+
+#[test]
+fn an_expansion_must_name_a_pack_of_the_declaration() {
+    // GEN-10: do not silently read an unsupported pattern as one type.
+    // GEN-30 pattern expansion and its diagnostics follow in #1349.
+    for pattern in ["T", "i64", "list<Ts>", "tuple<...Ts>"] {
+        rejects(
+            &format!("module m\nstruct Row<T, ...Ts> {{ cells: tuple<...{pattern}> }}"),
+            "local:type/pack.pattern",
+        );
+    }
+    rejects(
+        "module m\nconst fn f<T>(x: T) -> T => x\nconst fn bad() -> i64 => f<...i64>(1)",
+        "local:type/pack.pattern",
+    );
+}
+
 const CATEGORIES: &str = "module m\n\
 struct Point { x: f64\n y: f64 }\n\
 struct Label { text: str }\n\
@@ -493,6 +540,39 @@ operator shown<T>(value: T) -> str\n\
 impl const fn shown<T>(value: T) -> str requires T in struct => \"a struct\"\n\
 impl const fn shown(value: Point) -> str => \"a point\"\n\
 impl const fn shown<...Ts>(value: tuple<Ts>) -> str => \"a tuple\"\n";
+
+#[test]
+fn expansion_preserves_category_and_tuple_specificity_selections() {
+    // GEN-3, GEN-5, GEN-10: inspect the actual choices in examples.categories
+    // and examples.tuple_specificity with each spelling.
+    let source = format!(
+        r#"{CATEGORIES}
+operator p<T>(value: T) -> str
+impl const fn p<...Ts>(value: tuple<Ts>) -> str => "pack"
+impl const fn p<A, B>(value: tuple<A, B>) -> str => "pair"
+const fn choices() -> str {{
+    let label = shown(Label(text: "a"))
+    let point = shown(Point(x: 1.0, y: 2.0))
+    let tuple_name = shown((1, "a"))
+    let pair = p((1, "a"))
+    return p((1, "a", true))
+}}"#
+    );
+    for text in [&source, &source.replace("tuple<Ts>", "tuple<...Ts>")] {
+        let checked = check(&[("m.hgl", text)]);
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            common::selected(&checked, "choices"),
+            [
+                "shown(T)",
+                "shown(Point)",
+                "shown(tuple<Ts>)",
+                "p(tuple<A, B>)",
+                "p(tuple<Ts>)"
+            ]
+        );
+    }
+}
 
 #[test]
 fn the_complete_categories_illustration_and_its_i64_rejection() {

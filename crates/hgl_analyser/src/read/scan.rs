@@ -89,6 +89,9 @@ impl Reader<'_> {
                 term: written.term,
                 at: written.site,
             };
+            if let Term::Apply { inputs, .. } = body.term(node.term) {
+                self.check_expansions(inputs);
+            }
             match body.origin(written.site).form {
                 form if is_type_form(form) => {
                     // A type inside another is read with it, and the
