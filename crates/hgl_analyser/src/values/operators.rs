@@ -501,6 +501,21 @@ impl<'a> Typer<'a> {
             pack.as_ref(),
             before_spread,
         );
+        // FN-17, ERR-9: the type reader already diagnosed a declined
+        // specialization. Neither the public template nor a candidate
+        // can determine that callback's type.
+        if written.iter().any(|(_, node, ready)| {
+            let argument = node.ungrouped();
+            ready.is_none()
+                && argument.reference()
+                && self.env.call_of(argument.owner, argument.used).is_none()
+                && matches!(
+                    self.env.written_of(argument.owner, argument.used),
+                    Some(Type::Unknown)
+                )
+        }) {
+            return self.unread_call(list);
+        }
         let named_generics = self.results.diagnostics.len() == reported
             && self.operator_generic_arguments(
                 public,

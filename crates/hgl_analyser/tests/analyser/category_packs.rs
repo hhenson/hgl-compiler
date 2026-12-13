@@ -556,6 +556,52 @@ const fn relay<...Us>(xs: tuple<{dots}Us>) -> tuple<{dots}Us> {{
     }
 }
 
+fn only_pack_pattern(checked: common::Checked) {
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "local:type/pack.pattern");
+    assert_eq!(checked.findings[0].primary, "...i64");
+}
+
+#[test]
+fn declined_expansions_stop_at_operator_callbacks() {
+    // GEN-10, FN-17, ERR-9: neither candidate selection nor the final
+    // callback check should require a type from a declined reference.
+    only_pack_pattern(common::module(
+        "const fn f<T>(x: T) -> T => x\ntest t { let xs = map([1], f<...i64>) }",
+    ));
+    for (generics, ty) in [("", "i64"), ("<T>", "T")] {
+        only_pack_pattern(common::module(&format!(
+            r#"const fn f<T>(x: T) -> T => x
+operator apply{generics}(g: const fn({ty}) -> {ty}, x: {ty}) -> {ty}
+impl const fn apply{generics}(g: const fn({ty}) -> {ty}, x: {ty}) -> {ty} => g(x)
+const fn bad() -> i64 => apply(f<...i64>, 1)"#
+        )));
+    }
+}
+
+#[test]
+fn declined_expansions_stop_at_eval_and_run_targets() {
+    // GEN-10, TST-5, RUN-1, ERR-9: retrying without the specialization
+    // would fail inference or check the argument against a wrong type.
+    let declarations = "module m
+export fn target<T>() -> i64 => 1
+export fn text(const x: str) -> str => x
+";
+    for call in ["target<...i64>()", "text<...i64>(1)"] {
+        only_pack_pattern(check(&[(
+            "m.hgl",
+            &format!("{declarations}test t {{ eval {call} }}"),
+        )]));
+        only_pack_pattern(check(&[
+            ("m.hgl", declarations),
+            (
+                "live.hgl",
+                &format!("application live\nuse m::{{target, text}}\nrun {call}\n"),
+            ),
+        ]));
+    }
+}
+
 #[test]
 fn an_expansion_must_name_a_pack_of_the_declaration() {
     // GEN-10, GEN-29, FN-17: do not check a declined pattern as one
