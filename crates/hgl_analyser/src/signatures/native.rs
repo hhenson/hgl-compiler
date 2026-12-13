@@ -244,6 +244,11 @@ fn finite_membership<'a>(
     // NATIVE-2, GEN-3: compare a written membership relation, ignoring
     // what the parser could not place after it.
     let relation = own(body, requires);
+    // Parentheses share the inner term but have their own use site.
+    // Leave grouped constraints to general NATIVE-2 equivalence (#517).
+    if relation.at != body.term_site(relation.term) {
+        return None;
+    }
     let Term::Apply {
         head: Head::Primitive(Primitive::Predicate(Predicate::Membership)),
         inputs,
