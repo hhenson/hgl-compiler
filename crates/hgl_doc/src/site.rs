@@ -603,7 +603,6 @@ fn error_code_label(code: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            '\0' => out.push_str("\\0"),
             // HTML collapses consecutive ASCII spaces and trims edge spaces;
             // keep a single interior space readable and escape runs or edge
             // spaces using LEX-24 Unicode escapes.
@@ -771,6 +770,7 @@ mod tests {
             ("a b", "\"a b\""),
             ("a  b", "\"a\\u{20}\\u{20}b\""),
             ("a\tb", "\"a\\tb\""),
+            ("a\0b", "\"a\\u{0}b\""),
             (" a", "\"\\u{20}a\""),
             ("a ", "\"a\\u{20}\""),
             (" ", "\"\\u{20}\""),
