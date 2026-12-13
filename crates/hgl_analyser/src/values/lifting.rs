@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
+use super::SourceUse;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
-use hgl_parser::{SyntaxKind, SyntaxNode};
 
 use super::calls::pending_function_inference;
 use super::control::{
@@ -637,7 +637,7 @@ fn category_with_functions(
             if matches!(callee, Callee::Unread | Callee::UnreadWithConnection)
                 && let Some(category) = evaluated
                     .and_then(|known| known.call_categories)
-                    .and_then(|calls| calls.get(&value.at))
+                    .and_then(|categories| categories.get(&value.at))
             {
                 return join(given, *category);
             }
@@ -1310,23 +1310,26 @@ pub(super) fn block_tail(mut entry: &Expr) -> &Expr {
 
 /// TYPE-7: an unread `.member` takes its type from the list. Other
 /// unread expressions may still need to settle before the list has a type.
-fn contextual_member(typer: &Typer<'_>, tail: &Expr) -> Option<SyntaxNode> {
+fn contextual_member(typer: &Typer<'_>, tail: &Expr) -> Option<SourceUse> {
     if !matches!(tail.kind, ExprKind::Unread) || whole(&tail.ty) {
         return None;
     }
-    let node = contextual_tail_syntax(typer, tail)?;
-    (node.kind() == SyntaxKind::ImpliedMember).then_some(node)
+    let node = contextual_tail_use(typer, tail)?;
+    (node.direct() && node.implied()).then_some(node)
 }
 
 /// The expression written at a contextual tail's source location.
-pub(super) fn contextual_tail_syntax(typer: &Typer<'_>, tail: &Expr) -> Option<SyntaxNode> {
-    let node = typer.syntax_of(tail)?;
-    // A block's tail or a positional payload can share its wrapper's span.
-    if matches!(node.kind(), SyntaxKind::ExprStmt | SyntaxKind::Arg) {
-        node.children().next()
-    } else {
-        Some(node)
+pub(super) fn contextual_tail_use(typer: &Typer<'_>, tail: &Expr) -> Option<SourceUse> {
+    let mut site = typer.site_at(tail.at)?;
+    let origin = typer.env.tree().store.origin(site);
+    // CTRL-10, EXPR-2: a tail or positional payload can share its wrapper's span.
+    if matches!(
+        origin.form,
+        crate::body::WrittenForm::Expr | crate::body::WrittenForm::Arg
+    ) {
+        site.origin = origin.wrapped?;
     }
+    typer.env.program.at_site(site).map(super::Written::retain)
 }
 
 /// Replace only the contextual tail, keeping any statements already
@@ -1402,7 +1405,7 @@ fn settled_type(
                     {
                         resolve_contextual_tail(
                             entry,
-                            typer.implied_member(typer.operand_node(&node), Some(element)),
+                            typer.implied_member(node.view(), Some(element)),
                         );
                     }
                 }

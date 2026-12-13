@@ -5,23 +5,8 @@
 //! asks of a node: the tokens directly inside it, its first child of a
 //! kind, the name it uses, and what it is inside its parentheses.
 
-use hgl_lexer::literal::decode_string;
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::Span;
-
-/// EXPR-9: the written entries of a list, set or keyed collection.
-pub(crate) fn is_collection_literal(node: &SyntaxNode) -> bool {
-    matches!(
-        node.kind(),
-        SyntaxKind::SequenceExpr | SyntaxKind::SetExpr | SyntaxKind::KeyedExpr
-    )
-}
-
-/// EXPR-9: an empty literal needs its member types from its place.
-pub(crate) fn is_empty_collection_literal(node: &SyntaxNode) -> bool {
-    let node = ungrouped(node.clone());
-    is_collection_literal(&node) && node.children().next().is_none()
-}
 
 /// The first child node of `node` of kind `kind`.
 pub(crate) fn child(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxNode> {
@@ -44,32 +29,6 @@ pub(crate) fn is_pack_key_if(node: &SyntaxNode) -> bool {
             .is_some_and(|guard| ungrouped(guard).kind() == SyntaxKind::PackKeyMembership)
 }
 
-/// EXPR-9, TYPE-5: only one unquoted word can also be a field label.
-pub(crate) fn keyed_field_name(key: &SyntaxNode) -> Option<SyntaxToken> {
-    if key.children().next().is_some() {
-        return None;
-    }
-    let token = tokens(key).next()?;
-    (key.kind() == SyntaxKind::NameExpr
-        || matches!(
-            token.kind(),
-            SyntaxKind::KwTrue | SyntaxKind::KwFalse | SyntaxKind::KwNull
-        ))
-    .then_some(token)
-}
-
-pub(crate) fn is_keyed_field_name(key: &SyntaxNode) -> bool {
-    let Some(pair) = key.parent() else {
-        return false;
-    };
-    pair.kind() == SyntaxKind::SequencePair
-        && pair.children().next().as_ref() == Some(key)
-        && pair
-            .parent()
-            .is_some_and(|literal| literal.kind() == SyntaxKind::KeyedExpr)
-        && keyed_field_name(key).is_some()
-}
-
 /// The tokens directly inside `node`, without whitespace and comments.
 pub(crate) fn tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
     node.children_with_tokens()
@@ -77,42 +36,9 @@ pub(crate) fn tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
         .filter(|token| !token.kind().is_trivia())
 }
 
-/// Whether a declaration acknowledges a warning by its code (ERR-10).
-pub(crate) fn suppresses_warning(node: &SyntaxNode, code: &str) -> bool {
-    node.children()
-        .filter(|annotation| annotation.kind() == SyntaxKind::WarningAnnotation)
-        .filter_map(|annotation| tokens(&annotation).find(|token| token.kind() == SyntaxKind::Str))
-        .any(|string| decode_string(string.text()).is_ok_and(|value| value == code))
-}
-
 /// True when a token of `kind` is directly inside `node`.
 pub(crate) fn has_token(node: &SyntaxNode, kind: SyntaxKind) -> bool {
     tokens(node).any(|token| token.kind() == kind)
-}
-
-/// The bare left name of a less-than expression (GEN-14).
-pub(crate) fn name_before_less_than(node: &SyntaxNode) -> Option<SyntaxNode> {
-    if node.kind() != SyntaxKind::BinaryExpr || !has_token(node, SyntaxKind::Lt) {
-        return None;
-    }
-    node.children()
-        .next()
-        .filter(|left| left.kind() == SyntaxKind::NameExpr)
-}
-
-/// The identifier a name uses: of `alias::name` the one after the `::`,
-/// otherwise its first identifier. That is the token the resolver
-/// recorded the use at.
-pub(crate) fn name_token(node: &SyntaxNode) -> Option<SyntaxToken> {
-    let identifiers = |node: &SyntaxNode| {
-        tokens(node)
-            .filter(|token| token.kind() == SyntaxKind::Ident)
-            .collect::<Vec<_>>()
-    };
-    match child(node, SyntaxKind::QualifiedName) {
-        Some(qualified) => identifiers(&qualified).into_iter().nth(1),
-        None => identifiers(node).into_iter().next(),
-    }
 }
 
 /// What `node` is with the parentheses around it taken off. EXPR-1:
@@ -125,45 +51,6 @@ pub(crate) fn ungrouped(mut node: SyntaxNode) -> SyntaxNode {
         }
     }
     node
-}
-
-/// TST-1's test-local declarations use the module's declaration syntax.
-pub(crate) fn is_test_declaration(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        SyntaxKind::FnDecl
-            | SyntaxKind::ConstantDecl
-            | SyntaxKind::StructDecl
-            | SyntaxKind::EnumDecl
-            | SyntaxKind::OperatorDecl
-    )
-}
-
-/// The statements of a test's block. Its declarations are checked separately.
-pub(crate) fn test_statements(test: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
-    child(test, SyntaxKind::Block)
-        .into_iter()
-        .flat_map(|block| block.children())
-        .filter(|node| !is_test_declaration(node.kind()))
-}
-
-/// True when the `inject` `node` stands among the first statements of
-/// its test's block, before any that is no `inject` (TST-17).
-pub(crate) fn leads_its_test(node: &SyntaxNode) -> bool {
-    let in_block = node.parent().is_some_and(|block| {
-        block.kind() == SyntaxKind::Block
-            && block
-                .parent()
-                .is_some_and(|test| test.kind() == SyntaxKind::TestDecl)
-    });
-    let mut before = node.prev_sibling();
-    while let Some(statement) = before {
-        if statement.kind() != SyntaxKind::InjectDecl && !is_test_declaration(statement.kind()) {
-            return false;
-        }
-        before = statement.prev_sibling();
-    }
-    in_block
 }
 
 /// TYPE-18: the innermost `NameExpr` or `NamedType` node covering `span`
@@ -207,17 +94,6 @@ pub(crate) fn written_use<'p>(
     Some((owner, tree.store.owner(owner), used))
 }
 
-/// [`crate::laws::query`] of the use `node` lowered to, written in a
-/// declaration of `module`.
-pub(crate) fn law_query(
-    program: &crate::Program,
-    module: &crate::Module,
-    node: &SyntaxNode,
-) -> Option<(crate::laws::Law, String)> {
-    let (owner, body, used) = written_use(program, node)?;
-    crate::laws::query(module, (owner, body), used)
-}
-
 // ---- The constant reader, for the readers of the parser's tree ----
 //
 // The constant reader (`crate::constant`) reads the body tree (slice 4,
@@ -258,6 +134,7 @@ pub(crate) fn use_of<'p>(
 /// [`crate::constant::read`] of the constant expression `node`. A node
 /// that is no term's use, an argument or a binder, is no constant
 /// expression.
+#[cfg(test)]
 pub(crate) fn constant_read(
     node: &SyntaxNode,
     expected: Option<&crate::types::Type>,
@@ -269,7 +146,7 @@ pub(crate) fn constant_read(
 }
 
 /// [`crate::constant::typed`] of the constant expression `node`, as
-/// [`constant_read`] finds it.
+/// found by [`use_of`].
 pub(crate) fn constant_typed(
     node: &SyntaxNode,
     expected: Option<&crate::types::Type>,
@@ -315,18 +192,6 @@ pub(crate) fn literal_atom(token: &SyntaxToken) -> Option<crate::body::terms::Li
 /// [`crate::constant::literal`] of the literal token `token`.
 pub(crate) fn literal(token: &SyntaxToken) -> Option<(crate::hir::Value, crate::types::Scalar)> {
     crate::constant::literal(&literal_atom(token)?)
-}
-
-/// True when `node` is the integer literal 2^63 (LEX-7), which only a
-/// minus before it makes an `i64`.
-pub(crate) fn is_least_magnitude(node: &SyntaxNode) -> bool {
-    node.kind() == SyntaxKind::Literal
-        && tokens(node).next().is_some_and(|token| {
-            // A literal the lexer rejected has been reported there.
-            token.kind() == SyntaxKind::Int
-                && hgl_lexer::literal::decode_integer(token.text())
-                    == Ok(hgl_lexer::literal::MAX_INTEGER_MAGNITUDE)
-        })
 }
 
 // ---- Written types, for the readers of the parser's tree ----

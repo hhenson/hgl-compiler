@@ -792,3 +792,14 @@ fn a_place_of_a_state_or_of_out_is_assigned() {
         ]
     );
 }
+
+/// TYPE-18, TIME-9, FN-9: a cold query in a test has no node body in
+/// which to look for an injected scheduler.
+#[test]
+fn scheduled_in_a_cold_test_query() {
+    let checked = module("test probe { let v = getattr_(0, type(scheduled())) }\n");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:39 phase/scheduled.outside_node FN-9"]
+    );
+}

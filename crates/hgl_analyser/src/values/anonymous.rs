@@ -5,8 +5,9 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use super::SourceUse;
+use crate::body::{Term, TokenSite, Use, terms::Head};
 use hgl_diagnostics::Location;
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::Typer;
 use super::arguments::{Slot, Takes};
@@ -17,8 +18,6 @@ use crate::hir::{
     walk_statement_nodes, walk_statements_mut,
 };
 use crate::program::LocalKind;
-use crate::syntax::is_type;
-use crate::syntax::{child, tokens, ungrouped};
 use crate::types::Type;
 
 mod flow;
@@ -69,16 +68,21 @@ impl Typer<'_> {
             Some(known) => Some(known),
             None => {
                 self.graph_immediate_values.get_or_init(|| {
-                    self.env
-                        .declaration
-                        .syntax
-                        .syntax_node()
-                        .descendants()
-                        .any(|node| {
-                            node.kind() == SyntaxKind::CallExpr
-                                && super::mixed::call_callee(&node).is_some_and(|callee| {
-                                    ungrouped(callee).kind() == SyntaxKind::FnExpr
-                                })
+                    let body = self.env.tree().store.owner(self.env.read_root().owner);
+                    body.terms
+                        .iter()
+                        .any(|term| {
+                            let Term::Apply {
+                                head: Head::Callable(callee),
+                                ..
+                            } = term
+                            else {
+                                return false;
+                            };
+                            matches!(
+                                body.term(crate::body::walk::own(body, *callee).term),
+                                Term::Lambda { .. }
+                            )
                         })
                         .then(Vec::new)
                 });
@@ -107,28 +111,44 @@ impl Typer<'_> {
     /// type if it has one (FN-7).
     pub(super) fn anonymous_parameters(
         &mut self,
-        function: &SyntaxNode,
-    ) -> Vec<(SyntaxToken, Option<Type>)> {
-        child(function, SyntaxKind::ParamList)
-            .into_iter()
-            .flat_map(|list| list.children())
-            .filter(|part| part.kind() == SyntaxKind::LambdaParam)
+        function: &SourceUse,
+    ) -> Vec<(TokenSite, Option<Type>)> {
+        let Term::Lambda { params, .. } = function.term() else {
+            return Vec::new();
+        };
+        params
+            .iter()
             .filter_map(|parameter| {
-                let name = tokens(&parameter).find(|token| token.kind() == SyntaxKind::Ident)?;
-                let ty = self.anonymous_type(&parameter);
+                let name = parameter.name.clone()?;
+                let ty = parameter
+                    .annotation
+                    .and_then(|annotation| self.anonymous_type(function, annotation));
                 Some((name, ty))
             })
             .collect()
     }
 
+    /// FN-7: an explicit result supplies the body's context.
+    pub(super) fn anonymous_result(&mut self, function: &SourceUse) -> Option<Type> {
+        let Term::Lambda {
+            result: Some(result),
+            ..
+        } = function.term()
+        else {
+            return None;
+        };
+        self.anonymous_type(function, *result)
+    }
+
     /// The type written on an anonymous parameter or result (FN-7).
-    pub(super) fn anonymous_type(&mut self, annotation: &SyntaxNode) -> Option<Type> {
-        let written = annotation.children().find(|part| is_type(part.kind()))?;
-        let resolved = self
-            .use_in_read(&written)
-            .and_then(|(owner, used)| self.written_type_at(owner, used));
+    fn anonymous_type(&mut self, function: &SourceUse, annotation: Use) -> Option<Type> {
+        let written = function.to(annotation);
+        if !written.source_type() {
+            return None;
+        }
+        let resolved = self.written_type_at(written.owner, written.used);
         let ty = resolved.as_deref().unwrap_or(&Type::Unknown);
-        let ty = self.project_pack_pass_type(ty, self.at(&written));
+        let ty = self.project_pack_pass_type(ty, written.at());
         if self.env.instance().is_empty() {
             return Some(ty);
         }
@@ -158,8 +178,8 @@ impl Typer<'_> {
     /// pack inputs the body still needs (CTRL-16).
     pub(super) fn anonymous_body(
         &mut self,
-        function: &SyntaxNode,
-        parameters: Vec<(SyntaxToken, Option<Type>)>,
+        function: &SourceUse,
+        parameters: Vec<(TokenSite, Option<Type>)>,
         result: &Type,
     ) -> bool {
         self.checked_anonymous(function, parameters, (Some(result), false), None, None)
@@ -169,8 +189,8 @@ impl Typer<'_> {
     /// Read a static anonymous argument in the phase supplied by FN-17.
     pub(super) fn anonymous_definition(
         &mut self,
-        function: &SyntaxNode,
-        parameters: Vec<(SyntaxToken, Option<Type>)>,
+        function: &SourceUse,
+        parameters: Vec<(TokenSite, Option<Type>)>,
         result: (Option<&Type>, bool),
         temporal: bool,
     ) -> Option<AnonymousDefinition> {
@@ -180,8 +200,8 @@ impl Typer<'_> {
 
     fn checked_anonymous(
         &mut self,
-        function: &SyntaxNode,
-        parameters: Vec<(SyntaxToken, Option<Type>)>,
+        function: &SourceUse,
+        parameters: Vec<(TokenSite, Option<Type>)>,
         (result, infer_result): (Option<&Type>, bool),
         specialization: Option<bool>,
         direct_call: Option<(Location, &[Argument])>,
@@ -240,9 +260,9 @@ impl Typer<'_> {
             typer.flow.unsure = false;
             let count = parameters.len();
             for (name, ty) in parameters {
-                let at = Location::new(typer.env.file, name.span());
+                let at = Location::new(typer.env.file, name.span);
                 let local = typer.declare(
-                    name.text(),
+                    name.text.as_ref(),
                     at,
                     LocalKind::Parameter,
                     ty.unwrap_or(Type::Unknown),
@@ -252,12 +272,15 @@ impl Typer<'_> {
                     typer.flow.locals[local].category = ValueCategory::Connection;
                 }
             }
-            let mut statements = typer.check_body(
-                function,
-                result,
-                typer.at(function),
-                "this anonymous function",
-            );
+            let mut statements = match function.term() {
+                Term::Lambda { body, .. } => typer.check_body(
+                    &function.to(*body),
+                    result,
+                    function.at(),
+                    "this anonymous function",
+                ),
+                _ => None,
+            };
             let live_result = typer.modes.graph
                 && !typer.modes.type_query
                 && typer
@@ -296,7 +319,9 @@ impl Typer<'_> {
                         first_local,
                         locals: typer.flow.locals.clone(),
                         statements: statements.take()?,
-                        calls: std::mem::take(&mut typer.anonymous_flow.as_mut()?.immediate_calls),
+                        nested_calls: std::mem::take(
+                            &mut typer.anonymous_flow.as_mut()?.immediate_calls,
+                        ),
                     };
                     Some((at, Rc::new(body)))
                 });
@@ -332,13 +357,13 @@ impl Typer<'_> {
     /// representing the function itself.
     pub(super) fn call_anonymous(
         &mut self,
-        function: &SyntaxNode,
-        keyword: &SyntaxToken,
-        list: &SyntaxNode,
+        function: &SourceUse,
+        keyword: &TokenSite,
+        list: &SourceUse,
         expected: Option<&Type>,
         at: Location,
     ) -> (ExprKind, Type) {
-        if let Some(unread) = self.unread_pack_call(&self.application(list)) {
+        if let Some(unread) = self.unread_pack_call(list) {
             return unread;
         }
         let mut parameters = self.anonymous_parameters(function);
@@ -346,7 +371,7 @@ impl Typer<'_> {
             .iter()
             .map(|(name, ty)| Slot {
                 configuration: false,
-                name: name.text(),
+                name: name.text.as_ref(),
                 ty: ty.clone().unwrap_or(Type::Unknown),
                 // UNIT-8: an omitted argument of a written nullable type is null.
                 required: !matches!(ty, Some(Type::Nullable(_))),
@@ -356,12 +381,7 @@ impl Typer<'_> {
                 listed: false,
             })
             .collect();
-        let arguments = self.bind(
-            &crate::body::TokenSite::of(keyword),
-            &self.application(list),
-            &slots,
-            Takes::Parameters,
-        );
+        let arguments = self.bind(keyword, list, &slots, Takes::Parameters);
         for argument in &arguments {
             if let Some(index) = argument.parameter {
                 parameters[index]
@@ -369,8 +389,8 @@ impl Typer<'_> {
                     .get_or_insert_with(|| argument.value.ty.clone());
             }
         }
-        let result = child(function, SyntaxKind::ReturnType)
-            .and_then(|annotation| self.anonymous_type(&annotation))
+        let result = self
+            .anonymous_result(function)
             .or_else(|| expected.cloned())
             .unwrap_or(Type::Unknown);
         let (_, needs_pack_inputs, live_result) = self.checked_anonymous(

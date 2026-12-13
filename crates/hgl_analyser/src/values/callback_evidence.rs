@@ -1,8 +1,9 @@
 //! Type evidence positive argument requirements give a bare callback (GEN-3, FN-17).
 //! Part of the analyser's typing pass for static function arguments.
 
+use super::SourceUse;
+use crate::body::terms::{CollectionMode, Predicate};
 use hgl_diagnostics::Location;
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
 use super::Candidate;
 use super::Typer;
@@ -18,7 +19,6 @@ use crate::declared::{
     weight,
 };
 use crate::hir::{Expr, TypePackArgument};
-use crate::syntax::{child, has_token, tokens};
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, GenericParameter, Type};
 use crate::{Program, ReflectedPack};
 
@@ -126,7 +126,7 @@ impl CallbackEvidence {
                         .find_map(|(at, value)| (*at == generic.at).then(|| (*value).clone()))
                 })
                 .collect();
-            super::quantifiers::bind(unit, declared, &signature.generics, &[], &mut found);
+            super::quantifiers::bind(program, declared, &signature.generics, &[], &mut found);
             let solved: Vec<_> = signature
                 .generics
                 .iter()
@@ -148,9 +148,11 @@ impl CallbackEvidence {
                     (generic.at, value.as_ref().unwrap_or(unknown))
                 })
                 .collect();
-            let written_at = |node: &SyntaxNode| {
-                let at = Location::new(declared.at.file, node.span());
-                unit.written.iter().find(|ty| ty.at == at).map(|ty| &ty.ty)
+            let written_at = |node: &SourceUse| {
+                program
+                    .written_of(node.owner, node.used)
+                    .filter(|ty| ty.at == node.at())
+                    .map(|ty| &ty.ty)
             };
             let own: Vec<_> = signature
                 .generics
@@ -172,15 +174,13 @@ impl CallbackEvidence {
             let Some(target) = &template.named_pack else {
                 continue;
             };
-            let Some(condition) = child(declared.syntax.syntax_node(), SyntaxKind::RequiresClause)
-                .and_then(|clause| clause.children().next())
-            else {
+            let Some(condition) = declared.written_condition(program) else {
                 continue;
             };
             // GEN-3: a `strip_null(T)` reads the resolved T; where T is
             // not yet resolved it supplies no type, so the alternatives
             // that remain resolve the callback (FN-17).
-            let type_at = |node: &SyntaxNode| {
+            let type_at = |node: &SourceUse| {
                 written_at(node)
                     .map(|ty| substitute_within(ty, &solved))
                     .and_then(super::requirements::strip_null)
@@ -188,69 +188,54 @@ impl CallbackEvidence {
             let mut terms = Vec::new();
             conjoined_terms(
                 &condition,
-                &|kind| {
-                    matches!(
-                        kind,
-                        SyntaxKind::ConstraintRelation | SyntaxKind::ConstraintEach
-                    )
-                },
+                &|kind| kind.relation() || kind.quantifier() == Some(CollectionMode::All),
                 &mut terms,
             );
             let mut relations = Vec::new();
             let mut equalities = Vec::new();
             for term in terms {
-                if term.kind() == SyntaxKind::ConstraintRelation {
-                    if has_token(&term, SyntaxKind::EqEq) {
-                        let mut sides = term.children();
-                        if let (Some(left), Some(right)) = (
-                            sides.next().and_then(|side| written_at(&side)),
-                            sides.next().and_then(|side| written_at(&side)),
-                        ) {
-                            if template.result.as_ref() == Some(left) {
-                                record(substitute_within(right, &partial));
-                            }
-                            if template.result.as_ref() == Some(right) {
-                                record(substitute_within(left, &partial));
-                            }
-                            let left = substitute_within(left, &solved);
-                            let right = substitute_within(right, &solved);
-                            if (mentions(&left, &own) || mentions(&right, &own))
-                                && [&left, &right].iter().all(|ty| {
-                                    !ty.any_part(
-                                        &|part| matches!(part, Type::PackMember { .. }),
-                                        &|_| false,
-                                    )
-                                })
-                            {
-                                equalities.push((left, right));
-                            }
+                if term.relation() {
+                    if term.predicate() == Some(Predicate::Equal)
+                        && let Some((left, right)) = term.predicate_pair()
+                        && let (Some(left), Some(right)) = (written_at(&left), written_at(&right))
+                    {
+                        if template.result.as_ref() == Some(left) {
+                            record(substitute_within(right, &partial));
+                        }
+                        if template.result.as_ref() == Some(right) {
+                            record(substitute_within(left, &partial));
+                        }
+                        let left = substitute_within(left, &solved);
+                        let right = substitute_within(right, &solved);
+                        if (mentions(&left, &own) || mentions(&right, &own))
+                            && [&left, &right].iter().all(|ty| {
+                                !ty.any_part(
+                                    &|part| matches!(part, Type::PackMember { .. }),
+                                    &|_| false,
+                                )
+                            })
+                        {
+                            equalities.push((left, right));
                         }
                     }
                     relations.push((term, None));
                     continue;
                 }
-                let mut parts = term.children();
-                let (Some((view, name)), Some(body)) =
-                    (parts.next().and_then(pack_view), parts.next())
-                else {
+                let (Some((view, name)), Some(body)) = (
+                    term.iteration_domain().and_then(pack_view),
+                    term.iteration_body(),
+                ) else {
                     continue;
                 };
                 if view.text() != "arg_keys" || name.text() != source.name {
                     continue;
                 }
-                let Some(key) = tokens(&term)
-                    .filter(|token| token.kind() == SyntaxKind::Ident)
-                    .nth(1)
-                else {
+                let Some(key) = term.quantifier_name() else {
                     continue;
                 };
-                let key = Location::new(declared.at.file, key.span());
+                let key = Location::new(declared.at.file, key.span);
                 let mut members = Vec::new();
-                conjoined_terms(
-                    &body,
-                    &|kind| kind == SyntaxKind::ConstraintRelation,
-                    &mut members,
-                );
+                conjoined_terms(&body, &|kind| kind.relation(), &mut members);
                 relations.extend(members.into_iter().map(|relation| (relation, Some(key))));
             }
             let Some(mut variable) = signature
@@ -272,9 +257,9 @@ impl CallbackEvidence {
                 .extend(relations.iter().filter_map(|(relation, bound)| {
                     ArgumentPatterns::read(relation, *bound, source, target, &generics, &type_at)
                 }));
-            let laws = condition.descendants().any(|node| {
-                node.kind() == SyntaxKind::ConstraintCall
-                    && crate::syntax::law_query(program, unit, &node).is_some()
+            let laws = condition.operations().any(|node| {
+                node.constraint_call()
+                    && crate::laws::query(unit, (node.owner, node.body()), node.used).is_some()
             }) || defaulted.iter().any(|&index| {
                 generic_default(program, declared, &signature.generics[index]).is_some_and(|node| {
                     crate::laws::default_parameter(signature, node.body(), node.used).is_some()
@@ -329,14 +314,14 @@ impl CallbackEvidence {
                     Some(FittedAlternative {
                         pattern,
                         rule,
-                        bindings: rule.fit(pattern, actual)?,
+                        inferred: rule.fit(pattern, actual)?,
                     })
                 })
                 .collect();
             let mut joined: Vec<MemberReading<'_>> = Vec::new();
             for reading in readings {
                 for alternative in &alternatives {
-                    let ty = selected_type(&alternative.bindings, rule.target);
+                    let ty = selected_type(&alternative.inferred, rule.target);
                     if reading
                         .ty
                         .as_ref()
@@ -536,7 +521,7 @@ impl EnclosingBindings {
         let unit = &program.modules[self.module];
         let declaration = &unit.declarations[self.declaration];
         if learned {
-            super::quantifiers::bind(unit, declaration, &self.generics, &[], &mut found);
+            super::quantifiers::bind(program, declaration, &self.generics, &[], &mut found);
         }
         if include_requirements && (self.result.is_some() || self.laws) {
             evidence.requirements.push(ResultRequirement {
@@ -594,7 +579,7 @@ impl EnclosingBindings {
 struct FittedAlternative<'a> {
     pattern: &'a Type,
     rule: &'a ArgumentPatterns,
-    bindings: Vec<Option<Argument>>,
+    inferred: Vec<Option<Argument>>,
 }
 
 /// One argument reading supplies a type or leaves the callback's type open.
@@ -644,7 +629,7 @@ impl MemberReading<'_> {
                 .rule
                 .generics
                 .iter()
-                .zip(&alternative.bindings)
+                .zip(&alternative.inferred)
                 // The synthetic last variable belongs to this argument's
                 // callback parameter. Only the enclosing generics are shared.
                 .take(alternative.rule.target)
@@ -658,8 +643,8 @@ impl MemberReading<'_> {
             .zip(&other.patterns)
             .fold(Specific::Same, |order, (one, two)| {
                 order.and(alternative_specificity(
-                    (one.pattern, &one.rule.generics, &one.bindings),
-                    (two.pattern, &two.rule.generics, &two.bindings),
+                    (one.pattern, &one.rule.generics, &one.inferred),
+                    (two.pattern, &two.rule.generics, &two.inferred),
                 ))
             })
     }
@@ -834,8 +819,8 @@ fn search_readings<'a>(
     false
 }
 
-fn selected_type(bindings: &[Option<Argument>], target: usize) -> Option<&Type> {
-    match &bindings[target] {
+fn selected_type(inferred: &[Option<Argument>], target: usize) -> Option<&Type> {
+    match &inferred[target] {
         Some(Argument::Type(ty)) => Some(ty),
         _ => None,
     }
@@ -850,19 +835,17 @@ struct ArgumentPatterns {
 
 impl ArgumentPatterns {
     fn read(
-        relation: &SyntaxNode,
+        relation: &SourceUse,
         bound: Option<Location>,
         source: &GenericParameter,
         target: &ReflectedPack,
         generics: &[GenericParameter],
-        type_at: &impl Fn(&SyntaxNode) -> Option<Type>,
+        type_at: &impl Fn(&SourceUse) -> Option<Type>,
     ) -> Option<Self> {
-        let mut operands = relation.children();
-        let left = operands.next()?;
-        let right = operands.next()?;
+        let (left, right) = relation.predicate_pair()?;
         let target_index = generics.len().checked_sub(1)?;
         let variable = generics[target_index].at;
-        let argument_key = |operand: &SyntaxNode| {
+        let argument_key = |operand: &SourceUse| {
             let Type::PackMember { pack, key, .. } = type_at(operand)? else {
                 return None;
             };
@@ -872,18 +855,15 @@ impl ArgumentPatterns {
                 ))
             .then_some(key)
         };
-        let (key, alternatives) = if has_token(relation, SyntaxKind::EqEq) {
+        let (key, alternatives) = if relation.predicate() == Some(Predicate::Equal) {
             // A positive equality supplies a single interpretation, in either order.
             if let Some(key) = argument_key(&left) {
                 (key, vec![right])
             } else {
                 (argument_key(&right)?, vec![left])
             }
-        } else if right.kind() == SyntaxKind::ConstraintSet
-            && tokens(relation)
-                .any(|token| token.kind() == SyntaxKind::Ident && token.text() == "in")
-        {
-            (argument_key(&left)?, right.children().collect())
+        } else if right.constraint_set() && relation.predicate() == Some(Predicate::Membership) {
+            (argument_key(&left)?, right.parts().collect())
         } else {
             return None;
         };

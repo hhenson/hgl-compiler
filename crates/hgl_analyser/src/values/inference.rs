@@ -78,7 +78,7 @@ impl<'a> Typer<'a> {
                             && matches!(value, Some(Argument::Type(Type::Named { .. })))
                             && mentions(pattern, &[generic.at])
                     })
-                && self.callback_parameters(&fn_node).iter().enumerate().all(
+                && self.anonymous_parameters(&fn_node).iter().enumerate().all(
                     |(i, (_, written))| {
                         written.as_ref().is_some_and(whole)
                             || template.parameters.get(i).is_some_and(|p| whole(p.ty()))
@@ -147,7 +147,7 @@ impl<'a> Typer<'a> {
             .map(|(generic, _)| generic.at)
             .collect();
         let mark = self.mark();
-        let params = self.callback_parameters(&fn_node);
+        let params = self.anonymous_parameters(&fn_node);
         self.take_back(mark, false);
         if params.iter().any(|(_, written)| written.is_some()) {
             return CallbackOrder::Read;
@@ -1130,7 +1130,7 @@ impl<'a> Typer<'a> {
         } = places;
         let read_input = |typer: &mut Self, node: &SourceUse, expected: &Type| {
             if *defer_endpoint_child && matches!(expected, Type::Endpoint(_)) {
-                typer.endpoint_value(node, true)
+                typer.read_endpoint_given(node, true)
             } else {
                 typer.read_source(node, Some(expected))
             }

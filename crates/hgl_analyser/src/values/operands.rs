@@ -11,7 +11,7 @@ use super::{Typer, Written};
 use crate::body::terms::{
     Aggregate, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
 };
-use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, Term, TokenSite, Use, walk};
+use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, Term, TermId, TokenSite, Use, walk};
 use crate::program::{Binding, Declaration, Program};
 
 /// An operand whose lifetime can outlast the typer that first read it.
@@ -268,14 +268,103 @@ impl SourceUse {
         self.view().operand(slot).map(Written::retain)
     }
 
-    /// The enclosing operation through parentheses.
+    /// FN-19: a type input names a type even though both forms of
+    /// lexical reference lower to Ref.
+    pub(super) fn type_input(&self) -> bool {
+        use crate::body::{terms::ReadMode, walk::Edge};
+        let Some((parent, edge)) = self.body().parents.parent(self.used.term) else {
+            return false;
+        };
+        match edge {
+            Edge::Annotation | Edge::ParamAnnotation(_) | Edge::Result => true,
+            Edge::Input(index) => self.view().to(parent).inputs()[index].mode == ReadMode::Type,
+            _ => false,
+        }
+    }
+
+    /// Follow a named edge only if its value was written.
+    pub(super) fn child(&self, used: Use) -> Option<Self> {
+        self.view().child_use(used).map(Written::retain)
+    }
+
+    /// FN-19: the sequence or pack whose keys the loop visits.
+    pub(super) fn iteration_domain(&self) -> Option<Self> {
+        let Term::Iterate { domain, .. } = self.term() else {
+            return None;
+        };
+        self.child(*domain)
+    }
+
+    /// FN-19: the expression collected on each pass.
+    pub(super) fn iteration_body(&self) -> Option<Self> {
+        let Term::Iterate { body, .. } = self.term() else {
+            return None;
+        };
+        self.child(*body)
+    }
+
+    /// CTRL-1: the guard of an if, excluding static selections.
+    pub(super) fn guard(&self) -> Option<Self> {
+        let Term::Select { arms, .. } = self.term() else {
+            return None;
+        };
+        let Match::Boolean(test) = arms.first()?.test else {
+            return None;
+        };
+        self.child(test)
+    }
+
+    /// CTRL-1: the body of the selected Boolean branch, if written.
+    pub(super) fn branch(&self, yes: bool) -> Option<Self> {
+        let Term::Select { arms, .. } = self.term() else {
+            return None;
+        };
+        let arm = arms.iter().find(|arm| {
+            matches!(
+                (&arm.test, yes),
+                (Match::Boolean(_), true) | (Match::Default, false)
+            )
+        })?;
+        self.child(arm.body)
+    }
+
+    /// GEN-3: membership uses element and domain. Other relations and
+    /// connectives use the left and right slots.
+    pub(super) fn predicate_pair(&self) -> Option<(Self, Self)> {
+        let (left, right) = match self.predicate()? {
+            crate::body::terms::Predicate::Membership => (Operand::Element, Operand::Domain),
+            _ => (Operand::Left, Operand::Right),
+        };
+        Some((self.operand(left)?, self.operand(right)?))
+    }
+
+    /// The term in the enclosing slot. Only the primary use of a
+    /// recovery gap stands for the whole expression, never an extra.
+    pub(super) fn outer_term(&self) -> TermId {
+        let body = self.body();
+        let mut term = self.used.term;
+        while let Some((parent, walk::Edge::Surviving(0))) = body.parents.parent(term)
+            && walk::is_recovered(body, parent.term)
+            && body.origin(body.term_site(parent.term)).wrapped.is_some()
+        {
+            term = parent.term;
+        }
+        term
+    }
+
+    /// The enclosing operation and the role this occurrence plays in it.
+    pub(super) fn parent_edge(&self) -> Option<(Self, walk::Edge)> {
+        let (parent, edge) = self.body().parents.parent(self.outer_term())?;
+        let used = Use {
+            term: parent.term,
+            at: self.body().term_site(parent.term),
+        };
+        Some((self.to(used), edge))
+    }
+
+    /// The enclosing operation through parentheses and recovery.
     pub(super) fn parent(&self) -> Option<Self> {
-        self.body().parents.parent(self.used.term).map(|(used, _)| {
-            self.to(Use {
-                term: used.term,
-                at: self.body().term_site(used.term),
-            })
-        })
+        self.parent_edge().map(|(parent, _)| parent)
     }
 
     /// CTRL-10: the tail value of a block without its statement wrapper.
@@ -460,7 +549,7 @@ impl Typer<'_> {
         node: &SourceUse,
         expected: Option<&crate::Type>,
     ) -> crate::hir::Expr {
-        self.expression_use(node.view(), expected)
+        self.expression(node, expected)
     }
 
     /// A constant argument is read in its own file.

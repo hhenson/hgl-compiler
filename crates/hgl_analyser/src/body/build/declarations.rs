@@ -458,7 +458,13 @@ impl Lower<'_> {
             .iter()
             .map(|param| {
                 let site = self.origin(param);
-                let (name, modifiers) = self.binder_words(param);
+                // FN-7, FN-17: keep recovered children and their sites, but
+                // a stray word between parameters introduces no binding.
+                let (name, modifiers) = if param.kind() == SyntaxKind::LambdaParam {
+                    self.binder_words(param)
+                } else {
+                    (None, Vec::new())
+                };
                 let annotation = param.children().next().map(|ty| self.lower(&ty));
                 Binder {
                     name,

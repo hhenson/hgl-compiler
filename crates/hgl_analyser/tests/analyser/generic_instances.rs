@@ -2801,6 +2801,44 @@ fn graph_instances_select_configured_symbols_after_types_settle() {
     assert_eq!(arguments[2].value.ty.to_string(), "f64");
 }
 
+/// GEN-7, GEN-14: preserve the concrete call in an undecided run until
+/// #1629 addresses replay of the unqualified name.
+#[test]
+fn undecided_operator_stays_deferred_after_its_argument_settles() {
+    let checked = module(concat!(
+        "struct ResultRow { value: i64 }\n",
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "operator shifted<R>(value: i64) -> R\n",
+        "impl const fn shifted(value: i64) -> ResultRow => ResultRow(value: value)\n",
+        "fn wrapper<T>(const input: T) -> ResultRow {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let copied = shifted<ResultRow>(chosen)\n",
+        "    return copied\n",
+        "}\n",
+        "fn admitted() -> ResultRow => wrapper(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "admitted"));
+    let Stmt::Declare {
+        value: Some(value), ..
+    } = &instance.statements[1]
+    else {
+        panic!("the saved operator result");
+    };
+    let ExprKind::Call {
+        callee: Callee::DeferredOperator(_),
+        arguments,
+        ..
+    } = &value.kind
+    else {
+        panic!("the deferred operator: {:?}", value.kind);
+    };
+    assert_eq!(arguments[0].value.ty.to_string(), "i64");
+    assert_eq!(value.ty, hgl_analyser::Type::Unknown);
+}
+
 /// GEN-5 and GEN-8: a named operator uses the same written options,
 /// explicit result type and admission checks after its arguments settle.
 #[test]

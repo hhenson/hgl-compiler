@@ -426,7 +426,7 @@ impl<'a> Typer<'a> {
         if direct.lambda()
             && let Some(keyword) = direct.tokens().find(|token| token.is_fn()).cloned()
         {
-            return self.invoke_anonymous(&direct, &keyword, &list, expected, node.at());
+            return self.call_anonymous(&direct, &keyword, &list, expected, node.at());
         }
         if direct.is_name()
             && let Some(index) = self.source_local(&direct)
@@ -516,7 +516,7 @@ impl<'a> Typer<'a> {
                 && self.binding(&callee).is_none()
                 && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
             {
-                return self.invoke_endpoint(operation, &name, &list);
+                return self.endpoint(operation, &name, &list);
             }
             // TIME-9: "`scheduled()` is the handler selector for a wake by
             // the node's scheduler or alarm". Core declares no function
@@ -587,7 +587,7 @@ impl<'a> Typer<'a> {
             && Some(module) == self.env.program.core()
             && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
         {
-            return self.invoke_endpoint(operation, &name, &list);
+            return self.endpoint(operation, &name, &list);
         }
         // GEN-19: with a constant name, core's `getattr_` is the read
         // `x.name`, whatever candidates the operator has.
@@ -712,7 +712,7 @@ impl<'a> Typer<'a> {
                 module,
                 declaration,
             };
-            return self.invoke_operator(name, list, operator, expected, generics);
+            return self.call_operator(name, list, operator, expected, generics);
         }
         // NATIVE-6: "a native type is not constructed in HGL: a call of
         // its name rejects."
@@ -1359,7 +1359,7 @@ impl<'a> Typer<'a> {
             .map(|(_, _, value)| hir::Argument {
                 parameter: None,
                 pack: None,
-                value: self.unknown_input(&value),
+                value: self.unknown_operand(&value),
             })
             .collect();
         (unread_call_kind(arguments), Type::Unknown)
@@ -1482,7 +1482,7 @@ impl<'a> Typer<'a> {
             && argument_name
                 .as_ref()
                 .is_none_or(|name| name.text.as_ref() == "input")
-            && let Some(query) = self.activity_input(list, name, argument, given)
+            && let Some(query) = self.packed_activity(name, argument, given)
         {
             return query;
         }
@@ -1873,13 +1873,7 @@ impl<'a> Typer<'a> {
         // GEN-3, GEN-10: positive existential equalities can settle
         // the result's otherwise unresolved type from the first match.
         let known_packs: Vec<_> = type_packs.iter().flatten().cloned().collect();
-        super::quantifiers::bind(
-            &program.modules[module],
-            callee,
-            generics,
-            &known_packs,
-            &mut found,
-        );
+        super::quantifiers::bind(program, callee, generics, &known_packs, &mut found);
         self.apply_law_defaults(
             (module, declaration),
             signature,

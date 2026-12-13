@@ -4,7 +4,7 @@
 
 use crate::body::{
     Term,
-    terms::{Aggregate, Literal, Predicate},
+    terms::{Aggregate, Literal, Operand, Predicate},
 };
 use crate::values::SourceUse;
 use std::cell::RefCell;
@@ -1143,37 +1143,9 @@ fn record_tied_call<'t>(
                 .iter()
                 .map(|(name, ty)| (Key::Configuration((*name).to_owned()), ty)),
         );
-    // GEN-6: witnesses supply typed locals. A configuration slot
-    // may belong only to the candidates. Keep a formal type use from
-    // the declaration that actually supplies it.
-    let program = typer.env.program;
-    let formal = |key: &Key| {
-        std::iter::once(declaration)
-            .chain(
-                candidates
-                    .iter()
-                    .map(|&(module, index, _)| &program.modules[module].declarations[index]),
-            )
-            .find_map(|declared| {
-                let owner = declared.typing_owner();
-                let descriptor = &program.typing_tree().store.owner(owner).declaration;
-                let parameter = match key {
-                    Key::Position(index) => descriptor.parameters.get(*index).or_else(|| {
-                        descriptor
-                            .parameters
-                            .last()
-                            .filter(|p| p.policy == crate::body::terms::Policy::Pack)
-                    }),
-                    Key::Configuration(name) => descriptor
-                        .configuration
-                        .iter()
-                        .find(|p| p.name.as_ref().is_some_and(|n| n.text.as_ref() == name)),
-                    _ => None,
-                }?;
-                Some(program.operand_use(owner, parameter.annotation?).retain())
-            })
-    };
-    let Some((locals, given)) = inputs
+    // GEN-6: witnesses supply typed locals, with no written operand.
+    // A generic annotation on a candidate is not an argument to it.
+    let (locals, given): (Vec<_>, Vec<_>) = inputs
         .enumerate()
         .map(|(position, (key, ty))| {
             let local = Local {
@@ -1183,9 +1155,8 @@ fn record_tied_call<'t>(
                 kind: LocalKind::Parameter,
                 category,
             };
-            let mut input = Given::read(
-                position,
-                formal(&key)?,
+            let input = Given::witness(
+                key,
                 Expr {
                     kind: ExprKind::Local(position),
                     ty: ty.clone(),
@@ -1193,13 +1164,9 @@ fn record_tied_call<'t>(
                     category,
                 },
             );
-            input.key = key;
-            Some((local, input))
+            (local, input)
         })
-        .collect::<Option<(Vec<_>, Vec<_>)>>()
-    else {
-        return CachedOutcome::Unknown;
-    };
+        .unzip();
     typer.use_instance_locals(locals);
     let mark = typer.mark();
     if typer.missing_configuration(public, &given, &declaration.name, declaration.at) {
@@ -1833,18 +1800,17 @@ fn extract_domains(
 ) -> Option<Vec<DomainValues>> {
     let node = &node.ungrouped();
     match node.predicate() {
-        Some(Predicate::Not) => node.parts().next().map_or_else(
+        Some(Predicate::Not) => node.operand(Operand::Sole).map_or_else(
             || Some(ctx.all_any()),
             |inner| extract_domains(&inner, !positive, ctx),
         ),
         Some(Predicate::And | Predicate::Or) => {
-            let sides: Vec<SourceUse> = node.parts().collect();
-            let [left, right] = sides.as_slice() else {
+            let Some((left, right)) = node.predicate_pair() else {
                 return Some(ctx.all_any());
             };
             let is_conjunction = (node.predicate() == Some(Predicate::And)) == positive;
-            let left_domains = extract_domains(left, positive, ctx);
-            let right_domains = extract_domains(right, positive, ctx);
+            let left_domains = extract_domains(&left, positive, ctx);
+            let right_domains = extract_domains(&right, positive, ctx);
             combine_domains(left_domains, right_domains, is_conjunction)
         }
         None if matches!(node.term(), Term::Ref(_)) => {
@@ -1899,8 +1865,7 @@ fn extract_relation_domains(
     positive: bool,
     ctx: &DomainContext<'_>,
 ) -> Option<Vec<DomainValues>> {
-    let operands: Vec<SourceUse> = relation.parts().collect();
-    let [left, right] = operands.as_slice() else {
+    let Some((ref left, ref right)) = relation.predicate_pair() else {
         return Some(ctx.all_any());
     };
     let mut domains = ctx.all_any();

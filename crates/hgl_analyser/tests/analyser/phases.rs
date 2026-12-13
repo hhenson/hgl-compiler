@@ -1280,3 +1280,68 @@ fn one_injection_with_two_names_gets_one_callback_error() {
     );
     assert_eq!(checked.findings[0].primary, "inject logger, clock");
 }
+
+/// EXPR-5, FN-4, FN-17: the open capture search spends the allowance
+/// of the statement reporting a failed trial, including a later return
+/// that reads the callbacks through their initializers.
+#[test]
+fn capture_search_exhaustion_points_to_the_failing_scope() {
+    let join = |item: fn(usize) -> String| (0..14).map(item).collect::<Vec<_>>().join(", ");
+    let parameters = join(|i| format!("f{i}: const fn(i64) -> i64"));
+    let values = join(|i| format!("pick(f{i}(1))"));
+    let names = join(|i| format!("a{i}"));
+    let locals = (0..14)
+        .map(|i| format!("    let a{i} = pick(f{i}(1))\n"))
+        .collect::<String>();
+    let arrow = format!("=> ({values})");
+    let returned = format!("return ({names})");
+    for (body, scope) in [
+        (arrow.clone(), arrow),
+        (format!("{{\n{locals}    {returned}\n}}"), returned),
+    ] {
+        let source = format!(
+            "module m\n\
+             const fn pick(x: i64) -> i64 => x\n\
+             fn pick(x: i64) -> str => \"x\"\n\
+             fn subject({parameters}, tick: i64) -> bool {body}\n"
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        let [limit] = checked.findings.as_slice() else {
+            panic!("{}", checked.report);
+        };
+        assert_eq!(limit.code, "type/reading.limit");
+        assert_eq!(limit.primary, scope);
+    }
+}
+
+/// FN-7, FN-17: recovery can leave an identifier between a lambda's
+/// parameters. It must not introduce another local or change the arity.
+#[test]
+fn recovered_words_do_not_add_lambda_parameters() {
+    for (body, expected) in [
+        (
+            "(fn(x i64) -> i64 { let y = x + v\n return y })(v)",
+            &[][..],
+        ),
+        ("apply(fn(x => ((fn(y) => y + x)(v)))", &[][..]),
+        // UNIT-5: resolution still reports the repeated name in recovery.
+        (
+            "apply(fn(x) => ((fn(y => y + x)(v)))",
+            &[("name/name.duplicate", "y")][..],
+        ),
+    ] {
+        let source = format!(
+            "module m\n\
+             const fn apply(cb: const fn(i64) -> i64) -> i64 => cb(0)\n\
+             const fn f(v: i64) -> i64 => {body}\n"
+        );
+        let checked = check_broken(&[("m.hgl", &source)]);
+        assert!(checked.front_end_errors > 0, "{body}");
+        let findings: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(findings, expected, "{body}: {}", checked.report);
+    }
+}

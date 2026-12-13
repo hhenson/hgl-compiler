@@ -1552,3 +1552,35 @@ const fn keep_clock(c1: Clock, c2: Clock) -> i64 {
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// CTRL-9, TIME-8: the condition gives no value to the enclosing if.
+/// EXPR-5 still checks each condition against bool.
+#[test]
+fn a_capability_in_a_grouped_condition_is_not_returned() {
+    let checked = module(concat!(
+        "const fn chosen(clock: Clock) -> i64 => if ({ clock }) { 1 } else { 2 }\n",
+        "const fn nested(clock: Clock, flag: bool) -> i64 => ",
+        "if (if flag { clock } else { clock }) { 1 } else { 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:47 type/type.mismatch EXPR-5",
+            "m.hgl:3:67 type/type.mismatch EXPR-5",
+            "m.hgl:3:82 type/type.mismatch EXPR-5",
+        ]
+    );
+}
+
+/// TIME-8, EXPR-1: recovery in parentheses preserves the enclosing list.
+#[test]
+fn a_recovered_capability_is_still_retained() {
+    let text =
+        "module m\nconst fn f(clock: Clock) -> i64 { let xs = [(clock extra)]\n return 0 }\n";
+    let checked = common::check_broken(&[("core.hgl", CORE), ("m.hgl", text)]);
+    assert_eq!(checked.front_end_errors, 1, "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:46 injectable/capability.as_value TIME-8"]
+    );
+}

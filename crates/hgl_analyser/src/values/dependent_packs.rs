@@ -612,7 +612,9 @@ impl Typer<'_> {
             if !self.forwarded_function(&given[index]) {
                 continue;
             }
-            let node = given[index].node.clone();
+            let Some(node) = given[index].node.clone() else {
+                continue;
+            };
             let reached = pack.keys.get(entry).and_then(|key| {
                 actual.parameters.iter().find(|input| {
                     let packed = input.declared().and_then(|parameter| parameter.pack);
@@ -648,7 +650,10 @@ impl Typer<'_> {
     pub(super) fn forwarded_function(&self, given: &Given) -> bool {
         !given.by_function
             && matches!(given.value.kind, ExprKind::Unread)
-            && self.named_function(&given.node).is_some()
+            && given
+                .node
+                .as_ref()
+                .is_some_and(|node| self.function_name(node).is_some())
     }
 
     /// Check reflected bounds and written member types now that the

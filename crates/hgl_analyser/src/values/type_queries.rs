@@ -198,7 +198,7 @@ fn query_type_with_bindings_inner(
                 };
                 typer.declare(&parameter.name, parameter.at, kind, ty, true);
             }
-            let Some(operand) = query.parts().next() else {
+            let Some(operand) = query.operand(crate::body::terms::Operand::Sole) else {
                 return QueryType::Unresolved;
             };
             let mut ty = typer.in_type_query(|typer| typer.read_source(&operand, None).ty);

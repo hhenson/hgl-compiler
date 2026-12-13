@@ -2,12 +2,18 @@
 //! `while`, `for` and `switch`, and what is assigned on each path
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
+use super::SourceUse;
+use crate::body::{
+    Term, TokenSite,
+    terms::{Head, Match, Operand, Predicate, Primitive},
+};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
-use super::expressions::{ExpressionFit, takes_its_type};
+use super::expressions::ExpressionFit;
 use super::fit::{is_integer_literal, not_null, nullable, open};
-use super::symbols::is_null;
+use super::operands::takes_its_type;
+
+use super::operands::ungrouped;
 use super::{BOOL, Fact, Typer};
 use crate::constant::Fault;
 use crate::declared::agree;
@@ -16,7 +22,6 @@ use crate::hir::{
     ValueCategory,
 };
 use crate::program::{LocalKind, Program};
-use crate::syntax::{child, tokens, ungrouped};
 use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -95,10 +100,10 @@ pub(super) fn fixed_list_extent(ty: &Type) -> Option<&Constant> {
 }
 
 /// Show a symbolic range extent as an expression instead of a range type.
-fn extent_text(node: &SyntaxNode, value: &ConstantValue) -> String {
-    let mut bounds = node.children();
+fn extent_text(node: &SourceUse, value: &ConstantValue) -> String {
     if let ConstantValue::RangeLength(lower, _) = value
-        && let (Some(first), Some(last)) = (bounds.next(), bounds.next())
+        && let (Some(first), Some(last)) =
+            (node.operand(Operand::Lower), node.operand(Operand::Upper))
     {
         if matches!(**lower, ConstantValue::Int(0)) {
             return last.text().to_string();
@@ -210,25 +215,20 @@ impl<'a> Typer<'a> {
     /// The statements of a block before its value, read in order, and
     /// the expression that is its value: its last statement, when that
     /// is an expression (CTRL-10).
-    pub(super) fn block_head(&mut self, block: &SyntaxNode) -> (Vec<Stmt>, Option<SyntaxNode>) {
-        let parts: Vec<SyntaxNode> = block.children().collect();
-        let last = parts
-            .last()
-            .filter(|last| last.kind() == SyntaxKind::ExprStmt)
-            .and_then(|last| last.children().next());
-        let before = if last.is_some() {
-            parts.len() - 1
-        } else {
-            parts.len()
+    pub(super) fn block_head(&mut self, block: &SourceUse) -> (Vec<Stmt>, Option<SourceUse>) {
+        let Term::Region { steps, .. } = block.term() else {
+            return (Vec::new(), None);
         };
-        let statements = self.read_statements(parts[..before].iter().cloned());
-        (statements, last)
+        (
+            self.read_statements(steps.iter().map(|step| block.to(*step))),
+            block.tail(),
+        )
     }
 
     /// An expression that may be a block or an `if`, with what it comes to.
     pub(super) fn flow(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: Option<&Type>,
         value_use: ValueUse,
     ) -> (Expr, Outcome) {
@@ -237,7 +237,7 @@ impl<'a> Typer<'a> {
 
     pub(super) fn flow_with_fit(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: Option<&Type>,
         value_use: ValueUse,
         fit: ExpressionFit,
@@ -246,11 +246,12 @@ impl<'a> Typer<'a> {
         let node = &ungrouped(node.clone());
         // SOURCE-4: a block or an `if` whose value is used is a value
         // expression, and a `yield` inside it is reported.
-        let valued =
-            value_use.is_used() && matches!(node.kind(), SyntaxKind::Block | SyntaxKind::IfExpr);
-        let read = |typer: &mut Self| match node.kind() {
-            SyntaxKind::Block => typer.block(node, expected, value_use, fit),
-            SyntaxKind::IfExpr => typer.conditional(node, expected, value_use, fit),
+        let valued = value_use.is_used() && (node.block() || node.conditional());
+        let read = |typer: &mut Self| match node.term() {
+            Term::Region { .. } if node.block() => typer.block(node, expected, value_use, fit),
+            Term::Select { .. } if node.conditional() => {
+                typer.conditional(node, expected, value_use, fit)
+            }
             _ => {
                 let value = typer.expression_with_fit(node, expected, value_use, fit);
                 let outcome = if value_use == ValueUse::Inferred
@@ -280,12 +281,12 @@ impl<'a> Typer<'a> {
     /// type expected and is not reported again.
     fn block(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: Option<&Type>,
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Outcome) {
-        let at = self.at(node);
+        let at = node.at();
         // ERR-12: what a null test proves inside the block holds to its
         // end.
         let frame = self.flow.present.len();
@@ -297,7 +298,7 @@ impl<'a> Typer<'a> {
     /// The block `node`, read: see [`Typer::block`].
     fn block_read(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: Option<&Type>,
         value_use: ValueUse,
         at: Location,
@@ -367,7 +368,7 @@ impl<'a> Typer<'a> {
     /// condition ... expect[s] the T": a `result<bool, error>` there is
     /// its `bool`, a failure raised. For `result<bool?, error>`, the
     /// condition takes the `bool?` and then reads it.
-    pub(super) fn condition(&mut self, node: &SyntaxNode) -> Expr {
+    pub(super) fn condition(&mut self, node: &SourceUse) -> Expr {
         let value = self.expression(node, Some(&BOOL));
         self.fit_condition(value)
     }
@@ -414,7 +415,7 @@ impl<'a> Typer<'a> {
     /// `if`.
     fn branch(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: Option<&Type>,
         value_use: ValueUse,
         (before, before_returned, proved): (&[bool], bool, &[Fact]),
@@ -449,16 +450,17 @@ impl<'a> Typer<'a> {
     /// CTRL-11: a `var` "is assigned after an `if` when every branch
     /// that does not return assigns it, so not by an `if` with no
     /// `else`".
+    // Keep the branch state off the stack of every intervening block.
+    #[inline(never)]
     fn conditional(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: Option<&Type>,
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Outcome) {
-        let at = self.at(node);
-        let mut parts = node.children();
-        let (Some(condition), Some(then)) = (parts.next(), parts.next()) else {
+        let at = node.at();
+        let (Some(condition), Some(then)) = (node.guard(), node.branch(true)) else {
             self.forget();
             self.flow.unsure = true;
             let unread = Expr {
@@ -469,13 +471,13 @@ impl<'a> Typer<'a> {
             };
             return (unread, Outcome::Value(Type::Unknown));
         };
-        let otherwise = parts.next();
+        let otherwise = node.branch(false);
         let guard = ungrouped(condition.clone());
         let mut checked_condition = None;
         let selected = if self.modes.lexical_default_dependencies {
             None
-        } else if guard.kind() == SyntaxKind::PackKeyMembership {
-            let (kind, _) = self.pack_key_membership(&self.operand_node(&guard).retain());
+        } else if guard.predicate() == Some(Predicate::Membership) {
+            let (kind, _) = self.pack_key_membership(&guard);
             match kind {
                 ExprKind::Literal(hir::Value::Bool(selected)) => Some(selected),
                 kind => {
@@ -491,7 +493,7 @@ impl<'a> Typer<'a> {
             return self.instance_branches(ExprKind::Unread, branches, expected, value_use, at);
         } else {
             self.active_field_condition(&condition)
-                .or_else(|| self.active_pack_condition(&self.operand_node(&condition).retain()))
+                .or_else(|| self.active_pack_condition(&condition))
                 .or_else(|| {
                     if self.flow.field_passes.is_empty() {
                         return None;
@@ -510,11 +512,11 @@ impl<'a> Typer<'a> {
             // CTRL-16: a constant condition in a concrete pass
             // checks only the selected branch.
             if selected {
-                self.report_pack_branch(&self.operand_node(&then).retain());
+                self.report_pack_branch(&then);
                 return self.flow_with_fit(&then, expected, value_use, fit);
             }
             if let Some(otherwise) = otherwise {
-                self.report_pack_branch(&self.operand_node(&otherwise).retain());
+                self.report_pack_branch(&otherwise);
                 return self.flow_with_fit(&otherwise, expected, value_use, fit);
             }
             let (kind, outcome) = if value_use.is_used() {
@@ -568,7 +570,7 @@ impl<'a> Typer<'a> {
         // nothing said, a branch that is `null` or `.member` takes its
         // type from the other branch, which is then read first.
         let told = expected.is_some_and(|expected| !open(expected));
-        let from_other = |first: &Outcome, second: &SyntaxNode| match first {
+        let from_other = |first: &Outcome, second: &SourceUse| match first {
             Outcome::Value(ty) if !open(ty) => Some(if branch_is_null(second) {
                 nullable(ty.clone())
             } else {
@@ -576,7 +578,7 @@ impl<'a> Typer<'a> {
             }),
             _ => None,
         };
-        let by_place = |branch: &SyntaxNode| branch_takes_its_type(branch);
+        let by_place = |branch: &SourceUse| branch_takes_its_type(branch);
         let (mut then, mut other) = match &otherwise {
             None => (self.branch(&then, expected, value_use, in_then, fit), None),
             Some(otherwise) if !told && by_place(&then) && !by_place(otherwise) => {
@@ -777,14 +779,14 @@ impl<'a> Typer<'a> {
     /// The body of a loop. CTRL-11: a `var` is "never [assigned] by a
     /// loop's body, which may run no times"; nor does a `return` in it
     /// end every path.
-    pub(super) fn loop_body(&mut self, block: Option<&SyntaxNode>) -> Vec<Stmt> {
+    pub(super) fn loop_body(&mut self, block: Option<&SourceUse>) -> Vec<Stmt> {
         let before = self.flow.assigned.clone();
         let before_returned = self.flow.returned;
         // ERR-12: a body may run no times, so what a null test proves
         // inside it is proved of nothing after the loop.
         let frame = self.flow.present.len();
         let statements =
-            block.map_or_else(Vec::new, |block| self.read_statements(block.children()));
+            block.map_or_else(Vec::new, |block| self.read_statements(block.statements()));
         self.flow.present.truncate(frame);
         self.flow.assigned = restored(&before, self.flow.locals.len(), true);
         self.flow.returned = before_returned;
@@ -794,19 +796,21 @@ impl<'a> Typer<'a> {
     /// CTRL-12: "`while condition { ... }` repeats its body while the
     /// condition holds; the form with no condition is a source's
     /// (SOURCE-4) and rejects there."
-    pub(super) fn while_loop(&mut self, node: &SyntaxNode) -> Stmt {
-        let at = self.at(node);
+    pub(super) fn while_loop(&mut self, node: &SourceUse) -> Stmt {
+        let at = node.at();
+        // SOURCE-4: an omitted guard lowers to true at the loop's own site.
         let condition = node
-            .children()
-            .find(|part| part.kind() != SyntaxKind::Block);
+            .iteration_domain()
+            .filter(|guard| guard.site() != node.site() && !guard.block());
         let condition = match condition {
             Some(condition) => Some(self.condition(&condition)),
             // CTRL-15: "the form with no condition is a source's".
             None if self.modes.generating => None,
             None => {
-                let keyword = tokens(node)
+                let keyword = node
+                    .tokens()
                     .next()
-                    .map_or(at, |keyword| Location::new(self.env.file, keyword.span()));
+                    .map_or(at, |keyword| Location::new(self.env.file, keyword.span));
                 self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::WHILE_CONDITION,
@@ -841,7 +845,7 @@ impl<'a> Typer<'a> {
             let (when_true, _) = self.null_tests(condition);
             self.flow.present.extend(when_true);
         }
-        let body = self.loop_body(child(node, SyntaxKind::Block).as_ref());
+        let body = self.loop_body(node.iteration_body().as_ref());
         self.flow.present.truncate(frame);
         Stmt::While {
             condition,
@@ -855,26 +859,16 @@ impl<'a> Typer<'a> {
     /// entries` for each key and value of a dictionary. One name over a
     /// dictionary, two over a list or a set, and any other type after
     /// `in` reject; a nullable list, set, or dictionary there is read".
-    pub(super) fn for_loop(&mut self, node: &SyntaxNode) -> Stmt {
-        let at = self.at(node);
-        let Some(sequence) = node
-            .children()
-            .find(|part| part.kind() != SyntaxKind::Block)
-        else {
+    pub(super) fn for_loop(&mut self, node: &SourceUse) -> Stmt {
+        let at = node.at();
+        let Some(sequence) = node.iteration_domain().filter(|domain| !domain.block()) else {
             return self.unread(node);
         };
         // GEN-17: use the resolver's classification of the loop domain.
         if self.env.module.pack_key_loops.contains(&at) {
             return self.pack_key_loop(node, &ungrouped(sequence));
         }
-        // The pattern's names: the identifiers directly inside the
-        // statement, but the `in` that ends them (LEX-10).
-        let mut names: Vec<SyntaxToken> = tokens(node)
-            .filter(|token| token.kind() == SyntaxKind::Ident)
-            .collect();
-        if names.last().is_some_and(|token| token.text() == "in") {
-            names.pop();
-        }
+        let names = node.iteration_names();
         let sequence = self.loop_iterable(&sequence);
         if !self.modes.graph
             && matches!(names.len(), 1 | 2)
@@ -907,12 +901,12 @@ impl<'a> Typer<'a> {
             self.results.defer_field_loop();
             let mut types = vec![Type::Scalar(Scalar::Str)];
             if let Some(value) = names.get(1) {
-                let at = Location::new(self.env.file, value.span());
+                let at = Location::new(self.env.file, value.span);
                 types.push(Type::Parameter {
-                    name: value.text().to_string(),
+                    name: value.text.to_string(),
                     at,
                 });
-                field_item = Some((at, value.text().to_string(), sequence.ty.clone()));
+                field_item = Some((at, value.text.to_string(), sequence.ty.clone()));
             }
             types
         } else {
@@ -931,8 +925,8 @@ impl<'a> Typer<'a> {
             .iter()
             .zip(types)
             .map(|(name, ty)| {
-                let at = Location::new(self.env.file, name.span());
-                self.declare(name.text(), at, LocalKind::Iteration, ty, true)
+                let at = Location::new(self.env.file, name.span);
+                self.declare(name.text.as_ref(), at, LocalKind::Iteration, ty, true)
             })
             .collect();
         for (local, category) in names.iter().zip(categories) {
@@ -961,7 +955,7 @@ impl<'a> Typer<'a> {
                 .field_names
                 .push((names[0], sequence.ty.clone(), value));
         }
-        let body = self.loop_body(child(node, SyntaxKind::Block).as_ref());
+        let body = self.loop_body(node.iteration_body().as_ref());
         self.flow.field_names.truncate(field_names);
         self.flow.field_items.truncate(field_items);
         self.flow.unrolled_range_bindings.truncate(range_scope);
@@ -980,16 +974,9 @@ impl<'a> Typer<'a> {
     /// elsewhere the loop is left for each instance to unroll. In a
     /// pass the key reads as its constant, a name as a `str` and a
     /// position as an `i64`, and a constant branch selects (CTRL-16).
-    fn pack_key_loop(&mut self, node: &SyntaxNode, iterable: &SyntaxNode) -> Stmt {
-        let at = self.at(node);
-        // The pattern's names: the identifiers directly inside the
-        // statement, but the `in` that ends them (LEX-10).
-        let mut names: Vec<SyntaxToken> = tokens(node)
-            .filter(|token| token.kind() == SyntaxKind::Ident)
-            .collect();
-        if names.last().is_some_and(|token| token.text() == "in") {
-            names.pop();
-        }
+    fn pack_key_loop(&mut self, node: &SourceUse, iterable: &SourceUse) -> Stmt {
+        let at = node.at();
+        let names = node.iteration_names();
         let [name] = names.as_slice() else {
             self.results.diagnostics.emit(error(
                 Category::Type,
@@ -1002,7 +989,7 @@ impl<'a> Typer<'a> {
         };
         // GEN-17: `arg_keys` takes a single type pack name. The resolver
         // looked the name up rather than the form itself.
-        let collection = self.operand_node(iterable).retain();
+        let collection = iterable.clone();
         let Some(pack) = super::forwarded_packs::pack_operand(&collection).filter(|_| {
             !collection.configured()
                 && collection
@@ -1014,7 +1001,7 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
-                self.at(iterable),
+                iterable.at(),
                 "`arg_keys` takes a single type pack name".to_string(),
                 "GEN-17",
             ));
@@ -1024,7 +1011,7 @@ impl<'a> Typer<'a> {
             return self.unread(node);
         }
         // GEN-7: the passes exist only where the pack is known.
-        let Some(pack) = self.iterable_pack(&self.operand_node(iterable).retain()) else {
+        let Some(pack) = self.iterable_pack(iterable) else {
             return Stmt::Expr(Expr {
                 kind: ExprKind::DeferredPackKeyLoop,
                 ty: Type::Unknown,
@@ -1032,7 +1019,7 @@ impl<'a> Typer<'a> {
                 category: ValueCategory::Unsettled,
             });
         };
-        let name_at = Location::new(self.env.file, name.span());
+        let name_at = Location::new(self.env.file, name.span);
         let mut passes = Vec::new();
         for key in pack.keys.iter().cloned() {
             let Some(argument) = super::forwarded_packs::pack_key_argument(&key) else {
@@ -1042,9 +1029,9 @@ impl<'a> Typer<'a> {
             // body, as a computed spread's pass reads its entry (FN-19).
             let before = self.flow.bound.len();
             self.flow.bound.push((name_at, argument));
-            self.flow.pack_passes.push((name.text().to_string(), key));
+            self.flow.pack_passes.push((name.text.to_string(), key));
             passes.push(pass_block(
-                self.loop_body(child(node, SyntaxKind::Block).as_ref()),
+                self.loop_body(node.iteration_body().as_ref()),
                 at,
             ));
             self.flow.pack_passes.pop();
@@ -1058,13 +1045,13 @@ impl<'a> Typer<'a> {
     /// field binding and its own lexical block.
     fn field_loop(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         sequence: Expr,
-        names: &[SyntaxToken],
+        names: &[TokenSite],
         members: &[crate::types::Member],
     ) -> Stmt {
-        let at = self.at(node);
-        let body = child(node, SyntaxKind::Block);
+        let at = node.at();
+        let body = node.iteration_body();
         let held = self.flow.locals.len();
         let base = Expr {
             kind: ExprKind::Local(held),
@@ -1085,7 +1072,7 @@ impl<'a> Typer<'a> {
             value: Some(sequence),
         }];
         let name = &names[0];
-        let name_at = Location::new(self.env.file, name.span());
+        let name_at = Location::new(self.env.file, name.span);
         let type_queries = self.type_query_locations.len();
         // A written type inside the loop may differ in every pass.
         // Each HIR binding keeps its own type. The module's written
@@ -1094,7 +1081,7 @@ impl<'a> Typer<'a> {
         for field in members {
             let name_ty = Type::Scalar(Scalar::Str);
             let name_local = self.declare(
-                name.text(),
+                name.text.as_ref(),
                 name_at,
                 LocalKind::Iteration,
                 name_ty.clone(),
@@ -1110,10 +1097,10 @@ impl<'a> Typer<'a> {
                 }),
             }];
             if let Some(value) = names.get(1) {
-                let value_at = Location::new(self.env.file, value.span());
+                let value_at = Location::new(self.env.file, value.span);
                 let (kind, ty) = self.member_value(base.clone(), &field.name, value_at, false);
                 let local = self.declare(
-                    value.text(),
+                    &value.text,
                     value_at,
                     LocalKind::Iteration,
                     ty.clone(),
@@ -1132,7 +1119,7 @@ impl<'a> Typer<'a> {
             self.flow.field_passes.push((
                 name_at,
                 Argument::Constant(Constant {
-                    text: name.text().to_string(),
+                    text: name.text.to_string(),
                     value: ConstantValue::Str(field.name.clone()),
                 }),
             ));
@@ -1154,20 +1141,19 @@ impl<'a> Typer<'a> {
     fn instance_branches(
         &mut self,
         kind: ExprKind,
-        (then, otherwise): (&SyntaxNode, Option<&SyntaxNode>),
+        (then, otherwise): (&SourceUse, Option<&SourceUse>),
         expected: Option<&Type>,
         value_use: ValueUse,
         at: Location,
     ) -> (Expr, Outcome) {
         self.flow.unsure = true;
         for assignment in then
-            .descendants()
-            .chain(otherwise.into_iter().flat_map(SyntaxNode::descendants))
-            .filter(|part| part.kind() == SyntaxKind::AssignStmt)
+            .operations()
+            .chain(otherwise.into_iter().flat_map(SourceUse::operations))
         {
-            if let Some(place) = assignment.children().next().map(ungrouped)
-                && place.kind() == SyntaxKind::NameExpr
-                && let Some(local) = self.local_of(&place)
+            if let Some(place) = assignment.operand(Operand::Place).map(ungrouped)
+                && place.is_name()
+                && let Some(local) = self.source_local(&place)
             {
                 self.flow.assigned[local] = true;
             }
@@ -1191,18 +1177,16 @@ impl<'a> Typer<'a> {
     /// the field loops around it have their passes. It reads the name of
     /// such a loop, no other local and no call; the instance selects its
     /// branch.
-    fn instance_field_condition(&self, condition: &SyntaxNode) -> bool {
+    fn instance_field_condition(&self, condition: &SourceUse) -> bool {
         if self.flow.field_names.is_empty() || !self.flow.field_passes.is_empty() {
             return false;
         }
         let mut names = false;
-        for part in condition.descendants() {
-            match part.kind() {
-                SyntaxKind::CallExpr | SyntaxKind::IndexExpr | SyntaxKind::MemberExpr => {
-                    return false;
-                }
-                SyntaxKind::NameExpr => {
-                    let Some(local) = self.local_of(&part) else {
+        for part in condition.operations() {
+            match part.term() {
+                _ if part.callee().is_some() || part.projection() => return false,
+                _ if part.is_name() => {
+                    let Some(local) = self.source_local(&part) else {
                         continue;
                     };
                     if !self
@@ -1223,11 +1207,11 @@ impl<'a> Typer<'a> {
 
     /// CTRL-16: a constant branch in a struct pass is checked only where
     /// selected. An ordinary runtime condition keeps its usual typing.
-    fn active_field_condition(&self, condition: &SyntaxNode) -> Option<bool> {
+    fn active_field_condition(&self, condition: &SourceUse) -> Option<bool> {
         if self.flow.field_passes.is_empty() {
             return None;
         }
-        match self.read_constant(condition, Some(&BOOL)) {
+        match self.source_constant(condition, Some(&BOOL)) {
             Ok(ConstantValue::Bool(value)) => Some(value),
             _ => None,
         }
@@ -1249,24 +1233,33 @@ impl<'a> Typer<'a> {
 
     /// An iterable has the ordinary collection rules (CTRL-12), or is a
     /// range whose bounds are ordinary `i64` values (EXPR-16).
-    pub(super) fn loop_iterable(&mut self, node: &SyntaxNode) -> Expr {
-        if node.kind() != SyntaxKind::RangeExpr {
-            if let Some(pack) = self.homogeneous_pack_iterable(&self.operand_node(node).retain()) {
+    pub(super) fn loop_iterable(&mut self, node: &SourceUse) -> Expr {
+        if !node.direct()
+            || !matches!(
+                node.term(),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Range),
+                    ..
+                }
+            )
+        {
+            if let Some(pack) = self.homogeneous_pack_iterable(node) {
                 return pack;
             }
             let value = self.expression(node, None);
             return self.received(value, iterates);
         }
-        let mut bounds = node.children();
-        let (Some(lower), Some(upper)) = (bounds.next(), bounds.next()) else {
+        let (Some(lower), Some(upper)) =
+            (node.operand(Operand::Lower), node.operand(Operand::Upper))
+        else {
             return Expr {
                 kind: ExprKind::Unread,
                 ty: Type::Unknown,
-                at: self.at(node),
+                at: node.at(),
                 category: ValueCategory::Unsettled,
             };
         };
-        let mut bound = |node: &SyntaxNode, name: &str| {
+        let mut bound = |node: &SourceUse, name: &str| {
             let expected = Type::Scalar(Scalar::I64);
             let value = self.expression(node, Some(&expected));
             let value = self.fit(value, &expected, name);
@@ -1285,7 +1278,7 @@ impl<'a> Typer<'a> {
                 element: Box::new(Type::Scalar(Scalar::I64)),
                 size: None,
             },
-            at: self.at(node),
+            at: node.at(),
             category: ValueCategory::Value,
         }
     }
@@ -1293,15 +1286,15 @@ impl<'a> Typer<'a> {
     /// Check the list type and the scope of each entry (EXPR-17).
     pub(super) fn list_comprehension(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         expected: Option<&Type>,
         fit: ExpressionFit,
     ) -> (ExprKind, Type) {
-        let mut parts = node.children();
+        let names = node.iteration_names();
         let (Some(sequence_node), Some(entry), Some(name)) = (
-            parts.next(),
-            parts.next(),
-            tokens(node).find(|token| token.kind() == SyntaxKind::Ident),
+            node.iteration_domain(),
+            node.iteration_body(),
+            names.first(),
         ) else {
             return (ExprKind::Unread, Type::Unknown);
         };
@@ -1316,8 +1309,8 @@ impl<'a> Typer<'a> {
         };
         let (item_category, _) = bound_by_loop(over, &sequence.ty, 1);
         let binding = self.declare(
-            name.text(),
-            Location::new(self.env.file, name.span()),
+            name.text.as_ref(),
+            Location::new(self.env.file, name.span),
             LocalKind::Iteration,
             binding_ty,
             true,
@@ -1402,23 +1395,19 @@ impl<'a> Typer<'a> {
     /// before composition or wherever a fixed list is expected (EXPR-17).
     fn comprehension_size(
         &mut self,
-        node: &SyntaxNode,
+        node: &SourceUse,
         sequence: &Expr,
         over: ValueCategory,
         expected: Option<&Constant>,
     ) -> Option<Constant> {
         let size = if matches!(sequence.kind, ExprKind::Range { .. }) {
-            let mut bounds = node.children();
-            let mut read = || {
+            let read = |slot| {
                 // GEN-7: a forwarded body is checked again with the
                 // instance's sizes, including those used in range bounds.
-                self.given_constant(
-                    &self.operand_node(&bounds.next()?).retain(),
-                    Some(&Type::Scalar(Scalar::I64)),
-                )
-                .ok()
+                self.given_constant(&node.operand(slot)?, Some(&Type::Scalar(Scalar::I64)))
+                    .ok()
             };
-            match (read(), read()) {
+            match (read(Operand::Lower), read(Operand::Upper)) {
                 (Some(lower), Some(upper))
                     if crate::constant::worked_out(&lower)
                         && crate::constant::worked_out(&upper) =>
@@ -1536,14 +1525,16 @@ impl<'a> Typer<'a> {
     /// covering an enum". ERR-3: the case each side of the selector
     /// selects carries the tag fact its side proves, and the fact
     /// holds on the paths that survive a case that returns.
-    pub(super) fn switch(&mut self, node: &SyntaxNode) -> Stmt {
-        let at = self.at(node);
-        let Some(selector) = node.children().find(|part| {
-            !matches!(
-                part.kind(),
-                SyntaxKind::SwitchCase | SyntaxKind::SwitchDefault
-            )
-        }) else {
+    pub(super) fn switch(&mut self, node: &SourceUse) -> Stmt {
+        let at = node.at();
+        let Term::Select {
+            subject: Some(subject),
+            arms,
+        } = node.term()
+        else {
+            return self.unread(node);
+        };
+        let Some(selector) = node.child(*subject) else {
             return self.unread(node);
         };
         let selector = self.expression(&selector, None);
@@ -1570,21 +1561,36 @@ impl<'a> Typer<'a> {
         let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
         let mut cases = Vec::new();
         let mut default = None;
-        for part in node.children() {
-            match part.kind() {
-                SyntaxKind::SwitchCase => {
-                    let mut inside = part.children();
-                    let Some(written) = inside.next() else {
+        for arm in arms {
+            let part = node.to(arm.body);
+            match arm.test {
+                Match::Label(label) => {
+                    let mut inside = part.statements();
+                    let operand = node.child(label);
+                    let missing = operand.is_none();
+                    let Some(written) = operand.or_else(|| inside.next()) else {
                         continue;
                     };
                     self.flow.assigned = restored(&before, self.flow.locals.len(), false);
                     self.flow.returned = before_returned;
-                    let label = self.expression(&written, Some(&of));
+                    // CTRL-12: on recovery the first statement supplies
+                    // the constant read and its site. It is no label expression.
+                    let label = if missing {
+                        self.forget();
+                        Expr {
+                            kind: ExprKind::Unread,
+                            ty: Type::Unknown,
+                            at: written.at(),
+                            category: ValueCategory::Unsettled,
+                        }
+                    } else {
+                        self.expression(&written, Some(&of))
+                    };
                     let label = self.fit(label, &of, "the selector");
                     // CTRL-6: "Switch labels are typed source constants,
                     // compared by resolved value": each is read as a
                     // value of the selector's type (`crate::constant`).
-                    let read = self.read_constant(&written, Some(&of));
+                    let read = self.source_constant(&written, Some(&of));
                     // FN-3: "Where a constant is required, a `switch`
                     // label ... a connection rejects."
                     if self.modes.graph && self.category(&label) == ValueCategory::Connection {
@@ -1658,7 +1664,7 @@ impl<'a> Typer<'a> {
                     end_facts.push((case_facts, false));
                     cases.push(hir::Case { label, value, body });
                 }
-                SyntaxKind::SwitchDefault => {
+                Match::Default => {
                     self.flow.assigned = restored(&before, self.flow.locals.len(), false);
                     self.flow.returned = before_returned;
                     // ERR-3: a `default` takes the selector values no
@@ -1675,7 +1681,7 @@ impl<'a> Typer<'a> {
                     };
                     let frame = self.flow.present.len();
                     self.flow.present.extend_from_slice(default_facts);
-                    let body = self.read_statements(part.children());
+                    let body = self.read_statements(part.statements());
                     self.flow.present.truncate(frame);
                     ends.push((self.flow.assigned.clone(), self.flow.returned));
                     end_facts.push((default_facts, true_taken && false_taken));
@@ -1809,32 +1815,36 @@ pub(super) fn joined(first: (&[bool], bool), second: (&[bool], bool), count: usi
         .collect()
 }
 
-/// The expression that is the value of a branch written as a block: its
-/// last statement, when that is an expression.
-pub(super) fn value_of_branch(branch: &SyntaxNode) -> Option<SyntaxNode> {
-    if branch.kind() != SyntaxKind::Block {
-        return None;
+impl SourceUse {
+    /// CTRL-5: all statements in a discarded block, including its tail.
+    pub(super) fn statements(&self) -> impl Iterator<Item = Self> {
+        let steps = match self.term() {
+            Term::Region { steps, tail } => Some(steps.iter().chain(tail.iter())),
+            _ => None,
+        };
+        steps.into_iter().flatten().map(|step| self.to(*step))
     }
-    branch
-        .children()
-        .last()
-        .filter(|last| last.kind() == SyntaxKind::ExprStmt)
-        .and_then(|last| last.children().next())
+    /// CTRL-15: the names introduced by this iteration.
+    fn iteration_names(&self) -> Vec<TokenSite> {
+        let Term::Iterate { binders, .. } = self.term() else {
+            return Vec::new();
+        };
+        binders.iter().filter_map(|b| b.name.clone()).collect()
+    }
 }
 
 /// True when a branch's value takes its type from its place: `null` or
 /// `.member`, as the value of a block, of a branch of the `if` of an
 /// `else if`, or in parentheses.
-pub(super) fn branch_takes_its_type(branch: &SyntaxNode) -> bool {
+pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
     let branch = &ungrouped(branch.clone());
-    match branch.kind() {
-        SyntaxKind::Block => {
-            value_of_branch(branch).is_some_and(|value| branch_takes_its_type(&value))
-        }
-        // The condition is first; the branches follow it.
-        SyntaxKind::IfExpr => branch
-            .children()
-            .skip(1)
+    match branch.term() {
+        Term::Region { .. } if branch.block() => branch
+            .tail()
+            .is_some_and(|value| branch_takes_its_type(&value)),
+        Term::Select { .. } if branch.conditional() => [true, false]
+            .into_iter()
+            .filter_map(|yes| branch.branch(yes))
             .any(|inner| branch_takes_its_type(&inner)),
         _ => takes_its_type(branch),
     }
@@ -1842,15 +1852,17 @@ pub(super) fn branch_takes_its_type(branch: &SyntaxNode) -> bool {
 
 /// True when a branch's value, found as [`branch_takes_its_type`] finds
 /// it, is `null`.
-pub(super) fn branch_is_null(branch: &SyntaxNode) -> bool {
+pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
     let branch = &ungrouped(branch.clone());
-    match branch.kind() {
-        SyntaxKind::Block => value_of_branch(branch).is_some_and(|value| branch_is_null(&value)),
-        SyntaxKind::IfExpr => branch
-            .children()
-            .skip(1)
+    match branch.term() {
+        Term::Region { .. } if branch.block() => {
+            branch.tail().is_some_and(|value| branch_is_null(&value))
+        }
+        Term::Select { .. } if branch.conditional() => [true, false]
+            .into_iter()
+            .filter_map(|yes| branch.branch(yes))
             .any(|inner| branch_is_null(&inner)),
-        _ => is_null(branch),
+        _ => takes_its_type(branch) && !branch.implied(),
     }
 }
 

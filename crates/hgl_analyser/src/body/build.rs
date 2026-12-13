@@ -252,11 +252,14 @@ impl Builder {
                         }
                     };
                     // EXPR-2: keep the list even when it has no inputs.
-                    if node.kind() == SyntaxKind::ArgList
+                    let application = if node.kind() == SyntaxKind::ArgList
                         && let Some(parent) = stack.last()
                     {
                         self.origin_mut(parent.table, file, parent.origin).arguments = Some(id);
-                    }
+                        Some(parent.origin)
+                    } else {
+                        None
+                    };
                     let origin = Origin {
                         form,
                         span: node.span(),
@@ -273,6 +276,7 @@ impl Builder {
                         wrapped: None,
                         has_configuration: false,
                         arguments: None,
+                        application,
                         enclosing_scope,
                         written: true,
                     };
@@ -412,6 +416,7 @@ impl Builder {
             roots: Vec::new(),
             terms: Vec::new(),
             parents: Default::default(),
+            run_configurations: Default::default(),
             term_sites: Vec::new(),
             origins: Vec::new(),
             children: Vec::new(),
@@ -621,6 +626,7 @@ impl Lower<'_> {
             wrapped: None,
             has_configuration: false,
             arguments: None,
+            application: None,
             enclosing_scope: like.enclosing_scope,
             written: false,
         });

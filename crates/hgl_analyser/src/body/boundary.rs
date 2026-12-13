@@ -90,6 +90,41 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/instantiations.rs",
     "values/call_checks.rs",
     "values/operands.rs",
+    // Slice 5 (#1441), C3: operators.
+    "values/symbols.rs",
+    "values/operators.rs",
+    // Slice 5 (#1441), C3: requirements.
+    "values/requirements.rs",
+    "values/requirements/categories.rs",
+    "values/requirements/fields.rs",
+    "values/requirements/finite.rs",
+    "values/requirements/solving.rs",
+    "values/quantifiers.rs",
+    "values/requirement_solver.rs",
+    // Slice 5 (#1441), C3: callbacks.
+    "values/anonymous.rs",
+    "values/callback_evidence.rs",
+    "values/callback_phases.rs",
+    // Slice 5 (#1441), C4: statements, places and control.
+    "values/statements.rs",
+    "values/control.rs",
+    // Slice 5 (#1441), C4: hooks and time.
+    "values/node.rs",
+    "values/capabilities.rs",
+    "values/endpoints.rs",
+    "values/lifting.rs",
+    // Slice 5 (#1441), C4: tests and run.
+    "values/evals.rs",
+    // Slice 5 (#1441), C4: dispatch and remaining helpers.
+    "values/expressions.rs",
+    "values/anonymous/flow.rs",
+    "values/forms.rs",
+    "values/operator_defaults.rs",
+    "values/position_selection.rs",
+    "values/provisional_types.rs",
+    "values/read_flow.rs",
+    "values/read_results.rs",
+    "values/selection.rs",
 ];
 
 /// The `WrittenForm::` reads of each converted file's code, counted by
@@ -153,7 +188,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidate_contracts.rs", 0),
     ("values/candidate_contracts/ties.rs", 0),
     ("values/inference.rs", 0),
-    ("values/forwarded_packs.rs", 1),
+    ("values/forwarded_packs.rs", 0),
     ("values/dependent_packs.rs", 0),
     ("values/format_calls.rs", 0),
     ("values/law_calls.rs", 0),
@@ -161,6 +196,41 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/instantiations.rs", 0),
     ("values/call_checks.rs", 0),
     ("values/operands.rs", 1),
+    // Slice 5 (#1441), C3: operators.
+    ("values/symbols.rs", 0),
+    ("values/operators.rs", 0),
+    // Slice 5 (#1441), C3: requirements.
+    ("values/requirements.rs", 1),
+    ("values/requirements/categories.rs", 0),
+    ("values/requirements/fields.rs", 0),
+    ("values/requirements/finite.rs", 0),
+    ("values/requirements/solving.rs", 0),
+    ("values/quantifiers.rs", 0),
+    ("values/requirement_solver.rs", 0),
+    // Slice 5 (#1441), C3: callbacks.
+    ("values/anonymous.rs", 0),
+    ("values/callback_evidence.rs", 0),
+    ("values/callback_phases.rs", 0),
+    // Slice 5 (#1441), C4: statements, places and control.
+    ("values/statements.rs", 1),
+    ("values/control.rs", 0),
+    // Slice 5 (#1441), C4: hooks and time.
+    ("values/node.rs", 0),
+    ("values/capabilities.rs", 0),
+    ("values/endpoints.rs", 1),
+    ("values/lifting.rs", 2),
+    // Slice 5 (#1441), C4: tests and run.
+    ("values/evals.rs", 1),
+    // Slice 5 (#1441), C4: dispatch and remaining helpers.
+    ("values/expressions.rs", 2),
+    ("values/anonymous/flow.rs", 0),
+    ("values/forms.rs", 0),
+    ("values/operator_defaults.rs", 0),
+    ("values/position_selection.rs", 0),
+    ("values/provisional_types.rs", 0),
+    ("values/read_flow.rs", 0),
+    ("values/read_results.rs", 0),
+    ("values/selection.rs", 0),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -191,7 +261,7 @@ const FORBIDDEN: &[&str] = &[
 /// The names a converted file's code may not write at all, matched on
 /// its tokens as Rust lexes them (`proc-macro2`): the parse handle's
 /// reader and the outside accessors of the same name, the bridge's
-/// readers, and the node readers of `values/mixed.rs` (#1554). A method
+/// readers, and the former dispatch adapters (#1554). A method
 /// call, a path call (`Typer::written_node(self, site)`), a raw
 /// identifier, and spaces or line breaks around the name are all found;
 /// a comment or a string is not.
@@ -690,6 +760,25 @@ fn contains_word(code: &str, word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Slice 5 (#1441) leaves only the three instance readers to slice 6.
+    #[test]
+    fn all_lexical_value_readers_are_checked() {
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        for path in outside_builder(root) {
+            if path.starts_with("values/")
+                && !matches!(
+                    path.as_str(),
+                    "values/env.rs" | "values/tables.rs" | "values/graph_instance.rs"
+                )
+            {
+                assert!(
+                    CONVERTED.contains(&path.as_str()),
+                    "unchecked reader {path}"
+                );
+            }
+        }
+    }
 
     /// Every converted file reads the store and not the parser's tree.
     #[test]
