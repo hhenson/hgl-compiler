@@ -3762,26 +3762,33 @@ fn type_trials_require_plain_types_and_exact_marked_slots() {
     }
 }
 
-/// GEN-3d and GEN-7c: a direct bound normalizes strip_null before
-/// trying every listed value type.
+/// GEN-3d and GEN-7c: only written plain alternatives supply a domain.
+/// A type function contributes no equality or finite membership.
 #[test]
-fn type_trials_normalize_direct_strip_null_bounds() {
+fn type_trials_require_written_plain_alternatives() {
     let checked = module(concat!(
-        "const fn configuration<N>() -> bool requires type(N) in {i64, str} => true\n",
-        "const fn not_int<M>() -> bool requires type(M) != i64 => true\n",
-        "const fn equal<N>() -> bool requires type(N) == strip_null(i64?) => configuration<N>()\n",
-        "const fn member<N>() -> bool requires type(N) in {strip_null(i64?), str} => configuration<N>()\n",
-        "const fn bad_equal<N>() -> bool requires type(N) == strip_null(i64?) => not_int<N>()\n",
-        "test normalized_types {\n",
-        "    assert equal<1>() && member<1>() && member<\"a\">()\n",
-        "}\n",
+        "const fn only_str<M>() -> bool requires type(M) == str => true\n",
+        "const fn equal<N>() -> bool requires type(N) == strip_null(str?) => only_str<N>()\n",
+        "const fn member<N>() -> bool requires type(N) in {str, strip_null(str?)} => only_str<N>()\n",
+        "const fn narrows<N>() -> bool requires type(N) == strip_null(str?) && type(N) in {i64, str} => only_str<N>()\n",
+        "const fn reversed<N>() -> bool requires str == type(N) => only_str<N>()\n",
+        "const fn direct<N>() -> bool requires type(N) == str && type(N) in {strip_null(i64?), str} => only_str<N>()\n",
+        "test written_types { assert direct<\"a\">() }\n",
     ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:6:73 constraint/requires.unmet GEN-7"],
-        "{}",
-        checked.report,
-    );
+    let findings = checked.summary();
+    assert_eq!(findings.len(), 4, "{}", checked.report);
+    for (finding, line) in findings.iter().zip([3, 4, 5, 6]) {
+        assert!(
+            finding.starts_with(&format!("m.hgl:{line}:")),
+            "{}",
+            checked.report
+        );
+        assert!(
+            finding.ends_with("constraint/requires.unmet GEN-7"),
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-3d and GEN-7c: joining a value query to an ordinary parameter

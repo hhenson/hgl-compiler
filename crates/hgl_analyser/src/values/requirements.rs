@@ -1222,7 +1222,7 @@ impl<'a> Typer<'a> {
         }) && used_value_type.get()
     }
 
-    /// GEN-7c: read direct closed type bounds on forwarded values. They
+    /// GEN-7c: read direct written plain type bounds on forwarded values. They
     /// stay independent of the ordinary type and reflected member trials.
     fn stated_type_trials(&self, generics: &[Argument]) -> Option<Vec<Vec<(usize, Type)>>> {
         let program = self.env.program;
@@ -1242,8 +1242,22 @@ impl<'a> Typer<'a> {
         let mut relations = Vec::new();
         conjoined_relations(&condition, &mut relations);
         let read_type = |node: &SourceUse| {
-            let ty = strip_null(self.env.written_of(node.owner, node.used)?.clone())?;
-            (whole(&ty) && !names_parameter(&ty)).then_some(ty)
+            // Only a type name supplies evidence. A type function
+            // cannot narrow the domain even if it resolves to a scalar.
+            let name = ungrouped(node.clone());
+            if !matches!(name.term(), Term::Ref(_))
+                || matches!(
+                    program.binding_of(name.owner, name.used),
+                    Some(Binding::Local {
+                        kind: LocalKind::GenericParameter,
+                        ..
+                    })
+                )
+            {
+                return None;
+            }
+            let ty = self.env.written_of(node.owner, node.used)?;
+            plain_value_type(ty).then(|| ty.clone())
         };
         let subject = |node: &SourceUse| {
             queried_parameter(program, node)
@@ -1260,7 +1274,6 @@ impl<'a> Typer<'a> {
                 }
                 Some(Predicate::Equal) => subject(&left)
                     .zip(read_type(&right))
-                    .or_else(|| subject(&right).zip(read_type(&left)))
                     .map(|(at, ty)| (at, vec![ty])),
                 _ => None,
             };
@@ -1276,16 +1289,14 @@ impl<'a> Typer<'a> {
             };
             let types: Vec<_> = if *mark == Type::Unknown {
                 types
-            } else {
-                let mark = declared_value_type(program, parameter, &[])?;
+            } else if plain_value_type(mark) {
                 types
                     .into_iter()
-                    .filter(|ty| same_type(ty, &mark) != Some(false))
+                    .filter(|ty| same_type(ty, mark) == Some(true))
                     .collect()
-            };
-            if !types.iter().all(plain_value_type) {
+            } else {
                 return None;
-            }
+            };
             if let Some((_, current)) = bounds.iter_mut().find(|(slot, _)| *slot == at) {
                 current.retain(|ty| types.iter().any(|other| same_type(ty, other) == Some(true)));
             } else {
