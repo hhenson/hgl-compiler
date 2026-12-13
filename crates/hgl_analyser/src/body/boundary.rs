@@ -163,12 +163,12 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("signatures.rs", 7),
     ("signatures/native.rs", 2),
     // Slice 4 (#1440).
-    ("read.rs", 19),
-    ("read/applications.rs", 11),
-    ("read/declarations.rs", 9),
-    ("read/forms.rs", 8),
-    ("read/packs.rs", 6),
-    ("read/scan.rs", 23),
+    ("read.rs", 3),
+    ("read/applications.rs", 4),
+    ("read/declarations.rs", 2),
+    ("read/forms.rs", 3),
+    ("read/packs.rs", 2),
+    ("read/scan.rs", 6),
     ("types.rs", 0),
     ("constant.rs", 48),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
@@ -281,6 +281,7 @@ const FORBIDDEN: &[&str] = &[
 /// No caller may open a parse handle or restore a migration adapter.
 /// Match even raw identifiers and paths split across lines.
 const FORBIDDEN_TOKENS: &[&str] = &[
+    "is_type_form",
     "syntax_node",
     "node_of_site",
     "locate_node",

@@ -143,7 +143,7 @@ impl Reader<'_> {
             .into_iter()
             .filter(|part| {
                 let form = walk::form(body, *part);
-                // A token the parser could not place is no size.
+                // ERR-9, TYPE-10: a stray token is no size.
                 !type_position(body, *part) && form != WrittenForm::Error
             })
             .collect()
@@ -176,7 +176,7 @@ impl Reader<'_> {
                         .map(|element| {
                             // GEN-10 judges a bare name written as a
                             // type: the element a pack may stand in for.
-                            let pack = self.form(element) == WrittenForm::NamedType;
+                            let pack = self.named_type(element);
                             self.type_(
                                 element,
                                 Position {
@@ -244,22 +244,18 @@ impl Reader<'_> {
         {
             return self.pack_member(used);
         }
-        // TYPE-1 to TYPE-3, GEN-3: a name written as a type is a type,
-        // the same name written as an expression is not; the term is
-        // the same, so only the written form tells them apart.
-        match self.form(used) {
-            WrittenForm::ScalarType => match body.term(used.term) {
-                Term::Ref(NameKey::Builtin(word)) => {
-                    Scalar::from_word(word).map_or(Type::Unknown, Type::Scalar)
+        // TYPE-1 to TYPE-3: keyword types are builtin references. Only
+        // a lexical type position can name a declared type.
+        match body.term(used.term) {
+            Term::Ref(NameKey::Builtin(word)) if type_position(body, used) => match &**word {
+                "error" => Type::Error,
+                "signal" => {
+                    self.signal(used, position);
+                    Type::Signal
                 }
-                _ => Type::Unknown,
+                _ => Scalar::from_word(word).map_or(Type::Unknown, Type::Scalar),
             },
-            WrittenForm::ErrorType => Type::Error,
-            WrittenForm::SignalType => {
-                self.signal(used, position);
-                Type::Signal
-            }
-            WrittenForm::NamedType => {
+            _ if self.named_type(used) => {
                 let ty = self.named(used, position);
                 self.capability_position(used, &ty);
                 ty
@@ -271,14 +267,7 @@ impl Reader<'_> {
     /// True where `used` is the application of the type constructor
     /// `constructor`, written as its own node.
     fn is_constructor(&self, used: Use, constructor: TypeConstructor) -> bool {
-        let body = self.body();
-        let used = walk::own(body, used);
-        body.term_site(used.term) == used.at
-            && matches!(
-                body.term(used.term),
-                Term::Apply { head: Head::Primitive(Primitive::Type(found)), .. }
-                    if *found == constructor
-            )
+        super::constructor_of(self.body(), used) == Some(constructor)
     }
 
     /// True where `used` is the size `unbounded` (TYPE-10).

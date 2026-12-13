@@ -6,7 +6,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_integer;
 use hgl_source::FileId;
 
-use crate::body::terms::{Binder, Operand, Role, Term};
+use crate::body::terms::{Binder, Head, Operand, Policy, Primitive, Role, Term, TypeConstructor};
 use crate::body::walk;
 use crate::body::{
     BodyStore, OriginId, OwnerBody, OwnerId, OwnerRole, Slot, TokenSite, Use, WrittenForm,
@@ -233,9 +233,9 @@ pub(super) fn parameters(body: &OwnerBody) -> impl Iterator<Item = (&Binder, boo
 /// The pack a parameter's type is written in, `...{T}`: its annotation,
 /// where that is a pack type.
 fn named_pack(body: &OwnerBody, parameter: &Binder) -> Option<Use> {
-    parameter
-        .annotation
-        .filter(|annotation| walk::form(body, *annotation) == WrittenForm::PackType)
+    parameter.annotation.filter(|annotation| {
+        super::constructor_of(body, *annotation) == Some(TypeConstructor::Pack)
+    })
 }
 
 /// The `for f without key` clause of the pack type `pack`: its
@@ -432,9 +432,12 @@ impl Reader<'_> {
                 None
             };
             // `...{T}` holds its type inside the braces.
-            let template = parameter
-                .annotation
-                .filter(|annotation| walk::form(body, *annotation) == WrittenForm::FunctionType);
+            let template = parameter.annotation.filter(|annotation| {
+                matches!(
+                    super::constructor_of(body, *annotation),
+                    Some(TypeConstructor::Function(_))
+                )
+            });
             let ty = match template {
                 Some(template) => self.function_type(template),
                 None => match named_pack {
@@ -590,7 +593,8 @@ impl Reader<'_> {
             // The input's own node: `T`, `name: T` or `...{T}`.
             let at = body.origin(input.at);
             let written = Some(input.value).filter(|value| !missing(body, *value));
-            let pack = written.filter(|value| walk::form(body, *value) == WrittenForm::PackType);
+            let pack = written
+                .filter(|value| super::constructor_of(body, *value) == Some(TypeConstructor::Pack));
             if pack.is_none()
                 && let Some((_, ellipsis)) = at.tokens.iter().find(|(_, token)| token.is_ellipsis())
             {
@@ -670,7 +674,7 @@ impl Reader<'_> {
             .declaration
             .members
             .iter()
-            .filter(|member| body.origin(member.at).form == WrittenForm::StructMember)
+            .filter(|member| matches!(member.policy, Policy::Field | Policy::Override))
         {
             // A member's name is its first token. It may be a reserved
             // word (LEX-9).
@@ -823,12 +827,16 @@ impl Reader<'_> {
         // This also follows a named type's argument kinds in Box<T>.
         let before = std::mem::replace(&mut self.in_signature, true);
         for relation in written.iter().filter(|written| {
-            body.origin(written.site).form == WrittenForm::ConstraintRelation
-                && super::has_category(body, written.term)
+            matches!(
+                body.term(written.term),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Predicate(_)),
+                    ..
+                }
+            ) && super::has_category(body, written.term)
         }) {
             if let Some(left) = super::first_operand(body, relation.term)
-                && (super::type_position(body, left)
-                    || walk::form(body, left) == WrittenForm::Index && self.indexed_pack(left))
+                && (super::type_position(body, left) || self.indexed_pack(left))
             {
                 self.outermost(left);
             }
@@ -836,12 +844,18 @@ impl Reader<'_> {
         // GEN-13: "`type(N) in {i64, f64}` constrains the ordinary type
         // of a value parameter N": `N` is a value, whatever else the
         // signature says of it.
-        for query in written
-            .iter()
-            .filter(|written| body.origin(written.site).form == WrittenForm::TypeOf)
-        {
+        for query in written.iter().filter(|written| {
+            matches!(
+                body.term(written.term),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::TypeQuery),
+                    ..
+                }
+            )
+        }) {
             if let Some(subject) =
                 super::first_operand(body, query.term).map(|subject| walk::ungrouped(body, subject))
+                // GEN-13: a single written name identifies the value parameter.
                 && body.origin(subject.at).form == WrittenForm::Name
                 && let Some(name) = walk::name(body, subject)
                 && let Some(Binding::Local {

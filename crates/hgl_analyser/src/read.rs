@@ -359,13 +359,12 @@ impl<'a> Reader<'a> {
 /// TYPE-1 to TYPE-3, GEN-3: use the slot or input mode for references.
 /// FN-17 callable signatures and FN-19 packs have their own readers.
 /// TYPE-10's unbounded operand is an extent even on a type edge.
-#[track_caller]
 pub(crate) fn type_position(body: &OwnerBody, used: Use) -> bool {
     use crate::body::terms::{NameKey, ReadMode};
     use walk::{Edge, Holder};
     let used = own(body, used);
     let holder = body.parents.holder(walk::outer_term(body, used.term));
-    let answer = body.term_site(used.term) == used.at
+    body.term_site(used.term) == used.at
         && match body.term(used.term) {
             Term::Ref(NameKey::Lexical(_)) => match holder {
                 Some((Holder::Root(slot), _)) => matches!(
@@ -419,47 +418,22 @@ pub(crate) fn type_position(body: &OwnerBody, used: Use) -> bool {
                 .first()
                 .is_some_and(|callee| callee.mode == ReadMode::Type),
             _ => false,
-        };
-    debug_assert_eq!(
-        answer,
-        is_type_form(walk::form(body, used)),
-        "{:?} {:?} {:?} {:?}",
-        walk::form(body, used),
-        holder,
-        body.term(used.term),
-        body.origin(used.at).span
-    );
-    answer
+        }
 }
 
-/// True for a written form that is a type, as this reader reads one: a
-/// function type and a pack are read where they stand, `unbounded` as
-/// a size. The written-type rules (TYPE-1 to TYPE-3, GEN-3, GEN-17)
-/// judge the form: a name or an index written in a type position is a
-/// type, and the same term written as an expression is a value.
-fn is_type_form(form: WrittenForm) -> bool {
-    matches!(
-        form,
-        WrittenForm::ScalarType
-            | WrittenForm::NamedType
-            | WrittenForm::PackMemberType
-            | WrittenForm::StripNullType
-            | WrittenForm::TupleType
-            | WrittenForm::ListType
-            | WrittenForm::SetType
-            | WrittenForm::DictType
-            | WrittenForm::RollingWindowType
-            | WrittenForm::EndpointType
-            | WrittenForm::SignalType
-            | WrittenForm::AtomicType
-            | WrittenForm::ResultType
-            | WrittenForm::ErrorType
-            | WrittenForm::DeltaType
-            | WrittenForm::NullableType
-    )
+/// The type constructor at a direct occurrence, including under ERR-9 recovery.
+fn constructor_of(body: &OwnerBody, used: Use) -> Option<TypeConstructor> {
+    let used = own(body, used);
+    match body.term(used.term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(constructor)),
+            ..
+        } if body.term_site(used.term) == used.at => Some(*constructor),
+        _ => None,
+    }
 }
 
-/// True for a child the parser found missing: an empty gap at an
+/// ERR-9: true for a child the parser found missing: an empty gap at an
 /// insertion site, where the parser's tree has no node. A missing child
 /// is the parser's report and no term's meaning, so the reader tells it
 /// by its origin.
@@ -639,6 +613,21 @@ impl<'a> Reader<'a> {
     /// The location of the node `used` was made at.
     fn location(&self, used: Use) -> Location {
         self.at(self.span(used))
+    }
+
+    /// GEN-14: a lexical name or specialization in a type position
+    /// can still resolve to a value parameter.
+    fn named_type(&self, used: Use) -> bool {
+        let body = self.body();
+        let used = own(body, used);
+        matches!(
+            body.term(used.term),
+            Term::Ref(crate::body::terms::NameKey::Lexical(_))
+                | Term::Apply {
+                    head: Head::Primitive(Primitive::Specialize),
+                    ..
+                }
+        ) && type_position(body, used)
     }
 
     /// The written form of the node `used` was made at.
