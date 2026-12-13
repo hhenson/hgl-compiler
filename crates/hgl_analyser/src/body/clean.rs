@@ -5,8 +5,7 @@
 //!
 //! * no `Recovered` origin: every child of every node has a reading;
 //! * no `Missing` origin: every required child is written;
-//! * no [`Term::Gap`] but the comparison arm of an undecided `<…>` run,
-//!   whose origin is `UnreadComparison` (GEN-14);
+//! * no [`Term::Gap`], including in either GEN-14 reading;
 //! * no name token that no term and no binder holds: each identifier a
 //!   written origin keeps as a name is a reference's, a binder's, a
 //!   member key's or the descriptor's (designer finding 6).
@@ -124,8 +123,7 @@ pub(crate) fn faults(store: &BodyStore) -> Vec<Fault> {
 
 /// The gaps of `body` at a written node: an `Error` node's, or a node's
 /// the builder has no reading for. A `Missing` or `Recovered` gap is
-/// counted by its origin, and the comparison arm of an undecided run is
-/// no fault.
+/// counted by its origin.
 fn gaps(body: &OwnerBody) -> impl Iterator<Item = TermId> + '_ {
     body.terms
         .iter()

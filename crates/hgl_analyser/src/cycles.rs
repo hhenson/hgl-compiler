@@ -649,7 +649,7 @@ fn named_constants(
         let named_type = form == Some(WrittenForm::NamedType);
         // TYPE-18, UNIT-13: only a name in a cold operand reads the
         // constant's declared type. A reference made for a constructor
-        // head (including a GEN-14 choice) keeps its value dependency.
+        // head keeps its value dependency. A GEN-14 comparison uses names.
         let mut targets = if !constants.is_empty()
             && let Some(node) = node
             && (named_type || form == Some(WrittenForm::Name))

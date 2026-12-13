@@ -667,9 +667,7 @@ mod tests {
                 Limits::DEFAULT,
                 &mut diagnostics,
             );
-            files.push(
-                ParsedFile::new(file, parse.syntax()).with_source(sources.file(file).clone()),
-            );
+            files.push(ParsedFile::new(file, &parse).with_source(sources.file(file).clone()));
         }
         let program = hgl_analyser::analyse(&files, &mut diagnostics);
         assert!(

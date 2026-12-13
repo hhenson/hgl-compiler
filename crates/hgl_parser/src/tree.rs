@@ -83,12 +83,14 @@ impl HasSpan for SyntaxToken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parse {
     green: GreenNode,
+    /// GEN-14 comparison subtrees for analysis, separate from the lossless file.
+    pub comparisons: crate::Comparisons,
 }
 
 impl Parse {
     /// Wraps a finished green tree.
-    pub(crate) fn new(green: GreenNode) -> Parse {
-        Parse { green }
+    pub(crate) fn new(green: GreenNode, comparisons: crate::Comparisons) -> Parse {
+        Parse { green, comparisons }
     }
 
     /// The root node. Its kind is [`SyntaxKind::SourceFile`] or
