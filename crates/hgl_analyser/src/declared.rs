@@ -26,6 +26,7 @@ use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
 use crate::constant::{Constants, Scope};
+use crate::hir::{self, DefaultExpr, Expr, ExprKind, Stmt};
 use crate::program::{Declaration, DeclarationKind, Program};
 use crate::read::written_type;
 use crate::types::{
@@ -2644,4 +2645,821 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
                     && (open_result_form(left) || open_result_form(right)))
         }
     }
+}
+
+// ---- Inherited defaults (UNIT-9) ----
+
+/// UNIT-9: "Compare inherited defaults by bound expression and canonical
+/// type after substitution, before folding. Declaration identity
+/// matters; source location, alias spelling, and how a literal is
+/// written do not (UNIT-13). ... Conflicting inherited defaults require
+/// an explicit child override."
+///
+/// TYPE-4 keeps a field whose type or optionality differs on
+/// `field.conflict`, so only a field whose type agrees across the
+/// parents is read here. UNIT-16, proposed, names the rejection: one
+/// `field.default_conflict`, in the category `type`, at the child
+/// struct's name (#1642).
+///
+/// It runs once every declaration's defaults are typed: a parent's
+/// default is read again in the child's generic environment, so the
+/// comparison sees the canonical types and values after substitution.
+pub(crate) fn check_default_conflicts(program: &Program, diagnostics: &mut Diagnostics) {
+    for (module_index, module) in program.modules.iter().enumerate() {
+        for (declaration_index, detail) in module.details.iter().enumerate() {
+            let Detail::Struct(read) = detail else {
+                continue;
+            };
+            let id = (module_index, declaration_index);
+            for member in &read.members {
+                // A default the struct writes itself is the explicit
+                // override UNIT-9 asks for.
+                if member
+                    .default
+                    .is_some_and(|default| (default.module, default.declaration) == id)
+                {
+                    continue;
+                }
+                let mut defaults: Vec<(FieldRef, Vec<Argument>)> = Vec::new();
+                for parent in &read.parents {
+                    let Type::Named {
+                        module,
+                        declaration,
+                        arguments,
+                        ..
+                    } = parent
+                    else {
+                        continue;
+                    };
+                    let parent_id = (*module, *declaration);
+                    let Some(Detail::Struct(parent_read)) =
+                        program.modules[parent_id.0].details.get(parent_id.1)
+                    else {
+                        continue;
+                    };
+                    let Some(parent_member) = parent_read
+                        .members
+                        .iter()
+                        .find(|other| other.name == member.name)
+                    else {
+                        continue;
+                    };
+                    let Some(default) = parent_member.default else {
+                        continue;
+                    };
+                    // TYPE-4: a field whose type (and so optionality)
+                    // differs across the parents keeps `field.conflict`.
+                    if !field_type_agrees(
+                        program,
+                        parent_read,
+                        arguments,
+                        &parent_member.ty,
+                        &member.ty,
+                    ) {
+                        continue;
+                    }
+                    let Some(arguments) = default_arguments(program, parent_id, arguments, default)
+                    else {
+                        continue;
+                    };
+                    // One field reached by two paths is one field, and
+                    // one default.
+                    if defaults.iter().any(|(known, _)| *known == default) {
+                        continue;
+                    }
+                    defaults.push((default, arguments));
+                }
+                if defaults.len() < 2 {
+                    continue;
+                }
+                let mut specialized = Vec::with_capacity(defaults.len());
+                for (default, arguments) in &defaults {
+                    let Some(value) =
+                        program.specialize_field_default(*default, arguments, &member.ty)
+                    else {
+                        // A default this pass cannot read again is
+                        // reported where it is declared.
+                        specialized.clear();
+                        break;
+                    };
+                    specialized.push(value);
+                }
+                let Some((first, others)) = specialized.split_first() else {
+                    continue;
+                };
+                if others
+                    .iter()
+                    .any(|other| same_default(first, other) == Same::No)
+                {
+                    let declaration = &module.declarations[declaration_index];
+                    diagnostics.emit(crate::local_error(
+                        Category::Type,
+                        codes::local::FIELD_DEFAULT_CONFLICT,
+                        declaration.at,
+                        format!(
+                            "`{}` inherits `{}` with different defaults and writes no override",
+                            declaration.name, member.name
+                        ),
+                        "UNIT-9",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// True when the parent's member type, with the arguments the child
+/// gives the parent in place, is `child_ty`. A parent whose arguments are
+/// packs or do not count is not compared (TYPE-4, GEN-2).
+fn field_type_agrees(
+    program: &Program,
+    parent: &StructType,
+    arguments: &[Argument],
+    parent_ty: &Type,
+    child_ty: &Type,
+) -> bool {
+    let Some(map) = generic_map(parent, arguments) else {
+        return false;
+    };
+    let parent_ty = program.specialize_type(parent_ty, &map);
+    // A type not known may be anything; it is no agreement (ERR-9).
+    if matches!(parent_ty, Type::Unknown) || matches!(child_ty, Type::Unknown) {
+        return false;
+    }
+    agree(&parent_ty, child_ty)
+}
+
+/// The generic parameters of `read`, each with the argument at its
+/// place. `None` where a pack makes the positions ambiguous, or where
+/// the count is wrong and has been reported.
+fn generic_map<'a>(
+    read: &'a StructType,
+    arguments: &'a [Argument],
+) -> Option<Vec<(Location, &'a Argument)>> {
+    if read.generics.len() != arguments.len()
+        || read
+            .generics
+            .iter()
+            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+    {
+        return None;
+    }
+    Some(
+        read.generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(arguments)
+            .collect(),
+    )
+}
+
+/// The arguments the struct that declares `default` receives along the
+/// path from the child's parent `start`, which is given `arguments`.
+/// `None` where the path is not known, or a pack leaves the places
+/// ambiguous.
+fn default_arguments(
+    program: &Program,
+    start: (usize, usize),
+    arguments: &[Argument],
+    default: FieldRef,
+) -> Option<Vec<Argument>> {
+    let target = (default.module, default.declaration);
+    if start == target {
+        return Some(arguments.to_vec());
+    }
+    let mut visited: HashSet<(usize, usize)> = HashSet::new();
+    let mut to_do: Vec<((usize, usize), Vec<Argument>)> = vec![(start, arguments.to_vec())];
+    while let Some((current, arguments)) = to_do.pop() {
+        if !visited.insert(current) {
+            continue;
+        }
+        let Some(Detail::Struct(read)) = program.modules[current.0].details.get(current.1) else {
+            continue;
+        };
+        let Some(map) = generic_map(read, &arguments) else {
+            continue;
+        };
+        for parent in &read.parents {
+            let Type::Named {
+                module,
+                declaration,
+                arguments: written,
+                ..
+            } = parent
+            else {
+                continue;
+            };
+            let given: Vec<Argument> = written
+                .iter()
+                .map(|argument| crate::instance::placed(argument, &map))
+                .collect();
+            let next = (*module, *declaration);
+            if next == target {
+                return Some(given);
+            }
+            to_do.push((next, given));
+        }
+    }
+    None
+}
+
+/// The answer of comparing two inherited defaults: one, not one, or a
+/// form this check does not read. Only `No` is a conflict: a form left
+/// unread is no evidence that two defaults differ.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Same {
+    Yes,
+    No,
+    Unknown,
+}
+
+impl Same {
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::No, _) | (_, Self::No) => Self::No,
+            (Self::Yes, Self::Yes) => Self::Yes,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+fn all_same(answers: impl IntoIterator<Item = Same>) -> Same {
+    answers.into_iter().fold(Same::Yes, Same::and)
+}
+
+/// UNIT-9: whether two defaults, read in the child's generic
+/// environment, are one default.
+fn same_default(left: &DefaultExpr, right: &DefaultExpr) -> Same {
+    if left.locals.len() != right.locals.len() {
+        return Same::No;
+    }
+    let locals = left
+        .locals
+        .iter()
+        .zip(&right.locals)
+        .fold(Same::Yes, |same, (left, right)| {
+            same.and(if left.ty == right.ty {
+                Same::Yes
+            } else {
+                Same::No
+            })
+        });
+    locals.and(same_expr(&left.value, &right.value))
+}
+
+/// UNIT-9: two bound expressions are one where their forms, the
+/// declarations their names bind and their canonical types after
+/// substitution are one, before any folding.
+fn same_expr(left: &Expr, right: &Expr) -> Same {
+    // EXPR-5 gives a literal its place's type: `= 1` and `= 1.0` of an
+    // `f64` are the same number (UNIT-13).
+    if left.ty == Type::Scalar(Scalar::F64)
+        && let (Some(left), Some(right)) = (numeric_value(left), numeric_value(right))
+    {
+        return if crate::constant::same_float(left, right) {
+            Same::Yes
+        } else {
+            Same::No
+        };
+    }
+    let types = match same_type(&left.ty, &right.ty) {
+        Some(true) => Same::Yes,
+        Some(false) => return Same::No,
+        None => Same::Unknown,
+    };
+    if std::mem::discriminant(&left.kind) != std::mem::discriminant(&right.kind) {
+        return Same::No;
+    }
+    let kinds = match (&left.kind, &right.kind) {
+        (ExprKind::Literal(left), ExprKind::Literal(right)) => same_value(left, right),
+        (
+            ExprKind::Constant {
+                module: left_module,
+                declaration: left_declaration,
+            },
+            ExprKind::Constant {
+                module: right_module,
+                declaration: right_declaration,
+            },
+        ) => same_flag(left_module == right_module && left_declaration == right_declaration),
+        (ExprKind::Local(left), ExprKind::Local(right)) => same_flag(left == right),
+        (ExprKind::GenericValue { name: left, .. }, ExprKind::GenericValue { name: right, .. }) => {
+            same_flag(left == right)
+        }
+        (ExprKind::Widen(left), ExprKind::Widen(right)) => same_expr(left, right),
+        (
+            ExprKind::Unary {
+                operator: left_operator,
+                operand: left_operand,
+            },
+            ExprKind::Unary {
+                operator: right_operator,
+                operand: right_operand,
+            },
+        ) => same_flag(left_operator == right_operator).and(same_expr(left_operand, right_operand)),
+        (
+            ExprKind::Binary {
+                operator: left_operator,
+                left: left_left,
+                right: left_right,
+            },
+            ExprKind::Binary {
+                operator: right_operator,
+                left: right_left,
+                right: right_right,
+            },
+        ) => same_flag(left_operator == right_operator)
+            .and(same_expr(left_left, right_left))
+            .and(same_expr(left_right, right_right)),
+        (
+            ExprKind::Call {
+                callee: left_callee,
+                arguments: left_arguments,
+                form: left_form,
+                ..
+            },
+            ExprKind::Call {
+                callee: right_callee,
+                arguments: right_arguments,
+                form: right_form,
+                ..
+            },
+        ) => same_flag(left_form == right_form)
+            .and(same_callee(left_callee, right_callee))
+            .and(same_arguments(left_arguments, right_arguments)),
+        (
+            ExprKind::Construct {
+                module: left_module,
+                declaration: left_declaration,
+                arguments: left_arguments,
+                infer_types: left_infer,
+            },
+            ExprKind::Construct {
+                module: right_module,
+                declaration: right_declaration,
+                arguments: right_arguments,
+                infer_types: right_infer,
+            },
+        ) => same_flag(
+            left_module == right_module
+                && left_declaration == right_declaration
+                && left_infer == right_infer,
+        )
+        .and(same_arguments(left_arguments, right_arguments)),
+        (
+            ExprKind::EnumMember {
+                module: left_module,
+                declaration: left_declaration,
+                member: left_member,
+            },
+            ExprKind::EnumMember {
+                module: right_module,
+                declaration: right_declaration,
+                member: right_member,
+            },
+        ) => same_flag(
+            left_module == right_module
+                && left_declaration == right_declaration
+                && left_member == right_member,
+        ),
+        (
+            ExprKind::EnumFrom {
+                module: left_module,
+                declaration: left_declaration,
+                value: left_value,
+            },
+            ExprKind::EnumFrom {
+                module: right_module,
+                declaration: right_declaration,
+                value: right_value,
+            },
+        ) => same_flag(left_module == right_module && left_declaration == right_declaration)
+            .and(same_expr(left_value, right_value)),
+        (ExprKind::DeferredEnumFrom(left), ExprKind::DeferredEnumFrom(right)) => {
+            same_expr(left, right)
+        }
+        (
+            ExprKind::Field {
+                base: left_base,
+                member: left_member,
+            },
+            ExprKind::Field {
+                base: right_base,
+                member: right_member,
+            },
+        ) => same_flag(left_member == right_member).and(same_expr(left_base, right_base)),
+        (
+            ExprKind::DeferredMember {
+                base: left_base,
+                name: left_name,
+                variant_proven: left_variant,
+                ..
+            },
+            ExprKind::DeferredMember {
+                base: right_base,
+                name: right_name,
+                variant_proven: right_variant,
+                ..
+            },
+        ) => same_flag(left_name == right_name && left_variant == right_variant)
+            .and(same_expr(left_base, right_base)),
+        (
+            ExprKind::Index {
+                base: left_base,
+                index: left_index,
+            },
+            ExprKind::Index {
+                base: right_base,
+                index: right_index,
+            },
+        ) => same_expr(left_base, right_base).and(same_expr(left_index, right_index)),
+        (
+            ExprKind::Tagged {
+                success: left_success,
+                payload: left_payload,
+            },
+            ExprKind::Tagged {
+                success: right_success,
+                payload: right_payload,
+            },
+        ) => same_flag(left_success == right_success).and(same_expr(left_payload, right_payload)),
+        (
+            ExprKind::TagTest {
+                success: left_success,
+                value: left_value,
+            },
+            ExprKind::TagTest {
+                success: right_success,
+                value: right_value,
+            },
+        ) => same_flag(left_success == right_success).and(same_expr(left_value, right_value)),
+        (
+            ExprKind::Payload {
+                success: left_success,
+                result: left_result,
+            },
+            ExprKind::Payload {
+                success: right_success,
+                result: right_result,
+            },
+        ) => same_flag(left_success == right_success).and(same_expr(left_result, right_result)),
+        (
+            ExprKind::Error {
+                message: left_message,
+                code: left_code,
+            },
+            ExprKind::Error {
+                message: right_message,
+                code: right_code,
+            },
+        ) => same_expr(left_message, right_message).and(same_option(
+            left_code.as_deref(),
+            right_code.as_deref(),
+            same_expr,
+        )),
+        (
+            ExprKind::ErrorPart {
+                base: left_base,
+                part: left_part,
+            },
+            ExprKind::ErrorPart {
+                base: right_base,
+                part: right_part,
+            },
+        ) => same_flag(left_part == right_part).and(same_expr(left_base, right_base)),
+        (
+            ExprKind::OrNull {
+                result: left_result,
+                reader: left_reader,
+            },
+            ExprKind::OrNull {
+                result: right_result,
+                reader: right_reader,
+            },
+        ) => same_flag(left_reader == right_reader).and(same_expr(left_result, right_result)),
+        (
+            ExprKind::Raised {
+                result: left_result,
+                raise: left_raise,
+            },
+            ExprKind::Raised {
+                result: right_result,
+                raise: right_raise,
+            },
+        ) => same_flag(left_raise == right_raise).and(same_expr(left_result, right_result)),
+        (ExprKind::ParentList(left), ExprKind::ParentList(right)) => same_expr(left, right),
+        (ExprKind::Publications(left), ExprKind::Publications(right)) => same_expr(left, right),
+        (ExprKind::Capture(left), ExprKind::Capture(right)) => same_expr(left, right),
+        (ExprKind::PresentChild(left), ExprKind::PresentChild(right)) => same_expr(left, right),
+        (ExprKind::Tuple(left), ExprKind::Tuple(right))
+        | (ExprKind::Sequence(left), ExprKind::Sequence(right)) => same_exprs(left, right),
+        (ExprKind::Pairs(left), ExprKind::Pairs(right)) => same_pairs(left, right),
+        (
+            ExprKind::Block {
+                statements: left_statements,
+                value: left_value,
+            },
+            ExprKind::Block {
+                statements: right_statements,
+                value: right_value,
+            },
+        ) => same_statements(left_statements, right_statements).and(same_option(
+            left_value.as_deref(),
+            right_value.as_deref(),
+            same_expr,
+        )),
+        (
+            ExprKind::If {
+                condition: left_condition,
+                then: left_then,
+                otherwise: left_otherwise,
+                inference: left_inference,
+            },
+            ExprKind::If {
+                condition: right_condition,
+                then: right_then,
+                otherwise: right_otherwise,
+                inference: right_inference,
+            },
+        ) => same_flag(left_inference == right_inference)
+            .and(same_expr(left_condition, right_condition))
+            .and(same_expr(left_then, right_then))
+            .and(same_option(
+                left_otherwise.as_deref(),
+                right_otherwise.as_deref(),
+                same_expr,
+            )),
+        (ExprKind::StaticCallable(left), ExprKind::StaticCallable(right)) => {
+            same_callee(left, right)
+        }
+        (
+            ExprKind::Range {
+                lower: left_lower,
+                upper: left_upper,
+            },
+            ExprKind::Range {
+                lower: right_lower,
+                upper: right_upper,
+            },
+        ) => same_expr(left_lower, right_lower).and(same_expr(left_upper, right_upper)),
+        (
+            ExprKind::ListComprehension {
+                composition: left_composition,
+                binding: left_binding,
+                sequence: left_sequence,
+                entry: left_entry,
+                ordinary_size: left_size,
+            },
+            ExprKind::ListComprehension {
+                composition: right_composition,
+                binding: right_binding,
+                sequence: right_sequence,
+                entry: right_entry,
+                ordinary_size: right_size,
+            },
+        ) => same_flag(
+            left_composition == right_composition
+                && left_binding == right_binding
+                && left_size == right_size,
+        )
+        .and(same_expr(left_sequence, right_sequence))
+        .and(same_expr(left_entry, right_entry)),
+        _ => Same::Unknown,
+    };
+    types.and(kinds)
+}
+
+/// [`same_expr`] for two lists.
+fn same_exprs(left: &[Expr], right: &[Expr]) -> Same {
+    if left.len() != right.len() {
+        return Same::No;
+    }
+    all_same(
+        left.iter()
+            .zip(right)
+            .map(|(left, right)| same_expr(left, right)),
+    )
+}
+
+/// [`same_expr`] for two keyed sequences.
+fn same_pairs(left: &[(Expr, Expr)], right: &[(Expr, Expr)]) -> Same {
+    if left.len() != right.len() {
+        return Same::No;
+    }
+    all_same(
+        left.iter()
+            .zip(right)
+            .map(|((left_key, left_value), (right_key, right_value))| {
+                same_expr(left_key, right_key).and(same_expr(left_value, right_value))
+            }),
+    )
+}
+
+/// [`same_expr`] for two optional expressions, and two optional
+/// anything with the comparison.
+fn same_option<T>(left: Option<&T>, right: Option<&T>, same: impl Fn(&T, &T) -> Same) -> Same {
+    match (left, right) {
+        (Some(left), Some(right)) => same(left, right),
+        (None, None) => Same::Yes,
+        _ => Same::No,
+    }
+}
+
+/// [`same_expr`] for two statement lists.
+fn same_statements(left: &[Stmt], right: &[Stmt]) -> Same {
+    if left.len() != right.len() {
+        return Same::No;
+    }
+    all_same(
+        left.iter()
+            .zip(right)
+            .map(|(left, right)| same_statement(left, right)),
+    )
+}
+
+/// [`same_expr`] for two statements of a default's block.
+fn same_statement(left: &Stmt, right: &Stmt) -> Same {
+    if std::mem::discriminant(left) != std::mem::discriminant(right) {
+        return Same::No;
+    }
+    match (left, right) {
+        (
+            Stmt::Declare {
+                local: left_local,
+                value: left_value,
+            },
+            Stmt::Declare {
+                local: right_local,
+                value: right_value,
+            },
+        ) => same_flag(left_local == right_local).and(same_option(
+            left_value.as_ref(),
+            right_value.as_ref(),
+            same_expr,
+        )),
+        (
+            Stmt::Assign {
+                local: left_local,
+                operator: left_operator,
+                value: left_value,
+                ..
+            },
+            Stmt::Assign {
+                local: right_local,
+                operator: right_operator,
+                value: right_value,
+                ..
+            },
+        ) => same_flag(left_local == right_local && left_operator == right_operator)
+            .and(same_expr(left_value, right_value)),
+        (
+            Stmt::AssignPlace {
+                place: left_place,
+                operator: left_operator,
+                value: left_value,
+                ..
+            },
+            Stmt::AssignPlace {
+                place: right_place,
+                operator: right_operator,
+                value: right_value,
+                ..
+            },
+        ) => same_flag(left_operator == right_operator)
+            .and(same_expr(left_place, right_place))
+            .and(same_expr(left_value, right_value)),
+        (Stmt::Expr(left), Stmt::Expr(right)) => same_expr(left, right),
+        (
+            Stmt::Return {
+                value: left_value, ..
+            },
+            Stmt::Return {
+                value: right_value, ..
+            },
+        ) => same_option(left_value.as_ref(), right_value.as_ref(), same_expr),
+        _ => Same::Unknown,
+    }
+}
+
+/// [`same_expr`] for two calls' arguments.
+fn same_arguments(left: &[hir::Argument], right: &[hir::Argument]) -> Same {
+    if left.len() != right.len() {
+        return Same::No;
+    }
+    all_same(left.iter().zip(right).map(|(left, right)| {
+        same_flag(left.parameter == right.parameter && left.pack == right.pack)
+            .and(same_expr(&left.value, &right.value))
+    }))
+}
+
+/// [`same_expr`] for the callables two calls name. Only the declaration
+/// and the generic arguments it is given are read: the rest follows
+/// from them.
+fn same_callee(left: &hir::Callee, right: &hir::Callee) -> Same {
+    if std::mem::discriminant(left) != std::mem::discriminant(right) {
+        return Same::No;
+    }
+    match (left, right) {
+        (
+            hir::Callee::Function {
+                module: left_module,
+                declaration: left_declaration,
+                generics: left_generics,
+                ..
+            },
+            hir::Callee::Function {
+                module: right_module,
+                declaration: right_declaration,
+                generics: right_generics,
+                ..
+            },
+        ) => same_flag(
+            left_module == right_module
+                && left_declaration == right_declaration
+                && left_generics == right_generics,
+        ),
+        (
+            hir::Callee::Candidate {
+                operator: left_operator,
+                module: left_module,
+                declaration: left_declaration,
+                generics: left_generics,
+                ..
+            },
+            hir::Callee::Candidate {
+                operator: right_operator,
+                module: right_module,
+                declaration: right_declaration,
+                generics: right_generics,
+                ..
+            },
+        ) => same_flag(
+            left_operator == right_operator
+                && left_module == right_module
+                && left_declaration == right_declaration
+                && left_generics == right_generics,
+        ),
+        (
+            hir::Callee::Required {
+                operator: left_operator,
+                requirement: left_requirement,
+                ..
+            },
+            hir::Callee::Required {
+                operator: right_operator,
+                requirement: right_requirement,
+                ..
+            },
+        ) => same_flag(left_operator == right_operator && left_requirement == right_requirement),
+        (
+            hir::Callee::Parameter {
+                parameter: left_parameter,
+                temporal: left_temporal,
+            },
+            hir::Callee::Parameter {
+                parameter: right_parameter,
+                temporal: right_temporal,
+            },
+        ) => same_flag(left_parameter == right_parameter && left_temporal == right_temporal),
+        (hir::Callee::DeferredPackCall, hir::Callee::DeferredPackCall)
+        | (hir::Callee::DeferredValue, hir::Callee::DeferredValue)
+        | (hir::Callee::Unread, hir::Callee::Unread) => Same::Yes,
+        _ => Same::Unknown,
+    }
+}
+
+/// The number a literal-valued expression writes, for the comparison of
+/// two `f64` expressions. `= 1` in an `f64` place is the `f64` `1.0`
+/// (EXPR-5, UNIT-13).
+fn numeric_value(expr: &Expr) -> Option<f64> {
+    match &expr.kind {
+        ExprKind::Literal(hir::Value::Int(value)) => Some(*value as f64),
+        ExprKind::Literal(hir::Value::Float(value)) => Some(*value),
+        ExprKind::Widen(inner) => match &inner.kind {
+            ExprKind::Literal(hir::Value::Int(value)) => Some(*value as f64),
+            ExprKind::Literal(hir::Value::Float(value)) => Some(*value),
+            _ => None,
+        },
+        ExprKind::Unary {
+            operator: hir::UnaryOperator::Negate,
+            operand,
+        } => Some(-numeric_value(operand)?),
+        _ => None,
+    }
+}
+
+/// [`same_expr`] for two literals. A float is one where UNIT-13 says:
+/// any two NaNs are one, and `-0.0` and `0.0` are two.
+fn same_value(left: &hir::Value, right: &hir::Value) -> Same {
+    match (left, right) {
+        (hir::Value::Float(left), hir::Value::Float(right)) => {
+            same_flag(crate::constant::same_float(*left, *right))
+        }
+        _ => same_flag(left == right),
+    }
+}
+
+/// A comparison that is known, as [`Same`].
+fn same_flag(holds: bool) -> Same {
+    if holds { Same::Yes } else { Same::No }
 }

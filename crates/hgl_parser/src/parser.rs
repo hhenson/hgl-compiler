@@ -113,6 +113,9 @@ pub(crate) enum Choice {
     Constructor,
     /// An argument that is a name with explicit generic arguments and no call (FN-17).
     FunctionReference,
+    /// A name with explicit generic arguments and no call, where no
+    /// operand follows the closing `>` for a comparison to take (FN-17d).
+    ReferenceOnly,
     /// A generic argument is a type, rather than an expression.
     GenericArgument,
     /// A constraint operand is a type, rather than an expression.

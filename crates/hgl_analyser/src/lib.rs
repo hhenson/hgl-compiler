@@ -671,8 +671,13 @@ pub mod codes {
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
+        /// A struct inherits one field from two parents with different
+        /// defaults and writes no override (UNIT-9). UNIT-16, proposed,
+        /// names the code and the child struct's name (#1642).
+        pub const FIELD_DEFAULT_CONFLICT: &str = "field.default_conflict";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 2] = [LOOP_CARRIED, SCHEMAS_FORM];
+        pub const ALL: [&str; 3] = [LOOP_CARRIED, SCHEMAS_FORM, FIELD_DEFAULT_CONFLICT];
     }
 }
 
@@ -703,6 +708,9 @@ fn analyse_store(
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics);
+    // UNIT-9: inherited defaults are compared once every declaration's
+    // defaults are typed, so each is read in the child's environment.
+    declared::check_default_conflicts(&program, diagnostics);
     key_types::check_instantiations(&program, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
     resolve::warn_hidden_callables(&program, store, diagnostics);

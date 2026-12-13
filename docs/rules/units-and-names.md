@@ -89,11 +89,11 @@ transpiler: partial
 
 ## UNIT-9
 
-analyser: planned
+analyser: done
 
-- Inherited defaults compared; a conflict needs an override
-- Compared by bound expression and canonical type, a literal by its value however it is written (UNIT-13): `= 1` and `= 1.0` of an `f64` field are one default
-- Not built: two parents' defaults of one field are not compared, so a struct that has the field from both is accepted whatever they are, `= 1` beside `= 1.0` as one default and `= 1` beside `= 2` too
+- Two parents' defaults for one field are compared once every declaration's defaults are typed, each parent's read again in the child's generic environment. A struct that inherits different defaults and writes no override rejects, with the proposed UNIT-16 code `field.default_conflict` at the child struct's name.
+- Compared by bound expression and canonical type after substitution, before folding: declaration identity matters, and a literal by its value however it is written (UNIT-13): `= 1` and `= 1.0` of an `f64` field are one default. One field reached by two paths is one field and one default.
+- A field whose type or optionality differs across the parents keeps `field.conflict` (TYPE-4) and gets no `field.default_conflict`.
 
 ## UNIT-10
 

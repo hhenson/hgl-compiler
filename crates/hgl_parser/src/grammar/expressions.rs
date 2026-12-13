@@ -699,10 +699,50 @@ impl Parser<'_> {
                 self.constructor(verdict);
                 return;
             }
+            // FN-17d: an adjacent `<...>` with no call after it is a
+            // function reference wherever an expression stands, where
+            // no operand follows the `>` for the comparison reading.
+            // `scale<i64>` at the end of an expression has none.
+            if self.adjacent_at(after)
+                && self.choose(Choice::ReferenceOnly, |parser| {
+                    parser.probe_reference_only()
+                }) == Verdict::Yes
+            {
+                self.start(FunctionReference);
+                self.name();
+                self.generic_args();
+                self.finish();
+                return;
+            }
         }
         self.start(NameExpr);
         self.name();
         self.finish();
+    }
+
+    /// The probe behind `name_expr`'s function reference: `name<...>`
+    /// with no call and no operand after the closing `>` for a
+    /// comparison to take (`scale<i64>` at the end of an expression).
+    /// The constructor probe has already found no call.
+    fn probe_reference_only(&mut self) -> Verdict {
+        let errors = self.errors;
+        self.name();
+        let shape = self.generic_args_unchecked();
+        if !shape.closed || self.errors != errors {
+            return Verdict::No;
+        }
+        // `name<...>(...)` is a constructor or a call. A `(` that
+        // begins a statement on the next line is no call's either
+        // (LEX-27), but neither is it an operand here.
+        if self.at(LParen) && !self.nl() {
+            return Verdict::No;
+        }
+        // With an operand after the `>` the tokens also read as
+        // `name < args > operand`, which the parser keeps.
+        if !self.nl() && can_start_expression(self.current()) {
+            return Verdict::No;
+        }
+        Verdict::Yes
     }
 
     /// Answers whether `name<...>(...)` starts at the cursor, and whether

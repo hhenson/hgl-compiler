@@ -191,3 +191,54 @@ fn a_forwarded_function_reaching_a_function_parameter_is_accepted() {
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// FN-17 condition 7: a name written with generic arguments and no call
+/// (`function_reference`, FN-17d) is written only as the argument of a
+/// parameter that takes a function. Read, stored or returned anywhere
+/// else, it gives one `function.value` at that use, and no parse error
+/// and no `generic.invalid_application`.
+#[test]
+fn a_function_reference_read_as_a_value_rejects() {
+    let checked = module(concat!(
+        "const fn scale<T>(x: T) -> T => x\n",
+        "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+        "const fn widened(f: const fn(i64) -> f64, x: i64) -> f64 => f(x)\n",
+        "const fn ident<T>(x: T) -> T => x\n",
+        "const fn scaled() -> i64 => apply(scale<i64>, 2) + apply(f: scale<i64>, x: 2)\n",
+        "const fn converted() -> f64 => widened(convert<f64>, 8)\n",
+        "const fn held() -> i64 {\n",
+        "    let a = convert<f64>\n",
+        "    let b = scale<i64>\n",
+        "    return 1\n",
+        "}\n",
+        "const fn returned() -> i64 => scale<i64>\n",
+        "const fn listed() -> list<i64> => [scale<i64>]\n",
+        "const fn ordinary() -> i64 => ident(scale<i64>)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:13 type/function.value FN-17",
+            "m.hgl:10:13 type/function.value FN-17",
+            "m.hgl:13:31 type/function.value FN-17",
+            "m.hgl:14:36 type/function.value FN-17",
+            "m.hgl:15:37 type/function.value FN-17",
+        ],
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked
+            .report
+            .contains("`scale` names a function and cannot be read as a value"),
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked
+            .report
+            .contains("`convert` names an operator and cannot be read as a value"),
+        "{}",
+        checked.report,
+    );
+}
