@@ -34,6 +34,7 @@ use std::sync::Arc;
 use hgl_diagnostics::Location;
 
 use crate::Program;
+use crate::body::{OwnerId, Slot, Use};
 use crate::instance::InstanceInputs;
 use crate::types::{Argument, Signature};
 
@@ -103,6 +104,9 @@ pub enum Need {
 /// the declaration it is, and which instances must read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Obligation {
+    /// GEN-7: the source of the check. Whole-body facts use the body
+    /// root, or the owner alone for a declaration with no body root.
+    pub(crate) origin: (OwnerId, Option<Use>),
     /// GEN-7's entry.
     pub entry: Entry,
     /// The place in the declaration: the use, or the declaration where
@@ -155,9 +159,9 @@ impl Obligation {
 /// where the declaration is written ([`Program::defer_to_instances`]).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Deferred {
-    by_declaration: HashMap<Location, Vec<Obligation>>,
+    by_declaration: HashMap<OwnerId, Vec<Obligation>>,
     /// Each declaration's obligations, read once ([`Program::obligations`]).
-    read: HashMap<Location, Arc<Vec<Obligation>>>,
+    read: HashMap<OwnerId, Arc<Vec<Obligation>>>,
 }
 
 impl Program {
@@ -166,15 +170,25 @@ impl Program {
     /// it is declared calls this in place of a check a provisional type
     /// fails. A reading that is taken back may have recorded one: an
     /// extra obligation costs a reading, never a check.
-    pub(crate) fn defer_to_instances(&self, declaration: Location, entry: Entry, at: Location) {
+    pub(crate) fn defer_to_instances(
+        &self,
+        declaration: OwnerId,
+        (owner, used): (OwnerId, Use),
+        entry: Entry,
+        at: Location,
+    ) {
         let mut deferred = self.deferred_uses.borrow_mut();
         let uses = deferred.by_declaration.entry(declaration).or_default();
         let obligation = Obligation {
+            origin: (owner, Some(used)),
             entry,
             at,
             need: Need::Always,
         };
-        if !uses.contains(&obligation) {
+        if !uses
+            .iter()
+            .any(|old| old.origin == obligation.origin && old.entry == entry)
+        {
             uses.push(obligation);
             deferred.read.remove(&declaration);
         }
@@ -183,6 +197,17 @@ impl Program {
     /// The uses the declaration written at `declaration` deferred to its
     /// instances, in the order recorded.
     pub fn deferred_uses(&self, declaration: Location) -> Vec<Obligation> {
+        // Public diagnostic query. The analyser itself already has the owner.
+        self.modules
+            .iter()
+            .flat_map(|module| &module.declarations)
+            .find(|item| item.at == declaration)
+            .map(|item| self.deferred_in(item.typing_owner()))
+            .unwrap_or_default()
+    }
+
+    /// GEN-7: uses left to the concrete reading of this declaration.
+    pub(crate) fn deferred_in(&self, declaration: OwnerId) -> Vec<Obligation> {
         self.deferred_uses
             .borrow()
             .by_declaration
@@ -196,15 +221,15 @@ impl Program {
     /// that only an instance's inputs decide, the deferred uses first.
     /// Read once for each declaration.
     pub fn obligations(&self, (module, declaration): (usize, usize)) -> Arc<Vec<Obligation>> {
-        let at = self.modules[module].declarations[declaration].at;
-        if let Some(read) = self.deferred_uses.borrow().read.get(&at) {
+        let owner = self.modules[module].declarations[declaration].typing_owner();
+        if let Some(read) = self.deferred_uses.borrow().read.get(&owner) {
             return Arc::clone(read);
         }
         let read = Arc::new(self.read_obligations((module, declaration)));
         self.deferred_uses
             .borrow_mut()
             .read
-            .insert(at, Arc::clone(&read));
+            .insert(owner, Arc::clone(&read));
         read
     }
 
@@ -213,13 +238,20 @@ impl Program {
         let declared = &self.modules[module];
         let at = declared.declarations[declaration].at;
         let key = (module, declaration);
-        let mut found = self.deferred_uses(at);
+        let owner = declared.declarations[declaration].typing_owner();
+        let mut found = self.deferred_in(owner);
         let Some(Some(body)) = declared.bodies.get(declaration) else {
             return found;
         };
+        let origin = (owner, self.body_tree.owner(owner).root(Slot::Body));
         let mut fact = |present: bool, entry: Entry, need: Need| {
             if present {
-                found.push(Obligation { entry, at, need });
+                found.push(Obligation {
+                    origin,
+                    entry,
+                    at,
+                    need,
+                });
             }
         };
         let generic = matches!(

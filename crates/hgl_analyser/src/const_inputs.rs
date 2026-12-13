@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::rc::Rc;
 
+use crate::body::{OwnerId, TermKey};
 use hgl_diagnostics::{Diagnostics, Location};
-use hgl_parser::HasSpan;
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::DiGraph;
 
@@ -212,9 +212,7 @@ impl Program {
         let mut found = false;
         let mut fixed = true;
         value.walk(&mut |part| {
-            if let Some(parameter) = self
-                .store_bindings()
-                .get(&(part.at.file, part.at.span.start))
+            if let Some(parameter) = self.store_binding(part.at)
                 && context.parameters.contains(parameter)
             {
                 found = true;
@@ -224,9 +222,32 @@ impl Program {
         found && fixed
     }
 
-    pub(crate) fn store_bindings(&self) -> &HashMap<(hgl_source::FileId, u32), Location> {
-        self.store_input_bindings
-            .get_or_init(|| self.modules.iter().flat_map(local_bindings).collect())
+    /// TIME-8: HIR crossing the public boundary carries locations only.
+    /// Recover the occurrence from the owner's site index before lookup.
+    pub(crate) fn store_binding(&self, at: Location) -> Option<&Location> {
+        let store = &self.body_tree;
+        store.owners.iter().find_map(|body| self.local_at(body, at))
+    }
+
+    /// UNIT-10: ask the resolver for the local at an exact HIR use.
+    fn local_binding(&self, owner: OwnerId, at: Location) -> Option<&Location> {
+        self.local_at(self.body_tree.owner(owner), at)
+    }
+
+    /// Equal-span wrappers can have no use. The index of a containing
+    /// test can also return a site in one of its helper declarations.
+    fn local_at(&self, body: &crate::body::OwnerBody, at: Location) -> Option<&Location> {
+        let store = &self.body_tree;
+        if store.files[body.key.file as usize].file != at.file {
+            return None;
+        }
+        body.sites.all_at(at.span).find_map(|site| {
+            let used = store.owner(site.owner).use_at(site.origin)?;
+            match self.binding_of(site.owner, used)? {
+                Binding::Local { at, .. } => Some(at),
+                _ => None,
+            }
+        })
     }
 
     /// EXPR-16: resolve a range bound from its checked expression and known
@@ -630,11 +651,11 @@ impl Program {
         if body_reports.has_errors() || placement_reports.borrow().has_errors() {
             return SelectedDemand::Read(true);
         }
-        let bindings = local_bindings(unit);
+        let scope = Some((self, unit.declarations[declaration].typing_owner()));
         let slots = HashMap::from([(parameter.at, slot)]);
         let reads_parameter = |argument: &Expr| {
             let mut reads = false;
-            slots_read(argument, &bindings, &slots, |_| reads = true);
+            slots_read(argument, scope, &slots, |_| reads = true);
             reads
         };
         let mut calls = Vec::new();
@@ -1347,11 +1368,8 @@ impl<'a> Reader<'a> {
         }
         // Resolved names also cover constant reads in local annotations and
         // other written positions not retained as expression operands.
-        let span = declared.syntax.syntax_node().span();
-        for used in &owner.uses {
-            if used.at.file != declared.at.file
-                || !(span.start..span.end).contains(&used.at.span.start)
-            {
+        for (id, _, used) in owner.resolved_names() {
+            if id != declared.typing_owner() {
                 continue;
             }
             self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
@@ -2258,7 +2276,7 @@ pub(crate) fn demands(
     ChangingSlots,
 ) {
     let mut required = Demands::new();
-    let mut uses: HashMap<Slot, Vec<(Slot, Demand)>> = HashMap::new();
+    let mut dependents: HashMap<Slot, Vec<(Slot, Demand)>> = HashMap::new();
     let mut pending = VecDeque::new();
     let mut candidates: HashMap<Declaration, Vec<Declaration>> = HashMap::new();
     let mut store_reads: HashMap<Location, Vec<Slot>> = HashMap::new();
@@ -2290,7 +2308,6 @@ pub(crate) fn demands(
         }
     }
     for (module_index, module) in program.modules.iter().enumerate() {
-        let bindings = local_bindings(module);
         for (declaration, body) in module.bodies.iter().enumerate() {
             let (Some(body), Some(Detail::Callable(signature))) =
                 (body, module.details.get(declaration))
@@ -2305,6 +2322,8 @@ pub(crate) fn demands(
                 .map(|(position, parameter)| (parameter.at, position))
                 .collect();
             let caller = (module_index, declaration);
+            let owner = module.declarations[declaration].typing_owner();
+            let scope = Some((program, owner));
             let uses_store = borrows_store(signature) || is_graph(caller);
             if slots.is_empty() && !uses_store && signature.generics.is_empty() {
                 continue;
@@ -2312,14 +2331,14 @@ pub(crate) fn demands(
             let mut read_compile_time_value = |value: &Expr, demand: Demand| {
                 if crate::values::fixed_expression(value, &|read| {
                     matches!(read.kind, ExprKind::Local(_))
-                        && bindings
-                            .get(&(read.at.file, read.at.span.start))
+                        && program
+                            .local_binding(owner, read.at)
                             .is_some_and(|at| slots.contains_key(at))
                 }) {
                     if demand == Demand::StoreKey && names_generic_value(value) {
                         generic_reads.insert(caller);
                     }
-                    slots_read(value, &bindings, &slots, |slot| {
+                    slots_read(value, scope, &slots, |slot| {
                         pending.push_back(((caller, slot), demand));
                         if demand == Demand::StoreKey {
                             store_reads
@@ -2375,7 +2394,7 @@ pub(crate) fn demands(
                         );
                         for position in 0..parameters.parameters.len() {
                             if let Some(argument) = argument_for(position) {
-                                slots_read(argument, &bindings, &slots, |slot| {
+                                slots_read(argument, scope, &slots, |slot| {
                                     store_arguments
                                         .entry(argument.at)
                                         .or_default()
@@ -2391,8 +2410,9 @@ pub(crate) fn demands(
                         .filter(|(_, parameter)| parameter.constant)
                     {
                         if let Some(argument) = selection.argument_for(parameters, position) {
-                            slots_read(argument, &bindings, &slots, |slot| {
-                                uses.entry(((unit, member), position))
+                            slots_read(argument, scope, &slots, |slot| {
+                                dependents
+                                    .entry(((unit, member), position))
                                     .or_default()
                                     .push(((caller, slot), Demand::IfSelected));
                             });
@@ -2444,7 +2464,7 @@ pub(crate) fn demands(
                     };
                     store_calls.record(program, caller, signature, called, target, argument_for);
                     for argument in arguments {
-                        slots_read(&argument.value, &bindings, &slots, |slot| {
+                        slots_read(&argument.value, scope, &slots, |slot| {
                             store_arguments
                                 .entry(argument.value.at)
                                 .or_default()
@@ -2471,8 +2491,9 @@ pub(crate) fn demands(
                             .or_default()
                             .push(caller);
                     }
-                    slots_read(&argument.value, &bindings, &slots, |slot| {
-                        uses.entry((called, position))
+                    slots_read(&argument.value, scope, &slots, |slot| {
+                        dependents
+                            .entry((called, position))
                             .or_default()
                             .push(((caller, slot), Demand::Always));
                     });
@@ -2483,11 +2504,17 @@ pub(crate) fn demands(
             // and the slot of each written argument are known. A const read
             // anywhere in it is followed there, as a deferred candidate's
             // is, and is an input only where that instance reads it.
+            let store = &program.body_tree;
             for call in forwarding {
-                for (&(file, start), binding) in &bindings {
-                    if file == call.file
-                        && (call.span.start..call.span.end).contains(&start)
-                        && let Some(&slot) = slots.get(binding)
+                let Some(root) = store.owner(owner).sites.at(call) else {
+                    continue;
+                };
+                for (id, reference, usage) in module.resolved_names() {
+                    if id == owner
+                        && let Some(term) = reference
+                        && store.contains_term(root, TermKey::new(id, term))
+                        && let Binding::Local { at, .. } = &usage.binding
+                        && let Some(&slot) = slots.get(at)
                     {
                         pending.push_back(((caller, slot), Demand::IfSelected));
                     }
@@ -2496,15 +2523,21 @@ pub(crate) fn demands(
         }
     }
     let observed_keys: HashSet<Slot> = store_reads.values().flatten().copied().collect();
-    let conservative = store_calls.changed(observed_keys.clone(), &uses, false);
+    let conservative = store_calls.changed(observed_keys.clone(), &dependents, false);
     // Most programs have no changing store cycle. Only refine a possible
     // cycle, and keep its existing runtime classification if reading its
     // type instances is incomplete or reaches the ordinary instance bound.
     let changing = if conservative.is_empty() {
         conservative
     } else {
-        resolved_store_changes(program, &store_calls, &conservative, &observed_keys, &uses)
-            .unwrap_or(conservative)
+        resolved_store_changes(
+            program,
+            &store_calls,
+            &conservative,
+            &observed_keys,
+            &dependents,
+        )
+        .unwrap_or(conservative)
     };
     let changes_in_cycle = |slot: &Slot| changing.contains(slot);
     while let Some(((declaration, slot), demand)) = pending.pop_front() {
@@ -2521,7 +2554,7 @@ pub(crate) fn demands(
             continue;
         }
         slots.insert(slot, demand);
-        if let Some(callers) = uses.get(&(declaration, slot)) {
+        if let Some(callers) = dependents.get(&(declaration, slot)) {
             pending.extend(
                 callers
                     .iter()
@@ -2540,7 +2573,7 @@ pub(crate) fn demands(
     let mut runtime_slots = changing.clone();
     loop {
         let mut grew = false;
-        for (&(called, position), callers) in &uses {
+        for (&(called, position), callers) in &dependents {
             if runtime_slots.contains(&(called, position)) {
                 continue;
             }
@@ -2645,8 +2678,8 @@ impl Program {
                 instances: HashMap::new(),
                 counts: HashMap::new(),
                 pending: VecDeque::new(),
-                calls: StoreCalls::default(),
-                uses: HashMap::new(),
+                edges: StoreCalls::default(),
+                dependents: HashMap::new(),
                 observed: HashSet::new(),
             };
             let root = read.instance(callee, arguments)?;
@@ -2658,7 +2691,7 @@ impl Program {
             }
             read.nodes.push((None, signature.clone()));
             let target = &read.nodes[root].1;
-            read.calls
+            read.edges
                 .record(self, entry_node, signature, root, target, |slot| {
                     entry
                         .iter()
@@ -2668,14 +2701,16 @@ impl Program {
             while let Some((node, body)) = read.pending.pop_front() {
                 read.body(node, &body)?;
             }
-            let changing = read.calls.changed(read.observed.clone(), &read.uses, true);
+            let changing = read
+                .edges
+                .changed(read.observed.clone(), &read.dependents, true);
             let mut fixed = HashSet::new();
             let mut pending: Vec<_> = read.observed.into_iter().collect();
             while let Some(slot) = pending.pop() {
                 if changing.contains(&slot) || !fixed.insert(slot) {
                     continue;
                 }
-                if let Some(callers) = read.uses.get(&slot) {
+                if let Some(callers) = read.dependents.get(&slot) {
                     pending.extend(callers.iter().map(|(caller, _)| *caller));
                 }
             }
@@ -2947,7 +2982,7 @@ fn resolved_store_changes(
     legacy: &StoreCalls,
     conservative: &ChangingSlots,
     observed: &HashSet<Slot>,
-    uses: &StoreUses<Declaration>,
+    dependents: &StoreUses<Declaration>,
 ) -> Option<ChangingSlots> {
     let store = program.capability_type("global_state")?;
     let borrows_store = |signature: &Signature| {
@@ -2960,7 +2995,7 @@ fn resolved_store_changes(
     // An unread, unrelated graph (for example a Core map example) must not
     // discard a proof about the store key of another component.
     let mut incoming: HashMap<Declaration, Vec<Declaration>> = HashMap::new();
-    for &(caller, called) in &legacy.calls {
+    for &(caller, called) in &legacy.edges {
         incoming.entry(called).or_default().push(caller);
     }
     for (module, unit) in program.modules.iter().enumerate() {
@@ -3010,7 +3045,7 @@ fn resolved_store_changes(
         // An observer outside the cycle also observes the slot that supplies
         // it. Do not propagate observations around the cycle: an exchanged
         // second key of a reader must remain distinguishable from its first.
-        let dependencies: HashMap<Slot, Vec<Slot>> = uses
+        let dependencies: HashMap<Slot, Vec<Slot>> = dependents
             .iter()
             .map(|(&slot, callers)| {
                 let callers = callers
@@ -3033,8 +3068,8 @@ fn resolved_store_changes(
             instances: HashMap::new(),
             counts: HashMap::new(),
             pending: VecDeque::new(),
-            calls: StoreCalls::default(),
-            uses: HashMap::new(),
+            edges: StoreCalls::default(),
+            dependents: HashMap::new(),
             observed: HashSet::new(),
         };
         let refined = (|| {
@@ -3072,7 +3107,7 @@ fn resolved_store_changes(
                 .iter()
                 .filter_map(|(declaration, _)| *declaration)
                 .collect();
-            let result = read.calls.changed(read.observed, &read.uses, true);
+            let result = read.edges.changed(read.observed, &read.dependents, true);
             Some((
                 inspected,
                 result
@@ -3106,8 +3141,8 @@ struct StoreInstances<'a> {
     instances: HashMap<(String, Option<crate::TestCandidateScope>), usize>,
     counts: HashMap<Declaration, usize>,
     pending: VecDeque<(usize, crate::hir::Body)>,
-    calls: StoreCalls<usize>,
-    uses: StoreUses<usize>,
+    edges: StoreCalls<usize>,
+    dependents: StoreUses<usize>,
     observed: HashSet<(usize, usize)>,
 }
 
@@ -3228,9 +3263,12 @@ impl StoreInstances<'_> {
                     .map(|(slot, _)| (node, slot)),
             );
         }
-        let bindings = declaration
-            .map(|(module, _)| local_bindings(&self.program.modules[module]))
-            .unwrap_or_default();
+        let scope = declaration.map(|(module, position)| {
+            (
+                self.program,
+                self.program.modules[module].declarations[position].typing_owner(),
+            )
+        });
         let slots = signature
             .parameters
             .iter()
@@ -3246,7 +3284,7 @@ impl StoreInstances<'_> {
             } = &call.kind
             {
                 if let Some(key) = self.program.store_key_argument(callee, arguments) {
-                    slots_read(key, &bindings, &slots, |slot| {
+                    slots_read(key, scope, &slots, |slot| {
                         self.observed.insert((node, slot));
                     });
                 }
@@ -3269,7 +3307,7 @@ impl StoreInstances<'_> {
         for (callee, arguments) in calls {
             let target = self.instance(&callee, &arguments)?;
             let parameters = &self.nodes[target].1;
-            self.calls
+            self.edges
                 .record(self.program, node, &signature, target, parameters, |slot| {
                     arguments
                         .iter()
@@ -3278,8 +3316,8 @@ impl StoreInstances<'_> {
                 });
             for argument in &arguments {
                 if let Some(slot) = argument.parameter {
-                    slots_read(&argument.value, &bindings, &slots, |from| {
-                        self.uses
+                    slots_read(&argument.value, scope, &slots, |from| {
+                        self.dependents
                             .entry((target, slot))
                             .or_default()
                             .push(((node, from), Demand::Always));
@@ -3296,7 +3334,7 @@ impl StoreInstances<'_> {
 /// in the refinement; both use the same cycle and alias analysis.
 #[derive(Default)]
 struct StoreCalls<N = Declaration> {
-    calls: HashSet<(N, N)>,
+    edges: HashSet<(N, N)>,
     inputs: Vec<StoreInput<N>>,
     routes: HashMap<N, Vec<(N, Vec<StoreSource>)>>,
 }
@@ -3330,7 +3368,7 @@ impl<N: Copy + Eq + Hash> StoreCalls<N> {
         target: &Signature,
         argument_for: impl Fn(usize) -> Option<&'a Expr>,
     ) {
-        self.calls.insert((caller, callee));
+        self.edges.insert((caller, callee));
         let mut sources: Vec<StoreSource> = Vec::new();
         let mut written: Vec<(usize, &Expr)> = Vec::new();
         let mut remaining = INPUT_BUDGET;
@@ -3424,7 +3462,7 @@ impl<N: Copy + Eq + Hash> StoreCalls<N> {
     fn components(&self) -> Vec<HashSet<N>> {
         let mut graph = DiGraph::<N, ()>::new();
         let mut nodes = HashMap::new();
-        for &(caller, callee) in &self.calls {
+        for &(caller, callee) in &self.edges {
             let caller = *nodes
                 .entry(caller)
                 .or_insert_with(|| graph.add_node(caller));
@@ -3450,7 +3488,7 @@ impl<N: Copy + Eq + Hash> StoreCalls<N> {
     fn changed(
         &self,
         mut observed: HashSet<(N, usize)>,
-        uses: &StoreUses<N>,
+        dependents: &StoreUses<N>,
         aliases: bool,
     ) -> HashSet<(N, usize)> {
         let cycles: HashMap<N, usize> = self
@@ -3467,9 +3505,9 @@ impl<N: Copy + Eq + Hash> StoreCalls<N> {
         // From a callee's slot to each slot of its caller that a call
         // leaving the caller's cycle reads for it.
         let mut outside = HashMap::<(N, usize), Vec<(N, usize)>>::new();
-        for (&to, senders) in uses {
+        for (&to, senders) in dependents {
             for &(from, _) in senders {
-                if self.calls.contains(&(from.0, to.0)) && !same_cycle(from.0, to.0) {
+                if self.edges.contains(&(from.0, to.0)) && !same_cycle(from.0, to.0) {
                     outside.entry(to).or_default().push(from);
                 }
             }
@@ -3594,29 +3632,21 @@ fn pack_inputs_of(
         .then(|| program.call_pack_inputs(callee, signature, arguments))
 }
 
-fn local_bindings(module: &crate::Module) -> HashMap<(hgl_source::FileId, u32), Location> {
-    module
-        .uses
-        .iter()
-        .filter_map(|used| match &used.binding {
-            Binding::Local { at, .. } => Some(((used.at.file, used.at.span.start), *at)),
-            _ => None,
-        })
-        .collect()
-}
-
 /// Use lexical bindings so a captured parameter keeps its original slot.
 fn slots_read(
     value: &Expr,
-    bindings: &HashMap<(hgl_source::FileId, u32), Location>,
+    scope: Option<(&Program, OwnerId)>,
     slots: &HashMap<Location, usize>,
     mut found: impl FnMut(usize),
 ) {
+    let Some((program, owner)) = scope else {
+        return;
+    };
     value.walk(&mut |value| {
         if matches!(
             value.kind,
             ExprKind::Local(_) | ExprKind::DeferredPresent(_)
-        ) && let Some(location) = bindings.get(&(value.at.file, value.at.span.start))
+        ) && let Some(location) = program.local_binding(owner, value.at)
             && let Some(slot) = slots.get(location)
         {
             found(*slot);
@@ -3626,12 +3656,11 @@ fn slots_read(
 
 #[cfg(test)]
 mod tests {
+    use crate::body::tests::analyse_files;
     use hgl_diagnostics::Diagnostics;
-    use hgl_parser::{Entry, Limits, parse};
     use hgl_source::SourceMap;
 
     use super::*;
-    use crate::{ParsedFile, analyse};
 
     /// UNIT-13's bounded helper reads have the same support boundary on
     /// every check; another check must not have prepaid their proof work.
@@ -3640,16 +3669,7 @@ mod tests {
         let mut sources = SourceMap::new();
         let mut diagnostics = Diagnostics::new();
         let file = sources.add("m.hgl", "module m\nconst fn pattern(s: str) -> str {\nlet text = s\nreturn text\n}\nconst P: str = pattern(\"{}\")\n").unwrap();
-        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-        let tree = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        let program = analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics);
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
         let declaration = program.modules[0].scope["P"][0];
         let value = Expr {
@@ -3698,16 +3718,7 @@ const C: Settings = Settings(part: ("a", -0.0), count: 1)
 "#,
             )
             .unwrap();
-        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-        let tree = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        let program = analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics);
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
         let key = |name: &str| {
             let module = &program.modules[0];
@@ -3740,16 +3751,7 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
 "#,
             )
             .unwrap();
-        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-        let tree = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        let program = analyse(&[ParsedFile::new(file, tree.syntax())], &mut diagnostics);
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
         let key = |name: &str| {
             let module = &program.modules[0];
@@ -3825,22 +3827,10 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
     fn core_comparison_defaults_require_core_answers() {
         let mut sources = SourceMap::new();
         let mut diagnostics = Diagnostics::new();
-        let mut trees = Vec::new();
-        for (name, text) in crate::CORE_FILES {
-            let file = sources.add(name, text).unwrap();
-            let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-            trees.push((
-                file,
-                parse(
-                    &sources,
-                    file,
-                    &tokens,
-                    Entry::SourceFile,
-                    Limits::default(),
-                    &mut diagnostics,
-                ),
-            ));
-        }
+        let mut files: Vec<_> = crate::CORE_FILES
+            .iter()
+            .map(|&(name, text)| sources.add(name, text).unwrap())
+            .collect();
         let file = sources
             .add(
                 "m.hgl",
@@ -3853,23 +3843,8 @@ const OK: bool = 1.0 == 1
 "#,
             )
             .unwrap();
-        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-        trees.push((
-            file,
-            parse(
-                &sources,
-                file,
-                &tokens,
-                Entry::SourceFile,
-                Limits::default(),
-                &mut diagnostics,
-            ),
-        ));
-        let parsed: Vec<_> = trees
-            .iter()
-            .map(|(file, tree)| ParsedFile::new(*file, tree.syntax()))
-            .collect();
-        let program = analyse(&parsed, &mut diagnostics);
+        files.push(file);
+        let program = analyse_files(&sources, &files, &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
 
         let core = program.core().expect("core module");

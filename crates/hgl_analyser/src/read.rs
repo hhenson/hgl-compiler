@@ -63,11 +63,9 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
     // TYPE-7: an enum's members, each with its number, are read first:
     // a constant written in a type may name one, `Tagged<Mode(1)>`.
     crate::declared::number_enums(program, diagnostics);
-    // The store, shared: `Rc::clone` keeps it while the program changes.
-    let Some(tree) = program.body_tree.clone() else {
-        return;
-    };
-    let store = &tree.store;
+    // Clone the Arc to keep the store while the program changes.
+    let tree = program.body_tree.clone();
+    let store = &tree;
     // A generic argument is read for the parameter it is given to, so
     // declared struct and callable kinds are settled first (GEN-13/14).
     let kinds = declaration_kinds(program, store);
@@ -133,16 +131,23 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
             .enumerate()
             .map(|(position, file)| (file.file, position))
             .collect();
-        written.sort_by_key(|written| (position[&written.at.file], written.at.span.start));
+        written.sort_by_key(|(_, written)| (position[&written.at.file], written.at.span.start));
         let module = &mut program.modules[index];
         module.details = details;
         module.dependent_packs = dependent_packs;
-        module.written = written;
+        let (keys, records) = written.into_iter().unzip();
+        module.annotation_keys = keys;
+        module.written = records;
+        for (slot, &key) in module.annotation_keys.iter().enumerate() {
+            module.annotation_slots.entry(key).or_insert(slot);
+        }
         module.delta_inputs = delta_inputs;
         module.key_type_inputs = key_type_inputs;
         module.struct_applications = struct_applications;
         module.instantiation_checks = instantiation_checks;
-        module.call_arguments = calls;
+        let (keys, records) = calls.into_iter().unzip();
+        module.application_keys = keys;
+        module.call_arguments = records;
         module.field_name_arguments = field_name_arguments;
         module.paired_default_names = paired_default_names;
     }
@@ -284,20 +289,20 @@ struct Reader<'a> {
     /// Types already read in this owner, including constructor heads.
     read: HashMap<crate::body::TermId, Type>,
     /// Every type read in the module so far.
-    written: Vec<WrittenType>,
+    written: Vec<(crate::body::TermKey, WrittenType)>,
     /// Original operands of explicit delta applications (TYPE-16/18).
     delta_inputs: Vec<DeltaInput>,
     /// Written `set<E>` and `dict<K, V>` key positions (TYPE-1).
     key_type_inputs: Vec<KeyTypeInput>,
     /// Written generic struct applications checked for unstable keys (TYPE-1).
-    struct_applications: Vec<WrittenType>,
+    struct_applications: Vec<(crate::body::TermKey, WrittenType)>,
     /// `instantiate` requests checked for unstable keys (TYPE-1).
     instantiation_checks: Vec<InstantiationCheck>,
     /// Which function and exclusions each dependent pack names (FN-8).
     dependent_packs: HashMap<Location, DependentPack>,
     /// The generic arguments of every call read in the module so far
     /// (GEN-8).
-    calls: Vec<CallArguments>,
+    calls: Vec<(crate::body::TermKey, CallArguments)>,
     /// Written call arguments whose constant value depends on a loop binding.
     field_name_arguments: HashSet<Location>,
     paired_default_names: HashMap<Location, crate::program::PairedDefaultName>,
@@ -419,7 +424,7 @@ pub(crate) fn type_input(body: &OwnerBody, used: Use) -> Option<Use> {
 }
 
 /// `used`, where it is written and is a type.
-fn written_type(body: &OwnerBody, used: Option<Use>) -> Option<Use> {
+pub(crate) fn written_type(body: &OwnerBody, used: Option<Use>) -> Option<Use> {
     used.filter(|used| !missing(body, *used) && is_type_form(walk::form(body, *used)))
 }
 
@@ -486,12 +491,7 @@ pub(crate) fn bare_struct_generic_defaults(
         return None;
     }
     let owner = declared.owner?;
-    let body = program
-        .body_tree
-        .as_ref()?
-        .store
-        .owners
-        .get(owner.index())?;
+    let body = program.body_tree.owners.get(owner.index())?;
     let forms = generic_forms(body);
     if forms.is_empty() {
         return None;

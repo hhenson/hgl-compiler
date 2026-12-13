@@ -42,14 +42,14 @@ impl std::fmt::Debug for SourceUse {
 impl Declaration {
     /// The complete written declaration, including any annotations.
     pub(super) fn extent(&self, program: &Program) -> Span {
-        let body = program.typing_tree().store.owner(self.typing_owner());
+        let body = program.body_tree.owner(self.typing_owner());
         body.origin(body.at).span
     }
 
     /// A declaration operand in its own file and lexical environment.
     pub(super) fn source_root(&self, program: &Program, slot: Slot) -> Option<SourceUse> {
         let owner = self.typing_owner();
-        let root = program.typing_tree().store.owner(owner).root(slot)?;
+        let root = program.body_tree.owner(owner).root(slot)?;
         Some(program.operand_use(owner, root).retain())
     }
 
@@ -102,6 +102,11 @@ impl SourceUse {
     /// The spelling retained for diagnostics and constant arguments.
     pub(super) fn text(&self) -> &str {
         self.view().text()
+    }
+
+    /// UNIT-10: the identifier of a bare, unqualified lexical reference.
+    pub(super) fn bare_name(&self) -> Option<&str> {
+        self.view().bare_name()
     }
 
     /// EXPR-1: take off transparent parentheses.
@@ -341,15 +346,7 @@ impl SourceUse {
     /// The term in the enclosing slot. Only the primary use of a
     /// recovery gap stands for the whole expression, never an extra.
     pub(super) fn outer_term(&self) -> TermId {
-        let body = self.body();
-        let mut term = self.used.term;
-        while let Some((parent, walk::Edge::Surviving(0))) = body.parents.parent(term)
-            && walk::is_recovered(body, parent.term)
-            && body.origin(body.term_site(parent.term)).wrapped.is_some()
-        {
-            term = parent.term;
-        }
-        term
+        walk::outer_term(self.body(), self.used.term)
     }
 
     /// The enclosing operation and the role this occurrence plays in it.

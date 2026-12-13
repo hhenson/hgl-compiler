@@ -711,7 +711,7 @@ fn with_configuration_typer<T>(
     let Detail::Callable(signature) = &owner.details[declaration.1] else {
         unreachable!("configuration is read in a callable declaration");
     };
-    let (bindings, written, calls) = (HashMap::new(), HashMap::new(), HashMap::new());
+    let (written, calls) = (HashMap::new(), HashMap::new());
     let selecting = RefCell::new(Vec::new());
     let mut typer = Typer::bare(
         program,
@@ -719,9 +719,8 @@ fn with_configuration_typer<T>(
         &owner.declarations[declaration.1],
         signature,
         Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
+            annotations: &written,
+            applications: &calls,
             selecting: &selecting,
         },
         diagnostics,

@@ -1,10 +1,8 @@
 //! Lexical facts for the analyser's body-tree readers (#1553).
-//! Resolution publishes references and GEN-14 selections by term. Written
-//! types and explicit call arguments still need a temporary join (#1442).
+//! The publication vectors keep diagnostic and dump order. Their keys
+//! travel with the records through sorting and trial rollback (#1442).
 
 use std::collections::HashMap;
-
-use hgl_source::FileId;
 
 use crate::body::{BodyStore, OwnerId, TermKey, Use, walk};
 use crate::program::{Binding, Module, Program};
@@ -45,14 +43,14 @@ impl Program {
     /// UNIT-1: an owner's file header identifies its assembled module,
     /// including when a constant leads a reader across module boundaries.
     pub(crate) fn module_of(&self, owner: OwnerId) -> Option<&Module> {
-        let header = self.typing_tree().store.owner(owner).key.file as usize;
+        let header = self.body_tree.owner(owner).key.file as usize;
         self.modules.get(self.module_by_header[header]?)
     }
 
     /// UNIT-10: the name written by a reference, specialization,
     /// construction or selection. The latter three own a callee reference.
     pub(crate) fn binding_of(&self, owner: OwnerId, used: Use) -> Option<&Binding> {
-        let body = self.typing_tree().store.owner(owner);
+        let body = self.body_tree.owner(owner);
         let used = walk::own(body, used);
         let reference = walk::written_callee(body, used).unwrap_or(used);
         self.module_of(owner)?.binding_of(owner, reference)
@@ -62,22 +60,76 @@ impl Program {
     pub(crate) fn written_of(&self, owner: OwnerId, used: Use) -> Option<&WrittenType> {
         #[cfg(test)]
         LEXICAL_LOOKUPS.set(LEXICAL_LOOKUPS.get() + 1);
-        let key = self.typing_tree().store.written_key(owner, used);
-        self.module_of(owner)?
-            .written
-            .iter()
-            .find(|entry| (entry.at.file, entry.at.span.start) == key)
+        let key = self.body_tree.annotation_key(owner, used);
+        let module = self.module_of(owner)?;
+        module
+            .annotation_slots
+            .get(&key)
+            .map(|&slot| module.annotation(slot))
     }
 }
 
 impl BodyStore {
-    /// Temporary join to the written-type and GEN-8 call tables. A group
-    /// shares its term's annotation. A qualified construction starts at
-    /// its alias, even when its arguments extend beyond the recorded type.
-    pub(crate) fn written_key(&self, owner: OwnerId, used: Use) -> (FileId, u32) {
-        let body = self.owner(owner);
-        let used = walk::own(body, used);
-        let origin = body.origin(body.term_site(used.term));
-        (self.files[body.key.file as usize].file, origin.span.start)
+    /// Membership in a written subtree by owner and preorder, even for
+    /// a recovered or empty use sharing a neighbour's span.
+    pub(crate) fn contains_term(&self, root: crate::body::Site, key: TermKey) -> bool {
+        if key.owner() != root.owner {
+            return false;
+        }
+        let body = self.owner(root.owner);
+        let root = body.origin(root.origin);
+        let order = body.origin(body.term_site(key.term())).source_order;
+        (root.source_order..root.source_order.saturating_add(root.written_node_count))
+            .contains(&order)
+    }
+
+    /// A wrapper shares the enclosed term's annotation (EXPR-1, ERR-9).
+    pub(crate) fn annotation_key(&self, owner: OwnerId, used: Use) -> TermKey {
+        TermKey::new(owner, walk::own(self.owner(owner), used).term)
+    }
+}
+
+impl Module {
+    /// UNIT-10: references in the same order as the resolver's output.
+    pub(crate) fn resolved_names(
+        &self,
+    ) -> impl Iterator<Item = (OwnerId, Option<crate::body::TermId>, &crate::NameUse)> {
+        self.references
+            .iter()
+            .zip(&self.uses)
+            .map(|(&(owner, term), record)| (owner, term, record))
+    }
+
+    /// UNIT-10: one published name in the owner's resolution order.
+    pub(crate) fn resolved_name(&self, slot: usize) -> &crate::NameUse {
+        &self.uses[slot]
+    }
+
+    /// Types in publication order.
+    pub(crate) fn annotations(&self) -> impl Iterator<Item = &WrittenType> {
+        self.written.iter()
+    }
+
+    /// A published annotation by its stable slot.
+    pub(crate) fn annotation(&self, slot: usize) -> &WrittenType {
+        &self.written[slot]
+    }
+
+    /// GEN-8: an application by its stable slot.
+    pub(crate) fn application(&self, slot: usize) -> &crate::CallArguments {
+        &self.call_arguments[slot]
+    }
+
+    /// GEN-8: applications and their terms in reading order.
+    pub(crate) fn applications(&self) -> impl Iterator<Item = (TermKey, &crate::CallArguments)> {
+        self.application_keys
+            .iter()
+            .copied()
+            .zip(&self.call_arguments)
+    }
+
+    /// TYPE-18: replace only the type, keeping its original site and order.
+    pub(crate) fn resolve_annotation(&mut self, slot: usize, ty: crate::Type) {
+        self.written[slot].ty = ty;
     }
 }

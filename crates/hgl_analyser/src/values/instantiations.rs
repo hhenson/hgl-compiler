@@ -49,12 +49,11 @@ fn materialize_module(
     if module.instantiation_checks.is_empty() {
         return Vec::new();
     }
-    let (bindings, written, calls) = tables(module);
+    let (written, calls) = tables(module);
     let selecting = RefCell::new(Vec::new());
     let found = super::Tables {
-        bindings: &bindings,
-        written: &written,
-        calls: &calls,
+        annotations: &written,
+        applications: &calls,
         selecting: &selecting,
     };
     let empty = Signature {
@@ -69,17 +68,24 @@ fn materialize_module(
         if has_error_in(diagnostics, check.at) {
             continue;
         }
-        let Some((file_index, syntax, owner)) =
-            super::tables::instantiation_syntax(program, module, check.at)
-        else {
-            continue;
-        };
-        let stand_in = Declaration::stand_in(
+        // GEN-8: a paired request keeps its original item through both trials.
+        let tree = &program.body_tree;
+        let body = tree.owner(check.owner);
+        let file_index = super::required(
+            module
+                .files
+                .iter()
+                .position(|file| file.header == body.key.file as usize),
+        );
+        let stand_in = super::stand_in(
+            tree,
             "instantiate",
-            check.at,
+            Location::new(
+                module.files[file_index].file,
+                body.origin(check.request.at).span,
+            ),
             file_index,
-            &syntax,
-            Some(owner),
+            check.owner,
             false,
         );
         let mut silent = Diagnostics::new();

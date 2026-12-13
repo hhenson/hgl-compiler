@@ -8,9 +8,9 @@ use hgl_source::FileId;
 
 use super::dependent_packs::MemberFault;
 use super::{Anonymous, GuardedPackFaults, PackInputs, Tables, Typer};
-use crate::body::{OwnerId, Use};
+use crate::body::{OwnerId, TermKey, Use};
 use crate::hir::{Callee, Expr};
-use crate::program::{Binding, Declaration, Module, Program};
+use crate::program::{Declaration, Module, Program};
 use crate::types::{Argument, CallArguments, Signature, Type};
 
 /// The kind of body supplied by the driver, including for nested reads.
@@ -36,11 +36,11 @@ pub(super) struct InstanceInputs<'a> {
     /// What the instance supplies for the declaration's generic parameters.
     pub(super) arguments: Option<InstanceArguments>,
     /// Locations where a written generic takes a type the instance has no result for (GEN-1).
-    pub(super) absent_type_uses: Option<&'a HashMap<(FileId, u32), Location>>,
+    pub(super) absent_type_uses: Option<&'a HashMap<TermKey, Location>>,
     /// Written pack lookups reported only when their guard selects them (CTRL-16).
     pub(super) guarded_pack_faults: Option<&'a GuardedPackFaults>,
     /// Call results unavailable when reading a body for independent calls.
-    pub(super) unsettled_results: Option<&'a HashSet<Location>>,
+    pub(super) unsettled_results: Option<&'a HashSet<crate::body::Site>>,
     /// Known const parameter values by lexical binding.
     pub(super) const_inputs: &'a [(Location, Expr)],
     /// Concrete value and type pack entries.
@@ -68,12 +68,10 @@ pub(super) struct Env<'a> {
     pub(super) body: BodyKind,
     /// The innermost anonymous function's signature and lexical boundary.
     pub(super) anonymous: Option<Anonymous>,
-    /// What each name resolved to (UNIT-10).
-    pub(super) bindings: &'a HashMap<(FileId, u32), &'a Binding>,
     /// What each written type means.
-    pub(super) written: &'a HashMap<(FileId, u32), &'a Type>,
-    /// Generic arguments by the start of the call's callee (GEN-8).
-    pub(super) calls: &'a HashMap<(FileId, u32), &'a CallArguments>,
+    pub(super) annotations: &'a HashMap<TermKey, &'a Type>,
+    /// Generic arguments by their owning application (GEN-8).
+    pub(super) applications: &'a HashMap<TermKey, &'a CallArguments>,
     /// The test-only candidates visible in this read (TST-1).
     pub(super) test_candidates: Option<crate::TestCandidateScope>,
     /// What the concrete instance or an independent read supplies.
@@ -83,15 +81,15 @@ pub(super) struct Env<'a> {
 impl<'a> Env<'a> {
     /// The written type in this reading, projected for an instance (GEN-7).
     pub(super) fn written_of(&self, owner: OwnerId, used: Use) -> Option<&'a Type> {
-        self.written
-            .get(&self.tree().store.written_key(owner, used))
+        self.annotations
+            .get(&self.tree().annotation_key(owner, used))
             .copied()
     }
 
     /// GEN-8: explicit arguments in this lexical or concrete reading.
     pub(super) fn call_of(&self, owner: OwnerId, used: Use) -> Option<&'a CallArguments> {
-        self.calls
-            .get(&self.tree().store.written_key(owner, used))
+        self.applications
+            .get(&self.tree().annotation_key(owner, used))
             .copied()
     }
 
@@ -103,20 +101,20 @@ impl<'a> Env<'a> {
     ) -> Option<&'a (Location, MemberFault)> {
         self.inputs
             .guarded_pack_faults?
-            .get(&self.tree().store.written_key(owner, used))
+            .get(&self.tree().annotation_key(owner, used))
     }
 
     /// GEN-1: a use that requires an absent result to supply a type.
     pub(super) fn absent_type(&self, owner: OwnerId, used: Use) -> Option<Location> {
         self.inputs
             .absent_type_uses?
-            .get(&self.tree().store.written_key(owner, used))
+            .get(&self.tree().annotation_key(owner, used))
             .copied()
     }
 
     /// The immutable tree shared by lexical and instance reads.
-    pub(super) fn tree(&self) -> &'a crate::body::Built {
-        self.program.typing_tree()
+    pub(super) fn tree(&self) -> &'a crate::body::BodyStore {
+        &self.program.body_tree
     }
 
     /// The declaration, statement, or cold-query occurrence being read.
@@ -125,7 +123,7 @@ impl<'a> Env<'a> {
             let owner = self.declaration.typing_owner();
             crate::body::Site {
                 owner,
-                origin: self.tree().store.owner(owner).at,
+                origin: self.tree().owner(owner).at,
             }
         })
     }
@@ -147,9 +145,8 @@ impl<'a> Env<'a> {
             signature,
             body: BodyKind::Ordinary,
             anonymous: None,
-            bindings: tables.bindings,
-            written: tables.written,
-            calls: tables.calls,
+            annotations: tables.annotations,
+            applications: tables.applications,
             test_candidates: declaration
                 .test_only
                 .then(|| crate::TestCandidateScope::of(program, module))
@@ -211,9 +208,8 @@ impl<'a> Env<'a> {
                 }
                 (mine, theirs) => mine == theirs,
             }
-            && std::ptr::eq(self.bindings, other.bindings)
-            && std::ptr::eq(self.written, other.written)
-            && std::ptr::eq(self.calls, other.calls)
+            && std::ptr::eq(self.annotations, other.annotations)
+            && std::ptr::eq(self.applications, other.applications)
             && self.test_candidates == other.test_candidates
             && mine.arguments.as_deref() == theirs.arguments.as_deref()
             && same(mine.absent_type_uses, theirs.absent_type_uses)

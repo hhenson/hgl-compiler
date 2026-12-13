@@ -1,29 +1,23 @@
-//! Temporary storage and joins for the lexical and projected typing
-//! tables (#1442). Body readers ask the environment about an owner and
-//! use. Only the table builders and unconverted readers need positions.
+//! Lexical and projected typing tables. Bindings already live in the
+//! module and are read through Program::binding_of (UNIT-10).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
-use hgl_source::{FileId, Span};
 
 use super::{PackTypes, ResolvedWritten, Selecting, dependent_packs::MemberFault};
-use crate::body::OwnerId;
+use crate::body::{BodyStore, OwnerId, Site, Slot, TermKey};
 use crate::program::{Binding, Module, Program};
 use crate::types::{Argument, CallArguments, Type};
 
-/// What the earlier passes found of a module, each by the file and
-/// offset it is written at. It holds references only, so it is copied
-/// to each `Typer` (`Copy`).
+/// Immutable lexical facts shared across readers in this module (GEN-7).
 #[derive(Clone, Copy)]
 pub(super) struct Tables<'a> {
-    /// What each name resolved to (UNIT-10).
-    pub(super) bindings: &'a HashMap<(FileId, u32), &'a Binding>,
     /// What each written type means.
-    pub(super) written: &'a HashMap<(FileId, u32), &'a Type>,
-    /// The generic arguments each call writes (GEN-8).
-    pub(super) calls: &'a HashMap<(FileId, u32), &'a CallArguments>,
+    pub(super) annotations: &'a HashMap<TermKey, &'a Type>,
+    /// Explicit generic arguments by application (GEN-8).
+    pub(super) applications: &'a HashMap<TermKey, &'a CallArguments>,
     /// Where each call is put whose candidate a generic parameter of the
     /// declaration being read selects, for each instance to select
     /// ([`Selecting`]). A `RefCell` lets a reader that holds
@@ -31,33 +25,17 @@ pub(super) struct Tables<'a> {
     pub(super) selecting: &'a RefCell<Vec<Selecting>>,
 }
 
-/// What the earlier passes found of `module`, by where each is written:
-/// what each name resolved to, what each written type means, and the
-/// generic arguments each call writes ([`Tables`]).
-#[allow(clippy::type_complexity)]
+/// Lexical meanings of written types and explicit arguments (GEN-8).
 pub(super) fn tables(
     module: &Module,
-) -> (
-    HashMap<(FileId, u32), &Binding>,
-    HashMap<(FileId, u32), &Type>,
-    HashMap<(FileId, u32), &CallArguments>,
-) {
-    let bindings = module
-        .uses
+) -> (HashMap<TermKey, &Type>, HashMap<TermKey, &CallArguments>) {
+    let annotations = module
+        .annotation_keys
         .iter()
-        .map(|used| ((used.at.file, used.at.span.start), &used.binding))
+        .copied()
+        .zip(module.annotations().map(|entry| &entry.ty))
         .collect();
-    let written = module
-        .written
-        .iter()
-        .map(|written| ((written.at.file, written.at.span.start), &written.ty))
-        .collect();
-    let calls = module
-        .call_arguments
-        .iter()
-        .map(|call| ((call.at.file, call.at.span.start), call))
-        .collect();
-    (bindings, written, calls)
+    (annotations, module.applications().collect())
 }
 
 /// Applies body-level resolved `type(...)` annotations back to `module.written`
@@ -67,33 +45,30 @@ pub(super) fn apply_resolved_written(module: &mut Module, resolved: ResolvedWrit
     if resolved.is_empty() {
         return;
     }
-    let mut latest: HashMap<Location, Type> = HashMap::new();
-    for (key, ty) in resolved {
-        latest.insert(key, ty);
-    }
-    for entry in &mut module.written {
-        if let Some(ty) = latest.get(&entry.at) {
-            entry.ty = ty.clone();
+    let latest: HashMap<_, _> = resolved.into_iter().collect();
+    for slot in 0..module.annotation_keys.len() {
+        if let Some(ty) = latest.get(&module.annotation_keys[slot]) {
+            module.resolve_annotation(slot, ty.clone());
         }
     }
 }
 
-/// Positions of the lexical records an instance can revisit (GEN-7).
-/// A reread uses the declaration's range instead of rebuilding the
-/// enclosing module's lookup tables for every concrete configuration.
-#[derive(Debug, Clone)]
+/// GEN-7: stable slots in the published module tables, grouped by owner.
+/// A declaration never includes the declarations nested inside a test.
+#[derive(Debug, Clone, Default)]
 pub(crate) struct InstanceSites {
-    /// Positions in the module’s bindings table.
-    pub(super) bindings: Vec<Site>,
-    /// Positions in the module’s written table.
-    pub(super) written: Vec<Site>,
-    /// Positions in the module’s calls table.
-    pub(super) calls: Vec<Site>,
+    annotations: Index,
+    applications: Index,
+    variables: HashMap<OwnerId, Vec<usize>>,
 }
 
-type Site = ((FileId, u32), usize);
+/// Entries sorted by owner and written preorder. One origin can hold
+/// several terms, so the last component keeps publication order for ties.
+#[derive(Debug, Clone, Default)]
+struct Index(Vec<(OwnerId, u32, usize)>);
+
 /// CTRL-16: faults held until the selected branch reads the type.
-pub(super) type GuardedPackFaults = HashMap<(FileId, u32), (Location, MemberFault)>;
+pub(super) type GuardedPackFaults = HashMap<TermKey, (Location, MemberFault)>;
 
 #[cfg(test)]
 thread_local! {
@@ -103,34 +78,60 @@ thread_local! {
 
 impl InstanceSites {
     /// Index the lexical records of a module once.
-    pub(super) fn new(module: &Module) -> Self {
+    pub(super) fn new(module: &Module, store: &BodyStore) -> Self {
         #[cfg(test)]
         INDEX_BUILDS.set(INDEX_BUILDS.get() + 1);
+        let mut variables = HashMap::<_, Vec<_>>::new();
+        for (slot, (owner, _, usage)) in module.resolved_names().enumerate() {
+            if matches!(
+                usage.binding,
+                Binding::Local {
+                    kind: crate::LocalKind::Var,
+                    ..
+                }
+            ) {
+                variables.entry(owner).or_default().push(slot);
+            }
+        }
         Self {
-            bindings: index_sites(module.uses.iter().map(|used| used.at)),
-            written: index_sites(module.written.iter().map(|written| written.at)),
-            calls: index_sites(module.call_arguments.iter().map(|call| call.at)),
+            annotations: Index::new(store, &module.annotation_keys),
+            applications: Index::new(store, &module.application_keys),
+            variables,
         }
     }
 }
 
-fn index_sites(locations: impl Iterator<Item = Location>) -> Vec<Site> {
-    let mut sites: Vec<_> = locations
-        .enumerate()
-        .map(|(index, at)| ((at.file, at.span.start), index))
-        .collect();
-    sites.sort_unstable();
-    sites
-}
+impl Index {
+    fn new(store: &BodyStore, keys: &[TermKey]) -> Self {
+        let mut entries: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .map(|(slot, &key)| {
+                let body = store.owner(key.owner());
+                let order = body.origin(body.term_site(key.term())).source_order;
+                (key.owner(), order, slot)
+            })
+            .collect();
+        entries.sort_unstable();
+        Self(entries)
+    }
 
-/// The lexical records in the declaration or default at `at`.
-pub(super) fn sites_in(sites: &[Site], at: Location) -> &[Site] {
-    #[cfg(test)]
-    crate::lookup::LEXICAL_LOOKUPS.set(crate::lookup::LEXICAL_LOOKUPS.get() + 1);
-    let Location { file, span } = at;
-    let start = sites.partition_point(|(position, _)| *position < (file, span.start));
-    let end = sites.partition_point(|(position, _)| *position < (file, span.end));
-    &sites[start..end]
+    /// A binary search at each end bounds even a discarded lambda read
+    /// to the terms inside that use. No source positions enter the key.
+    fn region(&self, store: &BodyStore, root: Site) -> impl Iterator<Item = usize> + '_ {
+        #[cfg(test)]
+        crate::lookup::LEXICAL_LOOKUPS.set(crate::lookup::LEXICAL_LOOKUPS.get() + 1);
+        let origin = store.origin(root);
+        let first = origin.source_order;
+        let after = first.saturating_add(origin.written_node_count);
+        let bound = |n| {
+            self.0
+                .partition_point(|&(owner, order, _)| (owner, order) < (root.owner, n))
+        };
+        self.0[bound(first)..bound(after)]
+            .iter()
+            .map(|&(_, _, slot)| slot)
+    }
 }
 
 /// FN-7, GEN-8: use the two existing sorted indexes to restrict
@@ -145,48 +146,41 @@ pub(super) fn lambda_sites<'a>(
 ) {
     let sites = &program.instance_sites[module];
     let unit = &program.modules[module];
-    let at = lambda.at();
+    let store = &program.body_tree;
     (
-        sites_in(&sites.written, at)
-            .iter()
-            .map(|&(_, i)| &unit.written[i]),
-        sites_in(&sites.calls, at)
-            .iter()
-            .map(|&(_, i)| &unit.call_arguments[i]),
+        sites
+            .annotations
+            .region(store, lambda.site())
+            .map(|i| unit.annotation(i)),
+        sites
+            .applications
+            .region(store, lambda.site())
+            .map(|i| unit.application(i)),
     )
 }
 
 /// The lexical records of a GEN-7 instance after substitution.
-pub(super) struct Projected<'a> {
-    /// The declaration's lexical bindings.
-    bindings: HashMap<(FileId, u32), &'a Binding>,
+pub(super) struct Projected {
     /// Projected annotations, owned for the lifetime of the read.
-    annotations: Vec<((FileId, u32), Type)>,
+    annotations: Vec<(TermKey, Type)>,
     /// Projected explicit call arguments.
-    arguments: Vec<((FileId, u32), CallArguments)>,
+    arguments: Vec<(TermKey, CallArguments)>,
     /// GEN-1: a result used where an ordinary type is needed.
-    pub(super) absent_type_uses: HashMap<(FileId, u32), Location>,
+    pub(super) absent_type_uses: HashMap<TermKey, Location>,
     /// CTRL-16: deferred faults in conditional branches.
     pub(super) guarded_pack_faults: GuardedPackFaults,
 }
 
-impl Projected<'_> {
+impl Projected {
     /// Borrow this instance's projected records for the shared typer.
-    #[allow(clippy::type_complexity)]
-    pub(super) fn tables(
-        &self,
-    ) -> (
-        &HashMap<(FileId, u32), &Binding>,
-        HashMap<(FileId, u32), &Type>,
-        HashMap<(FileId, u32), &CallArguments>,
-    ) {
+    pub(super) fn tables(&self) -> (HashMap<TermKey, &Type>, HashMap<TermKey, &CallArguments>) {
         let written = self.annotations.iter().map(|(at, ty)| (*at, ty)).collect();
         let calls = self
             .arguments
             .iter()
             .map(|(at, call)| (*at, call))
             .collect();
-        (&self.bindings, written, calls)
+        (written, calls)
     }
 }
 
@@ -200,38 +194,30 @@ pub(super) enum Projection<'a> {
 }
 
 /// Project only this owner's lexical records, in the table's original order.
-pub(super) fn project_instance<'a>(
-    program: &'a Program,
+pub(super) fn project_instance(
+    program: &Program,
     module: usize,
     scope: Projection<'_>,
     map: &[(Location, &Argument)],
     pack_types: &PackTypes,
-    branches: &[Span],
+    branches: &[Site],
     project: &dyn Fn(&Type) -> Type,
-) -> Projected<'a> {
+) -> Projected {
     let owner = &program.modules[module];
-    let store = &program.typing_tree().store;
-    let id = match scope {
-        Projection::Body(id) => id,
-        Projection::Default(value) => value.owner,
+    let store = &program.body_tree;
+    let region = match scope {
+        Projection::Body(owner) => Site {
+            owner,
+            origin: store.owner(owner).at,
+        },
+        Projection::Default(value) => value.site(),
     };
-    let body = store.owner(id);
-    let file = store.files[body.key.file as usize].file;
-    let at = Location::new(file, body.origin(body.at).span);
     let fallback;
     let sites = if let Some(sites) = program.instance_sites.get(module) {
         sites
     } else {
-        fallback = InstanceSites::new(owner);
+        fallback = InstanceSites::new(owner, store);
         &fallback
-    };
-    let bindings = sites_in(&sites.bindings, at)
-        .iter()
-        .map(|&(at, index)| (at, &owner.uses[index].binding))
-        .collect();
-    let region = match scope {
-        Projection::Body(_) => at,
-        Projection::Default(value) => value.at(),
     };
     let absent: Vec<_> = map
         .iter()
@@ -249,7 +235,7 @@ pub(super) fn project_instance<'a>(
     let mut project_written = |key, at: Location, ty: &Type| {
         if branches
             .iter()
-            .any(|branch| branch.start <= at.span.start && at.span.end <= branch.end)
+            .any(|&branch| store.contains_term(branch, key))
             && let Err(fault) = pack_types.project(ty, map)
         {
             guarded_pack_faults.entry(key).or_insert((at, fault));
@@ -258,20 +244,24 @@ pub(super) fn project_instance<'a>(
         project(ty)
     };
     let mut absent_type_uses = HashMap::new();
-    let projected: Vec<_> = sites_in(&sites.written, region)
-        .iter()
-        .map(|&(key, index)| {
-            let written = &owner.written[index];
+    let projected: Vec<_> = sites
+        .annotations
+        .region(store, region)
+        .map(|index| {
+            let key = owner.annotation_keys[index];
+            let written = owner.annotation(index);
             if needs_absent_type(&written.ty) {
                 absent_type_uses.insert(key, written.at);
             }
             (key, project_written(key, written.at, &written.ty))
         })
         .collect();
-    let projected_calls: Vec<_> = sites_in(&sites.calls, region)
-        .iter()
-        .map(|&(at_key, index)| {
-            let call = &owner.call_arguments[index];
+    let projected_calls: Vec<_> = sites
+        .applications
+        .region(store, region)
+        .map(|index| {
+            let at_key = owner.application_keys[index];
+            let call = owner.application(index);
             let arguments = call
                 .arguments
                 .iter()
@@ -305,7 +295,6 @@ pub(super) fn project_instance<'a>(
         })
         .collect();
     Projected {
-        bindings,
         annotations: projected,
         arguments: projected_calls,
         absent_type_uses,
@@ -339,11 +328,8 @@ pub(super) fn project_operand<R>(
     project: impl Fn(&Type) -> Type,
     read: impl FnOnce(Tables<'_>) -> R,
 ) -> R {
-    let (bindings, mut written, mut calls) = tables(owner);
-    let span = initialized.span();
-    let within = |(file, start)| {
-        !map.is_empty() && file == initialized.at().file && (span.start..span.end).contains(&start)
-    };
+    let (mut written, mut calls) = tables(owner);
+    let within = |key: TermKey| !map.is_empty() && initialized.contains_term(key);
     // A written type or call argument in the expression can refer to
     // the struct's generic parameters, just as its local values can.
     let types: Vec<_> = written
@@ -372,251 +358,164 @@ pub(super) fn project_operand<R>(
     calls.extend(applied_calls.iter().map(|(at, call)| (*at, call)));
 
     read(Tables {
-        bindings: &bindings,
-        written: &written,
-        calls: &calls,
+        annotations: &written,
+        applications: &calls,
         selecting: &RefCell::new(Vec::new()),
     })
 }
 
-impl Module {
-    /// All recorded annotations, in publication order, for whole-module checks.
-    pub(super) fn annotations(&self) -> impl Iterator<Item = &crate::types::WrittenType> {
-        self.written.iter()
-    }
-}
-
-/// Finds the owning file index, `InstantiateDecl` parse handle and owner
-/// for `at`.
-pub(super) fn instantiation_syntax(
-    program: &Program,
-    module: &Module,
-    at: Location,
-) -> Option<(usize, crate::body::ParseHandle, OwnerId)> {
-    module
-        .instantiations
-        .iter()
-        .zip(&module.instantiation_owners)
-        .find_map(|((file_index, handle), owner)| {
-            let file = module.files.get(*file_index)?.file;
-            let body = program.typing_tree().store.owner(*owner);
-            let span = body.origin(body.at).span;
-            (file == at.file && span.start <= at.span.start && at.span.end <= span.end)
-                .then(|| (*file_index, handle.clone(), *owner))
-        })
-}
-
-/// FMT-3: a late pattern read can belong to any statement of a
-/// combined body. Its HIR still carries the call location (#1442).
-pub(super) fn format_owner<'a>(
-    program: &Program,
-    owners: &'a [crate::Declaration],
-    at: Location,
-) -> &'a crate::Declaration {
-    owners
-        .iter()
-        .find(|owner| {
-            let span = owner.extent(program);
-            owner.at.file == at.file && span.start <= at.span.start && at.span.end <= span.end
-        })
-        .unwrap_or(&owners[0])
-}
-
 impl Program {
+    /// Positions in publication order. A cold query can run before the
+    /// body indexes exist. It still selects by owner (TYPE-18).
+    fn lexical_slots(&self, root: Site, annotations: bool) -> Vec<usize> {
+        let store = &self.body_tree;
+        let module =
+            super::required(self.module_by_header[store.owner(root.owner).key.file as usize]);
+        if let Some(sites) = self.instance_sites.get(module) {
+            let index = if annotations {
+                &sites.annotations
+            } else {
+                &sites.applications
+            };
+            let mut slots: Vec<_> = index.region(store, root).collect();
+            slots.sort_unstable();
+            slots
+        } else {
+            let unit = &self.modules[module];
+            let keys = if annotations {
+                &unit.annotation_keys
+            } else {
+                &unit.application_keys
+            };
+            keys.iter()
+                .enumerate()
+                .filter_map(|(slot, &key)| store.contains_term(root, key).then_some(slot))
+                .collect()
+        }
+    }
+
     /// GEN-3, TST-1: the types published within a declaration or test.
-    pub(super) fn owner_annotations(
+    pub(crate) fn owner_annotations(
         &self,
         owner: OwnerId,
     ) -> impl Iterator<Item = &crate::types::WrittenType> {
-        let store = &self.typing_tree().store;
-        let body = store.owner(owner);
-        let header = body.key.file as usize;
-        let module = super::required(self.module_by_header[header]);
-        let at = Location::new(store.files[header].file, body.origin(body.at).span);
-        let sites = self.instance_sites.get(module);
-        published(
-            &self.modules[module].written,
-            sites.map(|sites| {
-                let written = &sites.written;
-                let start = written.partition_point(|(key, _)| *key < (at.file, at.span.start));
-                // Include an empty recovery site at the end of the declaration.
-                let end = written.partition_point(|(key, _)| *key <= (at.file, at.span.end));
-                &written[start..end]
-            }),
+        let body = self.body_tree.owner(owner);
+        let unit = super::required(self.module_of(owner));
+        self.lexical_slots(
+            Site {
+                owner,
+                origin: body.at,
+            },
+            true,
         )
-        .filter(move |read| {
-            read.at.file == at.file
-                && at.span.start <= read.at.span.start
-                && read.at.span.end <= at.span.end
-        })
+        .into_iter()
+        .map(|slot| unit.annotation(slot))
     }
 
-    /// TST-1: a test checks its own statements. Each declaration inside
-    /// the test checks its annotations separately, once per instance.
+    /// TST-1: a test's helpers have separate owners and check their own annotations.
     pub(super) fn test_annotations<'a>(
         &'a self,
         module: &Module,
         test: usize,
     ) -> impl Iterator<Item = &'a crate::types::WrittenType> + use<'a> {
-        let nested: Vec<_> = module
-            .declarations
-            .iter()
-            .filter(|declaration| declaration.test_owner == Some(test))
-            .map(|declaration| declaration.extent(self))
-            .collect();
         self.owner_annotations(module.tests[test].owner)
-            .filter(move |written| {
-                let span = written.at.span;
-                !nested
-                    .iter()
-                    .any(|inner| inner.start <= span.start && span.end <= inner.end)
-            })
     }
 
-    /// FN-4, FN-17: variable uses can connect different statements in
-    /// one graph. Restore resolution order after the owner range join so
-    /// capture trials take dependent statements in the same order.
+    /// FN-4, FN-17: preserve resolution order across dependent statements.
     pub(super) fn variable_uses(
         &self,
         owner: OwnerId,
     ) -> impl Iterator<Item = (Location, Location)> {
-        let store = &self.typing_tree().store;
-        let body = store.owner(owner);
-        let header = body.key.file as usize;
+        let header = self.body_tree.owner(owner).key.file as usize;
         let module = super::required(self.module_by_header[header]);
-        let at = Location::new(store.files[header].file, body.origin(body.at).span);
         let unit = &self.modules[module];
-        let mut uses: Vec<_> = sites_in(&self.instance_sites[module].bindings, at)
-            .iter()
-            .filter_map(|&(_, index)| {
-                let usage = &unit.uses[index];
-                if let Binding::Local {
-                    at,
-                    kind: crate::LocalKind::Var,
-                } = usage.binding
-                {
-                    Some((index, at, usage.at))
-                } else {
-                    None
-                }
+        self.instance_sites[module]
+            .variables
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .filter_map(|&slot| {
+                let usage = unit.resolved_name(slot);
+                let Binding::Local { at, .. } = usage.binding else {
+                    return None;
+                };
+                Some((at, usage.at))
             })
-            .collect();
-        uses.sort_unstable_by_key(|&(index, _, _)| index);
-        uses.into_iter().map(|(_, target, usage)| (target, usage))
     }
 
-    /// TYPE-18: recover the declaration use of a deferred table record
-    /// which still stores only a location (#1442).
+    /// TYPE-18: the public constant value keeps a diagnostic location.
+    /// Use the store's exact-site index to recover its query operand.
     pub(super) fn declaration_operand(
         &self,
         module: &Module,
         at: Location,
     ) -> Option<(usize, super::Written<'_>)> {
-        let (index, declaration) =
-            module
-                .declarations
-                .iter()
-                .enumerate()
-                .find(|(_, declaration)| {
-                    let span = declaration.extent(self);
-                    declaration.at.file == at.file
-                        && span.start <= at.span.start
-                        && at.span.end <= span.end
-                })?;
-        let body = self.typing_tree().store.owner(declaration.typing_owner());
-        Some((index, self.at_site(body.sites.at(at)?)?))
+        module
+            .declarations
+            .iter()
+            .enumerate()
+            .find_map(|(index, declaration)| {
+                let body = self.body_tree.owner(declaration.typing_owner());
+                Some((index, self.at_site(body.sites.at(at)?)?))
+            })
     }
 
     /// GEN-7: annotations inside one body use, in publication order.
-    /// The temporary index (#1442) orders by position, so restore the
-    /// table order before the first size fault selects a report.
     pub(super) fn annotations_in(
         &self,
         owner: OwnerId,
         used: crate::body::Use,
     ) -> impl Iterator<Item = &crate::types::WrittenType> {
-        let body = self.operand_use(owner, used);
-        let module = super::required(self.module_by_header[body.body().key.file as usize]);
-        let at = body.at();
-        let sites = sites_in(&self.instance_sites[module].written, at);
-        published(&self.modules[module].written, Some(sites))
-            .filter(move |read| read.at.span.end <= at.span.end)
+        let unit = super::required(self.module_of(owner));
+        self.lexical_slots(
+            Site {
+                owner,
+                origin: used.at,
+            },
+            true,
+        )
+        .into_iter()
+        .map(|slot| unit.annotation(slot))
     }
-}
 
-/// A cold TYPE-18 query runs before the body pass builds its indexes.
-/// Stream the table in publication order then. With an index, restore
-/// that order among just the selected records.
-fn published<'a, T>(
-    records: &'a [T],
-    selected: Option<&[Site]>,
-) -> impl Iterator<Item = &'a T> + use<'a, T> {
-    let mut indices = Vec::new();
-    let mut scan = records;
-    if let Some(sites) = selected {
-        indices.extend(sites.iter().map(|&(_, index)| index));
-        indices.sort_unstable();
-        scan = &[];
-    }
-    scan.iter()
-        .chain(indices.into_iter().map(|index| &records[index]))
-}
-
-impl Program {
-    /// GEN-17: check one declaration in publication order, annotations
-    /// before explicit type arguments (GEN-8). Keep the positional join
-    /// here until #1442 keys both tables by use. Requirements read their
-    /// own members and CTRL-16 leaves guarded branches to the instance.
+    /// GEN-17: annotations before GEN-8 applications, both in publication
+    /// order. Requirements and CTRL-16 branches have their own checks.
     pub(super) fn pack_member_types(&self, owner: OwnerId) -> impl Iterator<Item = &Type> {
-        let store = &self.typing_tree().store;
+        let store = &self.body_tree;
         let body = store.owner(owner);
-        let header = body.key.file as usize;
-        let module = super::required(self.module_by_header[header]);
-        let unit = &self.modules[module];
-        let span = body.origin(body.at).span;
-        let at = Location::new(store.files[header].file, span);
-        let requires = body
-            .root(crate::body::Slot::Requires)
-            .map(|used| body.origin(used.at).span);
+        let unit = super::required(self.module_of(owner));
+        let root = Site {
+            owner,
+            origin: body.at,
+        };
         let branches = std::cell::OnceCell::new();
-        let sites = self.instance_sites.get(module);
-        let annotations = self.owner_annotations(owner);
-        let calls = published(
-            &unit.call_arguments,
-            sites.map(|sites| sites_in(&sites.calls, at)),
-        );
-        let arguments = calls
-            .flat_map(|call| &call.arguments)
-            .filter_map(|(at, arg)| match arg {
-                crate::types::Argument::Type(ty) => Some((*at, ty)),
-                _ => None,
+        let annotations = self
+            .lexical_slots(root, true)
+            .into_iter()
+            .map(move |i| (unit.annotation_keys[i], &unit.annotation(i).ty));
+        let arguments = self
+            .lexical_slots(root, false)
+            .into_iter()
+            .flat_map(move |i| {
+                unit.application(i)
+                    .arguments
+                    .iter()
+                    .filter_map(move |(_, arg)| match arg {
+                        Argument::Type(ty) => Some((unit.application_keys[i], ty)),
+                        _ => None,
+                    })
             });
-        annotations
-            .map(|read| (read.at, &read.ty))
-            .chain(arguments)
-            .filter_map(move |(site, ty)| {
-                let within =
-                    |outer: Span| outer.start <= site.span.start && site.span.end <= outer.end;
-                if site.file != at.file
-                    || !within(span)
-                    || requires.is_some_and(within)
-                    || !ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
-                    || branches
-                        .get_or_init(|| super::pack_key_branches(store, body))
-                        .iter()
-                        .copied()
-                        .any(within)
-                {
-                    return None;
-                }
-                Some(ty)
-            })
-    }
-}
-
-impl Module {
-    /// TYPE-18: publish a resolved declaration annotation in its original slot.
-    pub(super) fn resolve_annotation(&mut self, slot: usize, ty: Type) {
-        self.written[slot].ty = ty;
+        annotations.chain(arguments).filter_map(move |(key, ty)| {
+            if body.parents.root(key.term()) == Some(Slot::Requires)
+                || !ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+                || branches
+                    .get_or_init(|| super::pack_key_branches(store, owner))
+                    .iter()
+                    .any(|&branch| store.contains_term(branch, key))
+            {
+                return None;
+            }
+            Some(ty)
+        })
     }
 }

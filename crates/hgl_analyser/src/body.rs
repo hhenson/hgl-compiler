@@ -19,10 +19,9 @@
 //!   of core terms (`terms`);
 //! * an **origin** for every rowan node, and for what has no node of its
 //!   own (`origin`): its written form, span, tokens and written node count;
-//! * a **site index** per owner, which answers as `Typer::node_at` does,
-//!   and the temporary **bridge** between origins and rowan nodes for the
-//!   readers not yet converted (`sites`), which gives a record an opaque
-//!   **parse handle** (`handle`) in place of a node.
+//! * a **site index** per owner for exact HIR locations (`sites`).
+//!   The builder retains just the roots needed to attach opaque parse
+//!   handles to the result after the passes finish (`handle`, `input`).
 //!
 //! The builder is the one module of the analyser that reads rowan (rule
 //! 1). It resolves no name and decides no type. The store is frozen once
@@ -33,9 +32,10 @@
 //! `signatures` (slice 3, #1439), through `walk`, and the type reader
 //! `read` and the early constant reader `constant` (slice 4, #1440).
 //! Shared typing infrastructure uses origins for ordinary fuel and the
-//! index for HIR source lookups (slice 5, #1441). Remaining readers meet
-//! it through the bridge. `boundary` checks the converted files. Debug
-//! builds verify the store against the parser's tree on every analysis.
+//! index for HIR source lookups (slice 5, #1441). Instances project lexical
+//! facts by owner and term (slice 6, #1442). `boundary` checks the
+//! whole crate outside the builder. Debug builds verify the store against
+//! the parser's tree on every analysis.
 //! `dump` prints the store for goldens.
 
 mod accessors;
@@ -45,6 +45,7 @@ mod build;
 pub(crate) mod clean;
 pub(crate) mod dump;
 mod handle;
+pub(crate) mod input;
 pub(crate) mod origin;
 pub(crate) mod owner;
 mod sites;
@@ -59,9 +60,9 @@ pub(crate) use origin::{OriginId, TokenRole, TokenSite, WrittenForm};
 pub(crate) use owner::{
     Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
 };
-pub(crate) use sites::{Bridge, Site, TermKey};
+pub(crate) use sites::{Site, TermKey};
 pub(crate) use terms::{Policy, Term, TermId, Use};
-pub(crate) use verify::Stats;
+use verify::Stats;
 
 use hgl_diagnostics::Location;
 
@@ -106,24 +107,10 @@ impl BodyStore {
     }
 }
 
-/// What the builder makes: the frozen store and the bridge beside it.
-/// The program holds it from assembly on
-/// ([`crate::Program::body_tree`]).
-pub(crate) struct Built {
-    /// The store.
-    pub(crate) store: std::sync::Arc<BodyStore>,
-    /// The bridge to the parser's nodes, for readers not yet converted.
-    pub(crate) bridge: Bridge,
-}
-
-/// Only the size: the store's own dump is `dump`'s.
-impl std::fmt::Debug for Built {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Built")
-            .field("files", &self.store.files.len())
-            .field("owners", &self.store.owners.len())
-            .finish_non_exhaustive()
-    }
+/// Only the builder keeps parser roots. No origin-to-node table survives lowering.
+struct Built {
+    store: std::sync::Arc<BodyStore>,
+    roots: Vec<hgl_parser::SyntaxNode>,
 }
 
 /// The store is shared by reference across threads once built (rule 6):
@@ -133,9 +120,9 @@ const _: fn() = assert_send_sync::<BodyStore>;
 /// Accepts only a type that is `Send` and `Sync`.
 fn assert_send_sync<T: Send + Sync>() {}
 
-/// Builds the store and the bridge for `files`: each owner once, in file
+/// Builds the store for `files`: each owner once, in file
 /// order and lexical preorder, each file's examples after its owners.
-pub(crate) fn build(files: &[ParsedFile]) -> Built {
+fn build(files: &[ParsedFile]) -> Built {
     build::build(files)
 }
 
@@ -144,6 +131,6 @@ pub(crate) fn build(files: &[ParsedFile]) -> Built {
 /// index answers as `Typer::node_at` does, equal spans and misses
 /// included; every term is reached. Panics on a difference. Debug builds
 /// run it on every analysis.
-pub(crate) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
+fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
     verify::verify(built, files)
 }

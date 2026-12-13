@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Diagnostics, Location};
 
-use hgl_source::Span;
+use crate::body::terms::Operand;
 
 use super::arguments::Takes;
 use super::control::{
@@ -27,8 +27,8 @@ use super::statements::{
 };
 use super::{BOOL, Selected, Tables, Typer};
 use crate::hir::{
-    self, BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, Local, LocalId, Node, NodeMut,
-    Stmt, UnaryOperator, Value, ValueCategory,
+    self, BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, LocalId, Node, NodeMut, Stmt,
+    UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{Program, Role};
 use crate::types::{Argument, Detail, Scalar, Signature, Type};
@@ -180,10 +180,10 @@ impl GraphDestinations {
             _ => {}
         });
         let owner = &program.modules[module];
-        let (bindings, written, calls) = if self.replay_source {
+        let (written, calls) = if self.replay_source {
             super::tables(owner)
         } else {
-            (HashMap::new(), HashMap::new(), HashMap::new())
+            (HashMap::new(), HashMap::new())
         };
         let reading = if self.replay_source
             && let Detail::Callable(declared) = &owner.details[declaration]
@@ -199,9 +199,8 @@ impl GraphDestinations {
         };
         let selecting = RefCell::new(Vec::new());
         let found = Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
+            annotations: &written,
+            applications: &calls,
             selecting: &selecting,
         };
         let env = super::Env {
@@ -619,7 +618,7 @@ impl GraphDestinations {
             typer
                 .results
                 .diagnostics
-                .emit(comprehension_extent_error(sequence.at, true));
+                .emit(comprehension_extent_error(sequence.at));
             return;
         };
         if let Type::List {
@@ -990,8 +989,8 @@ fn covers_enum(typer: &Typer<'_>, selector: &Expr, cases: &[hir::Case]) -> bool 
 /// The selectors and loop sequences are outside their own boundaries.
 #[derive(Default)]
 struct Boundaries {
-    runtime: HashMap<Location, Location>,
-    children: HashMap<Location, Location>,
+    runtime: Regions,
+    children: Regions,
 }
 
 /// CTRL-14 and CTRL-15: a deferred selector can move writes or returns
@@ -1016,7 +1015,7 @@ fn check_control(
                 },
             ..
         }) if condition.category == ValueCategory::Connection => {
-            let mut mark = |node| mark_boundary(&mut scopes.runtime, condition.at, node);
+            let mut mark = scopes.runtime.enter(&[]);
             then.walk_nodes(&mut mark);
             if let Some(otherwise) = otherwise {
                 otherwise.walk_nodes(&mut mark);
@@ -1028,7 +1027,7 @@ fn check_control(
             default,
             ..
         }) if selector.category == ValueCategory::Connection => {
-            let mut mark = |node| mark_boundary(&mut scopes.runtime, selector.at, node);
+            let mut mark = scopes.runtime.enter(&[]);
             for statements in cases.iter().map(|case| &case.body).chain(default) {
                 hir::walk_statement_nodes(statements, &mut mark);
             }
@@ -1037,11 +1036,9 @@ fn check_control(
             names,
             sequence,
             body,
-            at,
+            ..
         }) if bound_by_loop(sequence.category, &sequence.ty, names.len()).1 => {
-            hir::walk_statement_nodes(body, &mut |node| {
-                mark_boundary(&mut scopes.children, *at, node)
-            });
+            hir::walk_statement_nodes(body, &mut scopes.children.enter(names));
         }
         _ => {}
     });
@@ -1063,20 +1060,24 @@ fn check_control(
                 }
             }
             Node::Statement(Stmt::Return { value, at }) => {
-                if scopes.children.contains_key(at) {
+                if scopes.children.enclosing.contains_key(at) {
                     typer.results.diagnostics.emit(child_loop_return(*at));
-                } else if check_return && value.is_some() && scopes.runtime.contains_key(at) {
+                } else if check_return
+                    && value.is_some()
+                    && scopes.runtime.enclosing.contains_key(at)
+                {
                     needs_continuation = true;
                 }
             }
             Node::Statement(Stmt::Assign {
                 local, value, at, ..
             }) => {
-                // This statement starts at its local name (the same
-                // span the declaration check reports for a child write).
-                let end = at.span.start + typer.flow.locals[*local].name.len() as u32;
-                let written =
-                    Location::new(at.file, Span::new(at.span.start, end.min(at.span.end)));
+                // EXPR-15: report the original place, including in a
+                // runnable example whose positions refer to its comment.
+                let written = typer
+                    .operand_at(*at)
+                    .and_then(|assignment| assignment.operand(Operand::Place))
+                    .map_or(*at, super::Written::at);
                 scopes.check_write(
                     typer,
                     *local,
@@ -1121,15 +1122,10 @@ impl Boundaries {
         written: Location,
     ) {
         let binding = &typer.flow.locals[local];
-        let report = if outside(binding, self.children.get(&at)) {
+        let report = if self.children.outside(local, at) {
             Some(child_loop_write(binding, written))
         } else {
-            assignment_category(
-                binding,
-                given,
-                inside,
-                outside(binding, self.runtime.get(&at)),
-            )
+            assignment_category(binding, given, inside, self.runtime.outside(local, at))
         };
         if let Some(report) = report {
             typer.results.diagnostics.emit(report);
@@ -1137,32 +1133,46 @@ impl Boundaries {
     }
 }
 
-fn outside(binding: &Local, boundary: Option<&Location>) -> bool {
-    boundary.is_some_and(|boundary| {
-        binding.at.file == boundary.file && binding.at.span.end <= boundary.span.start
-    })
+/// CTRL-14, CTRL-15: each region inherits the enclosing locals. Remember
+/// the locals it introduces so only a write across its entry is checked.
+/// The HIR traversal visits a parent before a child, so an inner region
+/// replaces the enclosing one at the same write, call or return.
+#[derive(Default)]
+struct Regions {
+    enclosing: HashMap<Location, usize>,
+    introduced: Vec<HashSet<LocalId>>,
 }
 
-fn mark_boundary(scopes: &mut HashMap<Location, Location>, boundary: Location, node: Node<'_>) {
-    let at = match node {
-        Node::Statement(
-            Stmt::Assign { at, .. } | Stmt::AssignPlace { at, .. } | Stmt::Return { at, .. },
-        )
-        | Node::Expression(Expr {
-            kind: ExprKind::Call { .. },
-            at,
-            ..
-        }) => *at,
-        _ => return,
-    };
-    // For nested scopes the inner boundary applies, including to locals
-    // declared in the outer scope before entering the inner one.
-    scopes
-        .entry(at)
-        .and_modify(|outer| {
-            if boundary.span.start > outer.span.start {
-                *outer = boundary;
+impl Regions {
+    fn enter(&mut self, names: &[LocalId]) -> impl FnMut(Node<'_>) + '_ {
+        let region = self.introduced.len();
+        self.introduced.push(names.iter().copied().collect());
+        move |node| match node {
+            Node::Statement(Stmt::Declare { local, .. } | Stmt::Inject { local, .. })
+            | Node::Expression(Expr {
+                kind: ExprKind::ListComprehension { binding: local, .. },
+                ..
+            }) => {
+                self.introduced[region].insert(*local);
             }
-        })
-        .or_insert(boundary);
+            Node::Statement(Stmt::For { names, .. }) => self.introduced[region].extend(names),
+            Node::Statement(
+                Stmt::Assign { at, .. } | Stmt::AssignPlace { at, .. } | Stmt::Return { at, .. },
+            )
+            | Node::Expression(Expr {
+                kind: ExprKind::Call { .. },
+                at,
+                ..
+            }) => {
+                self.enclosing.insert(*at, region);
+            }
+            _ => {}
+        }
+    }
+
+    fn outside(&self, local: LocalId, at: Location) -> bool {
+        self.enclosing
+            .get(&at)
+            .is_some_and(|&region| !self.introduced[region].contains(&local))
+    }
 }

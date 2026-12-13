@@ -235,7 +235,7 @@ impl Typer<'_> {
             let owner = self.env.declaration.typing_owner();
             return crate::laws::stated(
                 self.env.module,
-                (owner, tree.store.owner(owner)),
+                (owner, tree.owner(owner)),
                 self.env.signature,
                 *parameter,
                 law,

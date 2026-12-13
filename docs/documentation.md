@@ -19,7 +19,8 @@ strings and local initializer names stay plain. Both names of a dictionary
 iteration and list/pack comprehension bindings are local. Without an authored
 `Args:` section, the argument tables precede
 the comment's headed sections, including examples and rules. Exported declarations
-appear by default. Use `--private` to include the rest and named tests.
+appear by default. Use `--private` to include the rest, named tests and any
+module or application `errors` block codes (ERR-16, SDOC-1, SDOC-10).
 
 HTML output goes into an empty directory or a site marked by `hgl doc`.
 An update removes generated files the new site no longer uses, including
@@ -61,7 +62,8 @@ operator lists its candidates with their own signatures, locations and
 comments, including candidates declared in another module. A candidate
 has `"exported": false` because it is reached through its operator
 (UNIT-3). A member records the export status of its containing type.
-`--private` also lists private declarations and named tests. A declaration
+`--private` also lists private declarations, named tests and module or
+application error codes (`errorCodes`). A declaration
 without a comment has `"documentation": null`.
 
 ## Runnable examples
@@ -77,20 +79,25 @@ The listing identifies an example as `module.path::declaration#example-N`.
 Pass that same name to `--test`, for example `--test 'demo::twice#example-1'`.
 Count HGL fences under the comment's `Examples:` headings from one,
 including `hgl no-run`. A field or member uses `Type.member`; the module
-header uses `[module]`, and a named part's header uses `[part name]`.
+header uses `[module]`, a named part's header uses `[part name]`, and a
+code in an `errors` block uses `[error code]`.
 When several documented declarations have the same label, the second and
 later use `~2`, `~3`, and so on before `#example-N`, in part and source
 order. Ordinary test selectors keep their `module.path::name` spelling.
 
-## JSON model version 1
+## JSON model version 2
 
 The [JSON Schema](documentation.schema.json) specifies the fields of
-`schemaVersion: 1`. Consumers can select the model contract using
+`schemaVersion: 2`. Consumers can select the model contract using
 `schemaVersion`.
 
 - `modules` gives module paths in lexical order. Each module lists
   `parts` in part order, starting with the unnamed part when present.
   A part gives the location and documentation of its module header.
+  With `--private`, when a module or application declares error codes in
+  an `errors` block (ERR-16, SDOC-10), `errorCodes` lists each code in
+  source order with its decoded `code` string, its `source` position and
+  its attached `documentation` (SDOC-1).
 - `declarations` gives declarations in part and source order.
   `canonicalName` is `module.path::name`. A member appends `.member`;
   a module candidate has its operator's canonical name. A declaration

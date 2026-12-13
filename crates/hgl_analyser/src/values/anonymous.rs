@@ -68,7 +68,7 @@ impl Typer<'_> {
             Some(known) => Some(known),
             None => {
                 self.graph_immediate_values.get_or_init(|| {
-                    let body = self.env.tree().store.owner(self.env.read_root().owner);
+                    let body = self.env.tree().owner(self.env.read_root().owner);
                     body.terms
                         .iter()
                         .any(|term| {

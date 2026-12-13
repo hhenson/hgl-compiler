@@ -58,7 +58,7 @@ macro_rules! written_forms {
             /// The tag of a node kind that is not a `Literal`, or `None`
             /// for a token kind and for `Literal`, whose tag depends on
             /// its token ([`WrittenForm::of_literal`]).
-            pub(crate) fn of_kind(kind: SyntaxKind) -> Option<WrittenForm> {
+            pub(super) fn of_kind(kind: SyntaxKind) -> Option<WrittenForm> {
                 match kind {
                     $( SyntaxKind::$kind => Some(WrittenForm::$form), )*
                     _ => None,
@@ -129,7 +129,7 @@ written_forms! {
 impl WrittenForm {
     /// The tag of a `Literal` node whose token is `token`: one tag per
     /// token class (EXPR-5, LEX-25). `None` for a token no literal holds.
-    pub(crate) fn of_literal(token: SyntaxKind, text: &str) -> Option<WrittenForm> {
+    pub(super) fn of_literal(token: SyntaxKind, text: &str) -> Option<WrittenForm> {
         Some(match token {
             SyntaxKind::Int => WrittenForm::Integer,
             SyntaxKind::Float => WrittenForm::Float,
@@ -240,7 +240,7 @@ impl TokenRole {
     /// `parent`, before the builder refines it (a name to a label or a
     /// modifier). A `<` or `>` is an operator in a comparison and a
     /// delimiter everywhere else.
-    pub(crate) fn of(kind: SyntaxKind, parent: SyntaxKind) -> TokenRole {
+    pub(super) fn of(kind: SyntaxKind, parent: SyntaxKind) -> TokenRole {
         use SyntaxKind as K;
         match kind {
             K::Ident => TokenRole::Name,
@@ -304,7 +304,7 @@ pub(crate) struct TokenSite {
 
 impl TokenSite {
     /// The site of `token`.
-    pub(crate) fn of(token: &SyntaxToken) -> TokenSite {
+    pub(super) fn of(token: &SyntaxToken) -> TokenSite {
         TokenSite {
             kind: token.kind(),
             text: token.text().into(),

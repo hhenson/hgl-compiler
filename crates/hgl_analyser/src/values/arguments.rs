@@ -140,8 +140,7 @@ impl<'a> Typer<'a> {
         };
         let before = self.results.diagnostics.len();
         if program
-            .typing_tree()
-            .store
+            .body_tree
             .owner(declared.typing_owner())
             .declaration
             .abstract_struct
@@ -308,7 +307,7 @@ impl<'a> Typer<'a> {
             let checked_from = self.results.diagnostics.len();
             self.requires_met(at, (module, declaration), applied);
             self.defer_provisional_use(
-                at,
+                (list, at),
                 ((module, declaration), applied),
                 &arguments,
                 checked_from,

@@ -949,6 +949,8 @@ pub struct WrittenType {
 /// normalizes (TYPE-16/18). Its fields may be resolved only after reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DeltaInput {
+    /// TYPE-16: the application before normalization.
+    pub(crate) key: crate::body::TermKey,
     /// The `delta<T>` application, excluding constructor arguments.
     pub at: Location,
     /// The operand T, before applying `Type::delta`.
@@ -958,6 +960,8 @@ pub(crate) struct DeltaInput {
 /// A `set<E>` or `dict<K, V>` key position written in source (TYPE-1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KeyTypeInput {
+    /// TYPE-1: the operand in its enclosing declaration.
+    pub(crate) key: crate::body::TermKey,
     /// Where the element or key type is written.
     pub at: Location,
     /// The read element or key type.
@@ -970,6 +974,10 @@ pub(crate) struct KeyTypeInput {
 /// arguments are checked for unstable key/element types (TYPE-1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InstantiationCheck {
+    /// GEN-8: the item and request to re-enter after signature checking.
+    pub(crate) owner: crate::body::OwnerId,
+    /// The exact target in a possibly multi-target item.
+    pub(crate) request: crate::body::Use,
     /// Where the `instantiate` request is written.
     pub at: Location,
     /// Target callable `(module, declaration)`.

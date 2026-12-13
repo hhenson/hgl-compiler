@@ -76,7 +76,10 @@ lowering and transpiler: partial
   enclosing graph result. Only its continuing arm runs the rest of that pass,
   later passes and the graph tail. A return inside a statement block has the same
   continuation, with block-local names scoped under UNIT-12. This includes a temporal
-  `if` that initializes a binding in a wiring-time arm. Ordinary collections and unresolved ranges
+  `if` that initializes a binding in a wiring-time arm, and distinct bindings that
+  reuse the same source spelling across a returning initializer and its branch keep
+  separate C++ identities in generated selection children (#1506, UNIT-10, UNIT-12,
+  CTRL-14). Ordinary collections and unresolved ranges
   retain the lowering refusal. The hgraph writer budgets 128 expanded passes per
   graph for the nested selections. A pass counts once for each copy written:
   a guarded pass whose arms both continue writes the later passes in each, so

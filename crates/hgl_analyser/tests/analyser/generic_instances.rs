@@ -4491,3 +4491,33 @@ fn callback_bodies(body: &Body) -> Vec<Body> {
     });
     found
 }
+
+/// GEN-7, CTRL-14, FN-15: the same local is writable in its own branch
+/// and outside the entry scope of a nested temporal branch. Only the
+/// inner write rejects, once at the making call.
+#[test]
+fn nested_graph_branches_keep_their_own_entry_locals() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "const fn bump(var output: i64) { output = 1 }\n",
+        "fn nested<T>(const input: T) -> i64 {\n",
+        "    if predicate(input) {\n",
+        "        var output = 0\n",
+        "        bump(output)\n",
+        "        if predicate(input) { bump(output) }\n",
+        "        bump(output)\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+        "fn ordinary() -> i64 => nested(\"s\")\n",
+        "fn bad() -> i64 => nested(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:16:20 type/binding.category CTRL-14"],
+        "{}",
+        checked.report
+    );
+}

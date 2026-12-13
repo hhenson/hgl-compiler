@@ -13,7 +13,14 @@ mod examples;
 pub use examples::{RunnableExample, parse_examples};
 
 /// The comment attached to this node by the parser (SDOC-1).
+///
+/// Only documentable declarations can carry an attached comment; a
+/// `SourceFile` or `Fragment` root may start with a detached
+/// documentation comment as leading trivia, which is not attached.
 pub fn attached(node: &SyntaxNode) -> Option<SyntaxToken> {
+    if !crate::event::documentable(node.kind()) {
+        return None;
+    }
     node.children_with_tokens()
         .next()
         .and_then(|element| element.into_token())
@@ -138,6 +145,11 @@ impl<'a> Comment<'a> {
     /// Initial unheaded prose, including a summary beside the opening delimiter.
     pub fn summary(&self) -> String {
         self.sections[0].text()
+    }
+
+    /// Whether the opening `/**` line carries non-blank summary text (SDOC-2).
+    pub fn has_opening_summary(&self) -> bool {
+        !self.lines[0].blank()
     }
 
     /// The recognized sections and any intervening unheaded prose, in order.

@@ -1121,10 +1121,7 @@ impl<'a> Typer<'a> {
     /// "At a named function, `@suppress_warning(\"node.no_activation\")`
     /// acknowledges the dormant-node warning for that declaration."
     fn acknowledges(&self, code: &str) -> bool {
-        crate::resolve::suppresses_warning(
-            self.env.tree().store.owner(self.env.read_root().owner),
-            code,
-        )
+        crate::resolve::suppresses_warning(self.env.tree().owner(self.env.read_root().owner), code)
     }
 
     /// What a `return` to a `ref` result of type `result`, or `out =` of

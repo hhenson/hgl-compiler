@@ -1321,7 +1321,7 @@ fn contextual_member(typer: &Typer<'_>, tail: &Expr) -> Option<SourceUse> {
 /// The expression written at a contextual tail's source location.
 pub(super) fn contextual_tail_use(typer: &Typer<'_>, tail: &Expr) -> Option<SourceUse> {
     let mut site = typer.site_at(tail.at)?;
-    let origin = typer.env.tree().store.origin(site);
+    let origin = typer.env.tree().origin(site);
     // CTRL-10, EXPR-2: a tail or positional payload can share its wrapper's span.
     if matches!(
         origin.form,

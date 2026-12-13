@@ -26,7 +26,7 @@ impl Program {
     /// Read a term without borrowing any of the typer's mutable results.
     pub(super) fn operand_use(&self, owner: OwnerId, used: Use) -> Written<'_> {
         Written {
-            store: &self.typing_tree().store,
+            store: &self.body_tree,
             owner,
             used,
         }
@@ -34,11 +34,7 @@ impl Program {
 
     /// A site such as a binder or an argument list may have no term.
     pub(super) fn at_site(&self, site: Site) -> Option<Written<'_>> {
-        let used = self
-            .typing_tree()
-            .store
-            .owner(site.owner)
-            .use_at(site.origin)?;
+        let used = self.body_tree.owner(site.owner).use_at(site.origin)?;
         Some(self.operand_use(site.owner, used))
     }
 }
@@ -103,6 +99,11 @@ impl<'a> Written<'a> {
         self.body().term(self.own().used.term)
     }
 
+    /// Whether a lexical fact belongs to this subtree, including its root.
+    pub(super) fn contains_term(self, key: crate::body::TermKey) -> bool {
+        self.store.contains_term(self.site(), key)
+    }
+
     /// The exact written occurrence including parentheses.
     pub(super) fn site(self) -> Site {
         Site {
@@ -128,6 +129,22 @@ impl<'a> Written<'a> {
     pub(super) fn text(self) -> &'a str {
         let file = &self.store.files[self.body().key.file as usize];
         file.spelling(self.owner, self.span())
+    }
+
+    /// UNIT-10: the identifier written by a bare, unqualified lexical
+    /// reference at this occurrence (neither grouped, qualified nor applied).
+    pub(super) fn bare_name(self) -> Option<&'a str> {
+        let own = self.own();
+        if own.used.at != self.body().term_site(own.used.term) {
+            return None;
+        }
+        let Term::Ref(NameKey::Lexical(path)) = self.body().term(own.used.term) else {
+            return None;
+        };
+        let [token] = path.as_slice() else {
+            return None;
+        };
+        token.is_identifier().then_some(token.text.as_ref())
     }
 
     /// The identifier written here, including a qualified reference.
@@ -296,5 +313,151 @@ impl Typer<'_> {
         self.flow.declared.get(at).copied().filter(|&local| {
             !self.is_capture(local) || (kind.capture_allowed() && !self.is_capability(local))
         })
+    }
+}
+
+/// Compare two operands by their lowered terms and lexical name paths,
+/// ignoring source spans, spacing and interior comments (GEN-3).
+pub(super) fn same_operand(left: Written<'_>, right: Written<'_>) -> bool {
+    if !left.store.origin(left.site()).is_written()
+        || !right.store.origin(right.site()).is_written()
+        || wrap_depth(left) != wrap_depth(right)
+    {
+        return false;
+    }
+    let left = left.own();
+    let right = right.own();
+    match (left.term(), right.term()) {
+        (Term::Atom(a), Term::Atom(b)) => a == b,
+        (Term::Ref(a), Term::Ref(b)) => same_name_key(a, b),
+        (
+            Term::Apply {
+                head: left_head,
+                inputs: left_inputs,
+            },
+            Term::Apply {
+                head: right_head,
+                inputs: right_inputs,
+            },
+        ) => {
+            same_head(left, left_head, right, right_head)
+                && left_inputs.len() == right_inputs.len()
+                && left_inputs.iter().zip(right_inputs).all(|(a, b)| {
+                    same_role(&a.role, &b.role)
+                        && a.mode == b.mode
+                        && same_operand(left.to(a.value), right.to(b.value))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Count transparent grouping wrappers so `(T)` does not equal `T`.
+fn wrap_depth(mut node: Written<'_>) -> usize {
+    let mut depth = 0;
+    loop {
+        let own = node.own();
+        match own.body().origin(own.used.at).wrapped {
+            Some(inner) if inner != own.used.at => {
+                depth += 1;
+                node = own.to(Use {
+                    term: own.used.term,
+                    at: inner,
+                });
+            }
+            _ => return depth,
+        }
+    }
+}
+
+fn same_name_key(left: &NameKey, right: &NameKey) -> bool {
+    match (left, right) {
+        (NameKey::Builtin(a), NameKey::Builtin(b)) => a == b,
+        (NameKey::Lexical(a), NameKey::Lexical(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(x, y)| x.is_qualifier() == y.is_qualifier() && x.text == y.text)
+        }
+        _ => false,
+    }
+}
+
+fn same_head(left: Written<'_>, a: &Head, right: Written<'_>, b: &Head) -> bool {
+    match (a, b) {
+        (Head::Callable(ca), Head::Callable(cb)) => same_operand(left.to(*ca), right.to(*cb)),
+        (Head::Identity(a), Head::Identity(b)) => a == b,
+        (Head::Primitive(a), Head::Primitive(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn same_role(left: &Role, right: &Role) -> bool {
+    match (left, right) {
+        (Role::Positional, Role::Positional)
+        | (Role::Spread, Role::Spread)
+        | (Role::Generic, Role::Generic)
+        | (Role::Binder, Role::Binder) => true,
+        (Role::Labelled(a), Role::Labelled(b))
+        | (Role::Configuration(a), Role::Configuration(b)) => a.text == b.text,
+        (Role::Param(a), Role::Param(b)) => {
+            a.as_ref().map(|token| &token.text) == b.as_ref().map(|token| &token.text)
+        }
+        (Role::Operand(a), Role::Operand(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Written, same_operand};
+    use crate::body::{OwnerId, Slot};
+
+    /// Rule 3 (#1647): `bare_name` reads `NameKey::Lexical`, excluding
+    /// qualified paths, grouped names, and specializations, and
+    /// `same_operand` compares lowered terms across interior comments.
+    #[test]
+    fn bare_name_and_same_operand_ignore_interior_comments() {
+        let store = crate::body::tests::store(concat!(
+            "module m\n",
+            "const fn f<A, B, ...Ps>(xs: ...{Ps}) -> i64\n",
+            "    requires a::Row in struct || a /* c */ :: /* c */ Row in abstract struct\n",
+            "        || Pair<A, B> in struct || Pair<A, /* c */ B> in abstract struct\n",
+            "        || Ps[0] in struct || Ps[/* c */ 0] in abstract struct\n",
+            "        || (A) in struct || A in abstract struct\n",
+            "    => 0\n",
+        ));
+        let owner = OwnerId(0);
+        let root = Written {
+            store: &store,
+            owner,
+            used: store.owner(owner).root(Slot::Requires).unwrap(),
+        };
+        let mut operands = Vec::new();
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if let Some(element) = node.operand(crate::body::terms::Operand::Element) {
+                operands.push(element);
+            } else {
+                for slot in [
+                    crate::body::terms::Operand::Right,
+                    crate::body::terms::Operand::Left,
+                ] {
+                    if let Some(child) = node.operand(slot) {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        assert_eq!(operands.len(), 8);
+        assert_eq!(operands[0].bare_name(), None);
+        assert_eq!(operands[2].bare_name(), None);
+        assert_eq!(operands[6].bare_name(), None);
+        assert_eq!(operands[7].bare_name(), Some("A"));
+        assert!(same_operand(operands[0], operands[1]));
+        assert!(same_operand(operands[2], operands[3]));
+        assert!(same_operand(operands[4], operands[5]));
+        assert!(!same_operand(operands[6], operands[7]));
+        assert!(!same_operand(operands[0], operands[2]));
     }
 }

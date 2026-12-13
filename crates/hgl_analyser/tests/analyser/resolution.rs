@@ -334,6 +334,206 @@ fn a_local_is_visible_after_its_declaration() {
     assert_eq!(checked.prelude_names("m"), NONE);
 }
 
+/// UNIT-6 and LEX-17: when a local's type closes with a glued `>=`,
+/// the initializer still resolves before the local is bound, matching
+/// the spaced `> =` spelling (#1481).
+#[test]
+fn a_local_with_glued_type_close_does_not_resolve_to_itself() {
+    let source = |close_assign: &str| {
+        format!(
+            concat!(
+                "module m\n",
+                "struct Box<T> {{ value: T }}\n",
+                "const fn self_init() -> list<i64> {{\n",
+                "    let xs: list<i64{close_assign}xs\n",
+                "    var ys: Box<i64{close_assign}ys\n",
+                "    let zs: list<list<i64>{close_assign}zs\n",
+                "    return xs\n",
+                "}}\n",
+                "fn temporal() {{\n",
+                "    state st: list<i64{close_assign}st\n",
+                "    cache ca: list<i64{close_assign}ca\n",
+                "    when {{ st = ca }}\n",
+                "}}\n",
+            ),
+            close_assign = close_assign,
+        )
+    };
+    let spaced = check(&[("m.hgl", &source("> = "))]);
+    let glued = common::check_broken(&[("m.hgl", &source(">="))]);
+    assert_eq!(glued.front_end_errors, 5);
+
+    let line_of = |at: &str| -> u32 {
+        at.split(':')
+            .nth(1)
+            .expect("file:line:col")
+            .parse()
+            .expect("line number")
+    };
+    let findings = |checked: &Checked| -> Vec<(u32, String, String, &'static str)> {
+        checked
+            .findings
+            .iter()
+            .map(|finding| {
+                (
+                    line_of(&finding.at),
+                    finding.primary.clone(),
+                    finding.code.clone(),
+                    finding.rule,
+                )
+            })
+            .collect()
+    };
+
+    // Glued `>=` produces the exact same analyser diagnostics as spaced `> =`,
+    // including every UNIT-6 use-before-declaration finding.
+    assert_eq!(findings(&glued), findings(&spaced));
+    assert_eq!(
+        findings(&glued),
+        [
+            (
+                4,
+                "xs".to_string(),
+                "name/name.used_before_declaration".to_string(),
+                "UNIT-6",
+            ),
+            (
+                5,
+                "ys".to_string(),
+                "name/name.used_before_declaration".to_string(),
+                "UNIT-6",
+            ),
+            (
+                6,
+                "zs".to_string(),
+                "name/name.used_before_declaration".to_string(),
+                "UNIT-6",
+            ),
+            (
+                10,
+                "st".to_string(),
+                "name/name.used_before_declaration".to_string(),
+                "UNIT-6",
+            ),
+            (
+                11,
+                "ca".to_string(),
+                "name/name.used_before_declaration".to_string(),
+                "UNIT-6",
+            ),
+        ]
+    );
+
+    // Neither spelling publishes a self-binding for any of the five RHS names;
+    // the published uses match line-for-line and target-for-target.
+    let resolved = |checked: &Checked| -> Vec<(u32, String, String)> {
+        let m = checked.program.module("m").expect("the module exists");
+        m.uses
+            .iter()
+            .map(|used| {
+                let line = checked
+                    .sources
+                    .file(used.at.file)
+                    .line_col(used.at.span.start)
+                    .line;
+                let what = match &used.binding {
+                    Binding::Local { kind, at } => {
+                        let decl = checked.sources.file(at.file).line_col(at.span.start).line;
+                        format!("{kind:?}@{decl}")
+                    }
+                    Binding::Declarations {
+                        module,
+                        declarations,
+                    } => {
+                        let m = &checked.program.modules[*module];
+                        let kinds: Vec<String> = declarations
+                            .iter()
+                            .map(|&index| m.declarations[index].kind.describe())
+                            .collect();
+                        format!("{} {}", m.path, kinds.join(" + "))
+                    }
+                };
+                (line, used.name.clone(), what)
+            })
+            .collect()
+    };
+    assert_eq!(resolved(&glued), resolved(&spaced));
+    assert_eq!(
+        resolved(&glued),
+        [
+            (2, "T".to_string(), "GenericParameter@2".to_string()),
+            (5, "Box".to_string(), "m struct".to_string()),
+            (7, "xs".to_string(), "Let@4".to_string()),
+            (12, "st".to_string(), "State@10".to_string()),
+            (12, "ca".to_string(), "Cache@11".to_string()),
+        ]
+    );
+
+    // Outer bindings, earlier locals, switch arms, and RHS typing also agree
+    // between the glued `>=` and spaced `> =` spellings.
+    let contexts = |close_assign: &str| {
+        format!(
+            concat!(
+                "module m\n",
+                "const outer: list<i64> = []\n",
+                "const fn outer_const() -> list<i64> {{\n",
+                "    let outer: list<i64{close_assign}outer\n",
+                "    return outer\n",
+                "}}\n",
+                "const fn param_shadow(xs: list<i64>) -> list<i64> {{\n",
+                "    let xs: list<i64{close_assign}xs\n",
+                "    return xs\n",
+                "}}\n",
+                "const fn earlier_and_mismatch(flag: i64) -> list<i64> {{\n",
+                "    let seed: list<i64> = []\n",
+                "    let ok: list<i64{close_assign}seed\n",
+                "    let wrong: list<i64{close_assign}1\n",
+                "    switch flag {{\n",
+                "        case 1:\n",
+                "            let armed: list<i64{close_assign}armed\n",
+                "    }}\n",
+                "    return ok\n",
+                "}}\n",
+            ),
+            close_assign = close_assign,
+        )
+    };
+    let spaced_ctx = check(&[("m.hgl", &contexts("> = "))]);
+    let glued_ctx = common::check_broken(&[("m.hgl", &contexts(">="))]);
+    assert_eq!(glued_ctx.front_end_errors, 5);
+    assert_eq!(findings(&glued_ctx), findings(&spaced_ctx));
+    assert_eq!(resolved(&glued_ctx), resolved(&spaced_ctx));
+
+    // Unclosed outer angle bracket with an inner glued `>=` still keeps its
+    // initializer before binding `xs`.
+    let nested_unclosed = common::check_broken(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn f() -> list<list<i64>> {\n",
+            "    let xs: list<list<i64>=xs\n",
+            "    return xs\n",
+            "}\n",
+        ),
+    )]);
+    assert!(
+        findings(&nested_unclosed)
+            .iter()
+            .any(|(line, primary, code, rule)| {
+                *line == 3
+                    && primary == "xs"
+                    && code == "name/name.used_before_declaration"
+                    && *rule == "UNIT-6"
+            }),
+        "expected UNIT-6 on line 3:\n{}",
+        nested_unclosed.report
+    );
+    assert_eq!(
+        resolved(&nested_unclosed),
+        [(4, "xs".to_string(), "Let@3".to_string())]
+    );
+}
+
 /// UNIT-7: "Resolve defaults in the declaration's enclosing binding
 /// closure with its generic environment, excluding the callable's formal
 /// arguments and the struct's instance fields."

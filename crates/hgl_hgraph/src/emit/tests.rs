@@ -41,7 +41,7 @@ use super::forms::Family;
 use super::graphs::WIRING;
 use super::lifecycle::config_held;
 use super::lifting::Given;
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::{Context, Kind, Placed};
 use super::statements::{Scope, statement_at};
 use super::values::INDENT;
@@ -170,7 +170,7 @@ impl Emitter<'_> {
         // eval's entries, and in an integration test that injects
         // `run_config` the injected configuration's for the fields they
         // do not name. An integration test's `run` gives its mode.
-        let inherited = inherited.map(|local| identifier(&scope.body.locals[local].name));
+        let inherited = inherited.map(|local| scope.local(local));
         let configured_run = !config.is_empty() || inherited.is_some();
         let mut bounds = if configured_run {
             self.run_bounds(scope, config, inherited.as_deref())
@@ -190,7 +190,11 @@ impl Emitter<'_> {
         // What a lifted target is given (`lifting`): the replays, and the
         // configuration held.
         let mut replayed: Vec<Given> = Vec::new();
-        let mut context = Context::new(Kind::Entry, scope.body.locals.len());
+        let mut context = Context::new(
+            Kind::Entry,
+            scope.body.locals.len(),
+            scope.local_names.clone(),
+        );
         for (position, argument) in runtime_arguments(arguments) {
             if !matches!(argument.value.ty, Type::Trace { .. }) {
                 // A `const` parameter's configuration, held as a value; a
@@ -549,7 +553,7 @@ impl Family for Tests {
             && let Some(declared) = scope.body.locals.get(*local)
             && matches!(declared.ty, Type::Trace { .. })
         {
-            let name = identifier(&declared.name);
+            let name = scope.local(*local);
             let written = emitter.expression(scope, value);
             text.push_str(&format!(
                 "{}[[maybe_unused]] const auto {name} = {written};\n",

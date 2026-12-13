@@ -325,7 +325,7 @@ impl<'a> Typer<'a> {
         };
         let declared = &self.env.program.modules[*module].declarations[*declaration];
         let owner = declared.typing_owner();
-        let descriptor = &self.env.tree().store.owner(owner).declaration;
+        let descriptor = &self.env.tree().owner(owner).declaration;
         declared.kind == DeclarationKind::Struct
             && descriptor.abstract_struct
             && whole(decided)

@@ -134,12 +134,10 @@ impl<'a> Typer<'a> {
             ));
         }
         self.expressing -= 1;
-        if self
-            .env
-            .inputs
-            .unsettled_results
-            .is_some_and(|calls| calls.contains(&value.at))
-        {
+        if self.env.inputs.unsettled_results.is_some_and(|calls| {
+            self.site_at(value.at)
+                .is_some_and(|site| calls.contains(&site))
+        }) {
             value.ty = Type::Unknown;
         }
         match expected {
@@ -640,7 +638,6 @@ impl<'a> Typer<'a> {
                     && self
                         .env
                         .tree()
-                        .store
                         .owner(declared.typing_owner())
                         .declaration
                         .generic_list
@@ -662,7 +659,6 @@ impl<'a> Typer<'a> {
             let applied = self
                 .env
                 .tree()
-                .store
                 .owner(declared.typing_owner())
                 .declaration
                 .generic_list
@@ -1140,7 +1136,6 @@ impl<'a> Typer<'a> {
             if let Some(name) = &self
                 .env
                 .tree()
-                .store
                 .owner(declared.typing_owner())
                 .declaration
                 .name

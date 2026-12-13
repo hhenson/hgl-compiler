@@ -11,58 +11,54 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::body::{BodyStore, Slot, Term, terms::Literal, walk};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
-use hgl_parser::HasSpan;
-use hgl_parser::ast::AstNode;
 
-use crate::program::{Module, Program};
+use crate::program::{ErrorCode, Module, Program};
 use crate::{codes, error};
-
-/// A code a module's block declares, and where it is written.
-type Declared = (String, Location);
 
 /// Fills in [`Module::error_codes`] and the accepted codes of every
 /// module, and rejects what ERR-16 rejects.
 pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
     // Each module's own registry first, so that a module's check against
     // what it imports does not depend on the order of the modules.
-    let own: Vec<Vec<Declared>> = program
+    let own: Vec<Vec<ErrorCode>> = program
         .modules
         .iter()
-        .map(|module| registry(module, diagnostics))
+        .map(|module| registry(module, &program.body_tree, diagnostics))
         .collect();
     for index in 0..program.modules.len() {
         let reachable = imported(&program.modules, index);
         // The module that declares each code the module's imports do.
         let mut inherited: HashMap<&str, usize> = HashMap::new();
         for &other in &reachable {
-            for (code, _) in &own[other] {
-                inherited.entry(code).or_insert(other);
+            for entry in &own[other] {
+                inherited.entry(entry.code.as_str()).or_insert(other);
             }
         }
         let mut accepted: HashSet<String> =
             inherited.keys().map(|code| (*code).to_string()).collect();
-        for (code, at) in &own[index] {
+        for entry in &own[index] {
             // ERR-16: "a code that a module it imports, directly or
             // through their imports, declares". The code is accepted all
             // the same: the import gives it.
-            if let Some(&from) = inherited.get(code.as_str()) {
+            if let Some(&from) = inherited.get(entry.code.as_str()) {
                 diagnostics.emit(error(
                     Category::Name,
                     codes::ERROR_CODE_DUPLICATE,
-                    *at,
+                    entry.at,
                     format!(
-                        "`{code}` is declared by `{}`, which this module imports",
-                        program.modules[from].path
+                        "`{}` is declared by `{}`, which this module imports",
+                        entry.code, program.modules[from].path
                     ),
                     "ERR-16",
                 ));
             }
-            accepted.insert(code.clone());
+            accepted.insert(entry.code.clone());
         }
         let module = &mut program.modules[index];
-        module.error_codes = own[index].iter().map(|(code, _)| code.clone()).collect();
+        module.error_codes = own[index].clone();
         module.accepted_codes = accepted;
     }
 }
@@ -70,10 +66,16 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
 /// The codes of the module's first block, each once, in order. Rejects a
 /// second block, a code written twice and a code of the catalogue's
 /// execution codes; what is rejected is left out.
-fn registry(module: &Module, diagnostics: &mut Diagnostics) -> Vec<Declared> {
-    let mut declared: Vec<Declared> = Vec::new();
-    for (position, (file, block)) in module.error_blocks.iter().enumerate() {
-        let file = module.files[*file].file;
+fn registry(module: &Module, store: &BodyStore, diagnostics: &mut Diagnostics) -> Vec<ErrorCode> {
+    let mut declared: Vec<ErrorCode> = Vec::new();
+    for (position, (&(file_index, _), &owner)) in module
+        .error_blocks
+        .iter()
+        .zip(&module.error_block_owners)
+        .enumerate()
+    {
+        let body = store.owner(owner);
+        let file = store.files[body.key.file as usize].file;
         if position > 0 {
             // ERR-16: "A module has one block: a second, in the same file
             // or in another of its files, rejects": the later block, and
@@ -81,24 +83,43 @@ fn registry(module: &Module, diagnostics: &mut Diagnostics) -> Vec<Declared> {
             diagnostics.emit(error(
                 Category::Name,
                 codes::ERROR_CODE_DUPLICATE,
-                Location::new(file, block.syntax_node().syntax().span()),
+                Location::new(file, body.origin(body.at).span),
                 "a module declares its error codes in one `errors` block".to_string(),
                 "ERR-16",
             ));
             continue;
         }
-        for token in block.syntax_node().codes() {
-            // A literal the lexer could not read is reported there.
-            let Ok(code) = decode_string(token.text()) else {
+        for &(slot, used) in &body.roots {
+            if !matches!(slot, Slot::ErrorCode(_)) {
+                continue;
+            }
+            let used = walk::own(body, used);
+            let Term::Atom(Literal::String(raw)) = body.term(used.term) else {
                 continue;
             };
-            let at = Location::new(file, token.span());
-            let why = if declared.iter().any(|(earlier, _)| *earlier == code) {
+            // A literal the lexer could not read is reported there.
+            let Ok(code) = decode_string(raw) else {
+                continue;
+            };
+            // Point at the string literal token itself, not any attached
+            // documentation comment that starts the `ErrorCode` node.
+            let origin = body.origin(used.at);
+            let span = origin
+                .tokens
+                .iter()
+                .find(|(_, token)| token.is_string())
+                .map_or(origin.span, |(_, token)| token.span);
+            let at = Location::new(file, span);
+            let why = if declared.iter().any(|earlier| earlier.code == code) {
                 "is written twice in the block"
             } else if hgl_diagnostics::catalogue::is_execution(&code) {
                 "is an execution code of the catalogue"
             } else {
-                declared.push((code, at));
+                declared.push(ErrorCode {
+                    code,
+                    file: file_index,
+                    at,
+                });
                 continue;
             };
             diagnostics.emit(error(

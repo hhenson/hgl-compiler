@@ -80,7 +80,7 @@ impl<'a> Typer<'a> {
     /// domain named by its clause, allowing the usual EXPR-5 widening.
     pub(super) fn property_identities(mut self) {
         let owner = self.env.declaration.typing_owner();
-        let body = self.env.tree().store.owner(owner);
+        let body = self.env.tree().owner(owner);
         for clause in &body.declaration.properties {
             for index in clause.members.clone() {
                 let property = &body.declaration.members[index as usize];
@@ -130,7 +130,7 @@ impl<'a> Typer<'a> {
     /// The typer is made with no parameter, so none is in scope.
     pub(super) fn constant(mut self, expected: &Type) -> Option<DefaultExpr> {
         let owner = self.env.declaration.typing_owner();
-        let value = self.env.tree().store.owner(owner).root(Slot::Value)?;
+        let value = self.env.tree().owner(owner).root(Slot::Value)?;
         // UNIT-13: an unfinished declaration can have only an insertion site.
         let written = self
             .env
@@ -862,7 +862,7 @@ pub(crate) fn reread_parameter_default(
     let branches = if type_packs.is_empty() {
         Vec::new()
     } else {
-        super::pack_key_branches(&program.typing_tree().store, initialized.body())
+        super::pack_key_branches(&program.body_tree, initialized.owner)
     };
     let projected = tables::project_instance(
         program,
@@ -873,12 +873,11 @@ pub(crate) fn reread_parameter_default(
         &branches,
         project,
     );
-    let (bindings, written, calls) = projected.tables();
+    let (written, calls) = projected.tables();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {
-        bindings,
-        written: &written,
-        calls: &calls,
+        annotations: &written,
+        applications: &calls,
         selecting: &selecting,
     };
     let env = super::Env {
@@ -1128,7 +1127,7 @@ pub(super) fn generic_default<'p>(
     generic: &GenericParameter,
 ) -> Option<Written<'p>> {
     let owner = declaration.typing_owner();
-    let body = program.typing_tree().store.owner(owner);
+    let body = program.body_tree.owner(owner);
     let used = crate::signatures::generic_default(body, generic)?;
     Some(program.operand_use(owner, used))
 }
@@ -1140,7 +1139,7 @@ pub(super) fn default_at<'p>(
     parameter: &Parameter,
 ) -> Option<Written<'p>> {
     let owner = declaration.typing_owner();
-    let body = program.typing_tree().store.owner(owner);
+    let body = program.body_tree.owner(owner);
     let binder = body
         .declaration
         .configuration
@@ -1163,7 +1162,7 @@ fn field_initializer<'p>(
     field: &crate::types::Field,
 ) -> Option<Written<'p>> {
     let owner = declaration.typing_owner();
-    let body = program.typing_tree().store.owner(owner);
+    let body = program.body_tree.owner(owner);
     let member = body.declaration.members.iter().find(|member| {
         member
             .name

@@ -38,12 +38,13 @@ pub(crate) fn defer_pack_branch_reports(
         .map(|report| report.primary.file)
         .collect();
     let mut branches = HashMap::<_, Vec<_>>::new();
-    let store = &program.typing_tree().store;
+    let store = &program.body_tree;
     for file in store.files.iter().filter(|file| files.contains(&file.file)) {
         let found: Vec<_> = file
             .items
             .iter()
-            .flat_map(|&owner| super::pack_key_branches(store, store.owner(owner)))
+            .flat_map(|&owner| super::pack_key_branches(store, owner))
+            .map(|branch| store.origin(branch).span)
             .collect();
         if !found.is_empty() {
             branches.insert(file.file, found);
@@ -1913,21 +1914,21 @@ mod tests {
     /// value. Only the latter is subject to the pack value check.
     #[test]
     fn pack_entry_references_keep_their_input_mode() {
-        use crate::body::{OwnerId, Slot, Term};
+        use crate::body::{OwnerId, Slot};
 
-        let (_, tree) = crate::body::tests::built(
+        let tree = crate::body::tests::store(
             "module m\nconst fn f<...Ts>(xs: ...Ts) -> i64 =>\n\
              pick(...{for k in arg_keys(Ts): { let a: Ts = Ts\n a }})\n",
         );
         let owner = OwnerId(0);
         let root = super::SourceUse {
             owner,
-            used: tree.store.owner(owner).root(Slot::Body).unwrap(),
-            store: tree.store,
+            used: tree.owner(owner).root(Slot::Body).unwrap(),
+            store: tree,
         };
         let modes: Vec<_> = root
             .operations()
-            .filter(|node| matches!(node.term(), Term::Ref(_)) && node.text() == "Ts")
+            .filter(|node| node.bare_name() == Some("Ts"))
             .map(|node| node.type_input())
             .collect();
         assert_eq!(modes, [false, true, false]);

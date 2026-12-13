@@ -37,6 +37,10 @@ use crate::program::{Module, Program};
 const WIDTH: usize = 100;
 /// The spaces each nesting level adds.
 const INDENT: usize = 2;
+/// The deepest indentation [`layout`] breaks brackets at; past this,
+/// payloads stay on one line so deeply nested types do not grow output
+/// quadratically.
+const MAX_INDENT: usize = 512;
 
 /// The typed bodies of `program`, as deterministic text for `diff -u`.
 #[doc(hidden)]
@@ -375,7 +379,9 @@ fn replace_numbers(text: &str, parts: &[&str], write: impl Fn(&[&str]) -> String
 /// brackets, item per line, where it is wider than [`WIDTH`].
 fn layout(out: &mut String, indent: usize, text: &str) {
     out.extend(std::iter::repeat_n(' ', indent));
-    let Some((open, close)) = outer_group(text).filter(|_| indent + text.len() > WIDTH) else {
+    let Some((open, close)) =
+        outer_group(text).filter(|_| indent < MAX_INDENT && indent + text.len() > WIDTH)
+    else {
         out.push_str(text);
         return;
     };
@@ -475,5 +481,14 @@ mod tests {
             out,
             format!("A {{\n  x: \"{}, (\",\n  y: [1, 2],\n}}", "q".repeat(100))
         );
+    }
+
+    #[test]
+    fn deeply_nested_brackets_stop_indenting_at_max_indent() {
+        let depth = 400;
+        let text = format!("{}i64{}", "List(".repeat(depth), ")".repeat(depth));
+        let mut out = String::new();
+        layout(&mut out, 0, &text);
+        assert!(out.len() < 150_000, "unexpected layout size: {}", out.len());
     }
 }

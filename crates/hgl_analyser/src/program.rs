@@ -7,8 +7,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use hgl_diagnostics::{Diagnostic, Location};
-use hgl_parser::ast::{AstNode, SourceFile};
-use hgl_parser::{HasSpan, SyntaxNode};
 use hgl_source::{FileId, Span};
 
 use crate::body::{OwnerId, ParseHandle, TermKey};
@@ -63,17 +61,15 @@ pub struct Program {
     /// The fixed store inputs of the callable instance currently checked.
     pub(crate) store_input_contexts:
         std::cell::RefCell<Vec<crate::const_inputs::StoreInputContext>>,
-    /// Lexical parameter provenance shared by source and target store checks.
-    pub(crate) store_input_bindings: std::sync::OnceLock<HashMap<(FileId, u32), Location>>,
     /// Bodies that read a generic value to fix a run-store key.
     pub(crate) generic_store_bodies: HashSet<(usize, usize)>,
     /// Lexical lookup ranges reused across concrete checks of one body.
     pub(crate) instance_sites: Vec<crate::values::InstanceSites>,
     /// Concrete selected calls already examined for an ordinary const slot.
     pub(crate) selected_const_demands: crate::const_inputs::SelectedDemands,
-    /// Formerly unread module format operands and their original
-    /// `(graph, value_code)` contexts, retried once typed helpers exist.
-    pub(crate) unplanned_module_patterns: std::cell::RefCell<HashMap<Location, (bool, bool)>>,
+    /// FMT-3: original owner and modes of pending HIR format operands.
+    pub(crate) unplanned_module_patterns:
+        std::cell::RefCell<HashMap<Location, (OwnerId, bool, bool)>>,
     /// Source diagnostics for a branch selected only by a pack key (CTRL-16).
     pub(crate) pack_branch_reports: HashMap<Location, Vec<Diagnostic>>,
     /// The instances of generic declarations, each made once by its key
@@ -83,11 +79,8 @@ pub struct Program {
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted ([`Program::obligations`]).
     pub(crate) deferred_uses: std::cell::RefCell<crate::obligations::Deferred>,
-    /// The body tree of the files analysed and its bridge to their
-    /// syntax (#1254), from assembly on; `None` for a program not made
-    /// by analysis. Typing reads its site index during analysis and when
-    /// a target requests another instance afterwards.
-    pub(crate) body_tree: Option<std::rc::Rc<crate::body::Built>>,
+    /// Frozen owner bodies, shared with post-analysis instance reads (GEN-2).
+    pub(crate) body_tree: Arc<crate::body::BodyStore>,
 }
 
 impl Program {
@@ -187,12 +180,16 @@ impl Program {
 
     /// The position of the module with this path in [`Program::modules`].
     pub fn module_index(&self, path: &str) -> Option<usize> {
-        // The modules are in path order, so a binary search finds one.
-        // `.ok()` turns "found at index" into `Some(index)` and "not
-        // found" into `None`.
+        // The modules are in path order, and `partition_point` returns
+        // the first module with `path` when a colliding rejection owner
+        // follows a surviving unit of the same path (TST-20).
+        let index = self
+            .modules
+            .partition_point(|module| module.path.as_str() < path);
         self.modules
-            .binary_search_by(|module| module.path.as_str().cmp(path))
-            .ok()
+            .get(index)
+            .is_some_and(|module| module.path == path)
+            .then_some(index)
     }
 
     /// The type of each field the struct `ty` has, in the struct's
@@ -294,6 +291,9 @@ pub struct Module {
     /// constraints that resolved, with what it resolved to (UNIT-10), in
     /// file order and then source order.
     pub uses: Vec<NameUse>,
+    /// UNIT-10: owner and reference in publication order. A recovered pack
+    /// name can have a token without a reference term (GEN-17).
+    pub(crate) references: Vec<(OwnerId, Option<crate::body::TermId>)>,
     /// GEN-14 and TYPE-5: saved ordinary-name lookup errors for a contextual
     /// Type argument or braced field. Only the value interpretation emits them.
     pub(crate) contextual_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
@@ -311,7 +311,7 @@ pub struct Module {
     pub decisions: Vec<Decision>,
     /// What each resolved reference is bound to (UNIT-10), by the key of
     /// its `Ref` term in the body store: the published form of
-    /// [`Module::uses`] that converted readers key by (#1254).
+    /// [`Module::uses`] that readers key by (#1254).
     pub(crate) bindings: HashMap<TermKey, Binding>,
     /// Statement loop locations that the resolver classified as GEN-17 pack loops.
     pub(crate) pack_key_loops: HashSet<Location>,
@@ -330,6 +330,12 @@ pub struct Module {
     /// order and then source order. A type inside another is part of
     /// that one and not listed again.
     pub written: Vec<WrittenType>,
+    /// The owner and term of each annotation in publication order.
+    pub(crate) annotation_keys: Vec<TermKey>,
+    /// First publication of a written type, including cold queries (TYPE-18).
+    pub(crate) annotation_slots: HashMap<TermKey, usize>,
+    /// GEN-8: the owner and term of each explicit application.
+    pub(crate) application_keys: Vec<TermKey>,
     /// Delta operands retained before normalization, so TYPE-16/18 can
     /// check their resolved storage after struct fields have been read.
     pub(crate) delta_inputs: Vec<DeltaInput>,
@@ -337,7 +343,7 @@ pub struct Module {
     /// after struct fields have resolved.
     pub(crate) key_type_inputs: Vec<KeyTypeInput>,
     /// Written generic struct applications checked for unstable keys (TYPE-1).
-    pub(crate) struct_applications: Vec<WrittenType>,
+    pub(crate) struct_applications: Vec<(crate::body::TermKey, WrittenType)>,
     /// `instantiate` requests checked for unstable keys (TYPE-1).
     pub(crate) instantiation_checks: Vec<InstantiationCheck>,
     /// Concrete callable and operator-candidate instances requested by
@@ -401,13 +407,13 @@ pub struct Module {
     pub(crate) instantiation_owners: Vec<OwnerId>,
     /// The module's `errors` blocks, each with the position of its file
     /// in `files`, in file and source order (ERR-16).
-    pub(crate) error_blocks: Vec<(usize, ParseHandle<hgl_parser::ast::ErrorCodesDecl>)>,
+    pub(crate) error_blocks: Vec<(usize, ParseHandle)>,
     /// The owner of each of `error_blocks`, in the same order (#1254).
     pub(crate) error_block_owners: Vec<OwnerId>,
     /// The codes the module's own `errors` block declares: the first
     /// block's, less each code the block writes twice or the catalogue
     /// already has as an execution code (ERR-16).
-    pub error_codes: Vec<String>,
+    pub error_codes: Vec<ErrorCode>,
     /// The codes the module accepts besides the catalogue's execution
     /// codes: its own and those of every module it imports, directly or
     /// through their imports (ERR-16). Ask [`Module::accepts_code`].
@@ -482,9 +488,7 @@ impl Module {
         if !self.application {
             return None;
         }
-        let file = self.files.first()?;
-        let path = file.syntax.syntax_node().application_decl()?.path()?;
-        Some(Location::new(file.file, path.syntax().span()))
+        Some(self.files.first()?.path_at)
     }
 }
 
@@ -498,8 +502,10 @@ pub struct ModuleFile {
     /// The names its `use` lines bind. They bind in this file only
     /// (UNIT-2).
     pub imports: Vec<Import>,
+    /// The module or application path from the file header (UNIT-14).
+    pub(crate) path_at: Location,
     /// The file's syntax tree.
-    pub(crate) syntax: ParseHandle<SourceFile>,
+    pub(crate) syntax: ParseHandle,
     /// The position of the file's header in the body store
     /// (`crate::body::BodyStore::files`).
     pub(crate) header: usize,
@@ -731,6 +737,8 @@ pub struct Declaration {
     pub test_owner: Option<usize>,
     /// The position of its file in [`Module::files`].
     pub file: usize,
+    /// The whole written range, recorded before analysis.
+    pub(crate) span: Span,
     /// The declaration's syntax tree.
     pub(crate) syntax: ParseHandle,
     /// The declaration's owner in the body store (#1254), whose site
@@ -744,14 +752,14 @@ pub struct Declaration {
 impl Declaration {
     /// The byte span the whole declaration covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.syntax_node().span()
+        self.span
     }
 
     /// An implementation inherits the public operator's configuration defaults
     /// (GEN-6). Only their defining declaration owns the open generic calls.
     pub fn declares_default(&self, default: &DefaultExpr) -> bool {
         let at = default.value.at;
-        let span = self.syntax.syntax_node().span();
+        let span = self.span;
         at.file == self.at.file && span.start <= at.span.start && at.span.end <= span.end
     }
 
@@ -769,7 +777,7 @@ impl Declaration {
         name: &str,
         at: Location,
         file: usize,
-        syntax: &ParseHandle,
+        span: Span,
         owner: Option<OwnerId>,
         test_only: bool,
     ) -> Declaration {
@@ -781,7 +789,8 @@ impl Declaration {
             test_only,
             test_owner: None,
             file,
-            syntax: syntax.clone(),
+            span,
+            syntax: ParseHandle::default(),
             owner,
         }
     }
@@ -807,6 +816,8 @@ pub struct Test {
     pub at: Location,
     /// The position of its file in [`Module::files`].
     pub file: usize,
+    /// The whole written range, recorded before analysis.
+    pub(crate) span: Span,
     /// The test's syntax tree.
     pub(crate) syntax: ParseHandle,
     /// The test's owner in the body store (#1254).
@@ -818,7 +829,7 @@ pub struct Test {
 impl Test {
     /// The byte span the whole test covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.syntax_node().span()
+        self.span
     }
 }
 
@@ -830,6 +841,8 @@ pub struct StoreStatement {
     pub at: Location,
     /// The position of its file in [`Module::files`].
     pub file: usize,
+    /// The whole written range, recorded before analysis.
+    pub(crate) span: Span,
     /// The statement's syntax tree: a `StoreStmt`.
     pub(crate) syntax: ParseHandle,
     /// The statement's owner in the body store (#1254).
@@ -839,12 +852,7 @@ pub struct StoreStatement {
 impl StoreStatement {
     /// The byte span the statement covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.syntax_node().span()
-    }
-
-    /// The statement's syntax tree, exposed for CLI configuration replacement.
-    pub fn syntax_node(&self) -> &SyntaxNode {
-        self.syntax.syntax_node()
+        self.span
     }
 }
 
@@ -855,6 +863,8 @@ pub struct RunStatement {
     pub at: Location,
     /// The position of its file in [`Module::files`].
     pub file: usize,
+    /// The whole written range, recorded before analysis.
+    pub(crate) span: Span,
     /// The statement's syntax tree: a `RunStmt`.
     pub(crate) syntax: ParseHandle,
     /// The statement's owner in the body store (#1254).
@@ -864,8 +874,19 @@ pub struct RunStatement {
 impl RunStatement {
     /// The byte span the statement covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.syntax_node().span()
+        self.span
     }
+}
+
+/// One error code declared in a module's `errors` block (ERR-16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorCode {
+    /// The code string the literal gives.
+    pub code: String,
+    /// Its position in the module's `files` (its part).
+    pub file: usize,
+    /// Where the code literal is written.
+    pub at: Location,
 }
 
 /// One use of a name, and what it is bound to.
