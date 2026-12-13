@@ -10,7 +10,9 @@ use hgl_diagnostics::Location;
 use serde::Serialize;
 
 use crate::markdown::{Markup, Renderers, escaped, render, render_heading};
-use crate::model::{Declaration, Documentation, Interface, Model, Module, Section, Source};
+use crate::model::{
+    Declaration, Documentation, ErrorCode, Interface, Model, Module, Section, Source,
+};
 use crate::{LinkContext, links, signatures};
 
 /// The browser builds and notices from the exact npm releases in
@@ -308,7 +310,7 @@ impl<'a> Site<'a> {
                 .or_default()
                 .push(declaration);
         }
-        if !kinds.is_empty() || !contributions.is_empty() {
+        if !kinds.is_empty() || !module.error_codes.is_empty() || !contributions.is_empty() {
             output
                 .html
                 .push_str("<nav class=\"contents\" aria-label=\"Module contents\">\n");
@@ -318,6 +320,21 @@ impl<'a> Site<'a> {
                 writeln!(output.html, "<li>{}<ul>", escaped(kind)).unwrap();
                 for declaration in declarations {
                     self.contents_entry(&mut output, declaration, page_name, declaration.name);
+                }
+                output.html.push_str("</ul></li>\n");
+            }
+            if !module.error_codes.is_empty() {
+                output.html.push_str("<li>Error codes<ul>\n");
+                for entry in &module.error_codes {
+                    let anchor = error_code_anchor(entry.code);
+                    let label = error_code_label(entry.code);
+                    writeln!(
+                        output.html,
+                        "<li><a href=\"#{}\"><code>{}</code></a></li>",
+                        escaped(&anchor),
+                        escaped(&label),
+                    )
+                    .unwrap();
                 }
                 output.html.push_str("</ul></li>\n");
             }
@@ -341,6 +358,12 @@ impl<'a> Site<'a> {
             output.heading(2, kind);
             for declaration in declarations {
                 self.declaration(&mut output, declaration, page_name, 3);
+            }
+        }
+        if !module.error_codes.is_empty() {
+            output.heading(2, "Error codes");
+            for entry in &module.error_codes {
+                self.error_code(&mut output, entry, page_name);
             }
         }
         if !contributions.is_empty() {
@@ -386,6 +409,24 @@ impl<'a> Site<'a> {
         signatures::render(&declaration.signature, |name| {
             self.link(&declaration.source, page, name)
         })
+    }
+
+    fn error_code(&self, output: &mut Markup, entry: &ErrorCode<'_>, page: &str) {
+        let anchor = error_code_anchor(entry.code);
+        let label = error_code_label(entry.code);
+        writeln!(output.html, "<article id=\"{}\">", escaped(&anchor)).unwrap();
+        writeln!(output.html, "<h3><code>{}</code></h3>", escaped(&label)).unwrap();
+        writeln!(
+            output.html,
+            "<p class=\"source\">{}:{}</p>",
+            escaped(&entry.source.file),
+            entry.source.line,
+        )
+        .unwrap();
+        if let Some(comment) = &entry.documentation {
+            self.documentation(output, comment, &entry.source, page, 3, None);
+        }
+        output.html.push_str("</article>\n");
     }
 
     fn declaration(
@@ -533,6 +574,52 @@ impl<'a> Site<'a> {
     }
 }
 
+/// Encodes a module error code into a unique, safe HTML fragment id
+/// distinct from declaration anchors (`decl-`).
+fn error_code_anchor(code: &str) -> String {
+    let mut anchor = String::from("error-");
+    for byte in code.bytes() {
+        if matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_') {
+            anchor.push(char::from(byte));
+        } else {
+            write!(anchor, "~{byte:02x}").unwrap();
+        }
+    }
+    anchor
+}
+
+/// Formats a module error code as an unambiguous, visible HGL string literal
+/// (LEX-24) so empty codes and whitespace differences survive HTML collapsing.
+fn error_code_label(code: &str) -> String {
+    let mut out = String::with_capacity(code.len() + 2);
+    out.push('"');
+    let mut previous_space = false;
+    let mut chars = code.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let next_space = chars.peek() == Some(&' ');
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            // HTML collapses consecutive ASCII spaces and trims edge spaces;
+            // keep a single interior space readable and escape runs or edge
+            // spaces using LEX-24 Unicode escapes.
+            ' ' if previous_space || out.len() == 1 || chars.peek().is_none() || next_space => {
+                out.push_str("\\u{20}");
+            }
+            c if c.is_control() || (c.is_whitespace() && c != ' ') => {
+                write!(out, "\\u{{{:x}}}", u32::from(c)).unwrap();
+            }
+            c => out.push(c),
+        }
+        previous_space = ch == ' ';
+    }
+    out.push('"');
+    out
+}
+
 fn group(kind: &str) -> &'static str {
     match kind {
         "constant" => "Constants",
@@ -663,4 +750,47 @@ fn table<'a>(
         output.html.push_str("</td></tr>\n");
     }
     output.html.push_str("</tbody></table>\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_lexer::literal::decode_string;
+
+    use super::{error_code_anchor, error_code_label};
+
+    fn collapse_html_whitespace(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn error_code_labels_are_visible_unambiguous_and_round_trip() {
+        let cases = [
+            ("", "\"\""),
+            ("order.lot", "\"order.lot\""),
+            ("a b", "\"a b\""),
+            ("a  b", "\"a\\u{20}\\u{20}b\""),
+            ("a\tb", "\"a\\tb\""),
+            ("a\0b", "\"a\\u{0}b\""),
+            (" a", "\"\\u{20}a\""),
+            ("a ", "\"a\\u{20}\""),
+            (" ", "\"\\u{20}\""),
+            ("a\\u{20}b", "\"a\\\\u{20}b\""),
+            ("a\u{a0}b", "\"a\\u{a0}b\""),
+        ];
+        let mut collapsed = std::collections::HashSet::new();
+        let mut anchors = std::collections::HashSet::new();
+        for (raw, expected) in cases {
+            let label = error_code_label(raw);
+            assert_eq!(label, expected, "raw={raw:?}");
+            assert_eq!(decode_string(&label).unwrap(), raw);
+            assert!(
+                collapsed.insert(collapse_html_whitespace(&label)),
+                "collapsed label collision for {raw:?}: {label}"
+            );
+            assert!(
+                anchors.insert(error_code_anchor(raw)),
+                "anchor collision for {raw:?}"
+            );
+        }
+    }
 }

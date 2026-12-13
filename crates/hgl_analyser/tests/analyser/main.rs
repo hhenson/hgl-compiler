@@ -46,6 +46,7 @@ mod graphs;
 mod instance_literals;
 mod instances;
 mod interfaces;
+mod name_comparisons;
 mod native_implementation_phases;
 mod nodes;
 mod obligations;

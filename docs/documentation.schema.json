@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "HGL API documentation model version 1",
+  "title": "HGL API documentation model version 2",
   "type": "object",
   "required": ["schemaVersion", "modules"],
   "additionalProperties": false,
   "properties": {
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "const": 2 },
     "modules": { "type": "array", "items": { "$ref": "#/$defs/module" } }
   },
   "$defs": {
@@ -18,7 +18,18 @@
         "name": { "type": "string" },
         "application": { "type": "boolean" },
         "parts": { "type": "array", "items": { "$ref": "#/$defs/part" } },
+        "errorCodes": { "type": "array", "items": { "$ref": "#/$defs/errorCode" } },
         "declarations": { "type": "array", "items": { "$ref": "#/$defs/declaration" } }
+      }
+    },
+    "errorCode": {
+      "type": "object",
+      "required": ["code", "source", "documentation"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string" },
+        "source": { "$ref": "#/$defs/source" },
+        "documentation": { "$ref": "#/$defs/optionalDocumentation" }
       }
     },
     "part": {
