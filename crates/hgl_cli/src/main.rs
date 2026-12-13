@@ -753,7 +753,9 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
         hgl_analyser::analyse(&parsed, &mut diagnostics)
     };
     print!("{}", hgl_analyser::dump_typed_bodies(&program));
-    print!("{}", concrete_instances(&program));
+    if !diagnostics.has_errors() {
+        print!("{}", concrete_instances(&program));
+    }
     report(&sources, diagnostics)
 }
 

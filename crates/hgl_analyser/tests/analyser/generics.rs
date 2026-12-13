@@ -327,6 +327,28 @@ fn written_operator_inputs_keep_extents_inside_comprehensions() {
     );
 }
 
+/// EXPR-17: a value loop form with no constant pass count is an ordinary
+/// `list<T>` and reports `type.mismatch` where a fixed list is expected.
+#[test]
+fn value_comprehension_without_constant_pass_count_reports_type_mismatch() {
+    let checked = module(concat!(
+        "const fn runtime_extent(count: i64) -> list<i64, 4> => [for index in 0..<count: index]\n",
+        "const fn dynamic_list(values: list<i64>) -> list<i64, 4> => [for item in values: item]\n",
+        "const fn local_binding(count: i64) -> list<i64, 4> {\n",
+        "    let items: list<i64, 4> = [for index in 0..<count: index]\n",
+        "    return items\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:56 type/type.mismatch TYPE-10",
+            "m.hgl:3:61 type/type.mismatch TYPE-10",
+            "m.hgl:5:31 type/type.mismatch TYPE-10",
+        ]
+    );
+}
+
 /// TYPE-11 and FN-12: a matching window can be read as a list, and a
 /// value candidate takes it (#997). Writing a generic type argument
 /// leaves that admission to candidate selection; a written element
