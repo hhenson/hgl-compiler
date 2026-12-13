@@ -192,3 +192,24 @@ test an_active_invalidation_wakes_the_input_handler {
         passive: [_, _, _, _],
     ) == ["valid", "invalid", _, "alarm"]
 }
+
+# TIME-3, TIME-9, TIME-11, ERR-12: hgraph also subscribes to the nullable
+# argument to detect failures. A successful check alone is no alarm wake.
+fn watched_alarm(passive: i64) -> str {
+    inject alarm
+    start { schedule(alarm, 3us) }
+    when scheduled() && modified([]) && valid(passive) {
+        if passive == 2 { return "alarm" }
+        return "unexpected value"
+    }
+}
+
+fn checked_alarm(passive: i64?) -> str => watched_alarm(passive)
+
+test passive_checks_wait_for_the_alarm {
+    assert eval checked_alarm(passive: [1, 2, _, _]) == [_, _, _, "alarm"]
+    assert eval checked_alarm(passive: [1, _, _, 2]) == [_, _, _, "alarm"]
+    assert raises("value.null") {
+        eval checked_alarm(passive: [1, null, _, _])
+    }
+}

@@ -804,7 +804,7 @@ impl Emitter<'_> {
             &context,
             body,
             &inputs,
-            designated.holds(),
+            designated.holds() || !watched.is_empty(),
         ));
         written.push_str(&self.designation_prologue(
             &designated,

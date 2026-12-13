@@ -317,7 +317,7 @@ pub(super) fn woken(
     context: &Context,
     body: &Body,
     inputs: &[usize],
-    follows_designations: bool,
+    has_hidden_inputs: bool,
 ) -> String {
     let Some((timer, timer_local)) = context.timer else {
         return String::new();
@@ -343,9 +343,10 @@ pub(super) fn woken(
         // input has ticked in it". The library's scheduler, made above,
         // keeps that a wake was due.
         Timer::Scheduler => format!("{timer_name}.is_scheduled_now()"),
-        // FN-16: a hidden follower can also evaluate the node to
-        // refresh a designation. Only a due alarm runs handlers then.
-        Timer::Alarm if follows_designations => format!("{timer_name}.was_due() && !{INPUT_WOKE}"),
+        // A designation follower (FN-16) or failure watch (ERR-12,
+        // ERR-15) can evaluate the node without an HGL input wake.
+        // TIME-11: only a due alarm runs handlers in that case.
+        Timer::Alarm if has_hidden_inputs => format!("{timer_name}.was_due() && !{INPUT_WOKE}"),
         // TIME-11: a simultaneous active input wake takes precedence.
         Timer::Alarm => format!("!{INPUT_WOKE}"),
     };

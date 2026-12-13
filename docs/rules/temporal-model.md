@@ -245,6 +245,8 @@ transpiler: done
   publication or transition to invalid takes precedence, including when a
   passive input publishes too. An unsubscribed or passivated input alone
   leaves the wake to the alarm. Only the timer's handlers run then (TIME-3).
+  A successful failure check on a passive argument (ERR-12, ERR-15)
+  or a designation refresh (FN-16) alone cannot trigger the alarm handler.
   A node with no temporal inputs handles the alarm the same way.
 
 ## TIME-12
