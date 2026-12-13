@@ -16,7 +16,7 @@ use crate::values::inference::fixed;
 /// iterable of an `each` or an `any`.
 pub(in crate::values) fn field_view(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
     let (view, subject) = super::view_operands(source)?;
-    (view.text() == FIELD_TYPES).then_some((view, subject))
+    (view.bare_name() == Some(FIELD_TYPES)).then_some((view, subject))
 }
 
 /// Whether a quantifier ranges over field types (GEN-10).

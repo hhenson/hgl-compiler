@@ -12,7 +12,7 @@ use super::dependent_packs::PackTypes;
 use super::inference::infer;
 use crate::declared::{names_parameter, same_type};
 use crate::hir::{PackKey, TypePackArgument};
-use crate::program::{Declaration, Program};
+use crate::program::{Binding, Declaration, Program};
 use crate::types::{Argument, Constant, ConstantValue, GenericParameter, Type};
 
 /// Resolve the single unknown generic of a positive equality or `any`.
@@ -48,10 +48,12 @@ pub(super) fn bind(
             if program.binding_of(callee.owner, callee.used).is_some() {
                 continue;
             }
-            let Some(parameter) = generics
-                .iter()
-                .position(|generic| generic.name == pack_name.text())
+            let Some(Binding::Local { at: pack_at, .. }) =
+                program.binding_of(pack_name.owner, pack_name.used)
             else {
+                continue;
+            };
+            let Some(parameter) = generics.iter().position(|generic| generic.at == *pack_at) else {
                 continue;
             };
             let Some(pack) = packs.iter().find(|pack| pack.parameter == parameter) else {
@@ -62,7 +64,7 @@ pub(super) fn bind(
             };
             let at = Location::new(declaration.at.file, name.span);
             for (index, ty) in pack.types.iter().enumerate() {
-                let argument = if callee.text() == "types" {
+                let argument = if callee.bare_name() == Some("types") {
                     Argument::Type(ty.clone())
                 } else {
                     let value = match &pack.keys[index] {
