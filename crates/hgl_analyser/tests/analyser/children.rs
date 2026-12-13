@@ -226,6 +226,22 @@ fn an_inferred_let_holds_a_child_until_its_use() {
     }
 }
 
+/// FN-19, TIME-1, ERR-14: the bare positional argument currently hides
+/// the pack operation from the checked whole read (#1617).
+#[test]
+fn packed_whole_read_keeps_the_argument_site() {
+    for (entry, expected) in [
+        ("parts[0]", vec!["m.hgl:4:47 type/type.mismatch EXPR-5"]),
+        ("(parts[0])", vec![]),
+    ] {
+        let checked = module(&format!(
+            "const fn examine(x: result<list<i64>, error>) -> i64 => 0\n\
+             fn guarded(parts: ...list<i64>) -> i64 {{\n    when all_valid(parts[0]) {{ return examine({entry}) }}\n}}\n"
+        ));
+        assert_eq!(checked.summary(), expected, "{}", checked.report);
+    }
+}
+
 /// ERR-3, ERR-14 and TIME-1. A tag proof belongs to the bound child
 /// named in the guard. Its payload still reads the selected endpoint.
 #[test]

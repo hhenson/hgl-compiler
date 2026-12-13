@@ -388,6 +388,7 @@ impl Program {
             changed_results: RefCell::new(Vec::new()),
         };
         let graph = declared.phases.get(declaration) == Some(&Some(Phase::Graph));
+        let mut reread_sources = None;
         let mut reread_body = false;
         let mut selected_pack_branches = Vec::new();
         let reread_inputs = InstanceInputs {
@@ -409,7 +410,7 @@ impl Program {
             .obligations((module, declaration))
             .iter()
             .any(|obligation| obligation.needs_reading(self, (module, declaration), &given))
-            && let Some((reread, branches)) = crate::values::reread_instance_body(
+            && let Some(reread) = crate::values::reread_instance_body(
                 self,
                 (module, declaration),
                 (&taken, &map),
@@ -418,8 +419,9 @@ impl Program {
                 body_diagnostics,
             )
         {
-            body = reread;
-            selected_pack_branches = branches;
+            body = reread.body;
+            reread_sources = Some(reread.sources);
+            selected_pack_branches = reread.branches;
             reread_body = true;
         }
         let recheck = graph
@@ -427,7 +429,19 @@ impl Program {
                 || !declared.selecting[declaration].is_empty()
                 || !requirements.is_empty()
                 || pending_forwards.is_some());
-        let mut destinations = recheck.then(|| crate::values::GraphDestinations::pending(&body));
+        let pending = |body: &Body, sources: Option<crate::values::ReadSources>| {
+            recheck.then(|| {
+                let sources = sources
+                    .or_else(|| {
+                        self.graph_sources
+                            .get(&declared.declarations[declaration].typing_owner())
+                            .cloned()
+                    })
+                    .unwrap_or_default();
+                crate::values::GraphDestinations::pending(body, sources)
+            })
+        };
+        let mut destinations = pending(&body, reread_sources);
         let mut result_uses = None;
         let before = diagnostics.borrow().len();
         self.place_body(&mut body, &arguments, &functions);
@@ -437,7 +451,7 @@ impl Program {
             // result. Read its uses with the selected type in place,
             // including inferred locals and the calls that consume them.
             let mut reports = Diagnostics::new();
-            if let Some((reread, branches)) = crate::values::reread_instance_body(
+            if let Some(reread) = crate::values::reread_instance_body(
                 self,
                 (module, declaration),
                 (&taken, &map),
@@ -446,10 +460,11 @@ impl Program {
                 &mut reports,
             ) {
                 diagnostics.borrow_mut().truncate(before);
-                body = reread;
-                selected_pack_branches = branches;
+                body = reread.body;
+                reread_sources = Some(reread.sources);
+                selected_pack_branches = reread.branches;
                 reread_body = true;
-                destinations = recheck.then(|| crate::values::GraphDestinations::pending(&body));
+                destinations = pending(&body, reread_sources);
                 self.place_body(&mut body, &arguments, &functions);
             }
             result_uses = Some(ResultUseChecks {

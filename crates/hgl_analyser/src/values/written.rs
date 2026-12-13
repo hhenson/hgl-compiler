@@ -50,6 +50,27 @@ impl<'a> Typer<'a> {
             .filter(move |(_, value)| callable != Some(value.site()))
     }
 
+    /// Preserve equal-span wrappers (EXPR-2, CTRL-10) until the readers
+    /// distinguish them from the nested operation (#1617). In preorder,
+    /// a wrapper with the same extent immediately precedes its child.
+    pub(super) fn carried_site(&self, source: Option<Site>, at: Location) -> Option<Site> {
+        let root = self.env.read_root();
+        let site = source.map(|mut site| {
+            let body = self.env.tree().owner(site.owner);
+            while site != root && site.origin.index() > 0 {
+                let previous = crate::body::OriginId(site.origin.0 - 1);
+                let outer = body.origin(previous);
+                if outer.span != body.origin(site.origin).span || !outer.is_written() {
+                    break;
+                }
+                site.origin = previous;
+            }
+            site
+        });
+        self.env.tree().assert_read_site(root, at, site);
+        site
+    }
+
     /// The first written occurrence at this location in the current read.
     pub(super) fn operand_at(&self, at: Location) -> Option<Written<'a>> {
         self.env.program.at_site(self.site_at(at)?)
@@ -58,7 +79,11 @@ impl<'a> Typer<'a> {
     /// is the operation itself. An argument or statement can have exactly
     /// the same span, but it has no argument list or base of its own.
     pub(super) fn operation_at(&self, at: Location) -> Option<Written<'a>> {
-        let site = self.site_at(at)?;
+        self.operation(self.site_at(at)?)
+    }
+
+    /// The operation at an exact written occurrence, without unwrapping it.
+    pub(super) fn operation(&self, site: Site) -> Option<Written<'a>> {
         let value = self.env.program.at_site(site)?.own();
         (value.body().term_site(value.used.term) == site.origin).then_some(value)
     }

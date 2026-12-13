@@ -21,7 +21,7 @@ use super::forwarded_packs::BoundPack;
 use super::inference::{fixed, placed, type_pack};
 
 use super::results::{captured_output, proof_binding};
-use super::{Fact, Typer};
+use super::{Fact, Read, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program};
@@ -699,6 +699,7 @@ impl<'a> Typer<'a> {
         };
         let root = base.ungrouped();
         if let Some(named) = self.local_use(root).filter(|&local| self.names_pack(local)) {
+            self.retain_read(Read::Pack, node.at(), node);
             let pack = self.pack_origin(named);
             if self.flow.bound_packs.contains_key(&pack) {
                 return self.bound_pack_entry(pack, named, node, index);
@@ -757,6 +758,7 @@ impl<'a> Typer<'a> {
         // result's, and a nullable list's, tuple's or dictionary's.
         let base = self.received(base, index_collection);
         self.check_index_base(&base.ty, base.at);
+        let key = index.ungrouped();
         let (index, ty) = match &base.ty {
             Type::List { .. } | Type::Dict { .. } => {
                 let (expected, place) =
@@ -778,6 +780,7 @@ impl<'a> Typer<'a> {
                 Type::Unknown,
             ),
         };
+        self.retain_read(Read::Key, index.at, key);
         let kind = ExprKind::Index {
             base: Box::new(base),
             index: Box::new(index),
@@ -1006,7 +1009,7 @@ impl<'a> Typer<'a> {
         let found = match index.kind {
             ExprKind::Literal(Value::Int(position)) => Ok(ConstantValue::Int(position)),
             _ => written
-                .or_else(|| self.operand_at(index.at))
+                .or_else(|| self.retained_operand(Read::Key, index.at))
                 .map_or(Err(Fault::Reported), |node| {
                     self.read_value(node, Some(integer))
                 }),

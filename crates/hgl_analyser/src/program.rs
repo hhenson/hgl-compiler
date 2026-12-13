@@ -26,6 +26,8 @@ pub struct Program {
     pub(crate) deferred_type_fits: HashSet<(usize, usize)>,
     /// Graphs that select a named pair with a value callback still unbound (FN-4/17).
     pub(crate) callback_phase_bodies: HashSet<(usize, usize)>,
+    /// Sources of deferred expressions in each lexical graph (GEN-7).
+    pub(crate) graph_sources: HashMap<OwnerId, crate::values::ReadSources>,
     /// Graphs with local list extents whose category needs concrete inputs (TYPE-10).
     pub(crate) deferred_list_sizes: HashSet<(usize, usize)>,
     /// Ordinary loops whose ordered struct fields are known only in the instance (CTRL-12).
