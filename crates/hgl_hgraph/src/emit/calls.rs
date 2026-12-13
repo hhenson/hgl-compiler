@@ -251,7 +251,7 @@ impl Emitter<'_> {
                     (name, declared_signature)
                 }
                 DeclarationKind::NativeFunction(Role::Value) => {
-                    let name = names::native_function(&declared.name);
+                    let (name, first) = names::native_function(declared);
                     if Some(module) != program.core() || !(self.provides)(&name) {
                         return self.missing_reason(
                             at,
@@ -267,7 +267,7 @@ impl Emitter<'_> {
                     {
                         name
                     } else {
-                        let Some(name) = self.templated(&name, &[], generics, at) else {
+                        let Some(name) = self.templated(&name, &first, generics, at) else {
                             return "0".to_string();
                         };
                         name
