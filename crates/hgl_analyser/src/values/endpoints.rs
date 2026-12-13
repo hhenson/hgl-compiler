@@ -32,6 +32,10 @@ impl<'a> Typer<'a> {
     /// read from its body, so that one written after the initialiser
     /// being read counts.
     fn injects_a_wake(&self) -> bool {
+        // TYPE-18: a cold query outside a declaration has no node body.
+        if self.env.declaration.owner.is_none() {
+            return false;
+        }
         let Some(body) = self
             .env
             .declaration

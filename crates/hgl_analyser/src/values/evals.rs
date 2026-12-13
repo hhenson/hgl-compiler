@@ -652,13 +652,13 @@ impl<'a> Typer<'a> {
             // "Its eval stands as a statement and has no value". One in
             // parentheses is the same statement (EXPR-1).
             // TST-8: parentheses do not change the enclosing statement.
-            let statement = node
-                .body()
-                .parents
-                .holder(node.used.term)
-                .is_some_and(|(_, site)| {
-                    node.body().origin(site).form == crate::body::WrittenForm::Expr
-                });
+            let statement =
+                node.body()
+                    .parents
+                    .holder(node.outer_term())
+                    .is_some_and(|(_, site)| {
+                        node.body().origin(site).form == crate::body::WrittenForm::Expr
+                    });
             if !statement {
                 self.results.diagnostics.emit(
                     error(

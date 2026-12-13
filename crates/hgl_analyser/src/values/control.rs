@@ -1566,12 +1566,26 @@ impl<'a> Typer<'a> {
             match arm.test {
                 Match::Label(label) => {
                     let mut inside = part.statements();
-                    let Some(written) = node.child(label).or_else(|| inside.next()) else {
+                    let operand = node.child(label);
+                    let missing = operand.is_none();
+                    let Some(written) = operand.or_else(|| inside.next()) else {
                         continue;
                     };
                     self.flow.assigned = restored(&before, self.flow.locals.len(), false);
                     self.flow.returned = before_returned;
-                    let label = self.expression(&written, Some(&of));
+                    // CTRL-12: on recovery the first statement supplies
+                    // the constant read and its site. It is no label expression.
+                    let label = if missing {
+                        self.forget();
+                        Expr {
+                            kind: ExprKind::Unread,
+                            ty: Type::Unknown,
+                            at: written.at(),
+                            category: ValueCategory::Unsettled,
+                        }
+                    } else {
+                        self.expression(&written, Some(&of))
+                    };
                     let label = self.fit(label, &of, "the selector");
                     // CTRL-6: "Switch labels are typed source constants,
                     // compared by resolved value": each is read as a

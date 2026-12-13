@@ -192,10 +192,8 @@ impl<'a> Typer<'a> {
                 },
                 _ => None,
             }
-            // A literal, a tuple, a sequence and a symbol before an
-            // operand; and `.member`, `ok(value)` and `err(value)`,
-            // which have no type but their place's (ERR-2).
-&& ((node.direct() && (node.literal() || node.view().aggregate().is_some() && !node.view().pair() || matches!(node.term(),Term::Apply{head:Head::Identity(CoreName::Unary(_)),..}))) || takes_its_type(node))
+            // ERR-2: a member or result constructor also takes its type here.
+            && (node.delta_literal() || takes_its_type(node))
             && !written_null(node)
         {
             return self.read_literal_part(node, &lifted, fit);
@@ -1392,17 +1390,19 @@ impl<'a> Typer<'a> {
         // traces; outside them a sequence is ordinary data and a
         // placeholder is not a value." Where what is expected is not
         // known, it may be a trace, and nothing is reported (ERR-9).
-        let holes: Vec<SourceUse> = items
-            .iter()
-            .flat_map(|item| {
-                if item.direct() && item.view().pair() {
-                    item.entries()
-                } else {
-                    vec![item.clone()]
-                }
-            })
-            .filter(SourceUse::hole)
-            .collect();
+        let mut holes = Vec::new();
+        for item in &items {
+            if item.direct() && item.view().pair() {
+                holes.extend(
+                    item.view()
+                        .entries()
+                        .map(Written::retain)
+                        .filter(SourceUse::hole),
+                );
+            } else if item.hole() {
+                holes.push(item.clone());
+            }
+        }
         if !holes.is_empty() {
             if !expected.is_some_and(open) {
                 for hole in &holes {
@@ -1871,6 +1871,21 @@ pub(super) fn holds_block(node: &SourceUse) -> bool {
 }
 
 impl SourceUse {
+    /// EXPR-5, EXPR-9: literals, aggregates and prefix operations
+    /// that can be read against the lifted payload of a delta.
+    fn delta_literal(&self) -> bool {
+        self.direct()
+            && (self.literal()
+                || self.view().aggregate().is_some() && !self.view().pair()
+                || matches!(
+                    self.term(),
+                    Term::Apply {
+                        head: Head::Identity(CoreName::Unary(_)),
+                        ..
+                    }
+                ))
+    }
+
     /// EXPR-5, EXPR-9: entries in the aggregate's written order.
     fn entries(&self) -> Vec<Self> {
         self.view().entries().map(Written::retain).collect()

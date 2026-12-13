@@ -7,6 +7,7 @@ use super::SourceUse;
 use crate::body::{
     Slot, Term,
     terms::{Aggregate, Head, Operand, Policy, Predicate, Primitive},
+    walk::Edge,
 };
 use hgl_diagnostics::Category;
 
@@ -163,19 +164,20 @@ impl<'a> Typer<'a> {
         // Where the capability goes: out through what only passes its
         // value on, to the place that takes it.
         let mut used = node.clone();
-        loop {
-            let Some(parent) = used.parent() else {
-                return (used.block() && used.body().root(Slot::Body)?.term == used.used.term)
+        let (parent, edge) = loop {
+            let Some((parent, edge)) = used.parent_edge() else {
+                return (used.block() && used.body().root(Slot::Body)?.term == used.outer_term())
                     .then(|| self.result_type())
                     .flatten()
                     .map(|_| "what is returned");
             };
             match parent.term() {
-                Term::Region {
-                    tail: Some(tail), ..
-                } if tail.term == used.used.term && parent.block() => used = parent,
+                Term::Region { .. } if edge == Edge::Tail && parent.block() => used = parent,
+                // CTRL-9: the condition supplies no value to the enclosing if.
                 Term::Select { .. }
-                    if parent.conditional() && (used.block() || used.conditional()) =>
+                    if matches!(edge, Edge::ArmBody(_))
+                        && parent.conditional()
+                        && (used.block() || used.conditional()) =>
                 {
                     used = parent
                 }
@@ -196,15 +198,12 @@ impl<'a> Typer<'a> {
                 {
                     used = parent
                 }
-                _ => break,
+                _ => break (parent, edge),
             }
-        }
-        let parent = used.parent()?;
+        };
         match parent.term() {
             Term::Lambda { .. } if used.block() => self.result_type().map(|_| "what is returned"),
-            Term::Region {
-                tail: Some(tail), ..
-            } if tail.term == used.used.term && !parent.block() => {
+            Term::Region { .. } if edge == Edge::Tail && !parent.block() => {
                 self.result_type().map(|_| "what is returned")
             }
             Term::Bind { binder } if binder.policy == Policy::State => {
@@ -230,7 +229,7 @@ impl<'a> Typer<'a> {
             } => parent
                 .operand(Operand::Value)
                 .is_some_and(|value| {
-                    value.used.term == used.used.term && parent.operand(Operand::Time).is_some()
+                    value.used.term == used.outer_term() && parent.operand(Operand::Time).is_some()
                 })
                 .then_some("what the node publishes"),
             // `out = clock` publishes it; `kept = clock`, of a `state`
@@ -240,7 +239,7 @@ impl<'a> Typer<'a> {
                 ..
             } => {
                 let place = parent.operand(Operand::Place)?;
-                if place.used.term == used.used.term {
+                if place.used.term == used.outer_term() {
                     return None;
                 }
                 // `holder.clock = clock`, `kept[0] = clock`: the place
@@ -266,11 +265,15 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Callable(_),
                 ..
-            } if parent
-                .view()
-                .arguments()
-                .any(|(_, arg)| arg.used.term == used.used.term) =>
-            {
+            } => {
+                let term = used.outer_term();
+                if !parent
+                    .view()
+                    .arguments()
+                    .any(|(_, arg)| arg.used.term == term)
+                {
+                    return None;
+                }
                 // What is called: `Name(...)`, or with generic
                 // arguments written `Name<T>(...)`, which is a struct's
                 // construction only where the name is a struct's.
