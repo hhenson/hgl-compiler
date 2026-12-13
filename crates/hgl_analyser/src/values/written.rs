@@ -105,14 +105,7 @@ impl<'a> Written<'a> {
 
     /// Whether a lexical fact belongs to this subtree, including its root.
     pub(super) fn contains_term(self, key: crate::body::TermKey) -> bool {
-        if key.owner() != self.owner {
-            return false;
-        }
-        let body = self.body();
-        let root = body.origin(self.used.at);
-        let order = body.origin(body.term_site(key.term())).source_order;
-        (root.source_order..root.source_order.saturating_add(root.written_node_count))
-            .contains(&order)
+        self.store.contains_term(self.site(), key)
     }
 
     /// The exact written occurrence including parentheses.

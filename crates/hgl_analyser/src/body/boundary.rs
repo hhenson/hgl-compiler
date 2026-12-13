@@ -128,6 +128,11 @@ pub(crate) const CONVERTED: &[&str] = &[
     // Slice 6 (#1442): lexical tables.
     "values/env.rs",
     "lookup.rs",
+    // Slice 6: instance reads.
+    "values/tables.rs",
+    "obligations.rs",
+    "instance.rs",
+    "instance_set.rs",
 ];
 
 /// The `WrittenForm::` reads of each converted file's code, counted by
@@ -237,6 +242,11 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 6 (#1442): lexical tables.
     ("values/env.rs", 0),
     ("lookup.rs", 0),
+    // Slice 6: instance reads.
+    ("values/tables.rs", 0),
+    ("obligations.rs", 0),
+    ("instance.rs", 0),
+    ("instance_set.rs", 0),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -773,10 +783,7 @@ mod tests {
         let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
         for path in outside_builder(root) {
             if path.starts_with("values/")
-                && !matches!(
-                    path.as_str(),
-                    "values/tables.rs" | "values/graph_instance.rs"
-                )
+                && path != "values/graph_instance.rs"
             {
                 assert!(
                     CONVERTED.contains(&path.as_str()),

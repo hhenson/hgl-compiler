@@ -70,6 +70,19 @@ impl Program {
 }
 
 impl BodyStore {
+    /// Membership in a written subtree by owner and preorder, even for
+    /// a recovered or empty use sharing a neighbour's span.
+    pub(crate) fn contains_term(&self, root: crate::body::Site, key: TermKey) -> bool {
+        if key.owner() != root.owner {
+            return false;
+        }
+        let body = self.owner(root.owner);
+        let root = body.origin(root.origin);
+        let order = body.origin(body.term_site(key.term())).source_order;
+        (root.source_order..root.source_order.saturating_add(root.written_node_count))
+            .contains(&order)
+    }
+
     /// A wrapper shares the enclosed term's annotation (EXPR-1, ERR-9).
     pub(crate) fn annotation_key(&self, owner: OwnerId, used: Use) -> TermKey {
         TermKey::new(owner, walk::own(self.owner(owner), used).term)
@@ -85,6 +98,11 @@ impl Module {
             .iter()
             .zip(&self.uses)
             .map(|(&(owner, term), record)| (owner, term, record))
+    }
+
+    /// UNIT-10: one published name in the owner's resolution order.
+    pub(crate) fn resolved_name(&self, slot: usize) -> &crate::NameUse {
+        &self.uses[slot]
     }
 
     /// Types in publication order.

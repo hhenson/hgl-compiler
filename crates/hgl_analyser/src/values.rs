@@ -39,9 +39,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
-use crate::body::{
-    BodyStore, Built, OwnerBody, OwnerId, Site as WrittenSite, Term, Use, WrittenForm, walk,
-};
+use crate::body::{BodyStore, Built, OwnerId, Site as WrittenSite, Term, Use, WrittenForm, walk};
 use crate::hir::{self, Local, LocalId, ValueCategory};
 use crate::program::{
     Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, Role,
@@ -197,7 +195,8 @@ impl Program {
 
 impl Declaration {
     /// The owner of an actual declaration. A cold query supplies its own root.
-    fn typing_owner(&self) -> OwnerId {
+    /// The source owner assigned during declaration collection.
+    pub(crate) fn typing_owner(&self) -> OwnerId {
         required(self.owner)
     }
 }
@@ -208,7 +207,11 @@ pub(crate) fn check(
     diagnostics: &mut Diagnostics,
 ) -> crate::store_keys::KeyUses {
     let tree = Rc::clone(program.typing_tree());
-    program.instance_sites = program.modules.iter().map(InstanceSites::new).collect();
+    program.instance_sites = program
+        .modules
+        .iter()
+        .map(|module| InstanceSites::new(module, &tree.store))
+        .collect();
     // The signature of what has none: a test, a run statement, a
     // constant.
     let empty = Signature {
@@ -621,7 +624,6 @@ pub(crate) fn reread_instance_body(
     let owner = &program.modules[module];
     let declared = &owner.declarations[declaration];
     let store = &program.typing_tree().store;
-    let body = store.owner(declared.typing_owner());
     let reading = Signature {
         generics: match &owner.details[declaration] {
             Detail::Callable(declared) => candidates::in_instance(declared, map).generics,
@@ -633,7 +635,7 @@ pub(crate) fn reread_instance_body(
     let branches: Vec<_> = if inputs.type_packs.is_empty() {
         Vec::new()
     } else {
-        pack_key_branches(store, body)
+        pack_key_branches(store, declared.typing_owner())
     };
     let projected = tables::project_instance(
         program,
@@ -789,8 +791,9 @@ fn stand_in(
     )
 }
 
-/// CTRL-16: written branch spans of conditionals guarded by pack membership.
-fn pack_key_branches(store: &BodyStore, body: &OwnerBody) -> Vec<hgl_source::Span> {
+/// CTRL-16: written branch sites of conditionals guarded by pack membership.
+pub(crate) fn pack_key_branches(store: &BodyStore, owner: OwnerId) -> Vec<WrittenSite> {
+    let body = store.owner(owner);
     use crate::body::terms::Match;
     let mut branches = Vec::new();
     let extras = walk::extras(body);
@@ -806,15 +809,15 @@ fn pack_key_branches(store: &BodyStore, body: &OwnerBody) -> Vec<hgl_source::Spa
                     .into_iter()
                     .flat_map(|extra| extra.iter().copied()),
             ) {
-                let origin = body.origin(walk::own(body, used).at);
-                if origin.is_written() {
-                    branches.push(origin.span);
+                let origin = walk::own(body, used).at;
+                if body.origin(origin).is_written() {
+                    branches.push(WrittenSite { owner, origin });
                 }
             }
         }
     }
     for &child in &body.children {
-        branches.extend(pack_key_branches(store, store.owner(child)));
+        branches.extend(pack_key_branches(store, child));
     }
     branches
 }

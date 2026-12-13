@@ -862,7 +862,7 @@ pub(crate) fn reread_parameter_default(
     let branches = if type_packs.is_empty() {
         Vec::new()
     } else {
-        super::pack_key_branches(&program.typing_tree().store, initialized.body())
+        super::pack_key_branches(&program.typing_tree().store, initialized.owner)
     };
     let projected = tables::project_instance(
         program,

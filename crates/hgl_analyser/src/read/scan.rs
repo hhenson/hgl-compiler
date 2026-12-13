@@ -208,6 +208,8 @@ impl Reader<'_> {
             let callee = targets[0];
             let arguments = self.check_instantiation_target(&list, at, callee);
             self.instantiation_checks.push(InstantiationCheck {
+                owner: self.owner,
+                request: node,
                 at: self.location(node),
                 callee,
                 arguments,
@@ -262,6 +264,8 @@ impl Reader<'_> {
             self.check_instantiation_target(&list, at, chosen);
             for (callee, arguments, _) in admitting {
                 self.instantiation_checks.push(InstantiationCheck {
+                    owner: self.owner,
+                    request: node,
                     at: self.location(node),
                     callee,
                     arguments,

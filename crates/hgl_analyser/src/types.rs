@@ -970,6 +970,10 @@ pub(crate) struct KeyTypeInput {
 /// arguments are checked for unstable key/element types (TYPE-1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InstantiationCheck {
+    /// GEN-8: the item and request to re-enter after signature checking.
+    pub(crate) owner: crate::body::OwnerId,
+    /// The exact target in a possibly multi-target item.
+    pub(crate) request: crate::body::Use,
     /// Where the `instantiate` request is written.
     pub at: Location,
     /// Target callable `(module, declaration)`.

@@ -4485,7 +4485,7 @@ fn resolved_key(
 /// reads it, and reports what it finds at the call that makes it.
 fn defers_to_instances(program: &Program, (module, declaration): (usize, usize)) -> bool {
     !program
-        .deferred_uses(program.modules[module].declarations[declaration].at)
+        .deferred_in(program.modules[module].declarations[declaration].typing_owner())
         .is_empty()
 }
 
