@@ -55,7 +55,7 @@ use crate::declared::{
     agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, Form};
-use crate::program::{Declaration, LocalKind, OperatorRef, Role};
+use crate::program::{Binding, Declaration, LocalKind, OperatorRef, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
     NamedKind, Pack, Scalar, Signature, Type,
@@ -698,9 +698,12 @@ impl<'a> Typer<'a> {
                     },
                     callable: &|_| None,
                     category: &|node, category| {
-                        (matches!(node.term(), Term::Ref(_)) && node.text().trim() == generic.name)
-                            .then(|| super::requirements::category_holds(program, ty, category))
-                            .flatten()
+                        matches!(
+                            program.binding_of(node.owner, node.used),
+                            Some(Binding::Local { at, .. }) if *at == generic.at && node.direct()
+                        )
+                        .then(|| super::requirements::category_holds(program, ty, category))
+                        .flatten()
                     },
                     unvalued: &std::cell::Cell::new(false),
                 };
@@ -2259,7 +2262,7 @@ impl<'a> Typer<'a> {
                 head: Head::Callable(_),
                 ..
             } => super::requirements::pack_view(node)
-                .is_some_and(|(view, _)| view.text() == "arg_keys"),
+                .is_some_and(|(view, _)| view.bare_name() == Some("arg_keys")),
             _ => false,
         };
         // GEN-10: the `field_types(S)` view is read of the candidate's
@@ -2382,19 +2385,7 @@ impl<'a> Typer<'a> {
             // GEN-6: the options the condition names keep the values
             // this call gives them, a default included.
             let mut options: Vec<super::requirements::CandidateOption> = Vec::new();
-            for name in crate::body::walk::subtree_tokens(condition.body(), condition.used)
-                .into_iter()
-                .filter(|token| token.is_identifier())
-                .map(|token| token.text.as_ref().to_string())
-            {
-                if options.iter().any(|(known, _, _)| *known == name)
-                    || !signature
-                        .parameters
-                        .iter()
-                        .any(|parameter| parameter.name == name)
-                {
-                    continue;
-                }
+            for name in condition_option_names(program, &condition, &signature.parameters) {
                 if let (Some(ty), Some(value)) = (option_type(&name), value_of(&name)) {
                     options.push((name, ty, value));
                 }
@@ -4042,11 +4033,13 @@ fn stated_member_types(
     'sets: for set in search.sets.iter().filter(|set| set.pack == pack_at) {
         // GEN-10: the set holds of the keys its quantifier visits, those
         // of the pack it names, which may be another pack.
-        let visited = search
-            .signature
-            .generics
-            .iter()
-            .position(|generic| generic.name == set.visited);
+        let visited = set.visited.and_then(|at| {
+            search
+                .signature
+                .generics
+                .iter()
+                .position(|generic| generic.at == at)
+        });
         if visited != Some(literal.generic) {
             let pack = visited
                 .and_then(|visited| type_packs.iter().find(|pack| pack.parameter == visited))?;
@@ -5563,6 +5556,30 @@ fn is_integer_written(node: &SourceUse) -> bool {
     }
 }
 
+/// GEN-6: the candidate parameters referenced in a quantified `requires`
+/// condition, in reference order and without duplicates. Reads resolved
+/// references (`walk::references` and `Program::binding_of`) so a member
+/// token or label spelled like another parameter is not collected.
+fn condition_option_names(
+    program: &Program,
+    condition: &SourceUse,
+    parameters: &[crate::types::Parameter],
+) -> Vec<String> {
+    let mut names = Vec::new();
+    for used in crate::body::walk::references(condition.body(), condition.used) {
+        let Some(Binding::Local { at, .. }) = program.binding_of(condition.owner, used) else {
+            continue;
+        };
+        let Some(parameter) = parameters.iter().find(|parameter| parameter.at == *at) else {
+            continue;
+        };
+        if !names.contains(&parameter.name) {
+            names.push(parameter.name.clone());
+        }
+    }
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5664,5 +5681,45 @@ mod tests {
 
         assert!(results.take_back(&outer));
         assert_eq!(&*results.selections(), &[selection]);
+    }
+
+    /// Rule 3 (#1647): quantified option collection follows resolved
+    /// parameter bindings, so an enum member `.flag` never collects an
+    /// unreferenced `flag` parameter when another parameter is referenced.
+    #[test]
+    fn condition_option_names_ignores_member_tokens_spelled_like_parameters() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources
+            .add(
+                "m.hgl",
+                concat!(
+                    "module m\n",
+                    "enum Mode { flag, fast }\n",
+                    "operator pick<...Ts>(const chosen: Mode = .fast, const flag: Mode = .fast, xs: ...Ts) -> i64\n",
+                    "impl const fn pick<...Ts>(const chosen: Mode = .fast, const flag: Mode = .fast, xs: ...Ts) -> i64\n",
+                    "    requires /* c */ chosen /* c */ == .flag && each E in /* c */ types(/* c */ Ts /* c */) { E == i64 }\n",
+                    "    => 1\n",
+                ),
+            )
+            .unwrap();
+        let program = crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(
+            diagnostics.is_empty(),
+            "unexpected diagnostics: {diagnostics:?}"
+        );
+        let module = program.module("m").unwrap();
+        let index = module
+            .declarations
+            .iter()
+            .position(|declaration| declaration.requirement(&program).is_some())
+            .unwrap();
+        let candidate = &module.declarations[index];
+        let crate::types::Detail::Callable(signature) = &module.details[index] else {
+            panic!("candidate has a callable signature");
+        };
+        let condition = candidate.requirement(&program).unwrap();
+        let collected = super::condition_option_names(&program, &condition, &signature.parameters);
+        assert_eq!(collected, ["chosen"]);
     }
 }
