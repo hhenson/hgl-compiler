@@ -3506,9 +3506,22 @@ fn errors_is_a_name_except_where_a_block_begins() {
     statements("let errors = quantity % 100");
     statements("errors = errors + 1");
     declarations("fn errors(value: i64) -> i64 => value");
+    declarations("fn f(errors: i64) -> i64 => errors");
     declarations("const errors: i64 = 1");
     declarations("struct Report { errors: i64 }");
     declarations("errors(1)");
+    // ERR-16, UNIT-14: in an application, a top-level `errors{` line is the
+    // error-codes block, never a store statement with options.
+    assert_eq!(
+        accepted(
+            Entry::SourceFile,
+            "application app\nerrors{\"app.code\"}\nfn f() -> i64 => 1\nrun f()"
+        ),
+        "ApplicationDecl[\"application\" ModulePath[\"app\"]] \
+         ErrorCodesDecl[\"errors\" \"{\" ErrorCode[\"\\\"app.code\\\"\"] \"}\"] \
+         FnDecl[\"fn\" \"f\" ParamList[\"(\" \")\"] ReturnType[\"->\" ScalarType[\"i64\"]] ArrowBody[\"=>\" Literal[\"1\"]]] \
+         RunStmt[RunExpr[\"run\" CallExpr[NameExpr[\"f\"] ArgList[\"(\" \")\"]]]]"
+    );
 }
 
 #[test]

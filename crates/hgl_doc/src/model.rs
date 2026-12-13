@@ -6,7 +6,7 @@ use serde::{Serialize, Serializer};
 use crate::view::{self, Markdown, WrittenSignature};
 
 /// The current version of the API documentation model.
-pub(crate) const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 2;
 
 /// A complete program's documentation.
 #[derive(Serialize)]
@@ -18,11 +18,23 @@ pub(crate) struct Model<'a> {
 
 /// One analysed module or application in the program.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Module<'a> {
     pub(crate) name: &'a str,
     pub(crate) application: bool,
     pub(crate) parts: Vec<Part<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) error_codes: Vec<ErrorCode<'a>>,
     pub(crate) declarations: Vec<Declaration<'a>>,
+}
+
+/// One error code declared in a module's `errors` block, with its source
+/// position and attached documentation comment (ERR-16, SDOC-1).
+#[derive(Serialize)]
+pub(crate) struct ErrorCode<'a> {
+    pub(crate) code: &'a str,
+    pub(crate) source: Source<'a>,
+    pub(crate) documentation: Option<Documentation>,
 }
 
 /// A source file contributing to a module, with its header comment.

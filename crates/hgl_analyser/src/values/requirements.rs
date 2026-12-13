@@ -327,13 +327,16 @@ impl<'a> Typer<'a> {
             };
             // The generic value parameter a lone name is.
             let parameter = |operand: &SourceUse| {
-                (operand.named_type())
-                    .then(|| operand.text().trim().to_string())
-                    .and_then(|name| {
-                        self.env.signature.generics.iter().find(|generic| {
-                            generic.name == name && matches!(generic.kind, GenericKind::Value(_))
-                        })
-                    })
+                let Binding::Local { at, .. } = operand
+                    .named_type()
+                    .then(|| self.binding(operand))
+                    .flatten()?
+                else {
+                    return None;
+                };
+                self.env.signature.generics.iter().find(|generic| {
+                    generic.at == *at && matches!(generic.kind, GenericKind::Value(_))
+                })
             };
             let (generic, constant) = match (parameter(left), parameter(right)) {
                 (Some(generic), None) => (generic, right),
@@ -390,14 +393,16 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 let parameter = |operand: &SourceUse| {
-                    (operand.named_type())
-                        .then(|| operand.text().trim().to_string())
-                        .and_then(|name| {
-                            generics.iter().enumerate().find(|(_, generic)| {
-                                generic.name == name
-                                    && matches!(generic.kind, GenericKind::Value(_))
-                            })
-                        })
+                    let Binding::Local { at, .. } = operand
+                        .named_type()
+                        .then(|| self.binding(operand))
+                        .flatten()?
+                    else {
+                        return None;
+                    };
+                    generics.iter().enumerate().find(|(_, generic)| {
+                        generic.at == *at && matches!(generic.kind, GenericKind::Value(_))
+                    })
                 };
                 let available = |index: usize| found[index].is_none() || fallback[index];
                 let (index, constant, source) = match (parameter(left), parameter(right)) {
@@ -537,16 +542,16 @@ impl<'a> Typer<'a> {
         dependent_types: bool,
     ) -> Option<(Location, Vec<Argument>)> {
         let (left, right) = relation.predicate_pair()?;
-        if !left.named_type() {
+        let Binding::Local { at, .. } = left.named_type().then(|| self.binding(&left)).flatten()?
+        else {
             return None;
-        }
-        let name = left.text().to_string();
+        };
         let generic = self
             .env
             .signature
             .generics
             .iter()
-            .find(|generic| generic.name == name.trim())?;
+            .find(|generic| generic.at == *at)?;
         let within = relation.predicate() == Some(Predicate::Membership) && right.constraint_set();
         // A set can name another ordinary type parameter. Its alternatives
         // are supplied by that parameter's own finite domain (GEN-3, GEN-7).
@@ -601,14 +606,14 @@ impl<'a> Typer<'a> {
         map: &[(Location, &Argument)],
         own: &[Location],
     ) -> Option<Vec<Type>> {
-        let Some(Type::Parameter { name, .. }) = &public.result else {
+        let Some(Type::Parameter { at, .. }) = &public.result else {
             return None;
         };
         let module = &self.env.program.modules[operator.module];
         let declaration = &module.declarations[operator.declaration];
         let condition = declaration.written_condition(self.env.program)?;
         let mut sets = Vec::new();
-        result_sets(&condition, name, &mut sets);
+        result_sets(self.env.program, &condition, *at, &mut sets);
         // The types one set admits; `None` for a set with a member that
         // is no type, or that still names a generic parameter. Such a
         // set says nothing here.
@@ -1236,18 +1241,21 @@ impl<'a> Typer<'a> {
             ) else {
                 continue;
             };
+            if view.bare_name() != Some("arg_keys") {
+                continue;
+            }
+            let Some(Binding::Local { at, .. }) = self.binding(&name) else {
+                continue;
+            };
             let Some(pack) = self
                 .env
                 .signature
                 .generics
                 .iter()
-                .find(|generic| generic.name == name.text())
+                .find(|generic| generic.at == *at)
             else {
                 continue;
             };
-            if view.text() != "arg_keys" {
-                continue;
-            }
             let bound = Location::new(self.env.file, bound.span);
             let mut relations = Vec::new();
             conjoined_relations(&body, &mut relations);
@@ -2742,9 +2750,9 @@ enum StatedPackKey {
 pub(super) struct EachMemberSet {
     /// The type pack the set constrains.
     pub(super) pack: Location,
-    /// The name of the pack whose keys the quantifier visits (GEN-10):
-    /// the set holds of a member only under a key that pack has.
-    pub(super) visited: String,
+    /// The declaration site of the pack whose keys the quantifier visits
+    /// (GEN-10): the set holds of a member only under a key that pack has.
+    pub(super) visited: Option<Location>,
     /// The quantified key, to be replaced by a member's own key.
     pub(super) key: Location,
     /// The types written in the set, as the candidate declares them.
@@ -2787,7 +2795,7 @@ pub(super) fn each_member_sets(
         ) else {
             continue;
         };
-        if view.text() != "arg_keys" {
+        if view.bare_name() != Some("arg_keys") {
             continue;
         }
         let mut relations = Vec::new();
@@ -2822,7 +2830,10 @@ pub(super) fn each_member_sets(
             };
             sets.push(EachMemberSet {
                 pack: *pack,
-                visited: visited.text().to_string(),
+                visited: match program.binding_of(visited.owner, visited.used) {
+                    Some(Binding::Local { at, .. }) => Some(*at),
+                    _ => None,
+                },
                 key,
                 types,
             });
@@ -2856,7 +2867,12 @@ pub(super) fn conjoined_terms(
 /// The set of each requirement `name in {...}` in `node`: the relation
 /// itself, the sides of an `&&`, and those in parentheses. Each must
 /// hold, so the name is in every one of them.
-fn result_sets(node: &SourceUse, name: &str, sets: &mut Vec<SourceUse>) {
+fn result_sets(
+    program: &Program,
+    node: &SourceUse,
+    parameter: Location,
+    sets: &mut Vec<SourceUse>,
+) {
     let node = &node.condition_term();
     match node.predicate() {
         Some(Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual) => {
@@ -2864,7 +2880,10 @@ fn result_sets(node: &SourceUse, name: &str, sets: &mut Vec<SourceUse>) {
                 return;
             };
             let named = left.named_type()
-                && left.text().trim() == name
+                && matches!(
+                    program.binding_of(left.owner, left.used),
+                    Some(Binding::Local { at, .. }) if *at == parameter
+                )
                 && right.constraint_set()
                 && node.predicate() == Some(Predicate::Membership);
             if named {
@@ -2873,7 +2892,7 @@ fn result_sets(node: &SourceUse, name: &str, sets: &mut Vec<SourceUse>) {
         }
         Some(Predicate::And) => {
             for side in node.parts() {
-                result_sets(&side, name, sets);
+                result_sets(program, &side, parameter, sets);
             }
         }
         _ => {}
@@ -5623,7 +5642,7 @@ fn category_facts(
             let Some((view, name)) = pack_view(view) else {
                 return Vec::new();
             };
-            if view.text() != "types" || !names_subject(&name) {
+            if view.bare_name() != Some("types") || !names_subject(&name) {
                 return Vec::new();
             }
             let Some(bound) = node.quantifier_name() else {
@@ -6039,13 +6058,16 @@ fn requires_holds(
         }
     };
     let file = declared_in.files[declared.file].file;
-    let pack = |view: &SourceUse, name: &str| -> Option<&hir::TypePackArgument> {
+    let pack = |view: &SourceUse, pack: &SourceUse| -> Option<&hir::TypePackArgument> {
         // `types` here is the language's pack view. A resolved name
         // belongs to a different declaration.
         if program.binding_of(view.owner, view.used).is_some() {
             return None;
         }
-        let parameter = parameters.iter().position(|generic| generic.name == name)?;
+        let Binding::Local { at, .. } = program.binding_of(pack.owner, pack.used)? else {
+            return None;
+        };
+        let parameter = parameters.iter().position(|generic| generic.at == *at)?;
         place
             .type_packs
             .iter()
@@ -6357,7 +6379,7 @@ impl ConstraintKey<'_> {
     }
 }
 
-type PackView<'a> = dyn Fn(&SourceUse, &str) -> Option<&'a hir::TypePackArgument> + 'a;
+type PackView<'a> = dyn Fn(&SourceUse, &SourceUse) -> Option<&'a hir::TypePackArgument> + 'a;
 type KeyedType<'a> = dyn Fn(&SourceUse, &[ConstraintKey<'_>]) -> Option<Type> + 'a;
 type KeyedCall<'a> = dyn Fn(&SourceUse, &[ConstraintKey<'_>]) -> Option<bool> + 'a;
 type ScopedConstant<'a> = dyn Fn(&SourceUse, Option<&Type>) -> Option<ConstantValue> + 'a;
@@ -6400,7 +6422,8 @@ fn category_disjunction(node: &SourceUse) -> Option<(SourceUse, Categories)> {
             let (left, right) = node.predicate_pair()?;
             let (left, categories) = category_disjunction(&left)?;
             let (right, more) = category_disjunction(&right)?;
-            (left.text() == right.text()).then(|| (left, categories.union(more)))
+            super::written::same_operand(left.view(), right.view())
+                .then(|| (left, categories.union(more)))
         }
         Some(Predicate::Membership) => {
             let (left, right) = node.predicate_pair()?;
@@ -6421,8 +6444,9 @@ fn category_membership(
 ) -> Option<bool> {
     // The option is the lone name; the read pass has checked that it
     // names one.
-    let option =
-        |operand: &SourceUse| (operand.named_type()).then(|| operand.text().trim().to_string());
+    fn option(operand: &SourceUse) -> Option<&str> {
+        operand.named_type().then(|| operand.bare_name()).flatten()
+    }
     // GEN-13: `type(e)` is a `Type`: the category is held by
     // the type it describes, and told only where that is
     // resolved. An unevaluated query is not told.
@@ -6433,7 +6457,7 @@ fn category_membership(
         });
         return category_holds(of.program, &ty?, category);
     }
-    if option(left).and_then(|name| (of.value_of)(&name)).is_some()
+    if option(left).and_then(|name| (of.value_of)(name)).is_some()
         || (!left.named_type()
             && !left.source_type()
             && scope.is_some_and(|scope| (scope.constant)(left, None).is_some()))
@@ -6450,7 +6474,7 @@ fn category_membership(
                     _ => None,
                 })
         })
-        .or_else(|| option(left).and_then(|name| (of.type_of)(&name)))
+        .or_else(|| option(left).and_then(|name| (of.type_of)(name)))
         .or_else(|| (scope?.annotation)(left, keys));
     if let Some(ty) = ty
         && let Some(held) = category_holds(of.program, &ty, category)
@@ -6521,9 +6545,9 @@ fn holds_with_packs(
             let (ref left, ref right) = node.predicate_pair()?;
             // The option is the lone name; the read pass has checked
             // that it names one.
-            let option = |operand: &SourceUse| {
-                (operand.named_type()).then(|| operand.text().trim().to_string())
-            };
+            fn option(operand: &SourceUse) -> Option<&str> {
+                operand.named_type().then(|| operand.bare_name()).flatten()
+            }
             let within = node.predicate() == Some(Predicate::Membership);
             if within && right.category_operand() {
                 return category_membership(left, Categories::written(right), of, scope, keys);
@@ -6537,21 +6561,17 @@ fn holds_with_packs(
             };
             if within
                 && let Some((view, pack)) = pack_view(right.clone())
-                && view.text() == "arg_keys"
+                && view.bare_name() == Some("arg_keys")
             {
                 let scope = scope?;
                 let left_key = key(left)
                     .cloned()
-                    .or_else(|| option(left).and_then(|name| (of.value_of)(&name)))
+                    .or_else(|| option(left).and_then(|name| (of.value_of)(name)))
                     .or_else(|| (scope.constant)(left, None))?;
                 if !matches!(left_key, ConstantValue::Str(_) | ConstantValue::Int(_)) {
                     return None;
                 }
-                return Some(
-                    (scope.pack)(&view, pack.text())?
-                        .member(&left_key)
-                        .is_some(),
-                );
+                return Some((scope.pack)(&view, &pack)?.member(&left_key).is_some());
             }
             if matches!(
                 node.predicate(),
@@ -6583,7 +6603,7 @@ fn holds_with_packs(
             // that value is. A declaration-time trial can supply just
             // its type (GEN-7c).
             if let Some(ty) = option(left)
-                .and_then(|name| (of.type_of)(&name))
+                .and_then(|name| (of.type_of)(name))
                 .or_else(|| queried_type(left, of, scope))
                 .or_else(|| (scope?.annotation)(left, keys))
             {
@@ -6636,7 +6656,7 @@ fn holds_with_packs(
                 node.predicate(),
                 Some(Predicate::Equal | Predicate::NotEqual)
             )) && let Some(ty) = option(right)
-                .and_then(|name| (of.type_of)(&name))
+                .and_then(|name| (of.type_of)(name))
                 .or_else(|| queried_type(right, of, scope))
                 .or_else(|| (scope?.annotation)(right, keys))
             {
@@ -6651,7 +6671,7 @@ fn holds_with_packs(
             // constant it is.
             let operand = |operand: &SourceUse, name: &str| -> Option<ConstantValue> {
                 option(operand)
-                    .and_then(|other| (of.value_of)(&other))
+                    .and_then(|other| (of.value_of)(other))
                     .or_else(|| (of.constant)(operand, name))
             };
             if matches!(
@@ -6660,10 +6680,9 @@ fn holds_with_packs(
             ) {
                 // The option is the operand that has a value at the call:
                 // the left where both do.
-                let valued = |operand: &SourceUse| {
-                    option(operand).filter(|name| (of.value_of)(name).is_some())
-                };
-                let (name, constant) = match (valued(left), valued(right)) {
+                let left_value = option(left).filter(|name| (of.value_of)(name).is_some());
+                let right_value = option(right).filter(|name| (of.value_of)(name).is_some());
+                let (name, constant) = match (left_value, right_value) {
                     (Some(name), _) => (name, right),
                     (None, Some(name)) => (name, left),
                     (None, None) => return None,
@@ -6674,20 +6693,20 @@ fn holds_with_packs(
                 // with `const k: f64`, `requires k == 0.0` holds where `k`
                 // is `-0.0`." Where the value is not known, whether it
                 // holds is not either.
-                compared(&(of.value_of)(&name)?, &operand(constant, &name)?, of)
+                compared(&(of.value_of)(name)?, &operand(constant, name)?, of)
                     .map(|same| same == (node.predicate() == Some(Predicate::Equal)))
             } else if within {
                 let name = option(left)?;
                 if !right.constraint_set() {
                     return None;
                 }
-                let value = (of.value_of)(&name)?;
+                let value = (of.value_of)(name)?;
                 // GEN-3: "the membership of a constant in a set of
                 // constants": it holds where it is one of them, and does
                 // not where it is known to be none.
                 let mut found = Some(false);
                 for member in right.parts() {
-                    match operand(&member, &name).and_then(|member| compared(&value, &member, of)) {
+                    match operand(&member, name).and_then(|member| compared(&value, &member, of)) {
                         Some(true) => return Some(true),
                         Some(false) => {}
                         None => found = None,
@@ -6738,17 +6757,18 @@ fn each_holds(
         // GEN-10: the type the view is of: a name an enclosing
         // quantifier binds, or a generic parameter of the declaration.
         // `alias::Row` is only a declaration of the module aliased.
-        let qualified = subject.qualified();
-        let ty = keys
-            .iter()
-            .rev()
-            .filter(|_| !qualified)
-            .find(|key| key.name == subject.text())
-            .and_then(|key| match &key.argument {
-                Argument::Type(ty) => Some(ty.clone()),
-                Argument::Constant(_) | Argument::NoResult => None,
+        let name = subject.bare_name();
+        let ty = name
+            .and_then(|name| {
+                keys.iter()
+                    .rev()
+                    .find(|key| key.name == name)
+                    .and_then(|key| match &key.argument {
+                        Argument::Type(ty) => Some(ty.clone()),
+                        Argument::Constant(_) | Argument::NoResult => None,
+                    })
             })
-            .or_else(|| (!qualified).then(|| (of.type_of)(subject.text())).flatten())
+            .or_else(|| name.and_then(|name| (of.type_of)(name)))
             .or_else(|| (scope.named)(&subject))?;
         // "Over a type that is no struct neither quantifier holds."
         let Some(types) = field_types(of.program, &ty)? else {
@@ -6765,9 +6785,9 @@ fn each_holds(
         return held;
     }
     let (view, pack) = pack_view(iterable)?;
-    let pack = (scope.pack)(&view, pack.text())?;
+    let pack = (scope.pack)(&view, &pack)?;
     let mut held = Some(!existential);
-    if view.text() == "arg_keys" {
+    if view.bare_name() == Some("arg_keys") {
         let at = Location::new(scope.file, bound.span);
         let mut nested = keys.to_vec();
         for key in &pack.keys {
@@ -6845,10 +6865,11 @@ fn type_pass(
     bound: &TokenSite,
     ty: &Type,
 ) -> Option<bool> {
+    let bound_at = Location::new(scope.file, bound.span);
     let mut nested = keys.to_vec();
     nested.push(ConstraintKey {
         name: bound.text.as_ref(),
-        at: Location::new(scope.file, bound.span),
+        at: bound_at,
         argument: Argument::Type(ty.clone()),
     });
     let type_of = |name: &str| {
@@ -6859,7 +6880,12 @@ fn type_pass(
         }
     };
     let written = |operand: &SourceUse| {
-        if operand.named_type() && operand.text() == bound.text.as_ref() {
+        if operand.named_type()
+            && matches!(
+                of.program.binding_of(operand.owner, operand.used),
+                Some(Binding::Local { at, .. }) if *at == bound_at
+            )
+        {
             type_of(bound.text.as_ref())
         } else {
             (scope.annotation)(operand, &nested).or_else(|| (of.annotation)(operand))
@@ -6909,7 +6935,8 @@ pub(super) fn type_pack_bounds(program: &Program, at: Location) -> Option<(u64, 
 /// The view name and pack name in a `types(Ts)` or `arg_keys(Ps)` form.
 pub(super) fn pack_view(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
     let (view, pack) = view_operands(source)?;
-    (matches!(view.text(), "types" | "arg_keys") && !pack.qualified()).then_some((view, pack))
+    (matches!(view.bare_name(), Some("types" | "arg_keys")) && !pack.qualified())
+        .then_some((view, pack))
 }
 
 /// GEN-10: a single named operand of a pack or field view.

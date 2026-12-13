@@ -104,6 +104,11 @@ impl SourceUse {
         self.view().text()
     }
 
+    /// UNIT-10: the identifier of a bare, unqualified lexical reference.
+    pub(super) fn bare_name(&self) -> Option<&str> {
+        self.view().bare_name()
+    }
+
     /// EXPR-1: take off transparent parentheses.
     pub(super) fn ungrouped(&self) -> Self {
         self.view().ungrouped().retain()

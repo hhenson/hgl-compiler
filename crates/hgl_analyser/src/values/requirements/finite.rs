@@ -8,6 +8,7 @@ use super::{
 };
 use crate::body::terms::Predicate;
 use crate::declared::{same_type, substitute_within};
+use crate::program::Binding;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::Typer;
 use crate::values::candidates::combinations;
@@ -165,12 +166,18 @@ impl Typer<'_> {
     fn present_member(&self, left: &SourceUse, right: &SourceUse) -> Option<(Location, Constant)> {
         let (view, name) = pack_view(right.clone())?;
         let left = ungrouped(left.clone());
-        if view.text() != "arg_keys" || !(left.named_type() || left.is_name()) {
+        if view.bare_name() != Some("arg_keys") || !(left.named_type() || left.is_name()) {
             return None;
         }
-        let pack = self.env.signature.generics.iter().find(|slot| {
-            slot.name == name.text() && matches!(slot.kind, GenericKind::Pack { .. })
-        })?;
+        let Binding::Local { at, .. } = self.binding(&name)? else {
+            return None;
+        };
+        let pack = self
+            .env
+            .signature
+            .generics
+            .iter()
+            .find(|slot| slot.at == *at && matches!(slot.kind, GenericKind::Pack { .. }))?;
         let key = self.typed_value(left.view(), None).ok()?;
         if !matches!(key.ty(), Some(Type::Scalar(Scalar::I64 | Scalar::Str))) {
             return None;
