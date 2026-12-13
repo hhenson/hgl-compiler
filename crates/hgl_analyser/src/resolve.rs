@@ -1302,14 +1302,6 @@ impl Resolver<'_> {
                     WrittenForm::TypedConstructor => {
                         self.own_name(*callee, Named::Constructor, parent, within)
                     }
-                    WrittenForm::UndecidedConstructor => {
-                        // GEN-14: "directly following (LEX-27) a name
-                        // resolved to a generic type, function, or
-                        // operator in an expression, `<` opens generic
-                        // arguments rather than a comparison." The
-                        // selection records the decision.
-                        self.own_name(*callee, Named::Undecided, parent, within)
-                    }
                     // `delta<T>(…)`, `error(…)`, `str(v)` and the `arg_keys`
                     // of a pack-key membership name a form, and nothing
                     // the scope binds.

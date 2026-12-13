@@ -2,7 +2,7 @@
 
 use hgl_diagnostics::{Category, Location};
 
-use crate::body::terms::{Head, Primitive, Term};
+use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
 use crate::body::walk;
 use crate::body::{TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, Scope, Typed};
@@ -541,6 +541,7 @@ impl Reader<'_> {
                     .entries
                     .iter()
                     .copied()
+                    // ERR-9: recovery tokens occupy no GEN-8 slot.
                     .filter(|argument| self.form(*argument) != WrittenForm::Error)
                 {
                     let (minimum, maximum) = self.pack_bounds(argument).unwrap_or((1, Some(1)));
@@ -1266,17 +1267,17 @@ impl Reader<'_> {
                 else {
                     return false;
                 };
-                // CTRL-14: the first name each enclosing `for` binds.
-                self.body()
-                    .parents
+                // CTRL-12: check the first binding of each enclosing `for` statement.
+                body.parents
                     .ancestors(node.term)
-                    .filter(|part| body.origin(body.term_site(part.term)).form == WrittenForm::For)
-                    .filter_map(|statement| {
-                        body.origin(body.term_site(statement.term))
-                            .tokens
-                            .iter()
-                            .map(|(_, token)| token)
-                            .find(|token| token.is_identifier())
+                    .filter_map(|part| match body.term(part.term) {
+                        Term::Iterate {
+                            kind: IterationKind::Each,
+                            collect: CollectionMode::Nothing,
+                            binders,
+                            ..
+                        } => binders.first()?.name.as_ref(),
+                        _ => None,
                     })
                     .any(|name| self.at(name.span) == *at)
             })

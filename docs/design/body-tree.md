@@ -260,7 +260,9 @@ The files of each family are listed below.
 
 A file of `values/` that no family names joins the checked list with the first pull request that edits it, by C4 at the latest. Slice 6 (#1442) takes `graph_instance.rs`, `env.rs` and `tables.rs`. Slice 7 (#1443) removes the bridge and enforces the final boundary.
 
-**Beside slices 5 and 6.** #1557 moved the SDOC-4 documentation views to `hgl_doc`, before slice 7. #1558 brought the slice 3 and 4 passes (`phases.rs`, `forms.rs`, `read.rs`’s `parent_form`, `read/forms.rs`) under rule 7 and lowered their rows: `phases.rs` 50 to 3, `forms.rs` 12 to 1, `read.rs` 31 to 17, `read/forms.rs` 44 to 8. `phases.rs` classifies a construct by its storage policy, primitive head or `Leave`. `parent_form` is gone: a reader asks `Holds`, answered from the slot, edge, head or policy that holds the node. The reads that stay judge a written form (CTRL-10 block or arrow body, TST-1 helper, TST-10, GEN-10, TYPE-1, UNIT-13) and say so. `constant.rs` is left for #1041.
+**Beside slices 5 and 6.** #1557 moved the SDOC-4 documentation views to `hgl_doc`, before slice 7. #1558 brought the slice 3 and 4 passes (`phases.rs`, `forms.rs`, `read.rs`’s `parent_form`, `read/forms.rs`) under rule 7 and lowered their rows: `phases.rs` 50 to 3, `forms.rs` 12 to 1, `read.rs` 31 to 17, `read/forms.rs` 44 to 8. `phases.rs` classifies a construct by its storage policy, primitive head or `Leave`. `parent_form` is gone: a reader asks `Holds`, answered from the slot, edge, head or policy that holds the node. The reads that stay judge a written form (CTRL-10 block or arrow body, TST-1 helper, TST-10, GEN-10, TYPE-1, UNIT-13) and say so. #1646 and #1648 lowered the type-reader rows from 75 to 19, resolution from 37 to 22, laws from 11 to 5, signatures from 7 to 3 and native signatures from 2 to 1. The 48 paths in `constant.rs` stay with #1041.
+
+Type positions follow slots, annotations, input modes and type heads. GEN-10 and ERR-9 retain the spelling of names on quantifier domains and surviving recovery edges, which have no mode. Resolution uses enclosing predicates, clauses and quantifiers for Boolean requirements and input roles for configuration. Readers take passing modes from binders and hook and predicate identities from heads. Modifier tokens remain for diagnostics.
 
 ### Slice 1 record
 
@@ -390,19 +392,13 @@ Only the builder receives parsed files. Semantic passes use stored spans and the
 
 The syntax check discovers every Rust file outside `src/body.rs` and `src/body/`. Its exceptions are exact lines for documentation text, test input and stack sizing. The rule 7 rows are unchanged. Macro bodies are tokens. The check counts `WrittenForm::` paths and checks literal imports and renames there. Review covers aliases inside macros (#1592, option b).
 
-### Header readers (#1646, #1648)
-
-Type positions come from root slots, annotations, input modes and type heads. A quantifier domain and a surviving recovery child have no mode. GEN-10 and ERR-9 keep the written distinction between a type name and a value on those edges. The resolver identifies Boolean requirements by their enclosing predicate, clause or quantifier. Configuration inputs have their own role.
-
-Binders carry their passing mode. Modifier tokens still identify errors and report sites. The phase and signature readers take hook and predicate identities from the head. The type-reader rows fall from 75 to 20, resolution from 37 to 23, laws from 11 to 5 and signatures from 7 to 3. The early constant reader keeps its 48 paths until #1041.
-
-`TOKEN_READS` counts method and associated-path uses of the builder's `TokenSite::is_*` predicates outside the builder. Unlisted files have zero reads. The check collects predicate names from the implementation and counts those spellings in Rust tokens, including macro bodies. A same-named method on another type would also count.
-
 ### Acceptance evidence
 
 **Mechanical boundary.** A check lists the converted files and grows with each slice. It fails if a listed file names `SyntaxNode` or `SyntaxKind`, uses rowan, the parser’s AST or its tokens directly, or reaches them through a renamed import or a re-export. After slice 7 the list is **all Rust in `crates/hgl_analyser`, tests included, except the builder module**, and the check requires zero matches; beyond today’s allowed line it allows only what #1443 gives `tests/`, listed line by line. Test fixtures enter through the builder. `documentation/` keeps no rowan reader (#1557). Slice 7 also runs analysis with the parse handles unreachable from every pass after building, and exercises `hgl_doc`’s extraction and the driver’s run-config replacement through the four accessors, which stay until #1043.
 
 **Written-form count (rule 7).** `body/boundary.rs` holds `WRITTEN_FORMS`, a row for each converted file: the number of `WrittenForm::` paths in its code, read as tokens, so spacing, line breaks, comments and string literals do not change it. A count above its row fails, and so does one below it until the row is lowered, so the table stays exact. Raising a row is a visible table edit, and its pull request names the rule that judges the written form there, from the “Rule and origin evidence” column of the lowering tables. No file outside the builder imports a tag, renames or aliases the type, holds a tag in a constant or implements a method on it, which would read a tag without the counted path. The count is a measure: a predicate the builder defines on `WrittenForm` is outside it, and review holds each read to rule 7. Each family of slice 5 and each part of slice 6 reports its files’ counts. The rows were set before the rule: 315 reads in the 18 files of slices 2 to 4 on main `a416baf4`, and 2 in the three files of #1441’s family 1 (#1546).
+
+The boundary also keeps exact `TOKEN_READS` rows for uses of `TokenSite::is_*` outside the builder (#1648). Unlisted files have zero reads. The check collects predicate names from the implementation and counts method and associated paths in Rust tokens, including macro bodies. A same-named method on another type also counts.
 
 **Comparison with the parent.** Compare the immediate parent and the candidate at identical toolchain and spec/Core pins.
 

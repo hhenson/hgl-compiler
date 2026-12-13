@@ -3,6 +3,7 @@
 
 use hgl_diagnostics::{Category, Diagnostics};
 
+use crate::body::terms::{Head, Predicate, Primitive};
 use crate::body::walk::own;
 use crate::body::{BodyStore, Slot, Term, Use, WrittenForm};
 use crate::declared::{names_parameter, same_type, substitute_within};
@@ -243,16 +244,14 @@ fn finite_membership<'a>(
     // NATIVE-2, GEN-3: compare a written membership relation, ignoring
     // what the parser could not place after it.
     let relation = own(body, requires);
-    let site = body.origin(relation.at);
-    if site.form != WrittenForm::ConstraintRelation
-        || !site.tokens.iter().any(|(_, token)| &*token.text == "in")
-    {
-        return None;
-    }
-    let written_at = |operand: &Use| program.written_of(owner, *operand).map(|entry| &entry.ty);
-    let Term::Apply { inputs, .. } = body.term(relation.term) else {
+    let Term::Apply {
+        head: Head::Primitive(Primitive::Predicate(Predicate::Membership)),
+        inputs,
+    } = body.term(relation.term)
+    else {
         return None;
     };
+    let written_at = |operand: &Use| program.written_of(owner, *operand).map(|entry| &entry.ty);
     let mut operands = inputs.iter().map(|input| input.value);
     let Type::Parameter { at, .. } = written_at(&operands.next()?)? else {
         return None;
