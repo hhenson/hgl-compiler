@@ -268,10 +268,16 @@ pub(super) struct OperatorPacks {
 pub(super) struct InferredInputs {
     /// The receiving callback parameter.
     pub(super) slot: usize,
-    /// The generic pack reflecting that callback's suffix.
-    pub(super) pack: usize,
-    /// Only arguments whose selected reading supplies an input type.
-    pub(super) supplied: HashMap<PackKey, Type>,
+    /// One entry per written argument, retaining gaps without a comparable input.
+    pub(super) supplied: Vec<Option<InputMatch>>,
+}
+
+/// How a reflected callback takes the type supplied by one reading (GEN-5m).
+pub(super) enum InputMatch {
+    /// The callback takes the supplied type as it is.
+    Exact(Type),
+    /// The callback takes the nullable form of this supplied type.
+    Widened(Type),
 }
 
 /// A mismatch of an operator's public dependent call.
@@ -342,25 +348,42 @@ pub(super) fn operator_packs(
             let bound = bind(program, template, value, &arguments, &without).map_err(|fault| {
                 OperatorFault {
                     callback,
-                    supplied,
+                    supplied: supplied.clone(),
                     fault,
                 }
             })?;
-            // GEN-5m: As is in written order, Ps in callback order. Use
-            // the keys assigned by bind, including for positional arguments.
+            // GEN-6f, GEN-17: options can change the reflected order and
+            // even the name a positional argument binds. Look up each key
+            // in this trial's Ps and keep the written order of As (GEN-5e).
             if let Some(reading) = &given[callback].dependent_callback
-                && let Some(pack) = &template.named_pack
-                && let Some(pack) = signature.generics.iter().position(|p| p.at == pack.at)
+                && template.named_pack.is_some()
             {
-                let supplied = bound
-                    .captured
+                let inputs: HashMap<_, _> =
+                    bound.reflected.iter().map(|(key, ty)| (key, ty)).collect();
+                // A receiver option can take an argument out of its pack.
+                // Keep that gap when pairing the public readings with Ps.
+                let mut by_argument = vec![None; given.len()];
+                for (&position, (key, _)) in supplied.iter().zip(&bound.captured) {
+                    by_argument[position] = inputs.get(key).copied();
+                }
+                let supplied = reading
+                    .supplied
                     .iter()
                     .zip(&reading.inferred)
-                    .filter_map(|((key, _), ty)| Some((key.clone(), ty.clone()?)))
+                    .map(|(&position, ty)| {
+                        let ty = ty.as_ref()?;
+                        let input = by_argument[position]?;
+                        match input {
+                            _ if input == ty => Some(InputMatch::Exact(ty.clone())),
+                            Type::Nullable(inner) if inner.as_ref() == ty => {
+                                Some(InputMatch::Widened(ty.clone()))
+                            }
+                            _ => None,
+                        }
+                    })
                     .collect();
                 result.inferred = Some(Box::new(InferredInputs {
                     slot: index,
-                    pack,
                     supplied,
                 }));
             }

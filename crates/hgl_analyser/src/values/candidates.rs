@@ -20,7 +20,8 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::arguments::Takes;
 use super::callback_evidence::{CallbackEvidence, ResultRequirement};
 use super::dependent_packs::{
-    InferredInputs, PackTypes, dependent_slot, operator_packs, reflects, specialize_named_pack,
+    InferredInputs, InputMatch, PackTypes, dependent_slot, operator_packs, reflects,
+    specialize_named_pack,
 };
 use super::fit::{
     accepts_float, arithmetic, checked_child_result, fixed_list_for_unsized, is_integer_literal,
@@ -5479,44 +5480,27 @@ fn callback_match(
     })
 }
 
-/// GEN-5m, GEN-17: compare the reflected suffix by key. An omitted or
-/// excluded input has no argument to establish an exact match.
+/// GEN-5e, GEN-5m: compare the same written argument in each trial.
+/// Different exact readings tie only at that argument.
 fn reflected_match(left: (&Chosen, usize), right: (&Chosen, usize)) -> Specific {
-    fn inputs<'a>(
-        (chosen, slot): (&'a Chosen, usize),
-    ) -> Option<(&'a hir::TypePackArgument, &'a InferredInputs)> {
-        let inferred = chosen
+    use InputMatch::{Exact, Widened};
+
+    fn inputs<'a>((chosen, slot): (&'a Chosen, usize)) -> Option<&'a InferredInputs> {
+        chosen
             .inferred_inputs
-            .as_ref()
-            .filter(|inputs| inputs.slot == slot)?;
-        let pack = chosen
-            .type_packs
-            .iter()
-            .find(|p| p.parameter == inferred.pack)?;
-        Some((pack, inferred))
+            .as_deref()
+            .filter(|inputs| inputs.slot == slot)
     }
-    let (Some((left, left_inputs)), Some((right, right_inputs))) = (inputs(left), inputs(right))
-    else {
+    let (Some(left), Some(right)) = (inputs(left), inputs(right)) else {
         return Specific::Same;
     };
-    if left.keys != right.keys {
-        return Specific::Same;
-    }
-    // GEN-5e, GEN-5m: distinct exact readings tie only at their own key.
-    // Keep preferences from other keys, including opposing widenings.
     let mut order = Specific::Same;
-    for ((key, a), b) in left.keys.iter().zip(&left.types).zip(&right.types) {
-        if a == b {
-            continue;
-        }
-        let supplied = |ty: &Type| {
-            left_inputs.supplied.get(key) == Some(ty) && right_inputs.supplied.get(key) == Some(ty)
-        };
-        if matches!(b, Type::Nullable(inner) if inner.as_ref() == a) && supplied(a) {
-            order = order.and(Specific::More);
-        } else if matches!(a, Type::Nullable(inner) if inner.as_ref() == b) && supplied(b) {
-            order = order.and(Specific::Less);
-        }
+    for pair in left.supplied.iter().zip(&right.supplied) {
+        order = order.and(match pair {
+            (Some(Exact(a)), Some(Widened(b))) if a == b => Specific::More,
+            (Some(Widened(a)), Some(Exact(b))) if a == b => Specific::Less,
+            _ => Specific::Same,
+        });
     }
     order
 }

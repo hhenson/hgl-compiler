@@ -379,6 +379,44 @@ fn written(items: list<i64, 2>) -> i64 => visit(typed<i64, i64?>, true, items)
     }
 }
 
+/// GEN-5e, GEN-5m: compare each supplied argument where it binds in
+/// each callback. Candidate options can differ in number, order and name
+/// (GEN-6e, GEN-6f, UNIT-8), even for the same positional argument.
+#[test]
+fn reflected_callback_options_follow_each_written_argument() {
+    let checked = common::module(
+        r#"operator visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 1
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>, list<strip_null(Ps[k]), 2>} }
+        && !each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 2
+
+operator typed<O, T>(value: T) -> O
+impl const fn typed(value: i64?, extra: bool = false) -> i64 => 500
+impl const fn typed(value: i64) -> i64 => value
+fn omitted(items: list<i64, 2>) -> i64 => visit(typed<i64>, items)
+
+operator ordered<O, F>(flag: F) -> O
+impl const fn ordered(flag: bool, extra: bool = false, value: i64? = null) -> i64 => 500
+impl const fn ordered(flag: bool, value: i64 = 0, extra: bool = false) -> i64 => value
+fn reordered(items: list<i64, 2>) -> i64 => visit(ordered<i64>, true, value: items)
+
+operator renamed<O, F>(flag: F) -> O
+impl const fn renamed(flag: bool, alt: i64 = 0) -> i64 => alt
+impl const fn renamed(flag: bool, opt: i64? = null) -> i64 => 500
+fn positional(items: list<i64, 2>) -> i64 => visit(renamed<i64>, true, items)
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(reflected_inputs(&checked, "omitted"), ["i64"]);
+    assert_eq!(
+        reflected_inputs(&checked, "reordered"),
+        ["bool", "i64", "bool"]
+    );
+    assert_eq!(reflected_inputs(&checked, "positional"), ["bool", "i64"]);
+}
+
 /// GEN-5m, GEN-5e: the dictionary supplies two different exact readings.
 /// The list still favors the receiver that takes its element as i64,
 /// whether that preference comes before or after the dictionary key.
