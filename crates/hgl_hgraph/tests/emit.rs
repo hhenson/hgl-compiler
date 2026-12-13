@@ -2875,10 +2875,12 @@ fn timing_is_written() {
         .find(|file| file.path == "modules/mod-demo-timing.cpp")
         .unwrap()
         .text;
-    // TIME-9: what woke a node is read once, as it is entered: the
-    // scheduler's due wake, or for an alarm that no input ticked.
+    // TIME-9, TIME-11: an alarm excludes only active input wakes.
     assert!(unit.contains("const bool timer_woke_ = scheduler_hgl.is_scheduled_now();"));
-    assert!(unit.contains("const bool timer_woke_ = !(::hglrt::ticked(value_hgl));"));
+    assert!(unit.contains(
+        "const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));"
+    ));
+    assert!(unit.contains("const bool timer_woke_ = !input_woke_;"));
     // SOURCE-1, TIME-8: a source's body is lent each capability it reads
     // for one resumption.
     assert!(unit.contains("::hglrt::Lending<::hglrt::Clock>"));

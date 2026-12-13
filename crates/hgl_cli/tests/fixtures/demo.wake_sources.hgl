@@ -1,0 +1,194 @@
+module demo.wake_sources
+
+# CTRL-2, TYPE-11, ERR-14: the branch samples the window even when the
+# producer ticks. The next arrival is a delta again.
+const fn value_or_code(outcome: result<i64, error>) -> str {
+    if is_ok(outcome) { return convert<str>(outcome.value) }
+    let code = outcome.error.code
+    if code == null { return "no code" }
+    return code
+}
+
+const fn total_of(readings: list<i64>) -> i64 {
+    var total: i64 = 0
+    for reading in readings { total += reading }
+    return total
+}
+
+fn checked(readings: rolling_window<i64, 3>) -> str {
+    when modified(readings) { return value_or_code(delta_value(readings)) }
+}
+
+fn checked_while(open: bool, readings: rolling_window<i64, 3>) -> str {
+    if open { checked(readings) }
+}
+
+fn or_null(readings: rolling_window<i64, 3>) -> i64? {
+    when modified(readings) { return delta_value(readings) }
+}
+
+fn or_null_while(open: bool, readings: rolling_window<i64, 3>) -> i64? {
+    if open { or_null(readings) }
+}
+
+fn plain(readings: rolling_window<i64, 3>) -> i64 {
+    when modified(readings) { return delta_value(readings) }
+}
+
+fn plain_while(open: bool, readings: rolling_window<i64, 3>) -> i64 {
+    if open { plain(readings) }
+}
+
+fn total(readings: rolling_window<i64, 3>) -> i64 {
+    when modified(readings) { return total_of(readings) }
+}
+
+fn total_while(open: bool, readings: rolling_window<i64, 3>) -> i64 {
+    if open { total(readings) }
+}
+
+test checked_started_later {
+    assert eval checked_while(open: [false, _, _, true, _], readings: [1, 2, 3, _, 4]) == [_, _, _, "value.unset_read", "4"]
+}
+
+test checked_started_with_an_arrival {
+    assert eval checked_while(open: [false, _, true, _], readings: [1, 2, 3, 4]) == [_, _, "value.unset_read", "4"]
+}
+
+test or_null_started_later {
+    assert eval or_null_while(open: [false, _, _, true, _], readings: [1, 2, 3, _, 4]) == [_, _, _, null, 4]
+}
+
+test or_null_started_with_an_arrival {
+    assert eval or_null_while(open: [false, _, true, _], readings: [1, 2, 3, 4]) == [_, _, null, 4]
+}
+
+test plain_started_later {
+    assert raises("value.unset_read") {
+        eval plain_while(open: [false, _, _, true], readings: [1, 2, 3, _])
+    }
+}
+
+test plain_started_with_an_arrival {
+    assert raises("value.unset_read") {
+        eval plain_while(open: [false, _, true], readings: [1, 2, 3])
+    }
+}
+
+test total_started_later {
+    assert eval total_while(open: [false, _, _, true, _], readings: [1, 2, 3, _, 4]) == [_, _, _, 6, 9]
+}
+
+test total_started_with_an_arrival {
+    assert eval total_while(open: [false, _, true, _], readings: [1, 2, 3, 4]) == [_, _, 6, 9]
+}
+
+fn duration_arrival(w: rolling_window<i64, 3us, 1us>) -> i64? {
+    when modified(w) { return delta_value(w) }
+}
+
+fn duration_while(open: bool, w: rolling_window<i64, 3us, 1us>) -> i64? {
+    if open { duration_arrival(w) }
+}
+
+test sampled_duration_window {
+    assert eval{length: 3us} duration_while(open: [false, true, _], w: [1, 2, 3]) == [_, null, 3]
+    assert eval{length: 3us} duration_while(open: [false, true, _], w: [1, _, 3]) == [_, null, 3]
+}
+
+fn removed(readings: rolling_window<i64, 3>) -> str {
+    when modified(readings) { return value_or_code(removed_value(readings)) }
+}
+
+fn removed_while(open: bool, readings: rolling_window<i64, 3>) -> str {
+    if open { removed(readings) }
+}
+
+test removed_at_start {
+    assert eval removed_while(open: [false, _, _, true, _], readings: [1, 2, 3, 4, 5]) == [_, _, _, "1", "2"]
+}
+
+# TIME-3, TIME-9, TIME-11: a passive publication remains visible, but
+# cannot run the input handler or take the alarm's wake.
+fn passivated(a: i64) -> str {
+    inject alarm
+    start { schedule(alarm, 2us) }
+    when modified(a) {
+        passivate(a)
+        return "input"
+    }
+    when scheduled() {
+        if modified(a) { return "alarm with tick" }
+        return "alarm"
+    }
+}
+
+fn poll(a: i64) -> i64 {
+    state n: i64 = 0
+    inject alarm
+    start { schedule(alarm, 2us) }
+    when modified([]) && valid([]) {
+        n += 1
+        if n < 3 { schedule(alarm, 2us) }
+        return n
+    }
+}
+
+test passive_ticks_preserve_alarm_wakes {
+    assert eval passivated(a: [1, 2, 3]) == ["input", _, "alarm with tick"]
+    assert eval poll(a: [_, _, _, _, _, _, _]) == [_, _, 1, _, 2, _, 3]
+    assert eval poll(a: [1, 2, _, 4, _, _, _]) == [_, _, 1, _, 2, _, 3]
+    assert eval poll(a: [1, 2, 3, _, _, _, _]) == [_, _, 1, _, 2, _, 3]
+}
+
+# TIME-11: examples.sampled with an alarm. The active tick spends the wake.
+fn sampled(price: f64, const every: duration = 1s) -> f64 {
+    state last: f64 = 0.0
+    inject alarm
+    start { schedule(alarm, every) }
+    when modified(price) && valid(price) { last = price }
+    when scheduled() {
+        schedule(alarm, every)
+        return last
+    }
+}
+
+test active_tick_spends_the_alarm {
+    assert eval{length: 2s} sampled(price: [400ms: 10.0, 1s: 11.0]) == []
+}
+
+# TIME-3, TIME-11, END-4: an active invalidation counts with or without
+# a passive publication. The next alarm is still due at 3us.
+fn produce(command: i64) -> i64 {
+    inject out
+    when {
+        if command != 0 { return command }
+        invalidate(out)
+    }
+}
+
+fn alarm_and_invalidation(active: i64, passive: i64) -> str {
+    inject alarm
+    start { schedule(alarm, 3us) }
+    when scheduled() { return "alarm" }
+    when valid([]) {
+        passivate(passive)
+        if valid(active) { return "valid" }
+        if modified(passive) { return "invalid with tick" }
+        return "invalid"
+    }
+}
+
+fn observe_alarm_and_invalidation(command: i64, passive: i64) -> str =>
+    alarm_and_invalidation(produce(command), passive)
+
+test an_active_invalidation_wakes_the_input_handler {
+    assert eval observe_alarm_and_invalidation(
+        command: [1, 0, _, _],
+        passive: [_, 2, _, _],
+    ) == ["valid", "invalid with tick", _, "alarm"]
+    assert eval observe_alarm_and_invalidation(
+        command: [1, 0, _, _],
+        passive: [_, _, _, _],
+    ) == ["valid", "invalid", _, "alarm"]
+}

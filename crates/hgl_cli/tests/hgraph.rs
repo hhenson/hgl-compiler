@@ -2057,7 +2057,14 @@ fn timing_runs_on_the_sdk() {
         "src/demo.timing.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.timing.hgl"),
     );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    // CTRL-2, TYPE-11, ERR-14 and TIME-11: sample window inputs and
+    // distinguish alarm wakes from active and passive input events.
+    let wakes = write(
+        &root,
+        "src/demo.wake_sources.hgl",
+        include_str!("fixtures/demo.wake_sources.hgl"),
+    );
+    let output = hgl_in(&["test", &file, &wakes, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert_eq!(
         output.status.code(),
@@ -2066,7 +2073,7 @@ fn timing_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 17 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 30 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

@@ -217,6 +217,7 @@ transpiler: partial
 
 - Writes observation and activity calls on supported endpoints, including borrowed
   arguments to known native helpers and scheduler wake detection.
+  For an alarm, `scheduled()` uses the active inputs on entry (TIME-11).
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
   `stop`, and `scheduled()` in a state initializer or an inline callback.
   END-5 records changes of input activity during stop.
@@ -238,9 +239,13 @@ transpiler: partial
 
 ## TIME-11
 
-analyser: unscheduled
+transpiler: done
 
-- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+- The alarm keeps the earliest requested wake (CAP-5). An active input's
+  publication or transition to invalid takes precedence, including when a
+  passive input publishes too. An unsubscribed or passivated input alone
+  leaves the wake to the alarm. Only the timer's handlers run then (TIME-3).
+  A node with no temporal inputs handles the alarm the same way.
 
 ## TIME-12
 
