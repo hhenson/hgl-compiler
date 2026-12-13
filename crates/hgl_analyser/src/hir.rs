@@ -933,8 +933,6 @@ pub enum ExprKind {
         /// Whether GEN-2 infers the type arguments from these fields.
         /// Explicit arguments and an expected struct type stay fixed.
         infer_types: bool,
-        /// GEN-13: contextual types inherited by unmarked value arguments.
-        generic_value_types: Vec<(usize, Type)>,
     },
     /// A member of an enum: `Side.buy`, or `.buy` where a `Side` is
     /// expected (TYPE-7).
@@ -1333,8 +1331,6 @@ pub enum Callee {
         /// and for one whose generic parameters this pass does not
         /// resolve.
         generics: Vec<GenericArgument>,
-        /// GEN-13: contextual types inherited by unmarked value arguments.
-        generic_value_types: Vec<(usize, Type)>,
         /// Resolved type packs (GEN-10), in the order of their generic
         /// parameters. A pack has no single type in `generics`.
         type_packs: Vec<TypePackArgument>,
@@ -1430,17 +1426,6 @@ pub enum Callee {
 }
 
 impl Callee {
-    /// GEN-13: the types a generic call inherits for its unmarked value slots.
-    pub fn generic_value_types(&self) -> &[(usize, Type)] {
-        match self {
-            Self::Function {
-                generic_value_types,
-                ..
-            } => generic_value_types,
-            _ => &[],
-        }
-    }
-
     /// The test module whose candidates are visible while instantiating this call (TST-1).
     pub fn test_candidates(&self) -> Option<crate::TestCandidateScope> {
         match self {

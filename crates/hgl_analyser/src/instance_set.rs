@@ -265,8 +265,6 @@ pub enum FunctionKey {
         declaration: (usize, usize),
         /// What each generic parameter of it stands for.
         generics: Vec<GenericArg>,
-        /// GEN-13: contextual types of unmarked generic value slots.
-        generic_value_types: Vec<(usize, TypeKey)>,
         /// What answers each requirement it states.
         answers: Vec<AnswerKey>,
         /// The test module whose candidates it sees (TST-1).
@@ -296,15 +294,9 @@ impl FunctionKey {
     pub fn is_whole(&self) -> bool {
         match self {
             FunctionKey::Declared {
-                generics,
-                generic_value_types,
-                answers,
-                ..
+                generics, answers, ..
             } => {
                 generics.iter().all(GenericArg::is_whole)
-                    && generic_value_types
-                        .iter()
-                        .all(|(_, ty)| matches!(ty, TypeKey::Whole(_)))
                     && answers.iter().all(|answer| answer.text().is_some())
             }
             FunctionKey::Anonymous { .. } => true,
@@ -319,7 +311,6 @@ impl FunctionKey {
             FunctionKey::Declared {
                 declaration,
                 generics,
-                generic_value_types,
                 answers,
                 scope,
             } => {
@@ -332,13 +323,6 @@ impl FunctionKey {
                     .map(AnswerKey::text)
                     .collect::<Option<Vec<_>>>()?;
                 let mut key = format!("{declaration:?}:{arguments:?}:{requirements:?}");
-                let value_types = generic_value_types
-                    .iter()
-                    .map(|(slot, ty)| Some((*slot, ty.whole()?)))
-                    .collect::<Option<Vec<_>>>()?;
-                if !value_types.is_empty() {
-                    key.push_str(&format!(":value types{value_types:?}"));
-                }
                 if let Some(scope) = scope {
                     key.push_str(&format!(":test candidates[{scope}]"));
                 }
@@ -370,7 +354,6 @@ fn declared_key(program: &Program, target: &Callee) -> FunctionKey {
     FunctionKey::Declared {
         declaration,
         generics,
-        generic_value_types: value_type_keys(program, target.generic_value_types()),
         answers: requirements
             .iter()
             .map(|answer| AnswerKey::of(program, answer))
@@ -496,8 +479,6 @@ pub struct InstanceKey {
     /// One for each generic parameter, in declared order (GEN-13); a
     /// pack parameter's entry is the pack's types.
     pub generics: Vec<GenericArg>,
-    /// GEN-13: inherited types observed by unmarked generic value parameters.
-    pub generic_value_types: Vec<(usize, TypeKey)>,
     /// The packs the request gives at no generic pack parameter of the
     /// declaration: a reflected pack of a parameter (GEN-17).
     pub packs: Vec<(usize, PackArg)>,
@@ -658,17 +639,12 @@ impl Request<'_> {
                 .iter()
                 .all(|(_, _, ty)| matches!(ty, TypeKey::Whole(_)))
         });
-        let generic_value_types = value_type_keys(program, self.inputs.generic_value_types);
         let whole = arity
             && generics.iter().all(GenericArg::is_whole)
-            && generic_value_types
-                .iter()
-                .all(|(_, ty)| matches!(ty, TypeKey::Whole(_)))
             && functions_given
             && entries_whole
             && answers.iter().all(|answer| answer.text().is_some());
         InstanceKey {
-            generic_value_types,
             declaration: self.declaration,
             generics,
             packs,
@@ -683,13 +659,6 @@ impl Request<'_> {
             whole,
         }
     }
-}
-
-fn value_type_keys(program: &Program, types: &[(usize, Type)]) -> Vec<(usize, TypeKey)> {
-    types
-        .iter()
-        .map(|(slot, ty)| (*slot, TypeKey::of(program, ty)))
-        .collect()
 }
 
 /// The position of an instance in the table, in the order it was first

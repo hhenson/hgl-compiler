@@ -442,7 +442,6 @@ impl TypeStorage {
                         &state,
                         &[],
                         &[],
-                        &[],
                     )
                     .ok_or(TypeStorageLimit)?;
                     let state = Type::Named {

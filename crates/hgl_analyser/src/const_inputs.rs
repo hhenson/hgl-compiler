@@ -533,7 +533,6 @@ impl Program {
                 callee.generics(),
                 callee.type_packs(),
                 requirements,
-                callee.generic_value_types(),
             ) else {
                 // The instance walk will report its own limit.
                 self.remember_read(parent, &paths);
@@ -648,7 +647,6 @@ impl Program {
             callee.generics(),
             requirements,
             crate::InstanceInputs {
-                generic_value_types: callee.generic_value_types(),
                 type_packs: callee.type_packs(),
                 pack_inputs,
                 test_candidates: callee.test_candidates(),
@@ -1068,7 +1066,6 @@ impl<'a> Reader<'a> {
                     declaration: *declaration,
                     arguments: fields,
                     infer_types: false,
-                    generic_value_types: Vec::new(),
                 }
             }
             ExprKind::Field { base, member } => {
@@ -2637,7 +2634,6 @@ impl Program {
             callee.generics(),
             callee.type_packs(),
             requirements,
-            callee.generic_value_types(),
         )?;
         let entry = store_entry_arguments(self, signature, arguments);
         key.push_str(&format!(
@@ -3197,7 +3193,6 @@ impl StoreInstances<'_> {
             callee.generics(),
             callee.type_packs(),
             requirements,
-            callee.generic_value_types(),
         )?;
         if let Some(entries) = &entries {
             key.push_str(&format!("entries{entries:?}"));
@@ -3227,7 +3222,6 @@ impl StoreInstances<'_> {
                 callee.generics(),
                 requirements,
                 crate::InstanceInputs {
-                    generic_value_types: callee.generic_value_types(),
                     type_packs: callee.type_packs(),
                     pack_inputs: entries.as_deref(),
                     test_candidates: callee.test_candidates(),
@@ -3982,7 +3976,6 @@ const OK: bool = 1.0 == 1
                     module: user_module,
                     declaration: program.modules[core].declarations.len() + 10,
                     generics: Vec::new(),
-                    generic_value_types: Vec::new(),
                     type_packs: Vec::new(),
                     requirements: Vec::new(),
                     defer_pack_members: false,

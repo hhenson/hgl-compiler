@@ -1153,10 +1153,10 @@ impl<'a> Typer<'a> {
                 return self.construct(
                     name,
                     node,
-                    (*module, *declaration),
+                    *module,
+                    *declaration,
                     Some(arguments.clone()),
                     true,
-                    &[],
                 );
             }
             return (ExprKind::Unread, Type::Unknown);

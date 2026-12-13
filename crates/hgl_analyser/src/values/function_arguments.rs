@@ -393,23 +393,17 @@ impl<'a> Typer<'a> {
             .transpose()
             .ok()?;
         let actual = function_type(&taken, declared.kind.role() == Some(Role::Value));
-        let value_types = self.forwarded_instance_types(node, &[]);
         if matches_template(template, &actual) {
             let target = (module, declaration);
             let at = node.at();
             if type_packs.is_empty() {
                 if template.types().all(whole) {
-                    self.requires_met_with_types(at, target, &generics, &value_types);
+                    self.requires_met(at, target, &generics);
                 }
             } else if actual.types().all(whole)
                 && type_packs.iter().flat_map(|pack| &pack.types).all(whole)
             {
-                self.pack_requires_met_with_types(
-                    at,
-                    target,
-                    (&generics, &type_packs),
-                    &value_types,
-                );
+                self.pack_requires_met(at, target, &generics, &type_packs);
             }
         }
         let requirements = if type_packs.is_empty() {
@@ -420,12 +414,6 @@ impl<'a> Typer<'a> {
         let callee = Callee::Function {
             module,
             declaration,
-            generic_value_types: super::requirements::inherited_value_types(
-                program,
-                (module, declaration),
-                &generics,
-                value_types,
-            ),
             generics,
             type_packs,
             requirements,

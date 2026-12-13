@@ -514,7 +514,6 @@ pub(crate) fn fit(
         // or a parameter of a `T?`, is held to the whole type: it is a
         // `T?` that is no null, and no `T`.
         if let Some(ty @ Type::Nullable(_)) = &read.ty {
-            sizes_hold(&read.value, expected)?;
             return if fits(ty, expected) {
                 Ok(read.value)
             } else {

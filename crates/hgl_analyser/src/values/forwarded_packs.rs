@@ -1129,7 +1129,6 @@ pub(super) fn statements_need_pack_inputs(statements: &[crate::hir::Stmt]) -> bo
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ForwardingInstance {
     declaration: (usize, usize),
-    generic_value_types: Vec<(usize, Type)>,
     generics: Vec<crate::Argument>,
     requirements: Vec<crate::hir::Answer>,
     functions: Vec<(usize, Callee)>,
@@ -1479,7 +1478,6 @@ impl ForwardingInstance {
         };
         Some(Self {
             declaration,
-            generic_value_types: callee.generic_value_types().to_vec(),
             generics: callee.generics().to_vec(),
             requirements,
             functions,
@@ -1512,7 +1510,6 @@ impl ForwardingInstance {
     fn inputs(&self) -> crate::InstanceInputs<'_> {
         crate::InstanceInputs {
             functions: &self.functions,
-            generic_value_types: &self.generic_value_types,
             type_packs: &self.type_packs,
             pack_inputs: Some(&self.pack_inputs),
             constants: &self.constants.values,
@@ -1738,7 +1735,6 @@ pub(super) fn check_instances(
                 &instance.generics,
                 &instance.type_packs,
                 &instance.requirements,
-                &instance.generic_value_types,
             )
             .is_none()
             {
@@ -1956,7 +1952,6 @@ mod tests {
             module: 0,
             declaration,
             generics: Vec::new(),
-            generic_value_types: Vec::new(),
             type_packs: Vec::new(),
             requirements: Vec::new(),
             defer_pack_members: false,
@@ -2047,7 +2042,6 @@ mod tests {
                 text: "1".into(),
                 value: ConstantValue::Int(1),
             })],
-            generic_value_types: Vec::new(),
             requirements: Vec::new(),
             functions: Vec::new(),
             type_packs: vec![reflected],

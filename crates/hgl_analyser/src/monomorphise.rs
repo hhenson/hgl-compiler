@@ -156,21 +156,14 @@ pub fn monomorphise(
     let mut reached: Vec<BTreeSet<usize>> = Vec::new();
     while let Some((next, root, parent, from)) = waiting.pop_front() {
         let declaration = (next.module, next.declaration);
-        let entries = next.captures.inputs();
-        let inputs = crate::InstanceInputs {
-            functions: &next.functions,
-            generic_value_types: &next.generic_value_types,
-            type_packs: &next.type_packs,
-            pack_inputs: Some(&entries),
-            constants: &next.constants,
-            test_candidates: next.test_candidates,
-        };
         let Some(key) = key(
             program,
             declaration,
             &next.generics,
-            &next.requirements,
-            inputs,
+            &next.type_packs,
+            &next.captures,
+            &next.functions,
+            (&next.requirements, &next.constants, next.test_candidates),
         ) else {
             continue;
         };
@@ -199,9 +192,18 @@ pub fn monomorphise(
             continue;
         }
         *count += 1;
-        let Some(id) =
-            program.make_instance(declaration, &next.generics, &next.requirements, inputs)
-        else {
+        let Some(id) = program.make_instance(
+            declaration,
+            &next.generics,
+            &next.requirements,
+            crate::InstanceInputs {
+                functions: &next.functions,
+                type_packs: &next.type_packs,
+                pack_inputs: Some(&next.captures.inputs()),
+                constants: &next.constants,
+                test_candidates: next.test_candidates,
+            },
+        ) else {
             continue;
         };
         let instance = program.instance(id);
@@ -346,7 +348,6 @@ impl Monomorphised {
                         module,
                         declaration,
                         generics: vec![GenericArgument::Type(result)],
-                        generic_value_types: Vec::new(),
                         type_packs: Vec::new(),
                         constants: Vec::new(),
                         captures: Captures::default(),
@@ -386,7 +387,6 @@ impl Monomorphised {
                         module: request.target.0,
                         declaration: request.target.1,
                         generics: request.generics.clone(),
-                        generic_value_types: Vec::new(),
                         type_packs: request.type_packs.clone(),
                         constants: Vec::new(),
                         captures: Captures::default(),
@@ -469,7 +469,6 @@ impl Monomorphised {
                     module,
                     declaration,
                     generics: vec![GenericArgument::Type(ty.clone())],
-                    generic_value_types: Vec::new(),
                     type_packs: Vec::new(),
                     constants: Vec::new(),
                     captures: Captures::default(),
@@ -551,7 +550,6 @@ impl Monomorphised {
                 module: *module,
                 declaration: *declaration,
                 generics: generics.clone(),
-                generic_value_types: callee.generic_value_types().to_vec(),
                 type_packs: callee.type_packs().to_vec(),
                 constants,
                 captures: Captures::of(program, callee, signature, arguments),
@@ -658,10 +656,9 @@ impl Monomorphised {
             (module, declaration),
             generics,
             &[],
-            crate::InstanceInputs {
-                pack_inputs: Some(&[]),
-                ..crate::InstanceInputs::default()
-            },
+            &Captures::default(),
+            &[],
+            (&[], &[], None),
         )?;
         self.by_key.get(&key).copied()
     }
@@ -717,15 +714,10 @@ fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Optio
         program,
         (module, declaration),
         callee.generics(),
-        requirements,
-        crate::InstanceInputs {
-            functions: &functions_of(arguments),
-            generic_value_types: callee.generic_value_types(),
-            type_packs: callee.type_packs(),
-            pack_inputs: Some(&captures.inputs()),
-            constants: &constants,
-            test_candidates: callee.test_candidates(),
-        },
+        callee.type_packs(),
+        &captures,
+        &functions_of(arguments),
+        (requirements, &constants, callee.test_candidates()),
     )
 }
 
@@ -759,8 +751,6 @@ struct Asked {
     declaration: usize,
     /// What each of its generic parameters stands for at the call.
     generics: Vec<GenericArgument>,
-    /// GEN-13: the call's contextual types for unmarked value slots.
-    generic_value_types: Vec<(usize, Type)>,
     /// The concrete type sequences of the call's generic packs.
     type_packs: Vec<TypePackArgument>,
     /// Ordinary const values needed by a compile-time check in the body.
@@ -874,7 +864,6 @@ fn wiring(
             requirements,
             inputs: crate::InstanceInputs {
                 functions: &functions,
-                generic_value_types: callee.generic_value_types(),
                 type_packs: callee.type_packs(),
                 pack_inputs: Some(&pack_inputs),
                 test_candidates: callee.test_candidates(),
@@ -1177,8 +1166,14 @@ fn key(
     program: &Program,
     declaration: (usize, usize),
     generics: &[GenericArgument],
-    requirements: &[Answer],
-    inputs: crate::InstanceInputs<'_>,
+    type_packs: &[TypePackArgument],
+    captures: &Captures,
+    functions: &[(usize, Callee)],
+    (requirements, constants, test_candidates): (
+        &[Answer],
+        &[crate::ConstInput],
+        Option<crate::TestCandidateScope>,
+    ),
 ) -> Option<InstanceKey> {
     let Some(Detail::Callable(_)) = program
         .modules
@@ -1188,6 +1183,17 @@ fn key(
     else {
         return None;
     };
-    let key = program.instance_key(declaration, generics, requirements, inputs);
+    let key = program.instance_key(
+        declaration,
+        generics,
+        requirements,
+        crate::InstanceInputs {
+            functions,
+            type_packs,
+            pack_inputs: Some(&captures.inputs()),
+            constants,
+            test_candidates,
+        },
+    );
     key.is_whole().then_some(key)
 }

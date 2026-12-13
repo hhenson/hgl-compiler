@@ -149,10 +149,10 @@ impl GraphDestinations {
         &self,
         program: &Program,
         (module, declaration): (usize, usize),
-        (signature, map, inputs): (
+        (signature, map, test_candidates): (
             &Signature,
             &[(Location, &Argument)],
-            crate::InstanceInputs<'_>,
+            Option<crate::TestCandidateScope>,
         ),
         body: &mut Body,
         diagnostics: &mut Diagnostics,
@@ -207,7 +207,6 @@ impl GraphDestinations {
         };
         let env = super::Env {
             inputs: super::InstanceInputs {
-                generic_value_types: inputs.generic_value_types,
                 arguments: self.replay_source.then(|| {
                     map.iter()
                         .map(|(at, argument)| (*at, (*argument).clone()))
@@ -222,7 +221,7 @@ impl GraphDestinations {
                 reading.as_ref().unwrap_or(signature),
                 found,
             )
-            .with_test_candidates(inputs.test_candidates)
+            .with_test_candidates(test_candidates)
         };
         let mut typer = Typer::from_env(env, found.selecting, diagnostics);
         typer.sources = self.sources.clone();
