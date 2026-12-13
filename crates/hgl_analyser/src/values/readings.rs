@@ -534,7 +534,7 @@ impl<'a> Typer<'a> {
             None
         };
         let reported = self.results.diagnostics.len();
-        let value = self.expression_with_fit_read(node, expected, value_use, fit);
+        let (value, _) = self.expression_with_fit_read(node, expected, value_use, fit);
         if let Some(context) = context {
             if value.ty == result {
                 let clean = self.results.diagnostics.len() == reported;

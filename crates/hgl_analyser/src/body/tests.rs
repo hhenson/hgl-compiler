@@ -1856,6 +1856,47 @@ mod dependent_indices {
         }
     }
 
+    /// FN-7, EXPR-15: each compound place has two incoming edges. Neither
+    /// walk should revisit its index, even when it holds another update.
+    #[test]
+    fn discarded_lambda_visits_each_compound_place_once() {
+        let mut update = "xs[0] += 1".to_owned();
+        for depth in 1..=8 {
+            let program = analyse_module(&format!(
+                "module m\nconst fn probe<T>(unused: T) -> i64 {{\n\
+                 let f = fn() -> i64 {{\nvar xs = [1, 2]\n{update}\nreturn 0\n}}\nreturn 0\n}}\n"
+            ));
+            let owner = program.modules[0].declarations[0].typing_owner();
+            let tree = program.body_tree.owner(owner);
+            let all = crate::body::walk::reached(tree, crate::body::walk::roots(tree));
+            let inside = all.iter().filter(|term| term.in_lambda).count();
+            assert!(inside > depth);
+            crate::values::INDEX_VISITS.set((0, 0));
+            assert!(!dependent_index_for(&program, "probe"));
+            assert_eq!(
+                crate::values::INDEX_VISITS.get(),
+                (all.len(), inside + 1),
+                "depth {depth}"
+            );
+            update = format!("xs[{{\n{update}\n0\n}}] += 1");
+        }
+    }
+
+    /// FN-7, TYPE-18: the lambda parameter shadows the outer generic local
+    /// and a cold operand contributes no evidence of a capture.
+    #[test]
+    fn discarded_lambda_prunes_cold_and_shadowed_captures() {
+        let program = analyse_module(concat!(
+            "module m\n",
+            "const fn shadow<T>(i: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
+            "const fn cold<T>(i: T, xs: list<i64>) -> i64 => (fn() -> i64 {\n",
+            "    let t = type(i)\n    return xs[0]\n})()\n",
+        ));
+        for name in ["shadow", "cold"] {
+            assert!(!dependent_index_for(&program, name), "{name}");
+        }
+    }
+
     #[test]
     fn anonymous_dependent_index_detection_stays_narrow() {
         let program = analyse_module(concat!(

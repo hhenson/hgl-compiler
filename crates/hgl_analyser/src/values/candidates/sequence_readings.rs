@@ -9,12 +9,12 @@ use crate::body::{
 use crate::hir::TypePackArgument;
 use crate::program::{OperatorRef, Program};
 use crate::types::{Signature, Type};
-use crate::values::Written;
 use crate::values::requirements::each_member_sets;
 use crate::values::results::tagged_side;
 use crate::values::selection::Specific;
+use crate::values::{SourceUse, Written};
 use crate::{codes, warning};
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::Category;
 
 /// Only the argument's result and its elements take the expected reading.
 /// Calls, statements and conditions establish their own operand contexts.
@@ -65,7 +65,7 @@ pub(super) fn may_compete(
 /// The type a candidate supplies to an actual sequence at its source
 /// location. Pair entries and trace holes do not have the list/set choice.
 struct Reading {
-    at: Location,
+    source: SourceUse,
     ty: Type,
 }
 
@@ -154,7 +154,7 @@ fn collect(node: Written<'_>, ty: &Type, out: &mut Vec<Reading>) {
             // EXPR-9: a colon entry fixes the outer choice, but its parts can compete.
             if !node.entries().any(Written::pair) {
                 out.push(Reading {
-                    at: node.at(),
+                    source: node.retain(),
                     ty: ty.clone(),
                 });
             }
@@ -227,7 +227,10 @@ pub(super) fn compatible(
 /// preferences at different sites give neither candidate precedence.
 fn compare(left: &[Reading], right: &[Reading]) -> Specific {
     left.iter().fold(Specific::Same, |order, a| {
-        if !right.iter().any(|b| b.at == a.at && b.set() != a.set()) {
+        if !right
+            .iter()
+            .any(|b| b.source.site() == a.source.site() && b.set() != a.set())
+        {
             return order;
         }
         order.and(if a.set() {
@@ -303,7 +306,7 @@ impl<'a> Typer<'a> {
             .iter()
             .flat_map(|(_, literal)| literal.iter())
             .filter(|r| r.set())
-            .map(|r| (r.at, r.ty.clone()))
+            .map(|r| (r.source.site(), r.ty.clone()))
             .collect();
         viable.retain(|(chosen, _)| !excluded.contains(&(chosen.module, chosen.declaration)));
         // Distinct surviving combinations are ambiguous even if ordinary
@@ -355,13 +358,16 @@ impl<'a> Typer<'a> {
             .into_iter()
             .filter(|r| !r.set())
             {
-                if let Some((_, set)) = admitted_sets.iter().find(|(at, _)| *at == reading.at) {
+                let site = reading.source.site();
+                if let Some((_, set)) = admitted_sets.iter().find(|(other, _)| *other == site) {
+                    let at = reading.source.at();
                     let literal = self
-                        .operand_at(reading.at)
-                        .map(|node| node.text().to_string())
+                        .carried_site(Some(site), at)
+                        .and_then(|outer| self.env.program.at_site(outer))
+                        .map(Written::text)
                         .unwrap_or_default();
                     chosen.sequence_warnings.push(warning(
-                        Category::Operator, codes::OPERATOR_SEQUENCE_READING, reading.at,
+                        Category::Operator, codes::OPERATOR_SEQUENCE_READING, at,
                         format!("this sequence is read as a list (`{}`) and a set reading also fits", reading.ty),
                         "GEN-5",
                     ).with_note(format!("to select the set, bind `let members: {set} = {literal}` and pass `members`")));
