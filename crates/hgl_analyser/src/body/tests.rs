@@ -2422,3 +2422,19 @@ fn angle_overlap_charges_visits_to_a_wide_shared_argument() {
         .sum();
     assert!(visits <= 10_000 + hgl_parser::Limits::DEFAULT.nesting * written(*outer));
 }
+
+/// UNIT-12, FN-10, GEN-14: lookahead through the arrow records the
+/// same parameter site the selected lambda uses to hide the callable.
+#[test]
+fn angle_guard_keeps_the_hidden_callable_site() {
+    let text = "module m\n\
+        const fn x() -> i64 => 1\n\
+        const fn apply(f:const fn(i64) -> bool, rhs:bool) -> bool => f(1) && rhs\n\
+        const fn call(b:i64,c:i64,d:i64) -> bool => apply(fn(x) => x<b,c>(d))\n";
+    let (files, _) = built(text);
+    let program = crate::analyse(&files, &mut Diagnostics::new());
+    let module = program.module("m").unwrap();
+    assert_eq!(module.hidden_callable_sites.len(), 1);
+    let site = module.hidden_callable_sites.values().next().unwrap();
+    assert_eq!(&*module.hidden_callables[site][0].0, "x");
+}

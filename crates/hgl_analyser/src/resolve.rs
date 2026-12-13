@@ -1667,16 +1667,24 @@ impl Resolver<'_> {
                 lambda: true,
                 ..Frame::default()
             };
-            for name in params.iter().filter_map(binder_name) {
-                if !self
-                    .frames
-                    .iter()
-                    .any(|scope| scope.bound.contains_key(&*name.text))
+            for parameter in params {
+                if let Some(name) = binder_name(parameter)
+                    && !self
+                        .frames
+                        .iter()
+                        .any(|scope| scope.bound.contains_key(&*name.text))
                 {
-                    frame
-                        .bound
-                        .entry(name.text.to_string())
-                        .or_insert((self.at(name), LocalKind::Parameter));
+                    // UNIT-12: keep the same binder site as bind(). The
+                    // ordinary walk records the hidden declaration once.
+                    let hidden = self.hidden_callable(&name.text).map(|_| Site {
+                        owner: self.owner(),
+                        origin: parameter.at,
+                    });
+                    frame.bound.entry(name.text.to_string()).or_insert((
+                        self.at(name),
+                        hidden,
+                        LocalKind::Parameter,
+                    ));
                 }
             }
             self.frames.push(frame);
