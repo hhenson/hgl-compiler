@@ -48,11 +48,7 @@ export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>>
 
 /** The mean of a fixed-size list of readings. */
 export const fn mean<const N: i64>(values: list<f64, N>) -> f64 requires N != 0 {
-    var total: f64 = 0.0
-    for value in values {
-        total += value
-    }
-    return total / N
+    return batch_total(values) / N
 }
 
 /** The names of the fields whose values differ, in the struct's order. */
@@ -66,6 +62,23 @@ export const fn changed_fields<S>(before: S, after: S) -> str
         }
     }
     return names
+}
+
+/** Total the readings, counting a missing batch as zero. */
+operator batch_total<T>(values: T) -> f64
+
+impl const fn batch_total(values: list<f64>) -> f64 {
+    var total = 0.0
+    for value in values {
+        total += value
+    }
+    return total
+}
+
+impl const fn batch_total(values: list<f64>?) -> f64 {
+    if values == null { return 0.0 }
+    let present: list<f64> = values
+    return batch_total(present)
 }
 
 test money_uses_its_own_operator_candidates {
@@ -106,6 +119,12 @@ test mean_of_fixed_size_lists {
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
+}
+
+test batch_totals_accept_missing_readings {
+    let missing: list<f64>? = null
+    assert batch_total([2.0, 5.0]) == 7.0
+    assert batch_total(missing) == 0.0
 }
 
 test changed_fields_compares_each_field_by_name {

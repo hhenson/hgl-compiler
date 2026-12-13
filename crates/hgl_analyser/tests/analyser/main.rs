@@ -3,6 +3,7 @@
 mod common;
 
 mod admission_and_scheduling;
+mod aggregate_candidates;
 mod any_and_laws;
 mod applications;
 mod assembly;
