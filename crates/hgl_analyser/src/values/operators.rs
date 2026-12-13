@@ -2720,6 +2720,8 @@ impl Typer<'_> {
         if let Some(value) = value_type
             && !dictionary_fallback_type(argument, value)
         {
+            // IDX-4 (hgl_core): the fallback has exactly the dictionary's
+            // value type; ERR-6 keeps the read's form.
             return Err(Box::new(error(
                 Category::Type,
                 codes::LOOKUP_DEFAULT_TYPE,
@@ -2728,7 +2730,7 @@ impl Typer<'_> {
                     "the fallback has type `{}` and the dictionary's value type is `{value}`",
                     argument.ty()
                 ),
-                "ERR-6",
+                "IDX-4",
             )));
         }
         Ok(DictionaryFallback::Value)

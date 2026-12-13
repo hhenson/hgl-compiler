@@ -365,6 +365,24 @@ const fn required(book: dict<str, i64?>, key: str) -> i64 => get(book, key)
     }
 }
 
+/// IDX-4 (hgl_core, #1304): `get`'s supplied fallback has the
+/// dictionary's exact value type. The report names core's rule, which
+/// states the check; the language's ERR-6 keeps the read's form.
+#[test]
+fn a_dictionary_fallback_is_held_to_core_indexings_exact_type() {
+    let checked = module(
+        "const fn wrong(book: dict<str, i64>, key: str) -> i64 => get(book, key, \"none\")\n",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/lookup.default_type");
+    assert_eq!(checked.findings[0].rule, "IDX-4");
+    assert!(
+        checked.report.contains("= rule IDX-4"),
+        "{}",
+        checked.report
+    );
+}
+
 /// ERR-12 and GEN-5 (hhenson/hgl_spec#182): an operator returning T?
 /// fits a T place the same way as an ordinary function returning T?.
 #[test]

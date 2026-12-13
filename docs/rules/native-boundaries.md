@@ -18,7 +18,7 @@ analyser: partial
 
 analyser: partial
 
-- An implementation completes one declaration of its name and role; duplicates rejected
+- An implementation completes one declaration of its name and role; duplicates rejected. One whose signature matches no native declaration of its name and role is `native.signature`; one with no such declaration is `native.missing_declaration`.
 - A native implementation's known parameter and result types, parameter forms and order, `var` and `ref` marks, and generic kinds match one declaration of its name and role. For a native candidate, other candidates of that operator are alternatives.
 - A finite membership of a generic type parameter must be present on both the declaration and its implementation part and admit the same types. The parameter matches by position and membership order is irrelevant (GEN-3, GEN-8).
 - Left: general equivalence of written constraints, unresolved type arguments, reflected pack types, and provider selection (#517).
@@ -31,7 +31,7 @@ parser: done
 
 analyser: done
 
-- `start` and `stop` need `when` and are unique; a const implementation has no hook
+- `start` and `stop` need `when` and are unique; a const implementation has no hook (`native.const_hook`) and no `inject` (`native.const_inject`)
 - Native temporal function and candidate implementations retain graph or node phase
   in `Module::phases`, selected by their contract's `when;` marker. Declarations
   without a body and native const implementations have no temporal phase.

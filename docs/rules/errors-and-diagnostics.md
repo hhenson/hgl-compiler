@@ -93,9 +93,6 @@ transpiler: partial
 analyser: done
 
 - Brackets read an ordinary dictionary by its key. Core's two-argument `get` gives `result<V, error>` and the place selects its form (ERR-15).
-- Checks a supplied fallback against the dictionary's exact value type
-  (`lookup.default_type`). The supplied form gives that type directly.
-  A written `null` selects the plain two-argument read.
 
 transpiler: done
 

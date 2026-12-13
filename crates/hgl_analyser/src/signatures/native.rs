@@ -63,13 +63,15 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 mismatch.get_or_insert((public.at, reason));
             }
             if let Some((at, reason)) = mismatch {
+                // NATIVE-2: a native declaration of the name and role
+                // exists, and the signature matches none of them.
                 diagnostics.emit(
                     error(
                         Category::Name,
-                        codes::NATIVE_MISSING_DECLARATION,
+                        codes::NATIVE_SIGNATURE,
                         part.at,
                         format!(
-                            "native implementation `{}` completes no matching declaration",
+                            "native implementation `{}` matches no declaration of its signature",
                             part.name
                         ),
                         "NATIVE-2",

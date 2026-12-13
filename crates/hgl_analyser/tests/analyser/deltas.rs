@@ -555,6 +555,47 @@ fn braced_delta_arguments_check_constant_entries() {
     );
 }
 
+/// TYPE-16f.7 (#1310): "An `updated` entry at or past the size that a
+/// `size_modified` written in the same delta gives contradicts it:
+/// where the compiler sees both, a constant delta whose size is no
+/// reduction, it rejects (`delta.index_bounds`)". The entry's value
+/// plays no part in the contradiction, a position below the size is
+/// admitted, and a negative `size_modified` is a count to reduce by,
+/// whose new size the compiler does not see.
+#[test]
+fn a_constant_updated_position_rejects_at_or_past_a_constant_size_modified() {
+    let checked = module(concat!(
+        "const SIZE: i64 = 1\n",
+        "const fn moved(reading: i64) -> delta<list<i64>> =>\n",
+        "    delta<list<i64>>(updated: [3: reading], size_modified: 1)\n",
+        "const fn written(reading: i64) -> delta<list<i64>> =>\n",
+        "    delta<list<i64>>(updated: [3: 5], size_modified: 1)\n",
+        "const fn before(reading: i64) -> delta<list<i64>> =>\n",
+        "    delta<list<i64>>(updated: [0: reading], size_modified: 1)\n",
+        "const fn reduced(reading: i64) -> delta<list<i64>> =>\n",
+        "    delta<list<i64>>(updated: [3: reading], size_modified: -1)\n",
+        "const fn symbolic(slot: i64, reading: i64) -> delta<list<i64>> =>\n",
+        "    delta<list<i64>>(updated: [slot: reading], size_modified: 1)\n",
+        // A size of zero leaves no updated position.
+        "const fn empty() -> delta<list<i64>> =>\n",
+        "    delta<list<i64>>(updated: [0: 1], size_modified: 0)\n",
+        // The size is a constant the one reader reads by value.
+        "const fn named(reading: i64) -> delta<list<i64>> =>\n",
+        "    delta<list<i64>>(updated: [3: reading], size_modified: SIZE)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:32 type/delta.index_bounds TYPE-16",
+            "m.hgl:6:32 type/delta.index_bounds TYPE-16",
+            "m.hgl:14:32 type/delta.index_bounds TYPE-16",
+            "m.hgl:16:32 type/delta.index_bounds TYPE-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-16 and TYPE-9: `delta<atomic<W?>>` for a composite W (a list, a
 /// struct or a tuple) is a type of its own with property `value: W?`,
 /// keeps its spelling, is constructed by name, is its own delta and

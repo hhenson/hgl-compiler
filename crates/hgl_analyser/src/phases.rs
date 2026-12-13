@@ -486,12 +486,23 @@ fn in_test(
 /// "Capabilities belong to nodes ... A value function has none. A
 /// value it needs from one, the evaluation time say, is its argument",
 /// so an `inject` in one is rejected as they are.
+///
+/// NATIVE-3: "A native const implementation stays value-level and
+/// admits neither `inject` (`native.const_inject`) nor temporal
+/// lifecycle hooks (`native.const_hook`)." An `inject` in one has its
+/// own code; a `const fn` whose body is HGL keeps FN-9's.
 fn in_value_function(
     declaration: &Declaration,
     body: &OwnerBody,
     file: FileId,
     diagnostics: &mut Diagnostics,
 ) {
+    // A native value implementation is `native const fn`.
+    let native = matches!(
+        declaration.kind,
+        DeclarationKind::NativeImplementation(Role::Value)
+            | DeclarationKind::NativeCandidateImplementation(Role::Value)
+    );
     for construct in written(body, roots(body)) {
         // RUN-6 places `inject run_config` (`in_function`).
         let Some(kind) = construct_of(body, construct.term).filter(|kind| {
@@ -503,7 +514,19 @@ fn in_value_function(
         let Some((word, at)) = keyword(body, construct.site, file) else {
             continue;
         };
-        let diagnostic = if kind == Construct::Inject {
+        let diagnostic = if kind == Construct::Inject && native {
+            error(
+                Category::Phase,
+                codes::NATIVE_CONST_INJECT,
+                at,
+                format!(
+                    "`inject` is a node's, and `{}` is a native const implementation: it stays \
+                     value-level",
+                    declaration.name
+                ),
+                "NATIVE-3",
+            )
+        } else if kind == Construct::Inject {
             error(
                 Category::Phase,
                 codes::NODE_IN_VALUE_FUNCTION,
