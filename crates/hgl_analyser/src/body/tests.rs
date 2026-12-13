@@ -1496,7 +1496,13 @@ fn analysis_finishes_before_syntax_is_attached() {
     for text in [GOLDENS[1].1, GOLDENS[5].1] {
         let files = parsed_alone(text);
         let built = build(&files);
-        let mut program = crate::analyse_store(&built.store, &[&[]], &mut Diagnostics::new(), true);
+        let mut program = crate::analyse_store(
+            &built.store,
+            &[&[]],
+            &[false],
+            &mut Diagnostics::new(),
+            true,
+        );
         assert!(Arc::ptr_eq(&program.body_tree, &built.store));
         let module = &program.modules[0];
         assert!(!module.files[0].syntax.attached());
