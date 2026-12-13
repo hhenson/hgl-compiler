@@ -396,14 +396,20 @@ impl<'a> Typer<'a> {
         if matches_template(template, &actual) {
             let target = (module, declaration);
             let at = node.at();
+            let value_types = self.forwarded_instance_types(bindings.specified, &[]);
             if type_packs.is_empty() {
                 if template.types().all(whole) {
-                    self.requires_met(at, target, &generics);
+                    self.requires_met_with_types(at, target, &generics, &value_types);
                 }
             } else if actual.types().all(whole)
                 && type_packs.iter().flat_map(|pack| &pack.types).all(whole)
             {
-                self.pack_requires_met(at, target, &generics, &type_packs);
+                self.pack_requires_met_with_types(
+                    at,
+                    target,
+                    (&generics, &type_packs),
+                    &value_types,
+                );
             }
         }
         let requirements = if type_packs.is_empty() {

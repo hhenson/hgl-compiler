@@ -3751,6 +3751,63 @@ fn type_trials_keep_the_type_of_concrete_values() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-7c and GEN-13: forwarded values fit the receiving slot, and
+/// type(M) describes that slot after contextual typing (EXPR-5).
+#[test]
+fn type_trials_respect_the_callee_value_slot() {
+    let checked = module(concat!(
+        "const fn not_nullable<const M: i64?>() -> bool requires type(M) != i64? => true\n",
+        "const fn not_int<const M: i64>() -> bool requires type(M) != i64 => true\n",
+        "const fn accepts_int<const M: i64>() -> bool requires type(M) == i64 => true\n",
+        "const fn expects_nullable<const M: i64?>() -> bool requires type(M) == i64? => true\n",
+        "const fn expects_unsized<const M: list<i64>>() -> bool requires type(M) == list<i64> => true\n",
+        "const fn bad_nullable<const N: i64>() -> bool requires type(N) == i64 => not_nullable<N>()\n",
+        "const fn bad_int<N>() -> bool requires type(N) == str => not_int<N>()\n",
+        "const fn bad_fit<N>() -> bool requires type(N) in {i64, str} => accepts_int<N>()\n",
+        "const fn nullable<const N: i64>() -> bool requires type(N) == i64 => expects_nullable<N>()\n",
+        "const fn unsized<const N: list<i64, 2>>() -> bool requires type(N) == list<i64, 2> => expects_unsized<N>()\n",
+        "test fits_slot {\n",
+        "    assert nullable<1>() && unsized<[1, 2]>()\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:74 constraint/requires.unmet GEN-7",
+            "m.hgl:8:58 type/type.mismatch EXPR-5",
+            "m.hgl:9:65 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-7 and GEN-13: rereading a value argument preserves the type of
+/// its source generic binding, including a specialized dependent type.
+#[test]
+fn concrete_forwarding_retains_the_source_value_slot() {
+    let checked = module(concat!(
+        "const fn maybe<M>() -> bool requires type(M) == i64? => true\n",
+        "const fn maybe_pack<M, ...Ps>(items: ...Ps) -> bool requires type(M) == i64? => true\n",
+        "const fn call_it(f: const fn() -> bool) -> bool => f()\n",
+        "const fn direct<const N: i64?>() -> bool requires type(N) == i64? => maybe<N>()\n",
+        "const fn dependent<T, const N: T?>() -> bool requires T == i64 && type(N) == i64? => maybe<N>()\n",
+        "const fn grouped<const N: i64?>() -> bool requires type(N) == i64? => maybe<(N)>()\n",
+        "const fn braced<const N: i64?>() -> bool requires type(N) == i64? => maybe{M: N}()\n",
+        "const fn named<const N: i64?>() -> bool requires type(N) == i64? => maybe(M: N)\n",
+        "const fn packed<const N: i64?>() -> bool requires type(N) == i64? => maybe_pack<N>(1)\n",
+        "const fn callback<const N: i64?>() -> bool requires type(N) == i64? => call_it(maybe<N>)\n",
+        "struct BoxedMaybe<M> requires type(M) == i64? { x: i64 }\n",
+        "const fn structured<const N: i64?>() -> i64 requires type(N) == i64? => BoxedMaybe<N>(x: 1).x\n",
+        "test forwarded {\n",
+        "    assert direct<1>() && dependent<i64, 1>() && grouped<1>()\n",
+        "    assert braced<1>() && named<1>() && packed<1>() && callback<1>()\n",
+        "    assert structured<1>() == 1\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-7c: an equality links type(N) with an ordinary type or reflected
 /// member. A set naming a type parameter uses its admitted alternatives.
 #[test]
@@ -3842,6 +3899,31 @@ fn type_trials_correlate_reflected_membership_assignments() {
         checked.report,
     );
     assert!(checked.report.contains("for `type(N)` = `str`"));
+}
+
+/// GEN-3d and GEN-7c: a dependent strip_null bound keeps its relation
+/// to the input type, and each disjunct keeps its own reflected bound.
+#[test]
+fn type_trials_keep_normalization_and_disjunction_correlations() {
+    let checked = module(concat!(
+        "const key: str = \"item\"\n",
+        "const fn accepts<T, N>(x: T) -> bool requires type(N) == strip_null(T) => true\n",
+        "const fn normalized<T, N>(x: T) -> bool requires T in {i64?, str?} && type(N) == strip_null(T) => accepts<T, N>(x)\n",
+        "const fn same_pair<T, N>(x: T) -> bool requires type(N) == T => true\n",
+        "const fn branches<N, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[key]) -> bool\n",
+        "    requires (Ps[key] == i64 && type(N) == i64) || (Ps[key] == str && type(N) == str) => same_pair<Ps[key], N>(x)\n",
+        "const fn bad<N, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[key]) -> bool\n",
+        "    requires (Ps[key] == i64 && type(N) == i64) || (Ps[key] == str && type(N) == i64) => same_pair<Ps[key], N>(x)\n",
+        "test normalized_call {\n",
+        "    assert normalized<i64?, 1>(null) && normalized<str?, \"x\">(null)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:90 constraint/requires.unmet GEN-7"],
+        "{}",
+        checked.report,
+    );
 }
 
 /// GEN-2 and GEN-7: a graph instance fills the missing type argument

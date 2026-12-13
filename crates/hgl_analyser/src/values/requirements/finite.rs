@@ -2,6 +2,8 @@
 //! GEN-7, GEN-17). Conjoined equalities link ordinary parameters and projected
 //! pack members. Each admitted assignment is tried once per equality class.
 
+use std::borrow::Cow;
+
 use super::{
     MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, conjoined_relations,
     pack_view, queried_parameter, strip_null,
@@ -20,10 +22,44 @@ use hgl_diagnostics::Location;
 impl Typer<'_> {
     /// The finite choices that hold throughout this declaration's requirements.
     pub(in crate::values) fn finite_domains(&self) -> FiniteDomains {
-        let mut domains = FiniteDomains::default();
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
-            return domains;
+            return FiniteDomains::default();
         };
+        self.domains_under(&condition)
+    }
+
+    /// GEN-7c and GEN-15: where a disjunction states bounds on a value
+    /// parameter's type, the call must hold under each alternative.
+    pub(super) fn call_domains(&self) -> Vec<FiniteDomains> {
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return vec![FiniteDomains::default()];
+        };
+        if condition.condition_term().predicate() != Some(Predicate::Or)
+            || !condition.operations().any(|part| part.type_query_operand())
+        {
+            return vec![self.domains_under(&condition)];
+        }
+        let mut pending = vec![condition.clone()];
+        let mut branches = Vec::new();
+        while let Some(node) = pending.pop() {
+            let node = node.condition_term();
+            if node.predicate() == Some(Predicate::Or)
+                && let Some((left, right)) = node.predicate_pair()
+            {
+                pending.push(right);
+                pending.push(left);
+            } else {
+                branches.push(self.domains_under(&node));
+            }
+            if branches.len() + pending.len() > crate::INSTANCES {
+                return vec![self.domains_under(&condition)];
+            }
+        }
+        branches
+    }
+
+    fn domains_under(&self, condition: &SourceUse) -> FiniteDomains {
+        let mut domains = FiniteDomains::default();
         let own: Vec<_> = self
             .env
             .signature
@@ -32,7 +68,7 @@ impl Typer<'_> {
             .map(|generic| generic.at)
             .collect();
         let mut relations = Vec::new();
-        conjoined_relations(&condition, &mut relations);
+        conjoined_relations(condition, &mut relations);
         let mut present = Vec::new();
         let mut dependent = Vec::new();
         for relation in relations {
@@ -83,6 +119,12 @@ impl Typer<'_> {
                 let ty = strip_null(written(node)?.clone())?;
                 (whole(&ty) && !mentions(&ty, &own)).then_some(Argument::Type(ty))
             };
+            let stripped = |node: &SourceUse| {
+                let Type::StripNull(inner) = written(node)? else {
+                    return None;
+                };
+                FiniteSlot::from_type(inner).map(TypeAlternative::StripNull)
+            };
             if relation.predicate() == Some(Predicate::Equal) {
                 match (slot(&left), slot(&right)) {
                     (Some(a), Some(b)) => {
@@ -100,11 +142,15 @@ impl Typer<'_> {
                     (Some(slot), None) => {
                         if let Some(choice) = fixed(&right) {
                             domains.restrict(slot, vec![choice]);
+                        } else if let Some(choice) = stripped(&right) {
+                            dependent.push((slot, vec![choice]));
                         }
                     }
                     (None, Some(slot)) => {
                         if let Some(choice) = fixed(&left) {
                             domains.restrict(slot, vec![choice]);
+                        } else if let Some(choice) = stripped(&left) {
+                            dependent.push((slot, vec![choice]));
                         }
                     }
                     (None, None) => {}
@@ -121,6 +167,7 @@ impl Typer<'_> {
                         slot(&part)
                             .map(TypeAlternative::Slot)
                             .or_else(|| fixed(&part).map(TypeAlternative::Fixed))
+                            .or_else(|| stripped(&part))
                     })
                     .collect::<Option<Vec<_>>>();
                 if let Some(alternatives) = alternatives {
@@ -343,7 +390,16 @@ fn equal_members(left: &Argument, right: &Argument) -> Option<bool> {
 /// A named type alternative depends on its own domain.
 enum TypeAlternative {
     Slot(FiniteSlot),
+    StripNull(FiniteSlot),
     Fixed(Argument),
+}
+
+/// GEN-3d: apply strip_null to the type supplied by a finite trial.
+fn stripped_argument(argument: &Argument) -> Option<Argument> {
+    let Argument::Type(ty) = argument else {
+        return None;
+    };
+    strip_null(Type::StripNull(Box::new(ty.clone()))).map(Argument::Type)
 }
 
 type MemberTrial = Vec<((Location, Constant), Type)>;
@@ -413,7 +469,7 @@ impl FiniteDomains {
             memberships.retain(|(_, alternatives)| {
                 !alternatives.iter().any(|alternative| {
                     self.alternative_choices(alternative)
-                        .is_some_and(<[_]>::is_empty)
+                        .is_some_and(|choices| choices.is_empty())
                 })
             });
             if before == memberships.len() {
@@ -490,10 +546,16 @@ impl FiniteDomains {
     fn alternative_choices<'a>(
         &'a self,
         alternative: &'a TypeAlternative,
-    ) -> Option<&'a [Argument]> {
+    ) -> Option<Cow<'a, [Argument]>> {
         match alternative {
-            TypeAlternative::Slot(at) => self.slot_choices(at),
-            TypeAlternative::Fixed(other) => Some(std::slice::from_ref(other)),
+            TypeAlternative::Slot(at) => self.slot_choices(at).map(Cow::Borrowed),
+            TypeAlternative::StripNull(at) => self
+                .slot_choices(at)?
+                .iter()
+                .map(stripped_argument)
+                .collect::<Option<Vec<_>>>()
+                .map(Cow::Owned),
+            TypeAlternative::Fixed(other) => Some(Cow::Borrowed(std::slice::from_ref(other))),
         }
     }
 
@@ -504,7 +566,7 @@ impl FiniteDomains {
             if values.is_empty() {
                 return None;
             }
-            for value in values {
+            for value in values.iter() {
                 if !choices
                     .iter()
                     .any(|known| equal_members(known, value) == Some(true))
@@ -580,6 +642,9 @@ impl FiniteDomains {
                     .iter()
                     .map(|alternative| match alternative {
                         TypeAlternative::Slot(slot) => TypeAlternative::Slot(project(slot)),
+                        TypeAlternative::StripNull(slot) => {
+                            TypeAlternative::StripNull(project(slot))
+                        }
                         TypeAlternative::Fixed(argument) => {
                             TypeAlternative::Fixed(argument.clone())
                         }
@@ -769,7 +834,7 @@ impl FiniteDomains {
                 let parameters =
                     std::iter::once(subject).chain(alternatives.iter().filter_map(|alternative| {
                         match alternative {
-                            TypeAlternative::Slot(at) => Some(at),
+                            TypeAlternative::Slot(at) | TypeAlternative::StripNull(at) => Some(at),
                             TypeAlternative::Fixed(_) => None,
                         }
                     }));
@@ -817,10 +882,13 @@ impl FiniteDomains {
             };
             alternatives.iter().any(|alternative| {
                 let other = match alternative {
-                    TypeAlternative::Slot(at) => value(at),
-                    TypeAlternative::Fixed(other) => Some(other),
+                    TypeAlternative::Slot(at) => value(at).map(Cow::Borrowed),
+                    TypeAlternative::StripNull(at) => {
+                        value(at).and_then(stripped_argument).map(Cow::Owned)
+                    }
+                    TypeAlternative::Fixed(other) => Some(Cow::Borrowed(other)),
                 };
-                other.is_none_or(|other| equal_members(subject, other) != Some(false))
+                other.is_none_or(|other| equal_members(subject, &other) != Some(false))
             })
         })
     }

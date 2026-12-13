@@ -67,13 +67,20 @@ impl<'a> Typer<'a> {
             }) if self.env.program.modules[*module].declarations[*declaration].kind
                 == DeclarationKind::Struct =>
             {
+                let value_types = match self.env.program.written_of(owner, used) {
+                    Some(written) => match &written.ty {
+                        Type::Named { arguments, .. } => self.application_value_types(arguments),
+                        _ => Vec::new(),
+                    },
+                    None => Vec::new(),
+                };
                 self.construct(
                     &name,
                     &list,
-                    *module,
-                    *declaration,
+                    (*module, *declaration),
                     Some(arguments.clone()),
                     true,
+                    &value_types,
                 )
             }
             // GEN-8: "A call may supply its generic arguments as a
@@ -128,10 +135,10 @@ impl<'a> Typer<'a> {
         &mut self,
         name: &TokenSite,
         list: &SourceUse,
-        module: usize,
-        declaration: usize,
+        (module, declaration): (usize, usize),
         given: Option<Vec<Argument>>,
         settled: bool,
+        value_types: &[(usize, Type)],
     ) -> (ExprKind, Type) {
         let program = self.env.program;
         let declared = &program.modules[module].declarations[declaration];
@@ -306,7 +313,7 @@ impl<'a> Typer<'a> {
                     .record_inferred_key(self.env.tree().annotation_key(list.owner, list.used));
             }
             let checked_from = self.results.diagnostics.len();
-            self.requires_met(at, (module, declaration), applied);
+            self.requires_met_with_types(at, (module, declaration), applied, value_types);
             self.defer_provisional_use(
                 (list, at),
                 ((module, declaration), applied),

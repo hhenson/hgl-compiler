@@ -691,7 +691,7 @@ impl<'a> Typer<'a> {
                 _ => None,
             };
             let settled = !expected.is_some_and(open);
-            return self.construct(name, list, module, declaration, given, settled);
+            return self.construct(name, list, (module, declaration), given, settled, &[]);
         }
         // TYPE-7: "A call of the enum's name constructs a member."
         let enumeration = declarations
@@ -2062,11 +2062,23 @@ impl<'a> Typer<'a> {
                 &arguments,
             ) {
                 // GEN-18 handled the condition with its function identity.
-            } else if first_pack.is_none() {
-                defer_pack_members = !self.requires_met(at, (module, declaration), &resolved);
             } else {
-                defer_pack_members =
-                    !self.pack_requires_met(at, (module, declaration), &resolved, &type_packs);
+                let value_types = self.forwarded_instance_types(given, &values);
+                defer_pack_members = if first_pack.is_none() {
+                    !self.requires_met_with_types(
+                        at,
+                        (module, declaration),
+                        &resolved,
+                        &value_types,
+                    )
+                } else {
+                    !self.pack_requires_met_with_types(
+                        at,
+                        (module, declaration),
+                        (&resolved, &type_packs),
+                        &value_types,
+                    )
+                };
             }
         }
         // Named operator requirements over pack members still need to

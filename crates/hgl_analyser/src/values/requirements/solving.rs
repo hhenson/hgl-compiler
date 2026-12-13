@@ -25,7 +25,7 @@ pub(super) struct TrialFacts<'a> {
     /// GEN-17 evidence for a type parameter's identity.
     pub(super) symbolic_member: bool,
     /// GEN-7c evidence for a forwarded value parameter's type.
-    pub(super) value_types: &'a [(usize, &'a Type)],
+    pub(super) value_types: &'a [(usize, Type)],
 }
 
 impl<'a> Typer<'a> {
@@ -65,14 +65,6 @@ impl<'a> Typer<'a> {
             self.flip_check(at);
         }
         result
-    }
-
-    pub(super) fn requires_told(
-        &mut self,
-        callee: (usize, usize),
-        generics: &[Argument],
-    ) -> Option<(SourceUse, Option<bool>, bool)> {
-        self.requires_told_with_packs(callee, generics, &[], None)
     }
 
     /// The same check with any resolved type packs available to GEN-10
