@@ -33,14 +33,6 @@ pub(crate) fn binary_tier(kind: SyntaxKind) -> Option<u8> {
     })
 }
 
-/// True for a token that continues an expression already read: a binary
-/// operator or a postfix suffix. A generic argument list that ends here
-/// has left the enclosing angle list its closer only if one of these or
-/// another `>` follows (GEN-14c).
-fn continues_expression(kind: SyntaxKind) -> bool {
-    binary_tier(kind).is_some() || matches!(kind, LParen | LBracket | Dot | Question)
-}
-
 /// The message for FN-10: "Parenthesize an anonymous function before
 /// calling it or applying an operation to the function itself."
 ///
@@ -130,7 +122,7 @@ impl Parser<'_> {
             // GEN-17 membership is a comparison expression of its own.
             if tier < lowest
                 || membership && tier >= COMPARISON
-                || (operator == Gt && self.context.angles > 0)
+                || (operator == Gt && self.context.no_gt)
             {
                 break;
             }
@@ -369,16 +361,11 @@ impl Parser<'_> {
     fn postfix_expr(&mut self) -> bool {
         let mark = self.mark();
         let start = self.position;
-        let bare_fn = self.primary_expr();
+        let mut bare_fn = self.primary_expr();
         if self.position == start {
             // No operand, so nothing for a suffix to apply to.
             return false;
         }
-        self.postfix_tail(mark, bare_fn)
-    }
-
-    /// Continue from a primary expression already read.
-    fn postfix_tail(&mut self, mark: Mark, mut bare_fn: bool) -> bool {
         while self.comparison_end != Some(self.position) {
             let kind = match self.current() {
                 // LEX-27: a call's `(` and an index's `[` touch what they
@@ -733,23 +720,21 @@ impl Parser<'_> {
                 self.constructor(verdict);
                 return;
             }
-            // FN-17d, GEN-14: keep a complete comparison reading when
-            // both parse. The analyser can then resolve the leading name.
-            if self.adjacent_at(after) {
-                let verdict = self.choose(Choice::Reference, Self::probe_reference);
-                if verdict != Verdict::No {
-                    let start = self.position;
-                    let mark = self.mark();
-                    self.name();
-                    self.generic_args();
-                    if verdict == Verdict::Both {
-                        self.undecided(start);
-                        self.wrap(mark, UndecidedReference);
-                    } else {
-                        self.wrap(mark, FunctionReference);
-                    }
-                    return;
-                }
+            // FN-17d: an adjacent `<...>` with no call after it is a
+            // function reference wherever an expression stands, where
+            // no operand follows the `>` for the comparison reading.
+            // `scale<i64>` at the end of an expression has none.
+            // GEN-14c: directly inside an angle list, its own closer
+            // can follow a comparison such as Gate<1 + limit<4>.
+            if !self.context.no_gt
+                && self.adjacent_at(after)
+                && self.choose(Choice::ReferenceOnly, Self::probe_reference_only) == Verdict::Yes
+            {
+                self.start(FunctionReference);
+                self.name();
+                self.generic_args();
+                self.finish();
+                return;
             }
         }
         self.start(NameExpr);
@@ -757,95 +742,25 @@ impl Parser<'_> {
         self.finish();
     }
 
-    /// FN-17d: try a reference after the constructor probe found no call.
-    /// An alternative comparison must consume the full application.
-    fn probe_reference(&mut self) -> Verdict {
-        let start = self.position;
-        let snapshot = self.snapshot();
+    /// The probe behind `name_expr`'s function reference: `name<...>`
+    /// with no call and no operand after the closing `>` for a
+    /// comparison to take (`scale<i64>` at the end of an expression).
+    /// The constructor probe has already found no call.
+    fn probe_reference_only(&mut self) -> Verdict {
         let errors = self.errors;
         self.name();
+        // GEN-14: an operand is required after each comparison sign.
+        let first_operand = can_start_expression(self.nth(1));
         let shape = self.generic_args_unchecked();
-        if !shape.closed || self.errors != errors || self.at(LParen) && !self.nl() {
+        if !shape.closed || self.errors != errors {
             return Verdict::No;
         }
-        let end = self.position;
-        if self.context.angles > 0 {
-            return if self.leaves_angle_closers() {
-                Verdict::Yes
-            } else {
-                Verdict::No
-            };
-        }
-        if self.nl() || !can_start_expression(self.current()) {
-            return Verdict::Yes;
-        }
-        let continues =
-            continues_expression(self.current()) || self.context.no_brace && self.at(LBrace);
-        if !continues {
+        // LEX-5: one newline can end a reference before a declaration,
+        // but cannot separate a comparison from its required operand.
+        if can_start_expression(self.current()) && (!self.nl() || first_operand && !self.cut()) {
             return Verdict::No;
         }
-        if shape.commas.len() == shape.count || shape.count > 1 && !self.context.comma_list {
-            return Verdict::Yes;
-        }
-        // GEN-14, EXPR-1: in a comparison the closing angle needs a
-        // right operand. Keep the smallest complete suffix shared by
-        // both readings. In particular, subtraction becomes negation.
-        if self.at(Minus) {
-            self.bump();
-            self.operator_config();
-            self.binary_expr(ADDITIVE + 1);
-        } else if matches!(self.current(), LBracket | Dot) {
-            let mark = self.mark();
-            self.postfix_tail(mark, false);
-        }
-        let through = self.position;
-        if through == end || self.errors != errors {
-            return Verdict::Yes;
-        }
-        self.rollback(&snapshot);
-        self.no_generic_at = Some(start);
-        self.comparison_end = Some(through);
-        for &comma in &shape.commas {
-            self.expression();
-            if self.position != comma || self.errors != errors {
-                return Verdict::Yes;
-            }
-            self.bump();
-        }
-        self.expression();
-        if self.errors == errors && self.position == through {
-            self.retain_comparison(&snapshot, end, !shape.commas.is_empty());
-            Verdict::Both
-        } else {
-            Verdict::Yes
-        }
-    }
-
-    /// GEN-14c, LEX-8: a reference must leave a closer for *each*
-    /// enclosing list, including after any remaining comma-separated
-    /// arguments. A second `>` alone is no proof in `list<Gate<1 + n<4>>`.
-    fn leaves_angle_closers(&mut self) -> bool {
-        self.angle_checks += 1;
-        let errors = self.errors;
-        while self.context.angles > 0 {
-            if !matches!(self.current(), Comma | Gt | GtEq) {
-                let mark = self.mark();
-                self.postfix_tail(mark, false);
-                self.binary_tail(mark, 1, false, false);
-            }
-            while self.eat(Comma) && !self.at(Gt) {
-                let start = self.position;
-                self.generic_argument();
-                if self.position == start {
-                    return false;
-                }
-            }
-            if self.errors != errors || !self.eat(Gt) {
-                return self.errors == errors && self.at(GtEq) && self.context.angles == 1;
-            }
-            self.context.angles -= 1;
-        }
-        true
+        Verdict::Yes
     }
 
     /// Answers whether `name<...>(...)` starts at the cursor, and whether
@@ -881,7 +796,7 @@ impl Parser<'_> {
         // LEX-27: a spaced `<` compares. Inside an angle list, trying it
         // as a constructor could take the enclosing `>` and its call
         // suffix, even though that `>` ends the comparison (GEN-14).
-        if self.context.angles > 0 && !attached {
+        if self.context.no_gt && !attached {
             return Verdict::No;
         }
         let shape = self.generic_args_unchecked();
@@ -925,7 +840,7 @@ impl Parser<'_> {
         let comparisons = self.position == end && !self.errors_between(first_report, end);
         match (attached, comparisons) {
             (true, true) => {
-                self.retain_comparison(&snapshot, end, !shape.commas.is_empty());
+                self.retain_comparison(&snapshot, !shape.commas.is_empty());
                 Verdict::Both
             }
             (false, true) => Verdict::No,
@@ -967,7 +882,7 @@ impl Parser<'_> {
             // arguments. It is kept in the same kind of node.
             self.start(GenericArgs);
             self.bump();
-            self.nested(self.context.angle(), |parser| parser.type_());
+            self.nested(Context::ANGLE, |parser| parser.type_());
             self.close_angle();
             self.finish();
         } else {

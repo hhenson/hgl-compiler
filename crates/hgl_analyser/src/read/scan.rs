@@ -126,7 +126,7 @@ impl Reader<'_> {
                 WrittenForm::TypedConstructor | WrittenForm::FunctionReference => {
                     self.constructor(node);
                 }
-                WrittenForm::UndecidedConstructor | WrittenForm::UndecidedReference => {
+                WrittenForm::UndecidedConstructor => {
                     // GEN-14: the resolver decided what the node is.
                     if matches!(body.term(node.term), Term::Apply { .. })
                         || self.module.decided(self.owner, node) == Some(true)

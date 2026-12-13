@@ -47,5 +47,3 @@ test evaluated {
     assert eval{length: 4s} beats(every: 1s) == 3
     assert ![1, 2][0] == 1
 }
-
-const fn ambiguous<T>() -> i64 => scale<T> - 1

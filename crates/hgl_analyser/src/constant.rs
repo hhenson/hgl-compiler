@@ -118,8 +118,6 @@ pub(crate) enum QueryType {
 /// constant has that one value wherever it is read").
 #[derive(Default)]
 pub(crate) struct Constants {
-    /// UNIT-9: keep bound operations in inherited default arguments.
-    before_folding: bool,
     /// True during `read`, before declaration details, struct fields and
     /// body locals exist: `type(e)` queries defer to a later pass (TYPE-18).
     defer_type_queries: bool,
@@ -135,15 +133,6 @@ pub(crate) struct Constants {
 }
 
 impl Constants {
-    /// UNIT-9: a separate reading of already checked arguments. Its
-    /// expression trees must never enter the ordinary constant cache.
-    pub(crate) fn for_default_comparison() -> Self {
-        Self {
-            before_folding: true,
-            ..Self::default()
-        }
-    }
-
     /// A cache for the early `read` pass that defers `type(e)` queries until
     /// signatures, struct fields, and body locals are available (TYPE-18).
     pub(crate) fn deferred() -> Self {
@@ -1171,19 +1160,6 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
                 if scope.program.modules[*module].declarations[*declaration].kind
                     == DeclarationKind::Constant =>
             {
-                if scope.constants.before_folding
-                    && let crate::types::Detail::Constant(ty) =
-                        &scope.program.modules[*module].details[*declaration]
-                {
-                    // UNIT-9: the declaration itself identifies this operand.
-                    return Ok(Typed::of(
-                        ConstantValue::Named {
-                            module: *module,
-                            declaration: *declaration,
-                        },
-                        Some(ty.clone()),
-                    ));
-                }
                 module_constant(scope, (*module, *declaration))
             }
             _ => Err(Fault::NotConstant),
@@ -2172,12 +2148,6 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
             read.ty,
         ));
     }
-    if scope.constants.before_folding {
-        return Ok(Typed::of(
-            ConstantValue::Unary(operator, Box::new(read.value)),
-            read.ty,
-        ));
-    }
     let value = negated_or_not(operator, &read.value);
     // NUM-2: the negation of the least `i64` is no `i64`; OPS-10 and
     // TEN-2 say the same of a duration and a tenor counts.
@@ -2413,12 +2383,6 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         right = widened(right);
     }
     let ty = binary_type(operator, left.ty.as_ref(), right.ty.as_ref());
-    if scope.constants.before_folding {
-        return Ok(Typed::of(
-            ConstantValue::Binary(operator, Box::new(left.value), Box::new(right.value)),
-            ty,
-        ));
-    }
     let value = combined(operator, &left.value, &right.value);
     // Integer literals joined by core's arithmetic are an `f64` where
     // one is expected (EXPR-5), and that `f64` arithmetic is the integer

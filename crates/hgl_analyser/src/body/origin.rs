@@ -109,7 +109,6 @@ written_forms! {
         PackKeyMembership = PackKeyMembership, Range = RangeExpr,
         SequencePair = SequencePair, Hole = Hole, TypedConstructor = TypedConstructor,
         UndecidedConstructor = UndecidedConstructor, FunctionReference = FunctionReference,
-        UndecidedReference = UndecidedReference,
         DeltaConstructor = DeltaConstructor, TypeCall = TypeCall, TypeOf = TypeOfExpr,
         Fn = FnExpr, LambdaParam = LambdaParam, If = IfExpr, Eval = EvalExpr,
         Run = RunExpr, Block = Block, Call = CallExpr, Index = IndexExpr,

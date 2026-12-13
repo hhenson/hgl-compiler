@@ -914,7 +914,7 @@ impl Program {
         &self,
         field: FieldRef,
         arguments: &[Argument],
-        field_type: &Type,
+        expected: &Type,
     ) -> Option<DefaultExpr> {
         let owner = self.modules.get(field.module)?;
         let declared = owner.declarations.get(field.declaration)?;
@@ -923,9 +923,12 @@ impl Program {
         };
         let member = read.fields.get(field.field)?;
         let initialized = field_initializer(self, declared, member)?;
-        // UNIT-8, TYPE-11: use the same arrival and delta forms as the declaration.
-        let expected = parameter_default_type(field_type, member.null_default);
-        let map = crate::declared::fixed_arguments(read, arguments);
+        let map: Vec<_> = read
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(arguments)
+            .collect();
         let signature = super::candidates::in_instance(&Signature::of_struct(read), &map);
         tables::field_default(owner, initialized, &map, |defaults| {
             let mut diagnostics = Diagnostics::new();
@@ -938,12 +941,7 @@ impl Program {
             };
             let mut typer = Typer::from_env(env, defaults.selecting, &mut diagnostics);
             let value = typer.expression_use(initialized, Some(expected));
-            let value = typer.fit_default(
-                value,
-                field_type,
-                expected,
-                &format!("the field `{}`", member.name),
-            );
+            let value = typer.fit(value, expected, &format!("the field `{}`", member.name));
             let parameter = |at| {
                 let generic = signature.generics.iter().find(|generic| generic.at == at)?;
                 match &generic.kind {
@@ -1171,7 +1169,7 @@ fn field_initializer<'p>(
 /// UNIT-8: a temporal input's default is the ordinary value its
 /// constant can publish. A window takes one arrival (TYPE-11); an
 /// atomic takes its whole payload (TYPE-9). Written null marks omission.
-pub(crate) fn parameter_default_type(ty: &Type, null: bool) -> &Type {
+pub(super) fn parameter_default_type(ty: &Type, null: bool) -> &Type {
     match ty.omission_removed() {
         Type::RollingWindow { value, .. } | Type::Atomic(value) if !null => value,
         Type::RollingWindow { .. } | Type::Atomic(_) | Type::Signal | Type::Endpoint(_) => {

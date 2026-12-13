@@ -174,7 +174,7 @@ impl Parser<'_> {
         self.bump();
         // LEX-5: line breaks do not count inside angle brackets. GEN-14:
         // `>` closes the list there and is no comparison.
-        self.nested(self.context.angle(), |parser| match kind {
+        self.nested(Context::ANGLE, |parser| match kind {
             TupleType => {
                 // EXPR-8: `tuple<>` is the empty tuple type, so the
                 // element list may be empty.

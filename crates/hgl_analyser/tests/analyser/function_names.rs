@@ -221,6 +221,9 @@ fn a_function_reference_read_as_a_value_rejects() {
         "const fn returned() -> i64 => scale<i64>\n",
         "const fn listed() -> list<i64> => [scale<i64>]\n",
         "const fn ordinary() -> i64 => ident(scale<i64>)\n",
+        "const fn grouped() -> i64 => apply((scale<i64>), 2)\n",
+        "const fn plus() -> i64 => scale<i64> + 1\n",
+        "const fn eq() -> bool => scale<i64> == scale<i64>\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -230,6 +233,9 @@ fn a_function_reference_read_as_a_value_rejects() {
             "m.hgl:13:31 type/function.value FN-17",
             "m.hgl:14:36 type/function.value FN-17",
             "m.hgl:15:37 type/function.value FN-17",
+            "m.hgl:17:27 type/function.value FN-17",
+            "m.hgl:18:26 type/function.value FN-17",
+            "m.hgl:18:40 type/function.value FN-17",
         ],
         "{}",
         checked.report,
@@ -248,40 +254,6 @@ fn a_function_reference_read_as_a_value_rejects() {
         "{}",
         checked.report,
     );
-}
-
-/// FN-17d, GEN-14: where even the first comparison operand is no
-/// expression, the reference reading stays and gives one
-/// `function.value` at each use, with no parse error.
-#[test]
-fn a_reference_whose_comparison_cannot_parse_stays_a_reference() {
-    let checked = module(concat!(
-        "const fn scale<T>(x: T) -> T => x\n",
-        "const fn minus() -> i64 => scale<i64> - 1\n",
-        "const fn indexed() -> i64 => scale<i64>[0]\n",
-        "const fn member() -> i64 => scale<i64>.value\n",
-        "const fn branch(flag: bool) -> i64 {\n",
-        "    if scale<i64> { return 1 } else { return 2 }\n",
-        "}\n",
-    ));
-    assert!(
-        checked
-            .findings
-            .iter()
-            .all(|finding| finding.code != "type/generic.invalid_application"),
-        "{}",
-        checked.report,
-    );
-    for line in [3, 4, 5, 7] {
-        assert!(
-            checked.findings.iter().any(|finding| {
-                finding.code == "type/function.value"
-                    && finding.at.starts_with(&format!("m.hgl:{line}:"))
-            }),
-            "line {line}:\n{}",
-            checked.report,
-        );
-    }
 }
 
 /// FN-17, ERR-9: a parameter whose type failed leaves its explicit
@@ -314,72 +286,23 @@ fn a_reference_in_an_unread_call_is_left_unread() {
     );
 }
 
-/// GEN-14, FN-17: consume the full application and resolve an ambiguous name.
+/// FN-17, GEN-14c: a reference cannot take a surrounding list's closer.
+/// A sequence, negation or required operand on the next line keeps
+/// the comparison reading (LEX-5, EXPR-1).
 #[test]
-fn attached_references_use_the_whole_application_and_its_binding() {
+fn references_leave_comparisons_and_angle_lists_intact() {
     let checked = module(concat!(
-        "const fn pick<A, B>(x: A, y: B) -> A => x\n",
-        "const fn scale<A>(x: A) -> A => x\n",
-        "const fn many<T>() -> i64 => pick<T, i64> - 1\n",
-        "const fn one<T>() -> i64 => scale<T> - 1\n",
-        "const fn added<T>() -> i64 => 1 + scale<T> - 1\n",
-        // GEN-14: a value binding keeps the comparison reading.
-        "const fn compared(a: i64, b: i64, c: i64) -> bool => a<b> -c\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:4:30 type/function.value FN-17",
-            "m.hgl:5:29 type/function.value FN-17",
-            "m.hgl:6:35 type/function.value FN-17",
-            "m.hgl:7:57 operator/operator.no_candidate OPS-2",
-        ],
-        "{}",
-        checked.report
-    );
-}
-
-/// GEN-14, GEN-8: the comma separates comparisons when lookup finds a constant.
-#[test]
-fn comparison_in_a_constant_argument_keeps_value_lookup() {
-    let checked = module(concat!(
-        "const a: i64 = 1\n",
+        "const limit: i64 = 2\n",
+        "struct Gate<const B: bool> { n: i64 }\n",
+        "struct Holder { g: Gate<1 + limit<4> }\n",
+        "struct Nested { g: list<Gate<1 + limit<4>> }\n",
+        "struct Pair { g: tuple<Gate<1 + limit<4>, i64> }\n",
         "struct Tag<const P: tuple<bool, bool>> { x: i64 }\n",
-        "struct Example { field: Tag<(a<2, 3> -1)> }\n",
+        "struct Example { field: Tag<(limit<2, 3> -1)> }\n",
+        "const fn pair(a: i64) -> tuple<bool, bool> => (a<2, 3> [1, 2][0])\n",
+        "const fn spaced(a: i64, b: i64) -> bool => a<2 && b> [1][0]\n",
+        "const fn attached(a: i64, b: i64) -> bool => a<2 && b>[1, 2][0]\n",
+        "const fn continued(a: i64, b: i64) -> bool => a<2 && b>\n    3\n",
     ));
-    assert!(checked.summary().is_empty(), "{}", checked.report);
-}
-
-/// GEN-14, FN-17: lookup can keep the comma inside the reference in a call.
-#[test]
-fn an_applied_reference_is_one_call_operand() {
-    let checked = module(concat!(
-        "const fn pick<A, B>(x: A, y: B) -> A => x\n",
-        "const fn take(x: i64) -> i64 => x\n",
-        "const fn many<T, U>() -> i64 => take(pick<T, U> - 1)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:4:38 type/function.value FN-17"],
-        "{}",
-        checked.report
-    );
-}
-
-/// GEN-14, FN-17: choosing a reference preserves both sides of subtraction.
-#[test]
-fn subtraction_checks_both_applied_references() {
-    let checked = module(concat!(
-        "const fn scale<A>(x: A) -> A => x\n",
-        "const fn both<T>() -> i64 => scale<T> - scale<i64>\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:3:30 type/function.value FN-17",
-            "m.hgl:3:41 type/function.value FN-17",
-        ],
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

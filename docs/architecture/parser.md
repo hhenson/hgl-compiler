@@ -80,13 +80,6 @@ The parser keeps both readings when both parse (#1446).
   operator selects the application (GEN-8). Other ordinary bindings
   select comparisons. An invalid generic application keeps its
   diagnostic without fallback (GEN-14).
-- Without a call, `scale<T> - 1` can be a reference or comparisons.
-  The parser marks `scale<T>` as an `UndecidedReference` and retains
-  a comparison through the following operand. Lookup selects the
-  whole expression, including the surrounding list when a comma
-  changes its length. A generic reference used as a value
-  reports `function.value` (FN-17). Inside angle lists the probe must
-  leave each enclosing list its own closer (GEN-14c, LEX-8).
 - The formatter (planned) runs without the analyser, so it keeps the
   author's spacing inside an undecided node.
 

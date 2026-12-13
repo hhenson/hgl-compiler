@@ -1336,13 +1336,7 @@ impl Resolver<'_> {
                     for input in inputs {
                         match input.role {
                             InputRole::Operand(Operand::Callee) => {
-                                // GEN-14: the guard already resolved a reference
-                                // whose angles could also have been comparisons.
-                                match self.publish_guard(input.value.term) {
-                                    Some(None) => return,
-                                    Some(Some(_)) => (),
-                                    None => self.own_name(input.value, named, parent, within),
-                                }
+                                self.own_name(input.value, named, parent, within)
                             }
                             _ => self.argument(input, within),
                         }

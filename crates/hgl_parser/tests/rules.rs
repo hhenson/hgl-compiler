@@ -3542,14 +3542,6 @@ fn comparison_forks_end_at_the_first_common_expression() {
     use hgl_parser::{HasSpan, Limits, outline, parse};
     let cases = [
         ("f(a<b,c>(d))", "f(a < b,c > (d))"),
-        // GEN-14, FN-17: the comparison reads through the right operand.
-        ("a<b> - c", "a < b > -c"),
-        ("f(a<b,c> - d)", "f(a < b,c > -d)"),
-        ("x + a<b> - c * d", "x + a < b > -c * d"),
-        ("-a<b> - c + d", "-a < b > -c + d"),
-        ("lib::a<b> - f(x)", "lib::a < b > -f(x)"),
-        ("a<b>[i]", "a < b > [i]"),
-        ("a<b>.name", "a < b > .name"),
         ("x + a<b>(c) * y", "x + a < b > (c) * y"),
         ("-a<b>(c).v", "-a < b > (c).v"),
         ("x <= a<b>(c)", "x <= a < b > (c)"),
@@ -3587,13 +3579,8 @@ fn comparison_forks_end_at_the_first_common_expression() {
         let run = parsed
             .syntax()
             .descendants()
-            .find(|n| {
-                matches!(
-                    n.kind(),
-                    SyntaxKind::UndecidedConstructor | SyntaxKind::UndecidedReference
-                )
-            })
-            .unwrap_or_else(|| panic!("{written}"));
+            .find(|n| n.kind() == SyntaxKind::UndecidedConstructor)
+            .unwrap();
         let fork = parsed.comparisons.fork(&run).unwrap();
         assert_eq!(fork.constructor.text().to_string(), written);
         assert_eq!(fork.comparison.text().to_string(), written);

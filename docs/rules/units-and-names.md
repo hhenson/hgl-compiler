@@ -91,13 +91,9 @@ transpiler: partial
 
 analyser: partial
 
-- Two parents' defaults for one field are compared once every declaration's defaults are typed, each parent's read again in the child's generic environment with its applied arguments. A struct that inherits different defaults and writes no override rejects, with the proposed UNIT-16 code `field.default_conflict` at the child struct's name.
-- Compared by bound expression and canonical type after substitution, before folding: declaration identity matters, and a literal by its value however it is written (UNIT-13): `= 1` and `= 1.0` of an `f64` field are one default. One field reached by two paths with the same applied arguments is one field and one default; the same declaration by different arguments is compared.
-- A field's type must agree on every parent, those without defaults included; a differing type or optionality keeps `field.conflict` (TYPE-4) and gets no `field.default_conflict`. A window's default is compared as its arrival and an atomic's as its payload (TYPE-9, TYPE-11).
-- Blocks are compared recursively, control flow, lambda bodies and captures included; a null read and a delta constructor are compared by the expression inside.
-- The comparison follows the parent supplying the effective default through overrides, substitutes parent arguments with their nested operations intact, and retains unary minus even for contextual numeric literals (LEX-7). Only the bindings a lambda uses affect its default. A nullable window admits both ordinary arrivals and deltas publishing null (TYPE-11).
-- A bare parent supplies its generic defaults in the declaring scope (GEN-2). Earlier parameters retain their bound expressions when used by later defaults.
-- GEN-2 fixes the arguments before a pack regardless of its length. Fields whose type depends on the pack, unread expression forms and parent arguments exceeding the substitution bound remain unchecked.
+- For a field the child does not write, every direct parent with that field must agree on `i64`, `f64`, `bool` or `str` without substitution. The analyser compares checked literals and a single unary minus before a numeric literal. It keeps the minus and compares values in the field's type, so `1` and `1.0` agree for `f64` (LEX-7, EXPR-5, UNIT-13).
+- Two differing literals give one compiler-local `field.default_conflict` per field at the child name (proposed UNIT-16). A default-only override or a typed declaration in the child resolves the choice. Incompatible field types keep `field.conflict` (TYPE-4).
+- Only defaults retained by the direct parents' member tables participate (hgl-compiler#1702). Named constants, enum members and temporal literals remain unchecked (hgl-compiler#1704), as do other field types, substitutions and expression comparisons (hgl-compiler#1705).
 
 ## UNIT-10
 

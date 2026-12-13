@@ -41,9 +41,6 @@
 //!   both ways. When only one reading parses, that is the result. When
 //!   both do, [`SyntaxKind::UndecidedConstructor`] marks the run in
 //!   the lossless tree and [`Parse::comparisons`] keeps its other reading.
-//! * **`name<T> - 1` (GEN-14, FN-17)** can read as comparisons or
-//!   use a function reference. The generic reading retains an
-//!   [`SyntaxKind::UndecidedReference`] for declaration lookup.
 //! * **A bare name as a generic argument**, as in `list<T, N>`, is read as
 //!   a type. Whether it names a type or a constant is the analyser's to
 //!   say.

@@ -586,7 +586,7 @@ pub(super) fn is_integer_literal(value: &Expr) -> bool {
 ///
 /// A symbol recorded as it is written, an [`ExprKind::Unary`] or an
 /// [`ExprKind::Binary`], is core's own.
-pub(crate) fn is_plain(kind: &ExprKind, operands: usize) -> bool {
+fn is_plain(kind: &ExprKind, operands: usize) -> bool {
     match kind {
         ExprKind::Call {
             callee: Callee::Candidate {

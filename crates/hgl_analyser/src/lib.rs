@@ -717,8 +717,7 @@ fn analyse_store(
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics);
-    // UNIT-9: inherited defaults are compared once every declaration's
-    // defaults are typed, so each is read in the child's environment.
+    // UNIT-9: compare literals after checking all defaults where declared.
     declared::check_default_conflicts(&program, diagnostics);
     key_types::check_instantiations(&program, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);

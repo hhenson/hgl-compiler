@@ -99,7 +99,7 @@ impl Module {
         binding_of(&self.bindings, owner, reference)
     }
 
-    /// GEN-14: whether a call or reference opens generic arguments.
+    /// GEN-14: whether a selection is a construction, when resolved.
     pub(crate) fn decided(&self, owner: OwnerId, used: Use) -> Option<bool> {
         self.decided
             .get(&TermKey::new(owner, used.term))
