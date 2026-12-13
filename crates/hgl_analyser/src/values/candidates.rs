@@ -55,7 +55,7 @@ use crate::declared::{
     agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, Form};
-use crate::program::{Declaration, LocalKind, OperatorRef, Role};
+use crate::program::{Binding, Declaration, LocalKind, OperatorRef, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
     NamedKind, Pack, Scalar, Signature, Type,
@@ -698,9 +698,12 @@ impl<'a> Typer<'a> {
                     },
                     callable: &|_| None,
                     category: &|node, category| {
-                        (matches!(node.term(), Term::Ref(_)) && node.text().trim() == generic.name)
-                            .then(|| super::requirements::category_holds(program, ty, category))
-                            .flatten()
+                        matches!(
+                            program.binding_of(node.owner, node.used),
+                            Some(Binding::Local { at, .. }) if *at == generic.at && node.direct()
+                        )
+                        .then(|| super::requirements::category_holds(program, ty, category))
+                        .flatten()
                     },
                     unvalued: &std::cell::Cell::new(false),
                 };
@@ -2259,7 +2262,7 @@ impl<'a> Typer<'a> {
                 head: Head::Callable(_),
                 ..
             } => super::requirements::pack_view(node)
-                .is_some_and(|(view, _)| view.text() == "arg_keys"),
+                .is_some_and(|(view, _)| view.bare_name() == Some("arg_keys")),
             _ => false,
         };
         // GEN-10: the `field_types(S)` view is read of the candidate's
@@ -2382,21 +2385,25 @@ impl<'a> Typer<'a> {
             // GEN-6: the options the condition names keep the values
             // this call gives them, a default included.
             let mut options: Vec<super::requirements::CandidateOption> = Vec::new();
-            for name in crate::body::walk::subtree_tokens(condition.body(), condition.used)
-                .into_iter()
-                .filter(|token| token.is_identifier())
-                .map(|token| token.text.as_ref().to_string())
-            {
-                if options.iter().any(|(known, _, _)| *known == name)
-                    || !signature
-                        .parameters
-                        .iter()
-                        .any(|parameter| parameter.name == name)
-                {
+            for used in crate::body::walk::references(condition.body(), condition.used) {
+                let Some(Binding::Local { at, .. }) = program.binding_of(condition.owner, used)
+                else {
+                    continue;
+                };
+                let Some(parameter) = signature
+                    .parameters
+                    .iter()
+                    .find(|parameter| parameter.at == *at)
+                else {
+                    continue;
+                };
+                if options.iter().any(|(known, _, _)| known == &parameter.name) {
                     continue;
                 }
-                if let (Some(ty), Some(value)) = (option_type(&name), value_of(&name)) {
-                    options.push((name, ty, value));
+                if let (Some(ty), Some(value)) =
+                    (option_type(&parameter.name), value_of(&parameter.name))
+                {
+                    options.push((parameter.name.clone(), ty, value));
                 }
             }
             let held = typer
@@ -4042,11 +4049,13 @@ fn stated_member_types(
     'sets: for set in search.sets.iter().filter(|set| set.pack == pack_at) {
         // GEN-10: the set holds of the keys its quantifier visits, those
         // of the pack it names, which may be another pack.
-        let visited = search
-            .signature
-            .generics
-            .iter()
-            .position(|generic| generic.name == set.visited);
+        let visited = set.visited.and_then(|at| {
+            search
+                .signature
+                .generics
+                .iter()
+                .position(|generic| generic.at == at)
+        });
         if visited != Some(literal.generic) {
             let pack = visited
                 .and_then(|visited| type_packs.iter().find(|pack| pack.parameter == visited))?;
