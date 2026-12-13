@@ -354,13 +354,15 @@ transpiler: unscheduled
 
 ## IDX-4
 
-analyser: done
+analyser: partial
 
 - Checks the exact fallback type and distinguishes a written `null` from a nullable expression (ERR-6).
+- Left: Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283). Pinned Core lacks that candidate and still calls `get<T>(store, key)` in the fallback body until hgl_core#498 is pinned.
 
-transpiler: done
+transpiler: partial
 
-- Emits strict indexing and the result forms in ERR-6. Core's private `_dict_get` uses the same result provider as the two-argument read, preserving a held null in the fallback body.
+- Emits strict dictionary reads and the result forms in ERR-6. The private `_dict_get` binding uses the two-argument read's result provider, preserving a held null.
+- Left: Emit the dictionary `getitem_` call for brackets (#1283). The three-argument `get` will use `_dict_get` once hgl_core#498 is pinned.
 
 ## IDX-5
 
