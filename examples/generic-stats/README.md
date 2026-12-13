@@ -332,7 +332,7 @@ passed   executable  examples.generic_stats::batch_totals_accept_missing_reading
 passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
 passed   executable  examples.generic_stats::movement_from_the_first_reading
 rejection cases: 0 passed, 0 failed
-executable cases: 6 passed, 0 failed, 0 not run
+executable cases: 7 passed, 0 failed, 0 not run
 ```
 
 An `eval` application returning `atomic<Summary<Money>>` is left out:
