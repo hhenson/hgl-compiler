@@ -99,7 +99,7 @@ What the pass decides beyond finding a name:
 | An anonymous function | FN-14 | Uses parameters, generic parameters, `let` locals and iteration bindings of what is around it; a `var`, `state`, `cache` or injected capability is rejected |
 | A test helper used outside the tests | TST-2 | Rejected. A test and a helper see the helpers |
 | `alias::name` | UNIT-2 | The alias is one of its file; the name a public declaration of that module |
-| `name<...>(...)` that reads two ways | GEN-14 | A constructor when `name` is a generic type, comparisons otherwise; recorded for the passes that read it. The names inside are the same under either reading |
+| `name<...>(...)` that reads two ways | GEN-14 | A generic type, function or operator selects the application. Other ordinary bindings select comparisons. Later passes see only the chosen subtree. |
 | A generic type before a comparison's `<` | GEN-14 | Rejected: an application its arguments do not complete |
 | `inject` | TIME-8 | Names one of the six capabilities. Any other name is rejected |
 

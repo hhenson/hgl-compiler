@@ -155,7 +155,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("declare.rs", 6),
     ("imports.rs", 0),
     ("documentation.rs", 1),
-    ("resolve.rs", 22),
+    ("resolve.rs", 23),
     // Slice 3 (#1439).
     ("forms.rs", 1),
     ("phases.rs", 3),
@@ -443,10 +443,10 @@ const PARSING: &[&str] = &[
     "fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {",
     "pub fn clean_parse(name: &str, text: &str) -> Option<ParsedFile> {",
     "let tree = parse(",
-    "ParsedFile::new(file, tree.syntax())",
+    "ParsedFile::new(file, &tree)",
     "let parsed_root = tree.syntax();",
     "let examples = parse_examples(&sources, file, &parsed_root, limits, &mut diagnostics);",
-    "let mut parsed = ParsedFile::new(file, parsed_root).with_source(sources.file(file).clone());",
+    "let mut parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());",
     "parsed.examples = examples;",
 ];
 

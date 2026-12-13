@@ -448,7 +448,11 @@ impl<'b> At<'b> {
 
 /// The body of `owner`, from the program's store.
 fn body_of(program: &Program, owner: OwnerId) -> Option<&OwnerBody> {
-    program.body_tree.owners.get(owner.index())
+    program
+        .body_tree
+        .owners
+        .get(owner.index())
+        .map(AsRef::as_ref)
 }
 
 /// The written expression `used` of `owner`, or `Reported` where the

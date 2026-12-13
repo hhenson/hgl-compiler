@@ -561,10 +561,16 @@ pub(crate) enum Match {
 }
 
 /// The readings of an undecided `<…>` run (GEN-14).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StaticChoice {
-    /// The generic construction or call.
-    Constructor,
+    /// The generic construction or call, guarded by the original name
+    /// even if the selection encloses a larger expression (GEN-14).
+    Constructor {
+        guard: Use,
+        /// FN-10: functions between the guard and this particular
+        /// enclosing slot, innermost first. A shared Ref has many paths.
+        lambdas: Box<[TermId]>,
+    },
     /// The two comparisons.
     Comparison,
 }

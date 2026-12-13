@@ -145,7 +145,7 @@ impl Reader<'_> {
                 Term::Select { arms, .. }
                     if matches!(
                         arms.first().map(|arm| &arm.test),
-                        Some(Match::Static(StaticChoice::Constructor))
+                        Some(Match::Static(StaticChoice::Constructor { .. }))
                     ) =>
                 {
                     if self.module.decided(self.owner, node) == Some(true) {
