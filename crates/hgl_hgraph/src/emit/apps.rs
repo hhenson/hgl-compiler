@@ -29,7 +29,7 @@ use super::Emitter;
 use super::calls::{changes, may_fail};
 use super::forms::Family;
 use super::graphs::WIRING;
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::{Context, Kind};
 use super::statements::Scope;
 use super::values::INDENT;
@@ -101,7 +101,7 @@ impl Emitter<'_> {
                     Stmt::Inject { local, config, at }
                         if store.locals[*local].name == RUN_CONFIG =>
                     {
-                        let name = identifier(&store.locals[*local].name);
+                        let name = setting.local(*local);
                         let value = self.run_config_value(&mut setting, config);
                         // Each line given the HGL file and line of the
                         // `inject` (`stamped`), as a held argument's is.
@@ -122,7 +122,7 @@ impl Emitter<'_> {
                     }
                     Stmt::Inject { local, .. } => text.push_str(&format!(
                         "{INDENT}[[maybe_unused]] const ::{library}::GlobalState {}{{{SET}.view()}};\n",
-                        identifier(&store.locals[*local].name)
+                        setting.local(*local)
                     )),
                     _ => self.statement(&mut setting, statement, 1, &mut text),
                 }
@@ -228,7 +228,11 @@ impl Emitter<'_> {
         let directive = self.line_directive(run.call.at);
         let mut entry = String::new();
         let mut called = Scope::cold(program, &entry_arguments);
-        let mut context = Context::new(Kind::Entry, entry_arguments.locals.len());
+        let mut context = Context::new(
+            Kind::Entry,
+            entry_arguments.locals.len(),
+            scope.local_names.clone(),
+        );
         let mut target = String::new();
         self.in_context(&mut context, |emitter| {
             target = emitter.temporal_call_held(&mut called, &run.call, &given, &defaults);
@@ -364,7 +368,7 @@ impl Family for Apps {
             text.push_str(&format!(
                 "{indent}[[maybe_unused]] const ::{}::RunConfig {} = {value};\n",
                 runtime::NAMESPACE,
-                identifier(name)
+                scope.local(*local)
             ));
             return true;
         }
@@ -375,7 +379,7 @@ impl Family for Apps {
             "{}[[maybe_unused]] const ::{}::GlobalState {}{{{WIRING}.global_state()}};\n",
             INDENT.repeat(depth),
             runtime::NAMESPACE,
-            identifier(name)
+            scope.local(*local)
         ));
         true
     }

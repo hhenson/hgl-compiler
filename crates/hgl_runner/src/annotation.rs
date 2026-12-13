@@ -20,13 +20,31 @@
 //! characters of the comment, not tokens: the lexer has made the whole
 //! comment one token, and this module reads inside it.
 
+use std::collections::HashMap;
+
 use hgl_diagnostics::{Category, Location, catalogue};
 use hgl_lexer::literal::decode_string;
-use hgl_parser::documentation::documented_lines;
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
-use hgl_source::{FileId, SourceFile};
+use hgl_parser::documentation::attached;
+use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
+use hgl_source::{FileId, SourceFile, Span};
 
 use crate::Problem;
+
+/// A text block, block comment or documentation comment of one file,
+/// paired with the line a diagnostic inside it is matched at (TST-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MatchRegion {
+    /// Bytes covered by the token in its file.
+    pub span: Span,
+    /// The 0-based line a diagnostic inside this token is matched at:
+    /// the declaration's first line for a documentation comment where
+    /// TST-12 sends an annotation there, and the token's own first line
+    /// otherwise.
+    pub line: usize,
+    /// True when the end of the file left this token unclosed, so the
+    /// EOF position is inside it (TST-13).
+    pub unclosed: bool,
+}
 
 /// One annotation: what it expects and which line it expects it on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,14 +74,15 @@ enum Comment {
     Invalid(String),
 }
 
-/// Reads the annotations of one file, in source order. What is wrong
-/// with one that cannot be read is added to `problems`.
+/// Reads the annotations and diagnostic match regions of one file, in
+/// source order. What is wrong with an annotation that cannot be read
+/// is added to `problems`.
 pub(crate) fn read(
     source: &SourceFile,
     file: FileId,
     root: &SyntaxNode,
     problems: &mut Vec<Problem>,
-) -> Vec<Expectation> {
+) -> (Vec<Expectation>, Vec<MatchRegion>) {
     // Each annotation as (its own line, category, code, location), the
     // line it applies to still unknown.
     let mut found: Vec<(usize, Category, String, Location)> = Vec::new();
@@ -92,10 +111,15 @@ pub(crate) fn read(
         found.push((line, category, code, at));
     }
 
+    if found.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
     // TST-12: an annotation "applies to the next physical source line
     // that is not itself an annotation, so several may precede one line".
     let annotated: Vec<usize> = found.iter().map(|(line, ..)| *line).collect();
-    let documented = documented_lines(source, root);
+    let documented = documented_comments(source, root);
+    let regions = match_regions(source, root, &documented.by_span);
     let lines = source.line_count() as usize;
     let mut expectations = Vec::new();
     for (line, category, code, at) in found {
@@ -110,13 +134,15 @@ pub(crate) fn read(
             ));
             continue;
         }
-        // TST-12: "Where that line begins, after any spaces or tabs, with
-        // the documentation comment of a declaration (SDOC-1), the
-        // annotation applies to the line the declaration begins on".
+        // TST-12: "Where the documentation comment of a declaration
+        // (SDOC-1) begins on that line with only spaces, tabs or
+        // comments before it, the annotation applies to the line the
+        // declaration begins on".
         let target = documented
-            .iter()
-            .find(|(comment, _)| *comment == target)
-            .map_or(target, |(_, declaration)| *declaration);
+            .by_start_line
+            .get(&target)
+            .copied()
+            .unwrap_or(target);
         expectations.push(Expectation {
             category,
             code,
@@ -124,7 +150,174 @@ pub(crate) fn read(
             line: target,
         });
     }
-    expectations
+    (expectations, regions)
+}
+
+/// The 0-based line a diagnostic whose primary location starts at byte
+/// `offset` is matched at (TST-13).
+///
+/// Uses the line of `offset` itself unless `offset` falls inside a text
+/// block, block comment or documentation comment in `regions` (sorted
+/// by start byte and non-overlapping). The end of the file is inside a
+/// text block or comment that it leaves unclosed.
+pub(crate) fn match_line(source: &SourceFile, regions: &[MatchRegion], offset: u32) -> usize {
+    // `partition_point` finds the first region that starts after
+    // `offset`, so the only region that can contain `offset` is the one
+    // directly before it.
+    let index = regions.partition_point(|region| region.span.start <= offset);
+    if let Some(previous) = index.checked_sub(1) {
+        let region = &regions[previous];
+        if offset < region.span.end || (offset == region.span.end && region.unclosed) {
+            return region.line;
+        }
+    }
+    source.line_index(offset)
+}
+
+/// Indexed table of declaration documentation comments that satisfy TST-12,
+/// shared by TST-12 annotation targeting and TST-13 diagnostic matching.
+struct DocumentedComments {
+    /// Comment start line -> declaration start line.
+    by_start_line: HashMap<usize, usize>,
+    /// Comment token span -> declaration start line.
+    by_span: HashMap<Span, usize>,
+}
+
+/// Each documentation comment attached to a declaration (SDOC-1) that
+/// begins on its line with only spaces, tabs or comments before it
+/// (TST-12).
+///
+/// The parser makes a declaration's comment the first token of its node
+/// (`attached`), so a comment that documents nothing, or the earlier of
+/// two, is not listed. Any documented declaration counts, not only one
+/// that can own a case: a module, a field, an enum member, a
+/// declaration in a test. TST-12 and TST-13 share this table so both
+/// choose the same comments.
+fn documented_comments(source: &SourceFile, root: &SyntaxNode) -> DocumentedComments {
+    let mut by_start_line = HashMap::new();
+    let mut by_span = HashMap::new();
+    for node in root.descendants() {
+        let Some(comment) = attached(&node) else {
+            continue;
+        };
+        let span = comment.span();
+        let line = source.line_index(span.start);
+        if !only_spaces_or_comments_before(source, line, &comment) {
+            continue;
+        }
+        // The declaration begins at its first token that is not
+        // trivia; the comment and the whitespace after it are.
+        let Some(first) = node
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .find(|token| !token.kind().is_trivia())
+        else {
+            continue;
+        };
+        let decl_line = source.line_index(first.span().start);
+        by_start_line.entry(line).or_insert(decl_line);
+        by_span.insert(span, decl_line);
+    }
+    DocumentedComments {
+        by_start_line,
+        by_span,
+    }
+}
+
+/// Every text block, block comment and documentation comment of `root`,
+/// in source order, with the line a diagnostic inside it is matched at
+/// (TST-13).
+fn match_regions(
+    source: &SourceFile,
+    root: &SyntaxNode,
+    documented_by_span: &HashMap<Span, usize>,
+) -> Vec<MatchRegion> {
+    let mut regions = Vec::new();
+    for token in root
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+    {
+        let span = token.span();
+        let region = match token.kind() {
+            SyntaxKind::DocComment => {
+                // TST-13: an error in a declaration's documentation
+                // comment is matched at the declaration's line where
+                // TST-12 sends an annotation there, on whichever line
+                // of the comment it falls.
+                let line = documented_by_span
+                    .get(&span)
+                    .copied()
+                    .unwrap_or_else(|| source.line_index(span.start));
+                MatchRegion {
+                    span,
+                    line,
+                    unclosed: !is_closed_block_comment(token.text()),
+                }
+            }
+            SyntaxKind::BlockComment => MatchRegion {
+                span,
+                line: source.line_index(span.start),
+                unclosed: !is_closed_block_comment(token.text()),
+            },
+            SyntaxKind::Str if token.text().starts_with("\"\"\"") => MatchRegion {
+                span,
+                line: source.line_index(span.start),
+                unclosed: !is_closed_text_block(token.text()),
+            },
+            _ => continue,
+        };
+        regions.push(region);
+    }
+    regions
+}
+
+/// True when `text` is a closed block or documentation comment:
+/// `/* ... */` with a closing `*/` distinct from the opening `/*`.
+fn is_closed_block_comment(text: &str) -> bool {
+    text.len() >= 4 && text.ends_with("*/")
+}
+
+/// True when `text` is a closed text block (`"""..."""`, LEX-25).
+///
+/// The closing `"""` is real only when its first quote is not escaped
+/// by an odd run of immediately preceding backslashes in the body.
+fn is_closed_text_block(text: &str) -> bool {
+    let Some(body) = text
+        .strip_prefix("\"\"\"")
+        .and_then(|rest| rest.strip_suffix("\"\"\""))
+    else {
+        return false;
+    };
+    let backslashes = body
+        .as_bytes()
+        .iter()
+        .rev()
+        .take_while(|&&byte| byte == b'\\')
+        .count();
+    backslashes.is_multiple_of(2)
+}
+
+/// True when only spaces, tabs or comments stand before `token` on line
+/// `line` (TST-12).
+fn only_spaces_or_comments_before(source: &SourceFile, line: usize, token: &SyntaxToken) -> bool {
+    let Some(range) = source.line_range(line) else {
+        return false;
+    };
+    let line_start = range.start as u32;
+    let mut prev = token.prev_token();
+    while let Some(before) = prev {
+        if before.span().end <= line_start {
+            break;
+        }
+        if !matches!(
+            before.kind(),
+            SyntaxKind::Whitespace | SyntaxKind::BlockComment | SyntaxKind::DocComment
+        ) {
+            return false;
+        }
+        prev = before.prev_token();
+    }
+    true
 }
 
 /// True when only spaces and tabs stand before byte `offset` on line
@@ -358,5 +551,26 @@ mod tests {
         for (comment, expected) in cases {
             assert_eq!(reason(comment), expected, "{comment:?}");
         }
+    }
+
+    #[test]
+    fn closed_comment_and_text_block_checks_handle_edge_cases() {
+        assert!(!is_closed_block_comment("/*"));
+        assert!(!is_closed_block_comment("/*/"));
+        assert!(!is_closed_block_comment("/**"));
+        assert!(!is_closed_block_comment("/* unclosed\n"));
+        assert!(is_closed_block_comment("/**/"));
+        assert!(is_closed_block_comment("/* ok */"));
+        assert!(is_closed_block_comment("/** ok */"));
+
+        assert!(!is_closed_text_block("\"\"\""));
+        assert!(!is_closed_text_block("\"\"\"\""));
+        assert!(!is_closed_text_block("\"\"\"\\\"\"\""));
+        assert!(!is_closed_text_block("\"\"\"\n\\\\\\\"\"\""));
+        assert!(!is_closed_text_block("\"\"\"\n    unclosed\n"));
+        assert!(is_closed_text_block("\"\"\"\"\"\""));
+        assert!(is_closed_text_block("\"\"\"\n    ok\n    \"\"\""));
+        assert!(is_closed_text_block("\"\"\"\n\\\\\"\"\""));
+        assert!(is_closed_text_block("\"\"\"\n\\\"\"\"\""));
     }
 }

@@ -380,6 +380,20 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
 /// the compiler is built with, as `hgl check` does it; its files are
 /// named `<core>/...`.
 pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>) -> Checked {
+    check_configured(files, omit, None)
+}
+
+/// Analyses `files` with the named file marked as a rejection-case owner
+/// (TST-18, TST-20).
+pub fn check_with_rejection_owner(files: &[(&str, &str)], owner: &str) -> Checked {
+    check_configured(files, |_, _| Vec::new(), Some(owner))
+}
+
+fn check_configured(
+    files: &[(&str, &str)],
+    omit: impl Fn(&str, &str) -> Vec<Span>,
+    rejection_owner: Option<&str>,
+) -> Checked {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -398,6 +412,7 @@ pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>
     for (name, text) in files.iter().chain(supplied) {
         let mut input = parse_file(&mut sources, name, text, &mut diagnostics);
         input.omit = omit(name, text);
+        input.rejection_owner = rejection_owner == Some(*name);
         let source = sources.file(input.file).clone();
         parsed.push(input.with_source(source));
     }

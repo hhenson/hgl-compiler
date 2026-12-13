@@ -276,13 +276,48 @@ fn site_renders_initializer_headers_and_entry_markdown() {
     assert!(page.contains("<p>First paragraph.</p>"));
     assert!(page.contains("<th>Key</th><th>Value</th>"));
     assert!(page.contains("<li>Item"));
-    assert_eq!(page.matches("data-example=\"shown\"").count(), 2);
+    assert_eq!(page.matches("data-example=\"shown\"").count(), 1);
     assert!(!page.contains("data-example=\"runnable\""));
     assert!(page.contains("<p>Last paragraph.</p>"));
-    for heading in ["Options", "Rules", "Status", "Notes for display"] {
+    for heading in ["Options", "Rules", "Status", "Notes for display", "Notes"] {
         assert!(page.contains(&format!("<h4>{heading}</h4>")));
     }
     assert!(page.contains("<p>A custom section.</p>"));
+    assert!(page.contains("<p>The same-line heading remains prose in the model.</p>"));
+    assert!(!page.contains("<h4>Examples</h4>"));
+
+    let opening = root.path().join("opening.hgl");
+    fs::write(
+        &opening,
+        r#"module opening_html
+
+/** Examples:
+    ~~~hgl
+    assert false
+    ~~~
+*/
+export const fenced_opening: i64 = 1
+
+/** Custom phrase:
+    Opening summary.
+
+Notes:
+    Genuine later **Markdown** section.
+*/
+export const custom_opening: i64 = 2
+"#,
+    )
+    .unwrap();
+    let opening_site = write_site(root.path(), &opening, &[]);
+    let opening_page =
+        fs::read_to_string(opening_site.join("modules/mod-opening_html.html")).unwrap();
+    assert_eq!(opening_page.matches("data-example=\"shown\"").count(), 1);
+    assert!(!opening_page.contains("data-example=\"runnable\""));
+    assert!(!opening_page.contains("<h4>Examples</h4>"));
+    assert!(opening_page.contains("<p>Examples:</p>"));
+    assert!(opening_page.contains("<p>Custom phrase:\nOpening summary.</p>"));
+    assert!(opening_page.contains("<h4>Notes</h4>"));
+    assert!(opening_page.contains("<strong>Markdown</strong>"));
 }
 
 /// SDOC-3 and SDOC-7: generated titles and Markdown use the containing

@@ -34,6 +34,13 @@ pub struct ParsedFile {
     /// built by the caller. Where `None`, assembly builds one from `root`'s
     /// lossless text through `hgl_source`.
     pub source: Option<Arc<hgl_source::SourceFile>>,
+    /// True when this file owns a rejection case and is being checked
+    /// alongside the surviving source (TST-18, TST-20).
+    ///
+    /// A duplicate-file error (`module.duplicate_unnamed`,
+    /// `module.duplicate_part`, `application.duplicate_path`) is then
+    /// reported once, at its place in this file, and in no surviving file.
+    pub rejection_owner: bool,
 }
 
 impl ParsedFile {
@@ -46,6 +53,7 @@ impl ParsedFile {
             omit: Vec::new(),
             examples: Vec::new(),
             source: None,
+            rejection_owner: false,
         }
     }
 
@@ -105,7 +113,14 @@ fn analyse_with_test_candidates(
         body::verify(&built, files);
     }
     let omitted: Vec<&[Span]> = files.iter().map(|file| file.omit.as_slice()).collect();
-    let mut program = crate::analyse_store(&built.store, &omitted, diagnostics, tests);
+    let rejection_owners: Vec<bool> = files.iter().map(|file| file.rejection_owner).collect();
+    let mut program = crate::analyse_store(
+        &built.store,
+        &omitted,
+        &rejection_owners,
+        diagnostics,
+        tests,
+    );
     // No pass above has a live parse handle. Only outside clients need them.
     built.attach(files, &mut program);
     program

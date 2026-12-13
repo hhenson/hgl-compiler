@@ -44,7 +44,8 @@ fn expected_rejections_count_cr_and_crlf_line_breaks() {
 }
 
 /// TST-12: `expected_rejections` gives an annotation before a
-/// declaration's documentation comment the declaration's first line, and
+/// declaration's documentation comment the declaration's first line,
+/// even when spaces, tabs or comments precede it on its line, and gives
 /// one before a comment that documents nothing the comment's own line.
 #[test]
 fn an_annotation_before_documentation_expects_the_declarations_line() {
@@ -71,12 +72,21 @@ fn an_annotation_before_documentation_expects_the_declarations_line() {
         "const FOUR: i64 = 4\n",
         "# expect-error(type, \"constant.failure\")\n",
         "const FIVE: i64 = 7 // 0 /** Documents nothing. */\n",
+        "# expect-error(name, \"doc.unknown_key\")\n",
+        "/* note */ /** Summary.\n",
+        "Args:\n",
+        "    typo: Input.\n",
+        "*/\n",
+        "fn f(value: i64) -> i64 => value\n",
+        "# expect-error(type, \"constant.failure\")\n",
+        "/**/ /* first */ /** Summary. */\n",
+        "const SIX: i64 = 7 // 0\n",
     );
     let lines: Vec<usize> = expected_rejections(text)
         .into_iter()
         .map(|(line, _)| line)
         .collect();
-    assert_eq!(lines, [4, 10, 12, 14, 18, 22]);
+    assert_eq!(lines, [4, 10, 12, 14, 18, 22, 28, 31]);
 }
 
 /// The examples whose rejection the specification states in its prose and
