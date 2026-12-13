@@ -396,7 +396,7 @@ impl<'a> Typer<'a> {
         if matches_template(template, &actual) {
             let target = (module, declaration);
             let at = node.at();
-            let value_types = self.forwarded_instance_types(bindings.specified, &[]);
+            let value_types = self.forwarded_instance_types(node, &[]);
             if type_packs.is_empty() {
                 if template.types().all(whole) {
                     self.requires_met_with_types(at, target, &generics, &value_types);

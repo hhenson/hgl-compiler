@@ -2063,7 +2063,7 @@ impl<'a> Typer<'a> {
             ) {
                 // GEN-18 handled the condition with its function identity.
             } else {
-                let value_types = self.forwarded_instance_types(given, &values);
+                let value_types = self.forwarded_instance_types(list, &values);
                 defer_pack_members = if first_pack.is_none() {
                     !self.requires_met_with_types(
                         at,

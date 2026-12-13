@@ -203,7 +203,7 @@ impl<'a> Typer<'a> {
     /// forwarded value. Specialize dependent types with the caller's bindings.
     pub(super) fn forwarded_instance_types(
         &self,
-        written: Option<&crate::types::CallArguments>,
+        written: &SourceUse,
         named: &[(usize, SourceUse)],
     ) -> Vec<(usize, Type)> {
         let instance = self.env.instance();
@@ -214,17 +214,13 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|(at, argument)| (*at, argument))
             .collect();
-        let positional = written.into_iter().flat_map(|call| {
-            call.arguments
-                .iter()
-                .enumerate()
-                .filter_map(|(index, (at, argument))| {
-                    if !matches!(argument, Argument::Constant(_)) {
-                        return None;
-                    }
-                    Some((index, self.source_at(*at)?))
-                })
-        });
+        let positional = written
+            .view()
+            .inputs()
+            .iter()
+            .filter(|input| input.role == InputRole::Generic)
+            .enumerate()
+            .filter_map(|(index, input)| Some((index, written.child(input.value)?)));
         positional
             .chain(named.iter().cloned())
             .filter_map(|(index, source)| {
