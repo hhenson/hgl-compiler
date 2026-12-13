@@ -1332,7 +1332,7 @@ impl<'a> Typer<'a> {
         }
         // EXPR-2: a deferred named call records the list, even for ().
         let site = self.site_at(deferred.list)?;
-        let origin = self.env.tree().store.origin(site).application?;
+        let origin = self.env.tree().origin(site).application?;
         let application = self
             .env
             .program
@@ -2028,12 +2028,7 @@ impl<'a> Typer<'a> {
             return None;
         };
         let owner = program.modules[*module].declarations[*declaration].typing_owner();
-        let abstract_parent = program
-            .typing_tree()
-            .store
-            .owner(owner)
-            .declaration
-            .abstract_struct;
+        let abstract_parent = program.body_tree.owner(owner).declaration.abstract_struct;
         (abstract_parent && !agree(child, parent) && self.inherits(child, parent))
             .then(|| asked.clone())
     }

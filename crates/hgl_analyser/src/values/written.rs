@@ -26,7 +26,7 @@ impl Program {
     /// Read a term without borrowing any of the typer's mutable results.
     pub(super) fn operand_use(&self, owner: OwnerId, used: Use) -> Written<'_> {
         Written {
-            store: &self.typing_tree().store,
+            store: &self.body_tree,
             owner,
             used,
         }
@@ -34,11 +34,7 @@ impl Program {
 
     /// A site such as a binder or an argument list may have no term.
     pub(super) fn at_site(&self, site: Site) -> Option<Written<'_>> {
-        let used = self
-            .typing_tree()
-            .store
-            .owner(site.owner)
-            .use_at(site.origin)?;
+        let used = self.body_tree.owner(site.owner).use_at(site.origin)?;
         Some(self.operand_use(site.owner, used))
     }
 }

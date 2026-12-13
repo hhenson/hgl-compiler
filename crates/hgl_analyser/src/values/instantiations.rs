@@ -69,8 +69,8 @@ fn materialize_module(
             continue;
         }
         // GEN-8: a paired request keeps its original item through both trials.
-        let tree = program.typing_tree();
-        let body = tree.store.owner(check.owner);
+        let tree = &program.body_tree;
+        let body = tree.owner(check.owner);
         let file_index = super::required(
             module
                 .files

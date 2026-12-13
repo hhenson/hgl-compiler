@@ -126,7 +126,7 @@ pub(crate) fn has_dependent_index(
         dependent_locals,
     };
     let owner = declared.typing_owner();
-    let tree = program.typing_tree().store.owner(owner);
+    let tree = program.body_tree.owner(owner);
     walk::roots(tree).any(|root| context.scan(program.operand_use(owner, root)))
 }
 

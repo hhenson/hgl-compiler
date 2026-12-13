@@ -1,25 +1,12 @@
-//! The mechanical boundary of the body-tree migration (body-tree design,
-//! "Acceptance evidence"): the files converted to read the store, and a
-//! test that fails when one of them reads the parser's tree or looks
-//! lexical facts up directly (#1553).
-//!
-//! The list grows with each slice (#1437 to #1443). A listed file may not
-//! name the parser's syntax types, use rowan, the parser's AST or its
-//! tokens, or reach them through a renamed import, the analyser's shared
-//! syntax helpers (`crate::syntax`, which hold the node readers the
-//! unconverted passes share), a record's syntax handle, the bridge's
-//! readers or a parsed file, whose root is the parser's tree. It may
-//! attach a handle to a record it makes (`Bridge::handle`) for the
-//! readers not yet converted; it never reads one. The compiler holds it
-//! to that, not this list alone (#1554): the bridge gives an opaque
-//! `ParseHandle`, which converts into nothing and whose one reader,
-//! `syntax_node`, is a forbidden token ([`FORBIDDEN_TOKENS`]) however it
-//! is called; every record of the program
-//! keeps the handle itself, so no record field gives a pass a node by
-//! inference; the bridge's tables are private to the builder module; and
-//! a written token's kind is private to it, read through its `is_*`
-//! questions. Slice 7 (#1443) makes the list every Rust file of the
-//! analyser but this module's builder.
+//! The analyser boundary (#1443). Every Rust file in the crate outside
+//! `body` is checked, including integration tests and new files.
+//! Parser and rowan names are checked as tokens, including renamed imports
+//! and re-exports. The only exceptions are exact lines for comment text,
+//! test parsing in `tests/analyser/common/mod.rs` and test stack sizing.
+//! The builder alone can open a parse handle. Its four outside accessors
+//! are forbidden here even through type inference. They receive roots
+//! only after the passes finish. The lexical reader checks (#1553) apply
+//! separately to the files in `CONVERTED`.
 //!
 //! A converted reader selects on the term and its head, and reads the
 //! written form only for a rule that judges it (body-tree design, rule 7;
@@ -32,7 +19,9 @@
 //! reads the file's items as `syn` parses them ([`hidden_forms`]).
 //! The count is a measure, not a proof: a predicate the builder defines
 //! on `WrittenForm` is outside it, and review still holds each read to
-//! rule 7.
+//! rule 7. Macro bodies are tokens. Paths still count and literal imports
+//! and renames are checked, but aliases inside macros are left to review
+//! (#1592, option b).
 
 /// The converted files, relative to the crate's `src`.
 pub(crate) const CONVERTED: &[&str] = &[
@@ -274,11 +263,8 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
 /// The type whose paths [`WRITTEN_FORMS`] counts.
 const WRITTEN_FORM: &str = "WrittenForm";
 
-/// What a converted file's code may not write: the parser's syntax types
-/// and AST, rowan, the shared syntax helpers, a record's syntax handle,
-/// the bridge's readers and a parsed file, whose `root` is a node: a pass
-/// takes what it needs of one, as `declare` takes the omitted spans
-/// (#1554).
+/// Parser types and entry points. Matching identifiers also catches
+/// imports under another name and re-exports.
 const FORBIDDEN: &[&str] = &[
     "SyntaxNode",
     "SyntaxKind",
@@ -288,21 +274,12 @@ const FORBIDDEN: &[&str] = &[
     "HasSpan",
     "rowan",
     "hgl_parser",
-    "crate::syntax",
-    "syntax::",
-    ".syntax",
-    "bridge.files",
-    "bridge.owners",
+    "HglLanguage",
     "ParsedFile",
 ];
 
-/// The names a converted file's code may not write at all, matched on
-/// its tokens as Rust lexes them (`proc-macro2`): the parse handle's
-/// reader and the outside accessors of the same name, the bridge's
-/// readers, and the former dispatch adapters (#1554). A method
-/// call, a path call (`Typer::written_node(self, site)`), a raw
-/// identifier, and spaces or line breaks around the name are all found;
-/// a comment or a string is not.
+/// No caller may open a parse handle or restore a migration adapter.
+/// Match even raw identifiers and paths split across lines.
 const FORBIDDEN_TOKENS: &[&str] = &[
     "syntax_node",
     "node_of_site",
@@ -345,15 +322,35 @@ const FORBIDDEN_TABLES: &[&str] = &[
     "applications",
 ];
 
-/// The one use of the parser a converted file may make: its reader of a
-/// documentation comment's text layout (SDOC-2, SDOC-3), which reads
-/// text and no tree.
+/// SDOC-2, SDOC-3: the comment layout reader works on text.
 const ALLOWED: &[&str] = &["use hgl_parser::documentation::Comment;"];
 
-/// A line's code: what stands before a comment.
-fn code(line: &str) -> &str {
-    line.split("//").next().unwrap_or("").trim()
-}
+const COMMON: &str = "tests/analyser/common/mod.rs";
+
+/// Exact lines of the test input adapter. Its root goes only to
+/// `ParsedFile::new` and the SDOC-9 example parser.
+const PARSING: &[&str] = &[
+    "use hgl_analyser::{Detail, ParsedFile, Program, analyse};",
+    "use hgl_parser::documentation::parse_examples;",
+    "use hgl_parser::{Entry, Limits, parse};",
+    ") -> ParsedFile {",
+    ") -> Vec<ParsedFile> {",
+    "pub fn clean_file(name: &str, text: &str) -> Option<ParsedFile> {",
+    "fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {",
+    "pub fn clean_parse(name: &str, text: &str) -> Option<ParsedFile> {",
+    "let tree = parse(",
+    "ParsedFile::new(file, tree.syntax())",
+    "let parsed_root = tree.syntax();",
+    "let examples = parse_examples(&sources, file, &parsed_root, limits, &mut diagnostics);",
+    "let mut parsed = ParsedFile::new(file, parsed_root).with_source(sources.file(file).clone());",
+    "parsed.examples = examples;",
+];
+
+/// Other integration tests need limits only to size their stack.
+const STACK: &[&str] = &[
+    ".stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))",
+    "let limits = hgl_parser::Limits::default();",
+];
 
 /// One token of Rust code and the line it starts on: an identifier or
 /// keyword, a `::`, or one other punctuation character. Comments,
@@ -467,9 +464,8 @@ fn written_forms(text: &str) -> usize {
 /// `Self::` would name a tag. `syn` parses the file, so these are its
 /// items as Rust reads them, nested ones included. A macro's body is
 /// tokens to `syn`: its literal imports and renames are found by
-/// [`macro_forms`], and the right side of each literal `type … = …;` is
-/// parsed and judged as an alias's type; an item a macro assembles from
-/// its inputs is not seen. A file that does not parse fails the test.
+/// [`macro_forms`]. Aliases in macros are outside the check (#1592).
+/// A file that does not parse fails the test.
 fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
     use syn::ext::IdentExt;
     use syn::visit::{self, Visit};
@@ -534,37 +530,6 @@ fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
             }
         }
 
-        /// The literal aliases in a macro's tokens, at any depth: the
-        /// tokens between a `type`'s `=` and its `;`, parsed as a type and
-        /// judged as an alias item's type is. A right side that does not
-        /// parse, one made from the macro's inputs, is not seen.
-        fn macro_aliases(&mut self, stream: proc_macro2::TokenStream) {
-            use proc_macro2::{Spacing, TokenTree};
-
-            let trees: Vec<TokenTree> = stream.into_iter().collect();
-            let punct = |tree: &TokenTree, c| matches!(tree, TokenTree::Punct(p) if p.as_char() == c && p.spacing() == Spacing::Alone);
-            let mut index = 0;
-            while index < trees.len() {
-                match &trees[index] {
-                    TokenTree::Group(group) => self.macro_aliases(group.stream()),
-                    TokenTree::Ident(ident) if ident == "type" => {
-                        let end = (index..trees.len())
-                            .find(|&at| punct(&trees[at], ';'))
-                            .unwrap_or(trees.len());
-                        if let Some(equals) = (index..end).find(|&at| punct(&trees[at], '=')) {
-                            let right: proc_macro2::TokenStream =
-                                trees[equals + 1..end].iter().cloned().collect();
-                            if let Ok(ty) = syn::parse2::<Type>(right) {
-                                self.alias(&ty);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                index += 1;
-            }
-        }
-
         fn alias(&mut self, ty: &Type) {
             if let Some(ident) = written_form_type(ty) {
                 self.0.push((line(ident), "an alias of `WrittenForm`"));
@@ -611,11 +576,10 @@ fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
         }
 
         // A macro's body is tokens to `syn`; its literal imports, renames
-        // and aliases are found in them.
+        // are found in them.
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
             self.0
                 .extend(macro_forms(&stream_tokens(mac.tokens.clone())));
-            self.macro_aliases(mac.tokens.clone());
             visit::visit_macro(self, mac);
         }
 
@@ -652,8 +616,7 @@ fn hidden_forms(text: &str) -> Vec<(usize, &'static str)> {
 
 /// The imports and renames written literally in a macro's tokens, which
 /// `syn` does not parse: `WrittenForm` followed by `as` (a rename), or by
-/// `::` inside a `use` (an import of a tag). A macro's literal aliases
-/// are parsed instead (`hidden_forms`).
+/// `::` inside a `use` (an import of a tag).
 fn macro_forms(tokens: &[Token]) -> Vec<(usize, &'static str)> {
     let mut found = Vec::new();
     let mut item: Option<&str> = None;
@@ -677,7 +640,7 @@ fn macro_forms(tokens: &[Token]) -> Vec<(usize, &'static str)> {
 }
 
 /// Every Rust file of the crate outside the builder module, relative to
-/// its `src`: the files [`hidden_forms`] reads.
+/// the manifest directory, including integration tests.
 fn outside_builder(root: &std::path::Path) -> Vec<String> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
@@ -691,7 +654,7 @@ fn outside_builder(root: &std::path::Path) -> Vec<String> {
                 .expect("under the root")
                 .to_string_lossy()
                 .replace('\\', "/");
-            if relative == "body" || relative == "body.rs" {
+            if relative == "src/body" || relative == "src/body.rs" {
                 continue;
             }
             if path.is_dir() {
@@ -705,28 +668,14 @@ fn outside_builder(root: &std::path::Path) -> Vec<String> {
     files
 }
 
-/// The forbidden words and tokens of one file's code, with their line
-/// numbers. Comments are left out: a comment may name what the code does
-/// not use.
-fn violations(text: &str) -> Vec<(usize, &'static str)> {
-    let mut found = forbidden_tokens(text);
-    for (number, line) in text.lines().enumerate() {
-        let code = code(line);
-        if ALLOWED.contains(&code) {
-            continue;
-        }
-        for word in FORBIDDEN {
-            if contains_word(code, word) {
-                found.push((number + 1, *word));
-            }
-        }
-    }
-    found.sort();
-    found
-}
-
-/// Forbidden names and direct lexical lookups in one file, with line numbers.
-fn forbidden_tokens(text: &str) -> Vec<(usize, &'static str)> {
+/// Scan Rust tokens so that comments, strings and spacing cannot mask a
+/// read. Restrict exceptions to the whole line and the intended file.
+fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
+    let integration = file.starts_with("tests/");
+    let lines: Vec<_> = text.lines().map(str::trim).collect();
+    let lexical = file
+        .strip_prefix("src/")
+        .is_some_and(|path| CONVERTED.contains(&path));
     let stream = tokens(text);
     let name = |index: usize| {
         stream.get(index).map_or("", |token| {
@@ -736,8 +685,37 @@ fn forbidden_tokens(text: &str) -> Vec<(usize, &'static str)> {
     let mut found = Vec::new();
     for (index, token) in stream.iter().enumerate() {
         let word = name(index);
+        let previous = index.checked_sub(1).map_or("", name);
+        let code = lines[token.line - 1];
+        let allowed = file == "src/documentation.rs" && ALLOWED.contains(&code)
+            || file == COMMON && PARSING.contains(&code)
+            || integration && STACK.contains(&code);
+        if !allowed {
+            if let Some(&item) = FORBIDDEN.iter().find(|&&item| item == word) {
+                found.push((token.line, item));
+            }
+            if word == "syntax" {
+                if previous == "." {
+                    found.push((token.line, ".syntax"));
+                }
+                if name(index + 1) == "::" {
+                    found.push((token.line, "syntax::"));
+                }
+            }
+            // A test can infer a parsed input's type without naming it.
+            if integration && previous == "." && matches!(word, "root" | "examples") {
+                found.push((token.line, "parsed input field"));
+            }
+            if file == COMMON && matches!(word, "parse" | "tree" | "parse_examples" | "parsed_root")
+            {
+                found.push((token.line, "test parser input"));
+            }
+        }
         if let Some(&forbidden) = FORBIDDEN_TOKENS.iter().find(|&&item| item == word) {
             found.push((token.line, forbidden));
+        }
+        if !lexical {
+            continue;
         }
         let Some(&table) = FORBIDDEN_TABLES.iter().find(|&&item| item == word) else {
             continue;
@@ -791,51 +769,43 @@ fn forbidden_tokens(text: &str) -> Vec<(usize, &'static str)> {
             found.push((token.line, table));
         }
     }
+    found.sort();
     found
-}
-
-/// True when `word` stands in `code` and is not part of a longer name.
-fn contains_word(code: &str, word: &str) -> bool {
-    let name = |c: char| c.is_alphanumeric() || c == '_';
-    code.match_indices(word).any(|(start, _)| {
-        let before = code[..start].chars().next_back();
-        let after = code[start + word.len()..].chars().next();
-        let starts_name = word.starts_with(name);
-        let ends_name = word.ends_with(name);
-        !(starts_name && before.is_some_and(name)) && !(ends_name && after.is_some_and(name))
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn violations(text: &str) -> Vec<(usize, &'static str)> {
+        violations_in("src/documentation.rs", text)
+    }
+
     /// Slice 6 (#1442) includes every value reader.
     #[test]
     fn all_lexical_value_readers_are_checked() {
-        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         for path in outside_builder(root) {
-            if path.starts_with("values/") {
-                assert!(
-                    CONVERTED.contains(&path.as_str()),
-                    "unchecked reader {path}"
-                );
+            if let Some(path) = path.strip_prefix("src/")
+                && path.starts_with("values/")
+            {
+                assert!(CONVERTED.contains(&path), "unchecked reader {path}");
             }
         }
     }
 
-    /// Every converted file reads the store and not the parser's tree.
+    /// #1443: discover files independently of the lexical reader list.
     #[test]
-    fn converted_files_do_not_read_the_syntax_tree() {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/src/");
+    fn only_the_builder_reads_the_syntax_tree() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut report = Vec::new();
-        for file in CONVERTED {
-            let text = std::fs::read_to_string(format!("{root}{file}"))
-                .unwrap_or_else(|error| panic!("{file} is listed and cannot be read: {error}"));
-            for (line, word) in violations(&text) {
+        for file in outside_builder(root) {
+            let text = std::fs::read_to_string(root.join(&file))
+                .unwrap_or_else(|error| panic!("{file} cannot be read: {error}"));
+            for (line, word) in violations_in(&file, &text) {
                 // #1442: only a table's provider reads the raw records.
                 // Syntax and the former offset joins stay forbidden there.
-                match (*file, word) {
+                match (file.strip_prefix("src/").unwrap_or(&file), word) {
                     (
                         "lookup.rs",
                         "bindings" | "decided" | "uses" | "written" | "call_arguments"
@@ -892,7 +862,7 @@ mod tests {
     /// count (rule 7, #1552).
     #[test]
     fn no_file_hides_a_written_form() {
-        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut report = Vec::new();
         for file in outside_builder(root) {
             let text = std::fs::read_to_string(root.join(&file))
@@ -1070,28 +1040,12 @@ mod tests {
             hidden_forms("macro_rules! tags {\n    () => { use crate::body::WrittenForm::*; };\n}"),
             [(2, "an import of a `WrittenForm` tag")]
         );
-        assert_eq!(
-            hidden_forms("tags! {\n    type F = crate::body::WrittenForm;\n}"),
-            [(2, "an alias of `WrittenForm`")]
-        );
-        // A macro's literal alias is judged on its parsed type: a
-        // parenthesised `WrittenForm` is the type, a function pointer
-        // returning it is not (#1561 review).
-        assert_eq!(
-            hidden_forms(
-                "macro_rules! tags {\n    () => { type F = (WrittenForm); };\n}\ntags!();"
-            ),
-            [(2, "an alias of `WrittenForm`")]
-        );
-        assert!(
-            hidden_forms(
-                "macro_rules! tags {\n    () => { type Factory = fn() -> WrittenForm; };\n}"
-            )
-            .is_empty()
-        );
-        assert!(
-            hidden_forms("macro_rules! tags {\n    ($t:ty) => { type F = $t; };\n}").is_empty()
-        );
+        // #1592(b): review holds rule 7 for aliases in macro bodies.
+        for ty in ["WrittenForm", "(WrittenForm)", "fn() -> WrittenForm", "$t"] {
+            let text = format!("macro_rules! tags {{ ($t:ty) => {{ type F = {ty}; }} }}");
+            assert!(hidden_forms(&text).is_empty());
+        }
+        assert_eq!(written_forms("tags! { WrittenForm::Paren }"), 1);
         assert!(
             hidden_forms("fn f(x: WrittenForm) -> bool { matches!(x, WrittenForm::Paren) }")
                 .is_empty()
@@ -1173,6 +1127,39 @@ mod tests {
         assert!(violations("let n = self.written.len(); self.written.truncate(n);").is_empty());
     }
 
+    /// #1443: exemptions are scoped to files and lines. Token matching
+    /// includes aliases, re-exports, raw identifiers and inferred inputs.
+    #[test]
+    fn parser_exceptions_are_local_to_the_input_adapter() {
+        for line in PARSING.iter().filter(|line| line.starts_with("use ")) {
+            assert!(violations_in(COMMON, line).is_empty());
+            assert!(!violations_in("tests/analyser/new.rs", line).is_empty());
+        }
+        for line in STACK {
+            assert!(violations_in("tests/new.rs", line).is_empty());
+            assert!(!violations_in("src/new.rs", line).is_empty());
+        }
+        for text in [
+            "pub use r#hgl_parser as p;",
+            "extern crate rowan as green;",
+            "pub use hgl_parser :: ast :: *;",
+            "use hgl_parser::documentation::Comment;",
+            "let s = \"//\"; use r#rowan as r;",
+            "let token = input . r#root.first_token();",
+            "let example = input.examples[0].test.clone();",
+            "let node = test.syntax_node();",
+        ] {
+            assert!(!violations_in("tests/new.rs", text).is_empty(), "{text}");
+        }
+        for text in [
+            "tree.syntax().text()",
+            "let alias = parsed_root;",
+            "let read = parse;",
+        ] {
+            assert!(!violations_in(COMMON, text).is_empty(), "{text}");
+        }
+    }
+
     /// The check finds what it looks for: a name, a path and a renamed
     /// import, and not a longer name or a comment.
     #[test]
@@ -1186,10 +1173,7 @@ mod tests {
             violations("let s = declaration.syntax.span();"),
             [(1, ".syntax")]
         );
-        assert_eq!(
-            violations("use crate::syntax::child;"),
-            [(1, "crate::syntax"), (1, "syntax::")]
-        );
+        assert_eq!(violations("use crate::syntax::child;"), [(1, "syntax::")]);
         assert_eq!(
             violations("let used = tree.bridge.use_of(owner, &node);"),
             [(1, "use_of")]

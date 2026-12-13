@@ -17,8 +17,8 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
 use crate::body::{
-    BodyStore, Bridge, Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole,
-    Slot, TokenSite, WrittenForm,
+    BodyStore, Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
+    TokenSite, WrittenForm,
 };
 use crate::hir::EndpointOperation;
 use crate::program::{
@@ -35,13 +35,11 @@ use crate::{codes, error};
 pub(crate) fn declare(
     module: &mut Module,
     store: &BodyStore,
-    bridge: &Bridge,
     omitted: &[&[Span]],
     diagnostics: &mut Diagnostics,
 ) {
     let mut walk = Walk {
         store,
-        bridge,
         declarations: Vec::new(),
         test_declarations: Vec::new(),
         tests: Vec::new(),
@@ -130,12 +128,10 @@ pub(crate) fn declare(
     module.declarations = walk.declarations;
     module.declarations.extend(walk.test_declarations);
     module.tests = walk.tests;
-    // The records keep each owner's syntax handle for the passes not yet
-    // converted to the store (#1254); this pass reads none of them.
     module.instantiations = walk
         .instantiations
         .iter()
-        .map(|&(file, owner)| (file, bridge.handle(owner)))
+        .map(|&(file, _)| (file, Default::default()))
         .collect();
     module.instantiation_owners = walk
         .instantiations
@@ -143,10 +139,8 @@ pub(crate) fn declare(
         .map(|&(_, owner)| owner)
         .collect();
     for &(file, owner) in &walk.error_blocks {
-        if let Some(block) = bridge.error_codes_handle(owner) {
-            module.error_blocks.push((file, block));
-            module.error_block_owners.push(owner);
-        }
+        module.error_blocks.push((file, Default::default()));
+        module.error_block_owners.push(owner);
     }
     check_reserved_names(module, diagnostics);
     bind_declarations(module, diagnostics);
@@ -402,7 +396,6 @@ fn read_import(
 /// Walks a module's owners and lists its declarations and tests.
 struct Walk<'a> {
     store: &'a BodyStore,
-    bridge: &'a Bridge,
     declarations: Vec<Declaration>,
     /// Kept after ordinary declarations so a test cannot change their identities (TST-2).
     test_declarations: Vec<Declaration>,
@@ -461,7 +454,8 @@ impl Walk<'_> {
                 test_only: true,
                 test_owner: Some(owner),
                 file: test.file,
-                syntax: self.bridge.handle(child),
+                span: body.span(),
+                syntax: Default::default(),
                 owner: Some(child),
             });
         }
@@ -505,7 +499,8 @@ impl Walk<'_> {
                         timeout: None,
                         at: Location::new(header.file, target.fence),
                         file: index,
-                        syntax: self.bridge.handle(owner),
+                        span: store.owner(owner).span(),
+                        syntax: Default::default(),
                         owner,
                         scope: HashMap::new(),
                     },
@@ -545,7 +540,8 @@ impl Walk<'_> {
                         statement: RunStatement {
                             at: Location::new(file, span),
                             file: index,
-                            syntax: self.bridge.handle(owner),
+                            span: body.span(),
+                            syntax: Default::default(),
                             owner,
                         },
                         followed: false,
@@ -562,7 +558,8 @@ impl Walk<'_> {
                         statement: StoreStatement {
                             at: Location::new(file, body.first_token),
                             file: index,
-                            syntax: self.bridge.handle(owner),
+                            span: body.span(),
+                            syntax: Default::default(),
                             owner,
                         },
                         followed: false,
@@ -611,7 +608,8 @@ impl Walk<'_> {
                             }),
                             at: Location::new(file, name.span),
                             file: index,
-                            syntax: self.bridge.handle(owner),
+                            span: body.span(),
+                            syntax: Default::default(),
                             owner,
                             scope: HashMap::new(),
                         },
@@ -682,7 +680,8 @@ impl Walk<'_> {
             test_only: in_test,
             test_owner: None,
             file: index,
-            syntax: self.bridge.handle(owner),
+            span: body.span(),
+            syntax: Default::default(),
             owner: Some(owner),
         });
     }

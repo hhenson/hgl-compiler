@@ -168,10 +168,7 @@ fn source(store: &BodyStore, declaration: &Declaration) -> bool {
 /// holds a declaration of `program` or a stand-in for a test, a run or a
 /// store statement, which has its owner's body.
 pub(crate) fn is_source(program: &Program, declaration: &Declaration) -> bool {
-    program
-        .body_tree
-        .as_ref()
-        .is_some_and(|tree| source(&tree.store, declaration))
+    source(&program.body_tree, declaration)
 }
 
 /// A construct the phase rules name, read from the term it was lowered

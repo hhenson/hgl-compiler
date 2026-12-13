@@ -58,8 +58,7 @@ impl Categories {
                 Some(Some(
                     if declared.kind == DeclarationKind::Struct
                         && program
-                            .typing_tree()
-                            .store
+                            .body_tree
                             .owner(declared.typing_owner())
                             .declaration
                             .abstract_struct

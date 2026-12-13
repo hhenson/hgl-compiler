@@ -82,14 +82,14 @@ impl<'a> Env<'a> {
     /// The written type in this reading, projected for an instance (GEN-7).
     pub(super) fn written_of(&self, owner: OwnerId, used: Use) -> Option<&'a Type> {
         self.annotations
-            .get(&self.tree().store.annotation_key(owner, used))
+            .get(&self.tree().annotation_key(owner, used))
             .copied()
     }
 
     /// GEN-8: explicit arguments in this lexical or concrete reading.
     pub(super) fn call_of(&self, owner: OwnerId, used: Use) -> Option<&'a CallArguments> {
         self.applications
-            .get(&self.tree().store.annotation_key(owner, used))
+            .get(&self.tree().annotation_key(owner, used))
             .copied()
     }
 
@@ -101,20 +101,20 @@ impl<'a> Env<'a> {
     ) -> Option<&'a (Location, MemberFault)> {
         self.inputs
             .guarded_pack_faults?
-            .get(&self.tree().store.annotation_key(owner, used))
+            .get(&self.tree().annotation_key(owner, used))
     }
 
     /// GEN-1: a use that requires an absent result to supply a type.
     pub(super) fn absent_type(&self, owner: OwnerId, used: Use) -> Option<Location> {
         self.inputs
             .absent_type_uses?
-            .get(&self.tree().store.annotation_key(owner, used))
+            .get(&self.tree().annotation_key(owner, used))
             .copied()
     }
 
     /// The immutable tree shared by lexical and instance reads.
-    pub(super) fn tree(&self) -> &'a crate::body::Built {
-        self.program.typing_tree()
+    pub(super) fn tree(&self) -> &'a crate::body::BodyStore {
+        &self.program.body_tree
     }
 
     /// The declaration, statement, or cold-query occurrence being read.
@@ -123,7 +123,7 @@ impl<'a> Env<'a> {
             let owner = self.declaration.typing_owner();
             crate::body::Site {
                 owner,
-                origin: self.tree().store.owner(owner).at,
+                origin: self.tree().owner(owner).at,
             }
         })
     }

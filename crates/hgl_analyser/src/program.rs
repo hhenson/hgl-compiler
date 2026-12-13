@@ -7,8 +7,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use hgl_diagnostics::{Diagnostic, Location};
-use hgl_parser::ast::{AstNode, SourceFile};
-use hgl_parser::{HasSpan, SyntaxNode};
 use hgl_source::{FileId, Span};
 
 use crate::body::{OwnerId, ParseHandle, TermKey};
@@ -81,11 +79,8 @@ pub struct Program {
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted ([`Program::obligations`]).
     pub(crate) deferred_uses: std::cell::RefCell<crate::obligations::Deferred>,
-    /// The body tree of the files analysed and its bridge to their
-    /// syntax (#1254), from assembly on; `None` for a program not made
-    /// by analysis. Typing reads its site index during analysis and when
-    /// a target requests another instance afterwards.
-    pub(crate) body_tree: Option<std::rc::Rc<crate::body::Built>>,
+    /// Frozen owner bodies, shared with post-analysis instance reads (GEN-2).
+    pub(crate) body_tree: Arc<crate::body::BodyStore>,
 }
 
 impl Program {
@@ -312,7 +307,7 @@ pub struct Module {
     pub decisions: Vec<Decision>,
     /// What each resolved reference is bound to (UNIT-10), by the key of
     /// its `Ref` term in the body store: the published form of
-    /// [`Module::uses`] that converted readers key by (#1254).
+    /// [`Module::uses`] that readers key by (#1254).
     pub(crate) bindings: HashMap<TermKey, Binding>,
     /// Statement loop locations that the resolver classified as GEN-17 pack loops.
     pub(crate) pack_key_loops: HashSet<Location>,
@@ -408,7 +403,7 @@ pub struct Module {
     pub(crate) instantiation_owners: Vec<OwnerId>,
     /// The module's `errors` blocks, each with the position of its file
     /// in `files`, in file and source order (ERR-16).
-    pub(crate) error_blocks: Vec<(usize, ParseHandle<hgl_parser::ast::ErrorCodesDecl>)>,
+    pub(crate) error_blocks: Vec<(usize, ParseHandle)>,
     /// The owner of each of `error_blocks`, in the same order (#1254).
     pub(crate) error_block_owners: Vec<OwnerId>,
     /// The codes the module's own `errors` block declares: the first
@@ -489,9 +484,7 @@ impl Module {
         if !self.application {
             return None;
         }
-        let file = self.files.first()?;
-        let path = file.syntax.syntax_node().application_decl()?.path()?;
-        Some(Location::new(file.file, path.syntax().span()))
+        Some(self.files.first()?.path_at)
     }
 }
 
@@ -505,8 +498,10 @@ pub struct ModuleFile {
     /// The names its `use` lines bind. They bind in this file only
     /// (UNIT-2).
     pub imports: Vec<Import>,
+    /// The module or application path from the file header (UNIT-14).
+    pub(crate) path_at: Location,
     /// The file's syntax tree.
-    pub(crate) syntax: ParseHandle<SourceFile>,
+    pub(crate) syntax: ParseHandle,
     /// The position of the file's header in the body store
     /// (`crate::body::BodyStore::files`).
     pub(crate) header: usize,
@@ -738,6 +733,8 @@ pub struct Declaration {
     pub test_owner: Option<usize>,
     /// The position of its file in [`Module::files`].
     pub file: usize,
+    /// The whole written range, recorded before analysis.
+    pub(crate) span: Span,
     /// The declaration's syntax tree.
     pub(crate) syntax: ParseHandle,
     /// The declaration's owner in the body store (#1254), whose site
@@ -751,14 +748,14 @@ pub struct Declaration {
 impl Declaration {
     /// The byte span the whole declaration covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.syntax_node().span()
+        self.span
     }
 
     /// An implementation inherits the public operator's configuration defaults
     /// (GEN-6). Only their defining declaration owns the open generic calls.
     pub fn declares_default(&self, default: &DefaultExpr) -> bool {
         let at = default.value.at;
-        let span = self.syntax.syntax_node().span();
+        let span = self.span;
         at.file == self.at.file && span.start <= at.span.start && at.span.end <= span.end
     }
 
@@ -776,7 +773,7 @@ impl Declaration {
         name: &str,
         at: Location,
         file: usize,
-        syntax: &ParseHandle,
+        span: Span,
         owner: Option<OwnerId>,
         test_only: bool,
     ) -> Declaration {
@@ -788,7 +785,8 @@ impl Declaration {
             test_only,
             test_owner: None,
             file,
-            syntax: syntax.clone(),
+            span,
+            syntax: ParseHandle::default(),
             owner,
         }
     }
@@ -814,6 +812,8 @@ pub struct Test {
     pub at: Location,
     /// The position of its file in [`Module::files`].
     pub file: usize,
+    /// The whole written range, recorded before analysis.
+    pub(crate) span: Span,
     /// The test's syntax tree.
     pub(crate) syntax: ParseHandle,
     /// The test's owner in the body store (#1254).
@@ -825,7 +825,7 @@ pub struct Test {
 impl Test {
     /// The byte span the whole test covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.syntax_node().span()
+        self.span
     }
 }
 
@@ -837,6 +837,8 @@ pub struct StoreStatement {
     pub at: Location,
     /// The position of its file in [`Module::files`].
     pub file: usize,
+    /// The whole written range, recorded before analysis.
+    pub(crate) span: Span,
     /// The statement's syntax tree: a `StoreStmt`.
     pub(crate) syntax: ParseHandle,
     /// The statement's owner in the body store (#1254).
@@ -846,12 +848,7 @@ pub struct StoreStatement {
 impl StoreStatement {
     /// The byte span the statement covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.syntax_node().span()
-    }
-
-    /// The statement's syntax tree, exposed for CLI configuration replacement.
-    pub fn syntax_node(&self) -> &SyntaxNode {
-        self.syntax.syntax_node()
+        self.span
     }
 }
 
@@ -862,6 +859,8 @@ pub struct RunStatement {
     pub at: Location,
     /// The position of its file in [`Module::files`].
     pub file: usize,
+    /// The whole written range, recorded before analysis.
+    pub(crate) span: Span,
     /// The statement's syntax tree: a `RunStmt`.
     pub(crate) syntax: ParseHandle,
     /// The statement's owner in the body store (#1254).
@@ -871,7 +870,7 @@ pub struct RunStatement {
 impl RunStatement {
     /// The byte span the statement covers in its source file.
     pub fn span(&self) -> Span {
-        self.syntax.syntax_node().span()
+        self.span
     }
 }
 

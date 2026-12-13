@@ -184,7 +184,7 @@ fn enum_members(owner: OwnerId, scope: &Scope, diagnostics: &mut Diagnostics) ->
     // The number of the member before: `None` when there is none yet,
     // `Some(None)` when it is not known.
     let mut previous: Option<Option<i64>> = None;
-    let body = scope.program.typing_tree().store.owner(owner);
+    let body = scope.program.body_tree.owner(owner);
     for member in &body.declaration.members {
         // A member's name is its first token. It may be a reserved word
         // (LEX-9).
@@ -951,8 +951,7 @@ impl Structs<'_> {
         };
         let body = self
             .program
-            .typing_tree()
-            .store
+            .body_tree
             .owner(self.declaration(owner).typing_owner());
         // TYPE-4: the field index counts named members, including overrides.
         let Some(initializer) = body
@@ -1025,7 +1024,7 @@ impl Structs<'_> {
         let file = self.file(id);
         // Where each parent is written, in the order `read.parents` has
         // them.
-        let store = &self.program.typing_tree().store;
+        let store = &self.program.body_tree;
         let body = store.owner(self.declaration(id).typing_owner());
         let written: Vec<Location> = body
             .roots

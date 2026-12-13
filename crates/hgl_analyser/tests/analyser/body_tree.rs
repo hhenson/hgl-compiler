@@ -14,47 +14,6 @@
 
 use crate::common;
 
-use hgl_analyser::ParsedFile;
-use hgl_diagnostics::Diagnostics;
-use hgl_lexer::{lex, literal};
-use hgl_parser::documentation::parse_examples;
-use hgl_parser::{Entry, Limits, parse};
-use hgl_source::SourceMap;
-
-/// Parses `text` as `entry`, with its runnable documentation examples
-/// (SDOC-9), or `None` when lexing or parsing reports anything.
-fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {
-    let mut sources = SourceMap::new();
-    let file = sources.add(name, text).expect("a source file");
-    let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let tree = parse(
-        &sources,
-        file,
-        &tokens,
-        entry,
-        Limits::default(),
-        &mut diagnostics,
-    );
-    let root = tree.syntax();
-    let mut parsed = ParsedFile::new(file, root.clone()).with_source(sources.file(file).clone());
-    parsed.examples = parse_examples(&sources, file, &root, Limits::default(), &mut diagnostics);
-    diagnostics.is_empty().then_some(parsed)
-}
-
-/// A fenced block as a clean parse: a file, a run of declarations, or a
-/// run of statements as a function's body, whichever parses cleanly
-/// first. Files are not read this way.
-fn clean_parse(name: &str, text: &str) -> Option<ParsedFile> {
-    clean(name, text, Entry::SourceFile)
-        .or_else(|| clean(name, text, Entry::Declarations))
-        .or_else(|| {
-            let wrapped = format!("module sample\nfn sample() {{\n{text}}}\n");
-            clean(name, &wrapped, Entry::SourceFile)
-        })
-}
-
 /// The specification's fragments that do not parse cleanly yet, each
 /// as its document under `spec/` and its first line, trimmed: the
 /// parser corpus's pending samples (`hgl_parser/tests/corpus.rs`).
@@ -147,7 +106,7 @@ fn lower_files(files: &[common::Sample]) -> (Vec<String>, Vec<String>) {
     let mut faults = Vec::new();
     let mut unparsed = Vec::new();
     for sample in files {
-        match clean(&sample.origin, &sample.text, Entry::SourceFile) {
+        match common::clean_file(&sample.origin, &sample.text) {
             Some(parsed) => faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed])),
             None => unparsed.push(sample.origin.clone()),
         }
@@ -200,7 +159,7 @@ fn every_clean_parse_of_the_corpus_lowers_without_gaps() {
 
     let mut unparsed: Vec<(String, String)> = Vec::new();
     for sample in &fragments {
-        match clean_parse(&sample.origin, &sample.text) {
+        match common::clean_parse(&sample.origin, &sample.text) {
             Some(parsed) => faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed])),
             None => {
                 let document = sample.origin.rsplit_once(':').map_or("", |(file, _)| file);

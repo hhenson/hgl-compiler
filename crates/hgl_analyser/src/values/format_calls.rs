@@ -166,7 +166,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 &test.name,
                 test.at,
                 test.file,
-                &program.typing_tree().bridge.handle(test.owner),
+                test.span(),
                 Some(test.owner),
                 true,
             );
@@ -177,7 +177,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 tests.push((position, body));
             }
         }
-        let store_owners = super::store_stand_ins(program.typing_tree(), module);
+        let store_owners = super::store_stand_ins(&program.body_tree, module);
         let store = match (&module.store_body, store_owners.is_empty()) {
             (Some(body), false) => retry(body, &store_owners, &empty),
             _ => None,
@@ -187,7 +187,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 "run",
                 source.at,
                 source.file,
-                &program.typing_tree().bridge.handle(source.owner),
+                source.span(),
                 Some(source.owner),
                 false,
             );

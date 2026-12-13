@@ -64,7 +64,7 @@ impl Typer<'_> {
     /// checks the resulting type against TYPE-10 / TYPE-11.
     pub(super) fn check_declaration_size_expressions(&mut self) {
         let owner = self.env.declaration.typing_owner();
-        let body = self.env.tree().store.owner(owner);
+        let body = self.env.tree().owner(owner);
         let role = body.declaration.role;
         let mut roots = body
             .roots
@@ -616,7 +616,7 @@ fn body_types(
     }
     let declared = unit.declarations.get(declaration)?;
     let owner = declared.typing_owner();
-    let root = program.typing_tree().store.owner(owner).root(Slot::Body)?;
+    let root = program.body_tree.owner(owner).root(Slot::Body)?;
     let written = program.annotations_in(owner, root);
     Some((own, written))
 }

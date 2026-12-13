@@ -5,9 +5,8 @@
 //! analyser pass calls them.
 
 use hgl_parser::SyntaxNode;
-use hgl_parser::ast::AstNode;
 
-use crate::program::{Declaration, ModuleFile, Test};
+use crate::program::{Declaration, ModuleFile, StoreStatement, Test};
 
 impl Declaration {
     /// The declaration's syntax tree.
@@ -26,6 +25,13 @@ impl Test {
 impl ModuleFile {
     /// The file's syntax tree: its root, a `SourceFile`.
     pub fn syntax_node(&self) -> &SyntaxNode {
-        self.syntax.syntax_node().syntax()
+        self.syntax.syntax_node()
+    }
+}
+
+impl StoreStatement {
+    /// The statement's syntax tree, exposed for CLI configuration replacement.
+    pub fn syntax_node(&self) -> &SyntaxNode {
+        self.syntax.syntax_node()
     }
 }

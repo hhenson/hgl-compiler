@@ -56,45 +56,27 @@ as `Typer::node_at` does. The hidden `hgl dump-body-tree ROOT...` prints
 it, and `hgl dump-typed-bodies ROOT...` prints the typed program for
 comparing two revisions.
 
-Since slice 2 (#1438), `assemble`, `declare`, `imports`, `documentation`'s
-check and `resolve` read the store: file headers, owner descriptors, core
-terms and origins. Resolution publishes each binding and each GEN-14
-decision by the key of its term (`TermKey`: owner and term;
-`Module::bindings`, `Module::decided`) beside the
-by-location `Module::uses` and `Module::decisions` the other passes read.
-Each record still carries its owner's syntax handle for those passes; the
-converted ones attach it and never read it. `body::boundary` lists the
-converted files and fails a test when one names a syntax type, rowan, the
-parser's AST or the shared syntax helpers. The SDOC-4 views are `hgl_doc`'s
-(#1557); they read the handle through the builder module's `syntax_node`
-accessors (#1043).
+`Program` holds the frozen `Arc<BodyStore>` throughout analysis and
+later instance requests. Assembly and declaration read headers and owner
+descriptors. Resolution publishes bindings and GEN-14 decisions by
+`TermKey` (owner and term). The public `Module::uses` and
+`Module::decisions` preserve output order. The exact-span index locates
+written sites for HIR records that carry only a location.
 
-Since slice 3 (#1439), `forms`, `phases` (classification and checks),
-`laws` and `signatures` with its native contracts read descriptor
-binders, roots, core edges and origins too. `body::walk` follows a body's
-edges, each term once, noting what a lambda holds, and gives the written
-nodes reached in written order, the order the passes report in.
+`body::walk` follows core edges, visiting each term once. It tracks what
+a lambda holds and returns written nodes in source order.
 Classification records which declarations are sources
-(`Module::is_source`). A typing reader that still holds a node asks a law
-query of the use the node lowered to (`Bridge::locate_node`, through
-`crate::syntax`), and a converted pass hands the constant reader a use,
-whose node it finds (`Bridge::node_of_use`), until slice 4 converts it.
+(`Module::is_source`). The type reader scans each owner's roots for
+written types, constructions and instantiations. `walk::Parents` records
+the root slot or parent edge that reaches each term. Origins supply the
+form, tokens, name (`walk::name`) and text (`walk::text`) of a written
+use. The constant reader takes an owner and a use and asks typing for a
+cold `type(e)` by its use (`values::query_type_of`).
 
-Since slice 4 (#1440), the type reader (`read` with its scan, forms,
-applications and packs), `types` and the early constant reader
-(`constant`) read the store too. The scan enumerates each owner's written
-types, constructions and instantiations in written order from its roots.
-Where a rule asks what holds a type, a parameter, a generic argument or a
-constraint's operand, the reader asks the owner's `walk::Parents`, which
-records for each term the root slot or the parent edge that reaches it.
-How a type or a constant is written comes from its origin: its form, its
-tokens, the name it writes (`walk::name`) and its text (`walk::text`). The
-constant reader takes an owner and a use; a typing reader that still holds
-a node hands it the use the node lowered to through `crate::syntax`
-(`constant_read`, `constant_typed`), and the constant reader asks typing
-for a cold `type(e)` by its use (`values::query_type_of`). Bindings are
-still looked up by the offset of the name's token, as every reader's
-binding table keys them, until slice 7 keys them by term.
+`body::boundary` checks all Rust outside the builder, including tests.
+The builder attaches opaque parse handles after analysis. Four
+`syntax_node` accessors in `body/accessors.rs` serve `hgl_doc`'s SDOC-4
+views and the driver's run-config replacement until #1043.
 
 ## Resolution
 

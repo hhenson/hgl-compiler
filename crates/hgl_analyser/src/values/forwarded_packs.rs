@@ -38,7 +38,7 @@ pub(crate) fn defer_pack_branch_reports(
         .map(|report| report.primary.file)
         .collect();
     let mut branches = HashMap::<_, Vec<_>>::new();
-    let store = &program.typing_tree().store;
+    let store = &program.body_tree;
     for file in store.files.iter().filter(|file| files.contains(&file.file)) {
         let found: Vec<_> = file
             .items
@@ -1916,15 +1916,15 @@ mod tests {
     fn pack_entry_references_keep_their_input_mode() {
         use crate::body::{OwnerId, Slot, Term};
 
-        let (_, tree) = crate::body::tests::built(
+        let tree = crate::body::tests::store(
             "module m\nconst fn f<...Ts>(xs: ...Ts) -> i64 =>\n\
              pick(...{for k in arg_keys(Ts): { let a: Ts = Ts\n a }})\n",
         );
         let owner = OwnerId(0);
         let root = super::SourceUse {
             owner,
-            used: tree.store.owner(owner).root(Slot::Body).unwrap(),
-            store: tree.store,
+            used: tree.owner(owner).root(Slot::Body).unwrap(),
+            store: tree,
         };
         let modes: Vec<_> = root
             .operations()

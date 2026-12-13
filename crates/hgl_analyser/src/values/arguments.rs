@@ -140,8 +140,7 @@ impl<'a> Typer<'a> {
         };
         let before = self.results.diagnostics.len();
         if program
-            .typing_tree()
-            .store
+            .body_tree
             .owner(declared.typing_owner())
             .declaration
             .abstract_struct

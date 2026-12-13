@@ -29,7 +29,7 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
     let own: Vec<Vec<Declared>> = program
         .modules
         .iter()
-        .map(|module| registry(module, &program.typing_tree().store, diagnostics))
+        .map(|module| registry(module, &program.body_tree, diagnostics))
         .collect();
     for index in 0..program.modules.len() {
         let reachable = imported(&program.modules, index);

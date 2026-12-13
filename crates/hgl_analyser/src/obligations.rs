@@ -243,10 +243,7 @@ impl Program {
         let Some(Some(body)) = declared.bodies.get(declaration) else {
             return found;
         };
-        let origin = (
-            owner,
-            self.typing_tree().store.owner(owner).root(Slot::Body),
-        );
+        let origin = (owner, self.body_tree.owner(owner).root(Slot::Body));
         let mut fact = |present: bool, entry: Entry, need: Need| {
             if present {
                 found.push(Obligation {

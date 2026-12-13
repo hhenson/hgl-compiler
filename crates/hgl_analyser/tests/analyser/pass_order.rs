@@ -1,13 +1,10 @@
 //! The order the header and phase passes report in, once they read the
 //! body tree (#1439): `forms`, then `phases`' checks, then `signatures`
-//! with the law checks, each in written order, around the passes that
-//! still read the parser's tree. A declaration the parser recovered is
+//! with the law checks, each in written order. A declaration the parser recovered is
 //! held to every pass that can still read it.
 
-use hgl_analyser::{CORE_FILES, ParsedFile, analyse};
+use hgl_analyser::analyse;
 use hgl_diagnostics::Diagnostics;
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
 /// The analyser's diagnostics for `text`, as `line:column code rule`, in
@@ -15,21 +12,7 @@ use hgl_source::SourceMap;
 fn emitted(text: &str) -> Vec<String> {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
-    let mut parsed = Vec::new();
-    for (name, text) in [("m.hgl", text)].iter().chain(&CORE_FILES) {
-        let file = sources.add(*name, *text).expect("a source file");
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-        let tree = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        parsed.push(ParsedFile::new(file, tree.syntax()).with_source(sources.file(file).clone()));
-    }
+    let parsed = crate::common::with_core(&mut sources, text, &mut diagnostics);
     let front_end = diagnostics.len();
     analyse(&parsed, &mut diagnostics);
     diagnostics.as_slice()[front_end..]

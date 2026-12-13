@@ -74,8 +74,7 @@ pub(crate) fn has_instance_query(program: &Program, declaration: (usize, usize))
         &program.modules[declaration.0].details[declaration.1],
         Detail::Callable(signature) if !signature.generics.is_empty()
     ) && program
-        .typing_tree()
-        .store
+        .body_tree
         .owner(program.modules[declaration.0].declarations[declaration.1].typing_owner())
         .terms
         .iter()

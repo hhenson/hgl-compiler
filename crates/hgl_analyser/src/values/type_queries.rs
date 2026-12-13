@@ -133,16 +133,12 @@ fn query_type_with_bindings_inner(
             .instantiation_owners
             .contains(&query.owner)
             .then_some(query.owner);
-        let bridge = &program.typing_tree().bridge;
-        let handle = match owner {
-            Some(item) => bridge.handle(item),
-            None => super::required(bridge.site_handle(query.site())),
-        };
+        let span = owner.map_or_else(|| query.span(), |item| program.body_tree.owner(item).span());
         stand_in = Declaration::stand_in(
             "type query",
             Location::new(file, query.span()),
             file_index,
-            &handle,
+            span,
             owner,
             false,
         );
@@ -393,7 +389,7 @@ fn is_declaration_level(program: &Program, module_index: usize, key: crate::body
     {
         return false;
     }
-    let body = program.typing_tree().store.owner(key.owner());
+    let body = program.body_tree.owner(key.owner());
     // TYPE-18, GEN-14: a constructor publishes its specialized head as
     // an annotation. The cold expression reads it with its arguments,
     // even when the enclosing query occurs in a declaration header.
@@ -1114,7 +1110,7 @@ impl<'a> Typer<'a> {
 #[test]
 fn compound_places_visit_one_outer_query() {
     use crate::body::{OwnerId, Slot};
-    let (_, tree) = crate::body::tests::built(concat!(
+    let tree = crate::body::tests::store(concat!(
         "module m\nconst fn f() {\n",
         "    var cells = [1, 2]\n",
         "    cells[{ cells[{ let t = type(type(1))\n",
@@ -1124,8 +1120,8 @@ fn compound_places_visit_one_outer_query() {
     let owner = OwnerId(0);
     let root = SourceUse {
         owner,
-        used: tree.store.owner(owner).root(Slot::Body).unwrap(),
-        store: tree.store,
+        used: tree.owner(owner).root(Slot::Body).unwrap(),
+        store: tree,
     };
     let mut queries = Vec::new();
     outermost_type_queries(&root, &mut queries);

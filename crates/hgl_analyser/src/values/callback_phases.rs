@@ -289,7 +289,7 @@ struct CaptureScopes<'a> {
 impl<'a> CaptureScopes<'a> {
     fn new(typer: &Typer<'a>) -> Self {
         let owner = typer.env.read_root().owner;
-        let body = typer.env.tree().store.owner(owner);
+        let body = typer.env.tree().owner(owner);
         let file = typer.env.file;
         // The builder records the first scope enclosing each origin,
         // including itself. Outermost scopes are disjoint and in preorder.

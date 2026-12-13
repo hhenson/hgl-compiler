@@ -8,34 +8,25 @@
 //! module or application line, its path and its part name.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
-use crate::body::{BodyStore, Bridge, WrittenForm};
+use crate::body::{BodyStore, WrittenForm};
 use crate::program::{Module, ModuleFile, Program};
 use crate::{codes, error};
 
 /// A file on its way into a module.
 struct Entry {
     file: ModuleFile,
-    /// Where the file's module path is written.
-    path_at: Location,
     /// Where its part name is written, when it has one.
     part_at: Option<Location>,
-    /// The position of the file's header in the store.
-    header: usize,
     /// True for the file of an application (UNIT-14).
     application: bool,
 }
 
-/// Builds the program's modules, each with its files and nothing else
-/// yet, and for each module the positions of its files' headers in the
-/// store, in the same order.
-pub(crate) fn assemble(
-    store: &BodyStore,
-    bridge: &Bridge,
-    diagnostics: &mut Diagnostics,
-) -> (Program, Vec<Vec<usize>>) {
+/// Groups headers into modules and retains the store for instance reads.
+pub(crate) fn assemble(store: &Arc<BodyStore>, diagnostics: &mut Diagnostics) -> Program {
     // A `BTreeMap` keeps its keys in order, so the modules come out in
     // order of path whatever order the files came in.
     let mut by_path: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
@@ -65,11 +56,8 @@ pub(crate) fn assemble(
         if dotted.is_empty() {
             continue;
         }
-        let Some(syntax) = bridge.file_handle(index) else {
-            continue;
-        };
+        let path_at = Location::new(header.file, header.origin(path_at).span);
         by_path.entry(dotted).or_default().push(Entry {
-            path_at: Location::new(header.file, header.origin(path_at).span),
             part_at: line
                 .part
                 .as_ref()
@@ -78,20 +66,20 @@ pub(crate) fn assemble(
                 file: header.file,
                 part: line.part.as_ref().map(|token| token.text.to_string()),
                 imports: Vec::new(),
-                syntax,
+                path_at,
+                syntax: Default::default(),
                 header: index,
             },
-            header: index,
             application: line.application,
         });
     }
 
     let mut program = Program {
+        body_tree: Arc::clone(store),
         sources,
         module_by_header: vec![None; store.files.len()],
         ..Program::default()
     };
-    let mut module_files = Vec::new();
     for (path, mut entries) in by_path {
         // The unnamed file first, then the parts by name: `None` sorts
         // before `Some`. The sort is stable, so files that tie keep the
@@ -107,11 +95,11 @@ pub(crate) fn assemble(
                     error(
                         Category::Module,
                         codes::APPLICATION_DUPLICATE_PATH,
-                        later.path_at,
+                        later.file.path_at,
                         format!("`{path}` is the path of an application, and of this file too"),
                         "UNIT-14",
                     )
-                    .with_related(entries[0].path_at, "the other is here"),
+                    .with_related(entries[0].file.path_at, "the other is here"),
                 );
             }
             entries.truncate(1);
@@ -119,9 +107,8 @@ pub(crate) fn assemble(
             check_parts(&path, &entries, diagnostics);
         }
         for entry in &entries {
-            program.module_by_header[entry.header] = Some(program.modules.len());
+            program.module_by_header[entry.file.header] = Some(program.modules.len());
         }
-        module_files.push(entries.iter().map(|entry| entry.header).collect());
         let application = entries.first().is_some_and(|entry| entry.application);
         program.modules.push(Module {
             path,
@@ -175,7 +162,7 @@ pub(crate) fn assemble(
             graph_return_checks: Vec::new(),
         });
     }
-    (program, module_files)
+    program
 }
 
 /// UNIT-1: at most one unnamed file, and unique part names. `entries` is
@@ -195,15 +182,18 @@ fn check_parts(path: &str, entries: &[Entry], diagnostics: &mut Diagnostics) {
                 format!("module `{path}` has two parts named `{part}`"),
                 "UNIT-1",
             )
-            .with_related(first.part_at.unwrap_or(first.path_at), "the other is here"),
+            .with_related(
+                first.part_at.unwrap_or(first.file.path_at),
+                "the other is here",
+            ),
             _ => error(
                 Category::Module,
                 codes::MODULE_DUPLICATE_UNNAMED,
-                later.path_at,
+                later.file.path_at,
                 format!("module `{path}` has two unnamed files"),
                 "UNIT-1",
             )
-            .with_related(first.path_at, "the other is here")
+            .with_related(first.file.path_at, "the other is here")
             .with_note(format!(
                 "name all but one of a module's files: `module {path} part <name>`"
             )),

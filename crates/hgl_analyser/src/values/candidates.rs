@@ -5575,15 +5575,15 @@ mod tests {
     #[test]
     fn configured_unary_is_not_a_written_integer() {
         for (expr, expected) in [("-{k: 1} x", false), ("-{k: x} 1", false), ("-1", true)] {
-            let (_, tree) = crate::body::tests::built(&format!(
+            let tree = crate::body::tests::store(&format!(
                 "module m\nconst fn f(x: i64) -> i64 => {expr}\n"
             ));
             let owner = crate::body::OwnerId(0);
-            let body = tree.store.owner(owner);
+            let body = tree.owner(owner);
             let root = SourceUse {
                 owner,
                 used: body.root(crate::body::Slot::Body).unwrap(),
-                store: tree.store,
+                store: tree,
             };
             assert_eq!(
                 is_integer_written(&root.tail().unwrap()),

@@ -79,12 +79,17 @@ pub(crate) fn analyse_files(
 }
 
 /// Builds the text alone, and verifies it.
-pub(crate) fn built(text: &str) -> (Vec<ParsedFile>, Built) {
+fn built(text: &str) -> (Vec<ParsedFile>, Built) {
     let mut sources = SourceMap::new();
     let files = vec![parsed(&mut sources, "fixture.hgl", text)];
     let built = build(&files);
     verify(&built, &files);
     (files, built)
+}
+
+/// Unit tests of readers receive only the verified store.
+pub(crate) fn store(text: &str) -> Arc<BodyStore> {
+    built(text).1.store
 }
 
 fn golden_path(name: &str) -> std::path::PathBuf {
@@ -306,9 +311,7 @@ fn the_site_index_answers_as_node_at_for_equal_spans_and_misses() {
         .map(|site| body.origin(site.origin).form)
         .collect();
     assert_eq!(all, [WrittenForm::Expr, WrittenForm::Call]);
-    let node = built.bridge.node_of_site(site).expect("a written site");
-    assert_eq!(node.kind(), SyntaxKind::ExprStmt);
-    assert_eq!(node.span(), call);
+    assert_eq!(body.origin(site.origin).span, call);
     // TYPE-18: an inner query scope selects its own node when an outer
     // statement shares its span, and cannot see its enclosing block.
     let inner = body.sites.all_at(call).nth(1).expect("the call");
@@ -374,17 +377,11 @@ fn a_documentation_example_is_an_owner_in_the_original_comment() {
     // no node of the example, and neither does its index.
     let documented = &store.owners[body.key.parent.expect("a parent").index()];
     assert!(documented.children.is_empty());
-    let example_span = built
-        .bridge
-        .node_of_site(super::sites::Site {
-            owner: example,
-            origin: body.at,
-        })
-        .expect("a written site");
+    let example_span = body.span();
     assert_eq!(
         documented
             .sites
-            .at(Location::new(files[0].file, example_span.span())),
+            .at(Location::new(files[0].file, example_span)),
         None
     );
 }
@@ -427,7 +424,7 @@ fn a_missing_comprehension_domain_keeps_the_entry_bound() {
     let mut diagnostics = Diagnostics::new();
     let program = crate::analyse(&files, &mut diagnostics);
     assert!(program.core().is_some());
-    let store = &program.body_tree.as_ref().expect("the body tree").store;
+    let store = &program.body_tree;
     let owner = store.files[0].items[0];
     let body = store.owner(owner);
     let (domain, binders, entry) = body
@@ -484,8 +481,9 @@ fn core_builds_and_verifies() {
 
 #[test]
 fn the_store_is_shared_across_threads() {
-    let (_, built) = built(GOLDENS[2].1);
-    let store: Arc<BodyStore> = built.store;
+    let files = parsed_alone(GOLDENS[2].1);
+    let program = crate::analyse(&files, &mut Diagnostics::new());
+    let store: Arc<BodyStore> = program.body_tree;
     let shared = Arc::clone(&store);
     let owners = std::thread::spawn(move || shared.owners.len())
         .join()
@@ -623,7 +621,7 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
 }
 
 /// UNIT-10, UNIT-13, GEN-8 and GEN-14: a second type read must not
-/// need the resolver's lists for the remaining by-location readers.
+/// need the resolver's ordered output lists.
 /// File order is deliberately different from assembled module order.
 #[test]
 fn types_and_calls_read_only_the_published_term_bindings() {
@@ -680,7 +678,7 @@ fn types_and_calls_read_only_the_published_term_bindings() {
 #[test]
 fn the_clean_parse_check_finds_recovery_and_nothing_else() {
     use super::clean::{FaultKind, counts, faults};
-    let (_, recovered) = built(GOLDENS[6].1);
+    let (files, recovered) = built(GOLDENS[6].1);
     let found = faults(&recovered.store);
     let kinds: Vec<&FaultKind> = found.iter().map(|fault| &fault.kind).collect();
     assert!(kinds.contains(&&FaultKind::Recovered), "{found:?}");
@@ -691,7 +689,7 @@ fn the_clean_parse_check_finds_recovery_and_nothing_else() {
     assert_eq!(total.recovered, count(&FaultKind::Recovered));
     assert_eq!(total.missing, count(&FaultKind::Missing));
     assert_eq!(total.gaps, count(&FaultKind::Gap));
-    let stats = verify(&recovered, &parsed_alone(GOLDENS[6].1));
+    let stats = verify(&recovered, &files);
     assert_eq!(
         (stats.recovered, stats.missing, stats.gaps),
         (total.recovered, total.missing, total.gaps)
@@ -846,43 +844,29 @@ fn a_pack_clause_lowers_its_callable_and_each_key_to_a_reference() {
     assert_eq!(bound.len(), 1, "{bound:?}");
 }
 
-/// The bridge gives the use a node lowered to (designer finding 3 on
-/// #1437): a group's is its operand's term at the group, an assignment's
-/// its `store`, and a list or a synthetic origin has none.
+/// The first origin of a form in the fixture's owner.
+fn first_form(body: &super::OwnerBody, form: WrittenForm) -> super::OriginId {
+    body.written_subtree(body.at)
+        .find(|(_, origin)| origin.form == form)
+        .unwrap_or_else(|| panic!("missing {form:?}"))
+        .0
+}
+
+/// A group shares its operand's term. An assignment records the store
+/// and a list has no use (#1437).
 #[test]
-fn the_bridge_gives_the_use_of_a_node() {
+fn written_origins_record_their_uses() {
     let text =
         "module m\nconst fn f(x: i64) -> i64 {\n    var y = (x)\n    y += 1\n    return g(y)\n}\n";
     let (_, built) = built(text);
-    let owner = super::owner::OwnerId(0);
     let body = &built.store.owners[0];
-    let nodes = &built.bridge.owners[0];
-    let node = |kind: SyntaxKind| {
-        nodes
-            .iter()
-            .find(|node| node.kind() == kind)
-            .unwrap_or_else(|| panic!("a {kind:?}"))
-    };
-    let group = built
-        .bridge
-        .use_of(&built.store, owner, node(SyntaxKind::ParenExpr))
-        .expect("a group's use");
-    assert_eq!(body.origin(group.at).form, WrittenForm::Paren);
-    let inner = node(SyntaxKind::ParenExpr)
-        .children()
-        .next()
-        .expect("an operand");
-    let operand = built
-        .bridge
-        .use_of(&built.store, owner, &inner)
-        .expect("an operand's use");
+    let used = |form| body.use_at(first_form(body, form));
+    let group = used(WrittenForm::Paren).expect("a group's use");
+    let operand = body.use_at(body.origin(group.at).wrapped.unwrap()).unwrap();
     assert_eq!(group.term, operand.term);
     assert_ne!(group.at, operand.at);
 
-    let store = built
-        .bridge
-        .use_of(&built.store, owner, node(SyntaxKind::AssignStmt))
-        .expect("an assignment's use");
+    let store = used(WrittenForm::Assign).expect("an assignment's use");
     assert!(matches!(
         body.term(store.term),
         Term::Apply {
@@ -892,41 +876,10 @@ fn the_bridge_gives_the_use_of_a_node() {
     ));
     // The result type's use is its type's, at the type: `-> T` stands
     // around it.
-    let result = built
-        .bridge
-        .use_of(&built.store, owner, node(SyntaxKind::ReturnType))
-        .expect("a result's use");
+    let result = used(WrittenForm::ReturnType).expect("a result's use");
     assert_eq!(body.origin(result.at).form, WrittenForm::ScalarType);
-    // An argument list and the owner's own node are no term's use.
-    assert_eq!(
-        built
-            .bridge
-            .use_of(&built.store, owner, node(SyntaxKind::ArgList)),
-        None
-    );
-    assert_eq!(built.bridge.use_of(&built.store, owner, &nodes[0]), None);
-
-    // A synthetic origin has no node.
-    let (_, recovered) = super::tests::built(GOLDENS[6].1);
-    let (owner, origin) = recovered
-        .store
-        .owners
-        .iter()
-        .enumerate()
-        .find_map(|(index, body)| {
-            body.origins
-                .iter()
-                .position(|origin| !origin.written)
-                .map(|origin| (index, origin))
-        })
-        .expect("a synthetic origin");
-    assert_eq!(
-        recovered.bridge.node_of_site(super::sites::Site {
-            owner: super::owner::OwnerId(owner as u32),
-            origin: super::origin::OriginId(origin as u32),
-        }),
-        None
-    );
+    assert_eq!(used(WrittenForm::ArgList), None);
+    assert_eq!(body.use_at(body.at), None);
 }
 
 /// Two members of one declaration, each with a first example, are two
@@ -955,8 +908,8 @@ fn each_example_has_a_key_of_its_own() {
     assert_eq!(keys.len(), count, "every owner has a key of its own");
 }
 
-/// A qualified callee is a reference at its `QualifiedName`, and the
-/// bridge gives that node the callee edge's use: a construction's and a
+/// A qualified callee is a reference at its `QualifiedName`, and that
+/// origin records the callee edge's use: a construction's and a
 /// constraint call's (designer finding 3 on #1437).
 #[test]
 fn a_qualified_callee_is_the_use_of_its_name() {
@@ -967,29 +920,17 @@ fn a_qualified_callee_is_the_use_of_its_name() {
     );
     let (_, built) = built(text);
     for (index, kind) in [
-        (0, SyntaxKind::TypedConstructor),
-        (1, SyntaxKind::ConstraintCall),
+        (0, WrittenForm::TypedConstructor),
+        (1, WrittenForm::ConstraintCall),
     ] {
-        let owner = super::owner::OwnerId(index);
-        let body = &built.store.owners[index as usize];
-        let nodes = &built.bridge.owners[index as usize];
-        let call = nodes
-            .iter()
-            .find(|node| node.kind() == kind)
-            .unwrap_or_else(|| panic!("a {kind:?}"));
-        let qualified = call
-            .children()
-            .find(|kid| kid.kind() == SyntaxKind::QualifiedName)
+        let body = &built.store.owners[index];
+        let call = first_form(body, kind);
+        let (name, _) = body
+            .written_subtree(call)
+            .find(|(_, origin)| origin.form == WrittenForm::QualifiedName)
             .expect("a qualified name");
-        let named = built
-            .bridge
-            .use_of(&built.store, owner, &qualified)
-            .expect("the name's use");
-        assert_eq!(body.origin(named.at).form, WrittenForm::QualifiedName);
-        let applied = built
-            .bridge
-            .use_of(&built.store, owner, call)
-            .expect("the call's use");
+        let named = body.use_at(name).expect("the name's use");
+        let applied = body.use_at(call).expect("the call's use");
         let callee = match body.term(applied.term) {
             Term::Apply {
                 head: Head::Callable(callee),
@@ -1147,27 +1088,26 @@ fn files_that_share_a_syntax_tree_verify() {
     let built = build(&files);
     let stats = verify(&built, &files);
     assert_eq!(stats.files, 2);
-    // TYPE-18: a query with no declaration still uses the current file's
-    // origin, even when the bridge recognizes the same node in both files.
-    let handle = built.bridge.handle(super::OwnerId(0));
-    let shared = handle.syntax_node();
+    // TYPE-18: identical input trees still have separate owners.
     for (header, file) in files.iter().enumerate() {
-        let site = built
-            .bridge
-            .site_in_file(&built.store, header, shared)
-            .expect("a shared node");
+        let owner = built.store.files[header].items[0];
+        let body = built.store.owner(owner);
+        let site = super::Site {
+            owner,
+            origin: body.at,
+        };
         assert_eq!(built.store.owner(site.owner).key.file as usize, header);
         let other = files[1 - header].file;
         assert!(
             built
                 .store
-                .site_at(site, Location::new(file.file, shared.span()))
+                .site_at(site, Location::new(file.file, body.span()))
                 .is_some()
         );
         assert!(
             built
                 .store
-                .site_at(site, Location::new(other, shared.span()))
+                .site_at(site, Location::new(other, body.span()))
                 .is_none()
         );
     }
@@ -1175,10 +1115,9 @@ fn files_that_share_a_syntax_tree_verify() {
 
 /// UNIT-14 keeps the first of two applications with the same path.
 /// Both parsed files share one tree (#1469). UNIT-10, UNIT-13 and TYPE-18
-/// must use the retained file's bindings even when the global node index
-/// points into the discarded application.
+/// must use the retained file's bindings despite the duplicate input.
 #[test]
-fn mixed_constant_reads_use_the_retained_application() {
+fn constant_reads_use_the_retained_application() {
     use crate::constant::{Constants, Scope};
     use crate::types::ConstantValue;
 
@@ -1200,14 +1139,26 @@ fn mixed_constant_reads_use_the_retained_application() {
     let program = crate::analyse(&files, &mut diagnostics);
     let file = files[0].file;
     assert_eq!(program.module("demo").unwrap().files[0].file, file);
-    let reads: Vec<_> = files[0]
-        .root
-        .descendants()
-        .filter(|node| node.kind() == SyntaxKind::NameExpr && node.text() == "size")
-        .collect();
-    let [direct, labelled] = reads.as_slice() else {
-        panic!("the two uses of size");
+    let read = |name: &str| {
+        let owner = program
+            .module("demo")
+            .unwrap()
+            .lookup(name)
+            .next()
+            .unwrap()
+            .owner
+            .unwrap();
+        let body = program.body_tree.owner(owner);
+        let (id, _) = body
+            .written_subtree(body.at)
+            .find(|(_, origin)| {
+                origin.form == WrittenForm::Name
+                    && program.source(file).unwrap().slice(origin.span) == "size"
+            })
+            .expect("a use of size");
+        (owner, body.use_at(id).unwrap())
     };
+    let (direct, labelled) = (read("direct"), read("labelled"));
     let scope = Scope {
         program: &program,
         file,
@@ -1216,11 +1167,18 @@ fn mixed_constant_reads_use_the_retained_application() {
         type_packs: &[],
         constants: &Constants::default(),
     };
-    let value = crate::syntax::constant_read(direct, None, &scope);
-    let typed = crate::syntax::constant_typed(labelled, None, &scope).map(|read| read.value);
+    let value = crate::constant::read(direct, None, &scope);
+    let typed = crate::constant::typed(labelled, None, &scope).map(|read| read.value);
     // GEN-8: the labelled generic argument needs the constant's value
     // even inside a cold type query.
-    let cold = |node| crate::syntax::is_unevaluated_type_query_use(&program, file, node);
+    let cold = |(owner, used)| {
+        crate::constant::is_unevaluated_type_query_use(
+            &program,
+            owner,
+            program.body_tree.owner(owner),
+            used,
+        )
+    };
     let queries = (cold(direct), cold(labelled));
     assert!(
         matches!(value, Ok(ConstantValue::Int(2))),
@@ -1323,30 +1281,16 @@ fn node_at_reads_the_index_after_analysis() {
     let mut diagnostics = Diagnostics::new();
     let program = crate::analyse(&files, &mut diagnostics);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    assert!(program.body_tree.is_some(), "the program keeps the tree");
-
     // After analysis: the query read cold, under its item's owner.
     let demo = files.last().expect("the module");
-    let query = demo
-        .root
-        .descendants()
-        .find(|node| node.kind() == SyntaxKind::TypeOfExpr)
-        .expect("a `type(...)` query");
+    let item = program.module("demo").unwrap().instantiation_owners[0];
+    let body = program.body_tree.owner(item);
+    let used = body.use_at(first_form(body, WrittenForm::TypeOf)).unwrap();
     crate::values::NODE_AT_CHECKS.set(Some(Vec::new()));
-    let (owner, _, used) = crate::syntax::use_of(&program, demo.file, &query).unwrap();
-    let _ = crate::values::query_type_of(&program, demo.file, (owner, used));
+    let _ = crate::values::query_type_of(&program, demo.file, (item, used));
     let checks = crate::values::NODE_AT_CHECKS
         .take()
         .expect("the checks are recorded");
-    let built = build(&files);
-    let (item, _) = built
-        .store
-        .owners
-        .iter()
-        .enumerate()
-        .find(|(_, body)| body.declaration.role == OwnerRole::Instantiate)
-        .expect("an instantiate item");
-    let item = super::OwnerId(item as u32);
     assert!(
         checks
             .iter()
@@ -1403,69 +1347,19 @@ fn the_walk_reaches_each_term_once_in_written_order() {
     assert_eq!(assignments, 1);
 }
 
-/// A reader holding a node finds its owner and use, the innermost owner
-/// holding it; a converted pass holding a use finds its node, through a
-/// recovered node's gap too (#1439).
+/// A recovered use retains the span of the written origin it wraps (#1439).
 #[test]
-fn the_bridge_locates_a_node_and_the_node_of_a_use() {
-    let text = concat!(
-        "module m\n",
-        "test outer {\n",
-        "    fn helper(x: i64) -> i64 => (x)\n",
-        "    assert helper(1) == 1\n",
-        "}\n",
-    );
-    let (_, built) = built(text);
-    let store = &built.store;
-    let helper = store
-        .owners
-        .iter()
-        .position(|body| {
-            body.declaration
-                .name
-                .as_ref()
-                .is_some_and(|name| &*name.text == "helper")
-        })
-        .map(|index| super::owner::OwnerId(index as u32))
-        .expect("the helper is an owner");
-    let group = built.bridge.owners[helper.index()]
-        .iter()
-        .find(|node| node.kind() == SyntaxKind::ParenExpr)
-        .expect("a group");
-    let (owner, used) = built
-        .bridge
-        .locate_node(&built.store, group)
-        .expect("the group's use");
-    assert_eq!(owner, helper, "the innermost owner");
-    assert_eq!(built.bridge.use_of(&built.store, helper, group), Some(used));
-    assert_eq!(built.bridge.node_of_use(store, owner, used), Some(group));
-    // The owner's own node is no term's use.
-    assert_eq!(
-        built
-            .bridge
-            .locate_node(&built.store, &built.bridge.owners[helper.index()][0]),
-        None
-    );
-
-    // A recovered node's gap gives the node; a missing child has none.
+fn recovery_keeps_the_written_span() {
     let (_, recovered) = super::tests::built(GOLDENS[6].1);
     let mut gaps = 0;
-    for (index, body) in recovered.store.owners.iter().enumerate() {
-        let owner = super::owner::OwnerId(index as u32);
-        for (term, site) in body.term_sites.iter().enumerate() {
-            let used = super::Use {
-                term: super::TermId(term as u32),
-                at: *site,
-            };
-            let origin = body.origin(*site);
-            let node = recovered.bridge.node_of_use(&recovered.store, owner, used);
-            match origin.form {
-                WrittenForm::Recovered if origin.wrapped.is_some() => {
-                    gaps += 1;
-                    assert_eq!(node.map(|node| node.span()), Some(origin.span));
-                }
-                WrittenForm::Missing => assert_eq!(node, None),
-                _ => {}
+    for body in &recovered.store.owners {
+        for &site in &body.term_sites {
+            let origin = body.origin(site);
+            if origin.form == WrittenForm::Recovered
+                && let Some(written) = origin.wrapped
+            {
+                gaps += 1;
+                assert_eq!(body.origin(written).span, origin.span);
             }
         }
     }
@@ -1595,49 +1489,38 @@ fn an_empty_configuration_stays_among_its_operations_nodes() {
     assert!(!configured("B"));
 }
 
-/// The bridge gives a converted pass opaque parse handles, not the
-/// parser's nodes (#1554): the typed bindings below do not compile
-/// against a bridge that returns a node, and a handle has no method, so
-/// `bridge.handle(owner).descendants()` does not compile either. Each
-/// handle still opens, in the builder, to the node the record keeps.
+/// Semantic passes can finish with no live handles, even when external
+/// clients will need a declaration, test, module file or store statement (#1443).
 #[test]
-fn the_bridge_gives_opaque_parse_handles() {
-    use super::handle::ParseHandle;
-    use super::owner::OwnerId;
-    use hgl_parser::ast::{AstNode, ErrorCodesDecl, SourceFile};
-
-    let (files, built) = built(GOLDENS[1].1);
-    let file: ParseHandle<SourceFile> = built.bridge.file_handle(0).expect("a source file");
-    assert_eq!(file.syntax_node().syntax(), &files[0].root);
-    let (index, body) = built
-        .store
-        .owners
-        .iter()
-        .enumerate()
-        .find(|(_, body)| body.declaration.role == OwnerRole::ErrorCodes)
-        .expect("an `errors` block");
-    let owner = OwnerId(index as u32);
-    let node: ParseHandle = built.bridge.handle(owner);
-    let node = node.syntax_node();
-    assert_eq!(node.span(), body.origin(body.at).span);
-    let block: ParseHandle<ErrorCodesDecl> = built
-        .bridge
-        .error_codes_handle(owner)
-        .expect("the block's handle");
-    assert_eq!(block.syntax_node().syntax(), node);
-    let (function, _) = built
-        .store
-        .owners
-        .iter()
-        .enumerate()
-        .find(|(_, body)| body.declaration.role == OwnerRole::Function)
-        .expect("a function");
-    assert!(
-        built
-            .bridge
-            .error_codes_handle(OwnerId(function as u32))
-            .is_none()
-    );
+fn analysis_finishes_before_syntax_is_attached() {
+    for text in [GOLDENS[1].1, GOLDENS[5].1] {
+        let files = parsed_alone(text);
+        let built = build(&files);
+        let mut program = crate::analyse_store(&built.store, &[&[]], &mut Diagnostics::new(), true);
+        assert!(Arc::ptr_eq(&program.body_tree, &built.store));
+        let module = &program.modules[0];
+        assert!(!module.files[0].syntax.attached());
+        assert!(
+            module
+                .declarations
+                .iter()
+                .all(|decl| !decl.syntax.attached())
+        );
+        assert!(module.tests.iter().all(|test| !test.syntax.attached()));
+        assert!(module.store.iter().all(|stmt| !stmt.syntax.attached()));
+        built.attach(&files, &mut program);
+        let module = &program.modules[0];
+        assert_eq!(module.files[0].syntax_node(), &files[0].root);
+        for declaration in &module.declarations {
+            assert_eq!(declaration.syntax_node().span(), declaration.span());
+        }
+        for test in &module.tests {
+            assert_eq!(test.syntax_node().span(), test.span());
+        }
+        for statement in &module.store {
+            assert_eq!(statement.syntax_node().span(), statement.span());
+        }
+    }
 }
 
 /// A record of the program keeps the parse handle itself, so a converted
@@ -1645,11 +1528,10 @@ fn the_bridge_gives_opaque_parse_handles() {
 /// `Module`'s `instantiations` and `error_blocks`, and the `syntax` field
 /// of a file, declaration and test, are handles, and the typed bindings
 /// below do not compile against records that hold the parser's types.
-/// Each opens, for a reader not yet converted, to its owner's node.
+/// Each opens in the builder to its owner’s node.
 #[test]
 fn records_keep_opaque_parse_handles() {
     use super::handle::ParseHandle;
-    use hgl_parser::ast::{AstNode, ErrorCodesDecl, SourceFile};
 
     let (files, built) = built(GOLDENS[1].1);
     let mut diagnostics = Diagnostics::new();
@@ -1664,13 +1546,13 @@ fn records_keep_opaque_parse_handles() {
         item.syntax_node().span(),
         owner_span(module.instantiation_owners[0])
     );
-    let (_, block): &(usize, ParseHandle<ErrorCodesDecl>) = &module.error_blocks[0];
+    let (_, block): &(usize, ParseHandle) = &module.error_blocks[0];
     assert_eq!(
-        block.syntax_node().syntax().span(),
+        block.syntax_node().span(),
         owner_span(module.error_block_owners[0])
     );
-    let file: &ParseHandle<SourceFile> = &module.files[0].syntax;
-    assert_eq!(file.syntax_node().syntax(), &files[0].root);
+    let file: &ParseHandle = &module.files[0].syntax;
+    assert_eq!(file.syntax_node(), &files[0].root);
     let declaration = &module.declarations[0];
     let syntax: &ParseHandle = &declaration.syntax;
     let owner = declaration.owner.expect("a written declaration");
@@ -1685,15 +1567,13 @@ fn records_keep_opaque_parse_handles() {
 /// prints the whole subtree, text included.
 #[test]
 fn a_parse_handle_debugs_without_its_node() {
-    let (files, built) = built(GOLDENS[1].1);
-    let owner = super::OwnerId(0);
-    let handle = built.bridge.handle(owner);
+    let files = parsed_alone(GOLDENS[1].1);
+    let program = crate::analyse(&files, &mut Diagnostics::new());
+    let module = &program.modules[0];
+    let handle = &module.declarations[0].syntax;
     assert!(format!("{:#?}", handle.syntax_node()).contains('@'));
     assert_eq!(format!("{handle:?}"), "ParseHandle(..)");
     assert_eq!(format!("{handle:#?}"), "ParseHandle(..)");
-    let mut diagnostics = Diagnostics::new();
-    let program = crate::analyse(&files, &mut diagnostics);
-    let module = &program.modules[0];
     // The block's text is `errors { "order.lot", "order.price", }`.
     let blocks = format!("{:#?}", module.error_blocks);
     assert!(blocks.contains("ParseHandle(..)"), "{blocks}");
@@ -2272,7 +2152,7 @@ fn deferred_reads_keep_their_uses_and_owners() {
     let declarations = &program.modules[0].declarations;
     let first = declarations[0].typing_owner();
     let second = declarations[1].typing_owner();
-    let store = &program.typing_tree().store;
+    let store = &program.body_tree;
     let used = store.owner(first).root(super::Slot::Body).unwrap();
     let other = store.owner(second).root(super::Slot::Body).unwrap();
     let cached = program.obligations((0, 0));
@@ -2303,7 +2183,7 @@ fn annotation_lookup_ignores_equal_report_sites() {
         .iter()
         .zip(["i64", "bool"])
     {
-        let body = program.typing_tree().store.owner(key.owner());
+        let body = program.body_tree.owner(key.owner());
         let used = body.use_at(body.term_site(key.term())).unwrap();
         let annotation = program.written_of(key.owner(), used).unwrap();
         assert_eq!(annotation.ty.to_string(), expected);
