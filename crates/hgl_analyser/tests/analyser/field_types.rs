@@ -141,6 +141,45 @@ fn the_view_is_no_name_elsewhere() {
     );
 }
 
+/// GEN-10: the view "is given one argument, positional and written as a
+/// name: given none, several, a named argument, or one that is no name,
+/// it rejects (`field_types.form`)". A name in parentheses is not
+/// written as a name. The trailing comma is the argument list's, so
+/// `field_types(S,)` stays accepted.
+#[test]
+fn a_labelled_or_parenthesized_argument_is_no_name() {
+    let checked = module(concat!(
+        "struct Row {\n",
+        "    x: i64\n",
+        "}\n",
+        "operator leaf<T>(value: T) -> str\n",
+        "impl const fn leaf(value: i64) -> str => \"an integer\"\n",
+        "const fn named<S>(value: S) -> bool\n",
+        "    requires each T in field_types(s: S) { leaf(T) -> str } => true\n",
+        "const fn labelled<S>(value: S) -> bool\n",
+        "    requires each T in field_types(zzz: Row) { leaf(T) -> str } => true\n",
+        "const fn grouped<S>(value: S) -> bool\n",
+        "    requires each T in field_types((S)) { leaf(T) -> str } => true\n",
+        "const fn twice<S>(value: S) -> bool\n",
+        "    requires each T in field_types(((S))) { leaf(T) -> str } => true\n",
+        "const fn trailing<S>(value: S) -> bool\n",
+        "    requires each T in field_types(S,) { leaf(T) -> str } => true\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:24 type/field_types.form GEN-10",
+            "m.hgl:10:24 type/field_types.form GEN-10",
+            "m.hgl:12:24 type/field_types.form GEN-10",
+            "m.hgl:14:24 type/field_types.form GEN-10",
+        ]
+    );
+    assert_eq!(
+        checked.findings[0].message,
+        "`field_types` takes one type, written as its name: `field_types(S)`"
+    );
+}
+
 /// A struct that holds itself through a nullable field (TYPE-6), and a
 /// candidate for a nullable of a type the operator takes.
 const RECURSIVE: &str = concat!(

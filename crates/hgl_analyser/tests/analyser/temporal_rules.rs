@@ -297,8 +297,9 @@ fn a_signal_parameter_is_not_marked_ref() {
     );
 }
 
-/// ERR-14: "A read of a collection's child that is checked when it runs
-/// ... takes its form from its place (EXPR-5) ... and so does ... a read
+/// ERR-14: "A read of a child of a type with children that is checked
+/// when it runs ... takes its form from its place (EXPR-5) ... and so
+/// does ... a read
 /// of a window's value before it is `all_valid`, T being the `list<V>` it
 /// reads as (TYPE-11)." TYPE-11: "A read of it before the window is
 /// `all_valid` fails with `value.unset_read`, or gives an `err` of an
