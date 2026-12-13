@@ -271,7 +271,9 @@ const SPAN_READS: &[(&str, [usize; 5])] = &[
     ("values/members.rs", [0, 0, 0, 0, 1]),
     ("values/candidates/sequence_readings.rs", [0, 0, 0, 0, 0]),
     ("values/calls.rs", [3, 0, 0, 0, 0]),
-    ("values/inference.rs", [3, 0, 0, 0, 0]),
+    // #1668: CallArguments supplies locations for two paired-default
+    // reads and one field-name read. D2 takes all six inference calls.
+    ("values/inference.rs", [3, 3, 0, 0, 0]),
     ("values/format_calls.rs", [3, 0, 0, 0, 0]),
     ("values/call_checks.rs", [2, 0, 0, 0, 0]),
     ("values/function_arguments.rs", [1, 0, 0, 0, 0]),
