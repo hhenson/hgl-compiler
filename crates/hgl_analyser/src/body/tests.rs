@@ -409,6 +409,7 @@ fn recovery_keeps_missing_children_and_readable_siblings() {
 }
 
 /// EXPR-17: the surviving entry of a list comprehension is in the iterator's scope.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn a_missing_comprehension_domain_keeps_the_entry_bound() {
     let text = "module demo\nconst fn f() -> list<i64> => [for item in : item]\n";
@@ -1193,6 +1194,7 @@ fn constant_reads_use_the_retained_application() {
 /// second statement's written nodes are found, in its own index, where
 /// a read under the first statement's owner finds none. A `type(...)`
 /// query in an `instantiate` item is read under the item's owner.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn node_at_reads_the_index_under_the_owner_of_what_it_reads() {
     let module = concat!(
@@ -1264,6 +1266,7 @@ fn node_at_reads_the_index_under_the_owner_of_what_it_reads() {
 /// layout queries and monomorphisation type bodies on the program
 /// analysis returned, and their location lookups use the same index. A cold `type(...)` query, as a layout
 /// query reads one, is such a read.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn node_at_reads_the_index_after_analysis() {
     let text = concat!(
@@ -1703,6 +1706,7 @@ fn sequence_warning_in_cold_test_query() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn sequence_warning_in_example_uses_mapped_text() {
     // SDOC-9, GEN-5: the span covers the Markdown, the binding spells HGL.
@@ -1724,6 +1728,7 @@ fn sequence_warning_in_example_uses_mapped_text() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn result_label_in_runnable_example() {
     // SDOC-9, ERR-2: quote the argument label and mark it in the comment.
@@ -1745,6 +1750,7 @@ fn result_label_in_runnable_example() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn sequence_warning_in_grouped_block_tail() {
     // CTRL-10, EXPR-1, GEN-5: warn at the literal inside both wrappers.
@@ -1758,6 +1764,7 @@ fn sequence_warning_in_grouped_block_tail() {
     assert!(warning.notes[0].contains("let members: set<i64> = [1,2]"));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn cold_sizes_in_reverse_sibling_order() {
     // TYPE-10, TYPE-18: the size stack pops the arm before its condition.
@@ -1779,6 +1786,7 @@ fn cold_sizes_in_reverse_sibling_order() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn cold_sizes_in_compound_place_checked_once() {
     // TYPE-10, TYPE-18, EXPR-15: both uses of the LHS share a single size.

@@ -150,6 +150,7 @@ fn map_pairs() -> dict<str, any> => map(id_any, ["a": 1])
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn unresolved_pack_literals_have_no_candidate() {
     // EXPR-9, MAP-2: a literal that no admitted type fits is rejected, not
@@ -311,6 +312,7 @@ fn codes(source: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn widened_pack_readings_stay_out_of_exact_matching() {
     // EXPR-5, GEN-5: the exact pass chooses i64, including inside a
@@ -352,6 +354,7 @@ fn widened_pack_readings_stay_out_of_exact_matching() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn pack_literal_misfits_respect_waiting_and_condition_failures() {
     // EXPR-5: two mutually dependent Waiting([]) readings still need the
@@ -643,6 +646,7 @@ fn a_later_known_conjunct_reads_members_that_name_each_other() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn literals_waiting_on_siblings_are_read_once_each() {
     // EXPR-9: `[3]` is no dictionary, so it does not wait on the

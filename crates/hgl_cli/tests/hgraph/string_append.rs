@@ -1,13 +1,17 @@
 //! String append plans through the ordinary emit and SDK drivers.
 
+#[cfg(feature = "nightly")]
 use std::fs;
 
-use super::{argument, hgl_in, scratch, sdk_named, text, write};
+#[cfg(feature = "nightly")]
+use super::argument;
+use super::{hgl_in, scratch, sdk_named, text, write};
 
 const SOURCE: &str = include_str!("../../../hgl_hgraph/tests/fixtures/demo.string_append.hgl");
 
 /// TYPE-1 and EXPR-3: the loop appends directly, and safe chains do not
 /// build any concatenation. Other places keep their selected operation.
+#[cfg(feature = "nightly")]
 #[test]
 fn emits_a_string_append_without_concatenating_the_prefix() {
     let root = scratch("string-append-emit");
@@ -64,6 +68,7 @@ fn emits_a_string_append_without_concatenating_the_prefix() {
 
 /// FMT-5: repeated appends in each ordinary Core collection conversion
 /// must reuse the output buffer throughout its traversal.
+#[cfg(feature = "nightly")]
 #[test]
 fn core_collection_conversions_append_in_place() {
     let root = scratch("collection-append-emit");

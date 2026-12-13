@@ -89,6 +89,7 @@ fn a_program_is_found_under_its_roots_and_listed() {
 
 /// UNIT-14: an application is a unit of its own. It is listed under
 /// its own word, and counted apart from the modules.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_application_is_listed_and_counted_as_one() {
     let root = scratch("application");
@@ -120,6 +121,7 @@ fn an_application_is_listed_and_counted_as_one() {
 
 /// A rejected program exits with status 1 and reports each error, from
 /// every stage, with the place it points at and the related one.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_rejected_program_reports_each_error_and_exits_one() {
     let root = scratch("rejected");
@@ -163,6 +165,7 @@ fn a_rejected_program_reports_each_error_and_exits_one() {
 /// ERR-1: "A warning does not reject valid source." A program with a
 /// warning and no error exits with status 0; the warning is printed by
 /// its code, which has no category, and counted after the errors.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_warning_is_reported_and_does_not_reject() {
     let root = scratch("warned");
@@ -195,6 +198,7 @@ fn a_warning_is_reported_and_does_not_reject() {
 /// a parameter's name spelled wrongly is no name. GEN-4: an `impl` of
 /// an operator nothing declares is `impl.unknown_operator`. The program
 /// is rejected: status 1.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_name_nothing_binds_is_rejected() {
     let root = scratch("unknown");
@@ -232,6 +236,7 @@ fn a_name_nothing_binds_is_rejected() {
 
 /// A root may be a file, and several roots make one program. A file
 /// reached through two roots is read once.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn roots_may_be_files_and_may_overlap() {
     let root = scratch("roots");
@@ -265,6 +270,7 @@ fn roots_may_be_files_and_may_overlap() {
 }
 
 /// A command that cannot run exits with status 2 and says why.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_root_with_no_source_is_an_error() {
     let root = scratch("empty");
@@ -292,6 +298,7 @@ fn a_root_with_no_source_is_an_error() {
 }
 
 /// The compiler's limits apply to every file of the program.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn the_limits_options_apply() {
     let root = scratch("limits");
@@ -360,6 +367,7 @@ const PACK_MODULES: [(&str, &str, &str, &str); 3] = [
 /// their own, which `hgl test` passes, each case rejected as its
 /// annotation says (TST-12, TST-14), but for those listed as not yet
 /// rejected (`unrejected`), each of which fails as no other does.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn each_conformance_pack_is_its_own_module() {
     let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/tests/conformance");
@@ -423,6 +431,7 @@ fn each_conformance_pack_is_its_own_module() {
 /// built with to a program whose source roots hold none. It is not
 /// counted or listed: the counts and the listing are of what the roots
 /// hold.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn core_is_supplied_when_the_roots_hold_none() {
     let directory = scratch("core_supplied");
@@ -467,6 +476,7 @@ fn core_is_supplied_when_the_roots_hold_none() {
 /// Core's module, which the compiler supplies, is read under the default
 /// ones: a limit too small for core's files reports nothing of them,
 /// and a program the limit cuts down to no module is still counted.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_limit_is_for_the_programs_source_and_not_for_the_core_supplied() {
     let directory = scratch("core_limits");
@@ -535,6 +545,7 @@ fn json_preserves_diagnostic_identity_and_editor_ranges() {
 }
 
 /// ERR-1: clean and warning-only sources both succeed. I/O failures are distinct.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_clean_warning_and_invocation_failure() {
     use serde_json::{Value, json};
@@ -572,6 +583,7 @@ fn json_clean_warning_and_invocation_failure() {
 /// rejects it (`rolling_window.size_kind`) at that minimum. The pinned
 /// issue's literal and duration controls are window tests in the
 /// analyser.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_rejects_a_runtime_local_as_a_duration_windows_minimum() {
     let root = scratch("json-window-runtime-minimum");
@@ -611,6 +623,7 @@ fn json_rejects_a_runtime_local_as_a_duration_windows_minimum() {
 /// (`rolling_window.size_kind`) at that operand, as the maximum and as
 /// the minimum. The pinned issue's tick-count and duration constant
 /// controls still check cleanly.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_rejects_a_live_str_connection_as_a_window_size() {
     let root = scratch("json-window-live-str");
@@ -675,6 +688,7 @@ fn json_rejects_a_live_str_connection_as_a_window_size() {
 /// order they are written in. The pinned issue's reproducer rejects the
 /// `str` at `"bid"` in both orders, and the matching `str` cases check
 /// cleanly.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_rejects_a_literal_against_a_later_generic_type() {
     let root = scratch("json-literal-later-type");
@@ -738,6 +752,7 @@ fn place(file: &str, start: (u32, u32), end: (u32, u32)) -> serde_json::Value {
 /// exits with status 1. Both of the file's errors are there: the `{`
 /// where a parameter is missing, and what is missing at the end of the
 /// file, which is after its last line break: line 2, character 0.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_reports_a_syntax_error_and_exits_one() {
     let root = scratch("json-syntax");
@@ -758,6 +773,7 @@ fn json_reports_a_syntax_error_and_exits_one() {
 /// LEX-16: "One U+FEFF at the start of a source is ignored." A column
 /// of the first line counts from after it: `1bad` is characters 7 to 11
 /// of line 0, as it is in the file without the mark.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_columns_of_the_first_line_count_after_a_byte_order_mark() {
     let root = scratch("json-bom");
@@ -775,6 +791,7 @@ fn json_columns_of_the_first_line_count_after_a_byte_order_mark() {
 /// followed by a line feed, or a carriage return alone." In a file whose
 /// lines end in a carriage return alone, the second `scale` (UNIT-5) is
 /// on line 2, and the first, the related place, on line 1.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_counts_lines_that_end_in_a_lone_carriage_return() {
     let root = scratch("json-cr");
@@ -794,6 +811,7 @@ fn json_counts_lines_that_end_in_a_lone_carriage_return() {
 
 /// What is missing at the end of a file with no line break after its
 /// last line is at the end of that line: line 1, character 9.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_places_an_error_at_the_end_of_a_file_with_no_final_newline() {
     let root = scratch("json-eof");
@@ -809,6 +827,7 @@ fn json_places_an_error_at_the_end_of_a_file_with_no_final_newline() {
 /// LEX-16: "Source that is not well-formed UTF-8 is a source error."
 /// The file is reported once, as `syntax.invalid_encoding`, with a range
 /// of no width at the first byte that is not UTF-8: line 1, character 0.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_reports_a_file_that_is_not_utf8_once() {
     let root = scratch("json-encoding");
@@ -830,6 +849,7 @@ fn json_reports_a_file_that_is_not_utf8_once() {
 /// function core's module has is rejected, and core's declaration is
 /// the related place. That is in the core the compiler supplies, which
 /// was read from no path: its file is the compiler's display name for it.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_names_a_file_of_the_supplied_core_by_its_display_name() {
     let root = scratch("json-core");
@@ -856,6 +876,7 @@ fn json_names_a_file_of_the_supplied_core_by_its_display_name() {
 /// program, with one report: the second `scale` is in one root's file
 /// and the first, the related place, in the other's, each named by its
 /// path under the root it was found in.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_reports_two_source_roots_together() {
     let root = scratch("json-roots");

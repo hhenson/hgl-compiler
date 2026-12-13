@@ -286,6 +286,7 @@ fn a_constant_many_others_name_is_folded_once() {
 
 /// UNIT-13: "its value depends on no constant that depends on it."
 /// `constant.cycle`: "Constant whose value depends on itself; name".
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_constant_whose_value_depends_on_itself_is_reported() {
     let checked = check(&[(
@@ -588,6 +589,7 @@ fn packed_constructors_follow_omitted_field_defaults() {
 }
 
 /// CTRL-16 and UNIT-13: only the selected pack arm contributes dependencies.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_constant_depends_only_on_the_selected_pack_arm() {
     let branch = "if Key in arg_keys(Ps) { items[Key] } else { Value }";

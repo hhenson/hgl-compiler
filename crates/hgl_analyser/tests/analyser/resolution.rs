@@ -337,6 +337,7 @@ fn a_local_is_visible_after_its_declaration() {
 /// UNIT-6 and LEX-17: when a local's type closes with a glued `>=`,
 /// the initializer still resolves before the local is bound, matching
 /// the spaced `> =` spelling (#1481).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_local_with_glued_type_close_does_not_resolve_to_itself() {
     let source = |close_assign: &str| {
@@ -1216,6 +1217,7 @@ fn adjacent_less_than_starts_a_generic_callable_application() {
 
 /// GEN-14 and LEX-27: a spaced `<` compares within a generic argument.
 /// A bare `>` closes the list, while a parenthesized `>` compares.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn comparisons_inside_generic_value_arguments() {
     for argument in [
@@ -1991,6 +1993,7 @@ const fn guarded_type<...Ts, const K:Type=if first in arg_keys(Ts) {{ type(pick<
 
 /// UNIT-7 and UNIT-8 read names lexically in all four kinds of default.
 /// A GEN-10 guard can skip a value at execution but cannot hide its name.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn pack_guards_preserve_the_selected_role_in_every_default() {
     let value_helper = "const fn measure<const N:i64>(v:i64)->i64=>N";
@@ -2045,6 +2048,7 @@ struct Fields<...Ts> {{
 /// FN-19 can leave an entire expansion unopened. UNIT-7 still applies
 /// at each written use, and a function reference takes the receiving
 /// template's role (FN-17) even when there is no pack entry to run.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn excluded_names_in_an_unexpanded_pack_follow_the_lexical_call_site() {
     let prelude = r#"

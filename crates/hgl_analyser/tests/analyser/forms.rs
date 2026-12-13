@@ -504,6 +504,7 @@ fn a_result_contract_checks_repeated_bindings_beside_reflected_packs() {
 
 /// GEN-6: repeats and expressions inside composite constants must
 /// agree with the binding before it gives a declared result type.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_result_contract_checks_inferred_values_in_composite_constants() {
     for (constant_type, pattern, conflicting, consistent) in [

@@ -3,7 +3,9 @@
 //!
 //! The tests that build and run C++ need hgraph's C++ SDK, which the
 //! environment variables `HGL_HGRAPH_SDK` and `HGL_HGRAPH_DEPS` name.
-//! Run these ignored tests as CI does with `cargo test -p hgl_cli --test hgraph -- --ignored`.
+//! Run all SDK tests with `cargo test -p hgl_cli --test hgraph -- --ignored`.
+//! The plain SDK gate selects the names in `hgraph/gate.txt`. Other
+//! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
 #[path = "hgraph/atomic_collection_fields.rs"]
@@ -367,6 +369,7 @@ fn with_no_sdk_named_the_tests_are_not_run_and_it_is_said() {
 /// A bundled SDK and its dependencies are found through a symlink to
 /// the binary. An explicit prefix overrides the matching bundle path.
 #[cfg(unix)]
+#[cfg(feature = "nightly")]
 #[test]
 fn release_prefixes_follow_the_real_executable() {
     let root = scratch("release_prefixes");
@@ -482,6 +485,7 @@ fn emit_writes_a_unit_a_header_and_an_entry() {
 /// TYPE-6: a nullable recursive field with a null default is written
 /// through `hgl emit`: the module's types header holds the field's
 /// payload indirectly (`hglrt::recursive`), and nothing is reported.
+#[cfg(feature = "nightly")]
 #[test]
 fn emit_writes_a_nullable_recursive_struct_indirectly() {
     let root = scratch("recursive-emit");
@@ -562,6 +566,7 @@ fn run_says_what_an_application_lacks() {
 
 /// With no SDK named, `hgl run --target hgraph` of an application the
 /// target writes says so, and runs nothing: status 2.
+#[cfg(feature = "nightly")]
 #[test]
 fn run_with_no_sdk_named_says_so() {
     let root = scratch("run_no_sdk");
@@ -2490,6 +2495,7 @@ test keeps_production_candidate {
 
 /// TST-1: withholding candidates from the application does not skip
 /// validation of either a candidate body or another test's assertion.
+#[cfg(feature = "nightly")]
 #[test]
 fn production_commands_report_test_errors_in_modules_with_test_candidates() {
     let root = scratch("test-candidate-production-diagnostics");
@@ -2532,6 +2538,7 @@ eval present(values: [via(7)])
 
 /// ERR-9 and TST-1: a report from a declaration survives a test-view
 /// reread once, even when two tests in another module call its body.
+#[cfg(feature = "nightly")]
 #[test]
 fn a_test_view_does_not_repeat_an_existing_declaration_error() {
     let root = scratch("test-candidate-diagnostic-reread");
@@ -3136,6 +3143,7 @@ fn dependent_pack_program(root: &Path) -> (String, String) {
 
 /// FN-8 and GEN-17: the C++ instance accounts for both the static function
 /// and the supplied argument shape, even where the body reads neither.
+#[cfg(feature = "nightly")]
 #[test]
 fn dependent_pack_instances_distinguish_callable_and_shape() {
     let root = scratch("dependent-pack-instances");
@@ -3315,6 +3323,7 @@ fn let_bound_packs_run_on_the_sdk() {
 /// MAP-1, RED-1, RED-4 and RED-5: C++ reports the remaining native forms.
 /// C++ writes joined keyed maps and growing ordered folds with
 /// and without callback captures.
+#[cfg(feature = "nightly")]
 #[test]
 fn native_mapping_forms_decline_cpp_emission() {
     let root = scratch("native-mapping-forms");
@@ -3382,6 +3391,7 @@ export fn dictionary_tree(values: dict<str, i64>) -> i64 => reduce(add_, values,
 }
 
 /// MAP-1 and MAP-2: report the checked keyed forms the target declines.
+#[cfg(feature = "nightly")]
 #[test]
 fn keyed_map_declines_name_the_unsupported_form() {
     let root = scratch("keyed-map-declines");
@@ -3475,6 +3485,7 @@ fn keyed_map_membership_changes_run_on_the_sdk() {
 
 /// MAP-1, MAP-6: the map over one split growing list is written with no key
 /// set and no dictionary publisher.
+#[cfg(feature = "nightly")]
 #[test]
 fn growing_list_map_emits_without_a_key_set() {
     let root = scratch("growing-list-map-emit");
@@ -3539,6 +3550,7 @@ fn growing_list_map_runs_on_the_sdk() {
 
 /// MAP-2, EXPR-9: an inline dictionary is wired as its typed binding is,
 /// a dictionary constant given whole, or split for a member parameter.
+#[cfg(feature = "nightly")]
 #[test]
 fn keyed_map_literals_emit_as_their_typed_bindings() {
     let root = scratch("keyed-map-literals-emit");
@@ -3885,6 +3897,7 @@ fn packed_input_guards_run_on_the_sdk() {
 /// FN-19: a range pass supplies a constant key (CTRL-16), and UNIT-13
 /// lets a module constant be computed by a call. Both checks succeed
 /// even when C++ cannot yet write the lookup.
+#[cfg(feature = "nightly")]
 #[test]
 fn pack_entries_with_unread_constant_keys_decline_cpp_emission() {
     let root = scratch("unread-pack-keys");
@@ -4307,6 +4320,7 @@ fn written_pack_member_types_run_on_the_sdk() {
 
 /// GEN-7, GEN-10 and GEN-17: evidence that leaves a member's type unknown
 /// does not prove the callee's requirement at the declaration.
+#[cfg(feature = "nightly")]
 #[test]
 fn an_unproved_reflected_type_rejects_at_the_declaration() {
     let root = scratch("unproved-reflected-type");
@@ -4373,6 +4387,7 @@ fn an_unproved_reflected_type_rejects_at_the_declaration() {
 
 /// GEN-3 and GEN-7: a finite membership that admits a failing type
 /// rejects the call before the caller's concrete instance is checked.
+#[cfg(feature = "nightly")]
 #[test]
 fn an_insufficient_reflected_membership_rejects_at_the_declaration() {
     let root = scratch("unread-reflected-membership");
@@ -4404,6 +4419,7 @@ fn an_insufficient_reflected_membership_rejects_at_the_declaration() {
 /// so a call whose requirement a candidate meets only by an implicit
 /// result or nullable read rejects at the call (`requires.unmet`),
 /// instead of emitting an instance with no read (hgl_spec#306).
+#[cfg(feature = "nightly")]
 #[test]
 fn a_requirement_s_result_arrow_is_taken_as_written() {
     let root = scratch("requirement-result-arrow");
@@ -4438,6 +4454,7 @@ fn a_requirement_s_result_arrow_is_taken_as_written() {
 
 /// FN-19 and GEN-17: a computed spread emits its selected entries.
 /// A function inside an entry can capture its iteration key (FN-14).
+#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_emits_selected_key_captures() {
     let root = scratch("computed-pack-spread");
@@ -4478,6 +4495,7 @@ fn a_computed_pack_spread_emits_selected_key_captures() {
 }
 
 /// GEN-17 and FN-19: the keys in a computed spread are those of a type pack.
+#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_reports_a_value_pack_used_as_a_type_pack() {
     let root = scratch("computed-spread-value-pack");
@@ -4503,6 +4521,7 @@ fn a_computed_pack_spread_reports_a_value_pack_used_as_a_type_pack() {
 
 /// GEN-17 and FN-19: a written member type in a deferred entry keeps its
 /// type reading in calls, nested types and binding or parameter annotations.
+#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_preserves_written_pack_member_types() {
     let root = scratch("computed-pack-entry-types");
@@ -4530,6 +4549,7 @@ fn a_computed_pack_spread_preserves_written_pack_member_types() {
 
 /// CTRL-16 and FN-19: a constant range's pass gives the computed entry
 /// a compile-time name in both a graph statement and a list comprehension.
+#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_can_read_a_graph_range_binding_in_a_guard() {
     let root = scratch("computed-pack-graph-range-guard");
@@ -4564,6 +4584,7 @@ fn a_computed_pack_spread_can_read_a_graph_range_binding_in_a_guard() {
 
 /// FN-17, FN-19 and GEN-17: an entry recognizes the same direct
 /// callback operands and written member types as an ordinary expression.
+#[cfg(feature = "nightly")]
 #[test]
 fn computed_pack_entries_preserve_call_operands_and_type_places() {
     let cases = [
@@ -4643,6 +4664,7 @@ fn computed_pack_entries_preserve_call_operands_and_type_places() {
 
 /// FN-19, FN-17 and EXPR-3: invalid places, iterables and declaration-bound
 /// reads are diagnosed without unrolling the computed pack.
+#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_rejects_invalid_declaration_uses() {
     let cases = [
@@ -5307,6 +5329,7 @@ fn keyed_temporal_code_runs_on_the_sdk() {
 }
 
 /// TIME-7: output all_valid and delta_value observers keep staged keyed writes.
+#[cfg(feature = "nightly")]
 #[test]
 fn keyed_output_observers_use_staging() {
     let root = scratch("keyed-output-observers");
@@ -5357,6 +5380,7 @@ export fn observes_delta(step: i64) -> dict<i64, i64> {
 /// TIME-7, END-4: keyed paths that combine `invalidate(out)` with a write or
 /// multiple writes stay on the staged path while mutually exclusive single
 /// actions remain direct.
+#[cfg(feature = "nightly")]
 #[test]
 fn keyed_invalidation_keeps_staging_for_multiple_writes() {
     let root = scratch("keyed-invalidation-staging");
@@ -5438,6 +5462,7 @@ export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
 
 /// TIME-7: a keyed evaluation whose writes cancel stages wherever the path
 /// can write more than once: two handlers, a loop, or a sequence of writes.
+#[cfg(feature = "nightly")]
 #[test]
 fn keyed_cancelling_shapes_stage_their_writes() {
     let root = scratch("keyed-cancelling-shapes");
@@ -5499,6 +5524,7 @@ export fn sequenced(step: i64) -> set<i64> {
 }
 
 /// TIME-7: mutually exclusive writes still use the single-write path.
+#[cfg(feature = "nightly")]
 #[test]
 fn single_keyed_write_needs_no_staging() {
     let root = scratch("single-keyed-write");
@@ -6709,6 +6735,7 @@ fn a_rejected_debug_application_has_no_launch_description() {
 
 /// A valid application that cannot be built because no SDK is named
 /// exits with status 2 and reports why it was not run.
+#[cfg(feature = "nightly")]
 #[test]
 fn an_application_is_not_run_without_an_sdk() {
     let root = scratch("application_no_sdk");

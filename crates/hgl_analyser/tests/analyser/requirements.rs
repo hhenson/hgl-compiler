@@ -97,6 +97,7 @@ fn solver_rollback_keeps_the_candidate_during_a_nullable_probe() {
 
 /// GEN-3, GEN-7 and GEN-17: a name common to two sets keeps its
 /// declaration identity when every alternative outside it is disjoint.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn intersecting_open_memberships_establish_a_shared_type() {
     let prefix = concat!(
@@ -149,6 +150,7 @@ fn intersecting_open_memberships_establish_a_shared_type() {
 
 /// GEN-3 and GEN-7: T in {U, f64} admits each type of U as well
 /// as f64. The proof keeps U and T correlated when the call uses both.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn ordinary_memberships_use_the_domains_of_their_named_alternatives() {
     let prefix = concat!(
@@ -249,6 +251,7 @@ fn ordinary_memberships_use_the_domains_of_their_named_alternatives() {
 
 /// GEN-3, GEN-7: a call uses only the endpoint types of a membership
 /// chain. A combination has to extend to a common choice for the middle.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn ordinary_memberships_project_the_omitted_parameters() {
     let declarations = concat!(
@@ -276,6 +279,7 @@ fn ordinary_memberships_project_the_omitted_parameters() {
 
 /// GEN-3, GEN-7: a projected proof uses the existing limit. A long set
 /// of finite choices outside the call does not consume that budget.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn omitted_membership_trials_respect_the_existing_budget() {
     let middle: Vec<_> = (0..hgl_analyser::INSTANCES.ilog2())
@@ -313,6 +317,7 @@ fn omitted_membership_trials_respect_the_existing_budget() {
 
 /// GEN-3 and GEN-7: a generic declaration must support each type admitted
 /// by all of its conjoined memberships and equalities, in either order.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn ordinary_finite_requirements_intersect() {
     for (condition, accepted) in [
@@ -338,6 +343,7 @@ fn ordinary_finite_requirements_intersect() {
 
 /// GEN-3, UNIT-13 and NUM-5: intersect written constant memberships with
 /// the same comparison used when the caller supplies its generic value.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn constant_membership_intersections_use_language_equality() {
     let declarations = concat!(
@@ -386,6 +392,7 @@ fn constant_membership_intersections_use_language_equality() {
 /// GEN-3, GEN-7, NUM-5 and UNIT-13: one written zero in a finite
 /// membership admits both signed-zero identities, and the body is
 /// checked with each of them.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn one_stated_zero_admits_and_checks_both_signed_identities() {
     let declarations = concat!(
@@ -415,6 +422,7 @@ fn one_stated_zero_admits_and_checks_both_signed_identities() {
 
 /// GEN-3, GEN-7 and GEN-17: carry finite bounds across positive equality
 /// chains. A function and an operator can each use the resulting type.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn transitive_ordinary_and_reflected_bounds_prove_calls() {
     let definitions = concat!(
@@ -441,6 +449,7 @@ fn transitive_ordinary_and_reflected_bounds_prove_calls() {
 
 /// GEN-7 and GEN-17: the same-type pairs have candidates. Independent
 /// reflected keys also admit mixed pairs, for which no candidate exists.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn explicitly_equal_keys_share_one_trial_type() {
     let definitions = concat!(
@@ -470,6 +479,7 @@ fn explicitly_equal_keys_share_one_trial_type() {
 /// GEN-3, GEN-7 and GEN-17: substituting a finite key value can join
 /// two previously separate equality classes. A different possible key
 /// still allows independent types for the fixed keys.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_trial_joins_bounds_that_name_the_same_key() {
     let declarations = concat!(
@@ -507,6 +517,7 @@ fn a_trial_joins_bounds_that_name_the_same_key() {
 
 /// GEN-3, GEN-7 and GEN-17: a reflected member's stated type can
 /// authorize arithmetic. Every alternative must admit it.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_reflected_members_type_proves_arithmetic() {
     let definitions = concat!(
@@ -541,6 +552,7 @@ fn a_reflected_members_type_proves_arithmetic() {
 
 /// GEN-7 and GEN-17: a member's equality and finite membership cooperate
 /// whether the finite types are stated for the member or for its type.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn reflected_member_conjuncts_prove_the_same_call_in_either_order() {
     let definitions = concat!(
@@ -562,6 +574,7 @@ fn reflected_member_conjuncts_prove_the_same_call_in_either_order() {
 
 /// GEN-3, GEN-7 and GEN-17: admit precisely the ordinary trials that can
 /// share a type with this reflected member. Both call forms need evidence.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn reflected_members_and_parameters_keep_only_their_common_types() {
     let declarations = concat!(
@@ -623,6 +636,7 @@ fn reflected_members_and_parameters_keep_only_their_common_types() {
 
 /// GEN-3 and GEN-7: two parameters equated to one member have to agree,
 /// even when only one parameter reaches the callee. Distinct keys do not.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn parameters_bounded_through_the_same_member_constrain_each_other() {
     let declarations = concat!(
@@ -695,6 +709,7 @@ fn only_linked_named_members_constrain_an_ordinary_trial() {
 /// GEN-3, GEN-7 and GEN-17: a key known to be present witnesses the
 /// universal for that pack. An ordinary argument can use the resulting
 /// intersection even when the call does not itself take a pack member.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_present_key_witnesses_ordinary_finite_requirements() {
     let declarations = concat!(
@@ -770,6 +785,7 @@ fn a_present_keys_nominal_type_uses_its_own_key() {
 
 /// GEN-3, GEN-10 and GEN-17: each concrete callback key supplies the
 /// constant in a nominal type compared in that pass.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn concrete_reflected_keys_bind_written_nominal_arguments() {
     let schemas = concat!(
@@ -822,6 +838,7 @@ fn concrete_reflected_keys_bind_written_nominal_arguments() {
 
 /// GEN-3, GEN-7 and GEN-17: a contradiction in an equality class does
 /// not change what an ordinary argument or an independent pack key proves.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_contradictory_reflected_class_only_excludes_related_trials() {
     let definitions = concat!(
@@ -864,6 +881,7 @@ fn a_contradictory_reflected_class_only_excludes_related_trials() {
 /// GEN-3 and GEN-7: sharing a key across two packs does not connect their
 /// member types. A value used as a callee argument is still constrained by
 /// the reflected facts for that key in each ordinary trial.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn reflected_contradictions_follow_the_pack_and_resolved_key() {
     let declarations = concat!(
@@ -907,6 +925,7 @@ fn reflected_contradictions_follow_the_pack_and_resolved_key() {
 /// admit their intersection in any conjunction order, for both generic calls
 /// and operators, while retaining rejections when a failing type remains or
 /// the intersection is empty.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn reflected_member_same_key_constraints_intersect_in_any_order() {
     let helper = concat!(
@@ -1209,6 +1228,7 @@ fn reflected_member_same_key_constraints_intersect_in_any_order() {
 /// nullable wrappers, open function types, open list extents) cannot be
 /// discarded as disjoint when intersecting same-key reflected bounds.
 /// Genuine structural disjointness still narrows in either conjunction order.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn reflected_member_intersection_keeps_normalizing_open_types() {
     let base = concat!(
@@ -1589,6 +1609,7 @@ fn reflected_member_intersection_keeps_normalizing_open_types() {
 
 /// GEN-7: a concrete reflected result must recheck its consumers, including
 /// a second operator and a local initialized with the first call.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn reflected_results_recheck_consumers_at_the_calls_that_make_them() {
     for body in [
@@ -1619,6 +1640,7 @@ test check_chain {{ assert chain(num, 3) == 0 }}
 
 /// GEN-7: diagnostics distinguish missing evidence, insufficient evidence,
 /// and reaching the analyser's limit while trying stated alternatives.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn reflected_member_proof_reports_its_failure_reason() {
     let declaration = concat!(
@@ -2595,6 +2617,7 @@ fn a_stated_comparison_requirement_admits_boolean_comparisons() {
 /// GEN-7 and GEN-16: an unarrowed stated requirement does not supply an
 /// arbitrary result. A fixed public result such as `compare_`'s is safe;
 /// open-result `convert`, `measure` and a bogus `compare_` arrow reject.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_unarrowed_requirement_does_not_supply_an_arbitrary_result() {
     let cases = [
@@ -4138,6 +4161,7 @@ fn a_flip_checked_call_that_spent_its_allowance_reports_the_cycle_alone() {
 /// in either declaration order of the candidates. The negation is read
 /// at the requirement site, so a zero-operand requirement (`branch()`,
 /// whose operands alone say nothing) is covered too.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_negated_requirement_is_not_answered_by_an_unnegated_sibling() {
     for zero_operand in [false, true] {
@@ -4514,6 +4538,7 @@ fn a_conversion_formatted_selects_as_the_named_call() {
 /// gives `str`, `spin(Row)` and `spin(Row) -> str` are one, whichever
 /// side writes the arrow. One that asks another result, `-> i64`, is
 /// another requirement, which no candidate meets: both take `base`.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_field_cycle_answers_as_the_direct_call_selects() {
     for (operator, inner, outer, selected) in [
@@ -4622,6 +4647,7 @@ fn a_field_cycle_answers_as_the_direct_call_selects() {
 /// written type and a generic instance. One another candidate settles
 /// is clean. FMT-5's conversion reports the bound too, and not that no
 /// candidate exists (#711).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_requirement_that_grows_without_end_reports_the_bound() {
     let checked = module(concat!(
@@ -4672,6 +4698,7 @@ const GROWING: &str = concat!(
 /// judged for each instance: `Outer<i64>` reports the bound where
 /// `Only<i64>` needs the growing `text(i64)`, as `Only<i64>?` written
 /// out does, and holds where another candidate answers `text(i64)`.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_requirement_past_the_bound_is_judged_for_each_instance() {
     let shape = concat!(
@@ -4710,6 +4737,7 @@ fn a_requirement_past_the_bound_is_judged_for_each_instance() {
 /// judged with the pack a call gives, `Only<i64>` for `subject(item:
 /// i64)`. Each reports the bound, and holds where another candidate
 /// answers `text(i64)`.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_requirement_past_the_bound_is_judged_in_tests_and_packs() {
     let shape = concat!(
@@ -4766,6 +4794,7 @@ fn a_requirement_past_the_bound_is_judged_in_tests_and_packs() {
 /// written in the module is: its `Outer<T>?` is not, and `helper(1,
 /// null)` holds where `text(i64)` does. Without that candidate each
 /// instance reports the bound.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_test_judges_its_instances_with_its_own_candidates() {
     let prefix = concat!(
@@ -4823,6 +4852,7 @@ fn a_test_judges_its_instances_with_its_own_candidates() {
 /// the module's other files hold. A declaration in another part whose
 /// offsets happen to cover the annotation is not the test's own, with or
 /// without a comment that moves it.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_test_annotation_is_judged_beside_another_part() {
     let test = concat!(
@@ -4879,6 +4909,7 @@ fn a_member_past_the_bound_reports_the_bound() {
 /// requires `opN+1(i64)`, and the last none. Two hundred of them, more
 /// than the bound, hold. The test runs on the test harness's stack: the
 /// analyser takes more where testing a requirement runs low.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_chain_of_distinct_requirements_is_not_bounded() {
     let links = 200;
@@ -4907,6 +4938,7 @@ fn a_chain_of_distinct_requirements_is_not_bounded() {
 /// named, in either order of the conjuncts. Each test also meets Core's
 /// nullable converter requiring the payload, back to itself: the
 /// candidate is left out, and the report names the cycle (GEN-16).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_condition_settled_otherwise_reports_no_candidate() {
     for condition in [
@@ -4939,6 +4971,7 @@ fn a_condition_settled_otherwise_reports_no_candidate() {
 /// deep were the old bound's edge; ninety is near the deepest the
 /// parser reads (`hgl_parser::Limits`), and is read on the stack the
 /// compiler gives the analyser for that (`hgl_analyser::stack_size`).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_list_nested_deep_has_a_text() {
     let deep = std::thread::Builder::new()
@@ -5342,6 +5375,7 @@ fn a_candidate_level_any_keeps_binding() {
 
 /// GEN-13, GEN-3: a grouped query leaves membership untold for a
 /// resolved pack call. Keep this distinction until #1630.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn only_a_direct_query_decides_pack_membership() {
     for (query, value, accepted) in [

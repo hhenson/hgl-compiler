@@ -7,6 +7,10 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+# Include the extended test suite in cargo test.
+nightly = []
+
 [dependencies]
 blake3.workspace = true
 ctrlc.workspace = true

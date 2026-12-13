@@ -808,6 +808,7 @@ const fn good() { let value = delta<list<i64>>() }
 /// rejection: no type mismatch cascades from its unusable property types.
 /// An independent error in an argument, and a duplicate property, are
 /// still reported; ordinary delta constructors stay admitted.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn forbidden_deltas_report_once_without_a_follow_on_mismatch() {
     let checked = check(&[(
@@ -961,6 +962,7 @@ test nested_query {
 
 /// TYPE-16/18, Proposed, and GEN-7: saved delta operands are held to the
 /// prohibition after a making call or struct application supplies the type.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn generic_delta_operands_reject_type_containing_instances() {
     let cases = [
@@ -1046,6 +1048,7 @@ test known_kinds {
 
 /// GEN-14: a call-supplied kind first uses ordinary value lookup, including
 /// imported constants; with no such value it supplies the descriptor type.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn contextual_type_arguments_infer_value_before_descriptor_kind() {
     use hgl_analyser::Argument;
@@ -1095,6 +1098,7 @@ fn contextual_type_arguments_infer_value_before_descriptor_kind() {
 
 /// TYPE-18: declarations that introduce a type reject at their reserved name,
 /// rather than turning Type into a global keyword that blocks values/members.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn contextual_type_name_rejects_type_declarations_at_the_name() {
     for declaration in [
@@ -1120,6 +1124,7 @@ fn contextual_type_name_rejects_type_declarations_at_the_name() {
 
 /// GEN-13 and TYPE-18: an unmarked Type parameter may settle as a value,
 /// including at a making call; a type instance rejects at the declaration.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn contextual_type_parameter_reservation_follows_its_kind() {
     let accepted = check(&[(
@@ -1156,6 +1161,7 @@ test values {
 
 /// GEN-14 and FN-14: a descriptor argument ignores a same-spelled value's
 /// capture restriction; choosing the value keeps ordinary lookup diagnostics.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn contextual_type_slots_keep_value_only_lookup_diagnostics_separate() {
     let accepted = check(&[(
@@ -1201,6 +1207,7 @@ const fn outer(var Type: i64) -> i64 => (fn() -> i64 => count<Type>())()
 
 /// GEN-14: the descriptor is a type, never an implicit value for a known
 /// const slot. Ordinary integer constants named Type still fill that slot.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn contextual_type_descriptor_rejects_known_value_slots() {
     for use_site in [
@@ -1488,6 +1495,7 @@ const fn concrete() -> Type => original("one")
 
 /// GEN-14, FN-4/6: the selected role supplies its own generic kinds,
 /// independently of which declaration of a pair is written first.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn contextual_type_arguments_follow_the_selected_pair_role() {
     for reverse in [false, true] {
@@ -1586,6 +1594,7 @@ const fn single() -> str => inspect(("one",))
 
 /// GEN-14/GEN-8: a callable named Type is ignored in the pair's type
 /// slot and still rejects as a nonconstant in the selected value slot.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn paired_type_slots_separate_value_lookup_diagnostics() {
     for reverse in [false, true] {
@@ -1700,6 +1709,7 @@ struct Tagged<const tag: i64, ...Ts{1}> { value: Ts[ZERO]
 
 /// TYPE-16/18, Proposed: a selected Type rejects as a delta operand;
 /// an unselected Type argument does not make the stored ordinary field Type.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn indexed_storage_rejects_only_the_type_containing_deltas() {
     let definitions = "module m\nstruct Pick<const key: i64, ...Ts> { value: Ts[key] }\nstruct Forward<const key: i64, ...Ts> { value: Pick<key, Ts> }\n";
@@ -1731,6 +1741,7 @@ fn indexed_storage_rejects_only_the_type_containing_deltas() {
 
 /// GEN-7/13: a generic value key must also trigger the existing making-
 /// instance delta walk, even when no type parameter appears in the operand.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn making_instances_check_generic_value_storage_keys() {
     for key in [0, 1] {
@@ -1935,6 +1946,7 @@ test fits {{
 
 /// UNIT-8, TYPE-18: when a generic call omits a parameter, either the
 /// supplied default or its receiving type can depend on a selected field tag.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn omitted_defaults_fit_the_concrete_field_identity_on_both_sides() {
     let definitions = r#"module m
@@ -1984,6 +1996,7 @@ const fn nested<T>(x: T, v: i64 = invoke(fn(n: i64) => fixed(make<T>().tag))) ->
 
 /// GEN-6, UNIT-8, TYPE-18: copying the operator's default to an
 /// implementation does not turn its generic helper into a concrete root.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn inherited_defaults_follow_only_the_selected_operator_call() {
     let definitions = r#"module m
@@ -2024,6 +2037,7 @@ impl const fn configured{v: Stamp<INTEGER>}(x: str) -> i64 => v.id
 
 /// GEN-3, TYPE-18: concrete outer arguments reach requirements on nested
 /// struct fields and parents, including tags determined by a cold overload.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn nested_requirements_receive_the_concrete_type_value() {
     let library = r#"module library
@@ -2082,6 +2096,7 @@ export struct Pair<const K: tuple<Type, Type>> requires K == PAIR { id: i64? }
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn requirements_follow_constants_inside_a_nominal_type_descriptor() {
     let definitions = r#"module m
@@ -2132,6 +2147,7 @@ struct Route<T, const N: i64> {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_body_checks_descriptor_requirements_with_its_selected_cold_result() {
     let definitions = r#"module m
@@ -2222,6 +2238,7 @@ const fn place<const N: i64>(arg: Tag<N>) -> i64 {
 /// type, and a cycle through one rejects, also after an index such as
 /// `type(L.boxes[0].items)`. `type(L)` reads no field type and stays clean
 /// (#1415, #1424).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_cold_field_query_reads_the_field_types_constants() {
     let program = |types: &str, constant: &str, query: &str| {
@@ -2460,6 +2477,7 @@ test queries {
 
 /// TYPE-18 and UNIT-13: expressions, generic value arguments, and sizes that
 /// read a constant's value still report `constant.cycle`.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn genuine_constant_cycles_in_or_beside_type_queries_still_reject() {
     let checked = check(&[(
@@ -2593,6 +2611,7 @@ const C: Type = type(L)
 /// type. A bare struct name takes its omitted generic defaults, so it depends
 /// on what the explicitly spelled default depends on: the constants in those
 /// defaults, not the constants in the struct's field types.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn bare_generic_struct_and_spelled_default_agree_in_cold_queries() {
     // `SIZE` reads `C`; `C` reads only the declared type of `L`.

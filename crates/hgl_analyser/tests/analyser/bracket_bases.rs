@@ -425,6 +425,7 @@ fn multi_file_part_generic_bracket_bases_check_concrete_instances() {
 /// immediate anonymous function rechecks the bracket base in concrete
 /// instances, matching the direct form's primary/related locations while
 /// accepting valid collections.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn explicit_generic_call_produced_bracket_bases_check_concrete_instances() {
     let direct_rejected = module(concat!(

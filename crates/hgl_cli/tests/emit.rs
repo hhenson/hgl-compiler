@@ -45,6 +45,7 @@ fn an_accepted_program_is_written() {
 /// GEN-2, GEN-5. A nested operator call takes its result from the fixed
 /// input of the candidate its caller selects, so the program is written
 /// and the nested call names the `i64` candidate.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_nested_operator_result_is_written_from_a_fixed_input() {
     let directory = scratch("nested_requested");
@@ -73,6 +74,7 @@ fn a_nested_operator_result_is_written_from_a_fixed_input() {
 
 /// UNIT-1, UNIT-2. The native emitter writes every file of two modules
 /// whose paths differ only in case, on Windows too.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn case_distinct_modules_have_distinct_files() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -122,6 +124,7 @@ fn case_distinct_modules_have_distinct_files() {
 
 /// A rejected program, and one the target does not write all of, write
 /// nothing and exit with 1.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn nothing_is_written_for_what_cannot_be() {
     let directory = scratch("not_written");
@@ -176,6 +179,7 @@ fn nothing_is_written_for_what_cannot_be() {
 /// `--target` takes `hgraph`, the one target: any other value, `cpp`
 /// among them (no alias is kept), is a usage error, status 2, that names the values it
 /// takes, and nothing is read or written.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_target_other_than_hgraph_is_refused() {
     let directory = scratch("other_target");

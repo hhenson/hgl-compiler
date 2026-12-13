@@ -110,6 +110,7 @@ fn a_repeated_part_name_is_rejected() {
 
 /// UNIT-1: "assembly order does not change meaning". Whatever order the
 /// files are given in, the program and what is reported are the same.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn the_order_of_the_files_changes_nothing() {
     let files = [
@@ -446,6 +447,7 @@ fn a_declaration_takes_no_imported_name() {
 
 /// UNIT-3: "Import cycles are rejected." A group of modules that import
 /// one another is reported once, in its first module by path.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_import_cycle_is_rejected() {
     let a = (

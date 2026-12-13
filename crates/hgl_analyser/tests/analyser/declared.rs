@@ -525,6 +525,7 @@ fn a_field_is_compared_by_what_its_type_means() {
 /// is small for the purpose: twenty thousand calls inside one another
 /// would need many times that. A quarter of that left no room, in an
 /// unoptimised build on Windows, for the frames every analysis has.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_long_chain_of_parents_is_read_on_a_small_stack() {
     const LINKS: usize = 20_000;

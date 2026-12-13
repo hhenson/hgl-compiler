@@ -114,6 +114,7 @@ fn a_call_of_const_is_an_ordinary_call() {
 
 /// FN-4: a pair can be an operand of another pair without repeating
 /// the phase reads of nested calls across operators and lexical scopes.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn nested_pairs_have_bounded_reads() {
     let operators = (0..21).fold(String::from("1"), |inner, _| format!("scale(1 + {inner})"));
@@ -493,6 +494,7 @@ fn a_conversions_options_and_the_result_its_policy_returns() {
 
 /// FN-4, FN-17 and ERR-9: an unrelated error in a callback still leaves
 /// its temporal calls visible to role selection.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn temporal_callback_body_errors_keep_the_selected_roles_diagnostics() {
     let value = "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x) * 2";
@@ -539,6 +541,7 @@ fn temporal_callback_body_errors_keep_the_selected_roles_diagnostics() {
 
 /// FN-17: a declaration restricted to the value template rejects
 /// a temporal function name or a temporal call inside its argument.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn value_only_callback_twins_still_reject_temporal_arguments() {
     let definitions = concat!(

@@ -13,6 +13,7 @@ impl const fn n2<V, const on: bool = true>(items: list<V>, zero: V? = null) -> V
     requires V in {i64, f64} && on => if zero == null { items[0] } else { zero + items[0] }
 "#;
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn literals_are_admitted_in_functions_nodes_and_graphs() {
     // GEN-3, GEN-7: the float literal requires only the f64 membership;

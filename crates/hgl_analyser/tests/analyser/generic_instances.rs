@@ -479,6 +479,7 @@ fn a_constant_in_a_requires_is_read_by_its_name() {
 /// `climb<N>` ends when the program runs, but its instances do not; nor
 /// do those of `nest<list<T>>` in `nest<T>`, a type that grows, with no
 /// `requires` anywhere.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn the_instances_one_call_makes_are_followed_up_to_one_bound() {
     assert_eq!(hgl_analyser::INSTANCES, 4096);
@@ -1099,6 +1100,7 @@ fn graph_instances_read_members_of_settled_results() {
 
 /// TYPE-9 and EXPR-7: a field uses its atomic base's settled type.
 /// Lists remain atomic and scalar fields normalize to their own type.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn graph_instances_read_fields_of_settled_atomic_structs() {
     for (field_type, initial, expected) in [
@@ -1166,6 +1168,7 @@ fn graph_instances_propagate_settled_delta_wrappers() {
 }
 
 /// TYPE-16 and GEN-7: a property uses the settled delta's payload type.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn graph_instances_read_settled_delta_properties() {
     for (shape, property, expected) in [

@@ -201,6 +201,7 @@ fn write_program(root: &Path, extra: &str) -> String {
 /// two values typed as one abstract struct as the library's provider,
 /// `hglrt::compare__S_S`, given the parent (NATIVE-7), and does not report
 /// it as a candidate it does not write.
+#[cfg(feature = "nightly")]
 #[test]
 fn the_abstract_parent_candidate_is_written_as_its_provider() {
     let root = scratch("parent-order-emit");

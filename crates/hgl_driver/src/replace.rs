@@ -699,6 +699,7 @@ mod tests {
     /// RUN-2: "replace an argument of its entry": the value the
     /// application wrote, by name or by position, is replaced, and an
     /// argument it left out is added by name.
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
     #[test]
     fn an_argument_is_replaced_where_it_is_written_or_added() {
         assert_eq!(
@@ -745,6 +746,7 @@ mod tests {
     /// supplied takes the place of its default or is written beside
     /// them; where the application injects no `run_config`, one is
     /// written before its run statement.
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
     #[test]
     fn a_field_of_the_configuration_is_supplied_over_the_defaults() {
         assert_eq!(
@@ -847,6 +849,7 @@ mod tests {
 
     /// A replacement names a parameter of the entry or a field of the
     /// configuration, once, and its value is one expression.
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
     #[test]
     fn a_replacement_that_cannot_be_made_says_why() {
         for (arguments, config, message) in [

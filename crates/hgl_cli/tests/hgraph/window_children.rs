@@ -1,10 +1,13 @@
 //! Compiler integration for the hgraph representation of window children.
 
-use super::{argument, hgl_in, scratch, sdk_named, text, write};
+#[cfg(feature = "nightly")]
+use super::argument;
+use super::{hgl_in, scratch, sdk_named, text, write};
 
 const PROGRAM: &str = include_str!("../fixtures/demo.window_children.hgl");
 
 /// TYPE-11, TYPE-12 and TYPE-16: all five parent shapes and their deltas emit.
+#[cfg(feature = "nightly")]
 #[test]
 fn temporal_window_children_emit() {
     let root = scratch("window-children-emit");

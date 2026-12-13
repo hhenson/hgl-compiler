@@ -422,6 +422,7 @@ fn cyclic_const_input_keeps_its_constant_cycle_diagnostic() {
 }
 
 /// GEN-13: a growing const input must stop making new instances.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn demanded_const_input_growth_reports_the_instance_limit() {
     let checked = with_core(concat!(
@@ -437,6 +438,7 @@ fn demanded_const_input_growth_reports_the_instance_limit() {
 }
 
 /// GEN-13: each instance reaches the next demanded pattern through a relay.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn demanded_const_input_growth_through_a_generic_relay() {
     let checked = with_core(concat!(
@@ -453,6 +455,7 @@ fn demanded_const_input_growth_through_a_generic_relay() {
 }
 
 /// GEN-13: following a possible const demand shares the instance walk's bounds.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn demanded_const_input_growth_bounds_conditional_selection() {
     for next in ["[w]", "(w, w)"] {
@@ -726,6 +729,7 @@ fn formatting_checks_each_forwarded_pattern_instance_on_its_own() {
 /// instances without end, whether it is appended to, doubled, or grown
 /// through a generic caller of the forwarding body. Each walk ends at the
 /// bound, reported once at the call that makes the first of them.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn forwarded_const_pattern_growth_reports_the_instance_limit() {
     for (body, call) in [
@@ -774,6 +778,7 @@ fn forwarded_const_pattern_growth_reports_the_instance_limit() {
 /// call: an entry and a const pattern, a literal pattern, `debug_print`'s
 /// own (a forwarding body, a generic relay of it, and a first entry), a
 /// named entry, a node's hook, and a mutual recursion that ends.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn forwarded_entries_given_to_a_generic_relay_check_where_declared() {
     let show = "const fn show<...As>(const p: str, args: ...As) -> str => format(p, ...args)\n";
@@ -971,6 +976,7 @@ fn formatting_checks_a_pattern_returned_to_a_module_constant() {
 
 /// FMT-3/4 and UNIT-13: ordinary module helpers keep lexical frames and
 /// actual inputs distinct, including when the pattern is forwarded.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn formatting_checks_module_helper_arguments_and_immutable_locals() {
     for helper in [
@@ -1000,6 +1006,7 @@ fn formatting_checks_module_helper_arguments_and_immutable_locals() {
 
 /// FMT-3/4/9: late module patterns use the original source phase and
 /// diagnostics, rather than treating an entire test as graph code.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn formatting_checks_late_module_patterns_in_their_original_context() {
     for (pattern, operand, code, rule) in [
@@ -1036,6 +1043,7 @@ fn formatting_checks_late_module_patterns_in_their_original_context() {
 
 /// UNIT-13 and ERR-9: written dead branches still take part in cycles.
 /// An unrelated failed constant must not hide an independent FMT-4 error.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn formatting_module_helpers_preserve_constant_dependency_failures() {
     for (helper, unrelated, expected) in [
@@ -1075,6 +1083,7 @@ fn formatting_module_helpers_preserve_constant_dependency_failures() {
 
 /// FMT-3 remains partial: opaque, effectful and recursive helper bodies
 /// are not evaluated by the bounded module-pattern reader.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn formatting_leaves_unsupported_module_helpers_unread() {
     for helper in [
@@ -1122,6 +1131,7 @@ fn formatting_helper_fallback_preserves_non_helper_source_failures() {
 
 /// UNIT-13, FN-1: evidence for one helper constant cannot validate a
 /// different written root, including in a non-selected conditional arm.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn formatting_helper_fallback_proves_every_written_module_root() {
     for cyclic in [false, true] {

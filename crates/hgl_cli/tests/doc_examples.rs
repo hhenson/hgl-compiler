@@ -60,6 +60,7 @@ fn the_runner_lists_and_selects_examples_and_ordinary_tests() {
 }
 
 /// TST-14 and SDOC-9: Core is under test when its source is given.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn explicitly_supplied_core_examples_are_checked_and_listed() {
     let root = scratch("explicit-core-examples");
@@ -82,6 +83,7 @@ fn explicitly_supplied_core_examples_are_checked_and_listed() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn example_diagnostics_point_into_the_comment() {
     let root = scratch("diagnostics");
@@ -128,6 +130,7 @@ fn example_diagnostics_point_into_the_comment() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn the_model_and_site_mark_the_status_on_the_documented_declaration() {
     let input = fixture("doc_examples.hgl");
@@ -195,6 +198,7 @@ fn the_model_and_site_mark_the_status_on_the_documented_declaration() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_application_emits_the_same_files_with_or_without_examples() {
     let root = scratch("application");

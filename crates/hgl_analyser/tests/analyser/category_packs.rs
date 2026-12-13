@@ -83,6 +83,7 @@ fn mixed(x: list<list<i64, 2>, 2>, y: list<i64, 2>) -> list<list<i64, 2>, 2> =>
     accepts(&format!("{source}    map(first<list<i64, 2>>, x, y)"));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn bare_callback_uses_compatible_sibling_choices_in_either_declaration_order() {
     // GEN-3 and FN-17: the receiver's result does not determine T.
@@ -134,6 +135,7 @@ fn work(x: list<i64, 2>, y: tuple<i64, list<i64, 2>>) -> i64 => call(first, x, y
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_positive_sibling_equality_can_require_a_whole_argument() {
     // GEN-3: the equality binds y to its whole list. Both callback
@@ -154,6 +156,7 @@ fn work(x: list<i64, 2>, y: list<i64, 2>) -> i64 => keep(first, {operands})
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_shared_key_can_require_a_whole_dictionary_in_either_argument_order() {
     // GEN-3: v's equality decides K = str. The other pack member can
@@ -176,6 +179,7 @@ fn receiver<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
     ));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn enclosing_key_equalities_can_require_a_whole_dictionary() {
     // GEN-3: a forces K = str and the positive equality makes J the
@@ -207,6 +211,7 @@ fn reverse(x: dict<str, i64>, y: dict<i64, i64>) -> i64 => choose(sample, b: y, 
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_reflected_argument_can_constrain_the_callback_result() {
     // GEN-3 and FN-17: the anchor fixes the callback's result from K,
@@ -321,6 +326,7 @@ fn ambiguous(items: dict<i64, str>) -> i64 => select(count, items)
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn written_operator_arguments_complete_inputs_without_breaking_ties() {
     // FN-17 and GEN-5: complete T from the declared alternatives. One
@@ -506,6 +512,7 @@ fn the_complete_categories_illustration_and_its_i64_rejection() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn categories_hold_only_for_the_declared_nominal_kind() {
     // GEN-3: generic structs count, nullable types and tuples do not.
@@ -531,6 +538,7 @@ fn categories_hold_only_for_the_declared_nominal_kind() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn category_requirements_are_passed_on_only_when_stated() {
     // GEN-3 and GEN-7: an instance is not a proof for an unconstrained body.
@@ -547,6 +555,7 @@ fn category_requirements_are_passed_on_only_when_stated() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn category_facts_respect_negation_and_disjunction() {
     // GEN-3: not being an enum does not imply being a struct.
@@ -589,6 +598,7 @@ fn tuple_packs_infer_nested_elements_and_expand_results() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn tuple_packs_keep_written_types_bounds_and_repeated_bindings() {
     // GEN-8 and GEN-10: explicit types and cardinalities constrain captures.
@@ -628,6 +638,7 @@ fn tuple_packs_specialize_independently_typed_callbacks() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn category_keywords_and_type_packs_are_not_standalone_types() {
     // GEN-3: category keywords are admitted only after membership's `in`.
@@ -692,6 +703,7 @@ fn an_empty_forwarded_pack_contributes_no_category_test() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_category_alone_settles_an_otherwise_unused_generic_as_a_type() {
     // GEN-3 and GEN-13: the constraint determines T's kind without an input.
@@ -738,6 +750,7 @@ fn existential_category_facts_need_a_guaranteed_element() {
     ));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn forwarded_value_pack_existence_is_checked_in_the_instance() {
     // GEN-7: a forwarded FN-19 pack is checked in its concrete instance.
@@ -779,6 +792,7 @@ fn a_decisive_false_each_also_needs_an_element() {
     ));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn tuple_indices_select_members_not_pack_markers() {
     // GEN-7, GEN-10, EXPR-7: one indexed value is never an entire pack.
@@ -802,6 +816,7 @@ fn tuple_indices_select_members_not_pack_markers() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_unbounded_tuple_pack_admits_no_witness_for_a_bounded_one() {
     // EXPR-8, GEN-10: outer's Us may be empty, so inner's {1:*} bound
@@ -892,6 +907,7 @@ fn explicit_callback_pack_conflicts_report_the_two_function_types() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn callback_pack_commitments_cover_singletons_and_named_arguments() {
     // FN-17, GEN-8: fixed and reflected named arguments keep explicit packs.
@@ -919,6 +935,7 @@ fn callback_pack_commitments_cover_singletons_and_named_arguments() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn guaranteed_tuple_members_inherit_only_universal_categories() {
     // GEN-7 and GEN-10: indexing keeps each source fact at an existing key.
@@ -965,6 +982,7 @@ fn guaranteed_tuple_members_inherit_only_universal_categories() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_reflected_category_proves_only_the_named_pack_member() {
     // GEN-3, GEN-7, GEN-17: the fact has to identify the requested member.
@@ -985,6 +1003,7 @@ fn a_reflected_category_proves_only_the_named_pack_member() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn nested_tuple_evidence_is_revisited_inside_the_named_containers() {
     // GEN-3: retain equations, without rereading values or guessing partitions.
@@ -1025,6 +1044,7 @@ fn nested_tuple_evidence_is_revisited_inside_the_named_containers() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn nested_tuple_packs_need_a_written_bound_to_index() {
     // EXPR-8, GEN-10: tuple<Us> admits the empty pack even inside a
