@@ -143,8 +143,9 @@ impl Emitter<'_> {
         let end = declaration.span().end;
         // SOURCE-1: what the source's declarations and hooks add to its
         // node (`scheduling`): nothing for one that has none.
+        let local_names = names::LocalNames::of(&body.locals);
         let store_keys = store::Keys::of(self, index, signature, body);
-        let Some(hooked) = self.source_hooks(signature, body) else {
+        let Some(hooked) = self.source_hooks(signature, body, &local_names) else {
             return;
         };
         let result = signature
@@ -209,7 +210,7 @@ impl Emitter<'_> {
         let mut views = Vec::new();
         let mut given = hooked.given.clone();
         for (local, parameter) in signature.parameters.iter().enumerate() {
-            let name = names::local(&body.locals, local);
+            let name = local_names.local(&body.locals, local);
             let Some(ty) = self.written_type(&parameter.ty, parameter.at) else {
                 return;
             };
@@ -222,12 +223,12 @@ impl Emitter<'_> {
             ));
             given.push(super::configuration::read(program, &parameter.ty, &name));
         }
-        let mut context = Context::new(Kind::Source, body.locals.len());
+        let mut context = Context::new(Kind::Source, body.locals.len(), local_names.clone());
         context.result = Some(result.clone());
         let forms = ResultForms::of(self, result);
         context.result_forms = forms.clone();
         context.mixed_source_delta = mixed.then_some(delta);
-        let mut scope = Scope::cold(program, body);
+        let mut scope = Scope::with_names(program, body, local_names);
         let mut statements = hooked.prologue.clone();
         self.in_context(&mut context, |emitter| {
             emitter.statements(&mut scope, &hooked.yielding, 2, &mut statements);

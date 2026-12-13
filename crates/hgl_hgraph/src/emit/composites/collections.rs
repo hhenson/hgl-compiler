@@ -211,10 +211,7 @@ impl Emitter<'_> {
         at: Location,
         indent: &str,
     ) -> Option<String> {
-        let names: Vec<_> = bound
-            .iter()
-            .map(|&local| names::local(&scope.body.locals, local))
-            .collect();
+        let names: Vec<_> = bound.iter().map(|&local| scope.local(local)).collect();
         let copied = bound.iter().any(|local| scope.copies.copied(*local));
         let (whole, binding) = match (&sequence.ty, names.as_slice()) {
             (Type::List { element, .. }, [name]) => {

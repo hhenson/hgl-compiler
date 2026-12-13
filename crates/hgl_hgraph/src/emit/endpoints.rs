@@ -27,7 +27,7 @@ use hgl_analyser::{DeclarationKind, Detail, NamedKind, Program, Type};
 
 use super::Emitter;
 use super::forms::Family;
-use super::names::{self, temporary};
+use super::names::temporary;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
 use super::values::INDENT;
@@ -111,7 +111,7 @@ impl Emitter<'_> {
         match &endpoint.kind {
             ExprKind::Local(local) => self.view(&scope.body.locals, *local),
             ExprKind::BoundChild(local) => {
-                let name = names::local(&scope.body.locals, *local);
+                let name = scope.local(*local);
                 Some(format!("{name}({where_})"))
             }
             ExprKind::Field { base, member }
@@ -259,7 +259,7 @@ impl Family for Endpoints {
                     scope.read = true;
                     scope.acted = true;
                     let declared = &locals[*local];
-                    let view = names::local(locals, *local);
+                    let view = scope.local(*local);
                     if declared.ty != value.ty {
                         return Some(
                             emitter.missing(value.at, "a read of an input narrowed by a test"),
@@ -276,7 +276,7 @@ impl Family for Endpoints {
                     let read = super::configuration::read(
                         emitter.program,
                         &declared.ty,
-                        &names::local(locals, *local),
+                        &scope.local(*local),
                     );
                     Some(match &declared.ty {
                         Type::Nullable(payload) if **payload == value.ty => format!("(*{read})"),
@@ -378,7 +378,7 @@ impl Family for Endpoints {
         } = statement
             && matches!(scope.body.locals[*local].ty, Type::Endpoint(_))
         {
-            let name = names::local(&scope.body.locals, *local);
+            let name = scope.local(*local);
             let mut captures = Some(Vec::new());
             let at = temporary("read_at", emitter.temporary());
             if let Some(view) = emitter.endpoint_view(scope, child, &mut captures, &at) {

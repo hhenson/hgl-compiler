@@ -87,8 +87,10 @@ pub(super) struct Context {
     /// (FN-16, `references`).
     pub(super) signature: Option<Signature>,
     /// What wakes the node beside its inputs, the scheduler or the alarm
-    /// it injects (TIME-9), which `scheduling` writes.
-    pub(super) timer: Option<Timer>,
+    /// it injects (TIME-9), with its injected local ID, which `scheduling` writes.
+    pub(super) timer: Option<(Timer, usize)>,
+    /// Precomputed duplicate-name flags for the current body (UNIT-10, UNIT-12).
+    pub(super) local_names: names::LocalNames,
     /// True while the body of a handler whose header selects
     /// `modified([])` is written, where it is `true` read as a value
     /// (TIME-3, `scheduling`).
@@ -102,7 +104,7 @@ pub(super) struct Context {
 
 impl Context {
     /// A context of `kind` for a body of `locals` locals, each plain.
-    pub(super) fn new(kind: Kind, locals: usize) -> Context {
+    pub(super) fn new(kind: Kind, locals: usize, local_names: names::LocalNames) -> Context {
         Context {
             kind,
             roles: vec![Role::Plain; locals],
@@ -113,6 +115,7 @@ impl Context {
             lifted: Vec::new(),
             signature: None,
             timer: None,
+            local_names,
             selected_empty: false,
             run_recorder: false,
             owns_result: false,
@@ -291,7 +294,13 @@ impl Emitter<'_> {
     /// a temporal input, named as it is, or `out`.
     pub(super) fn view(&self, locals: &[Local], local: usize) -> Option<String> {
         match self.role(local) {
-            Role::Input => Some(names::local(locals, local)),
+            Role::Input => Some(
+                self.temporal
+                    .as_ref()
+                    .expect("a temporal role has a context")
+                    .local_names
+                    .local(locals, local),
+            ),
             Role::Out => Some(OUT.to_string()),
             _ => None,
         }
@@ -452,7 +461,12 @@ impl Emitter<'_> {
         let declaration = &program.modules[self.module].declarations[index];
         let placed_at = declaration.at;
         let end = declaration.span().end;
-        let mut context = Context::new(Kind::Hook(Hook::When), body.locals.len());
+        let local_names = names::LocalNames::of(&body.locals);
+        let mut context = Context::new(
+            Kind::Hook(Hook::When),
+            body.locals.len(),
+            local_names.clone(),
+        );
         let store_keys = super::store::Keys::of(self, index, signature, body);
         context.run_recorder = store_keys.recorder;
         context.result = signature.result.clone();
@@ -521,7 +535,7 @@ impl Emitter<'_> {
                     // TIME-9: the scheduler or the alarm, which wakes the
                     // node beside its inputs (`scheduling`).
                     if let Some(timer) = Timer::of(name) {
-                        context.timer = Some(timer);
+                        context.timer = Some((timer, *local));
                     }
                     injected.push(*local);
                 }
@@ -598,7 +612,9 @@ impl Emitter<'_> {
         // The node's parameters as hgraph's views, in the order of the
         // signature: the order `wire` gives them in; then the inputs it
         // follows the designations of.
-        let Some(mut parameters) = self.node_parameters(&physical, body, &active, &valid) else {
+        let Some(mut parameters) =
+            self.node_parameters(&physical, body, &local_names, &active, &valid)
+        else {
             return;
         };
         parameters.extend(designated.parameters());
@@ -652,7 +668,7 @@ impl Emitter<'_> {
             };
             members.push_str(&format!(
                 "{INDENT}{INDENT}{ty} {}{{}};\n",
-                names::local(&body.locals, *local)
+                local_names.local(&body.locals, *local)
             ));
         }
         members.push_str(&designated.members());
@@ -700,7 +716,7 @@ impl Emitter<'_> {
                 hook.push(state_parameter.clone());
                 written.push_str(&format!("{INDENT}{INDENT}{STATE}.set(state_type_{{}});\n"));
             }
-            written.push_str(&prologue(body, &states));
+            written.push_str(&prologue(body, &local_names, &states));
             // TIME-6: "Cache is reconstructible node-local value data,
             // initialized on every start"; a `state` is given its first
             // value as the node starts too, since no state is restored.
@@ -717,14 +733,19 @@ impl Emitter<'_> {
                 })
                 .collect();
             let used: Vec<Stmt> = initialized.iter().chain(statements).cloned().collect();
-            let Some(made) =
-                self.capabilities(body, &injected, &used, Hook::Start, dated.start, &mut hook)
-            else {
+            let Some(made) = self.capabilities(
+                (body, &local_names),
+                &injected,
+                &used,
+                Hook::Start,
+                dated.start,
+                &mut hook,
+            ) else {
                 return;
             };
             written.push_str(&made);
             context.kind = Kind::Hook(Hook::Start);
-            let mut scope = Scope::cold(program, body);
+            let mut scope = Scope::with_names(program, body, local_names.clone());
             self.in_context(&mut context, |emitter| {
                 emitter.statements(&mut scope, &initialized, 2, &mut written);
                 emitter.statements(&mut scope, statements, 2, &mut written);
@@ -744,7 +765,7 @@ impl Emitter<'_> {
             hook.push(output.clone());
         }
         let mut written = checks;
-        written.push_str(&prologue(body, &states));
+        written.push_str(&prologue(body, &local_names, &states));
         if forms.is_some() {
             hook.push(ResultForms::mode_parameter());
             let declared = ResultForms::view(ResultForm::Whole);
@@ -769,7 +790,7 @@ impl Emitter<'_> {
         // the node is read from the scheduler, or for an alarm from the
         // inputs (`scheduling`).
         let Some(made) = self.capabilities(
-            body,
+            (body, &local_names),
             &injected,
             &all,
             Hook::When,
@@ -788,6 +809,7 @@ impl Emitter<'_> {
         written.push_str(&self.designation_prologue(
             &designated,
             body,
+            &local_names,
             &inputs,
             &active,
             context.timer.is_some(),
@@ -799,7 +821,7 @@ impl Emitter<'_> {
                 wakes.push(super::scheduling::TIMER_WOKE.to_string());
             }
             for &local in &inputs {
-                let name = names::local(&body.locals, local);
+                let name = local_names.local(&body.locals, local);
                 wakes.push(format!(
                     "(::{library}::fn_is_active({name}) && ::{library}::ticked({name}))"
                 ));
@@ -878,7 +900,7 @@ impl Emitter<'_> {
                 hook.push(output.clone());
             }
             let mut written = if stop.is_some() {
-                prologue(body, &states)
+                prologue(body, &local_names, &states)
             } else {
                 String::new()
             };
@@ -889,7 +911,7 @@ impl Emitter<'_> {
                 ));
             }
             let Some(made) = self.capabilities(
-                body,
+                (body, &local_names),
                 &injected,
                 statements,
                 Hook::Stop,
@@ -911,7 +933,7 @@ impl Emitter<'_> {
                 }
             }
             context.kind = Kind::Hook(Hook::Stop);
-            let mut scope = Scope::cold(program, body);
+            let mut scope = Scope::with_names(program, body, local_names.clone());
             self.in_context(&mut context, |emitter| {
                 emitter.statements(&mut scope, statements, 2, &mut written);
             });
@@ -969,12 +991,13 @@ impl Emitter<'_> {
         &mut self,
         signature: &Signature,
         body: &Body,
+        local_names: &names::LocalNames,
         active: &[usize],
         valid: &[usize],
     ) -> Option<Vec<String>> {
         let mut written = Vec::new();
         for (local, parameter) in signature.parameters.iter().enumerate() {
-            let name = names::local(&body.locals, local);
+            let name = local_names.local(&body.locals, local);
             let label = names::string(&parameter.name);
             if parameter.constant {
                 let ty = self.written_type(&parameter.ty, parameter.at)?;
@@ -999,7 +1022,7 @@ impl Emitter<'_> {
     /// Runs `write` with `context` as the emitter's, and the emitter's
     /// own again after it.
     pub(super) fn in_context(&mut self, context: &mut Context, write: impl FnOnce(&mut Self)) {
-        let placeholder = Context::new(context.kind, 0);
+        let placeholder = Context::new(context.kind, 0, names::LocalNames::default());
         let outer = self
             .temporal
             .replace(std::mem::replace(context, placeholder));
@@ -1017,7 +1040,7 @@ impl Emitter<'_> {
     /// is reported.
     pub(super) fn capabilities(
         &mut self,
-        body: &Body,
+        (body, local_names): (&Body, &names::LocalNames),
         injected: &[usize],
         statements: &[Stmt],
         hook: Hook,
@@ -1038,7 +1061,7 @@ impl Emitter<'_> {
             parameters.push(format!("{view} {parameter}"));
             written.push_str(&format!(
                 "{INDENT}{INDENT}[[maybe_unused]] const {made} {}{{{parameter}{}}};\n",
-                names::local(&body.locals, local),
+                local_names.local(&body.locals, local),
                 super::scheduling::made_in(name, hook, dated, parameters)
             ));
         }
@@ -1065,8 +1088,11 @@ impl Emitter<'_> {
         let mut guards: Vec<String> = Vec::new();
         // TIME-3: in a node with a scheduler or an alarm, what woke the
         // node decides which handlers it runs (`scheduling`).
-        guards.extend(super::scheduling::wake_guard(context.timer, handler));
-        let mut scope = Scope::cold(self.program, body);
+        guards.extend(super::scheduling::wake_guard(
+            context.timer.map(|(timer, _)| timer),
+            handler,
+        ));
+        let mut scope = Scope::with_names(self.program, body, context.local_names.clone());
         let mut written = String::new();
         let mut broken = false;
         self.in_context(context, |emitter| {
@@ -1253,8 +1279,9 @@ impl Emitter<'_> {
         // A node's `const` parameters are its `hgraph::Scalar`s; a graph's
         // `compose` takes each as a value function takes it.
         let node = wired.starts_with("::hgraph::wire<");
+        let local_names = names::LocalNames::of(&body.locals);
         for (local, parameter) in signature.parameters.iter().enumerate() {
-            let name = names::local(&body.locals, local);
+            let name = local_names.local(&body.locals, local);
             if parameter.constant {
                 let ty = self.written_type(&parameter.ty, parameter.at)?;
                 let taken = super::values::parameter_type(program, &parameter.ty, false, &ty);
@@ -1277,12 +1304,12 @@ impl Emitter<'_> {
         }
         // FN-16: each input a `ref` result designates is given again, to
         // the input the node follows its re-binding through.
-        for port in self.designated_ports(signature, body) {
+        for port in self.designated_ports(signature, body, &local_names) {
             wired_arguments.push((None, port.clone()));
             given.push(port);
         }
         for &local in watched {
-            let port = names::local(&body.locals, local);
+            let port = local_names.local(&body.locals, local);
             wired_arguments.push((None, port.clone()));
             given.push(port);
         }
@@ -1501,7 +1528,11 @@ pub(super) fn unique(
 }
 
 /// A hook's access to its persistent state and the names of its HGL fields.
-fn prologue(body: &Body, states: &[(usize, Option<&Expr>)]) -> String {
+fn prologue(
+    body: &Body,
+    local_names: &names::LocalNames,
+    states: &[(usize, Option<&Expr>)],
+) -> String {
     let indent = INDENT.repeat(2);
     let mut text = String::new();
     if !states.is_empty() {
@@ -1509,7 +1540,7 @@ fn prologue(body: &Body, states: &[(usize, Option<&Expr>)]) -> String {
             "{indent}state_type_& {KEPT} = {STATE}.modify();\n"
         ));
         for (local, _) in states {
-            let name = names::local(&body.locals, *local);
+            let name = local_names.local(&body.locals, *local);
             text.push_str(&format!(
                 "{indent}[[maybe_unused]] auto& {name} = {KEPT}.{name};\n"
             ));

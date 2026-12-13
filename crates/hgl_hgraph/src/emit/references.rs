@@ -475,6 +475,7 @@ impl Emitter<'_> {
         &self,
         designated: &Designations,
         body: &Body,
+        local_names: &names::LocalNames,
         inputs: &[usize],
         active: &[usize],
         has_timer: bool,
@@ -535,7 +536,7 @@ impl Emitter<'_> {
             .iter()
             .filter(|local| changes || active.contains(local))
             .map(|&local| {
-                let input = names::local(&body.locals, local);
+                let input = local_names.local(&body.locals, local);
                 if changes {
                     format!("(({input}.modified() || {input}.invalidated()) && {input}.active())")
                 } else {
@@ -562,11 +563,16 @@ impl Emitter<'_> {
     /// input it follows, named as the wiring function's parameter is, and
     /// each position it follows, that position's connection (TIME-9: "a
     /// child of one, `parts[1]`").
-    pub(super) fn designated_ports(&self, signature: &Signature, body: &Body) -> Vec<String> {
+    pub(super) fn designated_ports(
+        &self,
+        signature: &Signature,
+        body: &Body,
+        local_names: &names::LocalNames,
+    ) -> Vec<String> {
         followed(signature, body)
             .into_iter()
             .map(|place| {
-                let port = names::local(&body.locals, place.local);
+                let port = local_names.local(&body.locals, place.local);
                 match &place.projection {
                     Projection::Whole | Projection::Key | Projection::Element => port,
                     Projection::Position(position) => {
@@ -704,7 +710,7 @@ impl Emitter<'_> {
                     if !following.is_empty() {
                         text.push_str(&format!("{indent}{DESIGNATES} = -1;\n"));
                     }
-                    text.push_str(&published(&names::local(&body.locals, local)));
+                    text.push_str(&published(&scope.local(local)));
                     return Some(text);
                 }
                 // FN-16: "Returning an ordinary input ... designates the

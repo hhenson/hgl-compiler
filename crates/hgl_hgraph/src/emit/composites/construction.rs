@@ -503,7 +503,7 @@ impl Emitter<'_> {
         match &place.kind {
             ExprKind::Local(local) => {
                 scope.read = true;
-                Some((String::new(), names::local(&scope.body.locals, *local)))
+                Some((String::new(), scope.local(*local)))
             }
             ExprKind::Field { base, member } => {
                 let (steps, written) = self.held_place(scope, base)?;

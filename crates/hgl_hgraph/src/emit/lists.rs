@@ -176,7 +176,7 @@ impl Emitter<'_> {
             |(_, element)| format!("::std::vector<{element}>"),
         );
         let items = names::temporary("comprehension_items", self.temporary());
-        let name = names::local(&scope.body.locals, binding);
+        let name = scope.local(binding);
         let saved = std::mem::take(&mut scope.before);
         scope.conditional += 1;
         let header = if let ExprKind::Range { lower, upper } = &sequence.kind {
@@ -242,7 +242,7 @@ impl Emitter<'_> {
                 }
             },
         };
-        let name = names::local(&scope.body.locals, binding);
+        let name = scope.local(binding);
         let children = names::temporary("comprehension_children", self.temporary());
         let cursor = names::temporary("comprehension_position", self.temporary());
         let saved = std::mem::take(&mut scope.before);

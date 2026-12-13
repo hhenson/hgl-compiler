@@ -5951,3 +5951,124 @@ fn composite_atomic_field_constructors_emit_and_recursive_layouts_stay_reported(
         ]
     );
 }
+
+/// TIME-9, UNIT-10, UNIT-12 (#1506): a state initializer before `inject scheduler`
+/// or `inject alarm` may bind a branch-local of the same name. Both the capability
+/// declaration and the `woken` check in `eval` use that injected local's identity,
+/// including for an alarm node with designation followers.
+#[test]
+fn injected_timer_after_same_name_state_local_matches_woken_check() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn scheduled_after_state_local(trigger: i64, const flag: bool) -> i64 {\n",
+                "    state seed: i64 = if flag {\n",
+                "        let scheduler = 10\n",
+                "        scheduler\n",
+                "    } else { 0 }\n",
+                "    inject scheduler\n",
+                "    when modified(trigger) {\n",
+                "        schedule(scheduler, 1s, \"ping\")\n",
+                "    }\n",
+                "    when scheduled() {\n",
+                "        return seed + 1\n",
+                "    }\n",
+                "}\n",
+                "fn alarm_ref_after_state_local(a: i64, b: i64, const flag: bool) -> ref i64 {\n",
+                "    state seed: i64 = if flag {\n",
+                "        let alarm = 1\n",
+                "        alarm\n",
+                "    } else { 0 }\n",
+                "    inject alarm\n",
+                "    when modified(a) {\n",
+                "        schedule(alarm, 1s)\n",
+                "        return a\n",
+                "    }\n",
+                "    when scheduled() {\n",
+                "        if seed > 0 { return b }\n",
+                "        return a\n",
+                "    }\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        !unit.contains("scheduler_hgl.is_scheduled_now()"),
+        "expected suffixed scheduler wake check:\n{unit}"
+    );
+    assert!(
+        unit.contains("const ::hglrt::Scheduler scheduler_hgl_l")
+            && unit.contains(".is_scheduled_now();"),
+        "expected matching suffixed scheduler declaration and wake check:\n{unit}"
+    );
+    assert!(
+        !unit.contains("alarm_hgl.was_due()"),
+        "expected suffixed alarm wake check:\n{unit}"
+    );
+    assert!(
+        unit.contains("const ::hglrt::Alarm alarm_hgl_l") && unit.contains(".was_due() &&"),
+        "expected matching suffixed alarm declaration and wake check:\n{unit}"
+    );
+}
+
+/// FN-14, FN-17, UNIT-10, UNIT-12 (#1506): an anonymous value helper that
+/// inherits a caller capture sharing a spelling with a branch-local inside its
+/// body declares its parameter using the body's local identity.
+#[test]
+fn anonymous_value_helper_parameters_match_disambiguated_captures() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+                "const fn through_lambda(f: const fn(i64) -> i64, input: i64) -> i64 =>\n",
+                "    apply(fn(n) => if n < 0 {\n",
+                "        let increment_by = 1\n",
+                "        n + increment_by\n",
+                "    } else {\n",
+                "        f(n)\n",
+                "    }, input)\n",
+                "const fn transitive_capture(input: i64) -> i64 {\n",
+                "    let increment_by = input + 1\n",
+                "    return through_lambda(fn(n) => n + increment_by, input)\n",
+                "}\n",
+                "test check_capture {\n",
+                "    assert transitive_capture(4) == 9\n",
+                "    assert transitive_capture(-3) == -2\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains(
+            "::hgraph::Int anonymous_00_([[maybe_unused]] ::hgraph::Int n_hgl, [[maybe_unused]] ::hgraph::Int increment_by_hgl_l1_)"
+        ),
+        "expected disambiguated capture parameter declaration on wrapper helper:\n{unit}"
+    );
+    assert!(
+        unit.contains("[[maybe_unused]] const ::hgraph::Int increment_by_hgl_l2_ = 1;")
+            && unit.contains("return anonymous_01_(n_hgl, increment_by_hgl_l1_);"),
+        "expected branch local and forwarded capture to keep distinct identities:\n{unit}"
+    );
+}

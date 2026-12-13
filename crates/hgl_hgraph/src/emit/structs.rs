@@ -530,7 +530,7 @@ impl Family for Structs {
                     return None;
                 }
                 let declared = declared.ty.clone();
-                let view = names::local(&scope.body.locals, *local);
+                let view = scope.local(*local);
                 scope.read = true;
                 scope.acted = true;
                 Some(emitter.temporal_read(&declared, &view, value.at))

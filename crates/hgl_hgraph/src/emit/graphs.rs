@@ -121,7 +121,8 @@ impl Emitter<'_> {
                 }
             };
         let body = expanded.as_ref();
-        let mut context = Context::new(Kind::Graph, body.locals.len());
+        let local_names = names::LocalNames::of(&body.locals);
+        let mut context = Context::new(Kind::Graph, body.locals.len(), local_names.clone());
         for (local, declared) in body.locals.iter().enumerate() {
             let temporal_parameter = signature
                 .parameters
@@ -134,7 +135,7 @@ impl Emitter<'_> {
         context.result = signature.result.clone();
         let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
         for (local, parameter) in signature.parameters.iter().enumerate() {
-            let name = names::local(&body.locals, local);
+            let name = local_names.local(&body.locals, local);
             if parameter.constant {
                 let ty = self.written_type(&parameter.ty, parameter.at)?;
                 let taken = super::values::parameter_type(program, &parameter.ty, false, &ty);
@@ -151,7 +152,7 @@ impl Emitter<'_> {
             }
             None => "void".to_string(),
         };
-        let mut scope = Scope::cold(program, body);
+        let mut scope = Scope::with_names(program, body, local_names);
         let mut statements = String::new();
         self.in_context(&mut context, |emitter| {
             emitter.statements(&mut scope, &body.statements, 2, &mut statements);
@@ -666,11 +667,7 @@ impl Family for Graphs {
                     emitter.unsupported(declared.at, "a `var` connection");
                     return true;
                 }
-                let (ty, at, name) = (
-                    declared.ty.clone(),
-                    declared.at,
-                    names::local(&scope.body.locals, *local),
-                );
+                let (ty, at, name) = (declared.ty.clone(), declared.at, scope.local(*local));
                 let port = emitter.connection(scope, value, &ty);
                 if let Some(schema) = emitter.temporal_schema(&ty, at) {
                     text.push_str(&format!(
@@ -751,7 +748,7 @@ impl Family for Graphs {
     ) -> Option<String> {
         match &value.kind {
             ExprKind::Local(local) if emitter.role(*local) == Role::Connection => {
-                Some(names::local(&scope.body.locals, *local))
+                Some(scope.local(*local))
             }
             ExprKind::Block {
                 statements,

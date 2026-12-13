@@ -408,7 +408,7 @@ impl Emitter<'_> {
                 // A hidden FN-14 capture passes the selector itself,
                 // without checking its position or reading its payload (ERR-14).
                 let value = match argument.value.kind {
-                    ExprKind::Local(local) => Some(names::local(&scope.body.locals, local)),
+                    ExprKind::Local(local) => Some(scope.local(local)),
                     ExprKind::EndpointOf(local) => self.view(&scope.body.locals, local),
                     _ => None,
                 };

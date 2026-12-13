@@ -736,7 +736,7 @@ impl Emitter<'_> {
             locals,
             statements: vec![statement],
         };
-        let mut context = Context::new(Kind::Lifted, roles.len());
+        let mut context = Context::new(Kind::Lifted, roles.len(), names::LocalNames::default());
         context.roles = roles;
         context.result = result.cloned();
         let mut lifted_scope = Scope::cold(program, &body);
@@ -1067,9 +1067,7 @@ impl Emitter<'_> {
     /// or a local bound to one: the port of the boundary's field.
     fn captured(&mut self, scope: &mut Scope, capture: &Expr, error: bool) -> String {
         let boundary = match &capture.kind {
-            ExprKind::Local(local) if self.role(*local) == Role::Connection => {
-                names::local(&scope.body.locals, *local)
-            }
+            ExprKind::Local(local) if self.role(*local) == Role::Connection => scope.local(*local),
             ExprKind::Capture(call) => self.capture(scope, capture, call),
             _ => return self.missing(capture.at, "a read of a capture"),
         };
@@ -1191,7 +1189,7 @@ impl Family for Lifting {
             return false;
         }
         let indent = INDENT.repeat(depth);
-        let name = names::local(&scope.body.locals, *local);
+        let name = scope.local(*local);
         let boundary = emitter.capture(scope, value, call);
         text.push_str(&format!(
             "{indent}[[maybe_unused]] const auto {name} = {boundary};\n"

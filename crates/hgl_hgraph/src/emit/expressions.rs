@@ -72,7 +72,7 @@ impl Emitter<'_> {
             ExprKind::Literal(literal) => self.literal(literal, &value.ty, value.at),
             ExprKind::Local(local) => {
                 let declared = &scope.body.locals[*local];
-                let name = names::local(&scope.body.locals, *local);
+                let name = scope.local(*local);
                 // ERR-12: a binding a test has proved is not null is read
                 // as its payload's type there.
                 match &declared.ty {
@@ -170,13 +170,9 @@ impl Emitter<'_> {
                     // A node's `const` parameter is its `hgraph::Scalar`,
                     // whose value is the optional (`configuration`).
                     let name = if self.role(local) == super::nodes::Role::Config {
-                        super::configuration::read(
-                            self.program,
-                            &declared.ty,
-                            &names::local(&scope.body.locals, local),
-                        )
+                        super::configuration::read(self.program, &declared.ty, &scope.local(local))
                     } else {
-                        names::local(&scope.body.locals, local)
+                        scope.local(local)
                     };
                     return if equal {
                         format!("(!{name}.has_value())")
@@ -534,7 +530,7 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let form = self.input_reader(local)?.clone();
         let underlying = super::lifting::reader_operand(&form);
-        let name = names::local(&scope.body.locals, local);
+        let name = scope.local(local);
         let value = self.temporal_read(&underlying.ty, &name, at);
         let value = self.apply_reader_chain(&form, &value);
         Some(match &form.ty {

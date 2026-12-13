@@ -40,7 +40,7 @@ use hgl_lower::nodes::{Handler, Timer};
 
 use super::Emitter;
 use super::forms::Family;
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::{Context, Kind, Role, uses};
 use super::statements::Scope;
 use super::values::INDENT;
@@ -244,7 +244,7 @@ impl Family for Scheduling {
                         format!(
                             "::{}::fn_modified({})",
                             runtime::NAMESPACE,
-                            names::local(&scope.body.locals, local)
+                            scope.local(local)
                         )
                     })
                     .collect();
@@ -260,10 +260,7 @@ impl Family for Scheduling {
                     && scope.body.locals[*local].kind == LocalKind::Inject =>
             {
                 scope.read = true;
-                Some(format!(
-                    "{SLOT}.{}.get()",
-                    names::local(&scope.body.locals, *local)
-                ))
+                Some(format!("{SLOT}.{}.get()", scope.local(*local)))
             }
             _ => None,
         }
@@ -324,13 +321,13 @@ pub(super) fn woken(
     inputs: &[usize],
     follows_designations: bool,
 ) -> String {
-    let Some(timer) = context.timer else {
+    let Some((timer, timer_local)) = context.timer else {
         return String::new();
     };
     let library = runtime::NAMESPACE;
     let views: Vec<String> = inputs
         .iter()
-        .map(|&local| names::local(&body.locals, local))
+        .map(|&local| context.local_names.local(&body.locals, local))
         .collect();
     // TIME-3: "Passivating an input removes it as a wake source": where
     // the node passivates one, an input woke it where it ticked and is
@@ -363,12 +360,13 @@ pub(super) fn woken(
         [] => "false".to_string(),
         _ => woke.join(" || "),
     };
+    let timer_name = context.local_names.local(&body.locals, timer_local);
     let timer_woke = match timer {
         // CAP-4: "`is_scheduled_now` is whether a wake asked of the
         // scheduler is due in the current evaluation, whether or not an
         // input has ticked in it". The library's scheduler, made above,
         // keeps that a wake was due.
-        Timer::Scheduler => format!("{}.is_scheduled_now()", identifier("scheduler")),
+        Timer::Scheduler => format!("{timer_name}.is_scheduled_now()"),
         // TIME-9: "In a node that injects `alarm` it holds where the node
         // is evaluated and no temporal input has ticked."
         Timer::Alarm => {
@@ -380,7 +378,7 @@ pub(super) fn woken(
             // Where one exists, a wake without an input tick could be
             // the follower alone, so require a due alarm for the handler.
             if follows_designations {
-                format!("{}.was_due() && {no_input}", identifier("alarm"))
+                format!("{timer_name}.was_due() && {no_input}")
             } else {
                 no_input
             }
@@ -455,7 +453,12 @@ impl Emitter<'_> {
     /// `cache`, a `state`, a `start`, or a `stop` has its declarations,
     /// then `start`, then one block that holds every `yield`, then
     /// `stop`". `None` where one is not written yet, which is reported.
-    pub(super) fn source_hooks(&mut self, signature: &Signature, body: &Body) -> Option<Hooked> {
+    pub(super) fn source_hooks(
+        &mut self,
+        signature: &Signature,
+        body: &Body,
+        local_names: &names::LocalNames,
+    ) -> Option<Hooked> {
         let mut states: Vec<(usize, Option<&Expr>)> = Vec::new();
         let mut injected: Vec<usize> = Vec::new();
         let mut start: Option<&[Stmt]> = None;
@@ -518,7 +521,7 @@ impl Emitter<'_> {
         for (local, _) in &states {
             let declared = &body.locals[*local];
             let ty = self.written_type(&declared.ty, declared.at)?;
-            let name = names::local(&body.locals, *local);
+            let name = local_names.local(&body.locals, *local);
             members.push_str(&format!("{two}{ty} {name}{{}};\n"));
             bound.push_str(&format!(
                 "{two}[[maybe_unused]] auto& {name} = {SLOT}.{name};\n"
@@ -532,7 +535,7 @@ impl Emitter<'_> {
         for &local in &lent {
             let name = &body.locals[local].name;
             let (view, made) = super::endpoints::capability(name)?;
-            let member = names::local(&body.locals, local);
+            let member = local_names.local(&body.locals, local);
             members.push_str(&format!("{two}::{library}::Lent<{made}> {member}{{}};\n"));
             let parameter = names::temporary("capability", local);
             eval_parameters.push(format!("{view} {parameter}"));
@@ -571,7 +574,7 @@ impl Emitter<'_> {
         let mut reached = first.clone();
         reached.extend(started.iter().cloned());
         let made = self.capabilities(
-            body,
+            (body, local_names),
             &injected,
             &reached,
             Hook::Start,
@@ -581,11 +584,15 @@ impl Emitter<'_> {
         let mut start_before =
             format!("{two}kept_.{SLOT} = ::std::make_unique<slot_type_>();\n{kept_bound}{made}");
         let mut start_after = String::new();
-        let mut context = Context::new(Kind::Hook(Hook::Start), body.locals.len());
+        let mut context = Context::new(
+            Kind::Hook(Hook::Start),
+            body.locals.len(),
+            local_names.clone(),
+        );
         for role in context.roles.iter_mut().take(signature.parameters.len()) {
             *role = Role::Config;
         }
-        let mut scope = Scope::cold(program, body);
+        let mut scope = Scope::with_names(program, body, local_names.clone());
         self.in_context(&mut context, |emitter| {
             for assigned in first.drain(..) {
                 emitter.statement(&mut scope, &assigned, 2, &mut start_before);
@@ -597,9 +604,9 @@ impl Emitter<'_> {
         let mut stop_parameters = Vec::new();
         let mut stop_after = String::new();
         if let Some(statements) = stop {
-            stop_parameters.extend(self.hook_configs(signature, body)?);
+            stop_parameters.extend(self.hook_configs(signature, body, local_names)?);
             let made = self.capabilities(
-                body,
+                (body, local_names),
                 &injected,
                 statements,
                 Hook::Stop,
@@ -609,7 +616,7 @@ impl Emitter<'_> {
             stop_after.push_str(&kept_bound);
             stop_after.push_str(&made);
             context.kind = Kind::Hook(Hook::Stop);
-            let mut scope = Scope::cold(program, body);
+            let mut scope = Scope::with_names(program, body, local_names.clone());
             self.in_context(&mut context, |emitter| {
                 emitter.statements(&mut scope, statements, 2, &mut stop_after);
             });
@@ -635,7 +642,12 @@ impl Emitter<'_> {
     /// a hook of its node is given them, each an `hgraph::Scalar`, which
     /// the hook reads as `configuration` holds it (`Role::Config`). `None` where a type
     /// is not written yet, which is reported.
-    fn hook_configs(&mut self, signature: &Signature, body: &Body) -> Option<Vec<String>> {
+    fn hook_configs(
+        &mut self,
+        signature: &Signature,
+        body: &Body,
+        local_names: &names::LocalNames,
+    ) -> Option<Vec<String>> {
         let mut configs = Vec::new();
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let ty = self.written_type(&parameter.ty, parameter.at)?;
@@ -644,7 +656,7 @@ impl Emitter<'_> {
             configs.push(format!(
                 "[[maybe_unused]] ::hgraph::Scalar<{}, {held}> {}",
                 names::string(&parameter.name),
-                names::local(&body.locals, local)
+                local_names.local(&body.locals, local)
             ));
         }
         Some(configs)
