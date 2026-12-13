@@ -2876,7 +2876,14 @@ fn default_arguments(
         let Detail::Struct(parent) = program.modules[next.0].details.get(next.1)? else {
             return None;
         };
-        applied = parent_arguments(program, current, read, index, parent, arguments, &applied)?;
+        applied = parent_arguments(
+            program,
+            (current, read),
+            index,
+            (next, parent),
+            arguments,
+            &applied,
+        )?;
         current = next;
         if current == (default.module, default.declaration) {
             return Some(applied);
@@ -2901,10 +2908,9 @@ fn default_arguments(
 /// substitutions, before deciding if two paths supply the same default.
 fn parent_arguments(
     program: &Program,
-    current: Id,
-    read: &StructType,
+    (current, read): (Id, &StructType),
     index: usize,
-    parent: &StructType,
+    (target, parent): (Id, &StructType),
     arguments: &[Argument],
     applied: &[Argument],
 ) -> Option<Vec<Argument>> {
@@ -2929,33 +2935,55 @@ fn parent_arguments(
         .filter(|(slot, _)| matches!(slot, Slot::Base(_)))
         .filter_map(|(_, base)| written_type(body, Some(*base)))
         .nth(index)?;
-    let Term::Apply { inputs, .. } = body.term(base.term) else {
-        // A bare parent name can supply defaults without written inputs.
-        return Some(placed);
+    // GEN-2: a parent application either supplies all its arguments
+    // in the child or takes all its defaults from the parent.
+    let (file, owner, entries, supplied) = match body.term(base.term) {
+        Term::Apply { inputs, .. } => (
+            module.files[declared.file].file,
+            owner,
+            inputs
+                .iter()
+                .filter(|input| input.role == Role::Generic)
+                .map(|input| input.value)
+                .collect(),
+            Some((read, map.as_slice())),
+        ),
+        Term::Ref(_) => {
+            let (file, owner, defaults) =
+                crate::read::bare_struct_generic_defaults(program, target.0, target.1)?;
+            (file, owner, defaults, None)
+        }
+        _ => return Some(placed),
     };
-    let scope = Scope {
-        program,
-        file: module.files[declared.file].file,
-        parameter: &|at| value_parameter(read, at),
-        arguments: &map,
-        type_packs: &[],
-        constants: &Constants::for_default_comparison(),
-    };
-    let entries = inputs.iter().filter(|input| input.role == Role::Generic);
+    let constants = Constants::for_default_comparison();
     for (index, (generic, input)) in parent.generics.iter().zip(entries).enumerate() {
-        if let GenericKind::Value(ty) = &generic.kind {
-            // GEN-8: a value parameter's type can refer to another
-            // parameter of this parent. Contextualize its literals first.
-            let expected = program.specialize_type(ty, &fixed_arguments(parent, &placed));
-            if let Some(Argument::Constant(given)) = placed.get_mut(index)
-                && let Ok(expression) =
-                    crate::constant::typed((owner, input.value), Some(&expected), &scope)
-            {
-                if !within_default_weight(&expression.value) {
-                    return None;
-                }
-                given.value = expression.value;
+        let GenericKind::Value(ty) = &generic.kind else {
+            continue;
+        };
+        let bound = fixed_arguments(parent, &placed);
+        // GEN-8: contextualize literals using the applied parameter type.
+        let expected = program.specialize_type(ty, &bound);
+        // GEN-2, UNIT-9: mirror defaults_of for a bare parent. Only
+        // earlier entries hold expressions read before folding.
+        let (parameters, bindings) = match supplied {
+            Some(child) => child,
+            None => (parent, bound.get(..index)?),
+        };
+        let scope = Scope {
+            program,
+            file,
+            parameter: &|at| value_parameter(parameters, at),
+            arguments: bindings,
+            type_packs: &[],
+            constants: &constants,
+        };
+        if let Ok(expression) = crate::constant::typed((owner, input), Some(&expected), &scope)
+            && let Some(Argument::Constant(given)) = placed.get_mut(index)
+        {
+            if !within_default_weight(&expression.value) {
+                return None;
             }
+            given.value = expression.value;
         }
     }
     Some(placed)

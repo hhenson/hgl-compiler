@@ -96,6 +96,7 @@ analyser: partial
 - A field's type must agree on every parent, those without defaults included; a differing type or optionality keeps `field.conflict` (TYPE-4) and gets no `field.default_conflict`. A window's default is compared as its arrival and an atomic's as its payload (TYPE-9, TYPE-11).
 - Blocks are compared recursively, control flow, lambda bodies and captures included; a null read and a delta constructor are compared by the expression inside.
 - The comparison follows the parent supplying the effective default through overrides, substitutes parent arguments with their nested operations intact, and retains unary minus even for contextual numeric literals (LEX-7). Only the bindings a lambda uses affect its default. A nullable window admits both ordinary arrivals and deltas publishing null (TYPE-11).
+- A bare parent supplies its generic defaults in the declaring scope (GEN-2). Earlier parameters retain their bound expressions when used by later defaults.
 - GEN-2 fixes the arguments before a pack regardless of its length. Fields whose type depends on the pack, unread expression forms and parent arguments exceeding the substitution bound remain unchecked.
 
 ## UNIT-10

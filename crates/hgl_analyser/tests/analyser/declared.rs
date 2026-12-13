@@ -1937,3 +1937,64 @@ fn inherited_symbolic_defaults_preserve_nested_arithmetic() {
         checked.report
     );
 }
+
+/// UNIT-9, GEN-2: a bare parent supplies its default expression before folding.
+#[test]
+fn implicit_parent_arguments_preserve_the_written_operations() {
+    let checked = module(concat!(
+        "abstract struct A<const X: i64 = 1 + 1> { x: i64 = X }\n",
+        "abstract struct B<const Y: i64> { x: i64 = Y }\n",
+        "struct Same : A, B<1 + 1> {}\n",
+        "struct Explicit : A<1 + 1>, B<1 + 1> {}\n",
+        "struct Different : A, B<2> {}\n",
+        "abstract struct Implicit : A {}\n",
+        "abstract struct Folded : A<2> {}\n",
+        "struct Diamond : Implicit, Folded {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:9:8 local:type/field.default_conflict UNIT-9",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2, UNIT-9, UNIT-10: omitted arguments bind in the parent's file
+/// and substitute earlier parameters with their unmodified expressions.
+#[test]
+fn implicit_parent_arguments_use_the_declaring_scope() {
+    let checked = check(&[
+        (
+            "lib.hgl",
+            concat!(
+                "module lib\n",
+                "export const STEP: i64 = 1\n",
+                "export abstract struct A<const N: i64 = STEP + 1, const X: i64 = N * 2> { x: i64 = X }\n",
+            ),
+        ),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use lib as dep\n",
+                "const STEP: i64 = 1\n",
+                "abstract struct B<const Y: i64> { x: i64 = Y }\n",
+                "struct Same : dep::A, B<(dep::STEP + 1) * 2> {}\n",
+                "struct Different : dep::A, B<(STEP + 1) * 2> {}\n",
+                "struct Folded : dep::A, B<2 * 2> {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:7:8 local:type/field.default_conflict UNIT-9",
+        ],
+        "{}",
+        checked.report
+    );
+}
