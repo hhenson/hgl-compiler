@@ -84,7 +84,7 @@ fn nested_calls_and_selections_share_one_temp_space() {
     };
     assert!(matches!(
         echo.inputs[0].from,
-        Operand::Temp { name: Temp(0) }
+        Ok(Operand::Temp { name: Temp(0) })
     ));
     assert_eq!(
         call.inputs
@@ -101,13 +101,52 @@ fn nested_calls_and_selections_share_one_temp_space() {
         ]
     );
     for (input, expected) in call.inputs.iter().zip([2, 1, 3, 4]) {
-        assert!(matches!(input.from, Operand::Temp { name } if name == Temp(expected)));
+        assert!(matches!(input.from, Ok(Operand::Temp { name }) if name == Temp(expected)));
     }
-    assert!(matches!(call.inputs[4].from, Operand::Null {}));
+    assert!(matches!(call.inputs[4].from, Ok(Operand::Null {})));
     assert!(matches!(
         call.inputs[5].from,
-        Operand::Default { parameter: 5, .. }
+        Ok(Operand::Default { parameter: 5, .. })
     ));
+}
+
+/// EXPR-2, CTRL-14: a write on just one path does not make an unbound
+/// connection available for the next argument's children to capture.
+#[test]
+fn a_partial_first_binding_stays_in_its_arm() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn pair(a: i64, b: i64) -> i64 => a + b
+fn choose(flag: bool, n: i64, k: i64) -> i64 {
+    var x: i64
+    let y = pair(if flag { x = n
+        n } else { k }, if flag { x = n
+        n } else { x = k
+        k })
+    return x + y
+}
+",
+    )]);
+    let at = At::new(&program, "choose", 1);
+    let statement = &at.body.statements[1];
+    let Some(Statement::Steps(steps)) =
+        wire::statement(&at.site(false, true), statement, false).unwrap()
+    else {
+        panic!("expected a graph call")
+    };
+    let [
+        Step::Selection(first),
+        Step::Selection(second),
+        Step::Wire(_),
+    ] = steps.as_slice()
+    else {
+        panic!("expected both arguments before the call")
+    };
+    let x = at.local("x");
+    assert!(!first.gives.contains(&Output::Var(x)));
+    assert!(!second.captures.inputs.contains(&x));
+    assert!(second.gives.contains(&Output::Var(x)));
 }
 
 fn last(at: &At, index: usize) -> Wire {
@@ -181,8 +220,14 @@ fn held_inputs_are_named_without_rewiring() {
     else {
         panic!("call")
     };
-    assert!(matches!(call.inputs[0].from, Operand::Input { index: 1 }));
-    assert!(matches!(call.inputs[5].from, Operand::Input { index: 2 }));
+    assert!(matches!(
+        call.inputs[0].from,
+        Ok(Operand::Input { index: 1 })
+    ));
+    assert!(matches!(
+        call.inputs[5].from,
+        Ok(Operand::Input { index: 2 })
+    ));
 }
 
 /// EXPR-2, FN-7: an argument block forces sequencing. Only a call

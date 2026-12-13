@@ -255,16 +255,16 @@ impl Emitter<'_> {
                     .operand(self, scope, &run.result, form)
                     .unwrap_or_else(|| "0".into())
             }
-            Err(error) => self.unwritten_wire(error),
+            Err(error) => self.unwritten_wire(&error),
         }
     }
 
-    fn unwritten_wire(&mut self, error: wire::Unwritten) -> String {
-        if let Some(instance) = error.instance {
+    fn unwritten_wire(&mut self, error: &wire::Unwritten) -> String {
+        if let Some(instance) = &error.instance {
             return self.missing_instance(error.at, &instance.0, &instance.1, error.reason.text);
         }
-        if let Some(parameter) = error.parameter {
-            return self.missing_reason(error.at, reasons::with(error.reason, &[&parameter]));
+        if let Some(parameter) = &error.parameter {
+            return self.missing_reason(error.at, reasons::with(error.reason, &[parameter]));
         }
         self.missing_reason(error.at, error.reason)
     }
@@ -505,11 +505,14 @@ impl<'a> Printer<'a> {
         let order = call.evaluation_order();
         let mut written = vec![String::new(); call.inputs.len()];
         for &(index, input) in &order {
-            // A refused producer has reported its own location. Keep visiting
-            // later arguments so each independent refusal is reported.
-            let mut text = self
-                .operand(emitter, scope, &input.from, ResultForm::Whole)
-                .unwrap_or_else(|| "0".into());
+            // Report lowering and printing refusals in the same walk, so
+            // neither kind suppresses diagnostics from later arguments.
+            let mut text = match &input.from {
+                Ok(from) => self
+                    .operand(emitter, scope, from, ResultForm::Whole)
+                    .unwrap_or_else(|| "0".into()),
+                Err(error) => emitter.unwritten_wire(error),
+            };
             if let Some((list, at)) = &input.entries {
                 let Some(ty) = emitter.named_type(list) else {
                     return Some(
@@ -577,7 +580,7 @@ impl Family for Graphs {
             }
             Ok(Some(Statement::Steps(steps))) => emitter.write_steps(scope, steps, depth, text),
             Err(error) => {
-                emitter.unwritten_wire(error);
+                emitter.unwritten_wire(&error);
             }
         }
         true

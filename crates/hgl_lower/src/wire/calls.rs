@@ -11,6 +11,7 @@ use super::{
 };
 use crate::calls::{DefaultValue, LeftOut, left_out, may_fail, runtime_arguments};
 use crate::reasons;
+use crate::selection::bind_expression;
 
 /// EXPR-2: sequence even one argument that runs statements (EXPR-3).
 #[derive(Default)]
@@ -20,11 +21,14 @@ struct Order {
 }
 
 impl Order {
-    fn include(&mut self, value: &Expr) {
+    fn include(&mut self, value: &Expr) -> bool {
         self.failing += usize::from(may_fail(value));
+        let mut changing = false;
         value.walk(&mut |inner| {
-            self.changing |= matches!(&inner.kind, ExprKind::Block { statements, .. } if !statements.is_empty());
+            changing |= matches!(&inner.kind, ExprKind::Block { statements, .. } if !statements.is_empty());
         });
+        self.changing |= changing;
+        changing
     }
 }
 
@@ -113,28 +117,35 @@ impl Builder<'_, '_> {
                 .ok_or_else(|| Unwritten::new(value.at, &reasons::WIRE_PACK))?;
             let parameter = &parameters[index];
             let signal = matches!(parameter.ty.omission_removed(), Type::Signal);
-            let mut from = if let Some(index) = held.given.iter().position(|&p| p == position) {
-                Operand::Input { index }
+            let given = held.given.iter().position(|&p| p == position);
+            // Keep a refusal on the input so the target can visit siblings
+            // in order and check a native provider before visiting any input.
+            let mut from = if let Some(index) = given {
+                Ok(Operand::Input { index })
             } else if parameter.constant {
-                Operand::Value {
+                Ok(Operand::Value {
                     value: Box::new(value.clone()),
-                }
+                })
             } else if reads.iter().any(|read| read.parameter == index) {
-                self.port(reader_operand(value))?
+                self.port(reader_operand(value))
             } else {
-                self.connection(value, if signal { &value.ty } else { &parameter.ty })?
+                self.connection(value, if signal { &value.ty } else { &parameter.ty })
             };
             // TYPE-12: this also applies to a replay supplied by the harness.
-            if signal {
-                from = self.push(
+            if signal && let Ok(of) = from {
+                from = Ok(self.push(
                     value.at,
                     Wired::View {
-                        of: from,
+                        of,
                         ty: Type::Signal,
                     },
                     &Type::Signal,
                     false,
-                );
+                ));
+            }
+            let changing = order.include(value);
+            if changing && given.is_none() && from.is_ok() {
+                bind_expression(&mut self.bound, value);
             }
             let mut input = Input::new(index, parameter, from, Some(position));
             // TYPE-10: fixed entries taken as an unsized list, including held captures.
@@ -156,7 +167,6 @@ impl Builder<'_, '_> {
                 ));
             }
             inputs[index] = Some(input);
-            order.include(value);
         }
         for (index, parameter) in parameters.iter().enumerate() {
             if matches!(parameter.ty, Type::Function(_)) || inputs[index].is_some() {
@@ -166,11 +176,11 @@ impl Builder<'_, '_> {
             let from = if parameter.constant
                 && let Some(slot) = held.defaults.iter().position(|&p| p == declared)
             {
-                Operand::Input {
+                Ok(Operand::Input {
                     index: held.given.len() + slot,
-                }
+                })
             } else {
-                self.omitted(expr.at, callee, declared, parameter, &mut order)?
+                self.omitted(expr.at, callee, declared, parameter, &mut order)
             };
             inputs[index] = Some(Input::new(index, parameter, from, None));
         }
@@ -239,7 +249,12 @@ impl Builder<'_, '_> {
 }
 
 impl Input {
-    fn new(index: usize, parameter: &Parameter, from: Operand, written: Option<usize>) -> Self {
+    fn new(
+        index: usize,
+        parameter: &Parameter,
+        from: Result<Operand, Unwritten>,
+        written: Option<usize>,
+    ) -> Self {
         Self {
             parameter: index,
             from,

@@ -9,6 +9,8 @@ mod inputs;
 pub use anonymous::{anonymous_arguments, anonymous_signature};
 pub use inputs::{Reading, reader_inner, reader_operand, widened_from};
 
+use std::borrow::Cow;
+
 use crate::calls::{
     KeyedMap, KeyedMapProblem, OrderedReduction, keyed_map_call, ordered_list_reduction,
 };
@@ -160,8 +162,9 @@ impl Call {
 pub struct Input {
     /// Position in the expanded signature.
     pub parameter: usize,
-    /// The connection or ordinary value taken.
-    pub from: Operand,
+    /// The connection or ordinary value taken, or its refusal. The target
+    /// visits this result in written order only if it can wire the callee.
+    pub from: Result<Operand, Unwritten>,
     /// Source position, absent for defaults (EXPR-2).
     pub written: Option<usize>,
     /// The ordinary type to hold for a const parameter (EXPR-2).
@@ -189,7 +192,7 @@ pub enum Statement {
 }
 
 /// A refusal with any detail needed to identify the call.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Unwritten {
     /// Where the failure arose.
     pub at: Location,
@@ -376,6 +379,8 @@ fn hir(expr: &Expr) -> Operand {
 
 struct Builder<'a, 'p> {
     site: &'a Site<'p>,
+    // EXPR-2: a run can bind additional locals between arguments.
+    bound: Cow<'p, [LocalId]>,
     steps: Vec<Step>,
 }
 
@@ -383,6 +388,7 @@ impl<'a, 'p> Builder<'a, 'p> {
     fn new(site: &'a Site<'p>) -> Self {
         Self {
             site,
+            bound: Cow::Borrowed(site.bound),
             steps: Vec::new(),
         }
     }
@@ -458,7 +464,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             }
             _ => {
                 let name = self.next();
-                if let Some(selection) = selection::named_value(site, expr, name) {
+                if let Some(selection) = selection::named_value(site, &self.bound, expr, name) {
                     self.steps.push(Step::Selection(
                         selection.map_err(|e| Unwritten::new(e.at, e.reason))?,
                     ));

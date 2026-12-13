@@ -16,6 +16,7 @@
 //! value that may fail (ERR-5, FN-9). What a target cannot write of it,
 //! a capability a child reads, say, is the target's to report.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use crate::{
@@ -633,12 +634,14 @@ fn statement_block(statements: Vec<Stmt>, at: Location) -> Stmt {
 /// while the condition is false (CTRL-3)". `None` where `value` is no
 /// `if` over a connection.
 pub fn value(site: &Site, value: &Expr) -> Option<Result<Selection, Unwritten>> {
-    named_value(site, value, Temp(0))
+    named_value(site, site.bound, value, Temp(0))
 }
 
-/// A selection within an expression run takes its name from that run.
+/// A selection within an expression run takes its name and current bindings
+/// from that run. Earlier arguments may already have bound locals (EXPR-2).
 pub(crate) fn named_value(
     site: &Site,
+    bound: &[usize],
     value: &Expr,
     name: Temp,
 ) -> Option<Result<Selection, Unwritten>> {
@@ -676,6 +679,7 @@ pub(crate) fn named_value(
     ];
     Some(selection(
         site,
+        bound,
         (condition, Form::If),
         branches,
         Some(Output::Value {
@@ -766,6 +770,7 @@ fn returned(
         .collect();
     selection(
         site,
+        site.bound,
         (key, form),
         branches,
         Some(Output::Returned(result.clone())),
@@ -831,7 +836,7 @@ fn assigned(
             value: None,
         })
         .collect();
-    selection(site, (key, form), branches, None, at)
+    selection(site, site.bound, (key, form), branches, None, at)
 }
 
 /// CTRL-11, CTRL-14: a first binding can cross a child boundary only
@@ -896,6 +901,19 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
     bound
 }
 
+/// EXPR-2, CTRL-14: a later argument or child sees only first bindings
+/// made on every path. Even a conditional write requires sequencing.
+pub(crate) fn bind_expression(bound: &mut Cow<'_, [usize]>, value: &Expr) -> bool {
+    let assigned = assigned_outside(&[], Some(value));
+    for &var in &assigned {
+        if !bound.contains(&var) && binds_on_exit(var, &[], Some(value)) {
+            // Clone the site's slice only when the expression adds a binding.
+            bound.to_mut().push(var);
+        }
+    }
+    !assigned.is_empty()
+}
+
 /// The selection over the connection `key` of `branches`, giving
 /// the consumed value and escaping connections, or the enclosing return.
 ///
@@ -905,6 +923,7 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
 /// ordinary value a branch reads is its configuration.
 fn selection(
     site: &Site,
+    entry: &[usize],
     (key, form): (&Expr, Form),
     branches: Vec<Pending>,
     result: Option<Output>,
@@ -934,14 +953,8 @@ fn selection(
     assigned.sort_unstable();
     assigned.dedup();
     // EXPR-2: the key runs before the children capture their inputs.
-    let mut bound = site.bound.to_vec();
-    let key_bindings = assigned_outside(&[], Some(key));
-    let key_assigns = !key_bindings.is_empty();
-    bound.extend(
-        key_bindings
-            .into_iter()
-            .filter(|&var| binds_on_exit(var, &[], Some(key))),
-    );
+    let mut bound = Cow::Borrowed(entry);
+    let key_assigns = bind_expression(&mut bound, key);
     for var in assigned {
         if !(site.is_connection)(var) {
             return Err(Unwritten {
