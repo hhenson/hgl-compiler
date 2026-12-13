@@ -294,6 +294,9 @@ pub struct Module {
     /// constraints that resolved, with what it resolved to (UNIT-10), in
     /// file order and then source order.
     pub uses: Vec<NameUse>,
+    /// UNIT-10: owner and reference in publication order. A recovered pack
+    /// name can have a token without a reference term (GEN-17).
+    pub(crate) references: Vec<(OwnerId, Option<crate::body::TermId>)>,
     /// GEN-14 and TYPE-5: saved ordinary-name lookup errors for a contextual
     /// Type argument or braced field. Only the value interpretation emits them.
     pub(crate) contextual_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
@@ -330,6 +333,12 @@ pub struct Module {
     /// order and then source order. A type inside another is part of
     /// that one and not listed again.
     pub written: Vec<WrittenType>,
+    /// The owner and term of each annotation in publication order.
+    pub(crate) annotation_keys: Vec<TermKey>,
+    /// First publication of a written type, including cold queries (TYPE-18).
+    pub(crate) annotation_slots: HashMap<TermKey, usize>,
+    /// GEN-8: the owner and term of each explicit application.
+    pub(crate) application_keys: Vec<TermKey>,
     /// Delta operands retained before normalization, so TYPE-16/18 can
     /// check their resolved storage after struct fields have been read.
     pub(crate) delta_inputs: Vec<DeltaInput>,

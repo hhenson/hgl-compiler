@@ -125,6 +125,9 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/read_flow.rs",
     "values/read_results.rs",
     "values/selection.rs",
+    // Slice 6 (#1442): lexical tables.
+    "values/env.rs",
+    "lookup.rs",
 ];
 
 /// The `WrittenForm::` reads of each converted file's code, counted by
@@ -231,6 +234,9 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/read_flow.rs", 0),
     ("values/read_results.rs", 0),
     ("values/selection.rs", 0),
+    // Slice 6 (#1442): lexical tables.
+    ("values/env.rs", 0),
+    ("lookup.rs", 0),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -769,7 +775,7 @@ mod tests {
             if path.starts_with("values/")
                 && !matches!(
                     path.as_str(),
-                    "values/env.rs" | "values/tables.rs" | "values/graph_instance.rs"
+                    "values/tables.rs" | "values/graph_instance.rs"
                 )
             {
                 assert!(
@@ -789,7 +795,12 @@ mod tests {
             let text = std::fs::read_to_string(format!("{root}{file}"))
                 .unwrap_or_else(|error| panic!("{file} is listed and cannot be read: {error}"));
             for (line, word) in violations(&text) {
-                report.push(format!("{file}:{line}: `{word}`"));
+                // The lookup implementation itself provides access to the
+                // publication vectors. Syntax and offset joins stay forbidden.
+                if *file == "lookup.rs" && FORBIDDEN_TABLES.contains(&word) {
+                    continue;
+                }
+                report.push(format!("{file}:{line}: {word}"));
             }
         }
         assert!(report.is_empty(), "{}", report.join("\n"));

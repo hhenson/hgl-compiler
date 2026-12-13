@@ -759,10 +759,13 @@ impl Reader<'_> {
             let paired = self.callable_has_pair(node);
             let arguments = self.arguments(&list, Position::ARGUMENT, None, callee, paired);
             self.read.insert(node.term, Type::Unknown);
-            self.calls.push(CallArguments {
-                at: self.at(span),
-                arguments: places.into_iter().zip(arguments).collect(),
-            });
+            self.calls.push((
+                crate::body::TermKey::new(self.owner, node.term),
+                CallArguments {
+                    at: self.at(span),
+                    arguments: places.into_iter().zip(arguments).collect(),
+                },
+            ));
             return;
         }
         let ty = self.named(node, Position::PLAIN);

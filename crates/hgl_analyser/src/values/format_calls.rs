@@ -39,12 +39,11 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
     };
     for index in 0..program.modules.len() {
         let module = &program.modules[index];
-        let (bindings, written, calls) = tables(module);
+        let (written, calls) = tables(module);
         let selecting = RefCell::new(Vec::new());
         let found = Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
+            annotations: &written,
+            applications: &calls,
             selecting: &selecting,
         };
         // `owners` holds the stand-in a body is read under, or, for an
@@ -581,7 +580,7 @@ impl Typer<'_> {
             }
             _ => return Err(Unread),
         };
-        let (bindings, written, calls) = tables(unit);
+        let (written, calls) = tables(unit);
         let selecting = RefCell::new(Vec::new());
         let mut diagnostics = Diagnostics::new();
         let typer = Typer::bare(
@@ -590,9 +589,8 @@ impl Typer<'_> {
             owner,
             signature,
             Tables {
-                bindings: &bindings,
-                written: &written,
-                calls: &calls,
+                annotations: &written,
+                applications: &calls,
                 selecting: &selecting,
             },
             &mut diagnostics,

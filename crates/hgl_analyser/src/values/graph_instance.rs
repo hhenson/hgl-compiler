@@ -180,10 +180,10 @@ impl GraphDestinations {
             _ => {}
         });
         let owner = &program.modules[module];
-        let (bindings, written, calls) = if self.replay_source {
+        let (written, calls) = if self.replay_source {
             super::tables(owner)
         } else {
-            (HashMap::new(), HashMap::new(), HashMap::new())
+            (HashMap::new(), HashMap::new())
         };
         let reading = if self.replay_source
             && let Detail::Callable(declared) = &owner.details[declaration]
@@ -199,9 +199,8 @@ impl GraphDestinations {
         };
         let selecting = RefCell::new(Vec::new());
         let found = Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
+            annotations: &written,
+            applications: &calls,
             selecting: &selecting,
         };
         let env = super::Env {

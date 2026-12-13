@@ -29,10 +29,13 @@ impl Reader<'_> {
 
     pub(super) fn record(&mut self, used: Use, span: Span, ty: Type) -> Type {
         self.read.insert(used.term, ty.clone());
-        self.written.push(WrittenType {
-            at: self.at(span),
-            ty: ty.clone(),
-        });
+        self.written.push((
+            crate::body::TermKey::new(self.owner, used.term),
+            WrittenType {
+                at: self.at(span),
+                ty: ty.clone(),
+            },
+        ));
         ty
     }
 

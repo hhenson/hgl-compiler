@@ -298,7 +298,7 @@ impl<'a> Results<'a> {
     }
 
     /// Records a written type for the driver to resolve in the module table (TYPE-18).
-    pub(super) fn record_written(&mut self, at: Location, ty: &Type) {
+    pub(super) fn record_written(&mut self, at: crate::body::TermKey, ty: &Type) {
         if let Some(target) = self.resolved_written {
             target.borrow_mut().push((at, ty.clone()));
             self.changes.get_mut().push(Change::WrittenType);
@@ -483,7 +483,10 @@ mod tests {
         let outer = results.mark();
         let size = results.mark();
         results.record_direct_body(earlier, &[]);
-        results.record_written(later, &Type::Unknown);
+        results.record_written(
+            crate::body::TermKey::new(crate::body::OwnerId(0), crate::body::TermId(0)),
+            &Type::Unknown,
+        );
         results.record_direct_body(later, &[]);
         results.defer_list_size();
         results.set_nested_query_selects(true);

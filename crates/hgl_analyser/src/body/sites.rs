@@ -124,15 +124,12 @@ impl TermKey {
         TermKey { owner, term }
     }
 
-    /// The owner whose terms hold the term. Only tests read a key back
-    /// until the readers of slice 3 key by it.
-    #[cfg(test)]
+    /// The owner whose terms hold the term.
     pub(crate) fn owner(self) -> OwnerId {
         self.owner
     }
 
     /// The term.
-    #[cfg(test)]
     pub(crate) fn term(self) -> super::terms::TermId {
         self.term
     }

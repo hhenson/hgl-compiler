@@ -223,14 +223,13 @@ pub(crate) fn check(
     // does (CTRL-6: "compared by resolved value").
     for index in 0..program.modules.len() {
         let module = &program.modules[index];
-        let (bindings, written, calls) = tables(module);
+        let (written, calls) = tables(module);
         let selecting = RefCell::new(Vec::new());
         let direct = RefCell::new(Vec::new());
         let resolved_written = RefCell::new(Vec::new());
         let found = Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
+            annotations: &written,
+            applications: &calls,
             selecting: &selecting,
         };
         let constants = module
@@ -258,14 +257,13 @@ pub(crate) fn check(
     }
     for index in 0..program.modules.len() {
         let module = &program.modules[index];
-        let (bindings, written, calls) = tables(module);
+        let (written, calls) = tables(module);
         let selecting = RefCell::new(Vec::new());
         let direct = RefCell::new(Vec::new());
         let resolved_written = RefCell::new(Vec::new());
         let found = Tables {
-            bindings: &bindings,
-            written: &written,
-            calls: &calls,
+            annotations: &written,
+            applications: &calls,
             selecting: &selecting,
         };
         let mut bodies = Vec::with_capacity(module.declarations.len());
@@ -607,7 +605,7 @@ pub(crate) fn check(
 
 /// Non-generic body written types whose deferred `type(...)` arguments
 /// resolved during body typing, with their full published locations.
-type ResolvedWritten = Vec<(Location, Type)>;
+type ResolvedWritten = Vec<(crate::body::TermKey, Type)>;
 
 /// Check the lexical body with the concrete types of an instance
 /// (GEN-7). Endpoint admission and forwarded calls use the same local
@@ -646,12 +644,11 @@ pub(crate) fn reread_instance_body(
         &branches,
         project,
     );
-    let (bindings, written, calls) = projected.tables();
+    let (written, calls) = projected.tables();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {
-        bindings,
-        written: &written,
-        calls: &calls,
+        annotations: &written,
+        applications: &calls,
         selecting: &selecting,
     };
     let const_inputs: Vec<_> = inputs
@@ -720,18 +717,17 @@ fn independent_source_body(
     program: &Program,
     module: &Module,
     position: usize,
-    unsettled: &HashSet<Location>,
+    unsettled: &HashSet<crate::body::Site>,
 ) -> Option<hir::Body> {
     let Detail::Callable(signature) = &module.details[position] else {
         return None;
     };
-    let (bindings, written, calls) = tables(module);
+    let (written, calls) = tables(module);
     let mut diagnostics = Diagnostics::new();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {
-        bindings: &bindings,
-        written: &written,
-        calls: &calls,
+        annotations: &written,
+        applications: &calls,
         selecting: &selecting,
     };
     let env = Env {
@@ -1046,7 +1042,8 @@ impl<'a> Typer<'a> {
         }
         let at = self.env.program.written_of(owner, used)?.at;
         let resolved = self.resolve_deferred_in_type(at, written);
-        self.results.record_written(at, &resolved);
+        self.results
+            .record_written(self.env.tree().store.annotation_key(owner, used), &resolved);
         Some(Cow::Owned(resolved))
     }
 

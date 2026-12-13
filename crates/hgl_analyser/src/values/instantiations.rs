@@ -49,12 +49,11 @@ fn materialize_module(
     if module.instantiation_checks.is_empty() {
         return Vec::new();
     }
-    let (bindings, written, calls) = tables(module);
+    let (written, calls) = tables(module);
     let selecting = RefCell::new(Vec::new());
     let found = super::Tables {
-        bindings: &bindings,
-        written: &written,
-        calls: &calls,
+        annotations: &written,
+        applications: &calls,
         selecting: &selecting,
     };
     let empty = Signature {

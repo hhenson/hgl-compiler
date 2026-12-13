@@ -133,16 +133,23 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
             .enumerate()
             .map(|(position, file)| (file.file, position))
             .collect();
-        written.sort_by_key(|written| (position[&written.at.file], written.at.span.start));
+        written.sort_by_key(|(_, written)| (position[&written.at.file], written.at.span.start));
         let module = &mut program.modules[index];
         module.details = details;
         module.dependent_packs = dependent_packs;
-        module.written = written;
+        let (keys, records) = written.into_iter().unzip();
+        module.annotation_keys = keys;
+        module.written = records;
+        for (slot, &key) in module.annotation_keys.iter().enumerate() {
+            module.annotation_slots.entry(key).or_insert(slot);
+        }
         module.delta_inputs = delta_inputs;
         module.key_type_inputs = key_type_inputs;
         module.struct_applications = struct_applications;
         module.instantiation_checks = instantiation_checks;
-        module.call_arguments = calls;
+        let (keys, records) = calls.into_iter().unzip();
+        module.application_keys = keys;
+        module.call_arguments = records;
         module.field_name_arguments = field_name_arguments;
         module.paired_default_names = paired_default_names;
     }
@@ -284,7 +291,7 @@ struct Reader<'a> {
     /// Types already read in this owner, including constructor heads.
     read: HashMap<crate::body::TermId, Type>,
     /// Every type read in the module so far.
-    written: Vec<WrittenType>,
+    written: Vec<(crate::body::TermKey, WrittenType)>,
     /// Original operands of explicit delta applications (TYPE-16/18).
     delta_inputs: Vec<DeltaInput>,
     /// Written `set<E>` and `dict<K, V>` key positions (TYPE-1).
@@ -297,7 +304,7 @@ struct Reader<'a> {
     dependent_packs: HashMap<Location, DependentPack>,
     /// The generic arguments of every call read in the module so far
     /// (GEN-8).
-    calls: Vec<CallArguments>,
+    calls: Vec<(crate::body::TermKey, CallArguments)>,
     /// Written call arguments whose constant value depends on a loop binding.
     field_name_arguments: HashSet<Location>,
     paired_default_names: HashMap<Location, crate::program::PairedDefaultName>,

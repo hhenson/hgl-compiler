@@ -873,12 +873,11 @@ pub(crate) fn reread_parameter_default(
         &branches,
         project,
     );
-    let (bindings, written, calls) = projected.tables();
+    let (written, calls) = projected.tables();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {
-        bindings,
-        written: &written,
-        calls: &calls,
+        annotations: &written,
+        applications: &calls,
         selecting: &selecting,
     };
     let env = super::Env {
