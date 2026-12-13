@@ -16,14 +16,31 @@ impl<'a> Reader<'a> {
     /// GEN-10: only `...Ts` naming a type pack of this declaration can
     /// use the existing bare-pack reading. Decline other patterns until
     /// #1349, even when the operand alone would be a valid argument.
-    pub(super) fn check_expansions(&mut self, inputs: &[Input]) {
+    pub(super) fn check_expansions(&mut self, holder: Use) -> bool {
+        let body = self.body();
+        let Term::Apply { inputs, .. } = body.term(holder.term) else {
+            return true;
+        };
+        let mut accepted = true;
         for input in inputs.iter().filter(|input| input.role == Role::Generic) {
-            let origin = self.body().origin(input.at);
+            let origin = body.origin(input.at);
             if origin.form != WrittenForm::TypeExpansion {
                 continue;
             }
             let ty = input.value;
             if self.bare_named_type(ty) && self.pack_binding(ty).is_some() {
+                continue;
+            }
+            accepted = false;
+            // ERR-9: a missing operand or a name the resolver already
+            // rejected has no pattern to diagnose.
+            if !body.origin(ty.at).is_written()
+                || self.diagnostics.as_slice().iter().any(|report| {
+                    report.severity == hgl_diagnostics::Severity::Error
+                        && report.primary.file == self.file
+                        && (origin.span.start..origin.span.end).contains(&report.primary.span.start)
+                })
+            {
                 continue;
             }
             self.diagnostics.emit(crate::local_error(
@@ -34,6 +51,14 @@ impl<'a> Reader<'a> {
                 "GEN-10",
             ));
         }
+        if !accepted && self.in_signature {
+            // GEN-13: an unread argument cannot settle a parameter's kind.
+            let names: Vec<_> = self.named_generics(holder).collect();
+            for at in names {
+                self.note_open(at);
+            }
+        }
+        accepted
     }
 
     /// GEN-17: the named pack in a function type names a generic type

@@ -89,9 +89,6 @@ impl Reader<'_> {
                 term: written.term,
                 at: written.site,
             };
-            if let Term::Apply { inputs, .. } = body.term(node.term) {
-                self.check_expansions(inputs);
-            }
             match body.origin(written.site).form {
                 form if is_type_form(form) => {
                     // A type inside another is read with it, and the
@@ -161,7 +158,7 @@ impl Reader<'_> {
     fn inside_type(&self, used: Use) -> bool {
         let body = self.body();
         match self.around(used) {
-            Around::Input { parent, input } if input.at == input.value.at => {
+            Around::Input { parent, input } if super::direct_input(input) => {
                 match body.term(parent.term) {
                     Term::Apply {
                         head: Head::Primitive(Primitive::Type(_)),
@@ -746,6 +743,12 @@ impl Reader<'_> {
             _ => return,
         };
         if self.read.contains_key(&node.term) {
+            return;
+        }
+        // GEN-10, ERR-9: a declined expansion has no known argument
+        // list. Publish no call arguments for the value reader.
+        if !self.check_expansions(node) {
+            self.record(node, span, Type::Unknown);
             return;
         }
         // GEN-8: "A call may supply its generic arguments as a generic

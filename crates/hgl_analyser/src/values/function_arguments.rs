@@ -874,6 +874,11 @@ impl<'a> Typer<'a> {
         signature: &Signature,
     ) -> Option<ReferenceBindings<'a>> {
         let written = self.call_arguments_at(node.owner, node.used);
+        // FN-17, ERR-9: a rejected specialization has no arguments
+        // to bind. Do not retry it as a bare function reference.
+        if node.reference() && written.is_none() {
+            return None;
+        }
         let explicit = self.explicit_generics(name, signature, written)?;
         (!explicit.faulty).then_some(ReferenceBindings {
             specified: written,
