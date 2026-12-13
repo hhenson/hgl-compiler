@@ -18,7 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::body::terms::{Aggregate, Head, Primitive};
+use crate::body::terms::{Aggregate, Head, Primitive, Role};
 use crate::body::{OwnerId, Slot, Term, WrittenForm, walk};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
@@ -2661,10 +2661,6 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
 /// comparison sees the canonical types and values after substitution.
 /// A form the comparison does not read is no evidence that two defaults
 /// differ; the rule's remaining gaps are listed in `docs/rules`.
-/// A parent that has the field: its id, the arguments the child gives
-/// it, and the default it gives the field.
-type DefaultParent = ((usize, usize), Vec<Argument>, Option<FieldRef>);
-
 pub(crate) fn check_default_conflicts(program: &Program, diagnostics: &mut Diagnostics) {
     for (module_index, module) in program.modules.iter().enumerate() {
         for (declaration_index, detail) in module.details.iter().enumerate() {
@@ -2684,9 +2680,9 @@ pub(crate) fn check_default_conflicts(program: &Program, diagnostics: &mut Diagn
                 // Every parent that has the field, its arguments and its
                 // default, whether or not it gives one: the field's type
                 // must agree on all of them (TYPE-4, UNIT-16).
-                let mut parents: Vec<DefaultParent> = Vec::new();
+                let mut defaults = Vec::new();
                 let mut agrees = true;
-                for parent in &read.parents {
+                for (index, parent) in read.parents.iter().enumerate() {
                     let Type::Named {
                         module,
                         declaration,
@@ -2718,45 +2714,34 @@ pub(crate) fn check_default_conflicts(program: &Program, diagnostics: &mut Diagn
                     ) {
                         agrees = false;
                     }
-                    parents.push((parent_id, arguments.clone(), parent_member.default));
+                    if let Some(default) = parent_member.default {
+                        defaults.push((index, default));
+                    }
                 }
-                if !agrees {
+                // Defer the ancestry walk until defaults actually compete.
+                if !agrees || defaults.len() < 2 {
                     continue;
                 }
-                // A single default cannot conflict, and an ancestry walk
-                // is deferred until defaults actually compete.
-                if parents
-                    .iter()
-                    .filter(|(_, _, default)| default.is_some())
-                    .count()
-                    < 2
-                {
-                    continue;
-                }
-                let mut defaults: Vec<(FieldRef, Vec<Argument>)> = Vec::new();
-                for (parent_id, arguments, default) in parents {
-                    let Some(default) = default else {
-                        continue;
-                    };
-                    let Some(applied) = default_arguments(program, parent_id, &arguments, default)
-                    else {
+                let mut distinct = Vec::new();
+                for (index, default) in defaults {
+                    let Some(applied) = default_arguments(program, id, index, default) else {
                         continue;
                     };
                     // One field reached by two paths with the same
                     // applied arguments is one default; the same
                     // declaration by different arguments is not.
-                    if defaults.iter().any(|(known, known_applied)| {
+                    if distinct.iter().any(|(known, known_applied)| {
                         *known == default && *known_applied == applied
                     }) {
                         continue;
                     }
-                    defaults.push((default, applied));
+                    distinct.push((default, applied));
                 }
-                if defaults.len() < 2 {
+                if distinct.len() < 2 {
                     continue;
                 }
                 let mut specialized: Vec<(DefaultExpr, FieldRef, Vec<Argument>)> = Vec::new();
-                for (default, applied) in &defaults {
+                for (default, applied) in &distinct {
                     // A default this pass cannot read again is reported
                     // where it is declared; the others still compare.
                     if let Some(value) =
@@ -2864,46 +2849,150 @@ fn field_type_agrees(
 fn default_arguments(
     program: &Program,
     mut current: Id,
-    arguments: &[Argument],
+    mut index: usize,
     default: FieldRef,
 ) -> Option<Vec<Argument>> {
-    let mut applied = arguments.to_vec();
+    let mut applied = Vec::new();
     let mut visited = HashSet::new();
-    while current != (default.module, default.declaration) {
+    loop {
         // TYPE-6: a cycle has already been reported.
         if !visited.insert(current) {
             return None;
         }
-        let Detail::Struct(read) = program.modules[current.0].details.get(current.1)? else {
+        let module = &program.modules[current.0];
+        let Detail::Struct(read) = module.details.get(current.1)? else {
             return None;
         };
-        let (next, written) = read.parents.iter().find_map(|parent| {
+        let Type::Named {
+            module: next,
+            declaration,
+            arguments,
+            ..
+        } = read.parents.get(index)?
+        else {
+            return None;
+        };
+        let next = (*next, *declaration);
+        let Detail::Struct(parent) = program.modules[next.0].details.get(next.1)? else {
+            return None;
+        };
+        applied = parent_arguments(program, current, read, index, parent, arguments, &applied)?;
+        current = next;
+        if current == (default.module, default.declaration) {
+            return Some(applied);
+        }
+        index = parent.parents.iter().position(|base| {
             let Type::Named {
                 module,
                 declaration,
-                arguments,
                 ..
-            } = parent
+            } = base
             else {
-                return None;
+                return false;
             };
-            let Detail::Struct(parent) = program.modules[*module].details.get(*declaration)? else {
-                return None;
-            };
-            parent
-                .members
-                .iter()
-                .any(|member| member.default == Some(default))
-                .then_some(((*module, *declaration), arguments))
+            matches!(program.modules[*module].details.get(*declaration), Some(Detail::Struct(base))
+                if base.members.iter().any(|member| member.default == Some(default)))
         })?;
-        let map = fixed_arguments(read, &applied);
-        applied = written
-            .iter()
-            .map(|arg| crate::instance::placed(arg, &map))
-            .collect();
-        current = next;
     }
-    Some(applied)
+}
+
+/// UNIT-9: the canonical type has already folded constant subexpressions.
+/// Read the original generic inputs on each edge with the preceding
+/// substitutions, before deciding if two paths supply the same default.
+fn parent_arguments(
+    program: &Program,
+    current: Id,
+    read: &StructType,
+    index: usize,
+    parent: &StructType,
+    arguments: &[Argument],
+    applied: &[Argument],
+) -> Option<Vec<Argument>> {
+    let map = fixed_arguments(read, applied);
+    let mut placed: Vec<_> = arguments
+        .iter()
+        .map(|arg| crate::instance::placed(arg, &map))
+        .collect();
+    if !arguments
+        .iter()
+        .any(|arg| matches!(arg, Argument::Constant(_)))
+    {
+        return Some(placed);
+    }
+    let module = &program.modules[current.0];
+    let declared = &module.declarations[current.1];
+    let owner = declared.typing_owner();
+    let body = program.body_tree.owner(owner);
+    let base = body
+        .roots
+        .iter()
+        .filter(|(slot, _)| matches!(slot, Slot::Base(_)))
+        .filter_map(|(_, base)| written_type(body, Some(*base)))
+        .nth(index)?;
+    let Term::Apply { inputs, .. } = body.term(base.term) else {
+        // A bare parent name can supply defaults without written inputs.
+        return Some(placed);
+    };
+    let scope = Scope {
+        program,
+        file: module.files[declared.file].file,
+        parameter: &|at| value_parameter(read, at),
+        arguments: &map,
+        type_packs: &[],
+        constants: &Constants::for_default_comparison(),
+    };
+    let entries = inputs.iter().filter(|input| input.role == Role::Generic);
+    for (index, (generic, input)) in parent.generics.iter().zip(entries).enumerate() {
+        if let GenericKind::Value(ty) = &generic.kind {
+            // GEN-8: a value parameter's type can refer to another
+            // parameter of this parent. Contextualize its literals first.
+            let expected = program.specialize_type(ty, &fixed_arguments(parent, &placed));
+            if let Some(Argument::Constant(given)) = placed.get_mut(index)
+                && let Ok(expression) =
+                    crate::constant::typed((owner, input.value), Some(&expected), &scope)
+            {
+                if !within_default_weight(&expression.value) {
+                    return None;
+                }
+                given.value = expression.value;
+            }
+        }
+    }
+    Some(placed)
+}
+
+/// UNIT-9: a chain of parents each passing N + N doubles the number
+/// of operands at every edge, even for a concrete initial argument.
+/// Apply the existing substitution bound before copying a tree onward.
+fn within_default_weight(value: &ConstantValue) -> bool {
+    let mut pending = vec![value];
+    for _ in 0..WEIGHT {
+        match pending.pop() {
+            None => return true,
+            Some(
+                ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. },
+            ) => pending.push(operand),
+            Some(
+                ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right),
+            ) => {
+                pending.push(left);
+                pending.push(right);
+            }
+            Some(ConstantValue::List(entries) | ConstantValue::Tuple(entries)) => {
+                pending.extend(entries)
+            }
+            _ => {}
+        }
+    }
+    pending.is_empty()
+}
+
+/// The declared type of a value parameter in a parent application (GEN-8).
+fn value_parameter(read: &StructType, at: Location) -> Option<Type> {
+    match &read.generics.iter().find(|generic| generic.at == at)?.kind {
+        GenericKind::Value(ty) => Some(ty.clone()),
+        _ => None,
+    }
 }
 
 /// The answer of comparing two inherited defaults: one, not one, or a

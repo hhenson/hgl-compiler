@@ -1902,3 +1902,38 @@ fn negation_is_an_operator_in_inherited_defaults() {
         checked.report
     );
 }
+
+/// UNIT-9: compare the substituted operators, including constant subexpressions.
+#[test]
+fn inherited_symbolic_defaults_preserve_nested_arithmetic() {
+    let checked = module(concat!(
+        "abstract struct A<const X: i64> { x: i64 = X }\n",
+        "abstract struct B<const Y: i64> { x: i64 = Y + (1 + 1) }\n",
+        "abstract struct Two<const Y: i64> { x: i64 = Y + 2 }\n",
+        "struct Same<const N: i64> : A<N + (1 + 1)>, B<N> {}\n",
+        "struct Different<const N: i64> : A<N + (1 + 1)>, Two<N> {}\n",
+        "abstract struct Nested<const K: i64> : A<K + (1 + 1)> {}\n",
+        "abstract struct Flat<const K: i64> : A<K + 2> {}\n",
+        "struct Through<const N: i64> : B<N>, Nested<N> {}\n",
+        "struct Diamond<const N: i64> : Nested<N>, Flat<N> {}\n",
+        "struct Concrete : Nested<1>, B<1> {}\n",
+        "struct DifferentConcrete : Nested<1>, Flat<1> {}\n",
+        "const OFFSET: i64 = 2\n",
+        "abstract struct Offset<const K: i64> { x: i64 = K + OFFSET }\n",
+        "struct Named<const N: i64> : A<N + OFFSET>, Offset<N> {}\n",
+        "struct Literal<const N: i64> : A<N + OFFSET>, Two<N> {}\n",
+        "abstract struct Minus<const K: i64> { x: i64 = K + -(-2) }\n",
+        "struct Negated<const N: i64> : A<N + -(-2)>, Minus<N> {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:10:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:12:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:16:8 local:type/field.default_conflict UNIT-9",
+        ],
+        "{}",
+        checked.report
+    );
+}
