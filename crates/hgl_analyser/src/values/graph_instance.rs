@@ -621,7 +621,7 @@ impl GraphDestinations {
             typer
                 .results
                 .diagnostics
-                .emit(comprehension_extent_error(sequence.at, true));
+                .emit(comprehension_extent_error(sequence.at));
             return;
         };
         if let Type::List {

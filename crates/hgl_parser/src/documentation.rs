@@ -140,6 +140,11 @@ impl<'a> Comment<'a> {
         self.sections[0].text()
     }
 
+    /// Whether the opening `/**` line carries non-blank summary text (SDOC-2).
+    pub fn has_opening_summary(&self) -> bool {
+        !self.lines[0].blank()
+    }
+
     /// The recognized sections and any intervening unheaded prose, in order.
     pub fn sections(&self) -> impl Iterator<Item = &Section<'a>> {
         self.sections.iter().skip(1)
