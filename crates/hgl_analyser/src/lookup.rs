@@ -47,26 +47,30 @@ pub(crate) fn index_hidden_callables(
 }
 
 /// UNIT-12: mutable working copy of one module's hidden-callable bindings,
-/// indexed once by `(owner, span) -> Site` so each lookup goes straight to
-/// its binder `Site` bucket in O(1) and disambiguates by name within it.
+/// indexed once by `(owner, span) -> Site` (and `(file, span) -> Site` for an
+/// application's shared store body) so every lookup goes straight to its binder
+/// `Site` bucket in O(1) and disambiguates by name within it.
 pub(crate) struct HiddenCallables {
     by_site: HashMap<Site, Vec<(Box<str>, Span, Location)>>,
     binder_sites: HashMap<(OwnerId, Span), Site>,
+    store_sites: HashMap<(FileId, Span), Site>,
 }
 
 impl HiddenCallables {
-    /// Remove and return the callable hidden by `name` at `span` in any of
-    /// `owners` (one owner for declarations/tests/run; store statements share
-    /// one body).
-    pub(crate) fn take_in(
-        &mut self,
-        owners: &[OwnerId],
-        name: &str,
-        span: Span,
-    ) -> Option<Location> {
-        let site = owners
-            .iter()
-            .find_map(|&owner| self.binder_sites.remove(&(owner, span)))?;
+    /// Remove and return the callable hidden by `name` at `span` in `owner`.
+    pub(crate) fn take(&mut self, owner: OwnerId, name: &str, span: Span) -> Option<Location> {
+        let site = self.binder_sites.remove(&(owner, span))?;
+        self.take_at_site(site, name, span)
+    }
+
+    /// Remove and return the callable hidden by `name` at `at` in an
+    /// application's shared store body.
+    pub(crate) fn take_store(&mut self, name: &str, at: Location) -> Option<Location> {
+        let site = self.store_sites.remove(&(at.file, at.span))?;
+        self.take_at_site(site, name, at.span)
+    }
+
+    fn take_at_site(&mut self, site: Site, name: &str, span: Span) -> Option<Location> {
         let entries = self.by_site.get_mut(&site)?;
         let position = entries
             .iter()
@@ -201,21 +205,35 @@ impl Program {
     }
 
     /// UNIT-12: a consumable copy of `module`'s hidden-callable bindings with
-    /// a one-time `(owner, span) -> Site` index, or `None` when none exist.
+    /// one-time O(1) site indexes for single-owner bodies and the shared store
+    /// body, or `None` when none exist.
     pub(crate) fn hidden_callables_for(&self, module: usize) -> Option<HiddenCallables> {
-        let hidden = &self.modules[module].hidden_callables;
+        let unit = &self.modules[module];
+        let hidden = &unit.hidden_callables;
         if hidden.is_empty() {
             return None;
         }
+        let store_owners: HashSet<OwnerId> =
+            unit.store.iter().map(|statement| statement.owner).collect();
         let mut binder_sites = HashMap::with_capacity(hidden.len());
+        let mut store_sites = HashMap::new();
         for (&site, entries) in hidden {
-            for (_, span, _) in entries {
-                binder_sites.insert((site.owner, *span), site);
+            if store_owners.contains(&site.owner) {
+                let file =
+                    self.body_tree.files[self.body_tree.owner(site.owner).key.file as usize].file;
+                for (_, span, _) in entries {
+                    store_sites.insert((file, *span), site);
+                }
+            } else {
+                for (_, span, _) in entries {
+                    binder_sites.insert((site.owner, *span), site);
+                }
             }
         }
         Some(HiddenCallables {
             by_site: hidden.clone(),
             binder_sites,
+            store_sites,
         })
     }
 

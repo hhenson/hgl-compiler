@@ -163,11 +163,15 @@ pub(crate) fn warn_hidden_callables(
             continue;
         };
         let mut report =
-            |owners: &[OwnerId], name: &str, at: Location, ty: &Type, suppressed: bool| {
+            |owner: Option<OwnerId>, name: &str, at: Location, ty: &Type, suppressed: bool| {
                 if !matches!(ty, Type::Function(_)) || suppressed {
                     return;
                 }
-                if let Some(hidden) = remaining.take_in(owners, name, at.span) {
+                let hidden = match owner {
+                    Some(owner) => remaining.take(owner, name, at.span),
+                    None => remaining.take_store(name, at),
+                };
+                if let Some(hidden) = hidden {
                     diagnostics.emit(
                         warning(
                             Category::Name,
@@ -186,12 +190,11 @@ pub(crate) fn warn_hidden_callables(
             let Some(owner) = declaration.owner else {
                 continue;
             };
-            let owners = [owner];
             let suppressed = suppresses_warning(store.owner(owner), code);
             if let Some(Detail::Callable(signature)) = module.details.get(index) {
                 for parameter in &signature.parameters {
                     report(
-                        &owners,
+                        Some(owner),
                         &parameter.name,
                         parameter.at,
                         &parameter.ty,
@@ -199,8 +202,9 @@ pub(crate) fn warn_hidden_callables(
                     );
                 }
             }
-            let mut local =
-                |bound: &hir::Local| report(&owners, &bound.name, bound.at, &bound.ty, suppressed);
+            let mut local = |bound: &hir::Local| {
+                report(Some(owner), &bound.name, bound.at, &bound.ty, suppressed)
+            };
             if let Some(Some(body)) = module.bodies.get(index) {
                 visit_body_bindings(body, &mut local);
             }
@@ -214,27 +218,33 @@ pub(crate) fn warn_hidden_callables(
         }
         for (test, body) in module.tests.iter().zip(&module.test_bodies) {
             if let Some(body) = body {
-                let owners = [test.owner];
                 let suppressed = suppresses_warning(store.owner(test.owner), code);
                 visit_body_bindings(body, &mut |bound| {
-                    report(&owners, &bound.name, bound.at, &bound.ty, suppressed);
+                    report(
+                        Some(test.owner),
+                        &bound.name,
+                        bound.at,
+                        &bound.ty,
+                        suppressed,
+                    );
                 });
             }
         }
         if let Some(body) = &module.store_body {
-            let store_owners: Vec<OwnerId> = module
-                .store
-                .iter()
-                .map(|statement| statement.owner)
-                .collect();
             visit_body_bindings(body, &mut |bound| {
-                report(&store_owners, &bound.name, bound.at, &bound.ty, false);
+                report(None, &bound.name, bound.at, &bound.ty, false);
             });
         }
         if let (Some(statement), Some(run)) = (&module.run, &module.run_body) {
-            let owners = [statement.owner];
-            let mut local =
-                |bound: &hir::Local| report(&owners, &bound.name, bound.at, &bound.ty, false);
+            let mut local = |bound: &hir::Local| {
+                report(
+                    Some(statement.owner),
+                    &bound.name,
+                    bound.at,
+                    &bound.ty,
+                    false,
+                )
+            };
             run.locals.iter().for_each(&mut local);
             run.call
                 .walk(&mut |expr| visit_anonymous_bindings(expr, &mut local));
