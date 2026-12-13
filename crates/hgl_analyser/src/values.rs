@@ -57,7 +57,9 @@ pub(crate) use tables::InstanceSites;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
-pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
+pub(crate) use constants::{
+    ParameterDefaultRead, parameter_default_type, reread_parameter_default,
+};
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
 

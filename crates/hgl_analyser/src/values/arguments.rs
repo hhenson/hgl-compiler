@@ -875,7 +875,9 @@ impl<'a> Typer<'a> {
                     ty: Type::Unknown, ..
                 },
                 _,
-            )) if self.function_name(node).is_some() => self.unknown_operand(node),
+            )) if self.function_name(node).is_some() || node.reference() => {
+                self.unknown_operand(node)
+            }
             None => self.unknown_operand(node),
             Some((slot, traced)) => {
                 let value = if takes == Takes::Fields && is_atomic_field(&slot.ty) {

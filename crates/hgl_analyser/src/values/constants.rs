@@ -1176,7 +1176,7 @@ fn field_initializer<'p>(
 /// UNIT-8: a temporal input's default is the ordinary value its
 /// constant can publish. A window takes one arrival (TYPE-11); an
 /// atomic takes its whole payload (TYPE-9). Written null marks omission.
-pub(super) fn parameter_default_type(ty: &Type, null: bool) -> &Type {
+pub(crate) fn parameter_default_type(ty: &Type, null: bool) -> &Type {
     match ty.omission_removed() {
         Type::RollingWindow { value, .. } | Type::Atomic(value) if !null => value,
         Type::RollingWindow { .. } | Type::Atomic(_) | Type::Signal | Type::Endpoint(_) => {

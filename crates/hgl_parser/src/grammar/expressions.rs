@@ -33,6 +33,14 @@ fn binary_tier(kind: SyntaxKind) -> Option<u8> {
     })
 }
 
+/// True for a token that continues an expression already read: a binary
+/// operator or a postfix suffix. A generic argument list that ends here
+/// has left the enclosing angle list its closer only if one of these or
+/// another `>` follows (GEN-14c).
+fn continues_expression(kind: SyntaxKind) -> bool {
+    binary_tier(kind).is_some() || matches!(kind, LParen | LBracket | Dot | Question)
+}
+
 /// The message for FN-10: "Parenthesize an anonymous function before
 /// calling it or applying an operation to the function itself."
 ///
@@ -721,10 +729,13 @@ impl Parser<'_> {
     }
 
     /// The probe behind `name_expr`'s function reference: `name<...>`
-    /// with no call and no operand after the closing `>` for a
-    /// comparison to take (`scale<i64>` at the end of an expression).
-    /// The constructor probe has already found no call.
+    /// with no call, where the comparison reading cannot take the tokens
+    /// (`scale<i64>` at the end of an expression, or `scale<i64> - 1`,
+    /// whose first comparison operand cannot be an expression). The
+    /// constructor probe has already found no call.
     fn probe_reference_only(&mut self) -> Verdict {
+        let start = self.position;
+        let snapshot = self.snapshot();
         let errors = self.errors;
         self.name();
         let shape = self.generic_args_unchecked();
@@ -737,12 +748,41 @@ impl Parser<'_> {
         if self.at(LParen) && !self.nl() {
             return Verdict::No;
         }
-        // With an operand after the `>` the tokens also read as
-        // `name < args > operand`, which the parser keeps.
-        if !self.nl() && can_start_expression(self.current()) {
+        // GEN-14c: inside an enclosing generic argument list the `>`
+        // that closed these arguments may be the list's own closer,
+        // as in `Gate<1 + limit<4>`. Another `>` or `,` ahead, or a
+        // token that continues the expression, leaves the list a
+        // closer; otherwise the comparison keeps the `>`.
+        if self.context.no_gt
+            && !(self.at(Gt)
+                || self.at(GtEq)
+                || self.at(Comma)
+                || continues_expression(self.current()))
+        {
             return Verdict::No;
         }
-        Verdict::Yes
+        // With no operand to follow, only the reference reads.
+        if self.nl() || !can_start_expression(self.current()) {
+            return Verdict::Yes;
+        }
+        // An operand may follow, so the tokens also read as
+        // `name < args > operand`. Keep that reading where it parses;
+        // where even the first comparison operand is no expression
+        // (`scale<i64> - 1`, `scale<i64>[0]`, `scale<i64>.x`,
+        // `if scale<i64> { ... }`), the reference is the one left.
+        self.rollback(&snapshot);
+        let saved = self.no_generic_at;
+        self.no_generic_at = Some(start);
+        let before = self.errors;
+        self.expression();
+        let comparison = self.errors == before;
+        self.rollback(&snapshot);
+        self.no_generic_at = saved;
+        if comparison {
+            Verdict::No
+        } else {
+            Verdict::Yes
+        }
     }
 
     /// Answers whether `name<...>(...)` starts at the cursor, and whether

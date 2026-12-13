@@ -533,7 +533,10 @@ fn a_long_chain_of_parents_is_read_on_a_small_stack() {
     for link in 0..LINKS {
         text.push_str(&format!("abstract struct A{link} : A{} {{ }}\n", link + 1));
     }
-    text.push_str(&format!("abstract struct A{LINKS} {{ id: i64 }}\n"));
+    // The root default is inherited by the whole chain. A single
+    // default cannot conflict, so no link may walk the chain to it: that
+    // would be one ancestry visit per defaulted struct.
+    text.push_str(&format!("abstract struct A{LINKS} {{ id: i64 = 1 }}\n"));
     // The field is there at the near end of the chain.
     text.push_str("struct Near : A0 { id: str }\n");
     // The syntax tree is not shared between threads, so the thread
@@ -1545,4 +1548,234 @@ fn a_field_reached_by_two_paths_is_one_default() {
         "struct Diamond : Left, Right {}\n",
     ));
     assert_eq!(checked.summary(), NONE);
+}
+
+/// UNIT-9: one declaring struct reached by two paths with different
+/// applied arguments gives two defaults, and a symbolic argument is
+/// compared after substitution: `X` and `Y` given one child parameter
+/// are one default, and two parameters are two.
+#[test]
+fn inherited_defaults_compare_applied_arguments_after_substitution() {
+    let checked = module(concat!(
+        "abstract struct Base<const N: i64> { x: i64 = N }\n",
+        "abstract struct One : Base<1> {}\n",
+        "abstract struct Two : Base<2> {}\n",
+        "struct Applied : One, Two {}\n",
+        "abstract struct A<const X: i64> { v: i64 = X }\n",
+        "abstract struct B<const Y: i64> { v: i64 = Y }\n",
+        "struct Same<const N: i64> : A<N>, B<N> {}\n",
+        "struct Differ<const M: i64, const N: i64> : A<M>, B<N> {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:9:8 local:type/field.default_conflict UNIT-9",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// UNIT-9: a field that names no pack parameter is compared through a
+/// determinate pack parent, and a window's default is read as its
+/// arrival, not as the window (TYPE-9, TYPE-11).
+#[test]
+fn determinate_packs_and_window_arrivals_are_compared() {
+    let checked = module(concat!(
+        "abstract struct Packed<...Ts> { x: i64 = 1 }\n",
+        "abstract struct Plain { x: i64 = 2 }\n",
+        "struct PackConflict : Packed<i64>, Plain {}\n",
+        "abstract struct WindowOne { w: rolling_window<i64, 5> = 1 }\n",
+        "abstract struct WindowTwo { w: rolling_window<i64, 5> = 2 }\n",
+        "struct WindowConflict : WindowOne, WindowTwo {}\n",
+        "abstract struct AtomicOne { a: atomic<i64> = 1 }\n",
+        "abstract struct AtomicTwo { a: atomic<i64> = 2 }\n",
+        "struct AtomicConflict : AtomicOne, AtomicTwo {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:7:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:10:8 local:type/field.default_conflict UNIT-9",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// UNIT-9: a null read and a delta constructor are compared by the
+/// expression inside them, and a block's control flow is compared
+/// recursively.
+#[test]
+fn null_reads_deltas_and_control_flow_are_compared() {
+    let checked = module(concat!(
+        "const FIRST: i64? = 1\n",
+        "const SECOND: i64? = 2\n",
+        "abstract struct NullOne { x: i64 = FIRST }\n",
+        "abstract struct NullTwo { x: i64 = SECOND }\n",
+        "struct NullConflict : NullOne, NullTwo {}\n",
+        "abstract struct DeltaOne { d: delta<set<i64>> = delta<set<i64>>(added: [1]) }\n",
+        "abstract struct DeltaTwo { d: delta<set<i64>> = delta<set<i64>>(added: [2]) }\n",
+        "struct DeltaConflict : DeltaOne, DeltaTwo {}\n",
+        "abstract struct WhileOne { x: i64 = {\n    var n = 0\n    while n < 1 { n += 1 }\n    n\n} }\n",
+        "abstract struct WhileTwo { x: i64 = {\n    var n = 0\n    while n < 2 { n += 1 }\n    n\n} }\n",
+        "struct WhileConflict : WhileOne, WhileTwo {}\n",
+        "abstract struct ForOne { x: i64 = {\n    var n = 0\n    for i in 0..<2 { n += i }\n    n\n} }\n",
+        "abstract struct ForTwo { x: i64 = {\n    var n = 0\n    for i in 0..<3 { n += i }\n    n\n} }\n",
+        "struct ForConflict : ForOne, ForTwo {}\n",
+        "abstract struct SwitchOne { x: i64 = {\n    var n = 0\n    switch n {\n        case 1: n = 2\n        default: n = 3\n    }\n    n\n} }\n",
+        "abstract struct SwitchTwo { x: i64 = {\n    var n = 0\n    switch n {\n        case 1: n = 4\n        default: n = 3\n    }\n    n\n} }\n",
+        "struct SwitchConflict : SwitchOne, SwitchTwo {}\n",
+    ));
+    let found: Vec<&str> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code.contains("default_conflict"))
+        .map(|finding| finding.at.as_str())
+        .collect();
+    assert_eq!(found.len(), 5, "{}", checked.report);
+    assert_eq!(checked.summary().len(), 5, "{}", checked.report);
+}
+
+/// UNIT-9: anonymous callees are compared by their bodies and captures,
+/// and calls that bind different type packs are different calls.
+#[test]
+fn anonymous_callees_and_type_packs_are_compared() {
+    let checked = module(concat!(
+        "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+        "abstract struct LamOne { v: i64 = apply(fn(n) => 1, 0) }\n",
+        "abstract struct LamTwo { v: i64 = apply(fn(n) => 2, 0) }\n",
+        "struct LamConflict : LamOne, LamTwo {}\n",
+        "const fn packed<...Ts>(xs: ...Ts) -> i64 => 0\n",
+        "abstract struct PackOne { v: i64 = packed<i64>(1) }\n",
+        "abstract struct PackTwo { v: i64 = packed<any>(1) }\n",
+        "struct PackConflict : PackOne, PackTwo {}\n",
+        // The same lambda and the same pack are one default.
+        "abstract struct LamSameOne { v: i64 = apply(fn(n) => 1, 0) }\n",
+        "abstract struct LamSameTwo { v: i64 = apply(fn(n) => 1, 0) }\n",
+        "struct LamSame : LamSameOne, LamSameTwo {}\n",
+        "abstract struct PackSameOne { v: i64 = packed<i64>(1) }\n",
+        "abstract struct PackSameTwo { v: i64 = packed<i64>(1) }\n",
+        "struct PackSame : PackSameOne, PackSameTwo {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:9:8 local:type/field.default_conflict UNIT-9",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// UNIT-16: the field's type must agree on every parent, those without
+/// defaults included, before its defaults are compared.
+#[test]
+fn a_parent_without_a_default_keeps_the_type_requirement() {
+    let checked = module(concat!(
+        "abstract struct Text { x: str }\n",
+        "abstract struct One { x: i64 = 1 }\n",
+        "abstract struct Two { x: i64 = 2 }\n",
+        "struct Mixed : Text, One, Two {}\n",
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| !finding.code.contains("default_conflict")),
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code == "type/field.conflict"),
+        "{}",
+        checked.report,
+    );
+}
+
+/// UNIT-9, TYPE-8: an `any` keeps each literal's own type, so `1.0` and
+/// `1` are two defaults whichever parent is written first.
+#[test]
+fn any_literals_compare_by_their_own_types() {
+    let checked = module(concat!(
+        "abstract struct AnyOne { x: any = 1.0 }\n",
+        "abstract struct AnyTwo { x: any = 1 }\n",
+        "struct Forward : AnyOne, AnyTwo {}\n",
+        "struct Reverse : AnyTwo, AnyOne {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:5:8 local:type/field.default_conflict UNIT-9",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// UNIT-9, UNIT-13: one instant however written is one default, a plain
+/// negation is the value it writes, and constructor inference is no part
+/// of a construction.
+#[test]
+fn instants_plain_negation_and_constructor_inference_are_one_default() {
+    let checked = module(concat!(
+        "abstract struct InstantOne { t: datetime = @2026-09-03T09:30Z }\n",
+        "abstract struct InstantTwo { t: datetime = @2026-09-03T10:30+01:00 }\n",
+        "struct Instant : InstantOne, InstantTwo {}\n",
+        "abstract struct NegOne { x: f64 = -1 }\n",
+        "abstract struct NegTwo { x: f64 = -1.0 }\n",
+        "struct Neg : NegOne, NegTwo {}\n",
+        "struct Box<T> { value: T }\n",
+        "abstract struct InferredOne { b: Box<i64> = Box(value: 1) }\n",
+        "abstract struct InferredTwo { b: Box<i64> = Box<i64>(value: 1) }\n",
+        "struct Inferred : InferredOne, InferredTwo {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-14c: inside a generic argument list, a comparison keeps the
+/// list's closing `>` rather than giving it to a function reference.
+#[test]
+fn an_enclosing_generic_closer_is_not_a_reference_argument() {
+    let checked = module(concat!(
+        "const limit: i64 = 2\n",
+        "struct Gate<const B: bool> { v: i64 }\n",
+        "struct Holder { g: Gate<1 + limit<4> }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// UNIT-9: a default this pass cannot read again is skipped, and the
+/// conflicts among the others that it can read still reject.
+#[test]
+fn a_failed_default_read_keeps_the_other_conflicts() {
+    let checked = module(concat!(
+        "abstract struct Broken { x: i64 = \"text\" }\n",
+        "abstract struct Left { x: i64 = 1 }\n",
+        "abstract struct Right { x: i64 = 2 }\n",
+        "struct Mixed : Broken, Left, Right {}\n",
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked.findings.iter().any(|finding| {
+            finding.code == "local:type/field.default_conflict"
+                && finding.at.starts_with("m.hgl:5:")
+        }),
+        "{}",
+        checked.report,
+    );
 }

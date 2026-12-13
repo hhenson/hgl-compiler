@@ -1716,7 +1716,7 @@ impl<'a> Typer<'a> {
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
                     self.give_in(key, node.clone(), Some(schema))
                 } else if dependent_positions.contains(&position)
-                    && self.function_name(&node).is_some()
+                    && (self.function_name(&node).is_some() || node.reference())
                 {
                     // FN-8 and FN-17: an entry of a pack declared for a
                     // function goes to that function's own parameters,

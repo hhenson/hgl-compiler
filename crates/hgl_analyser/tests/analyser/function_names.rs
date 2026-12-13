@@ -183,11 +183,15 @@ fn a_forwarded_entry_is_checked_against_the_callback_parameter_it_reaches() {
 fn a_forwarded_function_reaching_a_function_parameter_is_accepted() {
     let checked = module(concat!(
         "const fn twice(x: i64) -> i64 => x * 2\n",
+        "const fn scale<T>(x: T) -> T => x\n",
         "const fn applied_value(member: i64, apply: const fn(i64) -> i64) -> i64 => apply(member)\n",
         "operator pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R\n",
         "impl const fn pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)\n",
         "const fn positional() -> i64 => pass(applied_value, 3, twice)\n",
         "const fn named() -> i64 => pass(applied_value, member: 3, apply: twice)\n",
+        // FN-17d: an explicit reference reaches the same callback slots.
+        "const fn generic_positional() -> i64 => pass(applied_value, 3, scale<i64>)\n",
+        "const fn generic_named() -> i64 => pass(applied_value, member: 3, apply: scale<i64>)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
@@ -238,6 +242,67 @@ fn a_function_reference_read_as_a_value_rejects() {
         checked
             .report
             .contains("`convert` names an operator and cannot be read as a value"),
+        "{}",
+        checked.report,
+    );
+}
+
+/// FN-17d, GEN-14: where even the first comparison operand is no
+/// expression, the reference reading stays and gives one
+/// `function.value` at each use, with no parse error.
+#[test]
+fn a_reference_whose_comparison_cannot_parse_stays_a_reference() {
+    let checked = module(concat!(
+        "const fn scale<T>(x: T) -> T => x\n",
+        "const fn minus() -> i64 => scale<i64> - 1\n",
+        "const fn indexed() -> i64 => scale<i64>[0]\n",
+        "const fn member() -> i64 => scale<i64>.value\n",
+        "const fn branch(flag: bool) -> i64 {\n",
+        "    if scale<i64> { return 1 } else { return 2 }\n",
+        "}\n",
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code != "type/generic.invalid_application"),
+        "{}",
+        checked.report,
+    );
+    for line in [3, 4, 5, 7] {
+        assert!(
+            checked.findings.iter().any(|finding| {
+                finding.code == "type/function.value"
+                    && finding.at.starts_with(&format!("m.hgl:{line}:"))
+            }),
+            "line {line}:\n{}",
+            checked.report,
+        );
+    }
+}
+
+/// FN-17, ERR-9: a parameter whose type failed leaves its explicit
+/// reference unread, as it leaves a bare function name's use unread.
+#[test]
+fn a_reference_in_an_unread_call_is_left_unread() {
+    let checked = module(concat!(
+        "const fn scale<T>(x: T) -> T => x\n",
+        "const fn take(x: Missing) -> i64 => 0\n",
+        "const fn call() -> i64 => take(scale<i64>)\n",
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code != "type/function.value"),
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "name/name.unknown"),
         "{}",
         checked.report,
     );
