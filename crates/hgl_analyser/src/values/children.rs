@@ -6,13 +6,15 @@
 //! or an entry, is an endpoint whether or not it is valid: `parts[1]` is
 //! given to `valid` and passed on as a connection while it is invalid. In
 //! a hook, a read of a child's value, or of its `delta_value`, requires
-//! that child's admission: `all_valid(parts)` admits every child,
+//! that child's admission: `all_valid(parts)` admits every child, but for
+//! one read whole as a struct, a tuple or a fixed list (below),
 //! `valid(parts[1])` or `valid(quote.bid)` that one, and `valid(parts)`
 //! none (TIME-4). Where the read names its child when the program is
 //! compiled, at a constant index or a field, one that is not admitted
 //! rejects (`payload.unguarded`). Elsewhere, `parts[i]`, it is checked
 //! when it runs: a child that is not valid fails it (`value.unset_read`),
-//! or gives an `err` where its place takes a `result` (ERR-14)."
+//! or gives an `err` where its place takes a `result` and null where it
+//! takes a `T?` (ERR-14)."
 //!
 //! A child's `delta_value` is an endpoint operation on it, and is judged
 //! where the operation is read ([`Typer::child_operation`]).

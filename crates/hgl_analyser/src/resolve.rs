@@ -1932,8 +1932,8 @@ impl Resolver<'_> {
     /// GEN-10: `field_types(S)` takes one type, positional and written as
     /// its name. Anything else rejects where the view is written: no
     /// argument, more than one, a labelled one, or one that is no name,
-    /// parentheses included (local `field_types.form`); a name that binds
-    /// no type (`type.not_a_type`).
+    /// parentheses included (`field_types.form`); a name that binds no
+    /// type (`type.not_a_type`).
     fn field_view_form(&mut self, call: Use) {
         let store = self.store;
         let body = store.owner(self.owner());
