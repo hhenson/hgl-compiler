@@ -1180,6 +1180,7 @@ impl<'a> Typer<'a> {
     fn mark(&self) -> Mark {
         Mark {
             results: self.results.mark(),
+            patterns: self.env.program.pattern_mark(),
             flow: self.flow.clone(),
             type_queries: self.type_query_locations.len(),
             immediate_calls: self
@@ -1204,6 +1205,7 @@ impl<'a> Typer<'a> {
     /// one reading's worth of each.
     fn take_back(&mut self, mut mark: Mark, keep_flow: bool) -> bool {
         self.selection.restore_unsettled(mark.selection);
+        self.env.program.restore_patterns(mark.patterns);
         let clean = self.results.take_back(&mark.results);
         self.restore_type_queries(mark.type_queries);
         self.restore_read(&mut mark, keep_flow);
@@ -1354,6 +1356,8 @@ const BOOL: Type = Type::Scalar(Scalar::Bool);
 struct Mark {
     /// The reading's result and diagnostic checkpoint.
     results: ResultsMark,
+    /// Deferred module patterns before the reading (FMT-3).
+    patterns: usize,
     /// The flow state when the reading started.
     flow: Flow,
     /// How many `type(...)` cache insertions have been logged.

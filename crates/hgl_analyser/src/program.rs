@@ -17,6 +17,10 @@ use crate::types::{
     InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
 };
 
+/// FMT-3, CTRL-16: unrolling can give a single pattern term several
+/// calls with different selected arguments. HIR keeps their locations.
+pub(crate) type PatternKey = (TermKey, Box<[Location]>);
+
 /// FMT-3: the original checking context of a module pattern.
 #[derive(Clone, Debug)]
 pub(crate) struct PendingPattern {
@@ -25,7 +29,7 @@ pub(crate) struct PendingPattern {
     /// Whether the operands are read as value code.
     pub(crate) value_code: bool,
     /// The fitted arguments in binding order.
-    pub(crate) sites: Vec<Option<Site>>,
+    pub(crate) sites: Box<[Option<Site>]>,
 }
 
 /// Every module found in the files analysed, in order of module path.
@@ -86,8 +90,8 @@ pub struct Program {
     pub(crate) instance_sites: Vec<crate::values::InstanceSites>,
     /// Concrete selected calls already examined for an ordinary const slot.
     pub(crate) selected_const_demands: crate::const_inputs::SelectedDemands,
-    /// FMT-3: modes of pending HIR format operands, keyed by pattern term.
-    pub(crate) unplanned_module_patterns: std::cell::RefCell<HashMap<TermKey, PendingPattern>>,
+    /// FMT-3: append in reading order so a trial can discard its own suffix.
+    pub(crate) unplanned_module_patterns: std::cell::RefCell<Vec<(PatternKey, PendingPattern)>>,
     /// Source diagnostics for a branch selected only by a pack key (CTRL-16).
     pub(crate) pack_branch_reports: HashMap<Site, Vec<Diagnostic>>,
     /// The instances of generic declarations, each made once by its key

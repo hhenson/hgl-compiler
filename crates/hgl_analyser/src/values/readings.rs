@@ -55,9 +55,10 @@
 //! allocator.
 //!
 //! What a reading changed decides where it may be used again. A reading
-//! that changed nothing a taken-back reading would restore (no report,
-//! no result, no flow) is *pure*, and stands for a reading anywhere its
-//! context recurs, a committed one included: there is nothing to apply.
+//! that left typing unchanged (no report, result or flow change) is
+//! *pure* and can be reused wherever its context recurs, including a
+//! committed read. FMT-3 retry records travel with the HIR of a pure
+//! read. They are consumed only after typing.
 //! A reading that changed something serves only a trial that takes it
 //! back ([`Typer::take_back`]), which asks only for the value read and
 //! whether it was reported. A reading used again without its effects is
@@ -86,7 +87,7 @@ use super::requirement_solver::{SolverContext, SolverFootprint};
 use super::selection::SelectionMark;
 use super::{Typer, calls::PairPhases};
 use crate::hir::{BinaryOperator, Callee, Expr, ValueCategory};
-use crate::program::{DeclarationKind, OperatorRef};
+use crate::program::{DeclarationKind, OperatorRef, PatternKey, PendingPattern};
 use crate::types::{Detail, FunctionType, Type};
 
 /// The readings kept for this construct, by written occurrence.
@@ -136,9 +137,12 @@ struct Reading<'a> {
     expected: Expected,
     context: Context<'a>,
     read: Read,
+    /// FMT-3: these deferred calls have no effect on typing. Replay them
+    /// with their HIR even when the original trial was taken back.
+    patterns: Box<[(PatternKey, PendingPattern)]>,
     /// True when it reported nothing.
     clean: bool,
-    /// True when it changed nothing a taken-back reading restores.
+    /// True when it left typing unchanged apart from its deferred calls.
     pure: bool,
 }
 
@@ -166,6 +170,8 @@ pub(super) struct Context<'a> {
     /// Whether the construct's allowance was spent: a reading made then
     /// reads less.
     spent: bool,
+    /// First deferred format call made by this reading.
+    patterns: usize,
     /// What the reading may change besides the flow: compared after it.
     footprint: Footprint,
 }
@@ -221,6 +227,7 @@ impl<'a> Typer<'a> {
             sinks: self.results.sinks(),
             solver,
             spent: self.spent,
+            patterns: self.env.program.pattern_mark(),
             footprint: self.footprint(),
         })
     }
@@ -289,23 +296,26 @@ impl<'a> Typer<'a> {
             && self.flow == context.flow
     }
 
+    /// Find a reading without applying it, including for a callback probe.
+    fn kept_reading(&self, at: Site, expected: &Expected, pure: bool) -> Option<&Reading<'a>> {
+        self.readings.by_node.get(&at)?.iter().find(|reading| {
+            (reading.pure || !pure)
+                && reading.expected == *expected
+                && self.in_context(&reading.context, expected)
+        })
+    }
+
     /// The kept reading of `at` with `expected` in the reader's present
-    /// context; a pure one only where `pure`. Using an impure one is
-    /// counted ([`Readings::unapplied`]).
+    /// context. Using an impure one is counted ([`Readings::unapplied`]).
     fn reading(&mut self, at: Site, expected: &Expected, pure: bool) -> Option<(Read, bool)> {
-        let found = self
-            .readings
-            .by_node
-            .get(&at)?
-            .iter()
-            .find(|reading| {
-                (reading.pure || !pure)
-                    && reading.expected == *expected
-                    && self.in_context(&reading.context, expected)
-            })
-            .map(|reading| (reading.read.clone(), reading.clean, reading.pure))?;
-        let (read, clean, was_pure) = found;
-        if !was_pure {
+        let found = self.kept_reading(at, expected, pure)?;
+        if !found.patterns.is_empty() {
+            self.env
+                .program
+                .record_patterns(found.patterns.iter().cloned());
+        }
+        let (read, clean) = (found.read.clone(), found.clean);
+        if !found.pure {
             self.readings.unapplied += 1;
         }
         Some((read, clean))
@@ -333,7 +343,13 @@ impl<'a> Typer<'a> {
             return;
         }
         let pure = clean && self.unchanged_since(&context);
+        let patterns = if pure {
+            self.env.program.patterns_since(context.patterns)
+        } else {
+            Box::default()
+        };
         self.readings.by_node.entry(at).or_default().push(Reading {
+            patterns,
             expected,
             context,
             read,
@@ -374,11 +390,11 @@ impl<'a> Typer<'a> {
     /// True when a pure reading of the anonymous function written at
     /// `node` (grouped or not) as a value of `template` is kept for the
     /// present context: [`Typer::memoised_callback`] then reads nothing.
-    pub(super) fn keeps_callback(&mut self, node: &SourceUse, template: &FunctionType) -> bool {
+    pub(super) fn keeps_callback(&self, node: &SourceUse, template: &FunctionType) -> bool {
         let node = node.ungrouped();
         node.lambda()
             && self
-                .reading(node.site(), &Expected::Callback(template.clone()), true)
+                .kept_reading(node.site(), &Expected::Callback(template.clone()), true)
                 .is_some()
     }
 
@@ -420,8 +436,8 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-5: the committed reading of `node` as a value of `ty`, using
-    /// a pure trial's reading made in the same context: it changed
-    /// nothing, so there is nothing of it to apply.
+    /// a pure trial's reading made in the same context, including any
+    /// pending format checks that belong to its HIR.
     pub(super) fn committed_expression(&mut self, node: &SourceUse, ty: &Type) -> Expr {
         let at = node.site();
         if let Some((Read::Value(value), _)) = self.reading(at, &Expected::Value(ty.clone()), true)

@@ -8,7 +8,7 @@ use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
 use crate::body::{BodyStore, OwnerBody, OwnerId, Site, TermKey, Use, walk};
-use crate::program::{Binding, Module, PairedDefaultName, PendingPattern, Program};
+use crate::program::{Binding, Module, PairedDefaultName, PatternKey, PendingPattern, Program};
 use crate::types::WrittenType;
 
 /// UNIT-10: the reference use of a reference, specialization, construction
@@ -322,27 +322,43 @@ impl Program {
         self.is_runtime_store_key_in(None, at)
     }
 
-    /// FMT-3: record a pending module-constant format pattern term for retry.
-    pub(crate) fn record_unplanned_module_pattern(
-        &self,
-        key: TermKey,
-        graph: bool,
-        value_code: bool,
-        sites: &[Option<Site>],
-    ) {
-        self.unplanned_module_patterns
-            .borrow_mut()
-            .entry(key)
-            .or_insert_with(|| PendingPattern {
-                graph,
-                value_code,
-                sites: sites.to_vec(),
-            });
+    /// FMT-3: remember where a trial or memoised read began.
+    pub(crate) fn pattern_mark(&self) -> usize {
+        self.unplanned_module_patterns.borrow().len()
     }
 
-    /// FMT-3: take all pending module-constant format patterns for retry.
-    pub(crate) fn take_unplanned_module_patterns(&mut self) -> HashMap<TermKey, PendingPattern> {
-        std::mem::take(self.unplanned_module_patterns.get_mut())
+    /// FMT-3: discard only the pending patterns recorded by this trial.
+    pub(crate) fn restore_patterns(&self, mark: usize) {
+        self.unplanned_module_patterns.borrow_mut().truncate(mark);
+    }
+
+    /// FMT-3: keep a memoised reading's deferred calls with its HIR.
+    pub(crate) fn patterns_since(&self, mark: usize) -> Box<[(PatternKey, PendingPattern)]> {
+        self.unplanned_module_patterns.borrow()[mark..].into()
+    }
+
+    /// FMT-3: publish the deferred calls of a fresh or reused reading.
+    pub(crate) fn record_patterns(
+        &self,
+        reads: impl IntoIterator<Item = (PatternKey, PendingPattern)>,
+    ) {
+        self.unplanned_module_patterns.borrow_mut().extend(reads);
+    }
+
+    /// FMT-3: index the surviving reads once, before revisiting typed calls.
+    pub(crate) fn take_unplanned_module_patterns(&mut self) -> HashMap<PatternKey, PendingPattern> {
+        let mut pending = HashMap::new();
+        for (key, read) in std::mem::take(self.unplanned_module_patterns.get_mut()) {
+            // Repeated reads of the same fitted arguments must agree on
+            // their sites. Keep the original phase for the retry (FMT-9).
+            pending
+                .entry(key)
+                .and_modify(|first: &mut PendingPattern| {
+                    debug_assert_eq!(first.sites, read.sites);
+                })
+                .or_insert(read);
+        }
+        pending
     }
 
     /// CTRL-16: source diagnostics deferred to a pack-membership branch.
