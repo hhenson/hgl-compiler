@@ -123,6 +123,9 @@ pub(crate) struct ModuleHeader {
     pub(crate) path: Vec<TokenSite>,
     /// The part name, `part bootstrap`, when one is written.
     pub(crate) part: Option<TokenSite>,
+    /// True when `part` was written without a part name (`syntax.expected_token`),
+    /// so the file is not an unnamed module file.
+    pub(crate) missing_part: bool,
     /// Where the line is written.
     pub(crate) at: OriginId,
     /// Where the path is written, when one is.

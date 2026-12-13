@@ -47,7 +47,7 @@ pub(crate) enum Event {
 }
 
 /// The declarations and members a documentation comment can document (SDOC-1).
-fn documentable(kind: SyntaxKind) -> bool {
+pub(crate) fn documentable(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::ModuleDecl

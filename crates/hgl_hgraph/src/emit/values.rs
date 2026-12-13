@@ -26,7 +26,7 @@ use hgl_analyser::{Detail, Signature, Type};
 use hgl_diagnostics::Location;
 
 use super::Emitter;
-use super::names::{self, identifier};
+use super::names;
 use super::reasons;
 use super::statements::Scope;
 use super::types::by_value;
@@ -100,7 +100,10 @@ impl Emitter<'_> {
         let program = self.program;
         let declaration = &program.modules[self.module].declarations[index];
         let (namespace, name) = names::placed(program, self.module, index, instance);
-        let Some((prototype, head)) = self.head(&name, signature, declaration.at) else {
+        let local_names = names::LocalNames::of(&body.locals);
+        let Some((prototype, head)) =
+            self.head(&name, signature, body, &local_names, declaration.at)
+        else {
             return;
         };
         // Depending on how the native parameters are passed, a debugger
@@ -108,7 +111,13 @@ impl Emitter<'_> {
         let mut text = self.debug_stamp(declaration.at, format!("{head}\n"));
         text.push_str(&self.debug_stamp(declaration.at, "{\n".to_string()));
         if self
-            .value_body(body, signature.result.as_ref(), declaration.at, &mut text)
+            .value_body(
+                body,
+                &local_names,
+                signature.result.as_ref(),
+                declaration.at,
+                &mut text,
+            )
             .is_none()
         {
             return;
@@ -126,11 +135,12 @@ impl Emitter<'_> {
     pub(super) fn value_body(
         &mut self,
         body: &Body,
+        local_names: &names::LocalNames,
         result: Option<&Type>,
         at: Location,
         text: &mut String,
     ) -> Option<()> {
-        let mut scope = Scope::cold(self.program, body);
+        let mut scope = Scope::with_names(self.program, body, local_names.clone());
         let mut propagates = false;
         walk_statements(&body.statements, &mut |expression| {
             propagates |= matches!(
@@ -188,6 +198,8 @@ impl Emitter<'_> {
         &mut self,
         name: &str,
         signature: &Signature,
+        body: &Body,
+        local_names: &names::LocalNames,
         at: Location,
     ) -> Option<(String, String)> {
         let result = match &signature.result {
@@ -196,7 +208,7 @@ impl Emitter<'_> {
         };
         let mut parameters = Vec::new();
         let mut defined = Vec::new();
-        for parameter in &signature.parameters {
+        for (local, parameter) in signature.parameters.iter().enumerate() {
             let taken = match &parameter.ty {
                 // FN-14, ERR-14: hidden captures hold the endpoint;
                 // the callable decides when to read it.
@@ -206,7 +218,16 @@ impl Emitter<'_> {
                     parameter_type(self.program, ty, parameter.var, &written)
                 }
             };
-            let parameter = format!("{taken} {}", identifier(&parameter.name));
+            // FN-14, FN-17: an anonymous helper imports caller captures as
+            // leading locals, which may share a spelling with a branch-local
+            // declaration inside the body. Name each parameter from the body's
+            // local table so declarations and reads agree.
+            let param_name = if local < body.locals.len() {
+                local_names.local(&body.locals, local)
+            } else {
+                names::identifier(&parameter.name)
+            };
+            let parameter = format!("{taken} {param_name}");
             defined.push(format!("[[maybe_unused]] {parameter}"));
             parameters.push(parameter);
         }

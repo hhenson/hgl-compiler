@@ -33,7 +33,7 @@ use super::Emitter;
 use super::activity::enumeration;
 use super::forms::Family;
 use super::graphs::WIRING;
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::Role;
 use super::statements::Scope;
 use super::structs::{bundled, enumeration as structs_enumeration};
@@ -217,7 +217,7 @@ impl Family for Nullables {
             {
                 let input = self.schema(emitter, &declared.ty)?;
                 let output = emitter.temporal_schema(&value.ty, value.at)?;
-                let port = identifier(&declared.name);
+                let port = scope.local(local);
                 scope.acted = true;
                 return Some(format!(
                     "::hgraph::wire<::{}::ProjectNullablePayload<{input}, {output}>>({WIRING}, {port})",
@@ -369,7 +369,7 @@ impl Family for Nullables {
                 if matches!(value.ty, Type::Nullable(_)) {
                     return None;
                 }
-                let view = identifier(&scope.body.locals[local].name);
+                let view = scope.local(local);
                 scope.read = true;
                 scope.acted = true;
                 Some(format!(
@@ -388,7 +388,7 @@ impl Family for Nullables {
                 let read = emitter
                     .reader_value(scope, local, &declared.ty, tested.at)
                     .unwrap_or_else(|| {
-                        let view = identifier(&declared.name);
+                        let view = scope.local(local);
                         format!("::{}::nullable_value({view})", runtime::NAMESPACE)
                     });
                 Some(if equal {

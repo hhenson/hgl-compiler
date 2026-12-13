@@ -28,7 +28,7 @@ use super::Emitter;
 use super::calls::changes;
 use super::control::AlternativeBindings;
 use super::expressions::reads_an_element;
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::Kind;
 use super::reasons;
 use super::types::{by_value, cpp_type};
@@ -77,11 +77,23 @@ pub(super) struct Scope<'b> {
     /// case binds them, so a case body that binds one writes an
     /// assignment to it, not a declaration.
     pub(super) hoisted: Vec<LocalId>,
+    /// Precomputed duplicate-name flags for `body.locals` (UNIT-10, UNIT-12).
+    pub(super) local_names: names::LocalNames,
 }
 
 impl<'b> Scope<'b> {
     /// The scope for a body and its locally bound places.
     pub(super) fn cold(program: &Program, body: &'b Body) -> Scope<'b> {
+        let local_names = names::LocalNames::of(&body.locals);
+        Self::with_names(program, body, local_names)
+    }
+
+    /// A scope that reuses precomputed duplicate-name flags for `body`.
+    pub(super) fn with_names(
+        program: &Program,
+        body: &'b Body,
+        local_names: names::LocalNames,
+    ) -> Scope<'b> {
         Scope {
             body,
             copies: Copies::of(program, body),
@@ -96,7 +108,24 @@ impl<'b> Scope<'b> {
             read_as: None,
             assigning: None,
             hoisted: Vec::new(),
+            local_names,
         }
+    }
+
+    /// A child scope over the same body, sharing `parent`'s precomputed
+    /// duplicate-name flags in O(1).
+    pub(super) fn child(program: &Program, parent: &Scope<'b>) -> Scope<'b> {
+        Self::with_names(program, parent.body, parent.local_names.clone())
+    }
+
+    /// The C++ identifier of local binding `id` in this body (UNIT-10, UNIT-12).
+    pub(super) fn local(&self, id: LocalId) -> String {
+        self.local_names.local(&self.body.locals, id)
+    }
+
+    /// The `hgraph::Scalar` field label of captured local `id` in a generated child.
+    pub(super) fn scalar_label(&self, id: LocalId) -> String {
+        self.local_names.scalar_label(&self.body.locals, id)
     }
 }
 
@@ -243,7 +272,7 @@ impl Emitter<'_> {
                 let Some(ty) = self.written_type(&declared.ty, declared.at) else {
                     return;
                 };
-                let name = identifier(&declared.name);
+                let name = scope.local(*local);
                 let line = if declared.kind == LocalKind::Var {
                     // A place: it holds a value of its own, changed where
                     // it is.
@@ -272,13 +301,13 @@ impl Emitter<'_> {
                 };
                 text.push_str(&format!(
                     "{indent}[[maybe_unused]] {ty} {}{{}};\n",
-                    identifier(&declared.name)
+                    scope.local(*local)
                 ));
             }
             // A local str can take the lowered in-place append (TYPE-1).
             // Other compound assignments write the selected symbol's value.
             Stmt::Assign { local, value, .. } => {
-                let name = identifier(&body.locals[*local].name);
+                let name = scope.local(*local);
                 if let Some(parts) = scope.optimisations.text_append(self.program, statement) {
                     for part in parts {
                         let value = self.expression(scope, part);
@@ -462,7 +491,7 @@ impl Emitter<'_> {
             } => {
                 let header = match (&sequence.kind, bound.as_slice()) {
                     (ExprKind::Range { lower, upper }, [name]) => {
-                        let name = identifier(&body.locals[*name].name);
+                        let name = scope.local(*name);
                         self.range_header(scope, lower, upper, &name)
                     }
                     _ => {
@@ -667,7 +696,7 @@ impl Emitter<'_> {
         match &place.kind {
             ExprKind::Local(local) => {
                 scope.read = true;
-                Some(identifier(&scope.body.locals[*local].name))
+                Some(scope.local(*local))
             }
             ExprKind::Index { base, index } => match &base.ty {
                 Type::Tuple(_) => {

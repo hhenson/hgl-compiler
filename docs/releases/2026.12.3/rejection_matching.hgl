@@ -1,0 +1,14 @@
+module notes.rejection_matching
+
+# expect-error(parse, "string.malformed_text_block")
+const UNDER_INDENTED: str = """
+    first
+  under
+    """
+
+# expect-error(name, "doc.unknown_key")
+/* note */ /** Summary.
+Args:
+    typo: Input.
+*/
+const fn identity(value: i64) -> i64 => value
