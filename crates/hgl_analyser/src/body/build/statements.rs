@@ -8,14 +8,14 @@
 //! analyser dispatches (pinned Core declares no `setattr_`, `setitem_` or
 //! `iadd_`).
 
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
+use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::super::origin::{TokenRole, TokenSite};
 use super::super::terms::{
     Arm, Binder, CollectionMode, Head, Hook, Input, IterationKind, Literal, Match, Operand, Policy,
     Primitive, ReadMode, Role, Term, Use,
 };
-use super::expressions::{binary_identity, is_type, operand};
+use super::expressions::{binary_identity, operand};
 use super::{Kids, Lower, tokens};
 
 impl Lower<'_> {
@@ -91,36 +91,36 @@ impl Lower<'_> {
 
     /// `let`, `var`, `state` or `cache`: a binding with its optional type
     /// and initializer (EXPR-3, EXPR-4, TIME-3, TIME-4).
+    ///
+    /// Under LEX-17 recovery the parser may consume a glued `>=` as the
+    /// type's closing `>` and leave no direct `=` in the declaration
+    /// (`let xs: list<i64>=xs`). Recovering the boundary from that
+    /// consumed token keeps the initializer on the binder, so it resolves
+    /// before the local is bound (UNIT-6).
     fn binding(&mut self, node: &SyntaxNode, policy: Policy) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);
         let name = tokens(node).find(|token| token.kind() == SyntaxKind::Ident);
         let equals = tokens(node).find(|token| token.kind() == SyntaxKind::Eq);
+        let split = equals.as_ref().map_or(u32::MAX, |token| token.span().start);
         let mut kids = Kids::of(node);
-        let (annotation, init) = match equals {
-            Some(equals) => {
-                let split = equals.span().start;
-                let annotation = kids
-                    .take(|kid| kid.span().end <= split)
-                    .map(|annotation| self.lower(&annotation));
-                let init = match kids.after(equals.span().end, |_| true) {
-                    Some(init) => self.lower(&init),
-                    None => self.missing(node, equals.span().end),
-                };
-                (annotation, Some(init))
-            }
-            None => {
-                // Keep a recovered initializer (such as after `>=` in place of
-                // `> =`) attached to the binding so reads are not flagged unassigned.
-                let annotation = kids
-                    .take(|kid| is_type(kid.kind()))
-                    .map(|annotation| self.lower(&annotation));
-                let init = kids
-                    .take(|kid| !is_type(kid.kind()))
-                    .map(|init| self.lower(&init));
-                (annotation, init)
-            }
+        let annotation_node = kids.take(|kid| kid.span().end <= split);
+        let glued = if equals.is_none() {
+            annotation_node.as_ref().and_then(glued_assign)
+        } else {
+            None
         };
+        let annotation = annotation_node
+            .as_ref()
+            .map(|annotation| self.lower(annotation));
+        let assign_end = equals
+            .as_ref()
+            .or(glued.as_ref())
+            .map(|token| token.span().end);
+        let init = assign_end.map(|end| match kids.after(end, |_| true) {
+            Some(init) => self.lower(&init),
+            None => self.missing(node, end),
+        });
         let binder = Binder {
             name: name.as_ref().map(TokenSite::of),
             at: site,
@@ -545,4 +545,39 @@ fn last_block(node: &SyntaxNode) -> Option<SyntaxNode> {
     node.children()
         .filter(|kid| kid.kind() == SyntaxKind::Block)
         .last()
+}
+
+/// The `>=` token that closed an angle-bracketed type and stood in for
+/// `> =` under LEX-17 recovery, when `annotation` ends with one.
+fn glued_assign(annotation: &SyntaxNode) -> Option<SyntaxToken> {
+    use SyntaxKind as K;
+    let first = annotation.first_token()?;
+    let mut token = annotation.last_token()?;
+    let last = loop {
+        if !token.kind().is_trivia() {
+            break token;
+        }
+        if token == first {
+            return None;
+        }
+        token = token.prev_token()?;
+    };
+    if last.kind() != K::GtEq {
+        return None;
+    }
+    let owner = last.parent()?;
+    matches!(
+        owner.kind(),
+        K::GenericArgs
+            | K::TupleType
+            | K::ListType
+            | K::SetType
+            | K::DictType
+            | K::RollingWindowType
+            | K::EndpointType
+            | K::AtomicType
+            | K::ResultType
+            | K::DeltaType
+    )
+    .then_some(last)
 }
