@@ -413,15 +413,16 @@ fn reference_class(body: &OwnerBody, term: TermId) -> Named {
     if crate::read::type_position(body, at) {
         return Named::Type { arguments: false };
     }
-    let condition = match body.parents.holder(walk::outer_term(body, term)) {
-        Some((Holder::Root(Slot::Requires), _)) => true,
-        Some((
-            Holder::Term {
-                parent,
-                edge: Edge::Input(_),
-            },
-            _,
-        )) => matches!(
+    let condition = match body
+        .parents
+        .holder(walk::outer_term(body, term))
+        .map(|(holder, _)| holder)
+    {
+        Some(Holder::Root(Slot::Requires)) => true,
+        Some(Holder::Term {
+            parent,
+            edge: Edge::Input(_),
+        }) => matches!(
             body.term(parent.term),
             Term::Apply {
                 head: Head::Primitive(Primitive::Predicate(
@@ -430,13 +431,10 @@ fn reference_class(body: &OwnerBody, term: TermId) -> Named {
                 ..
             }
         ),
-        Some((
-            Holder::Term {
-                parent,
-                edge: Edge::Body,
-            },
-            _,
-        )) => matches!(
+        Some(Holder::Term {
+            parent,
+            edge: Edge::Body,
+        }) => matches!(
             body.term(parent.term),
             Term::Iterate {
                 collect: CollectionMode::All | CollectionMode::Any,
@@ -715,12 +713,13 @@ impl Resolver<'_> {
     fn run_form(&mut self, root: Use) {
         let store = self.store;
         let body = store.owner(self.owner());
-        let form = body.origin(root.at).form;
-        let run = matches!(form, WrittenForm::Run | WrittenForm::Eval);
         match body.term(root.term) {
-            Term::Apply { inputs, .. } if run => {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Run | Primitive::Eval),
+                inputs,
+            } => {
                 for input in inputs {
-                    if body.origin(input.at).form != WrittenForm::ConfigArg {
+                    if !matches!(input.role, InputRole::Configuration(_)) {
                         self.walk(input.value, Parent::Other, Within::default());
                     }
                 }
@@ -817,9 +816,6 @@ impl Resolver<'_> {
             else {
                 continue;
             };
-            if body.origin(annotation.at).form != WrittenForm::PackType {
-                continue;
-            }
             // The callable, then each excluded key: a reference each,
             // made at the clause.
             for input in inputs {
@@ -1197,6 +1193,7 @@ impl Resolver<'_> {
             Term::Ref(_) => self.reference(at.term, parent, within),
             Term::Apply { head, inputs } => self.apply(at.term, head, inputs, parent, within),
             Term::Region { .. } => {
+                // CTRL-10: only a written block establishes a block scope.
                 if self.term_form(at.term) == WrittenForm::Block {
                     self.block(at, parent == Parent::TestBlock, within);
                 } else {
@@ -1241,19 +1238,6 @@ impl Resolver<'_> {
             return;
         };
         let named = reference_class(body, term);
-        debug_assert_eq!(
-            Some(named),
-            match self.term_form(term) {
-                WrittenForm::Name => Some(Named::Expression),
-                WrittenForm::NamedType => Some(Named::Type { arguments: false }),
-                WrittenForm::ConstraintValue => Some(Named::ConstraintValue),
-                WrittenForm::Instantiation => Some(Named::Instantiation),
-                _ => None,
-            },
-            "{:?} {:?}",
-            self.term_form(term),
-            body.parents.holder(term)
-        );
         let key = self.term_key(term);
         self.name_use(WrittenName {
             named,
@@ -1306,6 +1290,7 @@ impl Resolver<'_> {
         match head {
             Head::Callable(callee) => {
                 match form {
+                    // FN-17, GEN-10: a bare callee and a grouped one have different lookup contexts.
                     WrittenForm::Call => {
                         let view = parent == Parent::QuantifierDomain;
                         let callee_parent = match self.form(*callee) {
@@ -1319,6 +1304,7 @@ impl Resolver<'_> {
                         };
                         self.walk(*callee, callee_parent, within);
                     }
+                    // GEN-8: a written generic application supplies its own callee.
                     WrittenForm::TypedConstructor => {
                         self.own_name(*callee, Named::Constructor, parent, within)
                     }
@@ -1339,6 +1325,7 @@ impl Resolver<'_> {
             }
             Head::Identity(identity) => {
                 self.inputs(inputs, within);
+                // GEN-14: only a written binary comparison can open generic arguments.
                 if *identity
                     == crate::body::terms::CoreName::Binary(crate::hir::BinaryOperator::Less)
                     && form == WrittenForm::Binary
@@ -1356,13 +1343,6 @@ impl Resolver<'_> {
                     } else {
                         Named::Reference
                     };
-                    debug_assert_eq!(
-                        named,
-                        match form {
-                            WrittenForm::NamedType => Named::Type { arguments: true },
-                            _ => Named::Reference,
-                        }
-                    );
                     for input in inputs {
                         match input.role {
                             InputRole::Operand(Operand::Callee) => {
@@ -1399,6 +1379,7 @@ impl Resolver<'_> {
                         }
                     }
                 }
+                // EXPR-9, TYPE-5: only a keyed brace entry may supply a field label.
                 Primitive::Aggregate(_) if form == WrittenForm::Keyed => {
                     for input in inputs {
                         self.walk(input.value, Parent::KeyedEntry, within);
@@ -1500,6 +1481,7 @@ impl Resolver<'_> {
                     self.walk(input.value, Parent::Other, within);
                 }
                 InputRole::Operand(Operand::Value) => match body.term(input.value.term) {
+                    // EXPR-15: visit the shared place once in a written update.
                     Term::Apply { inputs: update, .. }
                         if input.value.at == body.term_site(input.value.term)
                             && self.term_form(input.value.term) == WrittenForm::Assign =>
@@ -1622,7 +1604,10 @@ impl Resolver<'_> {
         if let Some(subject) = subject {
             self.walk(subject, Parent::Other, within);
         }
-        if self.term_form(term) == WrittenForm::UndecidedConstructor {
+        if arms
+            .iter()
+            .any(|arm| arm.test == Match::Static(StaticChoice::Constructor))
+        {
             self.undecided(term, arms, within);
             return;
         }
@@ -1793,7 +1778,7 @@ impl Resolver<'_> {
                 Term::Select {
                     subject: Some(_),
                     arms,
-                } if self.term_form(statement(body, step).term) == WrittenForm::Switch => {
+                } => {
                     for arm in arms {
                         self.declared_later(arm.body, frame);
                     }
@@ -1936,9 +1921,8 @@ impl Resolver<'_> {
     /// GEN-17: resolve the arguments of the pack form's call, whose
     /// configuration is excluded from the argument list.
     fn pack_key_arguments(&mut self, inputs: &[Input], within: Within) {
-        let owner = self.store.owner(self.owner());
         for input in inputs {
-            if owner.origin(input.at).form != WrittenForm::ConfigArg {
+            if !matches!(input.role, InputRole::Configuration(_)) {
                 self.input(input, within);
             }
         }
@@ -2011,6 +1995,7 @@ impl Resolver<'_> {
         else {
             return;
         };
+        // GEN-10: the view must be written as a call with a bare callee.
         if self.term_form(call.term) != WrittenForm::Call || self.form(*callee) != WrittenForm::Name
         {
             return;
@@ -2026,8 +2011,9 @@ impl Resolver<'_> {
         }
         let arguments: Vec<&Input> = inputs
             .iter()
-            .filter(|input| body.origin(input.at).form != WrittenForm::ConfigArg)
+            .filter(|input| !matches!(input.role, InputRole::Configuration(_)))
             .collect();
+        // GEN-10: one ordinary argument naming the subject, never a spread.
         let subject = match arguments.as_slice() {
             [argument] if body.origin(argument.at).form == WrittenForm::Arg => {
                 match body.term(argument.value.term) {
@@ -2810,6 +2796,7 @@ impl Resolver<'_> {
         else {
             return;
         };
+        // GEN-14, LEX-27: only an adjacent name can start the application.
         if self.form(left.value) != WrittenForm::Name {
             return;
         }
@@ -2876,6 +2863,7 @@ fn arg_keys_call(
     else {
         return None;
     };
+    // GEN-17: the grouped operand must still call a bare arg_keys.
     if body.origin(body.term_site(domain.term)).form != WrittenForm::Call
         || form(*callee) != WrittenForm::Name
     {
@@ -2896,7 +2884,7 @@ fn arg_keys_call(
     Some((callee.term, name, inputs))
 }
 
-/// The statement a step stands for: the step itself, or what a
+/// ERR-9: the statement a step stands for: the step itself, or what a
 /// recovered gap holds first.
 fn statement(body: &OwnerBody, step: Use) -> Use {
     match body.term(step.term) {
@@ -2909,9 +2897,6 @@ fn statement(body: &OwnerBody, step: Use) -> Use {
 
 /// The path of a written base type: its name, or the name it specializes.
 fn base_path(body: &OwnerBody, base: Use) -> Option<&[TokenSite]> {
-    if body.origin(body.term_site(base.term)).form != WrittenForm::NamedType {
-        return None;
-    }
     match body.term(base.term) {
         Term::Ref(NameKey::Lexical(path)) => Some(path),
         Term::Apply {
