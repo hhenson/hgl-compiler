@@ -57,9 +57,7 @@ pub(crate) use tables::InstanceSites;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
-pub(crate) use constants::{
-    ParameterDefaultRead, parameter_default_type, reread_parameter_default,
-};
+pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
 
@@ -106,6 +104,7 @@ pub(crate) use evals::report_run_position;
 mod expressions;
 // What a place expects of a value, and the values that fit it (EXPR-5, TYPE-14).
 mod fit;
+pub(crate) use fit::{is_plain, negated};
 mod format_calls;
 // The form a result takes from its place, and a `T?` read where a T is expected (ERR-12, ERR-15).
 mod forms;

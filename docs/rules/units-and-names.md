@@ -95,7 +95,8 @@ analyser: partial
 - Compared by bound expression and canonical type after substitution, before folding: declaration identity matters, and a literal by its value however it is written (UNIT-13): `= 1` and `= 1.0` of an `f64` field are one default. One field reached by two paths with the same applied arguments is one field and one default; the same declaration by different arguments is compared.
 - A field's type must agree on every parent, those without defaults included; a differing type or optionality keeps `field.conflict` (TYPE-4) and gets no `field.default_conflict`. A window's default is compared as its arrival and an atomic's as its payload (TYPE-9, TYPE-11).
 - Blocks are compared recursively, control flow, lambda bodies and captures included; a null read and a delta constructor are compared by the expression inside.
-- Not built: a field reached through a pack parent applied to more than one type is not determinate and is not compared. A form the comparison does not read is no conflict and says nothing.
+- The comparison follows the parent supplying the effective default through overrides, substitutes symbolic operations, and retains unary minus even for contextual numeric literals (LEX-7). Only the bindings a lambda uses affect its default. A nullable window admits both ordinary arrivals and deltas publishing null (TYPE-11).
+- GEN-2 fixes the arguments before a pack regardless of its length. Fields whose type depends on the pack and expression forms the comparison cannot read remain unchecked.
 
 ## UNIT-10
 

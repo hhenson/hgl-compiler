@@ -1302,12 +1302,7 @@ impl Structs<'_> {
         let Some(read) = self.struct_type(id) else {
             return ty.clone();
         };
-        let fixed = read
-            .generics
-            .iter()
-            .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }));
-        let map: Vec<(Location, &Argument)> =
-            fixed.map(|generic| generic.at).zip(arguments).collect();
+        let map = fixed_arguments(read, arguments);
         let packs: Vec<Location> = read
             .generics
             .iter()
@@ -2762,11 +2757,10 @@ pub(crate) fn check_default_conflicts(program: &Program, diagnostics: &mut Diagn
                 }
                 let mut specialized: Vec<(DefaultExpr, FieldRef, Vec<Argument>)> = Vec::new();
                 for (default, applied) in &defaults {
-                    let expected = default_expected(program, *default, &member.ty);
                     // A default this pass cannot read again is reported
                     // where it is declared; the others still compare.
                     if let Some(value) =
-                        program.specialize_field_default(*default, applied, &expected)
+                        program.specialize_field_default(*default, applied, &member.ty)
                     {
                         specialized.push((value, *default, applied.clone()));
                     }
@@ -2805,24 +2799,6 @@ pub(crate) fn check_default_conflicts(program: &Program, diagnostics: &mut Diagn
     }
 }
 
-/// The type a field's default is read as: what the field's type
-/// publishes, by the declaration reader's rules (TYPE-9, TYPE-11). A
-/// window takes one arrival and an `atomic<...>` its whole payload; a
-/// written null marks omission (UNIT-8).
-fn default_expected(program: &Program, default: FieldRef, ty: &Type) -> Type {
-    let null = match program.modules[default.module]
-        .details
-        .get(default.declaration)
-    {
-        Some(Detail::Struct(read)) => read
-            .fields
-            .get(default.field)
-            .is_some_and(|field| field.null_default),
-        _ => false,
-    };
-    crate::values::parameter_default_type(ty, null).clone()
-}
-
 /// The generic parameters of the struct that declares `default`, each
 /// with the argument at its place after substitution.
 fn applied_arguments<'a>(
@@ -2836,8 +2812,18 @@ fn applied_arguments<'a>(
     else {
         return Vec::new();
     };
+    fixed_arguments(read, arguments)
+}
+
+/// GEN-2: only the parameters before a pack take one argument each.
+/// The pack can consume any number of the remaining arguments.
+pub(crate) fn fixed_arguments<'a>(
+    read: &StructType,
+    arguments: &'a [Argument],
+) -> Vec<(Location, &'a Argument)> {
     read.generics
         .iter()
+        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
         .map(|generic| generic.at)
         .zip(arguments)
         .collect()
@@ -2845,7 +2831,7 @@ fn applied_arguments<'a>(
 
 /// True when the parent's member type, with the arguments the child
 /// gives the parent in place, is `child_ty`. A field whose type names a
-/// pack parameter, or whose arguments do not align, is not determinate
+/// pack parameter is not determinate
 /// and is not compared (TYPE-4, GEN-2).
 fn field_type_agrees(
     program: &Program,
@@ -2854,9 +2840,7 @@ fn field_type_agrees(
     parent_ty: &Type,
     child_ty: &Type,
 ) -> bool {
-    let Some(map) = generic_map(parent, arguments) else {
-        return false;
-    };
+    let map = fixed_arguments(parent, arguments);
     let packs: Vec<Location> = parent
         .generics
         .iter()
@@ -2874,80 +2858,52 @@ fn field_type_agrees(
     agree(&parent_ty, child_ty)
 }
 
-/// The generic parameters of `read`, each with the argument at its
-/// place. `None` where the count is wrong and has been reported. A pack
-/// gives one argument only, as `A<i64>` for `A<...Ts>`; a pack applied
-/// to more is not determinate and is not mapped.
-fn generic_map<'a>(
-    read: &'a StructType,
-    arguments: &'a [Argument],
-) -> Option<Vec<(Location, &'a Argument)>> {
-    if read.generics.len() != arguments.len() {
-        return None;
-    }
-    Some(
-        read.generics
-            .iter()
-            .map(|generic| generic.at)
-            .zip(arguments)
-            .collect(),
-    )
-}
-
-/// The arguments the struct that declares `default` receives along the
-/// path from the child's parent `start`, which is given `arguments`.
-/// `None` where the path is not known, or an application does not align.
-/// Two paths to one declaration with different arguments are both kept.
+/// UNIT-9, TYPE-4: follow the effective default in inheritance order.
+/// A path through an override no longer supplies the original field.
+/// Like `fields_of`, take the first path for a repeated field.
 fn default_arguments(
     program: &Program,
-    start: (usize, usize),
+    mut current: Id,
     arguments: &[Argument],
     default: FieldRef,
 ) -> Option<Vec<Argument>> {
-    let target = (default.module, default.declaration);
-    if start == target {
-        return Some(arguments.to_vec());
-    }
-    // A generic inheritance cycle can give one declaration new arguments
-    // at every turn. A path search keeps at most this many distinct
-    // argument sets per declaration.
-    const ARGUMENTS_PER_STRUCT: usize = 16;
-    let mut visited: HashMap<(usize, usize), Vec<Vec<Argument>>> = HashMap::new();
-    let mut to_do: Vec<((usize, usize), Vec<Argument>)> = vec![(start, arguments.to_vec())];
-    while let Some((current, arguments)) = to_do.pop() {
-        let seen = visited.entry(current).or_default();
-        if seen.len() >= ARGUMENTS_PER_STRUCT || seen.contains(&arguments) {
-            continue;
+    let mut applied = arguments.to_vec();
+    let mut visited = HashSet::new();
+    while current != (default.module, default.declaration) {
+        // TYPE-6: a cycle has already been reported.
+        if !visited.insert(current) {
+            return None;
         }
-        seen.push(arguments.clone());
-        let Some(Detail::Struct(read)) = program.modules[current.0].details.get(current.1) else {
-            continue;
+        let Detail::Struct(read) = program.modules[current.0].details.get(current.1)? else {
+            return None;
         };
-        let Some(map) = generic_map(read, &arguments) else {
-            continue;
-        };
-        for parent in &read.parents {
+        let (next, written) = read.parents.iter().find_map(|parent| {
             let Type::Named {
                 module,
                 declaration,
-                arguments: written,
+                arguments,
                 ..
             } = parent
             else {
-                continue;
+                return None;
             };
-            let given: Vec<Argument> = written
+            let Detail::Struct(parent) = program.modules[*module].details.get(*declaration)? else {
+                return None;
+            };
+            parent
+                .members
                 .iter()
-                .map(|argument| crate::instance::placed(argument, &map))
-                .collect();
-            let next = (*module, *declaration);
-            if next == target {
-                return Some(given);
-            }
-            to_do.push((next, given));
-        }
+                .any(|member| member.default == Some(default))
+                .then_some(((*module, *declaration), arguments))
+        })?;
+        let map = fixed_arguments(read, &applied);
+        applied = written
+            .iter()
+            .map(|arg| crate::instance::placed(arg, &map))
+            .collect();
+        current = next;
     }
-    None
+    Some(applied)
 }
 
 /// The answer of comparing two inherited defaults: one, not one, or a
@@ -3018,7 +2974,7 @@ fn same_expr(
         && right.ty == Type::Scalar(Scalar::F64)
         && let (Some(left), Some(right)) = (numeric_value(left), numeric_value(right))
     {
-        return if crate::constant::same_float(left, right) {
+        return if left.0 == right.0 && crate::constant::same_float(left.1, right.1) {
             Same::Yes
         } else {
             Same::No
@@ -3029,6 +2985,14 @@ fn same_expr(
         Some(false) => return Same::No,
         None => Same::Unknown,
     };
+    // UNIT-9: a symbolic argument has no literal HIR representation.
+    // Substitute it before distinguishing a parameter from an operation.
+    if let Some(value) = symbolic_argument(left, left_map) {
+        return types.and(same_symbolic(value, right, right_map));
+    }
+    if let Some(value) = symbolic_argument(right, right_map) {
+        return types.and(same_symbolic(value, left, left_map));
+    }
     if std::mem::discriminant(&left.kind) != std::mem::discriminant(&right.kind) {
         return Same::No;
     }
@@ -3045,18 +3009,9 @@ fn same_expr(
             },
         ) => same_flag(left_module == right_module && left_declaration == right_declaration),
         (ExprKind::Local(left), ExprKind::Local(right)) => same_flag(left == right),
-        (
-            ExprKind::GenericValue {
-                name: left_name,
-                at: left_at,
-            },
-            ExprKind::GenericValue {
-                name: right_name,
-                at: right_at,
-            },
-        ) => same_generic_value(
-            *left_at, left_name, left_map, *right_at, right_name, right_map,
-        ),
+        (ExprKind::GenericValue { at: left, .. }, ExprKind::GenericValue { at: right, .. }) => {
+            same_flag(left == right)
+        }
         (ExprKind::Widen(left), ExprKind::Widen(right)) => {
             same_expr(left, left_map, right, right_map)
         }
@@ -3435,31 +3390,68 @@ fn same_expr(
     types.and(kinds)
 }
 
-/// A generic value parameter read in a default is the argument its
-/// declaring struct is given, wherever that argument came from: X and Y
-/// given the same child parameter are one, and two Xs given different
-/// ones are two (UNIT-9).
-fn same_generic_value(
-    left_at: Location,
-    left_name: &str,
-    left_map: &[(Location, &Argument)],
-    right_at: Location,
-    right_name: &str,
-    right_map: &[(Location, &Argument)],
-) -> Same {
-    match (
-        argument_at(left_map, left_at),
-        argument_at(right_map, right_at),
-    ) {
-        (Some(left), Some(right)) => same_flag(left == right),
-        _ => same_flag(left_name == right_name),
-    }
+/// UNIT-9: an argument still expressed in the child's parameters.
+fn symbolic_argument<'a>(
+    expr: &Expr,
+    map: &[(Location, &'a Argument)],
+) -> Option<&'a ConstantValue> {
+    let ExprKind::GenericValue { at, .. } = &expr.kind else {
+        return None;
+    };
+    map.iter().find_map(|(own, given)| match given {
+        Argument::Constant(constant) if own == at => Some(&constant.value),
+        _ => None,
+    })
 }
 
-/// The argument a generic parameter is given, where the map gives one.
-fn argument_at<'a>(map: &'a [(Location, &Argument)], at: Location) -> Option<&'a Argument> {
-    map.iter()
-        .find_map(|(own, given)| (*own == at).then_some(*given))
+/// Compare a substituted constant with a bound expression without evaluating
+/// operators. Only plain core symbols can stand for a symbolic operation.
+fn same_symbolic(value: &ConstantValue, expr: &Expr, map: &[(Location, &Argument)]) -> Same {
+    if let Some(other) = symbolic_argument(expr, map) {
+        return same_flag(value.same(other) == Some(true));
+    }
+    if let ConstantValue::Unary(operator, operand) = value
+        && let Some((written, inner)) = expr.kind.unary()
+        && crate::values::is_plain(&expr.kind, 1)
+    {
+        return same_flag(*operator == written).and(same_symbolic(operand, inner, map));
+    }
+    if let ConstantValue::Binary(operator, left, right) = value
+        && let Some((written, first, second)) = expr.kind.binary()
+        && crate::values::is_plain(&expr.kind, 2)
+    {
+        return same_flag(*operator == written)
+            .and(same_symbolic(left, first, map))
+            .and(same_symbolic(right, second, map));
+    }
+    match (value, &expr.kind) {
+        (ConstantValue::Parameter { at, .. }, ExprKind::GenericValue { at: other, .. }) => {
+            same_flag(at == other)
+        }
+        (
+            ConstantValue::Named {
+                module,
+                declaration,
+            },
+            ExprKind::Constant {
+                module: other,
+                declaration: index,
+            },
+        ) => same_flag(module == other && declaration == index),
+        (ConstantValue::List(values), ExprKind::Sequence(entries))
+        | (ConstantValue::Tuple(values), ExprKind::Tuple(entries)) => {
+            same_flag(values.len() == entries.len()).and(all_same(
+                values
+                    .iter()
+                    .zip(entries)
+                    .map(|(value, entry)| same_symbolic(value, entry, map)),
+            ))
+        }
+        (_, ExprKind::Literal(literal)) => {
+            same_flag(value.same(&ConstantValue::from(literal.clone())) == Some(true))
+        }
+        _ => Same::No,
+    }
 }
 
 /// [`same_expr`] for two lists.
@@ -3829,14 +3821,12 @@ fn same_anonymous(
     right: &hir::AnonymousFunction,
     right_map: &[(Location, &Argument)],
 ) -> Same {
+    // UNIT-9: the specialized body and captures include the bindings
+    // they use. The enclosing instance key also includes unused ones.
     same_flag(left.template == right.template)
         .and(same_body(&left.body, left_map, &right.body, right_map))
         .and(same_flag(
             left.captures == right.captures && left.pack_captures == right.pack_captures,
-        ))
-        .and(same_flag(
-            left.specialization.generics == right.specialization.generics
-                && left.specialization.const_inputs == right.specialization.const_inputs,
         ))
 }
 
@@ -3855,38 +3845,20 @@ fn same_body(
     ))
 }
 
-/// The number a literal-valued expression writes, for the comparison of
-/// two `f64` expressions. `= 1` in an `f64` place is the `f64` `1.0`
-/// (EXPR-5, UNIT-13), and a plain negation is read as the core call
-/// `values/fit.rs` reads it.
-fn numeric_value(expr: &Expr) -> Option<f64> {
-    match &expr.kind {
-        ExprKind::Literal(hir::Value::Int(value)) => Some(*value as f64),
-        ExprKind::Literal(hir::Value::Float(value)) => Some(*value),
-        ExprKind::Widen(inner) => numeric_value(inner),
-        _ => Some(-numeric_value(plain_negation(expr)?)?),
-    }
-}
-
-/// The operand of a plain negation: `-1` written, or the call of core's
-/// `neg_` the symbol stands for, with no argument beside its operand.
-fn plain_negation(expr: &Expr) -> Option<&Expr> {
-    match &expr.kind {
-        ExprKind::Unary {
-            operator: hir::UnaryOperator::Negate,
-            operand,
-        } => Some(operand),
-        ExprKind::Call {
-            callee: hir::Callee::Candidate {
-                operator, module, ..
-            },
-            arguments,
-            form: hir::Form::Unary(hir::UnaryOperator::Negate),
-            ..
-        } if operator.0 == *module && arguments.len() == 1 => {
-            arguments.last().map(|argument| &argument.value)
+/// EXPR-5, UNIT-13: contextualize a numeric literal in an f64 place.
+/// LEX-7, UNIT-9: keep each unary minus in the expression before folding.
+fn numeric_value(mut expr: &Expr) -> Option<(usize, f64)> {
+    let mut negations = 0;
+    loop {
+        match &expr.kind {
+            ExprKind::Literal(hir::Value::Int(value)) => return Some((negations, *value as f64)),
+            ExprKind::Literal(hir::Value::Float(value)) => return Some((negations, *value)),
+            ExprKind::Widen(inner) => expr = inner,
+            _ => {
+                expr = crate::values::negated(expr)?;
+                negations += 1;
+            }
         }
-        _ => None,
     }
 }
 

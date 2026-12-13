@@ -1721,7 +1721,7 @@ fn any_literals_compare_by_their_own_types() {
 }
 
 /// UNIT-9, UNIT-13: one instant however written is one default, a plain
-/// negation is the value it writes, and constructor inference is no part
+/// negation compares its contextualized literal operand, and constructor inference is no part
 /// of a construction.
 #[test]
 fn instants_plain_negation_and_constructor_inference_are_one_default() {
@@ -1777,5 +1777,126 @@ fn a_failed_default_read_keeps_the_other_conflicts() {
         }),
         "{}",
         checked.report,
+    );
+}
+
+/// UNIT-9, TYPE-4: an override cuts off the original default.
+#[test]
+fn inherited_default_follows_the_parent_that_supplies_it() {
+    let checked = module(concat!(
+        "abstract struct Base<const N: i64> { x: i64 = N }\n",
+        "abstract struct L : Base<1> {}\n",
+        "abstract struct R : Base<2> { x = 1 }\n",
+        "abstract struct M : L, R {}\n",
+        "abstract struct One { x: i64 = 1 }\n",
+        "struct Same : M, One {}\n",
+        "abstract struct Two { x: i64 = 2 }\n",
+        "struct Different : M, Two {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:8 local:type/field.default_conflict UNIT-9"],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-9: substitution preserves symbolic operators and their operands.
+#[test]
+fn symbolic_arguments_compare_with_written_operations() {
+    let checked = module(concat!(
+        "abstract struct A<const X: i64> { x: i64 = X }\n",
+        "abstract struct B<const Y: i64> { x: i64 = Y + 1 }\n",
+        "struct Same<const N: i64> : A<N + 1>, B<N> {}\n",
+        "struct Reverse<const N: i64> : B<N>, A<N + 1> {}\n",
+        "struct Different<const N: i64> : A<1 + N>, B<N> {}\n",
+        "abstract struct Neg<const Y: i64> { x: i64 = -(Y + 1) }\n",
+        "struct Nested<const N: i64> : A<-(N + 1)>, Neg<N> {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:8 local:type/field.default_conflict UNIT-9"],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-9, GEN-2: the pack length does not affect a fixed field.
+#[test]
+fn multi_entry_pack_parents_keep_fixed_fields() {
+    let checked = module(concat!(
+        "abstract struct Packed<...Ts> { x: i64 = 1 }\n",
+        "abstract struct One { x: i64 = 1 }\n",
+        "abstract struct Two { x: i64 = 2 }\n",
+        "struct Different : Packed<i64, str>, Two {}\n",
+        "abstract struct NoDefault<T, ...Ts> { x: T }\n",
+        "struct Three : One, Two, NoDefault<i64, str, bool> {}\n",
+        "abstract struct Via<...Ts> : One {}\n",
+        "struct Through : Via<i64, str>, Two {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:7:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:9:8 local:type/field.default_conflict UNIT-9"
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-9, TYPE-11: a null delta and an ordinary arrival both count.
+#[test]
+fn nullable_window_arrivals_compare_both_forms() {
+    let checked = module(concat!(
+        "abstract struct Null { w: rolling_window<i64?, 5> = delta<i64?>() }\n",
+        "abstract struct One { w: rolling_window<i64?, 5> = 1 }\n",
+        "struct Different : Null, One {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:8 local:type/field.default_conflict UNIT-9"],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-9, FN-14: only bindings used by the lambda affect its default.
+#[test]
+fn anonymous_defaults_ignore_unused_enclosing_arguments() {
+    let checked = module(concat!(
+        "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+        "abstract struct A<T> { a: T\n    v: i64 = apply(fn(n) => 1, 0) }\n",
+        "abstract struct B<U> { b: U\n    v: i64 = apply(fn(n) => 1, 0) }\n",
+        "struct Same : A<i64>, B<str> {}\n",
+        "abstract struct Uses<const N: i64> { v: i64 = apply(fn(n) => N, 0) }\n",
+        "abstract struct Left : Uses<1> {}\n",
+        "abstract struct Right : Uses<2> {}\n",
+        "struct Different : Left, Right {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:8 local:type/field.default_conflict UNIT-9"],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-9, LEX-7: contextualize operands without folding minus signs.
+#[test]
+fn negation_is_an_operator_in_inherited_defaults() {
+    let checked = module(concat!(
+        "abstract struct Twice { x: f64 = -(-1.0) }\n",
+        "abstract struct Plain { x: f64 = 1.0 }\n",
+        "struct Different : Twice, Plain {}\n",
+        "abstract struct Integer { x: f64 = -(-1) }\n",
+        "struct Same : Twice, Integer {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:8 local:type/field.default_conflict UNIT-9"],
+        "{}",
+        checked.report
     );
 }

@@ -909,7 +909,7 @@ impl Program {
         &self,
         field: FieldRef,
         arguments: &[Argument],
-        expected: &Type,
+        field_type: &Type,
     ) -> Option<DefaultExpr> {
         let owner = self.modules.get(field.module)?;
         let declared = owner.declarations.get(field.declaration)?;
@@ -918,12 +918,9 @@ impl Program {
         };
         let member = read.fields.get(field.field)?;
         let initialized = field_initializer(self, declared, member)?;
-        let map: Vec<_> = read
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .zip(arguments)
-            .collect();
+        // UNIT-8, TYPE-11: use the same arrival and delta forms as the declaration.
+        let expected = parameter_default_type(field_type, member.null_default);
+        let map = crate::declared::fixed_arguments(read, arguments);
         let signature = super::candidates::in_instance(&Signature::of_struct(read), &map);
         tables::field_default(owner, initialized, &map, |defaults| {
             let mut diagnostics = Diagnostics::new();
@@ -936,7 +933,12 @@ impl Program {
             };
             let mut typer = Typer::from_env(env, defaults.selecting, &mut diagnostics);
             let value = typer.expression_use(initialized, Some(expected));
-            let value = typer.fit(value, expected, &format!("the field `{}`", member.name));
+            let value = typer.fit_default(
+                value,
+                field_type,
+                expected,
+                &format!("the field `{}`", member.name),
+            );
             let parameter = |at| {
                 let generic = signature.generics.iter().find(|generic| generic.at == at)?;
                 match &generic.kind {
