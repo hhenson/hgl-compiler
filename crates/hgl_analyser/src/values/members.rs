@@ -824,7 +824,7 @@ impl<'a> Typer<'a> {
                 .find_map(|(entry, local)| (*entry == key).then_some(*local))
         });
         if let Some(local) = local {
-            let value = self.read_local_use(local, node);
+            let value = self.read_local(local, &node.retain());
             (value.kind, value.ty)
         } else {
             self.pack_member_fault(

@@ -285,9 +285,9 @@ impl<'a> Typer<'a> {
             && read.is_none()
             && config.is_none()
             && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
-            && (self.gives_trace_use(&left) || self.gives_trace_use(&right))
+            && (self.gives_trace(&left) || self.gives_trace(&right))
         {
-            return self.compare_trace_uses(operator, &left, &right);
+            return self.trace_comparison(operator, &left, &right);
         }
         if config.is_none()
             && let Some(value) = self.pack_pass_key_comparison(operator, &left, &right)

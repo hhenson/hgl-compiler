@@ -33,14 +33,14 @@ pub(in crate::values) struct ImmediateCall {
     pub(super) first_local: LocalId,
     pub(super) locals: Vec<Local>,
     pub(super) statements: Vec<Stmt>,
-    pub(super) calls: Vec<(Location, Rc<Self>)>,
+    pub(super) nested_calls: Vec<(Location, Rc<Self>)>,
 }
 
 #[derive(Clone, Copy)]
 struct Fuel {
     range_passes: u64,
     range_splits: usize,
-    calls: usize,
+    replays: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,10 +53,10 @@ enum Return {
 struct Flow<'a, 'p> {
     typer: &'a Typer<'p>,
     locals: &'a [Local],
-    calls: &'a [(Location, Rc<ImmediateCall>)],
+    nested_calls: &'a [(Location, Rc<ImmediateCall>)],
     call_categories: HashMap<Location, ValueCategory>,
     replaying: bool,
-    bindings: ImmediateBindings,
+    locals_in_scope: ImmediateBindings,
     enclosing_bindings: usize,
     ranges: Vec<(LocalId, Range<i64>)>,
     range_aliases: HashMap<LocalId, LocalId>,
@@ -68,24 +68,24 @@ pub(super) fn result_is_live(
     typer: &Typer<'_>,
     body: &[Stmt],
     known: &[(LocalId, Rc<Expr>)],
-    calls: &[(Location, Rc<ImmediateCall>)],
+    nested_calls: &[(Location, Rc<ImmediateCall>)],
 ) -> bool {
     let mut range_aliases = HashMap::new();
     remember_range_aliases(body, &typer.flow.locals, &mut range_aliases);
     let mut flow = Flow {
         typer,
         locals: &typer.flow.locals,
-        calls,
+        nested_calls,
         call_categories: HashMap::new(),
         replaying: false,
-        bindings: known.to_vec(),
+        locals_in_scope: known.to_vec(),
         enclosing_bindings: known.len(),
         ranges: Vec::new(),
         range_aliases,
         fuel: Fuel {
             range_passes: RANGE_PASSES,
             range_splits: RANGE_SPLITS,
-            calls: NESTED_CALLS,
+            replays: NESTED_CALLS,
         },
         reached: ReachedLocals::default(),
     };
@@ -121,7 +121,7 @@ impl Flow<'_, '_> {
         ImmediateValues::new(
             self.typer.env.program,
             self.typer.env.instance(),
-            &self.bindings,
+            &self.locals_in_scope,
         )
         .with_ranges(&self.ranges, &self.range_aliases)
         .with_call_categories(&self.call_categories)
@@ -169,15 +169,15 @@ impl Flow<'_, '_> {
                     };
                     self.reached.set(*local, category);
                     if category == Ordinary
-                        && (self.replaying || self.bindings.len() > self.enclosing_bindings)
+                        && (self.replaying || self.locals_in_scope.len() > self.enclosing_bindings)
                         && matches!(statement, Stmt::Declare { .. })
                         && self.locals[*local].kind == LocalKind::Let
-                        && !self.bindings.iter().any(|(id, _)| id == local)
+                        && !self.locals_in_scope.iter().any(|(id, _)| id == local)
                         && let Some(value) = self.known().read(value)
                     {
                         // This immutable initializer can read the known
                         // iteration name. It belongs only to this pass.
-                        self.bindings.push((*local, Rc::new(value)));
+                        self.locals_in_scope.push((*local, Rc::new(value)));
                     }
                 }
                 Stmt::AssignPlace { place, value, .. } => {
@@ -266,7 +266,7 @@ impl Flow<'_, '_> {
                     callee: Callee::Unread | Callee::UnreadWithConnection,
                     arguments,
                     ..
-                } if self.calls.iter().any(|(at, _)| *at == value.at) => {
+                } if self.nested_calls.iter().any(|(at, _)| *at == value.at) => {
                     for argument in arguments {
                         self.expression(&argument.value, controlled)?;
                     }
@@ -330,25 +330,25 @@ impl Flow<'_, '_> {
     /// Walk a reached inner body in the same bounded analysis. Its own
     /// return and local writes cannot escape into the caller.
     fn replay_call(&mut self, at: Location, arguments: &[Argument]) -> Option<ValueCategory> {
-        if self.fuel.calls == 0
+        if self.fuel.replays == 0
             || (!self.replaying
-                && self.bindings.len() == self.enclosing_bindings
+                && self.locals_in_scope.len() == self.enclosing_bindings
                 && self.ranges.is_empty()
                 && self.reached == ReachedLocals::default())
         {
             return None;
         }
-        let mut matches = self.calls.iter().filter(|(site, _)| *site == at);
+        let mut matches = self.nested_calls.iter().filter(|(site, _)| *site == at);
         let (_, call) = matches.next()?;
         if matches.next().is_some() {
             // A source site can be typed more than once by an expanded
             // statement. Each copy retains its original category.
             return None;
         }
-        self.fuel.calls -= 1;
+        self.fuel.replays -= 1;
         let first = call.first_local;
-        let mut bindings = self
-            .bindings
+        let mut locals_in_scope = self
+            .locals_in_scope
             .iter()
             .filter(|(id, _)| *id < first)
             .cloned()
@@ -363,7 +363,7 @@ impl Flow<'_, '_> {
                 let local = first + parameter;
                 reached.set(local, self.category(&argument.value));
                 if let Some(value) = known.read(&argument.value) {
-                    bindings.push((local, Rc::new(value)));
+                    locals_in_scope.push((local, Rc::new(value)));
                 } else if known.range_bounds(&argument.value).is_some()
                     && let Some(range) = known.range_local(&argument.value)
                 {
@@ -375,11 +375,11 @@ impl Flow<'_, '_> {
         let mut flow = Flow {
             typer: self.typer,
             locals: &call.locals,
-            calls: &call.calls,
+            nested_calls: &call.nested_calls,
             call_categories: HashMap::new(),
             replaying: true,
-            enclosing_bindings: bindings.len(),
-            bindings,
+            enclosing_bindings: locals_in_scope.len(),
+            locals_in_scope,
             ranges: self.ranges.clone(),
             range_aliases,
             fuel: self.fuel,
@@ -387,7 +387,7 @@ impl Flow<'_, '_> {
         };
         let returned = flow.statements(&call.statements, false);
         self.fuel = flow.fuel;
-        (self.fuel.calls > 0).then_some(match returned {
+        (self.fuel.replays > 0).then_some(match returned {
             Err(Return::Connection) => Connection,
             _ => Ordinary,
         })
@@ -481,8 +481,8 @@ impl Flow<'_, '_> {
         body: &[Stmt],
         controlled: bool,
     ) -> Result<(), Return> {
-        let enclosing = self.bindings.len();
-        self.bindings.push((
+        let enclosing = self.locals_in_scope.len();
+        self.locals_in_scope.push((
             binding,
             Rc::new(Expr {
                 kind: ExprKind::Literal(Value::Int(value)),
@@ -492,7 +492,7 @@ impl Flow<'_, '_> {
             }),
         ));
         let checked = self.statements(body, controlled);
-        self.bindings.truncate(enclosing);
+        self.locals_in_scope.truncate(enclosing);
         checked
     }
 

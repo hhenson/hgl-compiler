@@ -11,7 +11,7 @@ use super::{Typer, Written};
 use crate::body::terms::{
     Aggregate, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
 };
-use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, Term, TokenSite, Use, walk};
+use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, Term, TermId, TokenSite, Use, walk};
 use crate::program::{Binding, Declaration, Program};
 
 /// An operand whose lifetime can outlast the typer that first read it.
@@ -338,14 +338,33 @@ impl SourceUse {
         Some((self.operand(left)?, self.operand(right)?))
     }
 
-    /// The enclosing operation through parentheses.
+    /// The term in the enclosing slot. Only the primary use of a
+    /// recovery gap stands for the whole expression, never an extra.
+    pub(super) fn outer_term(&self) -> TermId {
+        let body = self.body();
+        let mut term = self.used.term;
+        while let Some((parent, walk::Edge::Surviving(0))) = body.parents.parent(term)
+            && walk::is_recovered(body, parent.term)
+            && body.origin(body.term_site(parent.term)).wrapped.is_some()
+        {
+            term = parent.term;
+        }
+        term
+    }
+
+    /// The enclosing operation and the role this occurrence plays in it.
+    pub(super) fn parent_edge(&self) -> Option<(Self, walk::Edge)> {
+        let (parent, edge) = self.body().parents.parent(self.outer_term())?;
+        let used = Use {
+            term: parent.term,
+            at: self.body().term_site(parent.term),
+        };
+        Some((self.to(used), edge))
+    }
+
+    /// The enclosing operation through parentheses and recovery.
     pub(super) fn parent(&self) -> Option<Self> {
-        self.body().parents.parent(self.used.term).map(|(used, _)| {
-            self.to(Use {
-                term: used.term,
-                at: self.body().term_site(used.term),
-            })
-        })
+        self.parent_edge().map(|(parent, _)| parent)
     }
 
     /// CTRL-10: the tail value of a block without its statement wrapper.
@@ -530,7 +549,7 @@ impl Typer<'_> {
         node: &SourceUse,
         expected: Option<&crate::Type>,
     ) -> crate::hir::Expr {
-        self.expression_use(node.view(), expected)
+        self.expression(node, expected)
     }
 
     /// A constant argument is read in its own file.

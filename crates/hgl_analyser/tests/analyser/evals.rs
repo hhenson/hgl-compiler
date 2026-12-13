@@ -1350,3 +1350,26 @@ native const fn grouped_live(input: endpoint<i64> = (run pass(value: [7]))) -> b
         checked.report
     );
 }
+
+/// TST-8, EXPR-1: recovery inside parentheses still leaves a resultless
+/// eval in statement position. EXPR-5 still checks the sink input.
+#[test]
+fn a_recovered_eval_is_still_a_statement() {
+    let text = "module m\nfn sink(x: i64) { start {} }\ntest t { (eval sink(1) extra) }\n";
+    let checked = common::check_broken(&[("m.hgl", text)]);
+    assert_eq!(checked.front_end_errors, 1, "{}", checked.report);
+    assert_eq!(checked.summary(), ["m.hgl:3:21 type/type.mismatch EXPR-5"]);
+}
+
+/// EXPR-8: check both ordinary entries and the parts of a timed entry.
+#[test]
+fn sequence_holes_keep_their_sites() {
+    let checked = common::module("const fn f() { let a = [1, _, 3]\n let b = [1: _, 2: 9] }\n");
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:28 type/trace.placeholder EXPR-8",
+            "m.hgl:3:14 type/trace.placeholder EXPR-8",
+        ]
+    );
+}

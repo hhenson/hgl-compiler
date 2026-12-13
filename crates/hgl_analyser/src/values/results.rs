@@ -215,7 +215,7 @@ impl<'a> Typer<'a> {
         };
         let (side, what) = tagged_side(success, value, error);
         let payload = if complete {
-            let payload = self.literal_use(argument, side, fit);
+            let payload = self.read_literal_part(&argument.retain(), side, fit);
             self.fit_literal_part(payload, side, what, fit)
         } else {
             // GEN-2 and ERR-2: keep the payload in the scope that read it

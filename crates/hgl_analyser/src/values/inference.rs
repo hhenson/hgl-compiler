@@ -1130,7 +1130,7 @@ impl<'a> Typer<'a> {
         } = places;
         let read_input = |typer: &mut Self, node: &SourceUse, expected: &Type| {
             if *defer_endpoint_child && matches!(expected, Type::Endpoint(_)) {
-                typer.endpoint_value(node, true)
+                typer.read_endpoint_given(node, true)
             } else {
                 typer.read_source(node, Some(expected))
             }

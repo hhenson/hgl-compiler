@@ -127,17 +127,21 @@ impl Typer<'_> {
     /// Replace provisional call results with unknowns. None means the
     /// declaration already knows the result type of this expression.
     pub(super) fn provisional_type(&self, value: &Expr, since: usize) -> Option<Type> {
-        let calls = self.results.selections();
-        let calls = &calls[since..];
-        if self.flow.provisional_locals.is_empty() && calls.is_empty() {
+        let selections = self.results.selections();
+        let selections = &selections[since..];
+        if self.flow.provisional_locals.is_empty() && selections.is_empty() {
             return None;
         }
-        let positions = calls.iter().map(|call| (call.at, call)).collect();
+        let positions = selections.iter().map(|call| (call.at, call)).collect();
         self.project_result(value, &positions)
     }
 
-    fn project_result(&self, value: &Expr, calls: &HashMap<Location, &Selecting>) -> Option<Type> {
-        if let Some(call) = calls.get(&value.at) {
+    fn project_result(
+        &self,
+        value: &Expr,
+        selections: &HashMap<Location, &Selecting>,
+    ) -> Option<Type> {
+        if let Some(call) = selections.get(&value.at) {
             // A different candidate can only change a part of the public
             // result left open by the operator signature and its inputs.
             let operator = call.operator;
@@ -151,7 +155,10 @@ impl Typer<'_> {
                 return (result != &value.ty).then(|| result.clone());
             }
             let mut found = vec![None; public.generics.len()];
-            if let Some(written) = self.env.calls.get(&(value.at.file, value.at.span.start)) {
+            if let Some(written) = self
+                .operand_at(value.at)
+                .and_then(|call| self.env.call_of(call.owner, call.used))
+            {
                 for (slot, (_, arg)) in found.iter_mut().zip(&written.arguments) {
                     *slot = Some(arg.clone());
                 }
@@ -161,7 +168,7 @@ impl Typer<'_> {
                     let projected = if arg.at == value.at {
                         Some(Type::Unknown)
                     } else {
-                        self.project_result(arg, calls)
+                        self.project_result(arg, selections)
                     };
                     infer(
                         &param.ty,
@@ -186,7 +193,7 @@ impl Typer<'_> {
             let projected = self.env.program.specialize_type(result, &map);
             return (projected != value.ty || projected == Type::Unknown).then_some(projected);
         }
-        let project = |part: &Expr| self.project_result(part, calls);
+        let project = |part: &Expr| self.project_result(part, selections);
         if let Some(branches) = value.kind.branch_values() {
             return common_projection(branches.into_iter().filter_map(project));
         }
@@ -280,11 +287,13 @@ impl Typer<'_> {
                     &sig.generics,
                     callee.generics(),
                     |slot| sig.parameters.get(slot).map(|p| &p.ty),
-                    calls,
+                    selections,
                 )?;
                 // Explicit function type arguments take precedence over inference.
                 if matches!(callee, hir::Callee::Function { .. })
-                    && let Some(written) = self.env.calls.get(&(value.at.file, value.at.span.start))
+                    && let Some(written) = self
+                        .operand_at(value.at)
+                        .and_then(|call| self.env.call_of(call.owner, call.used))
                 {
                     for (slot, binding) in projected
                         .iter_mut()
@@ -325,14 +334,14 @@ impl Typer<'_> {
                     &read.generics,
                     given,
                     |slot| read.members.get(slot).map(|m| &m.ty),
-                    calls,
+                    selections,
                 )?;
                 ty
             }
             _ => {
                 let mut found = false;
                 value.walk(&mut |part| {
-                    found |= calls.contains_key(&part.at) || matches!(part.kind,
+                    found |= selections.contains_key(&part.at) || matches!(part.kind,
                         ExprKind::Local(id) | ExprKind::DeferredPresent(id) if self.flow.provisional_locals.contains_key(&id));
                 });
                 if !found {
@@ -352,7 +361,7 @@ impl Typer<'_> {
         generics: &[GenericParameter],
         given: &[Argument],
         formal: impl Fn(usize) -> Option<&'t Type>,
-        calls: &HashMap<Location, &Selecting>,
+        selections: &HashMap<Location, &Selecting>,
     ) -> Option<Vec<Argument>> {
         let mut found = vec![None; generics.len()];
         let mut dependent = vec![false; generics.len()];
@@ -360,7 +369,7 @@ impl Typer<'_> {
             let Some(pattern) = arg.parameter.and_then(&formal) else {
                 continue;
             };
-            let projected = self.project_result(&arg.value, calls);
+            let projected = self.project_result(&arg.value, selections);
             if projected.is_some() {
                 for (flag, generic) in dependent.iter_mut().zip(generics) {
                     *flag |= crate::declared::mentions(pattern, &[generic.at]);

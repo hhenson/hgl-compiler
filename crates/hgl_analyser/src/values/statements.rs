@@ -3,8 +3,12 @@
 //! Part of the typing pass ([`super`]); `if`, the loops and `switch` are
 //! read in [`super::control`].
 
+use super::SourceUse;
+use crate::body::{
+    Slot, Term, Use,
+    terms::{CoreName, Head, IterationKind, Operand, Policy, Primitive},
+};
 use hgl_diagnostics::{Category, Diagnostic, Location};
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
 use super::Typer;
 use super::candidates::Given;
@@ -16,8 +20,6 @@ use crate::hir::{
     BinaryOperator, Body, ErrorPart, Expr, ExprKind, Hook, Local, Stmt, ValueCategory,
 };
 use crate::program::{DeclarationKind, LocalKind, RUN_CONFIG};
-use crate::syntax::is_type;
-use crate::syntax::{child, tokens, ungrouped};
 use crate::types::{NamedKind, Type};
 use crate::{codes, error, local_error};
 
@@ -91,11 +93,14 @@ impl<'a> Typer<'a> {
     }
 
     fn function_body(&mut self) -> Option<Body> {
-        let syntax = self.env.declaration.syntax.syntax_node();
+        let body = self
+            .env
+            .declaration
+            .source_root(self.env.program, Slot::Body)?;
         let result = self.env.signature.result.clone();
         let at = self.env.declaration.at;
         let name = format!("`{}`", self.env.declaration.name);
-        let statements = self.check_body(syntax, result.as_ref(), at, &name)?;
+        let statements = self.check_body(&body, result.as_ref(), at, &name)?;
         Some(Body {
             locals: std::mem::take(&mut self.flow.locals),
             statements,
@@ -105,24 +110,23 @@ impl<'a> Typer<'a> {
     /// Check a declaration's or an anonymous function's body (FN-7).
     pub(super) fn check_body(
         &mut self,
-        syntax: &SyntaxNode,
+        body: &SourceUse,
         result: Option<&Type>,
         at: Location,
         name: &str,
     ) -> Option<Vec<Stmt>> {
-        let statements = if let Some(block) = child(syntax, SyntaxKind::Block) {
-            let (mut statements, last) = self.block_head(&block);
-            if let Some(last) = last {
-                statements.push(self.final_expression(&last, result));
-            }
-            statements
-        } else {
-            let arrow = child(syntax, SyntaxKind::ArrowBody)?;
-            match arrow.children().next() {
-                Some(value) => vec![self.final_expression(&value, result)],
-                None => Vec::new(),
-            }
+        let Term::Region { steps, tail } = body.term() else {
+            return None;
         };
+        let mut statements = self.read_statements(steps.iter().map(|step| body.to(*step)));
+        let last = if body.block() {
+            body.tail()
+        } else {
+            tail.and_then(|value| body.child(value))
+        };
+        if let Some(last) = last {
+            statements.push(self.final_expression(&last, result));
+        }
         // FN-7: "A `const fn` that declares a result ends every path in
         // `return value` or in its body's value". CTRL-14: a graph that
         // returns a value in a branch selected at runtime does too:
@@ -144,8 +148,8 @@ impl<'a> Typer<'a> {
     /// The expression a body ends in: what the function returns, when
     /// it declares a result, and a statement when it declares none
     /// (FN-7).
-    fn final_expression(&mut self, node: &SyntaxNode, result: Option<&Type>) -> Stmt {
-        let at = self.at(node);
+    fn final_expression(&mut self, node: &SourceUse, result: Option<&Type>) -> Stmt {
+        let at = node.at();
         let Some(result) = result else {
             let (value, _) = self.flow(node, None, ValueUse::Discarded);
             return Stmt::Expr(value);
@@ -196,7 +200,7 @@ impl<'a> Typer<'a> {
     /// declarations, while ordinary statements contribute one (FN-19).
     pub(super) fn read_statements(
         &mut self,
-        nodes: impl IntoIterator<Item = SyntaxNode>,
+        nodes: impl IntoIterator<Item = SourceUse>,
     ) -> Vec<Stmt> {
         let mut statements = Vec::new();
         for node in nodes {
@@ -206,8 +210,8 @@ impl<'a> Typer<'a> {
     }
 
     /// Read one statement into its containing list.
-    pub(super) fn append_statement(&mut self, node: &SyntaxNode, statements: &mut Vec<Stmt>) {
-        if !self.bind_let_pack(&self.operand_node(node).retain(), statements) {
+    pub(super) fn append_statement(&mut self, node: &SourceUse, statements: &mut Vec<Stmt>) {
+        if !self.bind_let_pack(node, statements) {
             statements.push(self.statement(node));
         }
     }
@@ -215,21 +219,40 @@ impl<'a> Typer<'a> {
     /// A statement of a block. One read where no expression is, is read
     /// once, and has its own allowance of rereads
     /// (`Typer::begin_construct`).
-    pub(super) fn statement(&mut self, node: &SyntaxNode) -> Stmt {
-        let outer = self.begin_written_construct(node);
+    pub(super) fn statement(&mut self, node: &SourceUse) -> Stmt {
+        let outer = self.begin_construct(node.site());
         let statement = self.statement_read(node);
         self.end_construct(outer);
         statement
     }
 
     /// [`Typer::statement`], within its construct.
-    fn statement_read(&mut self, node: &SyntaxNode) -> Stmt {
-        match node.kind() {
-            SyntaxKind::LocalDecl => self.local(node),
+    fn statement_read(&mut self, node: &SourceUse) -> Stmt {
+        // CTRL-10: a discarded expression keeps the statement's budget,
+        // then enters flow at the wrapped expression, grouping included.
+        let origin = node.store.origin(node.site());
+        if origin.form == crate::body::WrittenForm::Expr {
+            return match origin.wrapped.and_then(|at| {
+                node.child(Use {
+                    at,
+                    term: node.view().own().used.term,
+                })
+            }) {
+                Some(value) => Stmt::Expr(self.flow(&value, None, ValueUse::Discarded).0),
+                None => Stmt::Unread { at: node.at() },
+            };
+        }
+        match node.term() {
+            Term::Bind { binder } if matches!(binder.policy, Policy::Var | Policy::Let) => {
+                self.local(node)
+            }
             // FN-9: "A graph injects `global_state` and no other, and
             // uses it where the graph is built". An `inject` of any
             // other capability has made the body a node's (FN-2).
-            SyntaxKind::InjectDecl if self.modes.graph && !self.env.testing() => {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Capability),
+                ..
+            } if self.modes.graph && !self.env.testing() => {
                 let mut bound = self.inject(node);
                 if bound.is_empty() {
                     self.unread(node)
@@ -240,7 +263,10 @@ impl<'a> Typer<'a> {
             // TST-17: an integration test "may inject `run_config`,
             // before its other statements". Where that has no place, and
             // any other capability in a test, the phase pass reports.
-            SyntaxKind::InjectDecl if self.env.integration() => {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Capability),
+                ..
+            } if self.env.integration() => {
                 let mut bound = self.inject(node);
                 match bound.iter().position(|statement| {
                     matches!(statement, Stmt::Inject { local, .. }
@@ -250,25 +276,34 @@ impl<'a> Typer<'a> {
                     None => self.unread(node),
                 }
             }
-            SyntaxKind::AssignStmt => self.assignment(node),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Store),
+                ..
+            } => self.assignment(node),
             // An `assert` is a statement of a test's own (TST-3).
-            SyntaxKind::AssertStmt if self.env.testing() => self.assertion(node),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Assert),
+                ..
+            } if self.env.testing() => self.assertion(node),
             // TST-3: a test "cannot itself declare state/cache, inject,
             // lifecycle hooks, when, yield, or return". The phase pass
             // reports a `return` there, and it is not read.
-            SyntaxKind::ReturnStmt if self.env.testing() && self.env.anonymous.is_none() => {
+            Term::Leave { .. } if self.env.testing() && self.env.anonymous.is_none() => {
                 self.unread(node)
             }
             // A `yield` is a statement of a source's own (SOURCE-1). In
             // a hook it is reported by the phase pass, and not read.
-            SyntaxKind::YieldStmt if self.modes.generating && self.env.anonymous.is_none() => {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Yield),
+                ..
+            } if self.modes.generating && self.env.anonymous.is_none() => {
                 // SOURCE-4: "A valued return and yield inside a value
                 // expression reject."
                 if self.modes.valued > 0 {
                     self.results.diagnostics.emit(error(
                         Category::Phase,
                         codes::YIELD_IN_VALUE,
-                        self.at(node),
+                        node.at(),
                         "a `yield` is a statement of the source, and this one stands inside \
                          a block or an `if` whose value is used"
                             .to_string(),
@@ -281,10 +316,9 @@ impl<'a> Typer<'a> {
             // source ... A valued return ... reject[s]": a source writes
             // its output with `yield` (SOURCE-1). The value is read for
             // what it reports itself.
-            SyntaxKind::ReturnStmt if self.modes.generating && self.env.anonymous.is_none() => {
-                let value = node
-                    .children()
-                    .next()
+            Term::Leave { value, .. } if self.modes.generating && self.env.anonymous.is_none() => {
+                let value = value
+                    .and_then(|v| node.child(v))
                     .map(|value| self.expression(&value, Some(&Type::Unknown)));
                 if let Some(value) = &value {
                     self.results.diagnostics.emit(error(
@@ -299,12 +333,14 @@ impl<'a> Typer<'a> {
                 self.flow.returned = true;
                 Stmt::Return {
                     value,
-                    at: self.at(node),
+                    at: node.at(),
                 }
             }
-            SyntaxKind::ReturnStmt => {
-                let value = node.children().next().map(|value| self.returned(&value));
-                let at = self.at(node);
+            Term::Leave { value, .. } => {
+                let value = value
+                    .and_then(|v| node.child(v))
+                    .map(|value| self.returned(&value));
+                let at = node.at();
                 // FN-7: "A value return yields an ordinary value." One
                 // with nothing written yields none.
                 // In a temporal function a `return` with no value "ends
@@ -363,27 +399,31 @@ impl<'a> Typer<'a> {
             }
             // A block or an `if` on a line of its own: its value, when
             // it has one, is dropped.
-            SyntaxKind::ExprStmt => match node.children().next() {
-                Some(value) => Stmt::Expr(self.flow(&value, None, ValueUse::Discarded).0),
-                None => Stmt::Unread { at: self.at(node) },
-            },
-            SyntaxKind::WhileStmt => self.while_loop(node),
-            SyntaxKind::ForStmt => self.for_loop(node),
-            SyntaxKind::SwitchStmt => self.switch(node),
+            Term::Iterate {
+                kind: IterationKind::While,
+                ..
+            } => self.while_loop(node),
+            Term::Iterate {
+                kind: IterationKind::Each,
+                ..
+            } => self.for_loop(node),
+            Term::Select {
+                subject: Some(_), ..
+            } => self.switch(node),
             _ => self.unread(node),
         }
     }
 
     /// A statement this pass does not read yet.
-    pub(super) fn unread(&mut self, node: &SyntaxNode) -> Stmt {
+    pub(super) fn unread(&mut self, node: &SourceUse) -> Stmt {
         self.forget();
         self.flow.unsure = true;
-        Stmt::Unread { at: self.at(node) }
+        Stmt::Unread { at: node.at() }
     }
 
     /// FN-7: "A value return yields an ordinary value." EXPR-5: the
     /// result type is the type expected of it.
-    fn returned(&mut self, node: &SyntaxNode) -> Expr {
+    fn returned(&mut self, node: &SourceUse) -> Expr {
         let result = self.result_type().cloned();
         // FN-16: a `return` to a `ref` result designates what it names.
         if let Some(result) = &result
@@ -434,52 +474,50 @@ impl<'a> Typer<'a> {
     /// category and type; an annotation checks that category rather
     /// than changing it ... An uninitialized typed var supplies no value
     /// or connection."
-    pub(super) fn local(&mut self, node: &SyntaxNode) -> Stmt {
-        let Some(name) = tokens(node).find(|token| token.kind() == SyntaxKind::Ident) else {
+    pub(super) fn local(&mut self, node: &SourceUse) -> Stmt {
+        let Term::Bind { binder } = node.term() else {
+            return self.unread(node);
+        };
+        let Some(name) = &binder.name else {
             return self.unread(node);
         };
         // `state` and `cache` are a node's (TIME-5, TIME-6): each is
         // assigned as a `var` is.
-        let kind = match tokens(node).next().map(|token| token.kind()) {
-            Some(SyntaxKind::KwVar) => LocalKind::Var,
-            Some(SyntaxKind::KwState) => LocalKind::State,
-            Some(SyntaxKind::KwCache) => LocalKind::Cache,
+        let kind = match binder.policy {
+            Policy::Var => LocalKind::Var,
+            Policy::State => LocalKind::State,
+            Policy::Cache => LocalKind::Cache,
             _ => LocalKind::Let,
         };
         // The annotation, read by the pass before this one.
-        let annotation = node
-            .children()
-            .find(|part| is_type(part.kind()))
+        let annotation = binder
+            .annotation
+            .and_then(|v| node.child(v))
             .and_then(|part| {
-                let (owner, used) = self.use_in_read(&part)?;
-                let ty = self.written_type_at(owner, used)?;
-                if self.modes.graph && self.reject_connection_list_size(self.operand_node(&part)) {
+                let ty = self.written_type_at(part.owner, part.used)?;
+                if self.modes.graph && self.reject_connection_list_size(part.view()) {
                     return Some(Type::Unknown);
                 }
-                Some(self.project_pack_pass_type(&ty, self.at(&part)))
+                Some(self.project_pack_pass_type(&ty, part.at()))
             });
-        // The first value: the child that is no type.
         let binds_child = annotation.is_none() && kind == LocalKind::Let && self.reads_children();
         let selections_before = self.results.selections().len();
-        let value = node
-            .children()
-            .find(|part| !is_type(part.kind()))
-            .map(|value| {
-                let binding = if binds_child {
-                    Some(self.at(&ungrouped(value.clone())))
-                } else {
-                    self.modes.binding_child
-                };
-                let value = self.with_position(
-                    |modes| &mut modes.binding_child,
-                    binding,
-                    |typer| typer.expression(&value, annotation.as_ref()),
-                );
-                match &annotation {
-                    Some(annotation) => self.fit(value, annotation, "the type written for it"),
-                    None => value,
-                }
-            });
+        let value = binder.default.and_then(|v| node.child(v)).map(|value| {
+            let binding = if binds_child {
+                Some(value.ungrouped().at())
+            } else {
+                self.modes.binding_child
+            };
+            let value = self.with_position(
+                |modes| &mut modes.binding_child,
+                binding,
+                |typer| typer.expression(&value, annotation.as_ref()),
+            );
+            match &annotation {
+                Some(annotation) => self.fit(value, annotation, "the type written for it"),
+                None => value,
+            }
+        });
         // ERR-14: an inferred `let` captures the selected endpoint.
         // Its initializer evaluates the receiver and index, and every
         // read of the payload is represented at the consuming use.
@@ -504,11 +542,11 @@ impl<'a> Typer<'a> {
             (None, Some(value)) => value.ty.clone(),
             (None, None) => Type::Unknown,
         };
-        let at = Location::new(self.env.file, name.span());
+        let at = Location::new(self.env.file, name.span);
         // CTRL-11: "A `var` whose type is written `T?` is null where it
         // is declared with no value ... it is assigned from there".
         let assigned = value.is_some() || matches!(ty, Type::Nullable(_));
-        let local = self.declare(name.text(), at, kind, ty, assigned);
+        let local = self.declare(name.text.as_ref(), at, kind, ty, assigned);
         if annotation.is_none()
             && !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
@@ -553,9 +591,10 @@ impl<'a> Typer<'a> {
     /// EXPR-3: "`let` is immutable; `var` may be assigned within the
     /// same category/type ... A compound assignment reads its existing
     /// target."
-    fn assignment(&mut self, node: &SyntaxNode) -> Stmt {
-        let mut parts = node.children();
-        let (Some(place), Some(value)) = (parts.next(), parts.next()) else {
+    fn assignment(&mut self, node: &SourceUse) -> Stmt {
+        let (Some(place), Some(stored)) =
+            (node.operand(Operand::Place), node.operand(Operand::Value))
+        else {
             return self.unread(node);
         };
         // NATIVE-6: "None is assigned." A property of a native type is
@@ -563,25 +602,31 @@ impl<'a> Typer<'a> {
         if self.assigned_property(&place) {
             return self.unread(node);
         }
-        let local = match place.kind() {
-            SyntaxKind::NameExpr => self.local_of(&place),
-            // EXPR-3: "An assignment may name a place inside a value".
-            SyntaxKind::MemberExpr | SyntaxKind::IndexExpr => {
-                return self.place_assignment(node, &place, &value);
-            }
-            _ => None,
+        // EXPR-15: the compound update shares its left input with the
+        // store's place. Read that place once and take only the right input.
+        let (value, operator, operator_at) = if stored.site() == node.site()
+            && let Term::Apply {
+                head: Head::Identity(CoreName::Binary(op)),
+                ..
+            } = stored.term()
+        {
+            let Some(value) = stored.operand(Operand::Right) else {
+                return self.unread(node);
+            };
+            let at = super::symbols::symbol_span(&stored)
+                .map_or(node.at(), |span| Location::new(self.env.file, span));
+            (value, Some(*op), at)
+        } else {
+            (stored, None, node.at())
         };
+        if place.projection() {
+            return self.place_assignment(node, &place, &value, operator, operator_at);
+        }
+        let local = place.is_name().then(|| self.source_local(&place)).flatten();
         let Some(local) = local else {
             return self.unread(node);
         };
-        let operator = tokens(node).find_map(|token| compound(token.kind()));
-        // Where the assignment's operator is written: `+=`.
-        let operator_at = tokens(node)
-            .find(|token| compound(token.kind()).is_some())
-            .map_or(self.at(node), |token| {
-                Location::new(self.env.file, token.span())
-            });
-        let at = self.at(node);
+        let at = node.at();
         let target = self.flow.locals[local].ty.clone();
         // TIME-7: "`inject out` exposes that same result for reads,
         // assignment, and admitted piecewise mutation ... `out` is read
@@ -589,7 +634,7 @@ impl<'a> Typer<'a> {
         let is_out = Some(local) == self.flow.out;
         if is_out && let Some(hook @ (Hook::Start | Hook::Stop)) = self.modes.hook {
             self.out_lifecycle(
-                self.at(&place),
+                place.at(),
                 format!(
                     "`out` is written only in a `when`, and this is `{}`",
                     hook.as_str()
@@ -606,7 +651,7 @@ impl<'a> Typer<'a> {
                 error(
                     Category::Name,
                     codes::BINDING_IMMUTABLE,
-                    self.at(&place),
+                    place.at(),
                     format!(
                         "`{}` is {} and cannot be assigned: only a `var` can",
                         self.flow.locals[local].name,
@@ -639,8 +684,8 @@ impl<'a> Typer<'a> {
                 // `name += value` assigns what `name + value` is: the
                 // target is the left operand, and is read.
                 let left = self.read_local(local, &place);
-                let left = Given::read(0, self.operand_node(&place).retain(), left);
-                let right = self.operand(1, self.operand_node(&value).retain());
+                let left = Given::read(0, place.clone(), left);
+                let right = self.operand(1, value.clone());
                 let identity = self.symbol_operator(operator.identity(), operator_at);
                 // What the sum is given to says what it is to be.
                 let (kind, result) = self.symbol(
@@ -655,7 +700,7 @@ impl<'a> Typer<'a> {
                 let given = Expr {
                     kind,
                     ty: result,
-                    at: self.at(&value),
+                    at: value.at(),
                     category: ValueCategory::Unsettled,
                 };
                 let mut given = self.fit(given, &target, "the type of the `var`");
@@ -669,7 +714,7 @@ impl<'a> Typer<'a> {
         if self.flow.dynamic.is_some_and(|outside| local < outside) {
             self.results
                 .diagnostics
-                .emit(child_loop_write(&self.flow.locals[local], self.at(&place)));
+                .emit(child_loop_write(&self.flow.locals[local], place.at()));
         } else if self.modes.graph {
             let given = (self.category(&value), value.at);
             self.assigned_category(local, given, false);
@@ -717,36 +762,32 @@ impl<'a> Typer<'a> {
     /// CTRL-15).
     fn place_assignment(
         &mut self,
-        node: &SyntaxNode,
-        place: &SyntaxNode,
-        value: &SyntaxNode,
+        node: &SourceUse,
+        place: &SourceUse,
+        value: &SourceUse,
+        operator: Option<BinaryOperator>,
+        operator_at: Location,
     ) -> Stmt {
         // "place = IDENTIFIER, { index_suffix | member_suffix }": the
         // root is the name the chain begins with.
         let mut root = place.clone();
-        while matches!(root.kind(), SyntaxKind::MemberExpr | SyntaxKind::IndexExpr) {
-            let Some(base) = root.children().next() else {
+        while root.projection() {
+            let Some(base) = root.operand(Operand::Base) else {
                 return self.unread(node);
             };
             root = base;
         }
-        let local = (root.kind() == SyntaxKind::NameExpr)
-            .then(|| self.local_of(&root))
-            .flatten();
+        let local = root.is_name().then(|| self.source_local(&root)).flatten();
         let Some(local) = local else {
             return self.unread(node);
         };
-        let at = self.at(node);
-        let operator = tokens(node).find_map(|token| compound(token.kind()));
-        let operator_at = tokens(node)
-            .find(|token| compound(token.kind()).is_some())
-            .map_or(at, |token| Location::new(self.env.file, token.span()));
+        let at = node.at();
         // TIME-7: "`out` is read in a `when` and in `stop`, and written
         // only in a `when`". In `start` reading the place reports it.
         let is_out = Some(local) == self.flow.out;
         if is_out && self.modes.hook == Some(Hook::Stop) {
             self.out_lifecycle(
-                self.at(place),
+                place.at(),
                 "`out` is written only in a `when`, and this is `stop`".to_string(),
             );
         }
@@ -762,7 +803,7 @@ impl<'a> Typer<'a> {
                 error(
                     Category::Name,
                     codes::BINDING_IMMUTABLE,
-                    self.at(place),
+                    place.at(),
                     "`out` of a `ref` result designates one endpoint whole, and no part of it \
                      is assigned"
                         .to_string(),
@@ -770,7 +811,7 @@ impl<'a> Typer<'a> {
                 )
                 .with_note("`out = items[idx]` or `return items[idx]` designates an endpoint"),
             );
-            let naming = Some(self.at(&root));
+            let naming = Some(root.at());
             let target = self.with_position(
                 |modes| &mut modes.naming,
                 naming,
@@ -805,7 +846,7 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::BINDING_IMMUTABLE,
-                self.at(place),
+                place.at(),
                 format!("this is a property of {what}, and a property is read and not assigned"),
                 rule,
             ));
@@ -822,7 +863,7 @@ impl<'a> Typer<'a> {
                 error(
                     Category::Name,
                     codes::BINDING_IMMUTABLE,
-                    self.at(place),
+                    place.at(),
                     format!(
                         "`{}` is {} and is read-only all the way down: no field or element \
                          of it is assigned",
@@ -851,8 +892,8 @@ impl<'a> Typer<'a> {
             Some(operator) => {
                 // `place += value` assigns what `place + value` is: the
                 // place is the left operand, and has been read.
-                let left = Given::read(0, self.operand_node(place).retain(), target.clone());
-                let right = self.operand(1, self.operand_node(value).retain());
+                let left = Given::read(0, place.clone(), target.clone());
+                let right = self.operand(1, value.clone());
                 let identity = self.symbol_operator(operator.identity(), operator_at);
                 let (kind, result) = self.symbol(
                     (operator, operator_at),
@@ -864,7 +905,7 @@ impl<'a> Typer<'a> {
                 let given = Expr {
                     kind,
                     ty: result,
-                    at: self.at(value),
+                    at: value.at(),
                     category: ValueCategory::Unsettled,
                 };
                 let mut given = self.fit(given, &target.ty, "the type of the place");
@@ -878,7 +919,7 @@ impl<'a> Typer<'a> {
         if self.modes.graph && self.flow.dynamic.is_some_and(|outside| local < outside) {
             self.results
                 .diagnostics
-                .emit(child_loop_write(&self.flow.locals[local], self.at(place)));
+                .emit(child_loop_write(&self.flow.locals[local], place.at()));
         } else if self.modes.graph {
             // What the `var` becomes turns on the value and on every
             // index of the place: `row[index] = 3.0` with `index` a
@@ -932,19 +973,24 @@ impl<'a> Typer<'a> {
     /// form it can judge without reading: `name.property`, where the
     /// name is a local of a native type, or a capability, which is of
     /// one whether or not core has declared it.
-    fn assigned_property(&mut self, place: &SyntaxNode) -> bool {
-        if place.kind() != SyntaxKind::MemberExpr {
+    fn assigned_property(&mut self, place: &SourceUse) -> bool {
+        if !place.direct()
+            || !matches!(
+                place.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::GetAttr),
+                    ..
+                }
+            )
+        {
             return false;
         }
         // A place begins with a name: `place = IDENTIFIER, { index_suffix
         // | member_suffix }`.
-        let Some(base) = place.children().next() else {
+        let Some(base) = place.operand(Operand::Base) else {
             return false;
         };
-        let Some(local) = (base.kind() == SyntaxKind::NameExpr)
-            .then(|| self.local_of(&base))
-            .flatten()
-        else {
+        let Some(local) = base.is_name().then(|| self.source_local(&base)).flatten() else {
             return false;
         };
         let native = match &self.flow.locals[local].ty {
@@ -961,17 +1007,17 @@ impl<'a> Typer<'a> {
         if !native && !self.is_capability(local) {
             return false;
         }
-        let property = tokens(place).last();
+        let property = place.tokens().last();
         self.results.diagnostics.emit(
             error(
                 Category::Name,
                 codes::BINDING_IMMUTABLE,
-                self.at(place),
+                place.at(),
                 format!(
                     "`{}.{}` is a property of a native type, and a property is read and \
                      not assigned",
                     self.flow.locals[local].name,
-                    property.as_ref().map_or("", |name| name.text())
+                    property.as_ref().map_or("", |name| name.text.as_ref())
                 ),
                 "NATIVE-6",
             )
@@ -1055,16 +1101,17 @@ fn place_indices<'e>(place: &'e Expr, indices: &mut Vec<&'e Expr>) {
     }
 }
 
-/// The operator of a compound assignment: `+` for `+=`. `None` for `=`
-/// and for a token that is no assignment.
-fn compound(kind: SyntaxKind) -> Option<BinaryOperator> {
-    Some(match kind {
-        SyntaxKind::PlusEq => BinaryOperator::Add,
-        SyntaxKind::MinusEq => BinaryOperator::Subtract,
-        SyntaxKind::StarEq => BinaryOperator::Multiply,
-        SyntaxKind::SlashEq => BinaryOperator::Divide,
-        SyntaxKind::SlashSlashEq => BinaryOperator::FloorDivide,
-        SyntaxKind::PercentEq => BinaryOperator::Modulo,
-        _ => return None,
-    })
+impl SourceUse {
+    /// EXPR-3: a member or index written directly as a place.
+    pub(super) fn projection(&self) -> bool {
+        self.direct()
+            && matches!(
+                self.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::GetAttr | CoreName::GetItem),
+                    ..
+                }
+            )
+            && !self.implied()
+    }
 }

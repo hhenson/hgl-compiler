@@ -179,6 +179,9 @@ pub(crate) struct OwnerBody {
     pub(crate) roots: Vec<(Slot, Use)>,
     /// The terms. A parent's ID is reserved before its children's.
     pub(crate) terms: Vec<Term>,
+    /// RUN-6: the braces of each injection binder and run form. Empty
+    /// configurations have an origin even when they supply no inputs.
+    pub(crate) run_configurations: std::collections::BTreeMap<super::terms::TermId, OriginId>,
     /// The incoming edge and occurrence for each reachable term, indexed
     /// once after lowering so every reader uses the same parent traversal.
     pub(crate) parents: super::walk::Parents,
@@ -209,6 +212,24 @@ impl OwnerBody {
     /// The origin `id`.
     pub(crate) fn origin(&self, id: OriginId) -> &Origin {
         &self.origins[id.index()]
+    }
+
+    /// Written origins in this owner's part of the subtree, root first.
+    /// The preorder counts include nested owners, whose origins are in
+    /// separate tables. Stop at the preorder limit even on equal spans.
+    pub(crate) fn written_subtree(
+        &self,
+        root: OriginId,
+    ) -> impl Iterator<Item = (OriginId, &Origin)> {
+        let origin = self.origin(root);
+        let end = origin
+            .source_order
+            .saturating_add(origin.written_node_count);
+        self.origins[root.index()..]
+            .iter()
+            .take_while(move |item| item.is_written() && item.source_order < end)
+            .enumerate()
+            .map(move |(index, item)| (OriginId(root.0 + index as u32), item))
     }
 
     /// The use written at this exact site, including an erased wrapper.

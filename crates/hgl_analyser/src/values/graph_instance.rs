@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Diagnostics, Location};
-use hgl_parser::SyntaxKind;
+
 use hgl_source::Span;
 
 use super::arguments::Takes;
@@ -16,10 +16,11 @@ use super::control::{
 use super::fit::{field_value_type, not_null, open, whole};
 use super::inference::type_pack;
 use super::lifting::{
-    assignment_category, block_tail, contextual_tail_syntax, record, record_with,
+    assignment_category, block_tail, contextual_tail_use, record, record_with,
     resolve_contextual_tail,
 };
 use super::members::{index_collection, index_operand, indexed_payload};
+use super::operands::ungrouped;
 use super::results::{error_fields, tagged_side};
 use super::statements::{
     child_loop_return, child_loop_write, missing_return, place_assignment_category,
@@ -30,7 +31,6 @@ use crate::hir::{
     Stmt, UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{Program, Role};
-use crate::syntax::ungrouped;
 use crate::types::{Argument, Detail, Scalar, Signature, Type};
 
 /// Source checks awaiting concrete types and categories in a graph instance.
@@ -681,8 +681,9 @@ impl GraphDestinations {
                 && case.value.is_none()
                 && case.label.ty == Type::Unknown
                 && matches!(case.label.kind, ExprKind::Unread)
-                && let Some(node) = typer.syntax_of(&case.label).map(ungrouped)
-                && node.kind() == SyntaxKind::ImpliedMember
+                && let Some(node) = typer.source_at(case.label.at).map(ungrouped)
+                && node.direct()
+                && node.implied()
             {
                 // TYPE-7: the source label needed the selector's enum.
                 case.label = typer.expression(&node, Some(&ty));
@@ -951,11 +952,11 @@ fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) ->
             category: tail.category,
         });
     }
-    let node = ungrouped(contextual_tail_syntax(typer, tail)?);
+    let node = ungrouped(contextual_tail_use(typer, tail)?);
     // TYPE-7, TYPE-14 and EXPR-9: the leaves themselves are contextual.
-    let contextual = match node.kind() {
-        SyntaxKind::ImpliedMember => matches!(tail.kind, ExprKind::Unread),
-        _ if crate::syntax::is_empty_collection_literal(&node) => true,
+    let contextual = match () {
+        _ if node.direct() && node.implied() => matches!(tail.kind, ExprKind::Unread),
+        _ if node.empty_collection() => true,
         _ => matches!(tail.kind, ExprKind::Literal(Value::Null)),
     };
     contextual.then(|| {

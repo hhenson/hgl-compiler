@@ -6,6 +6,7 @@
 use crate::common;
 
 use common::{check, check_broken, module};
+use hgl_analyser::hir::{ExprKind, Stmt};
 use hgl_analyser::{Binding, LocalKind};
 use hgl_diagnostics::Location;
 use hgl_source::Span;
@@ -486,4 +487,39 @@ fn an_instance_argument_repeating_a_module_constant_expression_label_rejects() {
         checked.summary(),
         ["m.hgl:7:14 type/switch.duplicate_label CTRL-6"]
     );
+}
+
+/// CTRL-6, CTRL-12: a missing label stays unread. The first statement
+/// supplies the recovery site, even when it contains a literal.
+#[test]
+fn a_missing_label_does_not_type_the_first_statement() {
+    for value in ["1", "\"bad\""] {
+        let text = format!(
+            concat!(
+                "module m\n",
+                "const fn f(s: i64) -> i64 {{\n",
+                "    var x: i64\n",
+                "    switch s {{\n",
+                "        case:\n",
+                "            {}\n",
+                "        default:\n",
+                "            x = 2\n",
+                "    }}\n",
+                "    return x\n",
+                "}}\n",
+            ),
+            value,
+        );
+        let checked = check_broken(&[("m.hgl", &text)]);
+        assert_eq!(checked.front_end_errors, 1, "{}", checked.report);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:6:13 type/switch.label_constant CTRL-12"]
+        );
+
+        let Stmt::Switch { cases, .. } = &common::body(&checked, "f").statements[1] else {
+            panic!("expected the switch");
+        };
+        assert!(matches!(cases[0].label.kind, ExprKind::Unread));
+    }
 }
