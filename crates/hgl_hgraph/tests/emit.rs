@@ -244,6 +244,64 @@ fn parts_share_a_header_and_link_without_shadowing_a_sibling_module() {
     assert_eq!(output.tests[0].identity(), "desk::passes");
 }
 
+/// UNIT-1, UNIT-6. A part declaring only types contributes to the
+/// shared header without adding an object to the test executable.
+#[test]
+fn header_only_parts_need_no_translation_unit() {
+    let emitted = emit(&[
+        (
+            "desk.hgl",
+            "module desk\ntest price { assert Quote(cents: 1).cents == 1 }\n",
+        ),
+        (
+            "types.hgl",
+            "module desk part types\nstruct Quote { cents: i64 }\nenum Side { buy, sell }\n",
+        ),
+    ]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let output = &emitted.output;
+    let header = output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-desk.h")
+        .unwrap();
+    assert!(header.text.contains("struct Quote_hgl"));
+    assert!(header.text.contains("enum class Side_hgl"));
+    assert!(
+        !output
+            .files
+            .iter()
+            .any(|file| file.path == "modules/mod-desk.part-types.cpp")
+    );
+    let units: Vec<_> = output
+        .units
+        .iter()
+        .filter(|unit| unit.module == "desk")
+        .collect();
+    assert_eq!(units.len(), 1);
+    assert_eq!(units[0].source, "modules/mod-desk.cpp");
+}
+
+/// UNIT-1, UNIT-6. Header declarations cannot split a single large
+/// definition into an empty first unit and a numbered second unit.
+#[test]
+fn header_only_declarations_do_not_count_towards_a_split() {
+    let source = format!(
+        "module desk\nstruct Quote {{ cents: i64 }}\nenum Side {{ buy, sell }}\nconst fn label() -> str => \"{}\"\n",
+        "x".repeat(140_000)
+    );
+    let emitted = emit(&[("desk.hgl", &source)]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let files: Vec<_> = own_files(&emitted.output)
+        .into_iter()
+        .filter(|file| file.path.ends_with(".cpp"))
+        .collect();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "modules/mod-desk.cpp");
+    assert!(files[0].text.len() > 128 * 1024);
+    assert!(files[0].text.contains("label_hgl("));
+}
+
 /// UNIT-1, TST-15. Cut only between pieces and restart statement lines
 /// at the beginning of each generated file.
 #[test]

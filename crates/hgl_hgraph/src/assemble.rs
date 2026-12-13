@@ -267,7 +267,16 @@ pub(crate) fn output(
         // belongs to its declaration's file. Keep the TST-2 views
         // separate and in the analyser's file order within each view.
         let mut by_file = BTreeMap::<(bool, usize), UnitPieces>::new();
+        // Keep the includes and namespace of a single-file module
+        // byte-for-byte, but never count headers as pieces to split.
+        let mut header_only = BTreeMap::<bool, Vec<&Piece>>::new();
         for (file, test_only, piece) in defined {
+            if piece.text.is_empty() {
+                if declared.files.len() == 1 {
+                    header_only.entry(test_only).or_default().push(piece);
+                }
+                continue;
+            }
             by_file
                 .entry((test_only, file))
                 .or_default()
@@ -291,8 +300,10 @@ pub(crate) fn output(
                 module: index,
                 tests_only,
             };
+            let headers = header_only.remove(&tests_only).unwrap_or_default();
             let calls: BTreeSet<_> = content
                 .pieces()
+                .chain(headers.iter().copied())
                 .flat_map(|piece| {
                     piece
                         .reach
@@ -328,7 +339,14 @@ pub(crate) fn output(
                 stem.push_str(&path_stem(".part-", part));
             }
             let render = |chunk: &UnitPieces<'_>| {
-                unit_text(program, index, chunk, &included, &mut test_lines[index])
+                unit_text(
+                    program,
+                    index,
+                    chunk,
+                    &headers,
+                    &included,
+                    &mut test_lines[index],
+                )
             };
             for file in content.files(&stem, render) {
                 units_of
@@ -594,12 +612,17 @@ fn unit_text(
     program: &Program,
     index: usize,
     content: &UnitPieces<'_>,
+    headers: &[&Piece],
     included: &BTreeSet<usize>,
     test_lines: &mut [Vec<(usize, Location)>],
 ) -> String {
     let path = &program.modules[index].path;
     let mut unit = format!("{GENERATED_HEADER}\n#include \"{}\"\n", header_name(path));
-    if content.pieces().any(|piece| piece.formatting) {
+    if content
+        .pieces()
+        .chain(headers.iter().copied())
+        .any(|piece| piece.formatting)
+    {
         unit.push_str("#include <hglrt/formatting.h>\n");
     }
     for &used in included {
@@ -608,16 +631,14 @@ fn unit_text(
             header_name(&program.modules[used].path)
         ));
     }
-    if !content.definitions.is_empty() {
+    if !content.definitions.is_empty() || !headers.is_empty() {
         let namespace = module_namespace(path);
         let declared = namespace.trim_start_matches("::");
         unit.push_str(&format!("\nnamespace {declared}\n{{\n"));
         for piece in &content.definitions {
-            if !piece.text.is_empty() {
-                unit.push('\n');
-                unit.push_str(&piece.text);
-                restore_after(&mut unit, &piece.text);
-            }
+            unit.push('\n');
+            unit.push_str(&piece.text);
+            restore_after(&mut unit, &piece.text);
         }
         unit.push_str(&format!("\n}}  // namespace {declared}\n"));
     }
