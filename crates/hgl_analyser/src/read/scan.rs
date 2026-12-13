@@ -577,7 +577,7 @@ impl Reader<'_> {
     /// and is reported: GEN-3, "It cannot inspect temporal values".
     fn names_an_option(&self, node: Use) -> bool {
         // `zero`, and neither `pc::zero` nor `zero<i64>`.
-        if self.form(node) != WrittenForm::NamedType || !self.bare_named_type(node) {
+        if !self.bare_named_type(node) {
             return false;
         }
         // An operand of `==` or `in`; `is` compares types. What it is

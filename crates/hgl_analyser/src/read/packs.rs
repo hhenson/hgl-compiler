@@ -23,10 +23,7 @@ impl<'a> Reader<'a> {
                 continue;
             }
             let ty = input.value;
-            if self.form(ty) == WrittenForm::NamedType
-                && self.bare_named_type(ty)
-                && self.pack_binding(ty).is_some()
-            {
+            if self.bare_named_type(ty) && self.pack_binding(ty).is_some() {
                 continue;
             }
             self.diagnostics.emit(crate::local_error(
@@ -45,8 +42,7 @@ impl<'a> Reader<'a> {
     pub(super) fn reflected_pack(&mut self, input: &Input, pack: Use) -> Option<ReflectedPack> {
         let body = self.body();
         let written = type_input(body, pack)?;
-        if self.form(written) == WrittenForm::NamedType
-            && self.bare_named_type(written)
+        if self.bare_named_type(written)
             && let Some(name) = self.name_of(written)
             && let Some(at) = self.pack_binding(written)
         {
@@ -201,8 +197,7 @@ impl<'a> Reader<'a> {
     /// GEN-17: a key by itself in a constraint is a value, as in
     /// `key in arg_keys(As)`. The parser reads such a bare name as a type.
     pub(super) fn constraint_pack_key(&self, used: Use) -> bool {
-        self.form(used) == WrittenForm::NamedType
-            && self.bare_named_type(used)
+        self.bare_named_type(used)
             && matches!(self.holds(used), Holds::Relation | Holds::Set)
             && matches!(
                 self.binding(used),
@@ -276,9 +271,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// True when the named type `used` writes no child of its own: no
-    /// qualification and no generic arguments.
+    /// GEN-6, GEN-10, GEN-17: the parser read a lone name as a type,
+    /// with no qualification or generic arguments.
     pub(super) fn bare_named_type(&self, used: Use) -> bool {
+        if self.form(used) != WrittenForm::NamedType {
+            return false;
+        }
         let body = self.body();
         match body.term(walk::own(body, used).term) {
             Term::Ref(NameKey::Lexical(path)) => !path.iter().any(TokenSite::is_qualifier),
