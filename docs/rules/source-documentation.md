@@ -8,7 +8,11 @@ parser: done
 
 - A documentation comment attaches to the declaration after it; repeated or unattached ones rejected
 - Native properties follow the attachment rules for struct fields, and the documentation model carries their own sections
-- A code in a module's `errors` block (ERR-16) takes the comment before it. The documentation stage does not yet publish it.
+- A code in a module's `errors` block (ERR-16) takes the comment before it
+
+docs: done
+
+- With `--private` (SDOC-10, ERR-16), `hgl doc` publishes each code of a module's or application's `errors` block with its attached comment in JSON (`errorCodes`, `schemaVersion: 2`) and HTML (#1301)
 
 ## SDOC-2
 

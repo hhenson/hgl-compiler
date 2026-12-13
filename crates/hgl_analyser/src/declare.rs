@@ -248,6 +248,27 @@ fn documented_name(
         let parent = owner_name(owner, owner.at);
         return format!("{parent}.{}", member.text);
     }
+    // SDOC-1, SDOC-9: a code in an `errors` block is identified by its code
+    // string, matching `[module]` and `[part name]`.
+    if owner.declaration.role == OwnerRole::ErrorCodes
+        && let Some((_, literal)) = written.tokens.first()
+        && literal.is_string()
+        && let Ok(code) = hgl_lexer::literal::decode_string(&literal.text)
+    {
+        // `@` separates a timeout from a test name in the native host,
+        // and control characters would split a listing line.
+        let safe: String = code
+            .chars()
+            .map(|ch| {
+                if ch == '@' || ch.is_control() {
+                    '_'
+                } else {
+                    ch
+                }
+            })
+            .collect();
+        return format!("[error {safe}]");
+    }
     owner_name(owner, origin)
 }
 
