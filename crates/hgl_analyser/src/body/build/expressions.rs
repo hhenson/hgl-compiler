@@ -7,10 +7,10 @@
 
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
-use super::super::origin::{TokenRole, TokenSite, WrittenForm};
+use super::super::origin::{TokenRole, TokenSite};
 use super::super::terms::{
     Aggregate, Arm, CollectionMode, CoreName, Head, Input, IterationKind, Literal, Match, NameKey,
-    Operand, Policy, Predicate, Primitive, ReadMode, Role, StaticChoice, Term, Use,
+    Operand, Policy, Predicate, Primitive, ReadMode, Role, Term, Use,
 };
 use super::{Kids, Lower, tokens};
 use crate::hir::{BinaryOperator, UnaryOperator};
@@ -87,7 +87,7 @@ impl Lower<'_> {
             K::PackKeyMembership => self.pack_key_membership(node),
             K::RangeExpr => self.range(node),
             K::TypedConstructor | K::DeltaConstructor | K::TypeCall => self.construction(node),
-            K::UndecidedConstructor => self.undecided(node),
+            K::UndecidedConstructor => self.construction(node),
             K::FunctionReference => self.function_reference(node),
             K::TypeOfExpr => self.type_query(node),
             K::FnExpr => self.lambda(node),
@@ -482,6 +482,9 @@ impl Lower<'_> {
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
         let callee = self.written_callee(node, &mut kids);
+        if node.kind() == SyntaxKind::UndecidedConstructor {
+            self.angles.guards.insert(node.span(), callee);
+        }
         let mut inputs = Vec::new();
         if let Some(generics) = kids.kind(SyntaxKind::GenericArgs) {
             inputs.extend(self.generic_arguments(&generics));
@@ -501,59 +504,6 @@ impl Lower<'_> {
             },
         );
         self.finish(node, Use { term: id, at: site }, kids)
-    }
-
-    /// An undecided `name<…>(…)` (GEN-14): a static selection with no
-    /// subject. The constructor arm is the construction in full; the
-    /// comparison arm is a gap of form `UnreadComparison` over the whole
-    /// run, whose origin keeps every site the parser records for it.
-    fn undecided(&mut self, node: &SyntaxNode) -> Use {
-        let site = self.origin(node);
-        let id = self.reserve(site);
-        let constructor = self.construction(node);
-        let mut sites = Vec::new();
-        for token in tokens(node) {
-            sites.push((TokenRole::Name, TokenSite::of(&token)));
-        }
-        for part in node.children().filter(|kid| {
-            matches!(
-                kid.kind(),
-                SyntaxKind::QualifiedName | SyntaxKind::GenericArgs | SyntaxKind::ArgList
-            )
-        }) {
-            for token in tokens(&part) {
-                sites.push((
-                    TokenRole::of(token.kind(), part.kind()),
-                    TokenSite::of(&token),
-                ));
-            }
-        }
-        let unread = self.synthetic(WrittenForm::UnreadComparison, node.span(), sites, site, 0);
-        let comparison = self.leaf(
-            Term::Gap {
-                surviving: Vec::new(),
-            },
-            unread,
-        );
-        self.set(
-            id,
-            Term::Select {
-                subject: None,
-                arms: vec![
-                    Arm {
-                        test: Match::Static(StaticChoice::Constructor),
-                        body: constructor,
-                        at: site,
-                    },
-                    Arm {
-                        test: Match::Static(StaticChoice::Comparison),
-                        body: comparison,
-                        at: unread,
-                    },
-                ],
-            },
-        );
-        Use { term: id, at: site }
     }
 
     /// `f<i64>` given to a parameter: specialization without invocation

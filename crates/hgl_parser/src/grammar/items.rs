@@ -518,7 +518,7 @@ impl Parser<'_> {
         if self.at(LBrace) && !self.cut() {
             self.start(ConfigParamList);
             self.bump();
-            self.nested(Context::LIST, |parser| {
+            self.nested(Context::PLAIN, |parser| {
                 if parser.at(RBrace) {
                     parser.expected_rule("a configuration parameter", "FN-18");
                 }
@@ -548,7 +548,7 @@ impl Parser<'_> {
             self.attached(Bracket::Parameters);
             self.start(ParamList);
             self.bump();
-            self.nested(Context::LIST, |parser| {
+            self.nested(Context::PLAIN, |parser| {
                 parser.list(RParen, "a parameter", true, |parser| parser.parameter());
             });
             self.finish();
@@ -716,7 +716,7 @@ impl Parser<'_> {
             self.attached(Bracket::Parameters);
             self.start(ParamList);
             self.bump();
-            self.nested(Context::LIST, |parser| {
+            self.nested(Context::PLAIN, |parser| {
                 parser.list(RParen, "a function type parameter", true, |parser| {
                     parser.start(FunctionTypeParam);
                     if parser.at(Ellipsis) {

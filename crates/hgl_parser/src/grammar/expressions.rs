@@ -21,7 +21,7 @@ const COMPARISON: u8 = 4;
 ///
 /// EXPR-1 gives the order: `||`, `&&`, equality, comparison, additive,
 /// multiplicative. EXPR-11 puts `<=>` with the comparisons.
-fn binary_tier(kind: SyntaxKind) -> Option<u8> {
+pub(crate) fn binary_tier(kind: SyntaxKind) -> Option<u8> {
     Some(match kind {
         PipePipe => 1,
         AmpAmp => 2,
@@ -70,7 +70,7 @@ impl Parser<'_> {
     pub(crate) fn expression(&mut self) {
         let mark = self.mark();
         self.binary_expr(1);
-        if self.at(RangeUntil) && !self.nl() {
+        if self.comparison_end != Some(self.position) && self.at(RangeUntil) && !self.nl() {
             self.error(
                 "a range is only written as the iterable of a loop",
                 "EXPR-16",
@@ -121,7 +121,7 @@ impl Parser<'_> {
 
     /// Continue an expression from its already-read left operand.
     fn binary_tail(&mut self, mark: Mark, lowest: u8, mut bare_fn: bool, membership: bool) -> bool {
-        loop {
+        while self.comparison_end != Some(self.position) {
             let operator = self.current();
             let Some(tier) = binary_tier(operator) else {
                 break;
@@ -168,7 +168,7 @@ impl Parser<'_> {
         }
         let mark = self.mark();
         let bare_fn = self.binary_expr(ADDITIVE);
-        if self.at(RangeUntil) && !self.nl() {
+        if self.comparison_end != Some(self.position) && self.at(RangeUntil) && !self.nl() {
             if bare_fn {
                 self.error(BARE_FN, "FN-10", None);
             }
@@ -176,6 +176,7 @@ impl Parser<'_> {
             if self.binary_expr(ADDITIVE) {
                 self.error(BARE_FN, "FN-10", None);
             }
+            self.restrict_runs(mark, true);
             self.wrap(mark, RangeExpr);
         } else {
             self.binary_tail(mark, 1, bare_fn, false);
@@ -280,7 +281,7 @@ impl Parser<'_> {
         }
         self.bump();
         // LEX-5: line breaks do not count inside a configuration.
-        self.nested(Context::LIST, |parser| {
+        self.nested(Context::PLAIN, |parser| {
             parser.list(RBrace, "a configuration entry", true, |parser| {
                 if !(parser.at_member_name() && parser.nth(1) == Colon) {
                     return;
@@ -378,7 +379,7 @@ impl Parser<'_> {
 
     /// Continue from a primary expression already read.
     fn postfix_tail(&mut self, mark: Mark, mut bare_fn: bool) -> bool {
-        loop {
+        while self.comparison_end != Some(self.position) {
             let kind = match self.current() {
                 // LEX-27: a call's `(` and an index's `[` touch what they
                 // apply to. On a later line they begin a statement of
@@ -502,8 +503,23 @@ impl Parser<'_> {
             LBrace if self.nth(1) == KwFor && self.pack_comprehension_ahead() => {
                 self.pack_comprehension();
             }
-            LBrace if self.braced_collection_ahead() => self.braced_collection(),
-            LBrace => self.block(),
+            LBrace => match self.braced_collection_ahead() {
+                Verdict::Yes => self.braced_collection(),
+                Verdict::No => self.block(),
+                // EXPR-9, CTRL-10: a sole expression may expose a
+                // comma only when its guard selects comparisons.
+                Verdict::Both => {
+                    self.start(Block);
+                    self.bump();
+                    self.nested(Context::LIST, |parser| {
+                        parser.start(ExprStmt);
+                        parser.expression();
+                        parser.finish();
+                        parser.close(RBrace);
+                    });
+                    self.finish();
+                }
+            },
             _ => self.expected("an expression"),
         }
         false
@@ -511,23 +527,27 @@ impl Parser<'_> {
 
     /// EXPR-9, CTRL-10: only a delimiter after the first complete
     /// expression distinguishes a collection from the expression of a block.
-    fn braced_collection_ahead(&mut self) -> bool {
+    fn braced_collection_ahead(&mut self) -> Verdict {
         if matches!(self.nth(1), Colon | Comma) || self.nth_member_name(1) && self.nth(2) == Colon {
-            return true;
+            return Verdict::Yes;
         }
         if !can_start_expression(self.nth(1)) {
-            return false;
+            return Verdict::No;
         }
         self.choose(Choice::BracedCollection, |parser| {
             parser.bump();
             let before = parser.errors;
-            parser.nested(Context::LIST, Self::expression);
-            if parser.errors == before && matches!(parser.current(), Colon | Comma) {
-                Verdict::Yes
-            } else {
-                Verdict::No
+            let split = parser.nested(Context::LIST, |parser| {
+                let mark = parser.mark();
+                parser.expression();
+                parser.may_split(mark)
+            });
+            match parser.current() {
+                Colon | Comma if parser.errors == before => Verdict::Yes,
+                RBrace if split && parser.errors == before => Verdict::Both,
+                _ => Verdict::No,
             }
-        }) == Verdict::Yes
+        })
     }
 
     fn braced_collection(&mut self) {
@@ -559,6 +579,7 @@ impl Parser<'_> {
                 let pair = parser.eat(Colon);
                 if pair {
                     parser.expression();
+                    parser.restrict_runs(mark, false);
                     parser.wrap(mark, SequencePair);
                 }
                 if *keyed.get_or_insert(pair) != pair {
@@ -825,7 +846,7 @@ impl Parser<'_> {
     /// * `a < b`: no `>` and `(` follow, so only the comparison reads.
     ///   `No`.
     /// * `a<b>(c)` and `f(a<b, c>(d))`: both read. `Both`, and the
-    ///   analyser confirms or re-reads.
+    ///   analyser selects one of the two trees.
     /// * `a < b > (c)`: the `(` stands apart from the `>`, so it is no
     ///   call's (LEX-27), and only the comparison reads. `No`.
     fn probe_constructor(&mut self) -> Verdict {
@@ -876,6 +897,7 @@ impl Parser<'_> {
         self.rollback(&snapshot);
         // The name itself is read as a plain name this time.
         self.no_generic_at = Some(start);
+        self.comparison_end = Some(end);
         for comma in &shape.commas {
             self.expression();
             if self.position != *comma || self.errors != errors {
@@ -885,9 +907,12 @@ impl Parser<'_> {
         }
         self.expression();
         // Errors past `end` are in what follows, under either reading.
-        let comparisons = self.position >= end && !self.errors_between(first_report, end);
+        let comparisons = self.position == end && !self.errors_between(first_report, end);
         match (attached, comparisons) {
-            (true, true) => Verdict::Both,
+            (true, true) => {
+                self.retain_comparison(&snapshot, !shape.commas.is_empty());
+                Verdict::Both
+            }
             (false, true) => Verdict::No,
             (_, false) => Verdict::Yes,
         }
@@ -896,6 +921,7 @@ impl Parser<'_> {
     /// Parses `name<...>(...)` at the cursor, which `probe_constructor`
     /// has found there.
     fn constructor(&mut self, verdict: Verdict) {
+        let start = self.position;
         let mark = self.mark();
         self.name();
         self.generic_args();
@@ -905,6 +931,9 @@ impl Parser<'_> {
             TypedConstructor
         };
         self.call_suffix();
+        if verdict == Verdict::Both {
+            self.undecided(start);
+        }
         self.wrap(mark, kind);
     }
 
@@ -989,7 +1018,13 @@ impl Parser<'_> {
         self.start(ArgList);
         self.bump();
         // LEX-5: line breaks do not count inside parentheses.
-        self.nested(Context::LIST, |parser| {
+        // TYPE-16: a comma in a delta must start another labelled entry.
+        let context = if mode == ArgMode::Delta {
+            Context::PLAIN
+        } else {
+            Context::LIST
+        };
+        self.nested(context, |parser| {
             let mut index = 0usize;
             parser.list(RParen, "an argument", true, |parser| {
                 if mode == ArgMode::Call && parser.at(Ellipsis) {
@@ -1076,6 +1111,7 @@ impl Parser<'_> {
             // EXPR-17: a list comprehension starts with `for` and gives
             // one expression for each item of its iterable.
             if parser.eat(KwFor) {
+                parser.context.comma_list = false;
                 parser.expect_name("an iteration name");
                 if parser.expect_word("in") {
                     parser.loop_iterable();
@@ -1100,6 +1136,7 @@ impl Parser<'_> {
                 let pair = parser.eat(Colon);
                 if pair {
                     parser.sequence_item();
+                    parser.restrict_runs(mark, false);
                     parser.wrap(mark, SequencePair);
                 }
                 if pairs.is_none() {
@@ -1147,7 +1184,7 @@ impl Parser<'_> {
             self.attached(Bracket::Parameters);
             self.start(ParamList);
             self.bump();
-            self.nested(Context::LIST, |parser| {
+            self.nested(Context::PLAIN, |parser| {
                 parser.list(RParen, "a parameter", true, |parser| {
                     if !parser.at(Ident) {
                         return;

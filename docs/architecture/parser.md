@@ -65,24 +65,21 @@ it reserves (LEX-9): `quote.date`, a field called `list`, `outcome.error`,
 
 In an expression, `name <` opens generic arguments or is a comparison.
 GEN-14 decides by what `name` resolves to, which only the analyser knows.
-The parser therefore guesses and the analyser confirms (owner decision,
-2026-11-13):
+The parser keeps both readings when both parse (#1446).
 
-- The parser reads the tokens both ways and takes each reading back. The
-  generic reading is possible when `<` directly follows the name, generic
-  arguments parse, and `(` directly follows their `>` (LEX-27). The
-  comparison reading is possible when the same tokens parse as expressions. When only one is possible, that reading
-  is the result: `Box<i64>(value: 7)` is a `TypedConstructor`; `a < b`, and
-  `a < b > (c)` with its `(` apart from the `>`, are comparisons.
-- When both are, as in `f(a<b, c>(d))` and `a<b>(c)`, the parser records
-  its guess, the generic reading, in an `UndecidedConstructor` node that
-  keeps its tokens.
-- The analyser resolves `name`. A generic type, function or operator
-  confirms the guess: the node is a constructor, or a call that writes
-  its generic arguments (GEN-8). Any other name re-reads the node as
-  comparisons. A generic type followed
-  by a `<` that cannot open its arguments is an invalid application,
-  reported with no fallback to comparison (GEN-14).
+- The generic reading requires attached angle and call delimiters
+  (LEX-27). The comparison reading requires expressions over the same
+  tokens. A single possible reading stands on its own, as in
+  `Box<i64>(value: 7)` or `a < b > (c)`.
+- For `f(a<b,c>(d))`, the lossless tree marks the generic reading
+  with `UndecidedConstructor`. The parser retains the comparison
+  trial across rollback and supplies both roots at the enclosing call.
+  The comparison gives `f` two arguments. Pending operators join the
+  fork according to EXPR-1.
+- The analyser resolves the name once. A generic type, function or
+  operator selects the application (GEN-8). Other ordinary bindings
+  select comparisons. An invalid generic application keeps its
+  diagnostic without fallback (GEN-14).
 - Without a call, `scale<T> - 1` can be a reference or comparisons.
   The parser keeps the comparison tree with an `UndecidedName` when
   that reading consumes the application. The resolver records whether

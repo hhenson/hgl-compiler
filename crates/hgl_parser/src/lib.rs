@@ -39,8 +39,8 @@
 //! * **`name<...>(...)` (GEN-14)** constructs a generic type when `name` is
 //!   one, and is two comparisons otherwise. The parser reads the tokens
 //!   both ways. When only one reading parses, that is the result. When
-//!   both do, it guesses the constructor and marks the node
-//!   [`SyntaxKind::UndecidedConstructor`] for the analyser to confirm.
+//!   both do, [`SyntaxKind::UndecidedConstructor`] marks the run in
+//!   the lossless tree and [`Parse::comparisons`] keeps its other reading.
 //! * **`name<T> - 1` (GEN-14, FN-17)** can read as comparisons or
 //!   use a function reference. The comparison retains an
 //!   [`SyntaxKind::UndecidedName`] for declaration lookup.
@@ -56,6 +56,8 @@
 //! `fn f(a: ...T = 1)` because it has the form of a parameter, and the
 //! analyser rejects the default (FN-8).
 
+mod angles;
+pub use angles::{Comparisons, Fork};
 pub mod ast;
 pub mod documentation;
 mod event;
@@ -189,10 +191,10 @@ pub fn parse(
         Entry::Declarations => parser.declarations(),
         Entry::Statements => parser.statements(),
     }
-    let (events, mut reports) = parser.finish_parse();
+    let (events, mut reports, trials) = parser.finish_parse();
     let green = event::build(&input, &events, file, limits.tree_depth, &mut reports);
     for report in reports {
         diagnostics.emit(report);
     }
-    Parse::new(green)
+    Parse::new(green, Comparisons::build(&input, file, limits, trials))
 }

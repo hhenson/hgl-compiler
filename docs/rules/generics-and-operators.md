@@ -106,7 +106,8 @@ analyser: partial
   order.
 - A fixed-length tuple pattern outranks a tuple pattern with a pack that admits it. The comparison also applies inside nested and nullable tuple types.
 - Exact parameter matches are compared before structural specificity (GEN-12). A candidate that widens fewer arguments in this comparison beats one that widens those same arguments and another. Opposite widenings leave the call ambiguous. Widenings include `T?`, `delta<V?>` (TYPE-16), an inherited parent struct, and `any`.
-- A `delta<atomic<W?>>` candidate beside a collection or other concrete pattern is compared as its twin `W` (TYPE-16), as `T?` is compared as `T`: `tuple<T>` or `list<T>` takes a tuple or sequence written out in the call ahead of it (#1165). Left: an exact match for a written-out tuple or sequence beside its own widening (#1166).
+- A tuple or collection written in the call participates in exact matching (GEN-5l, EXPR-8, EXPR-9). Both sized and unsized list patterns take a sequence without widening, so an exact match on another argument can decide the call before size breaks a tie (GEN-12).
+- For structural specificity, a `delta<atomic<W?>>` candidate beside a collection or other concrete pattern is compared as its twin `W` (TYPE-16), as `T?` is compared as `T` (#1165).
 - Keeping the value of an anonymous callback body with no written result counts as an exact match (FN-17). Proposed: the same comparison applies to a callback input shared with another argument, so the inferred input type beats its nullable widening. [Specification #257](https://github.com/hhenson/hgl_spec/pull/257)
 - Left: when both candidates take an ordinary argument as `R?`, a plain `R` can leave their inferred callback inputs tied (#879).
 - Operand forms are tried at integer precision before widening literals. A literal taken as `f64` is compared as `f64` for exact matching (EXPR-5). A nullable candidate result can meet a place for its payload under ERR-12. [Specification decision #182](https://github.com/hhenson/hgl_spec/pull/182)
@@ -291,12 +292,13 @@ analyser: partial
 
 parser: done
 
-- `<` after a name read as generic arguments or comparison; marked undecided when both parse
-- A spaced `<` after a name can compare inside a generic argument (LEX-27). A bare `>` closes the current list, and parentheses admit a greater-than comparison. An explicit reference must leave a closer for each enclosing list (LEX-8, GEN-14c).
+- `<` after a name read as generic arguments or comparison. When both parse, retain both subtrees through the enclosing operators and comma list (EXPR-1, EXPR-2). A nested comma can end an arrow (FN-10) or distinguish a set from a block (EXPR-9, CTRL-10). Delta labels and additive-only operands constrain the trial (TYPE-16, EXPR-16, GEN-3).
+- A spaced `<` after a name can compare inside a generic argument (LEX-27). A bare `>` closes the current list, and parentheses admit a greater-than comparison (GEN-14c). An explicit reference must leave a closer for each enclosing list (LEX-8, GEN-14c). Each angle list isolates its runs from restrictions outside the list. Comparison trials distinguish a comma list from a single expression at the same source range.
 
 analyser: done
 
-- Resolves an ambiguous reference or constructor by its name and checks each argument against its parameter's kind. Rejects an invalid application when `<` touches a generic function or operator name. A generic type name used in a comparison also rejects.
+- A compiler limit on overlapping alternatives reports local `generic.choice_limit` at the enclosing expression.
+- The original name decides which subtree to check. Comparisons use ordinary operator typing, including when a comma supplies another argument to the enclosing call. A generic binding checks each argument against its parameter’s kind without fallback. Rejects an invalid application when `<` touches a generic function or operator name. A generic type name used in a comparison also rejects.
 - A contextual `Type` argument supplies the descriptor in a known type slot and uses ordinary value lookup in a value slot. Callable signatures and constraints settle their declared slots before call arguments are read, including operator and pack slots. Where the call supplies the kind, module/imported constants and local value bindings take precedence over the descriptor fallback. Value-only lookup diagnostics are retained only on the value path; GEN-8 still requires a constant.
 - With no value named `Type`, a known value slot rejects the descriptor as the wrong argument kind, including struct annotations and constructors.
 - Function pairs defer the contextual spelling until the existing FN-4/6 role selection supplies the receiving signature. Declaration order cannot choose a type or value interpretation.
@@ -384,9 +386,10 @@ analyser: partial
 
 ## GEN-20
 
-analyser: planned
+analyser: partial
 
-- Assignment into a place binding to `setitem_` and `setattr_`.
+- An assignment to a place that is never assigned rejects with `binding.immutable`: a module `const`, a field of an `error`, a part of `out` of a `ref` result, and a compound assignment to that `out`. A compound assignment to `out` outside a `when` reports `out.lifecycle` once.
+- Left: assignments bind `setitem_` and `setattr_` and select their candidates; a list write's option, a program candidate's read and write-back, and the places in composition.
 
 ## GEN-21
 

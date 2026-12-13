@@ -21,6 +21,8 @@ pub struct RunnableExample {
     pub at: Span,
     /// A test declaration whose block contains the example's statements.
     pub test: SyntaxNode,
+    /// GEN-14 comparison readings, mapped into the source comment.
+    pub comparisons: crate::Comparisons,
 }
 
 struct ReadExample {
@@ -29,6 +31,7 @@ struct ReadExample {
     at: Span,
     start: usize,
     test: GreenNode,
+    comparisons: crate::Comparisons,
 }
 
 /// Reads a source file's runnable examples as named tests (SDOC-9).
@@ -52,7 +55,7 @@ pub fn parse_examples(
             if !example.runnable {
                 continue;
             }
-            let Some((start, test)) =
+            let Some((start, test, comparisons)) =
                 read_test(sources.file(file), file, &example, limits, diagnostics)
             else {
                 continue;
@@ -63,6 +66,7 @@ pub fn parse_examples(
                 at: Span::empty(example.fence.start),
                 start,
                 test,
+                comparisons,
             });
         }
     }
@@ -90,6 +94,7 @@ pub fn parse_examples(
             position: example.position,
             at: example.at,
             test,
+            comparisons: example.comparisons,
         })
         .collect()
 }
@@ -143,7 +148,7 @@ fn read_test(
     example: &Example,
     limits: Limits,
     diagnostics: &mut Diagnostics,
-) -> Option<(usize, GreenNode)> {
+) -> Option<(usize, GreenNode, crate::Comparisons)> {
     let start = source
         .line_range(source.line_index(example.fence.start))?
         .start;
@@ -208,22 +213,36 @@ fn read_test(
         }
         return None;
     }
-    Some((start, at_source_positions(&test, &positions)))
+    let mut comparisons = crate::Comparisons::default();
+    for ((span, comma_list), (fragment, split)) in parsed.comparisons.0 {
+        let mapped = positions.span(span);
+        let tree = at_source_positions(
+            &SyntaxNode::new_root(fragment),
+            &positions,
+            span.start as usize,
+        );
+        comparisons.0.insert((mapped, comma_list), (tree, split));
+    }
+    Some((
+        start,
+        at_source_positions(&test, &positions, 0),
+        comparisons,
+    ))
 }
 
 /// Repositions the syntax by placing Markdown's removed bytes between
 /// tokens as trivia, leaving each token's text as the HGL lexer read it.
 /// Positions within a multiline token are mapped before this step, when
 /// reporting lexer and parser diagnostics.
-fn at_source_positions(test: &SyntaxNode, positions: &Positions<'_>) -> GreenNode {
+fn at_source_positions(test: &SyntaxNode, positions: &Positions<'_>, base: usize) -> GreenNode {
     let raw = HglLanguage::kind_to_raw;
     let whitespace = raw(SyntaxKind::Whitespace);
     let mut builder = GreenNodeBuilder::new();
-    let mut at = positions.start;
+    let mut at = positions.at(base);
     for event in test.preorder_with_tokens() {
         match event {
             WalkEvent::Enter(element) => {
-                let start = positions.at(u32::from(element.text_range().start()) as usize);
+                let start = positions.at(base + u32::from(element.text_range().start()) as usize);
                 if at < start {
                     builder.token(whitespace, &" ".repeat(start - at));
                     at = start;
@@ -233,7 +252,7 @@ fn at_source_positions(test: &SyntaxNode, positions: &Positions<'_>) -> GreenNod
                     NodeOrToken::Token(token) if token.kind() == SyntaxKind::Whitespace => {
                         // CommonMark may expand part of a tab to spaces. Its
                         // original width is what the next token must follow.
-                        let end = positions.span(token.span()).end as usize;
+                        let end = positions.at(base + token.span().end as usize - 1) + 1;
                         if at < end {
                             builder.token(whitespace, &" ".repeat(end - at));
                             at = end;
