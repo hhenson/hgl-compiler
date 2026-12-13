@@ -3777,6 +3777,73 @@ fn type_trials_share_ordinary_and_reflected_domains() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-3d and GEN-7c: bounds compare the resulting type of strip_null,
+/// including when an ordinary parameter or reflected key supplies it.
+#[test]
+fn type_trials_normalize_strip_null_bounds() {
+    let checked = module(concat!(
+        "const key: str = \"item\"\n",
+        "const fn configuration<N>() -> bool requires type(N) in {i64, str} => true\n",
+        "const fn not_int<M>() -> bool requires type(M) != i64 => true\n",
+        "const fn equal<N>() -> bool requires type(N) == strip_null(i64?) => configuration<N>()\n",
+        "const fn member<N>() -> bool requires type(N) in {strip_null(i64?), str} => configuration<N>()\n",
+        "const fn bad_equal<N>() -> bool requires type(N) == strip_null(i64?) => not_int<N>()\n",
+        "const fn bad_ordinary<T, N>(x: T) -> bool requires T == strip_null(i64?) && type(N) == T => not_int<N>()\n",
+        "const fn bad_member<N, ...Ps>(f: const fn(...{Ps}) -> i64) -> bool\n",
+        "    requires Ps[key] in {strip_null(i64?)} && type(N) == Ps[key] => not_int<N>()\n",
+        "const fn bad_universal<N, ...Ps>(f: const fn(...{Ps}) -> i64) -> bool\n",
+        "    requires type(N) == Ps[key] && each k in arg_keys(Ps) { Ps[k] == strip_null(i64?) } => not_int<N>()\n",
+        "test normalized_types {\n",
+        "    assert equal<1>() && member<1>() && member<\"a\">()\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:73 constraint/requires.unmet GEN-7",
+            "m.hgl:8:93 constraint/requires.unmet GEN-7",
+            "m.hgl:10:69 constraint/requires.unmet GEN-7",
+            "m.hgl:12:92 constraint/requires.unmet GEN-7",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-7c and GEN-17: membership correlations survive pack-key
+/// projection and allow type queries on either side of a membership.
+#[test]
+fn type_trials_correlate_reflected_membership_assignments() {
+    let checked = module(concat!(
+        "const key: str = \"item\"\n",
+        "const fn of_type<T>(x: T) -> bool requires T in {i64, str} => true\n",
+        "const fn matches_type<T, A>(x: T) -> bool requires type(A) in {T, str} => true\n",
+        "const fn match_exactly<T, A>(x: T) -> bool requires type(A) == T => true\n",
+        "const fn coupled<N, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[key]) -> bool\n",
+        "    requires Ps[key] in {i64, f64} && type(N) in {Ps[key], str} => matches_type<Ps[key], N>(x)\n",
+        "const fn by_key<const K: str, N, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[K]) -> bool\n",
+        "    requires K == \"item\" && Ps[K] in {i64, f64} && type(N) in {Ps[K], str} => matches_type<Ps[K], N>(x)\n",
+        "const fn reverse<T, N>(x: T) -> bool requires type(N) in {i64} && T in {type(N), str} => of_type<T>(x)\n",
+        "const fn reverse_member<N, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[key]) -> bool\n",
+        "    requires type(N) in {i64} && Ps[key] in {type(N), str} => of_type<Ps[key]>(x)\n",
+        "const fn wider<N, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[key]) -> bool\n",
+        "    requires Ps[key] in {i64, f64} && type(N) in {Ps[key], str} => match_exactly<Ps[key], N>(x)\n",
+        "const fn matches_member<T, A>(x: T) -> bool requires T in {type(A), str} => true\n",
+        "const fn correlated_reverse<N, ...Ps>(f: const fn(...{Ps}) -> i64, x: Ps[key]) -> bool\n",
+        "    requires type(N) in {i64, f64} && Ps[key] in {type(N), str} => matches_member<Ps[key], N>(x)\n",
+        "test reverse_types {\n",
+        "    assert reverse<i64, 1>(2) && reverse<str, 1>(\"ok\")\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:14:68 constraint/requires.unmet GEN-7"],
+        "{}",
+        checked.report,
+    );
+    assert!(checked.report.contains("for `type(N)` = `str`"));
+}
+
 /// GEN-2 and GEN-7: a graph instance fills the missing type argument
 /// without changing explicit and defaulted arguments. GEN-3 checks the
 /// newly concrete call's requirement.

@@ -556,12 +556,12 @@ impl<'a> Typer<'a> {
         // A set can name another ordinary type parameter. Its alternatives
         // are supplied by that parameter's own finite domain (GEN-3, GEN-7).
         let type_at = |node: &SourceUse| -> Option<Type> {
-            let ty = self.env.written_of(node.owner, node.used)?;
+            let ty = strip_null(self.env.written_of(node.owner, node.used)?.clone())?;
             let ordinary = dependent_types
                 && within
-                && matches!(ty, Type::Parameter { at, .. }
+                && matches!(&ty, Type::Parameter { at, .. }
                 if self.env.signature.generics.iter().any(|p| p.at == *at && matches!(p.kind, GenericKind::Type | GenericKind::Plain)));
-            (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
+            (whole(&ty) && (ordinary || !mentions(&ty, own))).then_some(ty)
         };
         let equal = relation.predicate() == Some(Predicate::Equal);
         let members: Vec<Argument> = match &generic.kind {
@@ -964,6 +964,7 @@ impl<'a> Typer<'a> {
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
+        let mut tried = false;
         if trials.len() > remaining {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
@@ -1022,6 +1023,23 @@ impl<'a> Typer<'a> {
             ) else {
                 continue;
             };
+            let (considered, member_trials) =
+                domains.call_member_trials(&member_choices, trial, remaining);
+            let Some(rest) = remaining.checked_sub(considered) else {
+                self.results.diagnostics.emit(untold_with_reason(
+                    program,
+                    callee,
+                    at,
+                    condition,
+                    "the analyser's limit on combinations of stated requirements was reached",
+                ));
+                return !reflected;
+            };
+            remaining = rest;
+            if member_trials.is_empty() {
+                continue;
+            }
+            tried = true;
             // Keep the type by callee slot across substitution of the value.
             let callee_value_types: Vec<_> = generics
                 .iter()
@@ -1058,21 +1076,6 @@ impl<'a> Typer<'a> {
                 });
                 return true;
             }
-            let mut member_trials = domains.member_trials(&member_choices);
-            if member_choices.is_empty() {
-                member_trials.push(Vec::new());
-            }
-            let Some(rest) = remaining.checked_sub(member_trials.len()) else {
-                self.results.diagnostics.emit(untold_with_reason(
-                    program,
-                    callee,
-                    at,
-                    condition,
-                    "the analyser's limit on combinations of stated requirements was reached",
-                ));
-                return !reflected;
-            };
-            remaining = rest;
             let cycles_before = self.solver.cycles();
             let failed = member_trials.iter().find_map(|members| {
                 let member_type = |pack, _: &str, key: &Constant| {
@@ -1198,7 +1201,7 @@ impl<'a> Typer<'a> {
             );
             return !reflected;
         }
-        if remaining == crate::INSTANCES {
+        if !tried {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
                 callee,
@@ -1470,13 +1473,16 @@ impl<'a> Typer<'a> {
                         .iter()
                         .map(|ty| {
                             let ty = substitute_within(ty, given);
-                            match member.key {
+                            let ty = match member.key {
                                 StatedPackKey::One(_) => ty,
                                 StatedPackKey::Every(bound) => substitute_within(
                                     &ty,
                                     &[(bound, &Argument::Constant(key.clone()))],
                                 ),
-                            }
+                            };
+                            // GEN-3d: only a resolved strip_null contributes
+                            // a type once the trial supplies its arguments.
+                            strip_null(ty).unwrap_or(Type::Unknown)
                         })
                         .collect()
                 })

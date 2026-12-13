@@ -4,7 +4,7 @@
 
 use super::{
     MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, conjoined_relations,
-    pack_view, queried_parameter,
+    pack_view, queried_parameter, strip_null,
 };
 use crate::body::terms::Predicate;
 use crate::declared::{same_type, substitute_within};
@@ -80,8 +80,8 @@ impl Typer<'_> {
                 query(node).or_else(|| written(node).and_then(FiniteSlot::from_type))
             };
             let fixed = |node: &SourceUse| {
-                let ty = written(node)?;
-                (whole(ty) && !mentions(ty, &own)).then(|| Argument::Type(ty.clone()))
+                let ty = strip_null(written(node)?.clone())?;
+                (whole(&ty) && !mentions(&ty, &own)).then_some(Argument::Type(ty))
             };
             if relation.predicate() == Some(Predicate::Equal) {
                 match (slot(&left), slot(&right)) {
@@ -111,7 +111,9 @@ impl Typer<'_> {
                 }
             } else if relation.predicate() == Some(Predicate::Membership)
                 && right.constraint_set()
-                && let Some(subject) = query(&left)
+                && let Some(subject) = slot(&left)
+                && (matches!(subject, FiniteSlot::ValueType(_))
+                    || right.parts().any(|part| query(&part).is_some()))
             {
                 let alternatives = right
                     .parts()
@@ -129,6 +131,10 @@ impl Typer<'_> {
                 key: StatedPackKey::One(key),
                 types: StatedMemberTypes::Alternatives(types),
             }) = self.stated_member_membership(&relation)
+                && let Some(types) = types
+                    .into_iter()
+                    .map(strip_null)
+                    .collect::<Option<Vec<_>>>()
                 && types.iter().all(|ty| !mentions(ty, &own))
             {
                 domains.restrict(
@@ -190,13 +196,15 @@ impl Typer<'_> {
                     domains.join(slot, FiniteSlot::Parameter(*at));
                 } else {
                     let given = Argument::Constant(key.clone());
-                    let types: Vec<_> = member
+                    let types = member
                         .types
                         .values()
                         .iter()
-                        .map(|ty| substitute_within(ty, &[(bound, &given)]))
-                        .collect();
-                    if types.iter().all(|ty| whole(ty) && !mentions(ty, own)) {
+                        .map(|ty| strip_null(substitute_within(ty, &[(bound, &given)])))
+                        .collect::<Option<Vec<_>>>();
+                    if let Some(types) = types
+                        && types.iter().all(|ty| whole(ty) && !mentions(ty, own))
+                    {
                         domains.restrict(slot, types.into_iter().map(Argument::Type).collect());
                     }
                 }
@@ -337,6 +345,8 @@ enum TypeAlternative {
     Slot(FiniteSlot),
     Fixed(Argument),
 }
+
+type MemberTrial = Vec<((Location, Constant), Type)>;
 
 /// A conjunction's finite bounds on ordinary parameters and named members.
 /// Absence of a finite bound differs from an empty intersection (GEN-3, GEN-7).
@@ -539,19 +549,21 @@ impl FiniteDomains {
                 _ => None,
             })
         };
+        let project = |slot: &FiniteSlot| match slot {
+            FiniteSlot::Member(pack, key) => FiniteSlot::Member(
+                *pack,
+                Constant {
+                    text: key.text.clone(),
+                    value: key.value.substituted(&constant_at),
+                },
+            ),
+            slot => slot.clone(),
+        };
         let mut projected = Self::default();
         for domain in &self.groups {
-            let mut slots = domain.slots.iter().map(|slot| match slot {
-                FiniteSlot::Member(pack, key) => FiniteSlot::Member(
-                    *pack,
-                    Constant {
-                        text: key.text.clone(),
-                        value: key.value.substituted(&constant_at),
-                    },
-                ),
-                slot => slot.clone(),
-            });
+            let mut slots = domain.slots.iter().map(&project);
             let Some(first) = slots.next() else { continue };
+            projected.insert(first.clone());
             for next in slots {
                 projected.join(first.clone(), next);
             }
@@ -559,6 +571,24 @@ impl FiniteDomains {
                 projected.restrict(first, choices.clone());
             }
         }
+        // A membership refers to the same projected keys as its domains.
+        let dependent = self
+            .dependent
+            .iter()
+            .map(|(subject, alternatives)| {
+                let alternatives = alternatives
+                    .iter()
+                    .map(|alternative| match alternative {
+                        TypeAlternative::Slot(slot) => TypeAlternative::Slot(project(slot)),
+                        TypeAlternative::Fixed(argument) => {
+                            TypeAlternative::Fixed(argument.clone())
+                        }
+                    })
+                    .collect();
+                (project(subject), alternatives)
+            })
+            .collect();
+        projected.add_dependent_memberships(dependent);
         Some(projected)
     }
 
@@ -573,11 +603,10 @@ impl FiniteDomains {
         value_types: &[(Location, &Type)],
     ) -> Option<()> {
         for domain in &self.groups {
-            if domain.slots.len() < 2
-                || !domain
-                    .slots
-                    .iter()
-                    .any(|slot| matches!(slot, FiniteSlot::Member(..)))
+            if !domain
+                .slots
+                .iter()
+                .any(|slot| matches!(slot, FiniteSlot::Member(..)))
             {
                 continue;
             }
@@ -696,7 +725,7 @@ impl FiniteDomains {
             return trials;
         }
         trials.retain(|trial| self.admits_memberships(trial, &[]));
-        let hidden = self.hidden_choices(choices);
+        let hidden = self.hidden_choices(choices.iter().map(|(slot, _)| slot));
         if hidden.is_empty() || trials.is_empty() {
             return trials;
         }
@@ -723,12 +752,12 @@ impl FiniteDomains {
     /// Find the finite ordinary classes connected to the call by memberships.
     /// An unbounded alternative permits an unknown type; a contradictory
     /// class supplies no independent evidence for a call using other slots.
-    fn hidden_choices(
+    fn hidden_choices<'a>(
         &self,
-        visible: &[(FiniteSlot, Vec<Argument>)],
+        visible: impl IntoIterator<Item = &'a FiniteSlot>,
     ) -> Vec<(FiniteSlot, Vec<Argument>)> {
         let mut reached = vec![false; self.groups.len()];
-        for (at, _) in visible {
+        for at in visible {
             if let Some(group) = self.group(at) {
                 reached[group] = true;
             }
@@ -772,14 +801,14 @@ impl FiniteDomains {
         trial: &[(FiniteSlot, Argument)],
         witness: &[(FiniteSlot, Argument)],
     ) -> bool {
-        let value = |at| {
-            let group = self.group(at)?;
+        let value = |at: &FiniteSlot| {
+            let group = self.group(at);
             trial.iter().chain(witness).find_map(|(other, value)| {
-                self.groups[group]
-                    .slots
-                    .iter()
-                    .any(|slot| slot.same(other))
-                    .then_some(value)
+                (at.same(other)
+                    || group.is_some_and(|index| {
+                        self.groups[index].slots.iter().any(|slot| slot.same(other))
+                    }))
+                .then_some(value)
             })
         };
         self.dependent.iter().all(|(subject, alternatives)| {
@@ -797,15 +826,68 @@ impl FiniteDomains {
     }
 
     /// Joint bindings of the reflected members the call reads.
-    pub(in crate::values) fn member_trials(
-        &self,
-        choices: &[MemberChoices],
-    ) -> Vec<Vec<((Location, Constant), Type)>> {
+    pub(in crate::values) fn member_trials(&self, choices: &[MemberChoices]) -> Vec<MemberTrial> {
         self.trials(
             choices,
             |(pack, key)| self.group(&FiniteSlot::Member(*pack, key.clone())),
             same_type,
         )
+    }
+
+    /// GEN-7c: a reflected choice must extend the current argument trial.
+    /// Return the size before filtering so discarded pairs still cost fuel.
+    pub(super) fn call_member_trials(
+        &self,
+        choices: &[MemberChoices],
+        outer: &[(FiniteSlot, Argument)],
+        remaining: usize,
+    ) -> (usize, Vec<MemberTrial>) {
+        let mut trials = if choices.is_empty() {
+            vec![Vec::new()]
+        } else {
+            self.member_trials(choices)
+        };
+        let count = trials.len();
+        if self.dependent.is_empty() || count == 0 || count > remaining {
+            return (count, trials);
+        }
+        let members = choices
+            .iter()
+            .map(|((pack, key), _)| FiniteSlot::Member(*pack, key.clone()));
+        let visible: Vec<_> = outer
+            .iter()
+            .map(|(slot, _)| slot.clone())
+            .chain(members)
+            .collect();
+        let hidden = self.hidden_choices(&visible);
+        let witness_count = hidden.iter().fold(count, |count, (_, choices)| {
+            count.saturating_mul(choices.len())
+        });
+        let witnesses = if witness_count <= remaining {
+            combinations(&hidden)
+        } else {
+            Vec::new()
+        };
+        let considered = if witnesses.is_empty() {
+            count
+        } else {
+            witness_count
+        };
+        trials.retain(|members| {
+            let mut assignment = outer.to_vec();
+            assignment.extend(members.iter().map(|((pack, key), ty)| {
+                (
+                    FiniteSlot::Member(*pack, key.clone()),
+                    Argument::Type(ty.clone()),
+                )
+            }));
+            self.admits_memberships(&assignment, &[])
+                && (witnesses.is_empty()
+                    || witnesses
+                        .iter()
+                        .any(|witness| self.admits_memberships(&assignment, witness)))
+        });
+        (considered, trials)
     }
 
     /// Enumerate once per class, then assign that choice to each used slot.
