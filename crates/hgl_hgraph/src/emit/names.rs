@@ -126,10 +126,24 @@ pub(super) fn native_candidate_parameters(
         .chain(parameters.filter(|(_, parameter)| parameter.configuration))
 }
 
-/// The name the runtime library gives a native function of core
-/// (NATIVE-7): `fn_` and its name, `fn_log`.
-pub(super) fn native_function(name: &str) -> String {
-    format!("fn_{name}")
+/// The provider and leading template arguments for a native Core function
+/// (NATIVE-7). Private calls bind directly to the same runtime operations
+/// as the candidates, without selecting an HGL operator (GEN-5).
+pub(super) fn native_function(declared: &Declaration) -> (String, Vec<String>) {
+    let name = declared.name.as_str();
+    if !declared.exported && !declared.test_only {
+        match name {
+            // IDX-4, ERR-6: preserve the whole result, including a successful null.
+            "_dict_get" => return ("get_dict_result".into(), vec![]),
+            "_dict_keys" => return ("keys_dict_K__V_".into(), vec![]), // SET-1
+            "_store_put" => return ("put_GlobalState_str_V".into(), vec![]), // CAP-6
+            // TEN-8, TYPE-7: read the declared number from the generated
+            // enum metadata. The provider deduces Rolling from the value.
+            "rolling_number" => return ("convert_E".into(), vec!["::hgraph::Int".into()]),
+            _ => {}
+        }
+    }
+    (format!("fn_{name}"), vec![])
 }
 
 /// A native as the generated code calls it, qualified from the global
