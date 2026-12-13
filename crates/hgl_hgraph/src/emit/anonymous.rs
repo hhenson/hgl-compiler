@@ -53,10 +53,12 @@ impl Emitter<'_> {
         signature: &Signature,
         name: &str,
     ) -> Option<String> {
-        let (_, head) = self.head(name, signature, function.at)?;
+        let local_names = names::LocalNames::of(&function.body.locals);
+        let (_, head) = self.head(name, signature, &function.body, &local_names, function.at)?;
         let mut text = format!("{head}\n{{\n");
         self.value_body(
             &function.body,
+            &local_names,
             signature.result.as_ref(),
             function.at,
             &mut text,

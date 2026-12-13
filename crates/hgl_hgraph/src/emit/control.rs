@@ -65,7 +65,7 @@ use hgl_lower::selection::{self, Branch, Key, Lowered, Output, Selection, Site, 
 use super::Emitter;
 use super::forms::Family;
 use super::graphs::WIRING;
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::{Context, Kind, Role};
 use super::statements::Scope;
 use super::values::INDENT;
@@ -206,7 +206,7 @@ impl Family for Control {
                 && emitter.role(*local) == Role::Connection =>
             {
                 let declared = &scope.body.locals[*local];
-                let (ty, at, name) = (declared.ty.clone(), declared.at, identifier(&declared.name));
+                let (ty, at, name) = (declared.ty.clone(), declared.at, scope.local(*local));
                 let port = emitter.connection(scope, value, &ty);
                 if let Some(schema) = emitter.temporal_schema(&ty, at) {
                     text.push_str(&format!(
@@ -220,7 +220,7 @@ impl Family for Control {
             // that does not return assigns it").
             Stmt::Declare { local, value: None } if emitter.role(*local) == Role::Connection => {
                 let declared = &scope.body.locals[*local];
-                let (ty, at, name) = (declared.ty.clone(), declared.at, identifier(&declared.name));
+                let (ty, at, name) = (declared.ty.clone(), declared.at, scope.local(*local));
                 if let Some(schema) = emitter.temporal_schema(&ty, at) {
                     text.push_str(&format!(
                         "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {name}{{}};\n"
@@ -234,7 +234,7 @@ impl Family for Control {
             // here (`statements::hoisted_body`).
             Stmt::Assign { local, value, .. } if emitter.role(*local) == Role::Connection => {
                 let declared = &scope.body.locals[*local];
-                let (ty, name) = (declared.ty.clone(), identifier(&declared.name));
+                let (ty, name) = (declared.ty.clone(), scope.local(*local));
                 let port = emitter.connection(scope, value, &ty);
                 text.push_str(&format!("{indent}{name} = {port};\n"));
                 true
@@ -249,7 +249,7 @@ impl Family for Control {
                 let Some(local) = connection_root(emitter, place) else {
                     return false;
                 };
-                let name = identifier(&scope.body.locals[local].name);
+                let name = scope.local(local);
                 let part = emitter.connection(scope, value, &place.ty);
                 match emitter.rebound_place(scope, place, part) {
                     Some(port) => text.push_str(&format!("{indent}{name} = {port};\n")),
@@ -530,14 +530,14 @@ impl Emitter<'_> {
             let Some(schema) = self.temporal_schema(&locals[local].ty, locals[local].at) else {
                 return;
             };
-            ports.push((identifier(&locals[local].name), schema));
+            ports.push((scope.local(local), schema));
         }
         let mut scalars = Vec::new();
         for &local in &configured {
             let Some(written) = self.written_type(&locals[local].ty, locals[local].at) else {
                 return;
             };
-            scalars.push((local, identifier(&locals[local].name), written));
+            scalars.push((local, scope.local(local), written));
         }
         // The child's parameters: the key, where the body reads it, the
         // member's connection, then what it takes.
@@ -548,12 +548,12 @@ impl Emitter<'_> {
             };
             parameters.push(format!(
                 "[[maybe_unused]] ::hgraph::Port<{schema}> {}",
-                identifier(&locals[key].name)
+                scope.local(key)
             ));
         }
         parameters.push(format!(
             "[[maybe_unused]] ::hgraph::Port<{element}> {}",
-            identifier(&locals[member].name)
+            scope.local(member)
         ));
         for (port, schema) in &ports {
             parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {port}"));
@@ -563,7 +563,7 @@ impl Emitter<'_> {
             let held = super::configuration::held(program, &locals[*local].ty, written);
             parameters.push(format!(
                 "[[maybe_unused]] ::hgraph::Scalar<{}, {held}> {scalar}",
-                names::string(&locals[*local].name)
+                scope.scalar_label(*local)
             ));
         }
         // The child's own context: the key and the member are connections
@@ -571,7 +571,7 @@ impl Emitter<'_> {
         let Some(outer) = self.temporal.as_ref() else {
             return;
         };
-        let mut context = Context::new(Kind::Graph, locals.len());
+        let mut context = Context::new(Kind::Graph, locals.len(), scope.local_names.clone());
         context.roles = outer.roles.clone();
         context.roles[member] = Role::Connection;
         if let Some(key) = key {
@@ -584,7 +584,7 @@ impl Emitter<'_> {
         child_bound.push(member);
         child_bound.extend(key);
         let mut statements = String::new();
-        let mut child_scope = Scope::cold(program, scope.body);
+        let mut child_scope = Scope::child(program, scope);
         let before = std::mem::replace(&mut self.control.bound, child_bound);
         let unrolling = std::mem::take(&mut self.control.unrolling);
         self.in_context(&mut context, |emitter| {
@@ -837,12 +837,12 @@ impl Emitter<'_> {
         let mut ports = Vec::new();
         for &local in inputs {
             let schema = self.temporal_schema(&locals[local].ty, locals[local].at)?;
-            ports.push((identifier(&locals[local].name), schema));
+            ports.push((scope.local(local), schema));
         }
         let mut scalars = Vec::new();
         for &local in configured {
             let written = self.written_type(&locals[local].ty, locals[local].at)?;
-            scalars.push((local, identifier(&locals[local].name), written));
+            scalars.push((local, scope.local(local), written));
         }
         let schemas: Vec<_> = selection
             .gives
@@ -903,7 +903,7 @@ impl Emitter<'_> {
                 };
                 parameters.push(format!(
                     "[[maybe_unused]] ::hgraph::Scalar<{}, {held}> {parameter}",
-                    names::string(&locals[*local].name)
+                    scope.scalar_label(*local)
                 ));
             }
             let deferred = branch.body.built.on_activation();
@@ -1075,7 +1075,7 @@ impl Emitter<'_> {
         Some(match selection.gives.as_slice() {
             [] | [Output::Value(_)] => call,
             [Output::Returned(_)] => format!("return {call}"),
-            [Output::Var(var)] => format!("{} = {call}", identifier(&locals[*var].name)),
+            [Output::Var(var)] => format!("{} = {call}", scope.local(*var)),
             outputs => {
                 // EXPR-2: keep the call and its rebindings at the expression
                 // site. A nested selection can itself be a call argument.
@@ -1085,7 +1085,7 @@ impl Emitter<'_> {
                     let field = format!("::hglrt::selection_field<{index}>(selected_)");
                     match output {
                         Output::Var(var) => {
-                            let name = identifier(&locals[*var].name);
+                            let name = scope.local(*var);
                             bindings.push_str(&format!("{name} = {field}; "));
                         }
                         Output::Value(_) => value = format!("return {field}; "),
@@ -1137,14 +1137,14 @@ impl Emitter<'_> {
             .collect();
         if branch.body.built.on_activation() {
             for &store in &branch.body.captures.stores {
-                let name = identifier(&locals[store].name);
+                let name = scope.local(store);
                 text.push_str(&format!("{indent}[[maybe_unused]] const ::hglrt::GlobalState {name}{{{WIRING}.global_state()}};\n"));
                 bound.push(store);
             }
         }
         for &var in &branch.declares {
             let local = &locals[var];
-            let name = identifier(&local.name);
+            let name = scope.local(var);
             let declaration = if self.role(var) == Role::Connection {
                 let schema = self.temporal_schema(&local.ty, local.at)?;
                 format!("::hgraph::Port<{schema}> {name}{{}}")
@@ -1162,7 +1162,7 @@ impl Emitter<'_> {
         // graph it is written in, and each value it is configured with is
         // its `hgraph::Scalar`, read as `configuration` holds it.
         let outer = self.temporal.as_ref()?;
-        let mut context = Context::new(Kind::Graph, locals.len());
+        let mut context = Context::new(Kind::Graph, locals.len(), scope.local_names.clone());
         context.roles = outer.roles.clone();
         for &local in &branch.body.captures.configured {
             context.roles[local] = if branch.declares.contains(&local) {
@@ -1175,7 +1175,7 @@ impl Emitter<'_> {
             context.result = Some(output.ty(locals).clone());
         }
         context.owns_result = branch.body.built.on_activation();
-        let mut branch_scope = Scope::cold(self.program, scope.body);
+        let mut branch_scope = Scope::child(self.program, scope);
         let before = std::mem::replace(&mut self.control.bound, bound);
         self.in_context(&mut context, |emitter| {
             // A lone result uses the usual graph return, including its source

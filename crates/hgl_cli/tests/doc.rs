@@ -927,3 +927,166 @@ run entry()
         text(&suffix.stderr)
     );
 }
+
+/// SDOC-2, SDOC-3 and SDOC-9: colon-ended text beside the opening `/**`
+/// delimiter stays in `summary`, while headings on their own lines form
+/// sections and opening-line `Examples:` fences stay non-runnable.
+#[test]
+fn colon_ended_opening_line_stays_in_summary_and_later_headings_keep_sections() {
+    let extraction_source = include_str!("fixtures/doc_extraction.hgl");
+    let root = scratch("documentation-opening-colon");
+    let extraction = write(&root, "extraction.hgl", extraction_source);
+    let extraction_model: Value = serde_json::from_slice(&document(&[&extraction])).unwrap();
+    let prose_example = &declaration(
+        module(&extraction_model, "extraction_check"),
+        "prose_example",
+    )["documentation"];
+    assert_eq!(
+        prose_example["summary"],
+        "Examples:\n    ~~~hgl\n    assert false\n    ~~~"
+    );
+    assert_eq!(
+        prose_example["sections"],
+        json!([{
+            "heading": "Notes:",
+            "recognized": true,
+            "text": "The same-line heading remains prose in the model.",
+            "entries": []
+        }])
+    );
+    assert!(
+        prose_example["examples"].is_null(),
+        "{}",
+        prose_example["examples"]
+    );
+
+    let source = write(
+        &root,
+        "opening.hgl",
+        r#"module opening
+
+/** Notes:
+    Recognized spelling on the opening line.
+Rules:
+    Genuine later section.
+*/
+export const recognized_lead: i64 = 1
+
+/** Custom phrase:
+    Custom colon-ended opening summary.
+
+Own custom:
+    Indented body under an own-line custom heading.
+Notes:
+    Later recognized section.
+*/
+export const custom_lead: i64 = 2
+
+/** Examples:
+    ~~~hgl
+    assert false
+    ~~~
+*/
+export const opening_examples_fence: i64 = 3
+
+/**
+Own custom:
+    Indented body.
+Examples:
+    ~~~hgl
+    assert true
+    ~~~
+*/
+export const own_line_controls: i64 = 4
+"#,
+    );
+    let model: Value = serde_json::from_slice(&document(&[&source])).unwrap();
+    let opening = module(&model, "opening");
+
+    let recognized_lead = &declaration(opening, "recognized_lead")["documentation"];
+    assert_eq!(
+        recognized_lead["summary"],
+        "Notes:\n    Recognized spelling on the opening line."
+    );
+    assert_eq!(
+        recognized_lead["sections"],
+        json!([{
+            "heading": "Rules:",
+            "recognized": true,
+            "text": "Genuine later section.",
+            "entries": []
+        }])
+    );
+
+    let custom_lead = &declaration(opening, "custom_lead")["documentation"];
+    assert_eq!(
+        custom_lead["summary"],
+        "Custom phrase:\n    Custom colon-ended opening summary."
+    );
+    assert_eq!(
+        custom_lead["sections"],
+        json!([
+            {
+                "heading": "Own custom:",
+                "recognized": false,
+                "text": "Indented body under an own-line custom heading.",
+                "entries": []
+            },
+            {
+                "heading": "Notes:",
+                "recognized": true,
+                "text": "Later recognized section.",
+                "entries": []
+            }
+        ])
+    );
+
+    let opening_examples = &declaration(opening, "opening_examples_fence")["documentation"];
+    assert_eq!(opening_examples["summary"], "Examples:");
+    assert_eq!(
+        opening_examples["sections"],
+        json!([{
+            "heading": null,
+            "recognized": false,
+            "text": "~~~hgl\nassert false\n~~~",
+            "entries": []
+        }])
+    );
+    assert_eq!(
+        opening_examples["examples"],
+        json!([{"code": "assert false\n", "position": null, "runnable": false}])
+    );
+
+    let controls = &declaration(opening, "own_line_controls")["documentation"];
+    assert_eq!(controls["summary"], "");
+    assert_eq!(
+        controls["sections"],
+        json!([
+            {
+                "heading": "Own custom:",
+                "recognized": false,
+                "text": "Indented body.",
+                "entries": []
+            },
+            {
+                "heading": "Examples:",
+                "recognized": true,
+                "text": "~~~hgl\nassert true\n~~~",
+                "entries": []
+            }
+        ])
+    );
+    assert_eq!(
+        controls["examples"],
+        json!([{"code": "assert true\n", "position": 1, "runnable": true}])
+    );
+
+    let listed = hgl(&["test", &source]);
+    assert_eq!(listed.status.code(), Some(2), "{}", text(&listed.stderr));
+    let listing = text(&listed.stdout);
+    assert!(
+        listing.contains("not run  executable  opening::own_line_controls#example-1\n"),
+        "{listing}"
+    );
+    assert!(!listing.contains("opening_examples_fence"), "{listing}");
+}
