@@ -68,9 +68,15 @@ pub(super) fn header(header: &mut FileHeader, nodes: &[SyntaxNode], omit: &[Span
             .and_then(|module| module.part())
             .filter(|_| !application)
             .map(|token| TokenSite::of(&token));
+        let has_part_keyword = !application
+            && node
+                .children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .any(|token| token.kind() == SyntaxKind::KwPart);
         header.module = Some(ModuleHeader {
             application,
             path: path.as_ref().map(path_words).unwrap_or_default(),
+            missing_part: has_part_keyword && part.is_none(),
             part,
             at,
             path_at: path.as_ref().and_then(origin),

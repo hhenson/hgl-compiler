@@ -183,12 +183,16 @@ impl Program {
 
     /// The position of the module with this path in [`Program::modules`].
     pub fn module_index(&self, path: &str) -> Option<usize> {
-        // The modules are in path order, so a binary search finds one.
-        // `.ok()` turns "found at index" into `Some(index)` and "not
-        // found" into `None`.
+        // The modules are in path order, and `partition_point` returns
+        // the first module with `path` when a colliding rejection owner
+        // follows a surviving unit of the same path (TST-20).
+        let index = self
+            .modules
+            .partition_point(|module| module.path.as_str() < path);
         self.modules
-            .binary_search_by(|module| module.path.as_str().cmp(path))
-            .ok()
+            .get(index)
+            .is_some_and(|module| module.path == path)
+            .then_some(index)
     }
 
     /// The type of each field the struct `ty` has, in the struct's

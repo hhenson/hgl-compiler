@@ -86,7 +86,11 @@ pub(super) fn read(syntax: &SyntaxNode) -> Option<CommentDocumentation> {
     let comment = Comment::read(&token);
     let mut summary = String::new();
     let mut sections = Vec::new();
-    prose_sections(&comment.summary(), &mut sections, Some(&mut summary));
+    prose_sections(
+        &comment.summary(),
+        &mut sections,
+        Some((&mut summary, comment.has_opening_summary())),
+    );
     for section in comment.sections() {
         let text = section.text();
         let Some(heading) = section.heading() else {
@@ -136,19 +140,24 @@ pub(super) fn read(syntax: &SyntaxNode) -> Option<CommentDocumentation> {
 /// Splits the prose left by SDOC-3 into a first-paragraph summary, plain
 /// prose, and authored headings. Code fences protect literal text
 /// (SDOC-7). Only the parser's recognized sections
-/// above can carry entries for the declaration.
-fn prose_sections(text: &str, sections: &mut Vec<Section>, summary: Option<&mut String>) {
+/// above can carry entries for the declaration. When `summary` carries an
+/// opening-line flag from SDOC-2, line zero came from beside `/**` and is
+/// never classified as an authored heading.
+fn prose_sections(text: &str, sections: &mut Vec<Section>, summary: Option<(&mut String, bool)>) {
     let lines: Vec<_> = text.lines().collect();
     let literal: Vec<_> = fenced_lines(text).collect();
+    let opening_summary = summary
+        .as_ref()
+        .is_some_and(|(_, has_opening)| *has_opening);
     let heading_at = |at: usize| {
-        if literal[at] {
+        if (at == 0 && opening_summary) || literal[at] {
             None
         } else {
             authored_heading(&lines[at..])
         }
     };
     let mut at = 0;
-    if let Some(summary) = summary {
+    if let Some((summary, _)) = summary {
         while at < lines.len() && !blank(lines[at]) && !literal[at] && heading_at(at).is_none() {
             at += 1;
         }

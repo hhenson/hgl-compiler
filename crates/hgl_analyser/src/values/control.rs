@@ -73,17 +73,12 @@ pub(super) fn range_connection(
     })
 }
 
-pub(super) fn comprehension_extent_error(at: Location, composition: bool) -> Diagnostic {
-    let message = if composition {
-        "a list comprehension in composition takes a range with constant bounds or a fixed-size list connection"
-    } else {
-        "this comprehension needs a constant number of entries for its fixed-size list"
-    };
+pub(super) fn comprehension_extent_error(at: Location) -> Diagnostic {
     error(
         Category::Type,
         codes::LIST_SIZE,
         at,
-        message.to_string(),
+        "a list comprehension in composition takes a range with constant bounds or a fixed-size list connection".to_string(),
         "EXPR-17",
     )
 }
@@ -1435,12 +1430,16 @@ impl<'a> Typer<'a> {
             None
         };
         let Some(value) = size.filter(crate::constant::worked_out) else {
-            if !open(&sequence.ty) {
+            if open(&sequence.ty) {
+                return expected.cloned();
+            }
+            if self.modes.graph {
                 self.results
                     .diagnostics
-                    .emit(comprehension_extent_error(sequence.at, self.modes.graph));
+                    .emit(comprehension_extent_error(sequence.at));
+                return expected.cloned();
             }
-            return expected.cloned();
+            return None;
         };
         Some(Constant {
             text: value.key().unwrap_or_else(|| extent_text(node, &value)),
