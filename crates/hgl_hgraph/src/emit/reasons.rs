@@ -23,6 +23,9 @@ macro_rules! catalogue {
 }
 
 catalogue! {
+    STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
+    UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
+    CONNECTION_HERE = "a connection here", Some("FN-3"), None;
     CHILD_CAPABILITY = "a `{name}` read as configuration of a selected branch", Some("CAP-1"), Some(1042);
     VALUE_FUNCTION_BODY = "a value function with no body", Some("FN-1"), None;
     WHOLE_PACK_READ = "a read of a pack as a whole", Some("GEN-10"), None;
@@ -150,7 +153,7 @@ mod tests {
 
     use super::*;
 
-    use hgl_lower::reasons::{EACH, SELECTION};
+    use hgl_lower::reasons::{EACH, SELECTION, WIRE};
 
     // Check the catalogue in both directions so stale entries and
     // uncatalogued names cannot escape the tracker check.
@@ -158,6 +161,7 @@ mod tests {
     fn catalogues_match_their_refusal_sites() {
         let value_and_type_writers = [
             include_str!("values.rs"),
+            include_str!("graphs.rs"),
             include_str!("types.rs"),
             include_str!("forms.rs"),
             include_str!("expressions.rs"),
@@ -174,6 +178,13 @@ mod tests {
             .into_iter()
             .chain([include_str!("control.rs")]);
         check_sites(CATALOGUE, target);
+        check_sites(
+            WIRE,
+            [
+                include_str!("../../../hgl_lower/src/wire.rs"),
+                include_str!("../../../hgl_lower/src/wire/calls.rs"),
+            ],
+        );
         check_sites(
             SELECTION,
             [include_str!("../../../hgl_lower/src/selection.rs")],
@@ -234,7 +245,7 @@ mod tests {
             .split_whitespace()
             .map(|n| n.parse().expect("an issue number"))
             .collect();
-        for reason in CATALOGUE.iter().chain(SELECTION).chain(EACH) {
+        for reason in CATALOGUE.iter().chain(SELECTION).chain(EACH).chain(WIRE) {
             if let Some(issue) = reason.issue {
                 assert!(
                     open.contains(&issue),

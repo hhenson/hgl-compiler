@@ -21,6 +21,7 @@ use std::rc::Rc;
 use crate::{
     instances::Instances,
     reasons::{self, Reason},
+    wire::{Reading, Temp, Wire},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_statement_nodes};
@@ -48,6 +49,9 @@ pub struct Site<'a> {
     /// For each local, whether it holds a connection there (CTRL-14: "A
     /// `var` keeps the category of its first value").
     pub is_connection: &'a dyn Fn(usize) -> bool,
+    /// ERR-12, ERR-15: the contextual reads available at a consumer,
+    /// until the reader family moves into lowering.
+    pub reads: &'a dyn Fn(&Expr) -> &'a [Reading],
     /// Whether a composition loop still encloses this selection after pass expansion.
     pub unrolled: bool,
     /// The result of the graph, which a `return` gives.
@@ -95,7 +99,12 @@ pub enum Output {
     /// The enclosing graph's return connection.
     Returned(Type),
     /// The connection of a consumed expression.
-    Value(Type),
+    Value {
+        /// The single use after this step.
+        name: Temp,
+        /// The connection's type.
+        ty: Type,
+    },
 }
 
 impl Output {
@@ -103,7 +112,7 @@ impl Output {
     pub fn ty<'a>(&'a self, locals: &'a [Local]) -> &'a Type {
         match self {
             Self::Var(local) => &locals[*local].ty,
-            Self::Returned(ty) | Self::Value(ty) => ty,
+            Self::Returned(ty) | Self::Value { ty, .. } => ty,
         }
     }
 }
@@ -156,12 +165,30 @@ pub struct Graph {
     reason = "HIR dominates these runs; keep its statements inline until the remaining families move"
 )]
 pub enum Step {
+    /// One connection made or named (FN-3).
+    Wire(Wire),
     /// Runtime selection of one child graph (CTRL-2, CTRL-15).
     Selection(Selection),
     /// Composition passes in this graph (CTRL-7, CTRL-15).
     Each(crate::each::Each),
     /// A statement for the existing graph walk.
     Hir(Stmt),
+}
+
+impl Step {
+    /// The single temporary given to a later operand, alongside any
+    /// rebindings a selection makes (CTRL-4).
+    pub fn temp(&self) -> Option<Temp> {
+        let outputs = match self {
+            Self::Wire(wire) => wire.gives.as_slice(),
+            Self::Selection(selection) => &selection.gives,
+            Self::Hir(_) | Self::Each(_) => return None,
+        };
+        outputs.iter().find_map(|output| match output {
+            Output::Value { name, .. } => Some(*name),
+            _ => None,
+        })
+    }
 }
 
 /// A runtime selection over a connection (CTRL-2, CTRL-15). Its branches
@@ -606,6 +633,15 @@ fn statement_block(statements: Vec<Stmt>, at: Location) -> Stmt {
 /// while the condition is false (CTRL-3)". `None` where `value` is no
 /// `if` over a connection.
 pub fn value(site: &Site, value: &Expr) -> Option<Result<Selection, Unwritten>> {
+    named_value(site, value, Temp(0))
+}
+
+/// A selection within an expression run takes its name from that run.
+pub(crate) fn named_value(
+    site: &Site,
+    value: &Expr,
+    name: Temp,
+) -> Option<Result<Selection, Unwritten>> {
     let ExprKind::If {
         condition,
         then,
@@ -642,7 +678,10 @@ pub fn value(site: &Site, value: &Expr) -> Option<Result<Selection, Unwritten>> 
         site,
         (condition, Form::If),
         branches,
-        Some(Output::Value(value.ty.clone())),
+        Some(Output::Value {
+            name,
+            ty: value.ty.clone(),
+        }),
         value.at,
     ))
 }
@@ -984,7 +1023,7 @@ fn selection(
             if !matches!(branch.key, Key::Unmatched) {
                 for output in &gives {
                     match output {
-                        Output::Value(_) => sources.push(branch.value.clone()),
+                        Output::Value { .. } => sources.push(branch.value.clone()),
                         Output::Var(var) => {
                             sources.push(Some(Expr {
                                 kind: ExprKind::Local(*var),

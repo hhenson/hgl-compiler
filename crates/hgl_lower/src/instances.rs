@@ -43,6 +43,8 @@ use crate::packs::{Captures, Slot};
 pub struct Instance {
     /// The analyser's instance this one writes.
     pub id: InstanceId,
+    /// Position in the lowering pass, whose order can differ from the analyser’s.
+    pub(crate) position: usize,
     /// What the instance is: what tells one instance from another.
     key: InstanceKey,
     /// What follows the declaration's own name in the name a target
@@ -176,7 +178,7 @@ impl Instances {
     /// given a name of its own.
     pub fn of(program: &Program, mut made: Monomorphised) -> Instances {
         let mut instances = Instances::default();
-        for made in made.take_instances() {
+        for (position, made) in made.take_instances().into_iter().enumerate() {
             let declaration = made.key.declaration;
             let found = instances.declared.entry(declaration).or_default();
             let plain = plain_name(program, &made.key, &made.requirements);
@@ -191,6 +193,7 @@ impl Instances {
             instances.positions.push((declaration, found.len()));
             found.push(Instance {
                 id: made.id,
+                position,
                 key: made.key,
                 suffix,
                 signature: made.signature,
@@ -205,7 +208,7 @@ impl Instances {
     }
 
     /// The instance at the pass's position `index`.
-    fn at(&self, index: usize) -> Option<&Instance> {
+    pub fn at(&self, index: usize) -> Option<&Instance> {
         let (declaration, position) = self.positions.get(index)?;
         self.declared.get(declaration)?.get(*position)
     }

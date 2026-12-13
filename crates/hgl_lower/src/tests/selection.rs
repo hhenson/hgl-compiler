@@ -13,6 +13,8 @@ use crate::selection::{
 
 use super::{body, program, signature};
 
+mod wire;
+
 /// A graph's site before statement `index` of `name`'s body: the locals
 /// with a value there are its parameters and what the statements before
 /// give one; a connection is a temporal parameter or a local of that
@@ -77,6 +79,7 @@ impl<'p> At<'p> {
             locals: &self.body.locals,
             bound: &self.bound,
             is_connection: &self.is_connection,
+            reads: &|_| &[],
             unrolled,
             result: self.result.as_ref().filter(|_| result),
         }
@@ -398,7 +401,13 @@ fn a_used_if_with_no_else_never_ticks_while_false() {
     let selection = value(&at.site(false, true), used)
         .expect("an `if` over a connection")
         .expect("expressed");
-    assert_eq!(selection.gives, [Output::Value(used.ty.clone())]);
+    assert_eq!(
+        selection.gives,
+        [Output::Value {
+            name: crate::wire::Temp(0),
+            ty: used.ty.clone()
+        }]
+    );
     assert!(matches!(
         selection.branches[0].sources.as_slice(),
         [Some(_)]
@@ -596,7 +605,10 @@ fn bindings_and_consumed_values_have_separate_sources() {
     assert_eq!(
         selected.gives,
         [
-            Output::Value(used.ty.clone()),
+            Output::Value {
+                name: crate::wire::Temp(0),
+                ty: used.ty.clone()
+            },
             Output::Var(at.local("outside"))
         ]
     );
