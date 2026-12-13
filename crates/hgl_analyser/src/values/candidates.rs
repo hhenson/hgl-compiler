@@ -4409,8 +4409,8 @@ pub(super) struct CallbackRequest<'w> {
     pub(super) law_inputs: &'w [CallbackLawInput],
 }
 
-/// ERR-6 requires a supplied fallback with the dictionary's exact value
-/// type. A literal can take its expected type under EXPR-5.
+/// IDX-4 (hgl_core) requires a supplied fallback with the dictionary's
+/// exact value type. A literal can take its expected type under EXPR-5.
 fn exact_dictionary_fallback(signature: &Signature, given: &[Given], bound: &[Place]) -> bool {
     given.iter().zip(bound).any(|(argument, place)| {
         place.parameter() == Some(2)

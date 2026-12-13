@@ -13,7 +13,7 @@ use super::inference::{fixed, placed};
 use crate::hir::{self, Expr, ExprKind};
 use crate::program::Program;
 
-use crate::types::{Argument, ConstantValue, Detail, NamedKind, Scalar, Type};
+use crate::types::{Argument, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
 impl Program {
@@ -271,7 +271,7 @@ impl<'a> Typer<'a> {
             written.push((position, value, expected.clone()));
         }
         self.delta_overlap(&ty, &written);
-        self.delta_bounds(&ty, &written);
+        self.delta_bounds(node, &ty, &written);
         (ExprKind::Delta { arguments }, ty)
     }
 
@@ -361,9 +361,11 @@ impl<'a> Typer<'a> {
     }
 
     /// TYPE-16: "A `list<V, N>` keeps its bounds: a constant entry past
-    /// them rejects (`delta.index_bounds`)". The catalogue's row is
-    /// "Negative/out-of-fixed-range index": a constant position of any
-    /// list's delta, `updated` or `removed`, that is negative rejects
+    /// them rejects (`delta.index_bounds`)". The catalogue's row is "A
+    /// position below zero, in `updated` or `removed`, or one outside a
+    /// fixed list, or an `updated` index at or past the size a
+    /// `size_modified` of the same delta gives": a constant position of
+    /// any list's delta, `updated` or `removed`, that is negative rejects
     /// too. TYPE-16f.7: "An `updated` entry at or past the size that a
     /// `size_modified` written in the same delta gives contradicts it:
     /// where the compiler sees both ... it rejects (`delta.index_bounds`
@@ -371,13 +373,41 @@ impl<'a> Typer<'a> {
     /// by, whose new size the compiler does not see, so it rejects
     /// nothing. A position known only as the program runs is checked
     /// then.
-    fn delta_bounds(&mut self, ty: &Type, written: &[(usize, Written<'_>, Type)]) {
+    ///
+    /// TYPE-16f.1, GEN-7: a bound that names a generic value parameter
+    /// is held in each instance, which reads this body again with the
+    /// parameter's argument in place.
+    fn delta_bounds(
+        &mut self,
+        node: Written<'_>,
+        ty: &Type,
+        written: &[(usize, Written<'_>, Type)],
+    ) {
         let Type::Delta(of) = ty else {
             return;
         };
         let Type::List { size, .. } = &**of else {
             return;
         };
+        // The declaration's generic value parameters: a constant that
+        // names one is decided in the instance.
+        let own: Vec<Location> = self
+            .env
+            .signature
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
+            .map(|generic| generic.at)
+            .collect();
+        let mut symbolic = None;
+        let mut note_symbolic = |value: &ConstantValue, at: Location| {
+            if symbolic.is_none() && value.names_one_of(&own) {
+                symbolic = Some(at);
+            }
+        };
+        if let Some(size) = size.as_ref() {
+            note_symbolic(&size.value, node.at());
+        }
         let fixed = match size.as_ref().map(|size| &size.value) {
             Some(ConstantValue::Int(size)) => Some(*size),
             _ => None,
@@ -388,18 +418,19 @@ impl<'a> Typer<'a> {
             .iter()
             .find(|(position, _, _)| *position == 2)
             .and_then(|(_, value, expected)| {
-                self.read_value(*value, Some(expected))
-                    .ok()
-                    .and_then(|value| match value {
-                        ConstantValue::Int(size) if size >= 0 => Some(size),
-                        _ => None,
-                    })
+                let constant = self.read_value(*value, Some(expected)).ok()?;
+                note_symbolic(&constant, value.at());
+                match constant {
+                    ConstantValue::Int(size) if size >= 0 => Some(size),
+                    _ => None,
+                }
             });
         // A list's `updated` is keyed by position, and its `removed`
         // holds positions.
         let mut outside = Vec::new();
         for position in [0, 1] {
             for (at, value) in self.delta_entries(written, position) {
+                note_symbolic(&value, at);
                 let ConstantValue::Int(value) = value else {
                     continue;
                 };
@@ -421,6 +452,7 @@ impl<'a> Typer<'a> {
                 outside.push((at, value, bound));
             }
         }
+        let rejected = !outside.is_empty();
         for (at, value, bound) in outside {
             let bounds = match bound {
                 Outside::BelowZero => fixed_bounds(fixed),
@@ -434,6 +466,18 @@ impl<'a> Typer<'a> {
                 format!("`{of}` has no position {value}: {bounds}"),
                 "TYPE-16",
             ));
+        }
+        // GEN-7: what a generic value parameter decides is no rejection
+        // here. The declaration leaves the check to its instances, and
+        // each reads this body again with the parameter's argument in
+        // place. One that already rejects lexically needs no reading.
+        if !rejected && let Some(at) = symbolic {
+            self.env.program.defer_to_instances(
+                self.env.declaration.typing_owner(),
+                (node.owner, node.used),
+                crate::obligations::Entry::ValueCheck,
+                at,
+            );
         }
     }
 

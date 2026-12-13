@@ -18,7 +18,7 @@ analyser: partial
 
 analyser: partial
 
-- An implementation completes one declaration of its name and role; duplicates rejected. One whose signature matches no native declaration of its name and role is `native.signature`; one with no such declaration is `native.missing_declaration`.
+- An implementation completes one declaration of its name and role; duplicates rejected. A signature that matches no native declaration of its name and role is `native.signature`; an implementation with no such declaration is `native.missing_declaration` only where the name is free, and `name.duplicate` where a function of its role, a struct, a constant or an import has it.
 - A native implementation's known parameter and result types, parameter forms and order, `var` and `ref` marks, and generic kinds match one declaration of its name and role. For a native candidate, other candidates of that operator are alternatives.
 - A finite membership of a generic type parameter must be present on both the declaration and its implementation part and admit the same types. The parameter matches by position and membership order is irrelevant (GEN-3, GEN-8).
 - Left: general equivalence of written constraints, unresolved type arguments, reflected pack types, and provider selection (#517).
@@ -54,7 +54,7 @@ transpiler: partial
 
 analyser: partial
 
-- A native value function's contract injects nothing (`node.in_value_function`, with FN-9)
+- A native value function's contract injects nothing (`native.const_inject`, NATIVE-3)
 - Fixed and packed endpoint parameters borrow hook inputs. An ordinary parameter receives a payload and follows the same read checks as ordinary HGL code (FN-8, TIME-9).
 
 ## NATIVE-6

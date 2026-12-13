@@ -750,8 +750,9 @@ impl<'a> Typer<'a> {
             type_packs: mut operator_type_packs,
             unfit,
         } = self.argument_output_requested(operator, public, found, &given, said);
-        // ERR-6: the fallback form gives the payload type a caller writes.
-        // A plain read still requests the whole result of that payload.
+        // IDX-4: the fallback form gives the payload type a caller
+        // writes. ERR-6: a plain read still requests the whole result of
+        // that payload.
         if dictionary_fallback && let Some(Type::Result { value, .. }) = requested {
             requested = Some(*value);
         }
@@ -2624,7 +2625,7 @@ pub(super) fn core_dictionary_fallback(
         && fallback.name == "fallback"
 }
 
-/// How the call supplies the optional dictionary fallback (ERR-6).
+/// How the call supplies the optional dictionary fallback (IDX-4).
 pub(super) enum DictionaryFallback {
     /// The call is no dictionary fallback read, or it omits the fallback.
     Omitted,
@@ -2768,7 +2769,7 @@ fn with_operator_packs(
     (kind, ty)
 }
 
-/// ERR-6 requires the fallback's exact type. A literal can take its
+/// IDX-4 requires the fallback's exact type. A literal can take its
 /// expected type under EXPR-5; an open generic is checked in its instance.
 pub(super) fn dictionary_fallback_type(argument: &Given, expected: &Type) -> bool {
     let actual = argument.ty();

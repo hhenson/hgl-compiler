@@ -1388,6 +1388,7 @@ fn the_native_chapters_deliberate_rejections_have_their_codes() {
             "    size: i64\n",
             "}\n",
             "export native const fn describe(value: i64) -> str\n",
+            "native const fn f() -> i64\n",
             "const fn larger(handle: Handle, limit: i64) -> bool => handle.size > limit\n",
         ),
     );
@@ -1461,6 +1462,25 @@ fn the_native_chapters_deliberate_rejections_have_their_codes() {
         ["provider.hgl:2:47 phase/native.const_hook NATIVE-3"],
         "{}",
         hooked.report
+    );
+    // NATIVE-3, RUN-6: a native const implementation's contract is
+    // judged whatever it injects, so a lone `run_config` keeps both
+    // codes: RUN-6 at the name and NATIVE-3 at the keyword.
+    let runtime = part(
+        "provider.hgl",
+        concat!(
+            "module examples.native part provider\n",
+            "native const fn f() -> i64 { inject run_config }\n",
+        ),
+    );
+    assert_eq!(
+        runtime.summary(),
+        [
+            "provider.hgl:2:30 phase/native.const_inject NATIVE-3",
+            "provider.hgl:2:37 injectable/inject.position RUN-6",
+        ],
+        "{}",
+        runtime.report
     );
 }
 

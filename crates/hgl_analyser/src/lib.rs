@@ -451,8 +451,10 @@ pub mod codes {
     /// A constant delta that names one member, key or position both as
     /// added or updated and as removed (TYPE-16).
     pub const DELTA_OVERLAP: &str = "delta.overlap";
-    /// A constant position of a list's delta that is negative, or past
-    /// a fixed list's bounds (TYPE-16).
+    /// A constant position of a list's delta that is negative, past a
+    /// fixed list's bounds, or in `updated` at or past the size a
+    /// constant nonnegative `size_modified` of the same delta gives
+    /// (TYPE-16).
     pub const DELTA_INDEX_BOUNDS: &str = "delta.index_bounds";
     /// `signal` somewhere other than the whole type of an input
     /// (TYPE-12).
@@ -529,7 +531,7 @@ pub mod codes {
     /// A value's type is not the type its place requires (EXPR-5),
     /// or `null` stands where the type is not nullable (TYPE-14).
     pub const TYPE_MISMATCH: &str = "type.mismatch";
-    /// A dictionary's fallback is not its exact value type (ERR-6).
+    /// A dictionary's fallback is not its exact value type (IDX-4).
     pub const LOOKUP_DEFAULT_TYPE: &str = "lookup.default_type";
     /// `ok` or `err` where no complete `result<T, E>` is expected
     /// (ERR-2).

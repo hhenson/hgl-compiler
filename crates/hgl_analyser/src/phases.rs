@@ -504,10 +504,15 @@ fn in_value_function(
             | DeclarationKind::NativeCandidateImplementation(Role::Value)
     );
     for construct in written(body, roots(body)) {
-        // RUN-6 places `inject run_config` (`in_function`).
+        // RUN-6 places `inject run_config` (`in_function`), and a
+        // function's inject of it is that rule's alone. A native const
+        // implementation stays value-level whatever it injects, so its
+        // contract is judged here as well.
         let Some(kind) = construct_of(body, construct.term).filter(|kind| {
             kind.is_node()
-                && !(*kind == Construct::Inject && injects_run_config_alone(body, construct.site))
+                && (native
+                    || !(*kind == Construct::Inject
+                        && injects_run_config_alone(body, construct.site)))
         }) else {
             continue;
         };

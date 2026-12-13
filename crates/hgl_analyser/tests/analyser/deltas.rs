@@ -596,6 +596,42 @@ fn a_constant_updated_position_rejects_at_or_past_a_constant_size_modified() {
     );
 }
 
+/// TYPE-16f.1 and GEN-7 (#1693): a bound that names a generic value
+/// parameter is held in each instance, which reads the body again with
+/// the parameter's argument in place. A generic `size_modified`, a
+/// generic updated key and a generic fixed-list size each reject at the
+/// call of an instance whose value makes them out of bounds; the
+/// instances that keep them in bounds pass.
+#[test]
+fn a_generic_delta_bound_is_held_in_each_instance() {
+    let checked = module(concat!(
+        "const fn resized<const N: i64>(reading: i64) -> delta<list<i64>> =>\n",
+        "    delta<list<i64>>(updated: [1: reading], size_modified: N)\n",
+        "const fn keyed<const K: i64>(reading: i64) -> delta<list<i64>> =>\n",
+        "    delta<list<i64>>(updated: [K: reading], size_modified: 2)\n",
+        "const fn fixed<const N: i64>() -> delta<list<i64, N>> =>\n",
+        "    delta<list<i64, N>>(updated: [2: 1])\n",
+        "test t {\n",
+        "    let one: delta<list<i64>> = resized<1>(5)\n",
+        "    let two: delta<list<i64>> = resized<2>(5)\n",
+        "    let k3: delta<list<i64>> = keyed<3>(5)\n",
+        "    let k1: delta<list<i64>> = keyed<1>(5)\n",
+        "    let f2: delta<list<i64, 2>> = fixed<2>()\n",
+        "    let f3: delta<list<i64, 3>> = fixed<3>()\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:33 type/delta.index_bounds TYPE-16",
+            "m.hgl:11:32 type/delta.index_bounds TYPE-16",
+            "m.hgl:13:35 type/delta.index_bounds TYPE-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-16 and TYPE-9: `delta<atomic<W?>>` for a composite W (a list, a
 /// struct or a tuple) is a type of its own with property `value: W?`,
 /// keeps its spelling, is constructed by name, is its own delta and

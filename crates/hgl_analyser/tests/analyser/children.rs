@@ -596,8 +596,10 @@ fn a_trace_cell_is_written_whole_or_as_a_delta() {
 }
 
 /// TYPE-16: "A `list<V, N>` keeps its bounds: a constant entry past
-/// them rejects (`delta.index_bounds`)"; the catalogue's row is
-/// "Negative/out-of-fixed-range index". A negative `size_modified`
+/// them rejects (`delta.index_bounds`)"; the catalogue's row is "A
+/// position below zero, in `updated` or `removed`, or one outside a
+/// fixed list, or an `updated` index at or past the size a
+/// `size_modified` of the same delta gives". A negative `size_modified`
 /// "reduces the list by that count", and an entry past a growing list's
 /// end extends it: neither rejects.
 #[test]
