@@ -223,6 +223,19 @@ put(global_state, "venue", "SIM")
 eval session(prices: [100.0, 101.0, 102.0])
 ```
 
+Omitting that `eval` statement is rejected with `application.run_count`
+([UNIT-14][units]). Placing `# expect-error` directly above the
+`application` line lets `hgl test` check that file-level rejection as a
+single case without affecting the rest of the program ([TST-12][tests],
+[TST-13][tests]):
+
+```hgl no-run
+# expect-error(module, "application.run_count")
+application examples.backtest_and_live.missing_run
+
+use examples.backtest_and_live::{session}
+```
+
 `live.hgl` runs the same entry with `run`, following the host clock in
 real time ([RUN-3][execution], [CRUN-5][core-execution]), with its own
 store entry (`"LIVE"`), shorter length (`3s`), and faster tick interval

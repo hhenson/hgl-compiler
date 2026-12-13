@@ -1841,6 +1841,42 @@ fn an_annotated_application_line_owns_its_file() {
         ]
     );
 
+    // UNIT-3, GEN-4, TST-13, TST-20: a colliding `application core`
+    // is a distinct unit from surviving `module core`, so it cannot
+    // call a private operator of `core` through its symbol.
+    let core_private_not = "module core\noperator not_(value: bool) -> bool\n";
+    let app_calling_private_not = concat!(
+        "# expect-error(module, \"application.duplicate_path\")\n",
+        "# expect-error(module, \"application.run_count\")\n",
+        "application core\n",
+        "const fn one() -> bool => !true\n",
+    );
+    let ran = run_all(&[
+        ("core.hgl", core_private_not),
+        ("app.hgl", app_calling_private_not),
+    ]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        [
+            "failed rejection app.hgl:3 application core",
+            "  unexpected operator/operator.no_candidate app.hgl:4:27",
+        ]
+    );
+    let app_expecting_all_three = concat!(
+        "# expect-error(module, \"application.duplicate_path\")\n",
+        "# expect-error(module, \"application.run_count\")\n",
+        "application core\n",
+        "# expect-error(operator, \"operator.no_candidate\")\n",
+        "const fn one() -> bool => !true\n",
+    );
+    let ran = run_all(&[
+        ("core.hgl", core_private_not),
+        ("app.hgl", app_expecting_all_three),
+    ]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(ran.cases, ["passed rejection app.hgl:3 application core"]);
+
     // Annotated `module` file beside a surviving `application` of the
     // same path: one error at the module's path (TST-20).
     let annotated_mod = concat!(
