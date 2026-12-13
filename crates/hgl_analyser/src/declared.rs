@@ -2742,6 +2742,12 @@ fn default_literal(program: &Program, field: FieldRef, scalar: Scalar) -> Option
         return None;
     };
     let literal = match (scalar, value) {
+        // LEX-7: the least i64 absorbs its minus because 2^63 does
+        // not fit in i64. Restore that one minus for EXPR-5 widening.
+        (Scalar::F64, Value::Int(i64::MIN)) => {
+            let magnitude = i64::MIN.unsigned_abs() as f64;
+            return operand.is_none().then_some((true, Value::Float(magnitude)));
+        }
         (Scalar::F64, Value::Int(n)) => Value::Float(*n as f64),
         (Scalar::F64, Value::Float(_)) | (Scalar::I64, Value::Int(_)) => value.clone(),
         (Scalar::Bool, Value::Bool(_)) | (Scalar::Str, Value::Str(_)) if operand.is_none() => {

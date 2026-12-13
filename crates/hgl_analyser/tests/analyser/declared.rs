@@ -1546,6 +1546,17 @@ fn scalar_defaults_compare_values_in_their_field_type() {
     );
 }
 
+/// UNIT-9, LEX-7, EXPR-5: widening the least i64 preserves its minus.
+#[test]
+fn the_least_i64_and_its_float_spelling_agree_as_f64_defaults() {
+    let checked = module(concat!(
+        "abstract struct A { x: f64 = -9223372036854775808 }\n",
+        "abstract struct B { x: f64 = -9223372036854775808.0 }\n",
+        "struct Same : A, B {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// UNIT-9, TYPE-4: diagnose once per field at the struct where defaults
 /// compete. Typed fields and default-only overrides both resolve the choice.
 #[test]
