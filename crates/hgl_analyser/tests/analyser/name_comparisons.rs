@@ -139,6 +139,47 @@ fn category_disjunction_and_category_facts_ignore_interior_comments() {
     );
 }
 
+/// LEX-21, GEN-3: `category_disjunction` merges `Ps[k] in struct || Ps[/* c */ k]
+/// in abstract struct` into one category union when called with a generic `S`
+/// known only as `S in struct || S in abstract struct` (#1647 comment 67714).
+#[test]
+fn category_disjunction_merges_pack_member_with_interior_comment() {
+    let checked = module(concat!(
+        "const fn need<...Ps>(xs: ...{Ps}) -> i64\n",
+        "    requires each k in arg_keys(Ps) { Ps[k] in struct || Ps[/* c */ k] in abstract struct }\n",
+        "    => 0\n",
+        "const fn fwd<S>(a: S) -> i64\n",
+        "    requires S in struct || S in abstract struct\n",
+        "    => need(a: a)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
+/// LEX-21, GEN-3: `category_disjunction` merges `Ps[k] in struct || Ps[ k ]
+/// in abstract struct` across differing interior spacing (#1647 comment 67714).
+#[test]
+fn category_disjunction_merges_pack_member_with_interior_spaces() {
+    let checked = module(concat!(
+        "const fn need<...Ps>(xs: ...{Ps}) -> i64\n",
+        "    requires each k in arg_keys(Ps) { Ps[k] in struct || Ps[ k ] in abstract struct }\n",
+        "    => 0\n",
+        "const fn fwd<S>(a: S) -> i64\n",
+        "    requires S in struct || S in abstract struct\n",
+        "    => need(a: a)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3, GEN-10, GEN-17: `stated_pack_members`, `each_member_sets`,
 /// `present_member`, `arg_keys` membership, and `pack_operand` match view
 /// names by `NameKey::Lexical` and packs by binding with interior comments.
@@ -306,25 +347,25 @@ fn callback_evidence_ignores_interior_comments() {
 fn candidate_category_and_quantified_options_ignore_interior_comments_and_members() {
     let checked = module(concat!(
         "struct Row { x: i64 }\n",
-        "enum Mode { mode, fast, slow }\n",
+        "enum Mode { flag, fast, slow }\n",
         "operator only_struct<T>(a: T, b: T) -> i64\n",
         "impl const fn only_struct<T>(a: T, b: T) -> i64\n",
         "    requires /* c */ T /* c */ in struct\n",
         "    => 1\n",
         "const fn unwrap_struct(r: result<Row, error>) -> i64 => only_struct(r, r)\n",
-        "operator pick<...Ts>(const mode: Mode = .fast, xs: ...Ts) -> i64\n",
-        "impl const fn pick<...Ts>(const mode: Mode = .fast, xs: ...Ts) -> i64\n",
-        "    requires /* c */ mode /* c */ == .fast\n",
+        "operator pick<...Ts>(const chosen: Mode = .fast, const flag: Mode = .fast, xs: ...Ts) -> i64\n",
+        "impl const fn pick<...Ts>(const chosen: Mode = .fast, const flag: Mode = .fast, xs: ...Ts) -> i64\n",
+        "    requires /* c */ chosen /* c */ == .fast\n",
         "        && each E in /* c */ types(/* c */ Ts /* c */) { E == i64 }\n",
         "    => 10\n",
-        "impl const fn pick<...Ts>(const mode: Mode = .fast, xs: ...Ts) -> i64\n",
-        "    requires /* c */ mode /* c */ == .mode\n",
+        "impl const fn pick<...Ts>(const chosen: Mode = .fast, const flag: Mode = .fast, xs: ...Ts) -> i64\n",
+        "    requires /* c */ chosen /* c */ == .flag\n",
         "        && each E in /* c */ types(/* c */ Ts /* c */) { E == i64 }\n",
         "    => 20\n",
         "test ok {\n",
         "    assert unwrap_struct(ok(Row(x: 1))) == 1\n",
-        "    assert pick(.fast, 1, 2) == 10\n",
-        "    assert pick(.mode, 1, 2) == 20\n",
+        "    assert pick(.fast, .slow, 1, 2) == 10\n",
+        "    assert pick(.flag, .slow, 1, 2) == 20\n",
         "}\n",
     ));
     assert_eq!(
