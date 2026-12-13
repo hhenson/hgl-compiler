@@ -1733,3 +1733,28 @@ fn configured_addition_keeps_option_text_out_of_the_pattern() {
     ));
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
+
+/// CTRL-16, FMT-5: the converter takes the list from the branch selected
+/// in this field pass, even through grouping around the argument.
+#[test]
+fn formatting_uses_the_selected_branch_of_a_grouped_argument() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+struct Pair {
+    a: i64 = 0
+    b: i64 = 1
+}
+fn render(input: i64) -> i64 {
+    when valid(input) {
+        let fields = Pair()
+        for name in fields {
+            let text = format("{}", ((if name == "a" { [1] } else { [2] })))
+        }
+        return input
+    }
+}
+"#,
+    )]);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}

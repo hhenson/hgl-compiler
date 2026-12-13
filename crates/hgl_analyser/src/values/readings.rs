@@ -73,7 +73,7 @@ use crate::values::SourceUse;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use hgl_diagnostics::Location;
+use crate::body::Site;
 
 use super::anonymous::ImmediateBindings;
 use super::control::ValueUse;
@@ -89,10 +89,10 @@ use crate::hir::{BinaryOperator, Callee, Expr, ValueCategory};
 use crate::program::{DeclarationKind, OperatorRef};
 use crate::types::{Detail, FunctionType, Type};
 
-/// The readings kept for the construct being read, by node.
+/// The readings kept for this construct, by written occurrence.
 #[derive(Default)]
 pub(super) struct Readings<'a> {
-    by_node: HashMap<Location, Vec<Reading<'a>>>,
+    by_node: HashMap<Site, Vec<Reading<'a>>>,
     /// How many readings for trials that will be taken back are under
     /// way ([`Typer::trial_expression`]).
     trials: u32,
@@ -154,7 +154,7 @@ pub(super) struct Context<'a> {
     /// The values a direct anonymous call knows of its inputs.
     immediate_values: Option<ImmediateBindings>,
     /// The pair call whose phases are being learnt (FN-4).
-    pair_scope: Option<Location>,
+    pair_scope: Option<Site>,
     /// The capture categories an open graph declaration is checked with.
     callback_captures: Vec<ValueCategory>,
     /// How many pair role probes the reading is inside (FN-4).
@@ -231,7 +231,7 @@ impl<'a> Typer<'a> {
             .and_then(|scope| scope.immediate_values.clone())
     }
 
-    fn pair_scope(&self) -> Option<Location> {
+    fn pair_scope(&self) -> Option<Site> {
         self.selection.pair_phases.as_ref().map(PairPhases::scope)
     }
 
@@ -292,7 +292,7 @@ impl<'a> Typer<'a> {
     /// The kept reading of `at` with `expected` in the reader's present
     /// context; a pure one only where `pure`. Using an impure one is
     /// counted ([`Readings::unapplied`]).
-    fn reading(&mut self, at: Location, expected: &Expected, pure: bool) -> Option<(Read, bool)> {
+    fn reading(&mut self, at: Site, expected: &Expected, pure: bool) -> Option<(Read, bool)> {
         let found = self
             .readings
             .by_node
@@ -322,7 +322,7 @@ impl<'a> Typer<'a> {
     /// kept: it read less than a reading with allowance would.
     fn keep_reading(
         &mut self,
-        at: Location,
+        at: Site,
         expected: Expected,
         mut context: Context<'a>,
         read: Read,
@@ -351,7 +351,7 @@ impl<'a> Typer<'a> {
         node: &SourceUse,
         template: &FunctionType,
     ) -> Option<(Callee, FunctionType)> {
-        let at = node.at();
+        let at = node.site();
         let expected = Expected::Callback(template.clone());
         if let Some((Read::Callback(read), _)) = self.reading(at, &expected, true) {
             return read;
@@ -378,7 +378,7 @@ impl<'a> Typer<'a> {
         let node = node.ungrouped();
         node.lambda()
             && self
-                .reading(node.at(), &Expected::Callback(template.clone()), true)
+                .reading(node.site(), &Expected::Callback(template.clone()), true)
                 .is_some()
     }
 
@@ -399,7 +399,7 @@ impl<'a> Typer<'a> {
     }
 
     fn trial_reading(&mut self, node: &SourceUse, ty: &Type) -> Option<(Expr, bool)> {
-        let at = node.at();
+        let at = node.site();
         let expected = Expected::Value(ty.clone());
         if let Some((Read::Value(value), clean)) = self.reading(at, &expected, false) {
             return Some((value, clean));
@@ -423,7 +423,7 @@ impl<'a> Typer<'a> {
     /// a pure trial's reading made in the same context: it changed
     /// nothing, so there is nothing of it to apply.
     pub(super) fn committed_expression(&mut self, node: &SourceUse, ty: &Type) -> Expr {
-        let at = node.at();
+        let at = node.site();
         if let Some((Read::Value(value), _)) = self.reading(at, &Expected::Value(ty.clone()), true)
         {
             return value;
@@ -512,7 +512,7 @@ impl<'a> Typer<'a> {
         (value_use, fit): (ValueUse, ExpressionFit),
         result: Type,
     ) -> Expr {
-        let at = node.at();
+        let at = node.site();
         let key = Expected::Closed(result.clone(), value_use, fit);
         let agreeing = expected.is_none_or(|ty| *ty == Type::Unknown || *ty == result);
         let trial = self.readings.trials > 0;

@@ -499,7 +499,7 @@ impl<'a> Typer<'a> {
     ) -> ConstantValue {
         match value {
             ConstantValue::DeferredTypeQuery(expr_at) => {
-                self.resolve_deferred_constant(*expr_at, expected, place)
+                self.resolve_deferred_constant(*expr_at, None, expected, place)
             }
             ConstantValue::Type(inner) if crate::constant::type_has_deferred_query(inner) => {
                 ConstantValue::Type(Box::new(self.resolve_deferred_in_type(at, inner)))
@@ -514,10 +514,11 @@ impl<'a> Typer<'a> {
     pub(super) fn resolve_deferred_constant(
         &mut self,
         expr_at: Location,
+        written: Option<Written<'_>>,
         expected: Option<&Type>,
         place: Option<&str>,
     ) -> ConstantValue {
-        let Some(node) = self.constant_queries(expr_at) else {
+        let Some(node) = self.constant_queries(expr_at, written) else {
             return ConstantValue::Unknown;
         };
         let not_constant = |why: &str| {

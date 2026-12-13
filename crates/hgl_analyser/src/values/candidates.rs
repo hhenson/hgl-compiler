@@ -1875,11 +1875,13 @@ impl<'a> Typer<'a> {
         // expressions before the provisional candidate fits them. In
         // particular, an implicit result read here must not decide the
         // types used for the next selection (GEN-5, ERR-15).
+        let mut checked = super::call_checks::CheckedArguments::new(program, module, declaration);
         let arguments = given
             .into_iter()
             .enumerate()
             .filter_map(|(position, given)| {
                 let Some(&bound) = bound.get(position) else {
+                    checked.push(given.node.as_ref());
                     return Some(hir::Argument {
                         parameter: None,
                         pack: None,
@@ -1968,6 +1970,7 @@ impl<'a> Typer<'a> {
                 if let Some(index) = public.and_then(|public| given.key.public_parameter(public)) {
                     fitted_inputs[index] = Some(value.ty.clone());
                 }
+                checked.push(given.node.as_ref());
                 if from_braces {
                     braced.push(value.at);
                 }
@@ -2016,7 +2019,7 @@ impl<'a> Typer<'a> {
             braced,
             lifted: false,
         };
-        self.finished_call(&mut kind, false);
+        self.finished_call(&mut kind, false, checked);
         if selecting.is_none()
             && let Some(Detail::Callable(declared_signature)) =
                 program.modules[module].details.get(declaration)

@@ -17,6 +17,17 @@ use crate::types::{
     InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
 };
 
+/// FMT-3: the original checking context of a module pattern.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingPattern {
+    /// Whether the call builds a graph.
+    pub(crate) graph: bool,
+    /// Whether the operands are read as value code.
+    pub(crate) value_code: bool,
+    /// The fitted arguments in binding order.
+    pub(crate) sites: Vec<Option<Site>>,
+}
+
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
@@ -28,6 +39,8 @@ pub struct Program {
     pub(crate) callback_phase_bodies: HashSet<(usize, usize)>,
     /// Sources of deferred expressions in each lexical graph (GEN-7).
     pub(crate) graph_sources: HashMap<OwnerId, crate::values::ReadSources>,
+    /// TYPE-18: sources of deferred constants and the queries they contain.
+    pub(crate) query_sources: std::cell::RefCell<HashMap<Location, Site>>,
     /// Graphs with local list extents whose category needs concrete inputs (TYPE-10).
     pub(crate) deferred_list_sizes: HashSet<(usize, usize)>,
     /// Ordinary loops whose ordered struct fields are known only in the instance (CTRL-12).
@@ -74,7 +87,7 @@ pub struct Program {
     /// Concrete selected calls already examined for an ordinary const slot.
     pub(crate) selected_const_demands: crate::const_inputs::SelectedDemands,
     /// FMT-3: modes of pending HIR format operands, keyed by pattern term.
-    pub(crate) unplanned_module_patterns: std::cell::RefCell<HashMap<TermKey, (bool, bool)>>,
+    pub(crate) unplanned_module_patterns: std::cell::RefCell<HashMap<TermKey, PendingPattern>>,
     /// Source diagnostics for a branch selected only by a pack key (CTRL-16).
     pub(crate) pack_branch_reports: HashMap<Site, Vec<Diagnostic>>,
     /// The instances of generic declarations, each made once by its key

@@ -15,6 +15,15 @@ use super::{
     Around, Holds, Id, Position, Reader, binder_tokens, is_const, is_type_form, names_before_colon,
 };
 
+/// GEN-8, ERR-9: the entries paired with CallArguments, excluding
+/// misplaced tokens. The call reader uses the same order after projection.
+pub(crate) fn call_entries(
+    body: &OwnerBody,
+    entries: impl Iterator<Item = Use>,
+) -> impl Iterator<Item = Use> {
+    entries.filter(|&entry| walk::form(body, entry) != WrittenForm::Error)
+}
+
 /// The generic arguments written in the list of the application `used`:
 /// each `<…>` entry, in written order, the tokens the parser could not
 /// place included.
@@ -755,11 +764,8 @@ impl Reader<'_> {
         if self.names_callable(node)
             && let Some(list) = generic_list(body, node)
         {
-            let places: Vec<Location> = list
-                .entries
-                .iter()
-                .filter(|argument| self.form(**argument) != WrittenForm::Error)
-                .map(|argument| self.location(*argument))
+            let places: Vec<Location> = call_entries(body, list.entries.iter().copied())
+                .map(|argument| self.location(argument))
                 .collect();
             let callee = self.callable_named(node);
             let paired = self.callable_has_pair(node);

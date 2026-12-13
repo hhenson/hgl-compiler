@@ -728,12 +728,8 @@ impl<'a> Typer<'a> {
                 else {
                     continue;
                 };
-                let source = if let Some(node) = explicit
-                    .specified
-                    .and_then(|arguments| arguments.arguments.get(index))
-                    .and_then(|(at, _)| self.source_at(*at))
-                {
-                    CallbackOptionSource::Written(node)
+                let source = if let Some(node) = explicit.sources.get(index).copied().flatten() {
+                    CallbackOptionSource::Written(node.retain())
                 } else if explicit.defaulted.contains(&index)
                     && let Some(node) = generic_default(self.env.program, declared, parameter)
                 {
@@ -858,7 +854,7 @@ impl<'a> Typer<'a> {
         }
         let among = self.result_among(operator, public, &map, &own);
         Some(OperatorReference {
-            specified: bindings.specified,
+            sources: bindings.explicit.sources.clone(),
             signature,
             generics,
             defaulted,
@@ -874,7 +870,7 @@ impl<'a> Typer<'a> {
         signature: &Signature,
     ) -> Option<ReferenceBindings<'a>> {
         let written = self.call_arguments_at(node.owner, node.used);
-        let explicit = self.explicit_generics(name, signature, written)?;
+        let explicit = self.explicit_generics(name, signature, node, written)?;
         (!explicit.faulty).then_some(ReferenceBindings {
             specified: written,
             explicit,
@@ -912,7 +908,11 @@ impl<'a> Typer<'a> {
         // GEN-13: fit dependent public options once their type arguments
         // are resolved. An option the read pass already rejected needs
         // no further diagnostic (ERR-9).
-        let public_options = self.dependent_written_values(bindings.specified, signature);
+        let public_options = self.dependent_written_values(
+            bindings.specified,
+            signature,
+            &bindings.explicit.sources,
+        );
         let reported = self.results.diagnostics.len();
         self.generic_values(
             name,
@@ -1570,6 +1570,12 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let assigned = self.assign(name, list, &slots, Takes::Parameters, &[]);
+        let mut checked =
+            target
+                .declaration()
+                .map_or_else(Default::default, |(module, declaration)| {
+                    super::call_checks::CheckedArguments::new(self.env.program, module, declaration)
+                });
         let arguments = assigned
             .into_iter()
             .map(|argument| {
@@ -1614,6 +1620,7 @@ impl<'a> Typer<'a> {
                     ),
                 };
                 value.pack = argument.pack.map(|(_, key)| key);
+                checked.push(Some(&argument.value));
                 value
             })
             .collect();
@@ -1626,7 +1633,7 @@ impl<'a> Typer<'a> {
             braced: Vec::new(),
             lifted: false,
         };
-        self.finished_call(&mut kind, false);
+        self.finished_call(&mut kind, false, checked);
         (kind, result)
     }
 
@@ -1658,7 +1665,7 @@ impl<'a> Typer<'a> {
 
 /// The public operator signature and its resolved generic arguments (FN-17).
 struct OperatorReference<'a> {
-    specified: Option<&'a CallArguments>,
+    sources: Vec<Option<super::Written<'a>>>,
     signature: FunctionType,
     generics: Vec<Argument>,
     defaulted: Vec<usize>,
@@ -1668,7 +1675,7 @@ struct OperatorReference<'a> {
 /// The source and raw arguments shared across trials of a reference.
 struct ReferenceBindings<'a> {
     specified: Option<&'a CallArguments>,
-    explicit: ExplicitGenerics,
+    explicit: ExplicitGenerics<'a>,
 }
 
 /// Generic arguments from a function reference before candidate selection (FN-17).

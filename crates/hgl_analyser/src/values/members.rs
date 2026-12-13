@@ -299,6 +299,23 @@ fn index_base_shape(mut ty: &Type) -> &Type {
     ty
 }
 
+impl Typer<'_> {
+    /// FN-1: only a reread with substituted inputs can need the original
+    /// binding of a projection base after it has become a typed aggregate.
+    fn projection_base(&mut self, base: Written<'_>) -> Expr {
+        let (value, source) = self.expression_with_fit(
+            &base.retain(),
+            None,
+            ValueUse::Required,
+            ExpressionFit::Value,
+        );
+        if !self.env.inputs.const_inputs.is_empty() {
+            self.retain_read(Read::Projection, value.at, base.to(source));
+        }
+        value
+    }
+}
+
 impl<'a> Typer<'a> {
     // ---- Members and elements ----
 
@@ -327,7 +344,7 @@ impl<'a> Typer<'a> {
         {
             return self.enum_member(name, *module, declaration);
         }
-        let base = self.expression_use(base, None);
+        let base = self.projection_base(base);
         // ERR-7: a capture is "read through two connections".
         let captured = match &base.kind {
             ExprKind::Local(local) | ExprKind::DeferredPresent(local) => {
@@ -755,7 +772,7 @@ impl<'a> Typer<'a> {
             };
             return (kind, ty);
         }
-        let base = self.expression_use(base, None);
+        let base = self.projection_base(base);
         // ERR-15, ERR-12: what an index is read from expects the T: a
         // result's, and a nullable list's, tuple's or dictionary's.
         let base = self.received(base, index_collection);

@@ -12,12 +12,51 @@ use super::evals::holds_trace;
 use super::fit::whole;
 use super::inference::placed;
 use super::statements::child_loop_write;
-use super::{Selected, Typer};
+use super::{Read, Selected, SourceUse, Typer, Written};
+use crate::body::Site;
 use crate::declared::substitute_within;
 use crate::hir::{Expr, ExprKind, Form, Hook, LocalId, ValueCategory};
 use crate::program::{DeclarationKind, LocalKind, Program, Role};
 use crate::types::{Argument, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
+
+/// TIME-8 and FMT-3 need the arguments in binding order, after fitting.
+/// Only these Core calls keep their sites through the call checks.
+#[derive(Default)]
+pub(super) enum CheckedArguments {
+    /// No source check on this call.
+    #[default]
+    Skip,
+    /// Each bound argument and its original written occurrence.
+    Bound(Vec<Option<Site>>),
+    /// GEN-12: only typed arguments remain after graph inference.
+    Settled,
+}
+
+impl CheckedArguments {
+    /// Only native renderers and schedule have a source-based call check.
+    pub(super) fn new(program: &Program, module: usize, declaration: usize) -> Self {
+        let checked = Some(module) == program.core()
+            && matches!(
+                program.modules[module].declarations[declaration]
+                    .name
+                    .as_str(),
+                "schedule" | "format" | "_format" | "_format_value"
+            );
+        if checked {
+            Self::Bound(Vec::new())
+        } else {
+            Self::Skip
+        }
+    }
+
+    /// Keep the position of an unwritten witness too (GEN-6).
+    pub(super) fn push(&mut self, node: Option<&SourceUse>) {
+        if let Self::Bound(sites) = self {
+            sites.push(node.map(SourceUse::site));
+        }
+    }
+}
 
 impl<'e> Selected<'e> {
     /// The selected callee and the argument slots the call gives it.
@@ -48,7 +87,12 @@ impl<'a> Typer<'a> {
     /// a call of an operator's candidate are built, and so for a call
     /// written by name, with generic arguments, by a symbol, as a link
     /// of a chain `a + b + c`, or by a compound assignment.
-    pub(super) fn finished_call(&mut self, kind: &mut ExprKind, evaluating: bool) {
+    pub(super) fn finished_call(
+        &mut self,
+        kind: &mut ExprKind,
+        evaluating: bool,
+        checked: CheckedArguments,
+    ) {
         let connected =
             |typer: &Self, value: &Expr| typer.category(value) == ValueCategory::Connection;
         // A call of a function or a candidate: an operation a
@@ -79,8 +123,79 @@ impl<'a> Typer<'a> {
         self.keyed_map_key(&selected);
         self.traces_given(&selected, evaluating);
         self.store_keys(&selected);
-        self.wake_durations(&selected);
-        self.format_arguments(kind);
+        let sites = match checked {
+            CheckedArguments::Skip => return,
+            CheckedArguments::Settled => {
+                let CheckedArguments::Bound(mut sites) =
+                    CheckedArguments::new(self.env.program, selected.module, selected.declaration)
+                else {
+                    return;
+                };
+                sites.extend(selected.arguments.iter().map(|argument| {
+                    self.retained_operand(Read::Checked, argument.value.at)
+                        .map(Written::site)
+                }));
+                sites
+            }
+            CheckedArguments::Bound(mut sites) => {
+                let deferred = self.modes.graph
+                    && matches!(
+                        kind,
+                        ExprKind::Call {
+                            callee: crate::hir::Callee::Function { .. },
+                            ..
+                        }
+                    );
+                self.fit_sites(&mut sites, selected.arguments, deferred);
+                sites
+            }
+        };
+        self.wake_durations(&selected, &sites);
+        self.format_arguments(kind, &sites);
+    }
+
+    /// Take the source of the fitted value, including prepared arguments
+    /// read before candidate selection.
+    fn fit_sites(
+        &mut self,
+        sites: &mut [Option<Site>],
+        arguments: &[crate::hir::Argument],
+        deferred: bool,
+    ) {
+        debug_assert_eq!(sites.len(), arguments.len());
+        // EXPR-1 removes a group unless the place takes the group
+        // itself (TIME-9). CTRL-16 can leave only a selected branch.
+        for (site, argument) in sites.iter_mut().zip(arguments) {
+            let at = argument.value.at;
+            let Some(node) = site.and_then(|site| self.env.program.at_site(site)) else {
+                continue;
+            };
+            let node = if node.at() == at {
+                node
+            } else {
+                node.ungrouped()
+            };
+            let source = if node.at() == at {
+                Some(node)
+            } else {
+                self.retained_operand(Read::Branch, at)
+            };
+            *site = source.map(Written::site);
+            if deferred && let Some(source) = source {
+                self.retain_read(Read::Checked, at, source);
+            }
+        }
+    }
+
+    /// The bound operand for a check, preserving equal-span wrappers.
+    pub(super) fn checked_operand(
+        &self,
+        sites: &[Option<Site>],
+        index: usize,
+        at: Location,
+    ) -> Option<SourceUse> {
+        let site = self.carried_site(sites.get(index).copied().flatten(), at)?;
+        Some(self.env.program.at_site(site)?.retain())
     }
 
     /// MAP-9 gives a keyed map's callback a connection for the child's
@@ -210,7 +325,7 @@ impl<'a> Typer<'a> {
     /// capability is no hook: a negative duration is admitted in none,
     /// and rejects there too, but whether a zero there is "in `start`"
     /// the rule does not say, and it is left to the target.
-    fn wake_durations(&mut self, selected: &Selected) {
+    fn wake_durations(&mut self, selected: &Selected, sites: &[Option<Site>]) {
         let &Selected {
             module,
             declaration,
@@ -240,19 +355,19 @@ impl<'a> Typer<'a> {
             return;
         }
         let duration = Type::Scalar(Scalar::Duration);
-        let given = arguments.iter().find(|argument| {
+        let given = arguments.iter().enumerate().find(|(_, argument)| {
             argument
                 .parameter
                 .and_then(|index| signature.parameters.get(index))
                 .is_some_and(|parameter| parameter.ty == duration)
         });
-        let Some(given) = given else {
+        let Some((index, given)) = given else {
             return;
         };
         // TIME-8: preserve the innermost exact-span reading. A qualified
         // path supplied no expression at that site (tracked in #1623).
         let written = self
-            .source_at(given.value.at)
+            .checked_operand(sites, index, given.value.at)
             .filter(|node| !matches!(node.term(), crate::body::Term::Ref(_)) || !node.qualified());
         let Some(ConstantValue::Duration(micros)) =
             written.and_then(|node| self.source_constant(&node, Some(&duration)).ok())
@@ -693,7 +808,8 @@ impl<'a> Typer<'a> {
             // use. Its lexical binding still identifies that fixed base.
             !self.env.inputs.const_inputs.is_empty()
                 && self
-                    .source_at(read.at)
+                    .retained_operand(Read::Projection, read.at)
+                    .map(Written::retain)
                     .filter(|node| node.is_name())
                     .and_then(|node| self.source_local(&node))
                     .is_some_and(|local| {

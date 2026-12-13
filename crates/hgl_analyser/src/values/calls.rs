@@ -4,7 +4,7 @@
 //! typing pass ([`super`]); a call of an operator is read in
 //! [`super::operators`].
 
-use crate::body::TokenSite;
+use crate::body::{Site, TokenSite};
 use crate::values::SourceUse;
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -15,6 +15,7 @@ use hgl_source::Span;
 use super::anonymous::{Anonymous, ImmediateBindings};
 use super::arguments::{Slot, Takes};
 use super::children::ChildOrigin;
+use super::control::ValueUse;
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::env::InstanceArguments;
 use super::evals::{trace_input_type, trace_pack_type};
@@ -30,7 +31,7 @@ use super::node::RefRead;
 use super::operands::generic_default;
 use super::operands::has_ordered_block;
 use super::sizes;
-use super::{CapturedOutput, Fact, Typer};
+use super::{CapturedOutput, Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
 use crate::hir::{
     self, Callee, EndpointOperation, Expr, ExprKind, Form, Hook, Local, LocalId, ValueCategory,
@@ -46,7 +47,7 @@ use crate::{codes, error, local_error};
 const PAIR_SCOPE_CACHE_LIMIT: usize = 16;
 
 /// Per call site, each lexical scope and expected type has its own result.
-type PairResults<T> = HashMap<Location, Vec<(PairScope, Option<Type>, T)>>;
+type PairResults<T> = HashMap<Site, Vec<(PairScope, Option<Type>, T)>>;
 
 /// One pair call, including its tentative and committed readings.
 /// Descendant probes can reuse categories in the same lexical scope.
@@ -54,7 +55,7 @@ type PairResults<T> = HashMap<Location, Vec<(PairScope, Option<Type>, T)>>;
 pub(super) struct PairPhases {
     scope: Location,
     call: SourceUse,
-    categories: HashMap<Location, Vec<(PairScope, ValueCategory, bool)>>,
+    categories: HashMap<Site, Vec<(PairScope, ValueCategory, bool)>>,
     probe_types: PairResults<Type>,
     /// The value signature's inferred result when checking a callback-dependent
     /// pair. A discarded reading has no flow or bindings to replay.
@@ -94,9 +95,9 @@ impl PairPhases {
         }
     }
 
-    /// Where the pair call whose phases these are is written.
-    pub(super) fn scope(&self) -> Location {
-        self.scope
+    /// The occurrence that started this pair probe.
+    pub(super) fn scope(&self) -> Site {
+        self.call.site()
     }
 
     fn contains(&self, at: Location) -> bool {
@@ -807,11 +808,13 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, ty);
         };
         let argument = argument.retain();
-        let value = self.read_source(&argument, None);
+        let (value, source) =
+            self.expression_with_fit(&argument, None, ValueUse::Required, ExpressionFit::Value);
         let kind = if self.modes.graph
             && matches!(value.ty, Type::Unknown)
             && !matches!(value.kind, ExprKind::Unread)
         {
+            self.retain_read(Read::EnumInput, value.at, argument.view().to(source));
             ExprKind::DeferredEnumFrom(Box::new(value))
         } else {
             self.enum_from_value(&ty, value, Some(&argument))
@@ -825,7 +828,9 @@ impl<'a> Typer<'a> {
         if !whole(&value.ty) {
             return None;
         }
-        let argument = self.source_at(value.at);
+        let argument = self
+            .retained_operand(Read::EnumInput, value.at)
+            .map(super::Written::retain);
         Some(self.enum_from_value(ty, value.clone(), argument.as_ref()))
     }
 
@@ -964,7 +969,7 @@ impl<'a> Typer<'a> {
             && let Some(scope) = scope
             && let Some(phases) = &mut self.selection.pair_phases
         {
-            let entries = phases.probe_types.entry(at).or_default();
+            let entries = phases.probe_types.entry(list.site()).or_default();
             let entry = (scope, expected.cloned(), ty.clone());
             if entries.len() < PAIR_SCOPE_CACHE_LIMIT {
                 entries.push(entry);
@@ -981,21 +986,20 @@ impl<'a> Typer<'a> {
     /// match, so connection captures inside value callbacks are preserved.
     fn cached_probe_type(&self, list: &SourceUse, expected: Option<&Type>) -> Option<Type> {
         let at = list.list_at();
-        let call_node = Some(list.clone());
-        let call_at = call_node.as_ref().map_or(at, |call| call.at());
+        let call_at = list.at();
         self.selection
             .pair_phases
             .as_ref()
             .filter(|phases| phases.contains(at))
             .and_then(|phases| {
-                phases.probe_types.get(&at)?.iter().find_map(
+                phases.probe_types.get(&list.site())?.iter().find_map(
                     |(scope, cached_expected, cached_ty)| {
                         (cached_expected.as_ref() == expected
                             && scope.matches(
                                 self,
                                 phases,
                                 call_at,
-                                call_node.as_ref().unwrap_or(list),
+                                list,
                                 ValueCategory::Value,
                                 true,
                             ))
@@ -1094,25 +1098,17 @@ impl<'a> Typer<'a> {
         (value, temporal): (usize, usize),
     ) -> (ValueCategory, bool) {
         let at = list.list_at();
-        let call_node = Some(list.clone());
-        let call_at = call_node.as_ref().map_or(at, |call| call.at());
+        let call_at = list.at();
         let cache = self
             .selection
             .pair_phases
             .as_ref()
             .filter(|phases| phases.contains(at));
         if let Some(phases) = cache
-            && let Some(entries) = phases.categories.get(&at)
+            && let Some(entries) = phases.categories.get(&list.site())
             && let Some((_, category, all_fn_args_probed)) =
                 entries.iter().find(|(scope, category, _)| {
-                    scope.matches(
-                        self,
-                        phases,
-                        call_at,
-                        call_node.as_ref().unwrap_or(list),
-                        *category,
-                        false,
-                    )
+                    scope.matches(self, phases, call_at, list, *category, false)
                 })
         {
             return (*category, *all_fn_args_probed);
@@ -1164,7 +1160,7 @@ impl<'a> Typer<'a> {
             && let Some(scope) = scope
             && let Some(phases) = &mut self.selection.pair_phases
         {
-            let entries = phases.categories.entry(at).or_default();
+            let entries = phases.categories.entry(list.site()).or_default();
             if entries.len() < PAIR_SCOPE_CACHE_LIMIT {
                 entries.push((scope, category, all_fn_args_probed));
             } else if let Some(last) = entries.last_mut() {
@@ -1406,7 +1402,7 @@ impl<'a> Typer<'a> {
         if !names_parameter(result) {
             return Some(result.clone());
         }
-        let site = list.list_at();
+        let site = list.site();
         let call = list.clone();
         if let Some(phases) = &self.selection.pair_phases
             && let Some(results) = phases.independent_value_results.get(&site)
@@ -1649,7 +1645,7 @@ impl<'a> Typer<'a> {
         let first_pack = generics
             .iter()
             .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
-        let explicit = self.explicit_generics(name, signature, given);
+        let explicit = self.explicit_generics(name, signature, list, given);
         let required = |parameter: &crate::types::Parameter| {
             // UNIT-8: "A parameter whose type is written `T?` needs no
             // default to be omitted."
@@ -1663,6 +1659,7 @@ impl<'a> Typer<'a> {
             fixed: mut found,
             faulty,
             pack: written_pack,
+            sources,
         }) = explicit.filter(|_| !generics.is_empty())
         else {
             // No generic parameter, or none this pass resolves: a type
@@ -1689,7 +1686,9 @@ impl<'a> Typer<'a> {
                 })
                 .collect();
             let reported = self.results.diagnostics.len();
-            let arguments = self.bind(name, list, &slots, Takes::Parameters);
+            let mut checked =
+                super::call_checks::CheckedArguments::new(program, module, declaration);
+            let arguments = self.bind_checked(name, list, &slots, Takes::Parameters, &mut checked);
             let ty = signature.result.as_ref().map_or(Type::Unknown, known);
             if computed {
                 return (unread_call_kind(arguments), ty);
@@ -1728,7 +1727,7 @@ impl<'a> Typer<'a> {
                 braced: Vec::new(),
                 lifted: false,
             };
-            self.finished_call(&mut kind, evaluating);
+            self.finished_call(&mut kind, evaluating, checked);
             return (kind, ty);
         };
 
@@ -1744,7 +1743,7 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let braces_only = dependent_slot(&program.modules[module], signature).is_some();
         let mut values = self.named_generics(list, signature, &mut found, braces_only);
-        values.extend(self.dependent_written_values(given, signature));
+        values.extend(self.dependent_written_values(given, signature, &sources));
 
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
@@ -1799,6 +1798,7 @@ impl<'a> Typer<'a> {
         };
         let Inferred {
             arguments,
+            checked,
             mut found,
             unknown,
             defaulted,
@@ -2076,6 +2076,13 @@ impl<'a> Typer<'a> {
         } else {
             Vec::new()
         };
+        if self.modes.graph
+            && generics.iter().any(
+                |generic| matches!(&generic.kind, GenericKind::Value(ty) if names_parameter(ty)),
+            )
+        {
+            self.retain_read(Read::Defaults, list.at(), list.view());
+        }
         let callee = Callee::Function {
             module,
             declaration,
@@ -2098,7 +2105,7 @@ impl<'a> Typer<'a> {
             braced: Vec::new(),
             lifted: false,
         };
-        self.finished_call(&mut kind, evaluating);
+        self.finished_call(&mut kind, evaluating, checked);
         // An already-rejected bare success supplies no result type for
         // the nullable place to check again (ERR-9).
         if reports_unresolved
@@ -2310,8 +2317,9 @@ impl<'a> Typer<'a> {
         let Some(sources) = contextual
             .iter()
             .map(|argument| {
-                let node = self.source_at(argument.at)?;
-                let value = node;
+                let value = self
+                    .retained_operand(Read::Contextual, argument.at)?
+                    .retain();
                 Some((argument, value))
             })
             .collect::<Option<Vec<_>>>()
@@ -2471,7 +2479,11 @@ impl<'a> Typer<'a> {
         *generics = resolved;
         *type_packs = packs;
         contextual.clear();
-        self.finished_call(&mut call.kind, false);
+        self.finished_call(
+            &mut call.kind,
+            false,
+            super::call_checks::CheckedArguments::Settled,
+        );
         true
     }
 
@@ -2523,7 +2535,7 @@ impl<'a> Typer<'a> {
         (module, declaration): (usize, usize),
         signature: &Signature,
     ) -> Option<(TokenSite, Vec<usize>)> {
-        let call = self.source_at(at)?;
+        let call = self.retained_operand(Read::Defaults, at)?.retain();
         let callee = call.callee()?;
         if !callee.is_name() {
             return None;

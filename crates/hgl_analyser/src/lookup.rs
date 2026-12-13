@@ -8,7 +8,7 @@ use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
 use crate::body::{BodyStore, OwnerBody, OwnerId, Site, TermKey, Use, walk};
-use crate::program::{Binding, Module, PairedDefaultName, Program};
+use crate::program::{Binding, Module, PairedDefaultName, PendingPattern, Program};
 use crate::types::WrittenType;
 
 /// UNIT-10: the reference use of a reference, specialization, construction
@@ -328,15 +328,20 @@ impl Program {
         key: TermKey,
         graph: bool,
         value_code: bool,
+        sites: &[Option<Site>],
     ) {
         self.unplanned_module_patterns
             .borrow_mut()
             .entry(key)
-            .or_insert((graph, value_code));
+            .or_insert_with(|| PendingPattern {
+                graph,
+                value_code,
+                sites: sites.to_vec(),
+            });
     }
 
     /// FMT-3: take all pending module-constant format patterns for retry.
-    pub(crate) fn take_unplanned_module_patterns(&mut self) -> HashMap<TermKey, (bool, bool)> {
+    pub(crate) fn take_unplanned_module_patterns(&mut self) -> HashMap<TermKey, PendingPattern> {
         std::mem::take(self.unplanned_module_patterns.get_mut())
     }
 
