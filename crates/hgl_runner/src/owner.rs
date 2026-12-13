@@ -1,22 +1,24 @@
-//! Finds what owns a rejection case (TST-12).
+//! Finds what owns a rejection case (TST-12, TST-18, TST-19, TST-21).
 //!
 //! > The enclosing named test/declaration/import owns the whole rejection
-//! > case; reliable source boundaries are required. Unnamed context/module
-//! > headers cannot own a case.
+//! > case; reliable source boundaries are required. A file's module line
+//! > owns the file (TST-18). An unnamed context's header cannot own a case.
 //!
-//! So what can own one is an item of a file, or of an unnamed test
-//! context: an import, a declaration, a named test. The `module` line and
-//! the `test {` and `}` of a context cannot. An owner is found by its
-//! lines, so an item that shares a line with one of those, or with
-//! another item, has no boundary of its own and owns no case either.
+//! So what can own one is a whole file whose `module` or `application`
+//! line is annotated (TST-18, TST-19), or an item of an unannotated
+//! file or unnamed test context: an import, a declaration, a named test.
+//! The `test {` and `}` of a context cannot. In a file that owns no case
+//! of its own, an owner is found by its lines, so an item that shares a
+//! line with a `module` line, a context's brace, or another item has no
+//! boundary of its own and owns no case either.
 
 use std::ops::RangeInclusive;
 
-use hgl_parser::ast::{AstNode, Item, SourceFile};
+use hgl_parser::ast::{ApplicationDecl, AstNode, Item, ModuleDecl, SourceFile};
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::{FileId, Span};
 
-/// An item that can own a rejection case.
+/// An item or whole file that can own a rejection case.
 #[derive(Debug, Clone)]
 pub(crate) struct Owner {
     /// Its file.
@@ -27,18 +29,89 @@ pub(crate) struct Owner {
     /// own (LEX-5), so the lines of two owners do not overlap.
     pub lines: RangeInclusive<usize>,
     /// The line it starts on, after any documentation comment, counted
-    /// from 0.
+    /// from 0. For a whole-file owner, this is the `module` or
+    /// `application` line (TST-21).
     pub start_line: usize,
-    /// A few words for it: `fn invalid`, `use pricing.curves`.
+    /// A few words for it: `fn invalid`, `use pricing.curves`,
+    /// `module examples.shared_part part curves`.
     pub label: String,
     /// True when it is the last thing in its file: no import,
     /// declaration, test context or unplaced text follows it. Only such
     /// an item can be what the end of the file cut short.
     pub ends_file: bool,
+    /// True when the whole file owns one rejection case (TST-18, TST-19).
+    pub whole_file: bool,
     /// For a named test: its module's path and its name.
     pub test: Option<(String, String)>,
     /// Whether the owner is an integration test (TST-17).
     pub integration: bool,
+}
+
+/// The file itself as a rejection owner, together with the lines of its
+/// `module` or `application` header (TST-18, TST-19, TST-21).
+///
+/// Returns `None` when the file does not begin with a `module` or
+/// `application` line. The caller makes the file an owner only when at
+/// least one `# expect-error` annotation applies to those header lines.
+pub(crate) fn file_owner(
+    source: &hgl_source::SourceFile,
+    file: FileId,
+    root: &SyntaxNode,
+) -> Option<(Owner, RangeInclusive<usize>)> {
+    if root.kind() != SyntaxKind::SourceFile {
+        return None;
+    }
+    let header = root.first_child().filter(|node| {
+        matches!(
+            node.kind(),
+            SyntaxKind::ModuleDecl | SyntaxKind::ApplicationDecl
+        )
+    })?;
+    let header_span = header.span();
+    // A documentation comment on a `module` line is the node's first
+    // token (SDOC-1); the `module` or `application` line starts at the
+    // first non-trivia token (TST-21).
+    let start = header
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .find(|token| !token.kind().is_trivia())
+        .map_or(header_span.start, |token| token.span().start);
+    let start_line = source.line_index(start);
+    let last_header_byte = header_span.end.saturating_sub(1).max(header_span.start);
+    let header_lines = start_line..=source.line_index(last_header_byte);
+    let last_line = (source.line_count() as usize).saturating_sub(1);
+    let owner = Owner {
+        file,
+        span: root.span(),
+        lines: 0..=last_line,
+        start_line,
+        label: header_label(&header),
+        ends_file: true,
+        whole_file: true,
+        test: None,
+        integration: false,
+    };
+    Some((owner, header_lines))
+}
+
+/// A few words for a file's `module` or `application` header (TST-21).
+fn header_label(header: &SyntaxNode) -> String {
+    if let Some(module) = ModuleDecl::cast(header.clone()) {
+        return match (module.path(), module.part()) {
+            (Some(path), Some(part)) => {
+                format!("module {} part {}", path.dotted(), part.text())
+            }
+            (Some(path), None) => format!("module {}", path.dotted()),
+            (None, _) => "module".to_string(),
+        };
+    }
+    if let Some(application) = ApplicationDecl::cast(header.clone()) {
+        return match application.path() {
+            Some(path) => format!("application {}", path.dotted()),
+            None => "application".to_string(),
+        };
+    }
+    "module".to_string()
 }
 
 /// Every item of a file that can own a case, in source order.
@@ -119,6 +192,7 @@ pub(crate) fn owners(
             // node: the context is, and it stands between them and the
             // end of the file.
             ends_file: last_node.as_ref() == Some(node),
+            whole_file: false,
             test: match &item {
                 Item::Test(test) => test
                     .name()
@@ -245,6 +319,16 @@ pub(crate) fn owner_of_error(
         .iter()
         .enumerate()
         .filter(|(_, owner)| owner.file == file);
+    // TST-18: when the file itself owns a case, every lexical or syntax
+    // error in the file belongs to it, including end-of-file errors
+    // whatever ends the file.
+    if let Some((index, _)) = owners
+        .iter()
+        .enumerate()
+        .find(|(_, owner)| owner.file == file && owner.whole_file)
+    {
+        return Some(index);
+    }
     let found = if span.start >= end_of_file {
         in_file.find(|(_, owner)| owner.ends_file)
     } else {
@@ -259,19 +343,23 @@ pub(crate) fn owner_of_error(
 }
 
 /// The position in `owners` of the owner of line `line` of `file`: the
-/// item an annotation that applies to that line belongs to (TST-12).
+/// item or file an annotation that applies to that line belongs to
+/// (TST-12, TST-18).
 ///
-/// That is the item whose lines include it. The last line of a file is
-/// where an error at the end of the file is reported (TST-13), and an
-/// item cut short by the end of the file need not reach that line. So
-/// the item that ends the file owns it: the one nothing follows. When
-/// what ends the file is an unnamed test context, or text the parser
-/// could place nowhere, nothing owns the line.
+/// That is the owner whose lines include it (for a file owner, every
+/// line of the file). The last line of a file is where an error at the
+/// end of the file is reported (TST-13), and an item cut short by the
+/// end of the file need not reach that line: the item that ends the
+/// file owns the last line, and where `cut_short` holds, every line
+/// between the item's own lines and the last line (TST-12). When what
+/// ends the file is an unnamed test context, or text the parser could
+/// place nowhere, nothing owns those lines.
 pub(crate) fn owner_of(
     owners: &[Owner],
     file: FileId,
     line: usize,
     last_line: usize,
+    cut_short: bool,
 ) -> Option<usize> {
     let in_file = || {
         owners
@@ -285,6 +373,11 @@ pub(crate) fn owner_of(
     if line == last_line {
         return in_file()
             .find(|(_, owner)| owner.ends_file)
+            .map(|(index, _)| index);
+    }
+    if cut_short {
+        return in_file()
+            .find(|(_, owner)| owner.ends_file && line > *owner.lines.end() && line <= last_line)
             .map(|(index, _)| index);
     }
     None

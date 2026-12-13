@@ -39,16 +39,18 @@
 mod annotation;
 mod owner;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
-use hgl_source::{FileId, SourceMap};
+use hgl_parser::SyntaxNode;
+use hgl_source::{FileId, SourceFile, SourceMap};
 use serde::{Deserialize, Serialize};
 
 pub use annotation::Expectation;
-use owner::{Owner, owner_of, owner_of_error, owners};
+use annotation::{MatchRegion, match_line};
+use owner::{Owner, file_owner, owner_of, owner_of_error, owners};
 
 /// Why no executable case is run when the run is given no
 /// [`Executor`].
@@ -258,6 +260,24 @@ impl Report {
     }
 }
 
+/// True when an `# expect-error` annotation applies to the file's
+/// `module` or `application` line so that the whole file owns a
+/// rejection case (TST-18, TST-19).
+///
+/// The driver uses this during `hgl test` so an annotated `module core`
+/// file does not suppress the compiler-supplied mandatory Core module
+/// for surviving files (UNIT-11, TST-13).
+pub fn file_owns_case(source: &SourceFile, file: FileId, root: &SyntaxNode) -> bool {
+    let Some((_, header_lines)) = file_owner(source, file, root) else {
+        return false;
+    };
+    let mut ignored = Vec::new();
+    let (expectations, _) = annotation::read(source, file, root, &mut ignored);
+    expectations
+        .iter()
+        .any(|expectation| header_lines.contains(&expectation.line))
+}
+
 /// Runs the selected cases of a program.
 ///
 /// `files` are the program's parsed files, with nothing left out, and
@@ -333,26 +353,52 @@ fn prepare_cases(
 ) -> PreparedRun {
     let mut report = Report::default();
 
-    // 1. The annotations, and 2. what can own them.
+    // 1. The annotations, diagnostic match regions, and 2. what can own them.
     let mut expectations: Vec<Expectation> = Vec::new();
+    let mut match_regions: HashMap<FileId, Vec<MatchRegion>> = HashMap::new();
     let mut candidates: Vec<Owner> = Vec::new();
     for parsed in files.iter().filter(|parsed| !parsed.compiler_supplied) {
         let source = sources.file(parsed.file);
-        expectations.extend(annotation::read(
-            source,
-            parsed.file,
-            &parsed.root,
-            &mut report.problems,
-        ));
-        candidates.extend(owners(source, parsed.file, &parsed.root));
+        let (file_expectations, regions) =
+            annotation::read(source, parsed.file, &parsed.root, &mut report.problems);
+        match_regions.insert(parsed.file, regions);
+        // TST-18, TST-19: an annotation that applies to a file's `module`
+        // or `application` line makes the file itself the sole owner of
+        // one rejection case; no item of the file owns a case of its own.
+        let owns_file =
+            file_owner(source, parsed.file, &parsed.root).and_then(|(owner, header_lines)| {
+                file_expectations
+                    .iter()
+                    .any(|expectation| header_lines.contains(&expectation.line))
+                    .then_some(owner)
+            });
+        match owns_file {
+            Some(owner) => candidates.push(owner),
+            None => candidates.extend(owners(source, parsed.file, &parsed.root)),
+        }
+        expectations.extend(file_expectations);
     }
     let last_line = |file: FileId| sources.file(file).line_count() as usize - 1;
+    let end_of = |file: FileId| sources.file(file).text().len() as u32;
+    // The files the end of the file cut something short in: those with
+    // an error at their end (TST-12, TST-13).
+    let cut_short: Vec<FileId> = errors(front_end)
+        .map(|diagnostic| diagnostic.primary)
+        .filter(|primary| primary.span.start >= end_of(primary.file))
+        .map(|primary| primary.file)
+        .collect();
 
     // Each annotation with the position in `candidates` of its owner.
     let mut owned: Vec<(usize, Expectation)> = Vec::new();
     for expectation in expectations {
         let file = expectation.at.file;
-        match owner_of(&candidates, file, expectation.line, last_line(file)) {
+        match owner_of(
+            &candidates,
+            file,
+            expectation.line,
+            last_line(file),
+            cut_short.contains(&file),
+        ) {
             Some(owner) => owned.push((owner, expectation)),
             None => report.problems.push(Problem::at(
                 expectation.at,
@@ -369,14 +415,6 @@ fn prepare_cases(
     // The lexer's and parser's errors, each given to the owner it is
     // inside, or to the surviving source.
     let mut front_end_of: Vec<Vec<Diagnostic>> = vec![Vec::new(); candidates.len()];
-    let end_of = |file: FileId| sources.file(file).text().len() as u32;
-    // The files the end of the file cut something short in: those with
-    // an error at their end.
-    let cut_short: Vec<FileId> = errors(front_end)
-        .map(|diagnostic| diagnostic.primary)
-        .filter(|primary| primary.span.start >= end_of(primary.file))
-        .map(|primary| primary.file)
-        .collect();
     for diagnostic in errors(front_end) {
         let file = diagnostic.primary.file;
         let owner = owner_of_error(
@@ -394,7 +432,7 @@ fn prepare_cases(
         }
     }
 
-    // 3. The surviving source: every owner left out (TST-13).
+    // 3. The surviving source: every owner left out (TST-13, TST-18).
     // Attach each file's `hgl_source::SourceFile` once via `Arc` so every
     // rejection-case analysis shares the line table and text without copying.
     let shared_sources: Vec<Arc<hgl_source::SourceFile>> = files
@@ -410,19 +448,36 @@ fn prepare_cases(
         files
             .iter()
             .zip(&shared_sources)
-            .map(|(parsed, source)| {
+            .filter_map(|(parsed, source)| {
+                // TST-18: a file that owns a case is left out of the
+                // surviving source completely, and included only when its
+                // own case is checked.
+                let omitted_file = owning.iter().any(|&owner| {
+                    Some(owner) != kept
+                        && candidates[owner].whole_file
+                        && candidates[owner].file == parsed.file
+                });
+                if omitted_file {
+                    return None;
+                }
                 // Retain source scope (TST-14) and documentation
                 // examples of surviving declarations (SDOC-9).
                 let mut file = parsed.clone().with_shared_source(Arc::clone(source));
+                // TST-20: mark the file owner being checked alongside the
+                // surviving source so duplicate-file errors are reported
+                // once in this file and in no surviving file.
+                file.rejection_owner = kept.is_some_and(|owner| {
+                    candidates[owner].whole_file && candidates[owner].file == parsed.file
+                });
                 file.omit.extend(
                     owning
                         .iter()
                         .filter(|&&owner| Some(owner) != kept)
                         .map(|&owner| &candidates[owner])
-                        .filter(|owner| owner.file == parsed.file)
+                        .filter(|owner| !owner.whole_file && owner.file == parsed.file)
                         .map(|owner| owner.span),
                 );
-                file
+                Some(file)
             })
             .collect()
     };
@@ -517,7 +572,7 @@ fn prepare_cases(
         unexpected.retain(|diagnostic| {
             let met = missing
                 .iter()
-                .position(|expectation| meets(sources, diagnostic, expectation));
+                .position(|expectation| meets(sources, &match_regions, diagnostic, expectation));
             match met {
                 // The annotation is used up, and the error is expected:
                 // `false` drops it from `unexpected`.
@@ -580,14 +635,24 @@ fn errors(diagnostics: &Diagnostics) -> impl Iterator<Item = &Diagnostic> {
 }
 
 /// TST-13: an error meets an annotation when category, code, file and
-/// line are the same. The error's line is that of the first character
-/// of its primary range; for an error at the end of the file that is
-/// the file's last line. A code local to this compiler meets none.
-fn meets(sources: &SourceMap, diagnostic: &Diagnostic, expectation: &Expectation) -> bool {
+/// matched line are the same. The matched line is that of the first
+/// character of its primary range (the EOF position's line for an EOF
+/// error), moved to the opening line when inside a text block or block
+/// or documentation comment, or to the declaration's line when inside a
+/// declaration's documentation comment that TST-12 redirects there. A
+/// code local to this compiler meets none.
+fn meets(
+    sources: &SourceMap,
+    match_regions: &HashMap<FileId, Vec<MatchRegion>>,
+    diagnostic: &Diagnostic,
+    expectation: &Expectation,
+) -> bool {
     let file = diagnostic.primary.file;
+    let regions = match_regions.get(&file).map_or(&[][..], Vec::as_slice);
     diagnostic.code.is_catalogued()
         && diagnostic.category == expectation.category
         && diagnostic.code.as_str() == expectation.code
         && file == expectation.at.file
-        && sources.file(file).line_index(diagnostic.primary.span.start) == expectation.line
+        && match_line(sources.file(file), regions, diagnostic.primary.span.start)
+            == expectation.line
 }

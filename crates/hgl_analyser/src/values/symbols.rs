@@ -1086,7 +1086,10 @@ impl<'a> Typer<'a> {
         let identity = self.selection.identity(program, name)?;
         let core = &program.modules[identity.module];
         let declaration = &core.declarations[identity.declaration];
-        if core.path != self.env.module.path && !declaration.is_public() {
+        // Compare unit identity, not path: a colliding rejection-case
+        // file owner (`application core`, TST-20) shares path `core`
+        // without belonging to Core's module (UNIT-3, GEN-4).
+        if !std::ptr::eq(core, self.env.module) && !declaration.is_public() {
             self.results.diagnostics.emit(
                 error(
                     Category::Operator,
