@@ -1,0 +1,160 @@
+//! Parser inputs at the analyser boundary. The builder retains the roots
+//! here while the passes work exclusively on the frozen store (#1443).
+
+use std::sync::Arc;
+
+use hgl_diagnostics::Diagnostics;
+use hgl_parser::SyntaxNode;
+use hgl_parser::documentation::RunnableExample;
+use hgl_source::{FileId, Span};
+
+use crate::{Program, body};
+
+/// One parsed file: what the analyser is given for each source file.
+#[derive(Debug, Clone)]
+pub struct ParsedFile {
+    /// The file.
+    pub file: FileId,
+    /// The root of its syntax tree, as `hgl_parser::parse` gives it for a
+    /// whole file.
+    pub root: SyntaxNode,
+    /// The compiler supplied this file outside the caller's source roots (TST-14).
+    pub compiler_supplied: bool,
+    /// Declarations and imports to leave out, each named by the bytes
+    /// its node covers. The program is analysed as if they were not
+    /// written.
+    ///
+    /// This is how a test runner checks a rejection case: the
+    /// declaration that is expected to be rejected is left out of the
+    /// program that must be accepted (TST-13).
+    pub omit: Vec<Span>,
+    /// Runnable documentation fences when analysis includes tests (SDOC-9).
+    pub examples: Vec<RunnableExample>,
+    /// The file's source text and line table from `hgl_source`, when already
+    /// built by the caller. Where `None`, assembly builds one from `root`'s
+    /// lossless text through `hgl_source`.
+    pub source: Option<Arc<hgl_source::SourceFile>>,
+}
+
+impl ParsedFile {
+    /// A file with nothing left out.
+    pub fn new(file: FileId, root: SyntaxNode) -> ParsedFile {
+        ParsedFile {
+            file,
+            root,
+            compiler_supplied: false,
+            omit: Vec::new(),
+            examples: Vec::new(),
+            source: None,
+        }
+    }
+
+    /// Attaches the [`hgl_source::SourceFile`] already built for this file.
+    pub fn with_source(mut self, source: hgl_source::SourceFile) -> ParsedFile {
+        self.source = Some(Arc::new(source));
+        self
+    }
+
+    /// Attaches a shared [`hgl_source::SourceFile`] already built for this file.
+    pub fn with_shared_source(mut self, source: Arc<hgl_source::SourceFile>) -> ParsedFile {
+        self.source = Some(source);
+        self
+    }
+}
+
+/// A stack size, in bytes, on which analysing source parsed within
+/// `limits` does not overflow.
+///
+/// The analyser reads the tree by calling itself for what is nested: a
+/// block inside an `if` inside a block, a member of a member, the `if`
+/// of an `else if`. A chain of binary operators is read in a loop and
+/// costs none. Measured in an unoptimised build, a level of nesting
+/// costs about 12 KiB and a level of tree depth about 6 KiB. This
+/// allows near three times that, on top of 1 MiB.
+pub fn stack_size(limits: hgl_parser::Limits) -> usize {
+    const KIB: usize = 1024;
+    // `saturating_*` stops at the largest number instead of wrapping
+    // round to a small one when the limits are absurdly large.
+    (1024 * KIB)
+        .saturating_add(limits.nesting.saturating_mul(32 * KIB))
+        .saturating_add(limits.tree_depth.saturating_mul(16 * KIB))
+}
+
+/// Analyses a program: every file of every module it is made of.
+///
+/// The files may be given in any order; the result does not depend on it
+/// (UNIT-1). A file whose `module` line the parser could not read belongs
+/// to no module and is left out; the parser has reported it.
+pub fn analyse(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {
+    analyse_with_test_candidates(files, diagnostics, true)
+}
+
+/// Analyse for a production build or run, retaining diagnostics from every body.
+/// Test-view instances are kept out of the resulting production units (TST-1).
+pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {
+    analyse_with_test_candidates(files, diagnostics, false)
+}
+
+fn analyse_with_test_candidates(
+    files: &[ParsedFile],
+    diagnostics: &mut Diagnostics,
+    tests: bool,
+) -> Program {
+    let built = body::build(files);
+    if cfg!(debug_assertions) {
+        body::verify(&built, files);
+    }
+    let omitted: Vec<&[Span]> = files.iter().map(|file| file.omit.as_slice()).collect();
+    let mut program = crate::analyse_store(&built.store, &omitted, diagnostics, tests);
+    // No pass above has a live parse handle. Only outside clients need them.
+    built.attach(files, &mut program);
+    program
+}
+
+/// Test instrumentation: the body tree of `files` as text (#1437). The
+/// full view adds every origin record.
+#[doc(hidden)]
+pub fn dump_body_tree(files: &[ParsedFile], full: bool) -> String {
+    let built = body::build(files);
+    let view = if full {
+        body::dump::View::Full
+    } else {
+        body::dump::View::Compact
+    };
+    body::dump::store(&built.store, view)
+}
+/// Test instrumentation: what `files` lower to that a clean parse must
+/// not (#1468): each `Recovered` origin, `Missing` origin, gap at a
+/// written node, and name token no term or binder holds, one line each,
+/// as `file:line:column form fault: "text"`.
+#[doc(hidden)]
+pub fn body_tree_lowering_faults(files: &[ParsedFile]) -> Vec<String> {
+    let built = body::build(files);
+    body::clean::faults(&built.store)
+        .into_iter()
+        .map(|fault| {
+            let body = built.store.owner(fault.owner);
+            let source = &built.store.files[body.key.file as usize].source;
+            let what = match &fault.kind {
+                body::clean::FaultKind::Recovered => "recovered".to_string(),
+                body::clean::FaultKind::Missing => "missing".to_string(),
+                body::clean::FaultKind::Gap => "gap".to_string(),
+                body::clean::FaultKind::Unheld(name) => format!("unheld name `{name}`"),
+            };
+            let text: String = source
+                .slice(fault.span)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(60)
+                .collect();
+            format!(
+                "{}:{} {} {what}: {text:?}",
+                source.name(),
+                source.line_col(fault.span.start),
+                fault.form.name(),
+            )
+        })
+        .collect()
+}

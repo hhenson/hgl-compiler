@@ -258,10 +258,10 @@ pub(crate) fn default_parameter(
 /// True when a declaration writes a GEN-18 predicate anywhere, as a
 /// requirement, a default or a call in its body.
 pub(crate) fn writes_predicate(program: &Program, declaration: &Declaration) -> bool {
-    let (Some(tree), Some(owner)) = (&program.body_tree, declaration.owner) else {
+    let Some(owner) = declaration.owner else {
         return false;
     };
-    let body = tree.store.owner(owner);
+    let body = program.body_tree.owner(owner);
     (0..body.terms.len()).any(|index| predicate_term(body, TermId(index as u32)).is_some())
 }
 
@@ -315,10 +315,10 @@ pub(crate) fn holds(
     }
     let module = &program.modules[operator.0];
     let declaration = &module.declarations[operator.1];
-    let (Some(tree), Some(owner)) = (&program.body_tree, declaration.owner) else {
+    let Some(owner) = declaration.owner else {
         return Some(false);
     };
-    let body = tree.store.owner(owner);
+    let body = program.body_tree.owner(owner);
     for domains in law_domains(body, Some(law)) {
         for domain in domains {
             let Some(domain) = program.written_of(owner, domain).map(|entry| &entry.ty) else {

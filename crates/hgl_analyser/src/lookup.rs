@@ -43,14 +43,14 @@ impl Program {
     /// UNIT-1: an owner's file header identifies its assembled module,
     /// including when a constant leads a reader across module boundaries.
     pub(crate) fn module_of(&self, owner: OwnerId) -> Option<&Module> {
-        let header = self.typing_tree().store.owner(owner).key.file as usize;
+        let header = self.body_tree.owner(owner).key.file as usize;
         self.modules.get(self.module_by_header[header]?)
     }
 
     /// UNIT-10: the name written by a reference, specialization,
     /// construction or selection. The latter three own a callee reference.
     pub(crate) fn binding_of(&self, owner: OwnerId, used: Use) -> Option<&Binding> {
-        let body = self.typing_tree().store.owner(owner);
+        let body = self.body_tree.owner(owner);
         let used = walk::own(body, used);
         let reference = walk::written_callee(body, used).unwrap_or(used);
         self.module_of(owner)?.binding_of(owner, reference)
@@ -60,7 +60,7 @@ impl Program {
     pub(crate) fn written_of(&self, owner: OwnerId, used: Use) -> Option<&WrittenType> {
         #[cfg(test)]
         LEXICAL_LOOKUPS.set(LEXICAL_LOOKUPS.get() + 1);
-        let key = self.typing_tree().store.annotation_key(owner, used);
+        let key = self.body_tree.annotation_key(owner, used);
         let module = self.module_of(owner)?;
         module
             .annotation_slots

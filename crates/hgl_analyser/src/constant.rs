@@ -43,8 +43,7 @@
 //! The reader reads the body tree (`crate::body`, slice 4 of #1254): it
 //! is given an owner and the use of the expression in that owner's body,
 //! follows the core edges and reads each node's written form from its
-//! origin. A reader of the parser's tree hands it the use its node
-//! lowered to (`crate::syntax::constant_read`). #1041 replaces it with an
+//! origin. #1041 replaces it with an
 //! evaluator over typed HIR.
 //!
 //! What it cannot work out is [`ConstantValue::Unevaluated`]: an
@@ -449,8 +448,7 @@ impl<'b> At<'b> {
 
 /// The body of `owner`, from the program's store.
 fn body_of(program: &Program, owner: OwnerId) -> Option<&OwnerBody> {
-    let tree = program.body_tree.as_ref()?;
-    tree.store.owners.get(owner.index())
+    program.body_tree.owners.get(owner.index())
 }
 
 /// The written expression `used` of `owner`, or `Reported` where the
@@ -1698,8 +1696,8 @@ fn source_text(program: &Program, at: At) -> String {
     let file = at.body.key.file as usize;
     program
         .body_tree
-        .as_ref()
-        .and_then(|tree| tree.store.files.get(file))
+        .files
+        .get(file)
         .and_then(|header| {
             header
                 .source

@@ -116,10 +116,7 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
         for (candidate, others) in ties {
             let declaration = &program.modules[candidate.0].declarations[candidate.1];
             if crate::resolve::suppresses_warning(
-                program
-                    .typing_tree()
-                    .store
-                    .owner(declaration.typing_owner()),
+                program.body_tree.owner(declaration.typing_owner()),
                 codes::OPERATOR_CANDIDATES_TIE,
             ) {
                 continue;
@@ -173,7 +170,7 @@ fn test_body_uses(program: &Program, test_module: usize) -> BTreeSet<(usize, usi
     let unit = &program.modules[test_module];
     let mut pending = Vec::new();
     for test in &unit.tests {
-        let body = program.typing_tree().store.owner(test.owner);
+        let body = program.body_tree.owner(test.owner);
         if let Some(root) = body.root(crate::body::Slot::Body) {
             pending.extend(declarations_used(program, test.owner, root));
         }
@@ -188,7 +185,7 @@ fn test_body_uses(program: &Program, test_module: usize) -> BTreeSet<(usize, usi
         let declaration = &unit.declarations[declaration];
         if declaration.kind.binding_role().is_some() {
             let owner = declaration.typing_owner();
-            let body = program.typing_tree().store.owner(owner);
+            let body = program.body_tree.owner(owner);
             for root in crate::body::walk::roots(body) {
                 pending.extend(declarations_used(program, owner, root));
             }
@@ -202,7 +199,7 @@ fn declarations_used(
     owner: crate::body::OwnerId,
     root: crate::body::Use,
 ) -> impl Iterator<Item = (usize, usize)> + '_ {
-    let body = program.typing_tree().store.owner(owner);
+    let body = program.body_tree.owner(owner);
     crate::body::walk::references(body, root)
         .filter_map(move |used| match program.binding_of(owner, used)? {
             Binding::Declarations {

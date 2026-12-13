@@ -146,7 +146,7 @@ pub(super) fn lambda_sites<'a>(
 ) {
     let sites = &program.instance_sites[module];
     let unit = &program.modules[module];
-    let store = &program.typing_tree().store;
+    let store = &program.body_tree;
     (
         sites
             .annotations
@@ -204,7 +204,7 @@ pub(super) fn project_instance(
     project: &dyn Fn(&Type) -> Type,
 ) -> Projected {
     let owner = &program.modules[module];
-    let store = &program.typing_tree().store;
+    let store = &program.body_tree;
     let region = match scope {
         Projection::Body(owner) => Site {
             owner,
@@ -368,7 +368,7 @@ impl Program {
     /// Positions in publication order. A cold query can run before the
     /// body indexes exist. It still selects by owner (TYPE-18).
     fn lexical_slots(&self, root: Site, annotations: bool) -> Vec<usize> {
-        let store = &self.typing_tree().store;
+        let store = &self.body_tree;
         let module =
             super::required(self.module_by_header[store.owner(root.owner).key.file as usize]);
         if let Some(sites) = self.instance_sites.get(module) {
@@ -399,7 +399,7 @@ impl Program {
         &self,
         owner: OwnerId,
     ) -> impl Iterator<Item = &crate::types::WrittenType> {
-        let body = self.typing_tree().store.owner(owner);
+        let body = self.body_tree.owner(owner);
         let unit = super::required(self.module_of(owner));
         self.lexical_slots(
             Site {
@@ -426,7 +426,7 @@ impl Program {
         &self,
         owner: OwnerId,
     ) -> impl Iterator<Item = (Location, Location)> {
-        let header = self.typing_tree().store.owner(owner).key.file as usize;
+        let header = self.body_tree.owner(owner).key.file as usize;
         let module = super::required(self.module_by_header[header]);
         let unit = &self.modules[module];
         self.instance_sites[module]
@@ -455,7 +455,7 @@ impl Program {
             .iter()
             .enumerate()
             .find_map(|(index, declaration)| {
-                let body = self.typing_tree().store.owner(declaration.typing_owner());
+                let body = self.body_tree.owner(declaration.typing_owner());
                 Some((index, self.at_site(body.sites.at(at)?)?))
             })
     }
@@ -481,7 +481,7 @@ impl Program {
     /// GEN-17: annotations before GEN-8 applications, both in publication
     /// order. Requirements and CTRL-16 branches have their own checks.
     pub(super) fn pack_member_types(&self, owner: OwnerId) -> impl Iterator<Item = &Type> {
-        let store = &self.typing_tree().store;
+        let store = &self.body_tree;
         let body = store.owner(owner);
         let unit = super::required(self.module_of(owner));
         let root = Site {

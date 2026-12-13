@@ -638,7 +638,6 @@ impl<'a> Typer<'a> {
                     && self
                         .env
                         .tree()
-                        .store
                         .owner(declared.typing_owner())
                         .declaration
                         .generic_list
@@ -660,7 +659,6 @@ impl<'a> Typer<'a> {
             let applied = self
                 .env
                 .tree()
-                .store
                 .owner(declared.typing_owner())
                 .declaration
                 .generic_list
@@ -1138,7 +1136,6 @@ impl<'a> Typer<'a> {
             if let Some(name) = &self
                 .env
                 .tree()
-                .store
                 .owner(declared.typing_owner())
                 .declaration
                 .name

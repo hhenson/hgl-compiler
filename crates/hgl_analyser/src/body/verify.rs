@@ -13,9 +13,7 @@
 //!   node of an equal span, and no answer for a miss. A literal
 //!   `descendants().find` scan, `node_at`'s own code, checks every answer
 //!   of a small owner and a sample of a large one;
-//! * the bridge maps each written origin to its node and back, and each
-//!   node it gives a use for to a use at its origin, or at the origin it
-//!   stands around (a wrapper's) or recovers;
+//! * every written use is at its origin, a wrapper or a recovery gap;
 //! * each owner node opens exactly one owner, no two owners have one
 //!   key, and every term is reached from its owner's roots;
 //! * each input edge stands at its value's origin or around it, a function
@@ -31,18 +29,18 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 use hgl_diagnostics::Location;
-use hgl_parser::{HasSpan, SyntaxNode};
+use hgl_parser::HasSpan;
 use hgl_source::{FileId, Span};
 
 use super::Built;
 use super::build::{form_of, is_owner_node};
 use super::origin::{OriginId, WrittenForm};
 use super::owner::OwnerId;
-use super::sites::Site;
 use super::terms::{
     Head, Operand, Predicate, Primitive, ReadMode, Role, Term, TermId, TypeConstructor, Use,
 };
 use crate::ParsedFile;
+use rowan::WalkEvent;
 
 /// The counts of one verification.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -65,7 +63,7 @@ pub(crate) struct Stats {
     pub(crate) equal_spans: usize,
     /// Lookups also compared with `node_at`'s literal scan.
     pub(crate) literal: usize,
-    /// Written nodes the bridge gives a use for.
+    /// Written origins that record a use.
     pub(crate) uses: usize,
     /// `Recovered` origins (#1468): none for a clean parse.
     pub(crate) recovered: usize,
@@ -82,9 +80,8 @@ const LITERAL_ALL: usize = 256;
 const LITERAL_SAMPLE: usize = 64;
 
 /// Checks `built` against `files`' trees. Panics on a difference.
-pub(crate) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
+pub(super) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
     let store = &built.store;
-    let bridge = &built.bridge;
     let mut stats = Stats {
         files: files.len(),
         owners: store.owners.len(),
@@ -92,78 +89,64 @@ pub(crate) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
     };
     assert_eq!(store.files.len(), files.len(), "one header per file");
 
-    // Every rowan node has exactly one written origin. A node is counted
-    // with its input file: two files may hold clones of one tree, whose
-    // nodes compare equal.
-    let mut seen: HashSet<(usize, SyntaxNode)> = HashSet::new();
-    let mut expected = 0usize;
-    let mut owner_nodes = 0usize;
-    for parsed in files {
-        let mut trees = vec![parsed.root.clone()];
-        trees.extend(
-            parsed
-                .examples
-                .first()
-                .and_then(|example| example.test.parent()),
-        );
-        for tree in trees {
-            for node in tree.descendants() {
-                expected += 1;
-                owner_nodes += usize::from(is_owner_node(&node));
+    // Walk the input independently in preorder. Each owner consumes its
+    // own sequence of origins, resuming its parent's sequence on exit.
+    // Clones of one tree in different files are checked separately.
+    let mut next_owner = 0;
+    let mut counts = vec![0; store.owners.len()];
+    for (file, parsed) in files.iter().enumerate() {
+        let mut header = store.files[file].origins.iter();
+        let fence = parsed
+            .examples
+            .first()
+            .and_then(|example| example.test.parent());
+        for tree in std::iter::once(parsed.root.clone()).chain(fence) {
+            let mut owners = Vec::new();
+            let mut order = 0;
+            for event in tree.preorder() {
+                let node = match event {
+                    WalkEvent::Enter(node) => node,
+                    WalkEvent::Leave(node) => {
+                        if is_owner_node(&node) {
+                            owners.pop().expect("an open owner");
+                        }
+                        continue;
+                    }
+                };
+                if is_owner_node(&node) {
+                    assert_eq!(built.roots[next_owner], node);
+                    assert_eq!(store.owners[next_owner].key.file as usize, file);
+                    owners.push(next_owner);
+                    next_owner += 1;
+                }
+                let origin = if let Some(&owner) = owners.last() {
+                    let index = counts[owner];
+                    counts[owner] += 1;
+                    &store.owners[owner].origins[index]
+                } else {
+                    header.next().expect("a header origin")
+                };
+                assert!(origin.written, "{node:?}: written origins first");
+                assert_eq!(origin.source_order, order);
+                assert_eq!(origin.span, node.span());
+                assert_eq!(origin.form, form_of(&node));
+                assert_eq!(
+                    origin.written_node_count as usize,
+                    node.descendants().count()
+                );
+                order += 1;
+                stats.nodes += 1;
             }
         }
+        assert!(header.next().is_none(), "one origin per header node");
     }
-    // `at` names the table: `("file", 0)` or `("owner", 3)`.
-    let mut check =
-        |node: &SyntaxNode, origin: &super::origin::Origin, file: usize, at: (&str, usize)| {
-            let (table, index) = at;
-            let at = format_args!("{table} {index}");
-            assert!(origin.written, "{at}: a node's origin is written");
-            assert_eq!(origin.span, node.span(), "{at}: span");
-            assert_eq!(origin.form, form_of(node), "{at}: form");
-            assert_eq!(
-                origin.written_node_count as usize,
-                node.descendants().count(),
-                "{at}: written node count of {:?}",
-                node.kind()
-            );
-            assert!(
-                seen.insert((file, node.clone())),
-                "{at}: node {node:?} has one origin"
-            );
-        };
-    for (index, header) in store.files.iter().enumerate() {
-        let nodes = &bridge.files[index];
-        assert_eq!(nodes.len(), header.origins.len(), "file {index}: bridge");
-        for (origin, node) in header.origins.iter().zip(nodes) {
-            check(node, origin, index, ("file", index));
-        }
-    }
-    for (index, body) in store.owners.iter().enumerate() {
-        let nodes = &bridge.owners[index];
-        let written = body
-            .origins
-            .iter()
-            .take_while(|origin| origin.written)
-            .count();
-        assert_eq!(nodes.len(), written, "owner {index}: written origins first");
-        assert!(
-            body.origins[written..].iter().all(|origin| !origin.written),
-            "owner {index}: synthetic origins last"
-        );
+    assert_eq!(next_owner, store.owners.len(), "one body per owner");
+    assert_eq!(next_owner, built.roots.len(), "one root per owner");
+    for (body, written) in store.owners.iter().zip(counts) {
+        assert!(body.origins[written..].iter().all(|origin| !origin.written));
         stats.synthetic += body.origins.len() - written;
         stats.terms += body.terms.len();
-        for (origin, node) in body.origins.iter().zip(nodes) {
-            check(node, origin, body.key.file as usize, ("owner", index));
-        }
     }
-    stats.nodes = seen.len();
-    assert_eq!(seen.len(), expected, "every rowan node has an origin");
-    assert_eq!(
-        store.owners.len(),
-        owner_nodes,
-        "each owner node opens one owner"
-    );
     let mut keys = HashSet::new();
     for (index, body) in store.owners.iter().enumerate() {
         assert!(
@@ -212,33 +195,23 @@ pub(crate) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
 }
 
 /// The site index of `owner` against the preorder answer and `node_at`'s
-/// literal scan, and the bridge both ways.
+/// literal scan. Compare preorder positions to distinguish equal spans.
 fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
     let store = &built.store;
-    let bridge = &built.bridge;
     let body = &store.owners[owner.index()];
-    let root = bridge
-        .node_of_site(Site {
-            owner,
-            origin: body.at,
-        })
-        .expect("an owner's own origin is written");
+    let root = &built.roots[owner.index()];
+    let start = body.origin(body.at).source_order;
     // `descendants().find` answers with the first node in preorder of a
     // span: the outermost.
-    let mut first: HashMap<Span, SyntaxNode> = HashMap::new();
-    let mut spans: Vec<Span> = Vec::new();
-    for node in root.descendants() {
-        let span = node.span();
-        if let Some(outer) = first.get(&span) {
-            if outer != &node {
-                stats.equal_spans += 1;
-            }
-            continue;
+    let mut first: HashMap<Span, u32> = HashMap::new();
+    for (offset, node) in root.descendants().enumerate() {
+        if let std::collections::hash_map::Entry::Vacant(entry) = first.entry(node.span()) {
+            entry.insert(start + offset as u32);
+        } else {
+            stats.equal_spans += 1;
         }
-        first.insert(span, node);
-        spans.push(span);
     }
-    let mut queries = spans.clone();
+    let mut queries: Vec<_> = first.keys().copied().collect();
     // Every span the index holds, a nested owner's included.
     queries.extend(body.sites.entries().map(|(span, ..)| span));
     for token in root
@@ -264,12 +237,15 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
         let found = body
             .sites
             .at(at)
-            .and_then(|site| bridge.node_of_site(site).cloned());
+            .map(|site| store.origin(site).source_order);
         let expected = first.get(span).cloned();
         assert_eq!(found, expected, "owner {}: site at {span:?}", owner.0);
         if index % literal_every == 0 {
             // `Typer::node_at`'s own code.
-            let literal = root.descendants().find(|node| node.span() == *span);
+            let literal = root
+                .descendants()
+                .position(|node| node.span() == *span)
+                .map(|offset| start + offset as u32);
             assert_eq!(found, literal, "owner {}: node_at at {span:?}", owner.0);
             stats.literal += 1;
         }
@@ -291,29 +267,15 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
     for site in &body.term_sites {
         made_at[site.index()] = true;
     }
-    // The bridge both ways, for every written origin, and the use each
-    // node lowered to: its own origin's, or one it stands around, a
-    // wrapper's or a recovered node's.
-    for (index, origin) in body.origins.iter().enumerate() {
-        let site = Site {
-            owner,
-            origin: OriginId(index as u32),
-        };
-        let Some(node) = bridge.node_of_site(site) else {
-            assert!(
-                !origin.written,
-                "owner {}: a written origin has a node",
-                owner.0
-            );
-            continue;
-        };
-        assert_eq!(
-            bridge.site_of(store, owner, node),
-            Some(site),
-            "owner {}: bridge back from {node:?}",
-            owner.0
-        );
-        let Some(used) = bridge.use_of(store, owner, node) else {
+    // Check written uses directly, including wrappers and recovery.
+    for (index, origin) in body
+        .origins
+        .iter()
+        .enumerate()
+        .filter(|(_, origin)| origin.written)
+    {
+        let id = OriginId(index as u32);
+        let Some(used) = body.use_at(id) else {
             // A node a term was made at lowered to a use, but the owner's
             // own node and a clause that makes several terms (`for f
             // without key`).
@@ -321,7 +283,7 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
                 !made_at[index]
                     || index == body.at.index()
                     || origin.form == super::origin::WrittenForm::PackFor,
-                "owner {}: {node:?} made a term and records no use",
+                "owner {}: origin {index} made a term and records no use",
                 owner.0
             );
             continue;
@@ -329,14 +291,14 @@ fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
         stats.uses += 1;
         assert!(
             used.term.index() < body.terms.len(),
-            "owner {}: use of {node:?}",
+            "owner {}: use of origin {index}",
             owner.0
         );
         let at = body.origin(used.at);
         let recovered = at.form == super::origin::WrittenForm::Recovered && at.span == origin.span;
         assert!(
-            used.at == site.origin || origin.wrapped == Some(used.at) || recovered,
-            "owner {}: {node:?} lowered to a use at {:?}",
+            used.at == id || origin.wrapped == Some(used.at) || recovered,
+            "owner {}: origin {index} lowered to a use at {:?}",
             owner.0,
             at.form
         );

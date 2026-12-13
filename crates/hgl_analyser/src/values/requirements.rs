@@ -4906,7 +4906,7 @@ pub(super) fn independent_source_bodies(program: &Program) -> IndependentSourceB
                     .map(|(position, (body, selecting))| {
                         let body = body.as_ref()?;
                         let owner = module.declarations[position].typing_owner();
-                        let sites = &program.typing_tree().store.owner(owner).sites;
+                        let sites = &program.body_tree.owner(owner).sites;
                         let mut unsettled: HashSet<_> = selecting
                             .iter()
                             .filter(|call| call.result.is_some())

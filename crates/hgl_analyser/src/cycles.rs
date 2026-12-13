@@ -568,7 +568,7 @@ fn named_constants(
     let module = &program.modules[index];
     // SDOC-6: a helper declared in an example owns its references even
     // when the example overlaps the containing declaration's comment.
-    let store = &program.typing_tree().store;
+    let store = &program.body_tree;
     let positions: HashMap<_, _> = module
         .declarations
         .iter()

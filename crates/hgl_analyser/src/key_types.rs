@@ -639,7 +639,7 @@ pub(crate) fn instance_key_types(
 ) {
     let unit = &program.modules[declaration.0];
     let declared = &unit.declarations[declaration.1];
-    let body = program.typing_tree().store.owner(declared.typing_owner());
+    let body = program.body_tree.owner(declared.typing_owner());
     let in_body = |key: TermKey| body.parents.root(key.term()) == Some(Slot::Body);
     let mut rejected: Vec<Location> = Vec::new();
 

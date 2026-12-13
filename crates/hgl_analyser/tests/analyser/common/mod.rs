@@ -14,8 +14,88 @@ use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes
 use hgl_analyser::{Detail, ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
 use hgl_lexer::{lex, literal};
+use hgl_parser::documentation::parse_examples;
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::{SourceMap, Span};
+
+/// Parse one input as the driver does, leaving source attachment to the caller.
+pub fn parse_file(
+    sources: &mut SourceMap,
+    name: &str,
+    text: &str,
+    diagnostics: &mut Diagnostics,
+) -> ParsedFile {
+    let file = sources.add(name, text).expect("a source file");
+    let tokens = lex(sources, file, diagnostics);
+    literal::validate_literals(sources, file, &tokens, diagnostics);
+    let tree = parse(
+        sources,
+        file,
+        &tokens,
+        Entry::SourceFile,
+        Limits::default(),
+        diagnostics,
+    );
+    ParsedFile::new(file, tree.syntax())
+}
+
+/// Include the mandatory Core module (UNIT-11) and keep front-end reports in order.
+pub fn with_core(
+    sources: &mut SourceMap,
+    text: &str,
+    diagnostics: &mut Diagnostics,
+) -> Vec<ParsedFile> {
+    [("m.hgl", text)]
+        .iter()
+        .chain(&hgl_analyser::CORE_FILES)
+        .map(|(name, text)| {
+            let input = parse_file(sources, name, text, diagnostics);
+            let source = sources.file(input.file).clone();
+            input.with_source(source)
+        })
+        .collect()
+}
+
+/// Parse a complete source file with runnable examples (SDOC-9).
+pub fn clean_file(name: &str, text: &str) -> Option<ParsedFile> {
+    clean(name, text, Entry::SourceFile)
+}
+
+/// Parses `text` as `entry`, with its runnable documentation examples
+/// (SDOC-9), or `None` when lexing or parsing reports anything.
+fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {
+    let mut sources = SourceMap::new();
+    let file = sources.add(name, text).expect("a source file");
+    let mut diagnostics = Diagnostics::new();
+    let tokens = lex(&sources, file, &mut diagnostics);
+    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
+    let tree = parse(
+        &sources,
+        file,
+        &tokens,
+        entry,
+        Limits::default(),
+        &mut diagnostics,
+    );
+    let parsed_root = tree.syntax();
+    let limits = Limits::default();
+    let examples = parse_examples(&sources, file, &parsed_root, limits, &mut diagnostics);
+    let mut parsed = ParsedFile::new(file, parsed_root).with_source(sources.file(file).clone());
+    parsed.examples = examples;
+    diagnostics.is_empty().then_some(parsed)
+}
+
+/// A fenced block as a clean parse: a file, a run of declarations, or a
+/// run of statements as a function's body, whichever parses cleanly
+/// first. Files are not read this way.
+pub fn clean_parse(name: &str, text: &str) -> Option<ParsedFile> {
+    clean(name, text, Entry::SourceFile)
+        .or_else(|| clean(name, text, Entry::Declarations))
+        .or_else(|| {
+            let wrapped = format!("module sample\nfn sample() {{\n{text}}}\n");
+            clean(name, &wrapped, Entry::SourceFile)
+        })
+}
 
 /// One diagnostic, reduced to what tests compare.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,21 +206,10 @@ pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>
         &hgl_analyser::CORE_FILES
     };
     for (name, text) in files.iter().chain(supplied) {
-        let file = sources.add(*name, *text).unwrap();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-        let tree = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        parsed.push(ParsedFile {
-            omit: omit(name, text),
-            ..ParsedFile::new(file, tree.syntax()).with_source(sources.file(file).clone())
-        });
+        let mut input = parse_file(&mut sources, name, text, &mut diagnostics);
+        input.omit = omit(name, text);
+        let source = sources.file(input.file).clone();
+        parsed.push(input.with_source(source));
     }
     let front_end_errors = diagnostics.len();
 

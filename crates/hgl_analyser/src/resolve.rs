@@ -22,10 +22,8 @@
 //! It reads the body store (`crate::body`, #1254): each owner's
 //! descriptor and roots, its core terms in written order, and the origins
 //! of those terms where a rule depends on how a name was written. It
-//! publishes what it finds twice: by location ([`Module::uses`],
-//! [`Module::decisions`]) for the passes that read the parser's trees
-//! still, and by term (`Module::bindings`, `Module::decided`) for
-//! those that read the store.
+//! publishes names and decisions in resolution order for output. Readers
+//! look up bindings and decisions by owner and term (UNIT-10, GEN-14).
 
 use std::collections::{HashMap, HashSet};
 

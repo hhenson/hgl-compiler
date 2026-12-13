@@ -225,19 +225,19 @@ impl Program {
     /// TIME-8: HIR crossing the public boundary carries locations only.
     /// Recover the occurrence from the owner's site index before lookup.
     pub(crate) fn store_binding(&self, at: Location) -> Option<&Location> {
-        let store = &self.body_tree.as_ref()?.store;
+        let store = &self.body_tree;
         store.owners.iter().find_map(|body| self.local_at(body, at))
     }
 
     /// UNIT-10: ask the resolver for the local at an exact HIR use.
     fn local_binding(&self, owner: OwnerId, at: Location) -> Option<&Location> {
-        self.local_at(self.typing_tree().store.owner(owner), at)
+        self.local_at(self.body_tree.owner(owner), at)
     }
 
     /// Equal-span wrappers can have no use. The index of a containing
     /// test can also return a site in one of its helper declarations.
     fn local_at(&self, body: &crate::body::OwnerBody, at: Location) -> Option<&Location> {
-        let store = &self.typing_tree().store;
+        let store = &self.body_tree;
         if store.files[body.key.file as usize].file != at.file {
             return None;
         }
@@ -2504,7 +2504,7 @@ pub(crate) fn demands(
             // and the slot of each written argument are known. A const read
             // anywhere in it is followed there, as a deferred candidate's
             // is, and is an input only where that instance reads it.
-            let store = &program.typing_tree().store;
+            let store = &program.body_tree;
             for call in forwarding {
                 let Some(root) = store.owner(owner).sites.at(call) else {
                     continue;

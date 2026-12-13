@@ -39,7 +39,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
-use crate::body::{BodyStore, Built, OwnerId, Site as WrittenSite, Term, Use, WrittenForm, walk};
+use crate::body::{BodyStore, OwnerId, Site as WrittenSite, Term, Use, WrittenForm, walk};
 use crate::hir::{self, Local, LocalId, ValueCategory};
 use crate::program::{
     Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, Role,
@@ -186,13 +186,6 @@ fn required<T>(entry: Option<T>) -> T {
     entry.expect("a typing read must have its written body, owner and site")
 }
 
-impl Program {
-    /// The one store and bridge shared by all typing reads of this program.
-    pub(crate) fn typing_tree(&self) -> &Rc<Built> {
-        required(self.body_tree.as_ref())
-    }
-}
-
 impl Declaration {
     /// The owner of an actual declaration. A cold query supplies its own root.
     /// The source owner assigned during declaration collection.
@@ -206,11 +199,11 @@ pub(crate) fn check(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
 ) -> crate::store_keys::KeyUses {
-    let tree = Rc::clone(program.typing_tree());
+    let tree = program.body_tree.clone();
     program.instance_sites = program
         .modules
         .iter()
-        .map(|module| InstanceSites::new(module, &tree.store))
+        .map(|module| InstanceSites::new(module, &tree))
         .collect();
     // The signature of what has none: a test, a run statement, a
     // constant.
@@ -427,7 +420,7 @@ pub(crate) fn check(
             .iter()
             .zip(&module.instantiation_owners)
         {
-            let body = tree.store.owner(owner);
+            let body = tree.owner(owner);
             let at = Location::new(module.files[*file_index].file, body.origin(body.at).span);
             let stand_in = stand_in(&tree, "instantiate", at, *file_index, owner, false);
             let mut header = Typer::bare(program, module, &stand_in, &empty, found, diagnostics);
@@ -623,7 +616,7 @@ pub(crate) fn reread_instance_body(
 ) -> Option<(hir::Body, Vec<Location>)> {
     let owner = &program.modules[module];
     let declared = &owner.declarations[declaration];
-    let store = &program.typing_tree().store;
+    let store = &program.body_tree;
     let reading = Signature {
         generics: match &owner.details[declaration] {
             Detail::Callable(declared) => candidates::in_instance(declared, map).generics,
@@ -772,9 +765,9 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-/// Attaches the owner's handle for typing families still reading it.
+/// A temporary declaration covers the full span of its owner.
 fn stand_in(
-    tree: &Built,
+    tree: &BodyStore,
     name: &str,
     at: Location,
     file: usize,
@@ -785,7 +778,7 @@ fn stand_in(
         name,
         at,
         file,
-        &tree.bridge.handle(owner),
+        tree.owner(owner).span(),
         Some(owner),
         test_only,
     )
@@ -829,7 +822,7 @@ pub(crate) fn pack_key_branches(store: &BodyStore, owner: OwnerId) -> Vec<Writte
 /// each is read under its own owner, and `Typer::node_at` finds a
 /// statement's written nodes in that statement's syntax (#1469). The
 /// statements still share one block: one reader, one flow.
-fn store_stand_ins(tree: &Built, module: &Module) -> Vec<Declaration> {
+fn store_stand_ins(tree: &BodyStore, module: &Module) -> Vec<Declaration> {
     module
         .store
         .iter()
@@ -999,7 +992,7 @@ impl<'a> Typer<'a> {
         diagnostics: &'a mut Diagnostics,
     ) -> Typer<'a> {
         let declaration = env.declaration;
-        let rereads = allowance(env.tree().store.origin(env.read_root()).written_node_count);
+        let rereads = allowance(env.tree().origin(env.read_root()).written_node_count);
         Typer {
             env: Rc::new(env),
             results: Results::new(selecting, diagnostics),
@@ -1046,7 +1039,7 @@ impl<'a> Typer<'a> {
         let at = self.env.program.written_of(owner, used)?.at;
         let resolved = self.resolve_deferred_in_type(at, written);
         self.results
-            .record_written(self.env.tree().store.annotation_key(owner, used), &resolved);
+            .record_written(self.env.tree().annotation_key(owner, used), &resolved);
         Some(Cow::Owned(resolved))
     }
 
@@ -1102,7 +1095,7 @@ impl<'a> Typer<'a> {
     /// The outermost written occurrence at exactly this location inside the current read.
     fn site_at(&self, at: Location) -> Option<WrittenSite> {
         let root = self.env.read_root();
-        let found = self.env.tree().store.site_at(root, at);
+        let found = self.env.tree().site_at(root, at);
         #[cfg(test)]
         NODE_AT_CHECKS.with_borrow_mut(|checks| {
             if let Some(checks) = checks {
@@ -1289,7 +1282,7 @@ impl<'a> Typer<'a> {
             spent: self.spent,
             at: self.construct,
         };
-        let origin = self.env.tree().store.origin(site);
+        let origin = self.env.tree().origin(site);
         self.rereads = allowance(origin.written_node_count);
         self.spent = false;
         self.construct = Location::new(self.env.file, origin.span);

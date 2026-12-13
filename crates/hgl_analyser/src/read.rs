@@ -63,11 +63,9 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
     // TYPE-7: an enum's members, each with its number, are read first:
     // a constant written in a type may name one, `Tagged<Mode(1)>`.
     crate::declared::number_enums(program, diagnostics);
-    // The store, shared: `Rc::clone` keeps it while the program changes.
-    let Some(tree) = program.body_tree.clone() else {
-        return;
-    };
-    let store = &tree.store;
+    // Clone the Arc to keep the store while the program changes.
+    let tree = program.body_tree.clone();
+    let store = &tree;
     // A generic argument is read for the parameter it is given to, so
     // declared struct and callable kinds are settled first (GEN-13/14).
     let kinds = declaration_kinds(program, store);
@@ -493,12 +491,7 @@ pub(crate) fn bare_struct_generic_defaults(
         return None;
     }
     let owner = declared.owner?;
-    let body = program
-        .body_tree
-        .as_ref()?
-        .store
-        .owners
-        .get(owner.index())?;
+    let body = program.body_tree.owners.get(owner.index())?;
     let forms = generic_forms(body);
     if forms.is_empty() {
         return None;

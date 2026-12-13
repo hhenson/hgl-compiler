@@ -209,6 +209,11 @@ pub(crate) struct OwnerBody {
 }
 
 impl OwnerBody {
+    /// The entire declaration, statement or test, including its nested owners.
+    pub(crate) fn span(&self) -> Span {
+        self.origin(self.at).span
+    }
+
     /// The origin `id`.
     pub(crate) fn origin(&self, id: OriginId) -> &Origin {
         &self.origins[id.index()]
