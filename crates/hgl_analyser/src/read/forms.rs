@@ -13,7 +13,7 @@ use crate::types::{
 };
 use crate::{codes, error};
 
-use super::{Around, Holds, Position, Reader, binder_has, binder_tokens, is_const, is_type_form};
+use super::{Around, Holds, Position, Reader, binder_has, binder_tokens, is_const, type_position};
 
 impl Reader<'_> {
     /// Reads a type that stands in no other type, once.
@@ -131,7 +131,7 @@ impl Reader<'_> {
         let body = self.body();
         super::type_parts(body, used)
             .into_iter()
-            .filter(|part| is_type_form(walk::form(body, *part)))
+            .filter(|part| type_position(body, *part))
             .collect()
     }
 
@@ -144,7 +144,7 @@ impl Reader<'_> {
             .filter(|part| {
                 let form = walk::form(body, *part);
                 // A token the parser could not place is no size.
-                !is_type_form(form) && form != WrittenForm::Error
+                !type_position(body, *part) && form != WrittenForm::Error
             })
             .collect()
     }

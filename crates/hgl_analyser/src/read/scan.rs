@@ -12,7 +12,7 @@ use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms, parameters};
 use super::{
-    Around, Holds, Id, Position, Reader, binder_tokens, is_const, is_type_form, names_before_colon,
+    Around, Holds, Id, Position, Reader, binder_tokens, is_const, names_before_colon, type_position,
 };
 
 /// The generic arguments written in the list of the application `used`:
@@ -90,7 +90,7 @@ impl Reader<'_> {
                 at: written.site,
             };
             match body.origin(written.site).form {
-                form if is_type_form(form) => {
+                _ if type_position(body, node) => {
                     // A type inside another is read with it, and the
                     // arguments of a constructor with the constructor.
                     let inside = self.inside_type(node);
@@ -136,7 +136,7 @@ impl Reader<'_> {
                 WrittenForm::Instantiation => self.instantiation(node),
                 WrittenForm::ConstraintRelation if super::has_category(body, node.term) => {
                     if let Some(left) = super::first_operand(body, node.term)
-                        && !is_type_form(self.form(left))
+                        && !type_position(self.body(), left)
                         && !(self.form(left) == WrittenForm::Index && self.indexed_pack(left))
                     {
                         self.diagnostics.emit(crate::error(
@@ -163,7 +163,13 @@ impl Reader<'_> {
                     Term::Apply {
                         head: Head::Primitive(Primitive::Type(_)),
                         ..
-                    } => is_type_form(body.origin(body.term_site(parent.term)).form),
+                    } => type_position(
+                        body,
+                        Use {
+                            term: parent.term,
+                            at: body.term_site(parent.term),
+                        },
+                    ),
                     Term::Apply {
                         head:
                             Head::Primitive(Primitive::Specialize | Primitive::Instantiate)
@@ -549,7 +555,7 @@ impl Reader<'_> {
 
     /// Constraint operands share a parser form for type and value names.
     fn constraint_type(&self, operand: Use) -> bool {
-        (is_type_form(self.form(operand)) || self.indexed_pack(operand))
+        (type_position(self.body(), operand) || self.indexed_pack(operand))
             && !self.names_a_generic_value(operand)
             && !self.names_a_constant(operand)
             && !self.names_an_option(operand)
@@ -583,7 +589,7 @@ impl Reader<'_> {
         // A constant of a module is a value there too (UNIT-13: "A
         // constant is read by its name wherever an ordinary value is").
         let value =
-            |operand: Use| !is_type_form(self.form(operand)) || self.names_a_constant(operand);
+            |operand: Use| !type_position(self.body(), operand) || self.names_a_constant(operand);
         let compared = self.holds(node) == Holds::Relation
             && self.parent_use(node).is_some_and(|relation| {
                 self.relation_has(relation, |token| {
@@ -713,7 +719,7 @@ impl Reader<'_> {
         compares
             && !others.is_empty()
             && others.iter().all(|other| {
-                !is_type_form(self.form(*other))
+                !type_position(self.body(), *other)
                     || self.names_a_generic_value(*other)
                     || self.names_an_option(*other)
                     || self.names_a_constant(*other)
@@ -874,7 +880,7 @@ impl Reader<'_> {
         list.entries
             .iter()
             .copied()
-            .find(|entry| is_type_form(self.form(*entry)))
+            .find(|entry| type_position(self.body(), *entry))
             .map_or(Type::Unknown, |inner| self.type_(inner, position))
     }
 }

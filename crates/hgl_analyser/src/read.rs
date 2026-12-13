@@ -356,12 +356,71 @@ impl<'a> Reader<'a> {
 
 // ---- Reading the core ----
 
+/// TYPE-1 to TYPE-3, GEN-3: the enclosing slot or edge says whether
+/// this is a type. FN-17 callable signatures and FN-19 packs have their
+/// own readers. TYPE-10 treats unbounded as an extent.
+#[track_caller]
+pub(crate) fn type_position(body: &OwnerBody, used: Use) -> bool {
+    use crate::body::terms::ReadMode;
+    use walk::{Edge, Holder};
+    let used = own(body, used);
+    let holder = body.parents.holder(walk::outer_term(body, used.term));
+    let position = match holder {
+        Some((Holder::Root(slot), _)) => matches!(
+            slot,
+            Slot::GenericType(_)
+                | Slot::ConfigType(_)
+                | Slot::ParamType(_)
+                | Slot::Result
+                | Slot::Base(_)
+                | Slot::MemberType(_)
+                | Slot::PropertyDomain(_)
+                | Slot::Type
+        ),
+        Some((Holder::Term { parent, edge }, _)) => match edge {
+            Edge::Annotation | Edge::ParamAnnotation(_) | Edge::Result => true,
+            Edge::Input(i) => {
+                matches!(body.term(parent.term), Term::Apply{ inputs, .. } if inputs[i].mode == ReadMode::Type)
+            }
+            _ => false,
+        },
+        None => false,
+    };
+    let answer = position
+        && body.term_site(used.term) == used.at
+        && match body.term(used.term) {
+            Term::Ref(_) => true,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(constructor)),
+                ..
+            } => !matches!(
+                constructor,
+                TypeConstructor::Function(_) | TypeConstructor::Pack
+            ),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                ..
+            } => true,
+            _ => false,
+        };
+    debug_assert_eq!(
+        answer,
+        is_type_form(walk::form(body, used)),
+        "{:?} {:?} {:?} {:?}",
+        walk::form(body, used),
+        holder,
+        body.term(used.term),
+        body.origin(used.at).span
+    );
+    answer
+}
+
 /// True for a written form that is a type, as this reader reads one: a
 /// function type and a pack are read where they stand, `unbounded` as
 /// a size. The written-type rules (TYPE-1 to TYPE-3, GEN-3, GEN-17)
 /// judge the form: a name or an index written in a type position is a
 /// type, and the same term written as an expression is a value.
-pub(crate) fn is_type_form(form: WrittenForm) -> bool {
+fn is_type_form(form: WrittenForm) -> bool {
     matches!(
         form,
         WrittenForm::ScalarType
@@ -421,12 +480,12 @@ pub(crate) fn type_parts(body: &OwnerBody, used: Use) -> Vec<Use> {
 pub(crate) fn type_input(body: &OwnerBody, used: Use) -> Option<Use> {
     type_parts(body, used)
         .into_iter()
-        .find(|part| is_type_form(walk::form(body, *part)))
+        .find(|part| type_position(body, *part))
 }
 
 /// `used`, where it is written and is a type.
 pub(crate) fn written_type(body: &OwnerBody, used: Option<Use>) -> Option<Use> {
-    used.filter(|used| !missing(body, *used) && is_type_form(walk::form(body, *used)))
+    used.filter(|used| !missing(body, *used) && type_position(body, *used))
 }
 
 /// The written type of a constant's declaration: of its type and its

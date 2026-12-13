@@ -696,7 +696,7 @@ impl Reader<'_> {
                 .into_iter()
                 .flatten()
                 .filter(|part| !missing(body, *part))
-                .find(|part| !super::is_type_form(walk::form(body, *part)));
+                .find(|part| !super::type_position(body, *part));
             let null_default = written.is_some_and(|written| is_null(body, written));
             let empty_default = written.is_some_and(|written| is_empty_collection(body, written));
             fields.push(Field {
@@ -827,7 +827,7 @@ impl Reader<'_> {
                 && super::has_category(body, written.term)
         }) {
             if let Some(left) = super::first_operand(body, relation.term)
-                && (super::is_type_form(walk::form(body, left))
+                && (super::type_position(body, left)
                     || walk::form(body, left) == WrittenForm::Index && self.indexed_pack(left))
             {
                 self.outermost(left);

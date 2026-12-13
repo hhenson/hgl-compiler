@@ -13,7 +13,7 @@ use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms};
 use super::scan::{GenericList, generic_list};
-use super::{Holds, Id, Position, Reader, default_of, is_type_form, written_type};
+use super::{Holds, Id, Position, Reader, default_of, type_position, written_type};
 
 /// `1 argument`, `2 arguments`.
 fn arguments(count: u64) -> String {
@@ -874,7 +874,7 @@ impl Reader<'_> {
             } else if kind == WrittenForm::Hole {
                 // GEN-8: `_` in an `instantiate` keeps a parameter open.
                 arguments.push(Argument::Type(Type::Unknown));
-            } else if !is_type_form(kind) && !self.indexed_pack(argument) {
+            } else if !type_position(self.body(), argument) && !self.indexed_pack(argument) {
                 // An expression is a value (GEN-14).
                 if let Some((name, _)) = type_slot {
                     self.value_in_type_slot(argument, &target_name, name);
