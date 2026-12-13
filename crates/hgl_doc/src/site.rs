@@ -10,7 +10,9 @@ use hgl_diagnostics::Location;
 use serde::Serialize;
 
 use crate::markdown::{Markup, Renderers, escaped, render, render_heading};
-use crate::model::{Declaration, Documentation, Interface, Model, Module, Section, Source};
+use crate::model::{
+    Declaration, Documentation, ErrorCode, Interface, Model, Module, Section, Source,
+};
 use crate::{LinkContext, links, signatures};
 
 /// The browser builds and notices from the exact npm releases in
@@ -308,7 +310,7 @@ impl<'a> Site<'a> {
                 .or_default()
                 .push(declaration);
         }
-        if !kinds.is_empty() || !contributions.is_empty() {
+        if !kinds.is_empty() || !module.error_codes.is_empty() || !contributions.is_empty() {
             output
                 .html
                 .push_str("<nav class=\"contents\" aria-label=\"Module contents\">\n");
@@ -318,6 +320,20 @@ impl<'a> Site<'a> {
                 writeln!(output.html, "<li>{}<ul>", escaped(kind)).unwrap();
                 for declaration in declarations {
                     self.contents_entry(&mut output, declaration, page_name, declaration.name);
+                }
+                output.html.push_str("</ul></li>\n");
+            }
+            if !module.error_codes.is_empty() {
+                output.html.push_str("<li>Error codes<ul>\n");
+                for entry in &module.error_codes {
+                    let anchor = error_code_anchor(entry.code);
+                    writeln!(
+                        output.html,
+                        "<li><a href=\"#{}\">{}</a></li>",
+                        escaped(&anchor),
+                        escaped(entry.code),
+                    )
+                    .unwrap();
                 }
                 output.html.push_str("</ul></li>\n");
             }
@@ -341,6 +357,12 @@ impl<'a> Site<'a> {
             output.heading(2, kind);
             for declaration in declarations {
                 self.declaration(&mut output, declaration, page_name, 3);
+            }
+        }
+        if !module.error_codes.is_empty() {
+            output.heading(2, "Error codes");
+            for entry in &module.error_codes {
+                self.error_code(&mut output, entry, page_name);
             }
         }
         if !contributions.is_empty() {
@@ -386,6 +408,23 @@ impl<'a> Site<'a> {
         signatures::render(&declaration.signature, |name| {
             self.link(&declaration.source, page, name)
         })
+    }
+
+    fn error_code(&self, output: &mut Markup, entry: &ErrorCode<'_>, page: &str) {
+        let anchor = error_code_anchor(entry.code);
+        writeln!(output.html, "<article id=\"{}\">", escaped(&anchor)).unwrap();
+        writeln!(output.html, "<h3><code>{}</code></h3>", escaped(entry.code)).unwrap();
+        writeln!(
+            output.html,
+            "<p class=\"source\">{}:{}</p>",
+            escaped(&entry.source.file),
+            entry.source.line,
+        )
+        .unwrap();
+        if let Some(comment) = &entry.documentation {
+            self.documentation(output, comment, &entry.source, page, 3, None);
+        }
+        output.html.push_str("</article>\n");
     }
 
     fn declaration(
@@ -531,6 +570,20 @@ impl<'a> Site<'a> {
             }
         }
     }
+}
+
+/// Encodes a module error code into a unique, safe HTML fragment id
+/// distinct from declaration anchors (`decl-`).
+fn error_code_anchor(code: &str) -> String {
+    let mut anchor = String::from("error-");
+    for byte in code.bytes() {
+        if matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_') {
+            anchor.push(char::from(byte));
+        } else {
+            write!(anchor, "~{byte:02x}").unwrap();
+        }
+    }
+    anchor
 }
 
 fn group(kind: &str) -> &'static str {

@@ -756,3 +756,124 @@ fn test_local_declarations_are_not_part_of_an_operators_public_interface() {
         ]
     );
 }
+
+/// ERR-16, SDOC-1 and SDOC-9: a module's error codes are published by default
+/// with their source part, attached comments and runnable examples.
+#[test]
+fn error_codes_preserve_comments_parts_and_examples() {
+    let root = scratch("documentation-error-codes");
+    write(
+        &root,
+        "orders.hgl",
+        r#"module examples.orders
+
+export const fn whole_lots(quantity: i64) -> result<i64, error> {
+    if quantity % 100 != 0 {
+        return err(error(message: "quantity must be whole lots", code: "order.lot"))
+    }
+    return ok(quantity // 100)
+}
+"#,
+    );
+    write(
+        &root,
+        "codes.hgl",
+        r#"module examples.orders part codes
+
+errors {
+    /** The quantity is not a whole number of lots.
+
+    Notes:
+        Raised by `whole_lots`.
+    Examples:
+        ~~~hgl
+        assert is_err(whole_lots(250))
+        ~~~
+    */
+    "order.lot",
+    "order.refused",
+}
+"#,
+    );
+    write(&root, "plain.hgl", "module examples.plain\n");
+    write(
+        &root,
+        "app.hgl",
+        r#"application examples.app
+
+errors {
+    /** Application refusal. */
+    "app.failed",
+}
+
+fn entry() -> i64 => 1
+
+run entry()
+"#,
+    );
+
+    let root_arg = argument(&root);
+    let model: Value = serde_json::from_slice(&document(&[&root_arg])).unwrap();
+
+    let orders = module(&model, "examples.orders");
+    let codes = orders["errorCodes"].as_array().unwrap();
+    assert_eq!(codes.len(), 2);
+    assert_eq!(codes[0]["code"], "order.lot");
+    assert_eq!(
+        codes[0]["source"],
+        json!({
+            "module": "examples.orders",
+            "part": "codes",
+            "file": "codes.hgl",
+            "line": 13,
+            "column": 5
+        })
+    );
+    assert_eq!(
+        codes[0]["documentation"]["summary"],
+        "The quantity is not a whole number of lots."
+    );
+    assert_eq!(
+        codes[0]["documentation"]["sections"],
+        json!([
+            {"heading": "Notes:", "recognized": true, "text": "Raised by `whole_lots`.", "entries": []},
+            {"heading": "Examples:", "recognized": true, "text": "~~~hgl\nassert is_err(whole_lots(250))\n~~~", "entries": []}
+        ])
+    );
+    assert_eq!(
+        codes[0]["documentation"]["examples"],
+        json!([{"code": "assert is_err(whole_lots(250))\n", "position": 1, "runnable": true}])
+    );
+    assert_eq!(codes[1]["code"], "order.refused");
+    assert_eq!(codes[1]["source"]["line"], 14);
+    assert!(codes[1]["documentation"].is_null());
+
+    // Modules without an `errors` block omit `errorCodes` (schemaVersion 1).
+    let plain = module(&model, "examples.plain");
+    assert!(plain.get("errorCodes").is_none());
+
+    // UNIT-14, ERR-16: an application publishes its error codes too.
+    let app = module(&model, "examples.app");
+    let app_codes = app["errorCodes"].as_array().unwrap();
+    assert_eq!(app_codes.len(), 1);
+    assert_eq!(app_codes[0]["code"], "app.failed");
+    assert_eq!(
+        app_codes[0]["documentation"]["summary"],
+        "Application refusal."
+    );
+
+    // SDOC-9: a runnable example on an error code is listed and selectable.
+    let listed = hgl(&[
+        "test",
+        &root_arg,
+        "--test",
+        "examples.orders::[error order.lot]#example-1",
+    ]);
+    assert_eq!(listed.status.code(), Some(2), "{}", text(&listed.stderr));
+    assert!(
+        text(&listed.stdout)
+            .contains("not run  executable  examples.orders::[error order.lot]#example-1\n"),
+        "{}",
+        text(&listed.stdout)
+    );
+}

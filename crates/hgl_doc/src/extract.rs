@@ -10,7 +10,7 @@ use hgl_diagnostics::Location;
 use hgl_source::{FileId, SourceMap};
 
 use crate::model::{
-    Bounds, Declaration, Generic, Interface, Model, Module, Parameter, Part, ResultType,
+    Bounds, Declaration, ErrorCode, Generic, Interface, Model, Module, Parameter, Part, ResultType,
     SCHEMA_VERSION, Source,
 };
 use crate::view::{self, ItemDocumentation, SignaturePart, WrittenParameter};
@@ -96,6 +96,19 @@ pub(crate) fn build<'a>(
                     }
                 }
                 declarations.sort_by_key(|(position, _)| *position);
+                let mut code_comments = view::error_codes(data);
+                let error_codes = data
+                    .error_codes
+                    .iter()
+                    .map(|entry| {
+                        let part = &data.files[entry.file];
+                        ErrorCode {
+                            code: &entry.code,
+                            source: reader.source(&data.path, part, entry.at),
+                            documentation: code_comments.remove(&entry.at).map(Into::into),
+                        }
+                    })
+                    .collect();
                 Module {
                     name: &data.path,
                     application: data.application,
@@ -104,6 +117,7 @@ pub(crate) fn build<'a>(
                         .iter()
                         .map(|part| reader.part(&data.path, part))
                         .collect(),
+                    error_codes,
                     declarations: declarations.into_iter().map(|(_, item)| item).collect(),
                 }
             })

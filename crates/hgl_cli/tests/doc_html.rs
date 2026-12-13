@@ -1109,3 +1109,79 @@ fn documentation_navigation_associates_external_candidates_and_signature_types()
     assert!(types.contains("= <a href=\"#decl-secret\">secret</a>"));
     internal_link_targets_exist(&private, &snapshot(&private));
 }
+
+/// ERR-16, SDOC-1 and SDOC-8: HTML pages publish a module's error codes with
+/// contents links, safe anchors and resolved code-span links, including on
+/// modules that declare only error codes.
+#[test]
+fn documentation_site_publishes_module_error_codes() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("orders.hgl"),
+        r#"module guide.orders
+
+errors {
+    /** Rejected by `whole_lots`.
+
+    Notes:
+        Pass a multiple of 100.
+    */
+    "order.lot",
+    "order.refused",
+    /** A code with spaces and punctuation. */
+    "order/lot A",
+}
+
+export const fn whole_lots(quantity: i64) -> result<i64, error> {
+    if quantity % 100 != 0 {
+        return err(error(message: "quantity must be whole lots", code: "order.lot"))
+    }
+    return ok(quantity // 100)
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join("only_codes.hgl"),
+        r#"module guide.only_codes
+
+errors {
+    /** Standalone code. */
+    "only.code",
+}
+"#,
+    )
+    .unwrap();
+    fs::write(source.join("plain.hgl"), "module guide.plain\n").unwrap();
+
+    let site = write_site(root.path(), &source, &[]);
+    let files = snapshot(&site);
+
+    let orders = fs::read_to_string(site.join("modules/mod-guide.orders.html")).unwrap();
+    assert!(orders.contains("<li>Error codes<ul>"));
+    assert!(orders.contains("<h2>Error codes</h2>"));
+    assert!(orders.contains("href=\"#error-order.lot\">order.lot</a>"));
+    assert!(orders.contains("<article id=\"error-order.lot\">"));
+    assert!(orders.contains("<h3><code>order.lot</code></h3>"));
+    // SDOC-8: code span inside an error code's comment links to `whole_lots`.
+    assert!(orders.contains("<a href=\"#decl-whole_lots\"><code>whole_lots</code></a>"));
+    // SDOC-7: headings inside the error code's comment stay below `<h3>`.
+    assert!(orders.contains("<h4>Notes</h4>"));
+    // Undocumented code still appears.
+    assert!(orders.contains("<article id=\"error-order.refused\">"));
+    // Special characters encode into a safe, injective anchor id.
+    assert!(orders.contains("<article id=\"error-order~2flot~20~41\">"));
+    assert!(orders.contains("href=\"#error-order~2flot~20~41\">order/lot A</a>"));
+
+    let only_codes = fs::read_to_string(site.join("modules/mod-guide.only_codes.html")).unwrap();
+    assert!(only_codes.contains("<nav class=\"contents\""));
+    assert!(only_codes.contains("<h2>Error codes</h2>"));
+    assert!(only_codes.contains("Standalone code."));
+
+    let plain = fs::read_to_string(site.join("modules/mod-guide.plain.html")).unwrap();
+    assert!(!plain.contains("Error codes"));
+
+    internal_link_targets_exist(&site, &files);
+}

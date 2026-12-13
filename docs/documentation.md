@@ -5,8 +5,9 @@ Open `index.html` in that directory. The default directory is
 `hgl-doc`. Use `--format json` for the JSON model below.
 
 The index links to one page per module. Each module page shows its
-parts, their source comments and its declarations grouped by kind, with
-a contents list linking to the declarations. Declarations show their written signatures, file and line,
+parts, their source comments, its declarations grouped by kind, and any
+error codes declared by its `errors` block (ERR-16, SDOC-1), with
+a contents list linking to the declarations and error codes. Declarations show their written signatures, file and line,
 documentation, and parameter and type-parameter tables. The argument and
 configuration tables show modes beside parameter names and pack marks
 beside types. An operator lists its candidates
@@ -77,7 +78,8 @@ The listing identifies an example as `module.path::declaration#example-N`.
 Pass that same name to `--test`, for example `--test 'demo::twice#example-1'`.
 Count HGL fences under the comment's `Examples:` headings from one,
 including `hgl no-run`. A field or member uses `Type.member`; the module
-header uses `[module]`, and a named part's header uses `[part name]`.
+header uses `[module]`, a named part's header uses `[part name]`, and a
+code in an `errors` block uses `[error code]`.
 When several documented declarations have the same label, the second and
 later use `~2`, `~3`, and so on before `#example-N`, in part and source
 order. Ordinary test selectors keep their `module.path::name` spelling.
@@ -91,6 +93,10 @@ The [JSON Schema](documentation.schema.json) specifies the fields of
 - `modules` gives module paths in lexical order. Each module lists
   `parts` in part order, starting with the unnamed part when present.
   A part gives the location and documentation of its module header.
+  When a module declares error codes in an `errors` block (ERR-16),
+  `errorCodes` lists each code in source order with its decoded `code`
+  string, its `source` position and its attached `documentation`
+  (SDOC-1).
 - `declarations` gives declarations in part and source order.
   `canonicalName` is `module.path::name`. A member appends `.member`;
   a module candidate has its operator's canonical name. A declaration

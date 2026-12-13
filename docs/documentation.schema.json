@@ -18,7 +18,18 @@
         "name": { "type": "string" },
         "application": { "type": "boolean" },
         "parts": { "type": "array", "items": { "$ref": "#/$defs/part" } },
+        "errorCodes": { "type": "array", "items": { "$ref": "#/$defs/errorCode" } },
         "declarations": { "type": "array", "items": { "$ref": "#/$defs/declaration" } }
+      }
+    },
+    "errorCode": {
+      "type": "object",
+      "required": ["code", "source", "documentation"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string" },
+        "source": { "$ref": "#/$defs/source" },
+        "documentation": { "$ref": "#/$defs/optionalDocumentation" }
       }
     },
     "part": {
