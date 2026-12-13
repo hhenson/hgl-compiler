@@ -1625,15 +1625,15 @@ impl<'a> DomainContext<'a> {
     }
 
     fn generic_index(&self, node: &SourceUse) -> Option<usize> {
-        if !matches!(node.term(), Term::Ref(_)) {
+        let Binding::Local { at, .. } =
+            node.direct().then(|| self.typer.binding(node)).flatten()?
+        else {
             return None;
-        }
-        let text = node.text().to_string();
-        let name = text.trim();
+        };
         self.public
             .generics
             .iter()
-            .position(|generic| generic.name == name)
+            .position(|generic| generic.at == *at)
     }
 
     fn unresolved_type_at(&self, at: Location) -> Option<usize> {
