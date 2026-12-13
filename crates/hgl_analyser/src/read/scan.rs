@@ -128,7 +128,9 @@ impl Reader<'_> {
                 }
                 WrittenForm::UndecidedConstructor => {
                     // GEN-14: the resolver decided what the node is.
-                    if self.module.decided(self.owner, node) == Some(true) {
+                    if matches!(body.term(node.term), Term::Apply { .. })
+                        || self.module.decided(self.owner, node) == Some(true)
+                    {
                         self.constructor(node);
                     }
                 }

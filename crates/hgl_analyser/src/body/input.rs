@@ -18,6 +18,8 @@ pub struct ParsedFile {
     /// The root of its syntax tree, as `hgl_parser::parse` gives it for a
     /// whole file.
     pub root: SyntaxNode,
+    /// GEN-14 comparison trees retained across rollback.
+    pub(super) comparisons: hgl_parser::Comparisons,
     /// The compiler supplied this file outside the caller's source roots (TST-14).
     pub compiler_supplied: bool,
     /// Declarations and imports to leave out, each named by the bytes
@@ -45,10 +47,11 @@ pub struct ParsedFile {
 
 impl ParsedFile {
     /// A file with nothing left out.
-    pub fn new(file: FileId, root: SyntaxNode) -> ParsedFile {
+    pub fn new(file: FileId, parse: &hgl_parser::Parse) -> ParsedFile {
         ParsedFile {
             file,
-            root,
+            root: parse.syntax(),
+            comparisons: parse.comparisons.clone(),
             compiler_supplied: false,
             omit: Vec::new(),
             examples: Vec::new(),

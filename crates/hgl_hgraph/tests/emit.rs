@@ -132,7 +132,7 @@ fn read_program<'a>(
             Limits::default(),
             &mut diagnostics,
         );
-        parsed.push(ParsedFile::new(file, tree.syntax()).with_source(sources.file(file).clone()));
+        parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
     let program = analyse(&parsed, &mut diagnostics);
     (sources, program, diagnostics)

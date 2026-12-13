@@ -206,11 +206,13 @@ fn a_sized_candidate_outranks_an_unsized_one_in_either_order() {
             let checked = module(&format!(
                 "{operator}\n{first}\n{second}
 const fn three(a: list<i64, 3>) -> i64 => pick(a)
+const fn written() -> i64 => pick([1, 2, 3])
 const fn two(a: list<i64, 2>) -> i64 => pick(a)
 const fn growing(a: list<i64>) -> i64 => pick(a)"
             ));
             assert!(checked.findings.is_empty(), "{}", checked.report);
             assert_eq!(selected(&checked, "three"), [three], "{first}");
+            assert_eq!(selected(&checked, "written"), [three], "{first}");
             assert_eq!(selected(&checked, "two"), [two], "{first}");
             assert_eq!(selected(&checked, "growing"), [growing], "{first}");
         }

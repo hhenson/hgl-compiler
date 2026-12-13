@@ -51,7 +51,7 @@ pub(crate) struct Stats {
     pub(crate) owners: usize,
     /// Rowan nodes, each with its one written origin.
     pub(crate) nodes: usize,
-    /// Synthetic origins: missing, recovered and unread comparisons.
+    /// Synthetic origins for missing or recovered syntax.
     pub(crate) synthetic: usize,
     /// Core terms.
     pub(crate) terms: usize,
@@ -143,8 +143,25 @@ pub(super) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
     assert_eq!(next_owner, store.owners.len(), "one body per owner");
     assert_eq!(next_owner, built.roots.len(), "one root per owner");
     for (body, written) in store.owners.iter().zip(counts) {
-        assert!(body.origins[written..].iter().all(|origin| !origin.written));
-        stats.synthetic += body.origins.len() - written;
+        assert_eq!(body.primary, written);
+        let mut alternate = HashSet::new();
+        for (term, order) in &body.comparisons {
+            let root = body.origin(order.ids().next().unwrap());
+            assert_eq!(root.span, body.origin(body.term_site(*term)).span);
+            assert_eq!(root.written_node_count as usize, order.ids().count());
+            for at in order.ids() {
+                assert!(body.origin(at).written);
+                alternate.insert(at);
+            }
+        }
+        for (index, origin) in body.origins.iter().enumerate().skip(written) {
+            if origin.written {
+                assert!(alternate.contains(&OriginId(index as u32)));
+                stats.nodes += 1;
+            } else {
+                stats.synthetic += 1;
+            }
+        }
         stats.terms += body.terms.len();
     }
     let mut keys = HashSet::new();

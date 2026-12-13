@@ -2,6 +2,7 @@
 
 mod common;
 
+mod aggregate_candidates;
 mod any_and_laws;
 mod default_callbacks;
 mod dependent_packs;

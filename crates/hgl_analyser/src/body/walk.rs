@@ -328,7 +328,7 @@ pub(crate) fn subtree_tokens(body: &OwnerBody, used: Use) -> Vec<&TokenSite> {
     let at = own(body, used).at;
     let span = body.origin(at).span;
     let mut tokens: Vec<&TokenSite> = Vec::new();
-    for origin in &body.origins[at.index()..] {
+    for (_, origin) in body.written_subtree(at) {
         if !origin.written || origin.span.start < span.start || origin.span.end > span.end {
             break;
         }
@@ -369,8 +369,9 @@ pub(crate) fn written_within(
 ) -> impl Iterator<Item = &super::origin::Origin> {
     let at = own(body, used).at;
     let span = body.origin(at).span;
-    body.origins[at.index() + 1..]
-        .iter()
+    body.written_subtree(at)
+        .skip(1)
+        .map(|(_, origin)| origin)
         .take_while(move |origin| {
             origin.written && origin.span.start >= span.start && origin.span.end <= span.end
         })

@@ -1616,13 +1616,28 @@ impl<'a> Typer<'a> {
     /// widenings. Nullable widening includes `delta<V>` to `delta<V?>`
     /// (TYPE-16). Literal precision is settled before admission.
     fn argument_widening(&self, argument: &Given, expected: &Type, widening: bool) -> Option<bool> {
-        // GEN-5: when both lists admit a sequence with a written extent,
-        // the fixed form takes that extent exactly. The growing form widens it.
-        if argument.by_place
-            && let Some(Type::List { size, .. }) = not_null(Some(expected))
-            && matches!(argument.value.kind, ExprKind::Sequence(_))
-        {
-            return Some(size.is_none());
+        if !whole(expected) {
+            return None;
+        }
+        let nullable_delta = match expected {
+            Type::Delta(of) => match of.as_ref() {
+                Type::Nullable(_) => true,
+                Type::Atomic(inner) => matches!(inner.as_ref(), Type::Nullable(_)),
+                _ => false,
+            },
+            _ => false,
+        };
+        if argument.by_place {
+            // GEN-5l (R5): admission has already checked the entries in
+            // each candidate's reading (EXPR-8, EXPR-9). Only the outer
+            // value can widen here. Both list extents are exact until R6.
+            return matches!(
+                argument.value.kind,
+                ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Pairs(_)
+            )
+            .then_some(
+                matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any)) || nullable_delta,
+            );
         }
         let floated = Type::Scalar(Scalar::F64);
         let actual = if widening
@@ -1634,7 +1649,7 @@ impl<'a> Typer<'a> {
         } else {
             argument.ty()
         };
-        if argument.by_place || !whole(actual) || !whole(expected) {
+        if !whole(actual) {
             return None;
         }
         // GEN-5, TYPE-10: a fixed-size list at an unsized `list<T>` is an
@@ -1646,16 +1661,7 @@ impl<'a> Typer<'a> {
         (matches!(expected, Type::Scalar(Scalar::Any))
             || matches!(expected, Type::Nullable(inner)
                 if !matches!(actual, Type::Nullable(_)) && self.admits(inner, actual))
-            || matches!(
-                expected,
-                Type::Delta(of)
-                    if (matches!(of.as_ref(), Type::Nullable(_))
-                        || matches!(
-                            of.as_ref(),
-                            Type::Atomic(inner) if matches!(inner.as_ref(), Type::Nullable(_))
-                        ))
-                        && self.admits(expected, actual)
-            )
+            || nullable_delta && self.admits(expected, actual)
             || self.widens(actual, expected))
         .then_some(true)
     }

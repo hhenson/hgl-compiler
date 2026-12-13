@@ -438,7 +438,7 @@ mod tests {
             &mut diagnostics,
         );
         let program = analyse(
-            &[ParsedFile::new(file, parsed.syntax()).with_source(sources.file(file).clone())],
+            &[ParsedFile::new(file, &parsed).with_source(sources.file(file).clone())],
             &mut diagnostics,
         );
         assert!(

@@ -121,6 +121,37 @@ fn a_context_is_guarded_typed_and_read_only() {
     );
 }
 
+/// IDX-5: "An `error`'s fields are read-only (GEN-20)." GEN-20's table:
+/// "a field of an `error`" rejects as EXPR-3 and FN-16 have it
+/// (`binding.immutable`), whether the error is held in a `var` or inside
+/// a collection (#1566).
+#[test]
+fn an_errors_fields_are_read_only() {
+    let checked = module(concat!(
+        "const fn rename_error(failure: error) -> str {\n",
+        "    var held = failure\n",
+        "    held.message = \"renamed\"\n",
+        "    return held.message\n",
+        "}\n",
+        "const fn clear_code(failures: list<error>) -> str? {\n",
+        "    var held = failures\n",
+        "    held[0].code = null\n",
+        "    return held[0].code\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:5 name/binding.immutable GEN-20",
+            "m.hgl:9:5 name/binding.immutable GEN-20",
+        ]
+    );
+    assert_eq!(
+        checked.findings[0].message,
+        "this is a property of an `error`, and a property is read and not assigned"
+    );
+}
+
 /// TYPE-13: "Result and error envelopes are ordinary atomic values;
 /// their tag/refinement rules govern payload access. Silence,
 /// invalidity, null absence, and an error outcome are distinct." Each

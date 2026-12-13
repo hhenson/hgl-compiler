@@ -33,7 +33,7 @@ pub fn parse_file(
         Limits::default(),
         diagnostics,
     );
-    ParsedFile::new(file, tree.syntax())
+    ParsedFile::new(file, &tree)
 }
 
 /// Include the mandatory Core module (UNIT-11) and keep front-end reports in order.
@@ -77,7 +77,7 @@ fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {
     let parsed_root = tree.syntax();
     let limits = Limits::default();
     let examples = parse_examples(&sources, file, &parsed_root, limits, &mut diagnostics);
-    let mut parsed = ParsedFile::new(file, parsed_root).with_source(sources.file(file).clone());
+    let mut parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
     parsed.examples = examples;
     diagnostics.is_empty().then_some(parsed)
 }
