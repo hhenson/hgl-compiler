@@ -321,6 +321,76 @@ fn ambiguous(items: dict<i64, str>) -> i64 => select(count, items)
     );
 }
 
+/// GEN-5m, FN-17: both receivers can select an implementation of typed.
+/// Only one gives value the element type the list supplies. GEN-17
+/// orders the reflected inputs by declaration even for reversed arguments.
+#[test]
+fn exact_reflected_callback_input_beats_nullable_in_either_order() {
+    use hgl_analyser::hir::{ExprKind, Stmt};
+
+    let plain = r#"impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 1"#;
+    let nullable = r#"impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>, list<strip_null(Ps[k]), 2>} }
+        && !each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 2"#;
+    for (first, second) in [(plain, nullable), (nullable, plain)] {
+        let source = format!(
+            r#"module m
+operator typed<O, T>(flag: bool, value: T) -> O
+impl const fn typed(flag: bool, value: i64?) -> i64 => 500
+impl const fn typed(flag: bool, value: i64) -> i64 => value
+operator visit<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+{first}
+{second}
+fn named(items: list<i64, 2>) -> i64 => visit(typed<i64>, value: items, flag: true)
+fn positional(items: list<i64, 2>) -> i64 => visit(typed<i64>, true, items)
+fn written(items: list<i64, 2>) -> i64 => visit(typed<i64, i64?>, true, items)
+"#,
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        assert!(!checked.rejected, "{}", checked.report);
+        for (name, expected) in [("named", "i64"), ("positional", "i64"), ("written", "i64?")] {
+            let [
+                Stmt::Return {
+                    value: Some(value), ..
+                },
+            ] = common::body(&checked, name).statements.as_slice()
+            else {
+                panic!("{name} returns a value");
+            };
+            let ExprKind::Call { callee, .. } = &value.kind else {
+                panic!("{name} returns a call");
+            };
+            let inputs = callee
+                .type_packs()
+                .iter()
+                .find(|pack| pack.reflected.is_some())
+                .expect("Ps");
+            assert_eq!(inputs.types[1].to_string(), expected, "{name}");
+        }
+    }
+}
+
+/// GEN-5m: these receivers infer different types directly from the
+/// dictionary. Neither widens the type its reading supplies.
+#[test]
+fn distinct_exact_reflected_readings_stay_ambiguous() {
+    rejects(
+        r#"module m
+operator typed<O, T>(value: T) -> O
+impl const fn typed(value: i64?) -> i64 => 500
+impl const fn typed(value: i64) -> i64 => value
+operator visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] == dict<Ps[k], i64?> } => 1
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] == dict<i64, Ps[k]> } => 2
+fn members(items: dict<i64, i64?>) -> i64 => visit(typed<i64>, items)
+"#,
+        "operator/operator.ambiguous",
+    );
+}
+
 #[test]
 fn written_operator_arguments_complete_inputs_without_breaking_ties() {
     // FN-17 and GEN-5: complete T from the declared alternatives. One

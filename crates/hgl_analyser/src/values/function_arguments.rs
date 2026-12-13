@@ -1687,6 +1687,9 @@ pub(super) struct CallbackInputs<'a> {
     pub(super) excluded: &'a [&'a str],
     /// Positive memberships or equalities that constrain supplied argument types.
     pub(super) evidence: Option<&'a CallbackEvidence>,
+    /// GEN-5m: an enclosing candidate trial keeps the selected input
+    /// types before callback selection can widen them.
+    pub(super) inferred: Option<&'a std::cell::Cell<Vec<Option<Type>>>>,
     /// Known parts of the callback result required by other static arguments.
     pub(super) result_shapes: &'a [Type],
     /// Other static arguments already known to the receiver (GEN-18).
@@ -2144,6 +2147,10 @@ fn reflected_arguments<'a>(
             )
         },
     )?;
+    if let Some(inferred) = inputs.inferred {
+        // Keep the written order, including gaps where a reading binds nothing.
+        inferred.set(readings.iter().map(|reading| reading.ty.clone()).collect());
+    }
     let (given, projected) = reflected_operands(
         public,
         template,

@@ -1589,6 +1589,7 @@ impl<'a> Typer<'a> {
                 .then(|| match substitute_within(public_type?, &map) {
                     Type::Function(template) => Some(Box::new(DependentCallback {
                         template: *template,
+                        inferred: Vec::new(),
                         supplied: dependent_positions.clone(),
                         excluded: excluded.iter().map(|name| (*name).to_string()).collect(),
                         call: None,
@@ -1645,6 +1646,7 @@ impl<'a> Typer<'a> {
                             supplied: Some(&supplied),
                             excluded: &excluded,
                             evidence: evidence.as_ref(),
+                            inferred: None,
                             result_shapes: &result_shapes,
                             law_inputs: &law_inputs,
                         }

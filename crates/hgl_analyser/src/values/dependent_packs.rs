@@ -3,6 +3,7 @@
 use crate::body::TokenSite;
 use crate::values::SourceUse;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Location};
 
@@ -259,6 +260,18 @@ pub(super) struct OperatorPacks {
     pub(super) packs: Vec<TypePackArgument>,
     /// Each supplied callback's own typed pack, by written argument position.
     pub(super) callbacks: Vec<(usize, TypePackArgument)>,
+    /// The inputs supplied to the dependent callback before widening (GEN-5m).
+    pub(super) inferred: Option<Box<InferredInputs>>,
+}
+
+/// The argument types that selected this trial's callback (GEN-5m, GEN-17).
+pub(super) struct InferredInputs {
+    /// The receiving callback parameter.
+    pub(super) slot: usize,
+    /// The generic pack reflecting that callback's suffix.
+    pub(super) pack: usize,
+    /// Only arguments whose selected reading supplies an input type.
+    pub(super) supplied: HashMap<PackKey, Type>,
 }
 
 /// A mismatch of an operator's public dependent call.
@@ -284,6 +297,7 @@ pub(super) fn operator_packs(
     let mut result = OperatorPacks {
         packs: Vec::new(),
         callbacks: Vec::new(),
+        inferred: None,
     };
     for (index, parameter) in signature.parameters.iter().enumerate() {
         let Type::Function(template) = &parameter.ty else {
@@ -332,6 +346,24 @@ pub(super) fn operator_packs(
                     fault,
                 }
             })?;
+            // GEN-5m: As is in written order, Ps in callback order. Use
+            // the keys assigned by bind, including for positional arguments.
+            if let Some(reading) = &given[callback].dependent_callback
+                && let Some(pack) = &template.named_pack
+                && let Some(pack) = signature.generics.iter().position(|p| p.at == pack.at)
+            {
+                let supplied = bound
+                    .captured
+                    .iter()
+                    .zip(&reading.inferred)
+                    .filter_map(|((key, _), ty)| Some((key.clone(), ty.clone()?)))
+                    .collect();
+                result.inferred = Some(Box::new(InferredInputs {
+                    slot: index,
+                    pack,
+                    supplied,
+                }));
+            }
             reflected = bound.reflected;
             if let Some(pack) = bound.own_named {
                 result.callbacks.push((callback, pack));
@@ -499,6 +531,7 @@ impl Typer<'_> {
                     supplied: for_this.is_some().then_some(&arguments),
                     excluded: &excluded,
                     evidence: evidence.as_ref().filter(|_| for_this.is_some()),
+                    inferred: None,
                     result_shapes: &result_shapes,
                     law_inputs: &law_inputs,
                 },
