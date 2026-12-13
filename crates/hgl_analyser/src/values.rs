@@ -39,7 +39,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
-use crate::body::{BodyStore, OwnerId, Site as WrittenSite, Term, Use, WrittenForm, walk};
+use crate::body::{BodyStore, OwnerId, Site as WrittenSite, Term, TermKey, Use, WrittenForm, walk};
 use crate::hir::{self, Local, LocalId, ValueCategory};
 use crate::program::{
     Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, Role,
@@ -271,7 +271,7 @@ pub(crate) fn check(
         let mut callback_phase_bodies = Vec::new();
         let mut generic_field_loops = Vec::new();
         let mut deferred_list_sizes = Vec::new();
-        let mut inferred_key_exprs: HashMap<(usize, usize), Vec<Location>> = HashMap::new();
+        let mut inferred_keys: HashMap<(usize, usize), Vec<TermKey>> = HashMap::new();
         for (position, declaration) in module.declarations.iter().enumerate() {
             {
                 let of_struct;
@@ -315,7 +315,7 @@ pub(crate) fn check(
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
                     } else {
-                        typer.results.inferred_key_exprs = Some(&body_inferred_keys);
+                        typer.results.inferred_keys = Some(&body_inferred_keys);
                     }
                     typer.body()
                 }
@@ -337,7 +337,7 @@ pub(crate) fn check(
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
                     } else {
-                        typer.results.inferred_key_exprs = Some(&body_inferred_keys);
+                        typer.results.inferred_keys = Some(&body_inferred_keys);
                     }
                     if crate::phases::is_source(program, declaration) {
                         typer.source()
@@ -359,7 +359,7 @@ pub(crate) fn check(
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
                     } else {
-                        typer.results.inferred_key_exprs = Some(&body_inferred_keys);
+                        typer.results.inferred_keys = Some(&body_inferred_keys);
                     }
                     let reported = typer.results.diagnostics.len();
                     let (body, pending) = typer.graph();
@@ -405,7 +405,7 @@ pub(crate) fn check(
             }
             let body_keys = body_inferred_keys.into_inner();
             if !body_keys.is_empty() {
-                inferred_key_exprs.insert((index, position), body_keys);
+                inferred_keys.insert((index, position), body_keys);
             }
             let mut calls = selecting.take();
             if let Some(body) = &body {
@@ -478,7 +478,7 @@ pub(crate) fn check(
         let mut defaults = Vec::with_capacity(module.declarations.len());
         selecting.borrow_mut().clear();
         for (position, declaration) in module.declarations.iter().enumerate() {
-            if !module.paired_default_names.is_empty() {
+            if module.has_paired_default_names() {
                 constants::check_default_names(program, module, position, found, diagnostics);
             }
             let read = match module.details.get(position) {
@@ -564,18 +564,18 @@ pub(crate) fn check(
         program.deferred_type_fits.extend(deferred_type_fits);
         program.callback_phase_bodies.extend(callback_phase_bodies);
         program.deferred_list_sizes.extend(deferred_list_sizes);
-        program.inferred_key_exprs.extend(inferred_key_exprs);
+        program.extend_inferred_key_exprs(inferred_keys);
     }
     // GEN-3: a `requires` not told where a call passes on a generic
     // parameter of its own is told where each call gives that one.
     operators::inherit_configuration_defaults(program);
     format_calls::retry_module_patterns(program, diagnostics);
-    (
-        program.const_demands,
-        program.runtime_store_keys,
-        program.generic_store_bodies,
-        program.changing_store_slots,
-    ) = crate::const_inputs::demands(program);
+    let (const_demands, runtime_store_keys, generic_store_bodies, changing_store_slots) =
+        crate::const_inputs::demands(program);
+    program.const_demands = const_demands;
+    program.runtime_store_keys = runtime_store_keys;
+    program.generic_store_bodies = generic_store_bodies;
+    program.changing_store_slots = changing_store_slots;
     let source = requirements::independent_source_bodies(program);
     let mut instance_calls = operator_defaults::check(program, &source, diagnostics);
     let mut store_keys = crate::store_keys::KeyUses::default();

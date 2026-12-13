@@ -161,7 +161,7 @@ impl Program {
     /// key of an operation, or an argument that hands a helper with the
     /// store a key its cycle changes, in the declaration or an instance.
     pub fn store_key_at_execution(&self, key: &Expr) -> bool {
-        self.runtime_store_keys.contains(&key.at)
+        self.is_runtime_store_key(key.at)
     }
 
     /// A key the source checker can fix without evaluating value code.

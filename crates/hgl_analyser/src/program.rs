@@ -9,7 +9,7 @@ use std::sync::Arc;
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
-use crate::body::{OwnerId, ParseHandle, TermKey};
+use crate::body::{OwnerId, ParseHandle, Site, TermKey};
 use crate::declared::names_one_of;
 use crate::hir::{Body, DefaultExpr, Run};
 use crate::types::{
@@ -39,7 +39,7 @@ pub struct Program {
     pub(crate) float_key_storage: std::sync::OnceLock<crate::key_types::FloatStorage>,
     /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
     /// key/element depends on generic parameters or packs (TYPE-1).
-    pub(crate) inferred_key_exprs: HashMap<(usize, usize), Vec<Location>>,
+    pub(crate) inferred_key_exprs: HashMap<(usize, usize), Vec<TermKey>>,
     /// The modules. A module's position here is how other records refer
     /// to it ([`Import::module`], [`OperatorRef::module`]).
     pub modules: Vec<Module>,
@@ -52,7 +52,7 @@ pub struct Program {
     /// Store keys that read a const binding changed in a recursive call:
     /// at an operation, and as an argument that hands a key to a helper
     /// with the store (TIME-8). The run decides them.
-    pub(crate) runtime_store_keys: HashSet<Location>,
+    pub(crate) runtime_store_keys: HashSet<TermKey>,
     /// The `const` slots of a cycle whose store key can differ between its
     /// calls (TIME-8).
     pub(crate) changing_store_slots: crate::const_inputs::ChangingSlots,
@@ -67,11 +67,10 @@ pub struct Program {
     pub(crate) instance_sites: Vec<crate::values::InstanceSites>,
     /// Concrete selected calls already examined for an ordinary const slot.
     pub(crate) selected_const_demands: crate::const_inputs::SelectedDemands,
-    /// FMT-3: original owner and modes of pending HIR format operands.
-    pub(crate) unplanned_module_patterns:
-        std::cell::RefCell<HashMap<Location, (OwnerId, bool, bool)>>,
+    /// FMT-3: modes of pending HIR format operands, keyed by pattern term.
+    pub(crate) unplanned_module_patterns: std::cell::RefCell<HashMap<TermKey, (bool, bool)>>,
     /// Source diagnostics for a branch selected only by a pack key (CTRL-16).
-    pub(crate) pack_branch_reports: HashMap<Location, Vec<Diagnostic>>,
+    pub(crate) pack_branch_reports: HashMap<Site, Vec<Diagnostic>>,
     /// The instances of generic declarations, each made once by its key
     /// ([`Program::make_instance`]). A `RefCell` lets a stage that holds
     /// the program by shared reference add one (interior mutability).
@@ -292,16 +291,17 @@ pub struct Module {
     pub(crate) references: Vec<(OwnerId, Option<crate::body::TermId>)>,
     /// GEN-14 and TYPE-5: saved ordinary-name lookup errors for a contextual
     /// Type argument or braced field. Only the value interpretation emits them.
-    pub(crate) contextual_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
+    pub(crate) contextual_type_reports: HashMap<TermKey, Vec<hgl_diagnostics::Diagnostic>>,
     /// UNIT-7: ordinary type lookup reports when a default’s bare generic argument is a type.
-    pub(crate) default_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
+    pub(crate) default_type_reports: HashMap<TermKey, Vec<hgl_diagnostics::Diagnostic>>,
     /// Type-reading diagnostics for bare names excluded as values by UNIT-7.
     /// Calls to a pair select one reading once its FN-4/FN-17 role is known.
-    pub(crate) paired_default_names: HashMap<Location, PairedDefaultName>,
+    pub(crate) paired_default_names: HashMap<TermKey, PairedDefaultName>,
     /// GEN-8, CTRL-12: ordinary call arguments that must be read with the loop bindings.
-    pub(crate) field_name_arguments: HashSet<Location>,
-    /// Local bindings that hide a callable, mapped to the callable's declaration (UNIT-12).
-    pub(crate) hidden_callables: HashMap<Location, Location>,
+    pub(crate) field_name_arguments: HashSet<TermKey>,
+    /// Local bindings that hide a callable, keyed by binder site and mapped
+    /// to each hidden binding's name span and callable declaration (UNIT-12).
+    pub(crate) hidden_callables: HashMap<Site, Vec<(Span, Location)>>,
     /// What each `name<...>(...)` the parser left undecided was decided
     /// to be (GEN-14).
     pub decisions: Vec<Decision>,
@@ -309,8 +309,8 @@ pub struct Module {
     /// its `Ref` term in the body store: the published form of
     /// [`Module::uses`] that readers key by (#1254).
     pub(crate) bindings: HashMap<TermKey, Binding>,
-    /// Statement loop locations that the resolver classified as GEN-17 pack loops.
-    pub(crate) pack_key_loops: HashSet<Location>,
+    /// Statement loops that the resolver classified as GEN-17 pack loops.
+    pub(crate) pack_key_loops: HashSet<TermKey>,
     /// What each undecided `name<...>(...)` was decided to be (GEN-14),
     /// by the key of its static selection's term: `Some(true)` for the
     /// construction, `Some(false)` for the comparison, `None` for an

@@ -28,7 +28,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_source::FileId;
+use hgl_source::{FileId, Span};
 
 use crate::body::origin::Origin;
 use crate::body::terms::{
@@ -36,8 +36,8 @@ use crate::body::terms::{
     Primitive, Role as InputRole, StaticChoice, TypeConstructor,
 };
 use crate::body::{
-    BodyStore, OwnerBody, OwnerId, OwnerRole, Slot, Term, TermId, TermKey, TokenSite, Use,
-    WrittenForm,
+    BodyStore, OriginId, OwnerBody, OwnerId, OwnerRole, Site, Slot, Term, TermId, TermKey,
+    TokenSite, Use, WrittenForm,
 };
 use crate::hir::{self, Callee, EndpointOperation, ExprKind};
 use crate::program::{
@@ -79,7 +79,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             decided: HashMap::new(),
             contextual_type_reports: HashMap::new(),
             default_type_reports: HashMap::new(),
-            hidden_callables: HashMap::new(),
+            hidden_callables: Vec::new(),
             prelude: Vec::new(),
             decisions: Vec::new(),
         };
@@ -113,7 +113,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
         module.bindings = bindings;
         module.pack_key_loops = pack_key_loops;
         module.decided = decided;
-        module.hidden_callables = hidden_callables;
+        module.hidden_callables = crate::lookup::index_hidden_callables(hidden_callables);
         module.contextual_type_reports = contextual_type_reports;
         module.default_type_reports = default_type_reports;
         for name in prelude {
@@ -155,35 +155,40 @@ pub(crate) fn warn_hidden_callables(
     diagnostics: &mut Diagnostics,
 ) {
     let code = codes::NAME_HIDES_FUNCTION;
-    for module in &program.modules {
-        if module.hidden_callables.is_empty() {
+    for (module_index, module) in program.modules.iter().enumerate() {
+        let Some(mut remaining) = program.hidden_callables_for(module_index) else {
             continue;
-        }
-        let mut remaining = module.hidden_callables.clone();
-        let mut report = |name: &str, at: Location, ty: &Type, suppressed: bool| {
-            if let Some(hidden) = remaining.remove(&at)
-                && matches!(ty, Type::Function(_))
-                && !suppressed
-            {
-                diagnostics.emit(
-                    warning(
-                        Category::Name,
-                        code,
-                        at,
-                        format!("the function-typed binding `{name}` hides a function or operator"),
-                        "UNIT-12",
-                    )
-                    .with_related(hidden, "the hidden declaration is here"),
-                );
-            }
         };
+        let mut report =
+            |owners: &[OwnerId], name: &str, at: Location, ty: &Type, suppressed: bool| {
+                if let Some(hidden) = remaining.take_in(owners, at.span)
+                    && matches!(ty, Type::Function(_))
+                    && !suppressed
+                {
+                    diagnostics.emit(
+                        warning(
+                            Category::Name,
+                            code,
+                            at,
+                            format!(
+                                "the function-typed binding `{name}` hides a function or operator"
+                            ),
+                            "UNIT-12",
+                        )
+                        .with_related(hidden, "the hidden declaration is here"),
+                    );
+                }
+            };
         for (index, declaration) in module.declarations.iter().enumerate() {
-            let suppressed = declaration
-                .owner
-                .is_some_and(|owner| suppresses_warning(store.owner(owner), code));
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let owners = [owner];
+            let suppressed = suppresses_warning(store.owner(owner), code);
             if let Some(Detail::Callable(signature)) = module.details.get(index) {
                 for parameter in &signature.parameters {
                     report(
+                        &owners,
                         &parameter.name,
                         parameter.at,
                         &parameter.ty,
@@ -192,7 +197,7 @@ pub(crate) fn warn_hidden_callables(
                 }
             }
             let mut local =
-                |bound: &hir::Local| report(&bound.name, bound.at, &bound.ty, suppressed);
+                |bound: &hir::Local| report(&owners, &bound.name, bound.at, &bound.ty, suppressed);
             if let Some(Some(body)) = module.bodies.get(index) {
                 visit_body_bindings(body, &mut local);
             }
@@ -206,17 +211,27 @@ pub(crate) fn warn_hidden_callables(
         }
         for (test, body) in module.tests.iter().zip(&module.test_bodies) {
             if let Some(body) = body {
+                let owners = [test.owner];
                 let suppressed = suppresses_warning(store.owner(test.owner), code);
                 visit_body_bindings(body, &mut |bound| {
-                    report(&bound.name, bound.at, &bound.ty, suppressed);
+                    report(&owners, &bound.name, bound.at, &bound.ty, suppressed);
                 });
             }
         }
-        let mut local = |bound: &hir::Local| report(&bound.name, bound.at, &bound.ty, false);
         if let Some(body) = &module.store_body {
-            visit_body_bindings(body, &mut local);
+            let store_owners: Vec<OwnerId> = module
+                .store
+                .iter()
+                .map(|statement| statement.owner)
+                .collect();
+            visit_body_bindings(body, &mut |bound| {
+                report(&store_owners, &bound.name, bound.at, &bound.ty, false);
+            });
         }
-        if let Some(run) = &module.run_body {
+        if let (Some(statement), Some(run)) = (&module.run, &module.run_body) {
+            let owners = [statement.owner];
+            let mut local =
+                |bound: &hir::Local| report(&owners, &bound.name, bound.at, &bound.ty, false);
             run.locals.iter().for_each(&mut local);
             run.call
                 .walk(&mut |expr| visit_anonymous_bindings(expr, &mut local));
@@ -295,13 +310,13 @@ struct Resolver<'a> {
     /// What each resolved reference is bound to, by its `Ref` term.
     bindings: HashMap<TermKey, Binding>,
     /// Statement loops whose domain resolved as the GEN-17 pack form.
-    pack_key_loops: HashSet<Location>,
+    pack_key_loops: HashSet<TermKey>,
     /// What each undecided `<…>` run was decided to be, by its `Select`.
     decided: HashMap<TermKey, Option<bool>>,
     /// Value-only reports wait for the GEN-14 argument kind to be known.
-    contextual_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
-    default_type_reports: HashMap<Location, Vec<hgl_diagnostics::Diagnostic>>,
-    hidden_callables: HashMap<Location, Location>,
+    contextual_type_reports: HashMap<TermKey, Vec<hgl_diagnostics::Diagnostic>>,
+    default_type_reports: HashMap<TermKey, Vec<hgl_diagnostics::Diagnostic>>,
+    hidden_callables: Vec<(Site, Span, Location)>,
     prelude: Vec<PreludeName>,
     decisions: Vec<Decision>,
 }
@@ -372,8 +387,7 @@ enum Named {
 }
 
 /// How lookup treats a name after ordinary scope and prelude checks.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MissingName {
+enum MissingName<'a> {
     /// Record the name and report `name.unknown` when core is present (UNIT-10).
     Unknown,
     /// Defer to the checks of a contextual language form.
@@ -381,7 +395,7 @@ enum MissingName {
     /// Record an unbound pack-view callee and defer to its checks (GEN-10).
     PackView,
     /// Classify this statement loop as a pack loop if the name is absent (GEN-17).
-    PackKeyLoop(Location),
+    PackKeyLoop(TermKey, &'a mut bool),
 }
 
 /// How a reference was written, and where.
@@ -714,7 +728,7 @@ impl Resolver<'_> {
                 } else {
                     LocalKind::Parameter
                 };
-                self.bind(name, kind);
+                self.bind(parameter.at, name, kind);
             }
         }
         for default in law_defaults {
@@ -795,7 +809,7 @@ impl Resolver<'_> {
         // type of `N` finds the `T` written after it.
         for parameter in generics {
             if let Some(name) = binder_name(parameter) {
-                self.bind(name, LocalKind::GenericParameter);
+                self.bind(parameter.at, name, LocalKind::GenericParameter);
             }
         }
         let within = Within {
@@ -1452,7 +1466,7 @@ impl Resolver<'_> {
             _ => LocalKind::Let,
         };
         if let Some(name) = binder.name.as_ref().filter(|name| name.is_identifier()) {
-            self.bind(name, kind);
+            self.bind(binder.at, name, kind);
         }
     }
 
@@ -1469,7 +1483,7 @@ impl Resolver<'_> {
         // TST-17: an integration test injects it "before its other
         // statements"; an application anywhere before its run statement.
         let placed = self.configures && (!self.in_test || leads);
-        let mut names: Vec<&TokenSite> = Vec::new();
+        let mut names: Vec<(OriginId, &TokenSite)> = Vec::new();
         // Each configuration follows the binder of the name it was written
         // after, and is read or not by that name.
         let mut after_run_config = false;
@@ -1487,9 +1501,11 @@ impl Resolver<'_> {
                 .name
                 .as_ref()
                 .is_some_and(|name| &*name.text == RUN_CONFIG);
-            names.extend(binder.name.as_ref());
+            if let Some(name) = binder.name.as_ref() {
+                names.push((binder.at, name));
+            }
         }
-        for name in names {
+        for (origin, name) in names {
             // TIME-8: "`inject` names no other."
             if !INJECTABLES.contains(&&*name.text) {
                 self.diagnostics.emit(
@@ -1507,7 +1523,7 @@ impl Resolver<'_> {
                 );
             }
             // It is bound all the same, so that its uses find it.
-            self.bind(name, LocalKind::Inject);
+            self.bind(origin, name, LocalKind::Inject);
         }
     }
 
@@ -1754,13 +1770,14 @@ impl Resolver<'_> {
         if let Some((callee, name, inputs)) = arg_keys_call(owner, domain, true) {
             // UNIT-10, UNIT-2, GEN-17: only an absent name selects the
             // pack form. Publish that decision for the typing pass.
-            let at = Location::new(self.file_id, owner.origin(owner.term_site(term)).span);
+            let loop_key = self.term_key(term);
+            let mut is_pack_loop = false;
             self.lookup_name(
                 name,
                 Some(self.term_key(callee)),
-                MissingName::PackKeyLoop(at),
+                MissingName::PackKeyLoop(loop_key, &mut is_pack_loop),
             );
-            if self.pack_key_loops.contains(&at) {
+            if is_pack_loop {
                 kind = LocalKind::PackIterationKey;
                 self.pack_key_arguments(inputs, within);
             } else {
@@ -1772,7 +1789,7 @@ impl Resolver<'_> {
         self.frames.push(Frame::default());
         for binder in binders {
             if let Some(name) = &binder.name {
-                self.bind(name, kind);
+                self.bind(binder.at, name, kind);
             }
         }
         self.walk(body, Parent::Other, within);
@@ -1825,8 +1842,10 @@ impl Resolver<'_> {
             self.walk(domain, Parent::Other, within);
         }
         self.frames.push(Frame::default());
-        if let Some(name) = binders.first().and_then(|binder| binder.name.as_ref()) {
-            self.bind(name, kind);
+        if let Some(binder) = binders.first()
+            && let Some(name) = binder.name.as_ref()
+        {
+            self.bind(binder.at, name, kind);
         }
         self.walk(entry, Parent::Other, within);
         self.frames.pop();
@@ -1868,7 +1887,7 @@ impl Resolver<'_> {
             let store = self.store;
             let origin = store.owner(self.owner()).origin(parameter.at);
             if let Some(name) = origin_identifiers(origin).next() {
-                self.bind(name, LocalKind::Parameter);
+                self.bind(parameter.at, name, LocalKind::Parameter);
             }
         }
         self.walk(body, Parent::Other, within);
@@ -1886,8 +1905,10 @@ impl Resolver<'_> {
         self.walk(domain, Parent::QuantifierDomain, within);
         self.field_view_form(domain);
         self.frames.push(Frame::default());
-        if let Some(name) = binders.first().and_then(|binder| binder.name.as_ref()) {
-            self.bind(name, kind);
+        if let Some(binder) = binders.first()
+            && let Some(name) = binder.name.as_ref()
+        {
+            self.bind(binder.at, name, kind);
         }
         self.walk(body, Parent::Other, within);
         self.frames.pop();
@@ -2004,7 +2025,7 @@ impl Resolver<'_> {
     // ---- Binding ----
 
     /// Adds a binding if enclosing lexical scopes leave the name free (UNIT-12).
-    fn bind(&mut self, token: &TokenSite, kind: LocalKind) {
+    fn bind(&mut self, origin: OriginId, token: &TokenSite, kind: LocalKind) {
         let name = &*token.text;
         let at = self.at(token);
         let innermost = self.frames.len().saturating_sub(1);
@@ -2089,7 +2110,11 @@ impl Resolver<'_> {
                 .with_related(test_local.at, "declared in the enclosing test"),
             );
         } else if let Some(hidden) = self.hidden_callable(name) {
-            self.hidden_callables.insert(at, hidden);
+            let site = Site {
+                owner: self.owner(),
+                origin,
+            };
+            self.hidden_callables.push((site, token.span, hidden));
         }
         if let Some(frame) = self.frames.last_mut() {
             frame.bound.insert(name.to_string(), (at, kind));
@@ -2149,21 +2174,20 @@ impl Resolver<'_> {
         {
             return None;
         }
-        let name = node.name_token()?;
+        let _ = node.name_token()?;
         let ambiguous = !arguments && node.parent == Parent::GenericArgument;
         let before = self.diagnostics.len();
         let hidden = std::mem::take(&mut self.hidden);
         let binding = self.name_of(node);
         self.hidden = hidden;
         if ambiguous {
-            let key = self.at(name);
             let reports = self.diagnostics.as_slice()[before..].to_vec();
             self.diagnostics.truncate(before);
             if !reports.is_empty() {
-                self.default_type_reports.insert(key, reports);
+                self.default_type_reports.insert(node.key, reports);
             }
             if let Some(report) = self.default_name_report(first) {
-                self.contextual_type_reports.insert(key, vec![report]);
+                self.contextual_type_reports.insert(node.key, vec![report]);
             }
         }
         Some(binding)
@@ -2182,7 +2206,7 @@ impl Resolver<'_> {
             let reports = self.diagnostics.as_slice()[before..].to_vec();
             self.diagnostics.truncate(before);
             if !reports.is_empty() {
-                self.contextual_type_reports.insert(self.at(name), reports);
+                self.contextual_type_reports.insert(node.key, reports);
             }
             return binding;
         }
@@ -2204,7 +2228,7 @@ impl Resolver<'_> {
                 let reports = self.diagnostics.as_slice()[before..].to_vec();
                 self.diagnostics.truncate(before);
                 if !reports.is_empty() {
-                    self.contextual_type_reports.insert(self.at(name), reports);
+                    self.contextual_type_reports.insert(node.key, reports);
                 }
                 return binding;
             }
@@ -2299,7 +2323,7 @@ impl Resolver<'_> {
         &mut self,
         token: &TokenSite,
         key: Option<TermKey>,
-        missing: MissingName,
+        missing: MissingName<'_>,
     ) -> Option<Binding> {
         let name = &*token.text;
         let at = self.at(token);
@@ -2475,12 +2499,13 @@ impl Resolver<'_> {
             return None;
         }
 
-        if let MissingName::PackKeyLoop(at) = missing {
-            self.pack_key_loops.insert(at);
+        if let MissingName::PackKeyLoop(loop_key, matched) = missing {
+            self.pack_key_loops.insert(loop_key);
+            *matched = true;
             return None;
         }
 
-        if missing == MissingName::Form {
+        if matches!(missing, MissingName::Form) {
             return None;
         }
 
@@ -2496,7 +2521,7 @@ impl Resolver<'_> {
         // (`name.unknown`)." The prelude is core's module (UNIT-11): a
         // program that has none is no whole program, and what its
         // prelude would bind is not known.
-        if self.program.core().is_some() && missing == MissingName::Unknown {
+        if self.program.core().is_some() && matches!(missing, MissingName::Unknown) {
             self.diagnostics.emit(error(
                 Category::Name,
                 codes::NAME_UNKNOWN,

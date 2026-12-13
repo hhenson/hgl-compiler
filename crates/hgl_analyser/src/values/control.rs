@@ -865,7 +865,7 @@ impl<'a> Typer<'a> {
             return self.unread(node);
         };
         // GEN-17: use the resolver's classification of the loop domain.
-        if self.env.module.pack_key_loops.contains(&at) {
+        if self.env.program.is_pack_key_loop(node.owner, node.used) {
             return self.pack_key_loop(node, &ungrouped(sequence));
         }
         let names = node.iteration_names();

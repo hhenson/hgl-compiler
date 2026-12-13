@@ -145,9 +145,7 @@ const INPUT_DEPTH: usize = 64;
 
 /// Read a string for a source check without requiring the target to know it.
 pub(crate) fn known_store_key(program: &Program, expression: &Expr) -> Option<String> {
-    if program.runtime_store_keys.contains(&expression.at)
-        && !program.proven_store_input(expression)
-    {
+    if program.is_runtime_store_key(expression.at) && !program.proven_store_input(expression) {
         return None;
     }
     if let ExprKind::Literal(Value::Str(text)) = &expression.kind {
@@ -390,7 +388,7 @@ impl Program {
                 // recording the route that made it, so withhold the fixed
                 // proof below even when the value must still be read.
                 let runtime_given = given.is_some_and(|given| {
-                    self.runtime_store_keys.contains(&given.value.at)
+                    self.is_runtime_store_key(given.value.at)
                         && !self.proven_store_input(&given.value)
                 });
                 let mut generics: Vec<_> = signature
@@ -2271,7 +2269,7 @@ pub(crate) fn demands(
     program: &Program,
 ) -> (
     Demands,
-    HashSet<Location>,
+    HashSet<TermKey>,
     HashSet<Declaration>,
     ChangingSlots,
 ) {
@@ -2279,9 +2277,9 @@ pub(crate) fn demands(
     let mut dependents: HashMap<Slot, Vec<(Slot, Demand)>> = HashMap::new();
     let mut pending = VecDeque::new();
     let mut candidates: HashMap<Declaration, Vec<Declaration>> = HashMap::new();
-    let mut store_reads: HashMap<Location, Vec<Slot>> = HashMap::new();
+    let mut store_reads: HashMap<TermKey, Vec<Slot>> = HashMap::new();
     // The arguments of calls that hand the store on, and the slots each reads.
-    let mut store_arguments: HashMap<Location, Vec<Slot>> = HashMap::new();
+    let mut store_arguments: HashMap<TermKey, Vec<Slot>> = HashMap::new();
     let mut generic_reads = HashSet::new();
     let mut generic_uses: HashMap<Slot, Vec<Declaration>> = HashMap::new();
     let mut store_calls = StoreCalls::default();
@@ -2340,11 +2338,10 @@ pub(crate) fn demands(
                     }
                     slots_read(value, scope, &slots, |slot| {
                         pending.push_back(((caller, slot), demand));
-                        if demand == Demand::StoreKey {
-                            store_reads
-                                .entry(value.at)
-                                .or_default()
-                                .push((caller, slot));
+                        if demand == Demand::StoreKey
+                            && let Some(key) = program.term_key_at(owner, value.at)
+                        {
+                            store_reads.entry(key).or_default().push((caller, slot));
                         }
                     });
                 }
@@ -2393,12 +2390,11 @@ pub(crate) fn demands(
                             argument_for,
                         );
                         for position in 0..parameters.parameters.len() {
-                            if let Some(argument) = argument_for(position) {
+                            if let Some(argument) = argument_for(position)
+                                && let Some(key) = program.term_key_at(owner, argument.at)
+                            {
                                 slots_read(argument, scope, &slots, |slot| {
-                                    store_arguments
-                                        .entry(argument.at)
-                                        .or_default()
-                                        .push((caller, slot));
+                                    store_arguments.entry(key).or_default().push((caller, slot));
                                 });
                             }
                         }
@@ -2464,12 +2460,11 @@ pub(crate) fn demands(
                     };
                     store_calls.record(program, caller, signature, called, target, argument_for);
                     for argument in arguments {
-                        slots_read(&argument.value, scope, &slots, |slot| {
-                            store_arguments
-                                .entry(argument.value.at)
-                                .or_default()
-                                .push((caller, slot));
-                        });
+                        if let Some(key) = program.term_key_at(owner, argument.value.at) {
+                            slots_read(&argument.value, scope, &slots, |slot| {
+                                store_arguments.entry(key).or_default().push((caller, slot));
+                            });
+                        }
                     }
                 }
                 if let Some(renderer) = formatting::renderer(program, callee)
