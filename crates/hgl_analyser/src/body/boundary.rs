@@ -133,6 +133,17 @@ pub(crate) const CONVERTED: &[&str] = &[
     "obligations.rs",
     "instance.rs",
     "instance_set.rs",
+    // Slice 6: remaining store readers.
+    "values/graph_instance.rs",
+    "const_inputs.rs",
+    "store_keys.rs",
+    "declared.rs",
+    "key_types.rs",
+    "type_values.rs",
+    "cycles.rs",
+    "cycles/callbacks.rs",
+    "error_codes.rs",
+    "layout_queries.rs",
 ];
 
 /// The `WrittenForm::` reads of each converted file's code, counted by
@@ -247,6 +258,17 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("obligations.rs", 0),
     ("instance.rs", 0),
     ("instance_set.rs", 0),
+    // Slice 6: remaining store readers.
+    ("values/graph_instance.rs", 0),
+    ("const_inputs.rs", 0),
+    ("store_keys.rs", 0),
+    ("declared.rs", 2),
+    ("key_types.rs", 0),
+    ("type_values.rs", 0),
+    ("cycles.rs", 1),
+    ("cycles/callbacks.rs", 0),
+    ("error_codes.rs", 0),
+    ("layout_queries.rs", 0),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -777,14 +799,12 @@ fn contains_word(code: &str, word: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// Slice 5 (#1441) leaves only the three instance readers to slice 6.
+    /// Slice 6 (#1442) includes every value reader.
     #[test]
     fn all_lexical_value_readers_are_checked() {
         let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
         for path in outside_builder(root) {
-            if path.starts_with("values/")
-                && path != "values/graph_instance.rs"
-            {
+            if path.starts_with("values/") {
                 assert!(
                     CONVERTED.contains(&path.as_str()),
                     "unchecked reader {path}"

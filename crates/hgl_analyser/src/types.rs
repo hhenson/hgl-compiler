@@ -949,6 +949,8 @@ pub struct WrittenType {
 /// normalizes (TYPE-16/18). Its fields may be resolved only after reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DeltaInput {
+    /// TYPE-16: the application before normalization.
+    pub(crate) key: crate::body::TermKey,
     /// The `delta<T>` application, excluding constructor arguments.
     pub at: Location,
     /// The operand T, before applying `Type::delta`.
@@ -958,6 +960,8 @@ pub(crate) struct DeltaInput {
 /// A `set<E>` or `dict<K, V>` key position written in source (TYPE-1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KeyTypeInput {
+    /// TYPE-1: the operand in its enclosing declaration.
+    pub(crate) key: crate::body::TermKey,
     /// Where the element or key type is written.
     pub at: Location,
     /// The read element or key type.

@@ -199,6 +199,7 @@ impl Bridge {
     }
 
     /// The written occurrence of a node, including one with no term of its own.
+    #[cfg(test)]
     pub(crate) fn locate_site(&self, node: &SyntaxNode) -> Option<Site> {
         let owner = node
             .ancestors()
@@ -210,6 +211,7 @@ impl Bridge {
     }
 
     /// The exact site in this input file. Two files can share a parsed tree (#1469).
+    #[cfg(test)]
     pub(crate) fn site_in_file(
         &self,
         store: &BodyStore,
@@ -255,6 +257,7 @@ impl Bridge {
     /// to a converted one. The owner is the innermost whose own node
     /// holds `node`. `None` for a node of no owner, and for one that is
     /// no term's use ([`Bridge::use_of`]).
+    #[cfg(test)]
     pub(crate) fn locate_node(
         &self,
         store: &BodyStore,
@@ -269,6 +272,7 @@ impl Bridge {
     /// node, or for a node the builder recovered, the node of the use
     /// its `Recovered` gap wraps. `None` for a missing child, which has
     /// no node.
+    #[cfg(test)]
     pub(crate) fn node_of_use(
         &self,
         store: &BodyStore,

@@ -33,8 +33,8 @@
 //! `signatures` (slice 3, #1439), through `walk`, and the type reader
 //! `read` and the early constant reader `constant` (slice 4, #1440).
 //! Shared typing infrastructure uses origins for ordinary fuel and the
-//! index for HIR source lookups (slice 5, #1441). Remaining readers meet
-//! it through the bridge. `boundary` checks the converted files. Debug
+//! index for HIR source lookups (slice 5, #1441). Instances project lexical
+//! facts by owner and term (slice 6, #1442). `boundary` checks the converted files. Debug
 //! builds verify the store against the parser's tree on every analysis.
 //! `dump` prints the store for goldens.
 

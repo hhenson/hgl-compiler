@@ -862,6 +862,7 @@ impl Reader<'_> {
         // TYPE-16/18: retain the same operand evidence as a written
         // delta type before normalizing the constructor's result type.
         self.delta_inputs.push(DeltaInput {
+            key: crate::body::TermKey::new(self.owner, node.term),
             at: self.at(span),
             payload: shape.clone(),
         });

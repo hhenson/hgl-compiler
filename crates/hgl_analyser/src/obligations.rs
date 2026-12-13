@@ -185,7 +185,10 @@ impl Program {
             at,
             need: Need::Always,
         };
-        if !uses.contains(&obligation) {
+        if !uses
+            .iter()
+            .any(|old| old.origin == obligation.origin && old.entry == entry)
+        {
             uses.push(obligation);
             deferred.read.remove(&declaration);
         }

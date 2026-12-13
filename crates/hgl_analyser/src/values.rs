@@ -607,7 +607,7 @@ pub(crate) fn check(
 }
 
 /// Non-generic body written types whose deferred `type(...)` arguments
-/// resolved during body typing, with their full published locations.
+/// resolved during body typing, by owner and term.
 type ResolvedWritten = Vec<(crate::body::TermKey, Type)>;
 
 /// Check the lexical body with the concrete types of an instance

@@ -63,8 +63,6 @@ pub struct Program {
     /// The fixed store inputs of the callable instance currently checked.
     pub(crate) store_input_contexts:
         std::cell::RefCell<Vec<crate::const_inputs::StoreInputContext>>,
-    /// Lexical parameter provenance shared by source and target store checks.
-    pub(crate) store_input_bindings: std::sync::OnceLock<HashMap<(FileId, u32), Location>>,
     /// Bodies that read a generic value to fix a run-store key.
     pub(crate) generic_store_bodies: HashSet<(usize, usize)>,
     /// Lexical lookup ranges reused across concrete checks of one body.
@@ -346,7 +344,7 @@ pub struct Module {
     /// after struct fields have resolved.
     pub(crate) key_type_inputs: Vec<KeyTypeInput>,
     /// Written generic struct applications checked for unstable keys (TYPE-1).
-    pub(crate) struct_applications: Vec<WrittenType>,
+    pub(crate) struct_applications: Vec<(crate::body::TermKey, WrittenType)>,
     /// `instantiate` requests checked for unstable keys (TYPE-1).
     pub(crate) instantiation_checks: Vec<InstantiationCheck>,
     /// Concrete callable and operator-candidate instances requested by

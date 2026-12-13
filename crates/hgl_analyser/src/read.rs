@@ -297,7 +297,7 @@ struct Reader<'a> {
     /// Written `set<E>` and `dict<K, V>` key positions (TYPE-1).
     key_type_inputs: Vec<KeyTypeInput>,
     /// Written generic struct applications checked for unstable keys (TYPE-1).
-    struct_applications: Vec<WrittenType>,
+    struct_applications: Vec<(crate::body::TermKey, WrittenType)>,
     /// `instantiate` requests checked for unstable keys (TYPE-1).
     instantiation_checks: Vec<InstantiationCheck>,
     /// Which function and exclusions each dependent pack names (FN-8).
@@ -426,7 +426,7 @@ pub(crate) fn type_input(body: &OwnerBody, used: Use) -> Option<Use> {
 }
 
 /// `used`, where it is written and is a type.
-fn written_type(body: &OwnerBody, used: Option<Use>) -> Option<Use> {
+pub(crate) fn written_type(body: &OwnerBody, used: Option<Use>) -> Option<Use> {
     used.filter(|used| !missing(body, *used) && is_type_form(walk::form(body, *used)))
 }
 
