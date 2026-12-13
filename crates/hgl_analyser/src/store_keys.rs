@@ -197,7 +197,14 @@ impl Program {
             return None;
         }
         let unit = &self.modules[module];
-        if !store_operation(&unit.declarations[declaration].name) {
+        let declared = &unit.declarations[declaration];
+        // CAP-6, CRUN-8: Core's recorder writes through a private function.
+        // Only operators can be deferred, so deferred_key needs no such case.
+        let private_put = declared.name == "_store_put"
+            && declared.kind == crate::DeclarationKind::NativeFunction(crate::Role::Value)
+            && !declared.exported
+            && !declared.test_only;
+        if !private_put && !store_operation(&declared.name) {
             return None;
         }
         let crate::types::Detail::Callable(signature) = unit.details.get(declaration)? else {
@@ -262,7 +269,7 @@ fn key_use(
         return None;
     };
     let key = program.store_key_argument(callee, arguments)?;
-    // `V`: the candidate's one generic parameter, as the call gives it.
+    // `V`: the operation's one generic parameter, as the call gives it.
     let ty = match callee {
         Callee::Function { generics, .. } | Callee::Candidate { generics, .. } => {
             match generics.first()? {
