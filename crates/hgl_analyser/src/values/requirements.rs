@@ -750,10 +750,7 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         value_types: &[(usize, Type)],
     ) -> bool {
-        if let Some(report) =
-            forwarded_type_mismatch(self.env.program, callee, at, generics, value_types)
-        {
-            self.results.diagnostics.emit(report);
+        if !self.check_forwarded_slots(at, callee, (generics, &[]), value_types) {
             return true;
         }
         // GEN-16: a `requires` that names no operator requirement begins
@@ -793,16 +790,6 @@ impl<'a> Typer<'a> {
         let function =
             program.modules[callee.0].declarations[callee.1].kind != DeclarationKind::Struct;
         match held {
-            Some(true)
-                if function && forwards_to_declared_slot(program, callee, generics, &own) =>
-            {
-                return self.check_stated_requirements(
-                    at,
-                    callee,
-                    (generics, &[]),
-                    (&condition, false),
-                );
-            }
             Some(false) => {
                 let mut report = unmet(program, callee, at, &condition);
                 // GEN-16: the test that began at this call's requirement
@@ -822,7 +809,7 @@ impl<'a> Typer<'a> {
                     at,
                     callee,
                     (generics, &[]),
-                    (&condition, true),
+                    Some(&condition),
                 );
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
@@ -866,10 +853,7 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         value_types: &[(usize, Type)],
     ) -> bool {
-        if let Some(report) =
-            forwarded_type_mismatch(self.env.program, callee, at, generics, value_types)
-        {
-            self.results.diagnostics.emit(report);
+        if !self.check_forwarded_slots(at, callee, (generics, type_packs), value_types) {
             return true;
         }
         if type_packs.iter().any(|pack| {
@@ -915,14 +899,6 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let own: Vec<_> = self.env.generic_locations();
         let report = match held {
-            Some(true) if forwards_to_declared_slot(program, callee, generics, &own) => {
-                return self.check_stated_requirements(
-                    at,
-                    callee,
-                    (generics, type_packs),
-                    (&condition, false),
-                );
-            }
             Some(true) => return true,
             Some(false) => unmet(program, callee, at, &condition),
             None if passes_on(generics, &own)
@@ -933,7 +909,7 @@ impl<'a> Typer<'a> {
                     at,
                     callee,
                     (generics, type_packs),
-                    (&condition, true),
+                    Some(&condition),
                 );
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
@@ -951,6 +927,33 @@ impl<'a> Typer<'a> {
             ),
         };
         self.results.diagnostics.emit(report);
+        true
+    }
+
+    /// EXPR-5 and GEN-13: fit forwarded values before testing any callee
+    /// condition. Struct applications with symbolic arguments are checked
+    /// by the instance walk when it has the concrete bindings.
+    fn check_forwarded_slots(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, packs): (&[Argument], &[hir::TypePackArgument]),
+        value_types: &[(usize, Type)],
+    ) -> bool {
+        let program = self.env.program;
+        if let Some(report) =
+            forwarded_type_mismatch(program, callee, at, generics, (value_types, &[]))
+        {
+            self.results.diagnostics.emit(report);
+            return false;
+        }
+        if program.modules[callee.0].declarations[callee.1].kind != DeclarationKind::Struct
+            && !forwarded_slots(program, callee, generics, &self.env.generic_locations()).is_empty()
+        {
+            let before = self.results.diagnostics.len();
+            self.check_stated_requirements(at, callee, (generics, packs), None);
+            return self.results.diagnostics.len() == before;
+        }
         true
     }
 
@@ -1051,7 +1054,7 @@ impl<'a> Typer<'a> {
         at: Location,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        (condition, check_condition): (&SourceUse, bool),
+        condition: Option<&SourceUse>,
     ) -> bool {
         let program = self.env.program;
         let own: Vec<Location> = self.env.generic_locations();
@@ -1076,29 +1079,42 @@ impl<'a> Typer<'a> {
                 &|_| false,
             )
         });
-        let relevant: Vec<_> = own
+        let branches = self.call_domains();
+        let sources: Vec<_> = branches
             .iter()
-            .copied()
-            .filter(|parameter| {
-                passes_on(generics, &[*parameter]) || packs_pass_on(type_packs, &[*parameter])
-                    || self.env.signature.generics.iter().any(|generic| {
-                        forwarded.contains(&generic.at)
-                            && matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &[*parameter]))
+            .map(|domains| {
+                let sources = domains.value_sources(&forwarded);
+                let relevant: Vec<_> = own
+                    .iter()
+                    .copied()
+                    .filter(|at| {
+                        sources.contains(at) || passes_on(generics, &[*at])
+                            || packs_pass_on(type_packs, &[*at])
+                            || self.env.signature.generics.iter().any(|generic| {
+                                sources.contains(&generic.at)
+                                    && matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &[*at]))
+                            })
                     })
+                    .collect();
+                (sources, relevant)
             })
             .collect();
-        let branches = self.call_domains();
+        let slots = if condition.is_none() {
+            forwarded_slots(program, callee, generics, &own)
+        } else {
+            Vec::new()
+        };
         let mut trials = Vec::new();
-        for domains in &branches {
-            let choices = domains.call_choices(&relevant, &dependencies, &forwarded);
+        for (domains, (sources, relevant)) in branches.iter().zip(&sources) {
+            let choices = domains.call_choices(relevant, &dependencies, sources);
             if choices.is_empty() {
-                trials.push((domains, Vec::new()));
+                trials.push((domains, relevant, Vec::new()));
             } else {
                 trials.extend(
                     domains
                         .call_trials(&choices)
                         .into_iter()
-                        .map(|trial| (domains, trial)),
+                        .map(|trial| (domains, relevant, trial)),
                 );
             }
             if trials.len() > crate::INSTANCES {
@@ -1110,17 +1126,28 @@ impl<'a> Typer<'a> {
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
         let mut tried = false;
+        let cannot_prove = |reason| {
+            if let Some(condition) = condition {
+                untold_with_reason(program, callee, at, condition, reason)
+            } else {
+                error(
+                    Category::Type,
+                    codes::TYPE_MISMATCH,
+                    at,
+                    format!(
+                        "the forwarded generic arguments of `{name}` cannot be checked: {reason}"
+                    ),
+                    "EXPR-5",
+                )
+            }
+        };
         if trials.len() > remaining {
-            self.results.diagnostics.emit(untold_with_reason(
-                program,
-                callee,
-                at,
-                condition,
+            self.results.diagnostics.emit(cannot_prove(
                 "the analyser's limit on combinations of stated requirements was reached",
             ));
             return !reflected;
         }
-        for (domains, trial) in &trials {
+        for (domains, relevant, trial) in &trials {
             let mut combination = Vec::new();
             let mut value_types = Vec::new();
             for (slot, argument) in trial {
@@ -1162,7 +1189,7 @@ impl<'a> Typer<'a> {
             let Some(member_choices) = self.stated_member_choices(
                 &evidence_types,
                 &given,
-                &relevant,
+                relevant,
                 (&values, &value_types),
                 domains,
             ) else {
@@ -1171,11 +1198,7 @@ impl<'a> Typer<'a> {
             let (considered, member_trials) =
                 domains.call_member_trials(&member_choices, trial, remaining);
             let Some(rest) = remaining.checked_sub(considered) else {
-                self.results.diagnostics.emit(untold_with_reason(
-                    program,
-                    callee,
-                    at,
-                    condition,
+                self.results.diagnostics.emit(cannot_prove(
                     "the analyser's limit on combinations of stated requirements was reached",
                 ));
                 return !reflected;
@@ -1231,8 +1254,10 @@ impl<'a> Typer<'a> {
                     })
                 };
                 let bound = members.iter().map(|(_, ty)| weight(ty)).max().unwrap_or(1);
+                let specialize =
+                    |ty: &Type| substitute_with_members(ty, &given, &member_type, bound);
                 let project = |ty: &Type| {
-                    let ty = substitute_with_members(ty, &given, &member_type, bound);
+                    let ty = specialize(ty);
                     // A reflected trial can establish the identity of a
                     // parameter without choosing its concrete type (GEN-7).
                     if matches!(ty, Type::Parameter { .. })
@@ -1248,7 +1273,11 @@ impl<'a> Typer<'a> {
                 let placed_generics = generics
                     .iter()
                     .map(|argument| match argument {
-                        Argument::Type(ty) => Argument::Type(project(ty)),
+                        Argument::Type(ty) => Argument::Type(if condition.is_some() {
+                            project(ty)
+                        } else {
+                            specialize(ty)
+                        }),
                         _ => given_in(program, argument, &given, &own),
                     })
                     .collect::<Vec<_>>();
@@ -1261,19 +1290,31 @@ impl<'a> Typer<'a> {
                         pack
                     })
                     .collect::<Vec<_>>();
-                // EXPR-5 and GEN-13: a forwarded value must fit the
-                // callee's slot for each type the caller admits.
-                if let Some(report) = forwarded_type_mismatch(
-                    program,
-                    callee,
-                    at,
-                    &placed_generics,
-                    &callee_value_types,
-                ) {
-                    return Some(Err(report));
-                }
-                if !check_condition {
-                    return None;
+                if condition.is_none() {
+                    let mut types = callee_value_types.clone();
+                    for &slot in &slots {
+                        if types.iter().any(|(at, _)| *at == slot) {
+                            continue;
+                        }
+                        let Some(origin) = forwarded_parameter(&generics[slot]) else {
+                            continue;
+                        };
+                        if let Some(ty) = self.env.signature.generics.iter().find_map(|generic| {
+                            (generic.at == origin)
+                                .then(|| value_slot_type(generic))
+                                .flatten()
+                        }) {
+                            types.push((slot, specialize(ty)));
+                        }
+                    }
+                    return forwarded_type_mismatch(
+                        program,
+                        callee,
+                        at,
+                        &placed_generics,
+                        (&types, &slots),
+                    )
+                    .map(Err);
                 }
                 let symbolic_member = members
                     .iter()
@@ -1301,6 +1342,7 @@ impl<'a> Typer<'a> {
                     return true;
                 }
             };
+            let Some(condition) = condition else { continue };
             // GEN-16: a cycle found under a member's trial is its
             // rejection, already reported where the test began.
             if self.solver.cycles() > cycles_before {
@@ -1366,12 +1408,10 @@ impl<'a> Typer<'a> {
             );
             return !reflected;
         }
-        if !tried {
-            self.results.diagnostics.emit(untold_with_reason(
-                program,
-                callee,
-                at,
-                condition,
+        // An empty domain supplies no value to fit. The callee condition
+        // still needs a witness under the stated finite requirements.
+        if !tried && condition.is_some() {
+            self.results.diagnostics.emit(cannot_prove(
                 "no combination satisfies the stated finite requirements",
             ));
             return !reflected;
@@ -1385,11 +1425,17 @@ impl<'a> Typer<'a> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Vec::new();
         };
-        self.stated_pack_members_under(&condition)
+        let mut terms = Vec::new();
+        conjoined_terms(
+            &condition,
+            &|kind| kind.relation() || kind.quantifier() == Some(CollectionMode::All),
+            &mut terms,
+        );
+        self.stated_pack_member_terms(&terms)
     }
 
     /// Read reflected bounds in the current GEN-7c branch.
-    fn stated_pack_members_under(&self, condition: &SourceUse) -> Vec<StatedPackMember> {
+    fn stated_pack_member_terms(&self, terms: &[SourceUse]) -> Vec<StatedPackMember> {
         if !self
             .env
             .signature
@@ -1399,16 +1445,10 @@ impl<'a> Typer<'a> {
         {
             return Vec::new();
         }
-        let mut terms = Vec::new();
-        conjoined_terms(
-            condition,
-            &|kind| kind.relation() || kind.quantifier() == Some(CollectionMode::All),
-            &mut terms,
-        );
         let mut members = Vec::new();
         for term in terms {
             if term.relation() {
-                members.extend(self.stated_member_bound(&term));
+                members.extend(self.stated_member_bound(term));
                 continue;
             }
             // An existential `any` never proves an arbitrary member's type.
@@ -2051,7 +2091,7 @@ impl<'a> Typer<'a> {
         value_types: &[(usize, Type)],
     ) {
         if let Some(report) =
-            forwarded_type_mismatch(self.env.program, callee, at, generics, value_types)
+            forwarded_type_mismatch(self.env.program, callee, at, generics, (value_types, &[]))
         {
             self.results
                 .diagnostics
@@ -2114,7 +2154,7 @@ impl<'a> Typer<'a> {
         at: Location,
         callee: (usize, usize),
         generics: &[Argument],
-        packs: &[hir::TypePackArgument],
+        (packs, value_types): (&[hir::TypePackArgument], &[(usize, Type)]),
         arguments: &[hir::Argument],
     ) -> bool {
         let Some(condition) =
@@ -2136,6 +2176,9 @@ impl<'a> Typer<'a> {
         });
         if laws.is_empty() {
             return false;
+        }
+        if !self.check_forwarded_slots(at, callee, (generics, packs), value_types) {
+            return true;
         }
         let cycles_before = self.solver.cycles();
         let Some((condition, held, _)) =
@@ -5145,21 +5188,22 @@ fn forwarded_parameter(argument: &Argument) -> Option<Location> {
 
 /// EXPR-5: a true condition still leaves each forwarded value held to
 /// the receiving slot for every type the caller admits.
-fn forwards_to_declared_slot(
+fn forwarded_slots(
     program: &Program,
     callee: (usize, usize),
     generics: &[Argument],
     own: &[Location],
-) -> bool {
-    required(program, callee).is_some_and(|(parameters, _)| {
-        parameters
-            .iter()
-            .zip(generics)
-            .any(|(parameter, argument)| {
-                matches!(&parameter.kind, GenericKind::Value(ty) if *ty != Type::Unknown)
-                    && forwarded_parameter(argument).is_some_and(|at| own.contains(&at))
-            })
-    })
+) -> Vec<usize> {
+    generic_parameters(program, callee)
+        .iter()
+        .zip(generics)
+        .enumerate()
+        .filter_map(|(slot, (parameter, argument))| {
+            (value_slot_type(parameter).is_some()
+                && forwarded_parameter(argument).is_some_and(|at| own.contains(&at)))
+            .then_some(slot)
+        })
+        .collect()
 }
 
 /// A key supplied as a value argument can constrain that argument's own trials.
@@ -6740,11 +6784,15 @@ fn declared_value_type(
     parameter: &GenericParameter,
     given: &[(Location, &Argument)],
 ) -> Option<Type> {
-    let GenericKind::Value(ty) = &parameter.kind else {
-        return None;
-    };
-    let ty = program.specialize_type(ty, given);
+    let ty = program.specialize_type(value_slot_type(parameter)?, given);
     (whole(&ty) && !names_parameter(&ty)).then_some(ty)
+}
+
+fn value_slot_type(parameter: &GenericParameter) -> Option<&Type> {
+    match &parameter.kind {
+        GenericKind::Value(ty) if *ty != Type::Unknown => Some(ty),
+        _ => None,
+    }
 }
 
 fn instance_value_type(
@@ -6758,14 +6806,19 @@ fn instance_value_type(
         .iter()
         .enumerate()
         .find(|(_, parameter)| parameter.at == at)?;
-    map.iter().find(|(parameter, argument)| {
-        *parameter == at && matches!(argument, Argument::Constant(_))
-    })?;
-    declared_value_type(program, parameter, map).or_else(|| {
-        inherited
-            .iter()
-            .find_map(|(index, ty)| (*index == slot).then(|| ty.clone()))
-    })
+    let value = map
+        .iter()
+        .find_map(|(parameter, argument)| match argument {
+            Argument::Constant(constant) if *parameter == at => Some(&constant.value),
+            _ => None,
+        })?;
+    declared_value_type(program, parameter, map)
+        .or_else(|| {
+            inherited
+                .iter()
+                .find_map(|(index, ty)| (*index == slot).then(|| ty.clone()))
+        })
+        .or_else(|| value_argument_type(program, parameter, value, map))
 }
 
 fn types_of_forwarded_values(
@@ -6834,9 +6887,9 @@ fn forwarded_type_mismatch(
     callee: (usize, usize),
     at: Location,
     generics: &[Argument],
-    value_types: &[(usize, Type)],
+    (value_types, required): (&[(usize, Type)], &[usize]),
 ) -> Option<Diagnostic> {
-    if value_types.is_empty() {
+    if value_types.is_empty() && required.is_empty() {
         return None;
     }
     let parameters = generic_parameters(program, callee);
@@ -6845,39 +6898,79 @@ fn forwarded_type_mismatch(
         .map(|parameter| parameter.at)
         .zip(generics)
         .collect();
-    value_types.iter().find_map(|(slot, ty)| {
-        let parameter = parameters.get(*slot)?;
-        let expected = declared_value_type(program, parameter, &given)?;
-        let Argument::Constant(constant) = generics.get(*slot)? else {
+    parameters.iter().zip(generics).enumerate().find_map(|(slot, (parameter, argument))| {
+        let source_type = value_types.iter().find_map(|(index, ty)| (*index == slot).then_some(ty));
+        if source_type.is_none() && !required.contains(&slot) {
             return None;
+        }
+        let expected = program.specialize_type(value_slot_type(parameter)?, &given);
+        let Argument::Constant(constant) = argument else { return None };
+        let name = &program.modules[callee.0].declarations[callee.1].name;
+        let place = format!("the generic parameter `{}` of `{name}`", parameter.name);
+        let Some(ty) = source_type
+            .cloned()
+            .or_else(|| crate::constant::ordinary_type(program, &constant.value))
+        else {
+            if matches!(expected, Type::Nullable(_)) && matches!(constant.value, ConstantValue::Null) {
+                return None;
+            }
+            return Some(error(
+                Category::Type, codes::TYPE_MISMATCH, at,
+                format!("the forwarded argument's type is not known to fit {place}, which is `{expected}`"),
+                "EXPR-5",
+            ));
         };
-        let mismatch = !forwarded_identity(ty, &expected)
-            || (!resolved_default_constant(&constant.value)
-                && super::fit::unsized_at_sized_pattern(&expected, ty));
+        let known = resolved_default_constant(&constant.value);
+        let mismatch = !whole(&ty) || !whole(&expected)
+            || !forwarded_identity(&ty, &expected, known)
+            || (!known && super::fit::unsized_at_sized_pattern(&expected, &ty));
         let fault = if mismatch {
-            crate::constant::Fault::Mismatch(Some(Box::new(ty.clone())))
+            crate::constant::Fault::Mismatch(Some(Box::new(ty)))
         } else {
-            let read = crate::constant::Typed::of(constant.value.clone(), Some(ty.clone()));
+            let read = crate::constant::Typed::of(constant.value.clone(), Some(ty));
             crate::constant::fit(read, Some(&expected), program).err()?
         };
-        let name = &program.modules[callee.0].declarations[callee.1].name;
-        fault.report(
-            at,
-            &format!("the generic parameter `{}` of `{name}`", parameter.name),
-            &expected,
-        )
+        fault.report(at, &place, &expected)
     })
 }
 
-/// TYPE-3: contextual fitting does not change a generic struct's
-/// identity, including inside a nullable, list or tuple.
-fn forwarded_identity(actual: &Type, expected: &Type) -> bool {
+/// TYPE-3 and TYPE-10: preserve nominal identity and prove any symbolic
+/// extent that the concrete payload cannot supply.
+fn forwarded_identity(actual: &Type, expected: &Type, known: bool) -> bool {
     match (actual, expected) {
-        (Type::Nullable(actual), Type::Nullable(expected)) => forwarded_identity(actual, expected),
-        (actual, Type::Nullable(expected)) => forwarded_identity(actual, expected),
-        (Type::List { element: a, .. }, Type::List { element: b, .. }) => forwarded_identity(a, b),
-        (Type::Tuple(a), Type::Tuple(b)) => a.iter().zip(b).all(|(a, b)| forwarded_identity(a, b)),
+        (Type::Nullable(actual), Type::Nullable(expected)) => {
+            forwarded_identity(actual, expected, known)
+        }
+        (actual, Type::Nullable(expected)) => forwarded_identity(actual, expected, known),
+        (
+            Type::List {
+                element: a,
+                size: actual,
+            },
+            Type::List {
+                element: b,
+                size: expected,
+            },
+        ) => {
+            expected.as_ref().is_none_or(|expected| {
+                expected.value.key().is_some()
+                    && (known
+                        || actual
+                            .as_ref()
+                            .is_none_or(|actual| actual.value.key().is_some()))
+                    || actual
+                        .as_ref()
+                        .is_some_and(|actual| actual.value.same(&expected.value) == Some(true))
+            }) && forwarded_identity(a, b, known)
+        }
+        (Type::Tuple(a), Type::Tuple(b)) => a
+            .iter()
+            .zip(b)
+            .all(|(a, b)| forwarded_identity(a, b, known)),
         (Type::Named { .. }, Type::Named { .. }) => same_type(actual, expected) == Some(true),
+        _ if names_parameter(actual) || names_parameter(expected) => {
+            same_type(actual, expected) == Some(true)
+        }
         _ => true,
     }
 }

@@ -1702,7 +1702,7 @@ impl<'a> Typer<'a> {
             // generic parameters this pass does not resolve.
             if generics.is_empty() && self.results.diagnostics.len() == reported {
                 let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
-                if !self.function_laws_met(at, (module, declaration), &[], &[], &arguments) {
+                if !self.function_laws_met(at, (module, declaration), &[], (&[], &[]), &arguments) {
                     self.requires_met(at, (module, declaration), &[]);
                 }
             }
@@ -2061,7 +2061,7 @@ impl<'a> Typer<'a> {
                 at,
                 (module, declaration),
                 &resolved,
-                &type_packs,
+                (&type_packs, &value_types),
                 &arguments,
             ) {
                 // GEN-18 handled the condition with its function identity.

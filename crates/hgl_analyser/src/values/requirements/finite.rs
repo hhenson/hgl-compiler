@@ -5,10 +5,10 @@
 use std::borrow::Cow;
 
 use super::{
-    MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, conjoined_relations,
-    pack_view, queried_parameter, strip_null,
+    MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, conjoined_terms, pack_view,
+    queried_parameter, strip_null,
 };
-use crate::body::terms::Predicate;
+use crate::body::terms::{CollectionMode, Predicate};
 use crate::declared::{same_type, substitute_within};
 use crate::program::Binding;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
@@ -34,33 +34,50 @@ impl Typer<'_> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return vec![FiniteDomains::default()];
         };
-        if condition.condition_term().predicate() != Some(Predicate::Or)
-            || !condition.operations().any(|part| part.type_query_operand())
-        {
+        if !condition.operations().any(|part| part.type_query_operand()) {
             return vec![self.domains_under(&condition)];
         }
-        let mut pending = vec![condition.clone()];
+        // Each pending branch has its own conjunction. Splitting an OR
+        // under an AND keeps the terms already shared by both sides.
+        let mut pending = vec![(vec![condition.clone()], Vec::new())];
         let mut branches = Vec::new();
-        while let Some(node) = pending.pop() {
-            let node = node.condition_term();
-            if node.predicate() == Some(Predicate::Or)
-                && let Some((left, right)) = node.predicate_pair()
-            {
-                pending.push(right);
-                pending.push(left);
-            } else {
-                branches.push(self.domains_under(&node));
+        while let Some((mut terms, mut branch)) = pending.pop() {
+            while let Some(node) = terms.pop() {
+                let node = node.condition_term();
+                match (node.predicate(), node.predicate_pair()) {
+                    (Some(Predicate::And), Some((left, right))) => {
+                        terms.extend([right, left]);
+                    }
+                    (Some(Predicate::Or), Some((left, right))) => {
+                        if branches.len() + pending.len() + 2 > crate::INSTANCES {
+                            return vec![self.domains_under(&condition)];
+                        }
+                        let mut right_terms = terms.clone();
+                        right_terms.push(right);
+                        pending.push((right_terms, branch.clone()));
+                        terms.push(left);
+                    }
+                    _ => branch.push(node),
+                }
             }
-            if branches.len() + pending.len() > crate::INSTANCES {
-                return vec![self.domains_under(&condition)];
-            }
+            branches.push(self.domains_under_terms(&branch));
         }
         branches
     }
 
     fn domains_under(&self, condition: &SourceUse) -> FiniteDomains {
+        let mut terms = Vec::new();
+        conjoined_terms(
+            condition,
+            &|term| term.relation() || term.quantifier() == Some(CollectionMode::All),
+            &mut terms,
+        );
+        self.domains_under_terms(&terms)
+    }
+
+    fn domains_under_terms(&self, terms: &[SourceUse]) -> FiniteDomains {
         let mut domains = FiniteDomains {
-            pack_members: self.stated_pack_members_under(condition),
+            pack_members: self.stated_pack_member_terms(terms),
             ..FiniteDomains::default()
         };
         let own: Vec<_> = self
@@ -70,12 +87,10 @@ impl Typer<'_> {
             .iter()
             .map(|generic| generic.at)
             .collect();
-        let mut relations = Vec::new();
-        conjoined_relations(condition, &mut relations);
         let mut present = Vec::new();
         let mut dependent = Vec::new();
-        for relation in relations {
-            if let Some((at, choices)) = self.stated_membership(&relation, &own, true) {
+        for relation in terms.iter().filter(|term| term.relation()) {
+            if let Some((at, choices)) = self.stated_membership(relation, &own, true) {
                 let ordinary = |choice: &Argument| match choice {
                     Argument::Type(Type::Parameter { at, .. }) if own.contains(at) => Some(*at),
                     _ => None,
@@ -180,7 +195,7 @@ impl Typer<'_> {
                 pack,
                 key: StatedPackKey::One(key),
                 types: StatedMemberTypes::Alternatives(types),
-            }) = self.stated_member_membership(&relation)
+            }) = self.stated_member_membership(relation)
                 && let Some(types) = types
                     .into_iter()
                     .map(strip_null)
@@ -754,6 +769,28 @@ impl FiniteDomains {
                     .collect()
             })
             .collect()
+    }
+
+    /// GEN-7c: a declaration can narrow a trial through any value slot
+    /// whose type is equated to the type of an argument the call forwards.
+    pub(super) fn value_sources(&self, forwarded: &[Location]) -> Vec<Location> {
+        let mut sources = forwarded.to_vec();
+        for domain in &self.groups {
+            if domain
+                .slots
+                .iter()
+                .any(|slot| matches!(slot, FiniteSlot::ValueType(at) if forwarded.contains(at)))
+            {
+                for slot in &domain.slots {
+                    if let FiniteSlot::ValueType(at) = slot
+                        && !sources.contains(at)
+                    {
+                        sources.push(*at);
+                    }
+                }
+            }
+        }
+        sources
     }
 
     /// GEN-7c: finite bindings for the arguments and forwarded value types

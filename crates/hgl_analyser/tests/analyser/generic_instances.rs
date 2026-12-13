@@ -3828,6 +3828,123 @@ fn type_trials_check_slot_fit_independently_of_the_condition() {
     );
 }
 
+/// TYPE-10 and EXPR-5: a concrete list still has to match a fixed
+/// extent when both the source and destination types allow null.
+#[test]
+fn forwarded_nullable_lists_prove_the_concrete_extent() {
+    let checked = module(concat!(
+        "const fn two<const M: list<i64, 2>?>() -> bool requires type(M) == list<i64, 2>? => true\n",
+        "const fn one<const N: list<i64>?>() -> bool requires type(N) == list<i64>? && N == [1] => two<N>()\n",
+        "const fn known<const N: list<i64>?>() -> bool requires type(N) == list<i64>? && N == [1, 2] => two<N>()\n",
+        "const fn empty<const N: list<i64>?>() -> bool requires type(N) == list<i64>? && N == null => two<N>()\n",
+        "test fits { assert known<[1, 2]>() && empty<null>() }\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert!(
+        checked
+            .report
+            .contains("the generic parameter `M` of `two`"),
+        "{}",
+        checked.report
+    );
+    assert!(checked.summary()[0].starts_with("m.hgl:3:"));
+}
+
+/// GEN-7c and EXPR-5: each forwarded slot must fit in every branch,
+/// including a disjunction nested inside a conjunction.
+#[test]
+fn forwarded_slots_need_a_proof_for_each_trial() {
+    let checked = module(concat!(
+        "const fn checked<const M: i64, Q>() -> bool requires type(Q) == i64 => true\n",
+        "const fn bad<N, Q>() -> bool requires type(Q) == i64 && (type(N) == i64 || type(N) == str) => checked<N, Q>()\n",
+        "const fn missing<N, Q>() -> bool requires type(Q) == i64 && type(N) != bool => checked<N, Q>()\n",
+        "const fn dependent<T, const M: T>() -> bool => true\n",
+        "const fn open<T, N>() -> bool requires type(N) == str => dependent<T, N>()\n",
+        "const fn same<T, const N: T>() -> bool => dependent<T, N>()\n",
+        "const fn good<N, Q>() -> bool requires type(Q) == i64 && (type(N) == i64 || type(N) in {i64}) => checked<N, Q>()\n",
+        "test fits { assert good<1, 2>() && same<str, \"x\">() }\n",
+    ));
+    assert_eq!(checked.findings.len(), 3, "{}", checked.report);
+    for (finding, line) in checked.summary().iter().zip([3, 4, 6]) {
+        assert!(
+            finding.starts_with(&format!("m.hgl:{line}:")),
+            "{}",
+            checked.report
+        );
+        assert!(
+            finding.ends_with("type/type.mismatch EXPR-5"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-7a, GEN-13a and GEN-18: typed slots have the same fit rules
+/// in an unconstrained callee and one whose callback law holds.
+#[test]
+fn forwarded_slots_are_checked_without_a_type_requirement() {
+    let checked = module(concat!(
+        "operator plus<T>(a: T, b: T) -> T properties<i64> { associative }\n",
+        "impl const fn plus(a: i64, b: i64) -> i64 => a + b\n",
+        "const fn take<const M: i64>() -> bool => true\n",
+        "const fn law<const M: i64>(f: const fn(i64, i64) -> i64) -> bool requires associative(f) => true\n",
+        "const fn bad<N>() -> bool requires type(N) == str => take<N>()\n",
+        "const fn bad_law<N>() -> bool requires type(N) == str => law<N>(plus)\n",
+        "const fn good<N>() -> bool requires type(N) == i64 => take<N>() && law<N>(plus)\n",
+        "test fits { assert good<1>() }\n",
+    ));
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    for (finding, line) in checked.summary().iter().zip([6, 7]) {
+        assert!(
+            finding.starts_with(&format!("m.hgl:{line}:")),
+            "{}",
+            checked.report
+        );
+        assert!(
+            finding.ends_with("type/type.mismatch EXPR-5"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-7c and GEN-13b: a source slot joined by type equality narrows a
+/// trial even when the callee receives only the other slot.
+#[test]
+fn unforwarded_slots_narrow_their_shared_trial() {
+    let checked = module(concat!(
+        "const fn maybe<M>() -> bool requires type(M) == i64? => true\n",
+        "const fn relay<T, const N: T?, M>() -> bool\n",
+        "    requires T in {i64} && type(N) in {i64?, str?} && type(M) == type(N) => maybe<M>()\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-13b and EXPR-5: a concrete unmarked value has its ordinary
+/// type when a struct field forwards it to a declared value slot.
+#[test]
+fn struct_forwarding_recovers_an_unmarked_constants_type() {
+    let checked = module(concat!(
+        "struct Only<const M: i64> requires type(M) == i64 { x: i64 }\n",
+        "struct Outer<N> requires type(N) in {i64, str} { inner: Only<N> }\n",
+        "const fn good(x: Outer<1>?) -> bool => true\n",
+        "const fn bad(x: Outer<\"x\">?) -> bool => true\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert!(
+        checked.summary()[0].starts_with("m.hgl:5:"),
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("the generic parameter `M` of `Only`"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7 and GEN-13: rereading a value argument preserves the type of
 /// its source generic binding, including a specialized dependent type.
 #[test]
