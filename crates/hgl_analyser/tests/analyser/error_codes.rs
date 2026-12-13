@@ -305,3 +305,87 @@ fn a_code_in_a_generic_function_is_reported_once() {
         checked.report
     );
 }
+
+/// ERR-16, UNIT-14: an application declares its codes as a module does,
+/// including `errors{` without a space before `{`, and rejects a second block.
+#[test]
+fn an_application_declares_its_codes_as_a_module_does() {
+    let accepted = check(&[(
+        "app.hgl",
+        concat!(
+            "application app\n",
+            "errors{\"app.code\"}\n",
+            "const fn fail() -> error => error(message: \"bad\", code: \"app.code\")\n",
+            "fn entry() -> i64 => 1\n",
+            "run entry()\n",
+        ),
+    )]);
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+
+    let duplicate = check(&[(
+        "app.hgl",
+        concat!(
+            "application app\n",
+            "errors { \"app.one\" }\n",
+            "errors { \"app.two\" }\n",
+            "fn entry() -> i64 => 1\n",
+            "run entry()\n",
+        ),
+    )]);
+    assert_eq!(
+        duplicate.summary(),
+        ["app.hgl:3:1 name/error_code.duplicate ERR-16"],
+        "{}",
+        duplicate.report
+    );
+}
+
+/// ERR-16, TST-10: a non-literal `raises` argument reports `test.raises_code`
+/// naming accepted codes of the module.
+#[test]
+fn raises_without_a_string_literal_reports_accepted_codes() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const code: str = \"value.null\"\n",
+            "fn lots(quantity: i64) -> i64 => quantity\n",
+            "test bad { assert raises(code) { eval lots(quantity: [1]) } }\n",
+        ),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:26 type/test.raises_code TST-10"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("`raises` names one accepted code of this module, as a string literal"),
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-16, SDOC-1: `error_code.duplicate` points at the string literal itself,
+/// not at an attached documentation comment before it.
+#[test]
+fn duplicate_error_code_points_at_the_literal_not_its_doc_comment() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "errors {\n",
+            "    /** Documented catalogue code. */\n",
+            "    \"value.null\",\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:5 name/error_code.duplicate ERR-16"],
+        "{}",
+        checked.report
+    );
+}

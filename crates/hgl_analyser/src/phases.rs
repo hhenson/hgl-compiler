@@ -682,7 +682,7 @@ fn raises_code(
     }
     let message = match &code {
         Some(code) => format!("`{code}` is no accepted code of this module"),
-        None => "`raises` names one execution code, as a string literal".to_string(),
+        None => "`raises` names one accepted code of this module, as a string literal".to_string(),
     };
     diagnostics.emit(
         error(

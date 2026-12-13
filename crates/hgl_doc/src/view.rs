@@ -10,7 +10,7 @@ mod signature;
 
 use std::collections::HashMap;
 
-use hgl_analyser::{Declaration, Detail, ModuleFile, Test};
+use hgl_analyser::{Declaration, Detail, Module, ModuleFile, Test};
 use hgl_diagnostics::Location;
 use hgl_parser::ast::{AstNode, SourceFile};
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
@@ -165,6 +165,26 @@ pub(crate) fn module_file(part: &ModuleFile) -> (Location, Option<CommentDocumen
         Location::new(part.file, span),
         header.and_then(|(node, _)| comment::read(&node)),
     )
+}
+
+/// Gives each declared error code's attached documentation comment (SDOC-1, ERR-16).
+pub(crate) fn error_codes(module: &Module) -> HashMap<Location, CommentDocumentation> {
+    let Some(first) = module.error_codes.first() else {
+        return HashMap::new();
+    };
+    let part = &module.files[first.file];
+    let mut nodes = Vec::new();
+    for block in children(part.syntax_node(), SyntaxKind::ErrorCodesDecl) {
+        nodes.extend(children(&block, SyntaxKind::ErrorCode));
+    }
+    module
+        .error_codes
+        .iter()
+        .filter_map(|entry| {
+            let node = nodes.iter().find(|node| encloses(node, entry.at.span))?;
+            Some((entry.at, comment::read(node)?))
+        })
+        .collect()
 }
 
 fn parameters(

@@ -139,7 +139,12 @@ impl Selection {
 }
 
 fn matches(selector: &str, test: &str) -> bool {
-    selector == test || test.rsplit("::").next() == Some(selector)
+    // Module paths are dot-separated and contain no `::`, so the first `::`
+    // separates the module path from the test's bare name (TST-14, SDOC-9).
+    selector == test
+        || test
+            .split_once("::")
+            .is_some_and(|(_, name)| name == selector)
 }
 
 /// Something that stops a run before any case is checked (TST-14):
@@ -655,4 +660,21 @@ fn meets(
         && file == expectation.at.file
         && match_line(sources.file(file), regions, diagnostic.primary.span.start)
             == expectation.line
+}
+
+#[cfg(test)]
+mod selector_tests {
+    use super::matches;
+
+    /// TST-14, SDOC-9: a module path has no `::`, so splitting at the first
+    /// `::` lets bare and qualified selectors match error-code examples whose
+    /// code contains `::`, while rejecting the trailing fragment alone.
+    #[test]
+    fn selector_matching_preserves_embedded_separators_in_test_names() {
+        let identity = "examples.orders::[error desk::lot]#example-1";
+        assert!(matches(identity, identity));
+        assert!(matches("[error desk::lot]#example-1", identity));
+        assert!(!matches("lot]#example-1", identity));
+        assert!(!matches("desk::lot]#example-1", identity));
+    }
 }

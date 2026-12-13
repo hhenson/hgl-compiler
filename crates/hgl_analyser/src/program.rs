@@ -415,7 +415,7 @@ pub struct Module {
     /// The codes the module's own `errors` block declares: the first
     /// block's, less each code the block writes twice or the catalogue
     /// already has as an execution code (ERR-16).
-    pub error_codes: Vec<String>,
+    pub error_codes: Vec<ErrorCode>,
     /// The codes the module accepts besides the catalogue's execution
     /// codes: its own and those of every module it imports, directly or
     /// through their imports (ERR-16). Ask [`Module::accepts_code`].
@@ -878,6 +878,17 @@ impl RunStatement {
     pub fn span(&self) -> Span {
         self.span
     }
+}
+
+/// One error code declared in a module's `errors` block (ERR-16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorCode {
+    /// The code string the literal gives.
+    pub code: String,
+    /// Its position in the module's `files` (its part).
+    pub file: usize,
+    /// Where the code literal is written.
+    pub at: Location,
 }
 
 /// One use of a name, and what it is bound to.
