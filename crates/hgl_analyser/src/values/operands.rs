@@ -25,9 +25,21 @@ pub(super) enum Read {
     Pack,
     /// EXPR-7: the key of a collection projection.
     Key,
+    /// TYPE-7: a constructor waiting for a concrete operand type.
+    EnumInput,
+    /// GEN-12: an argument that needs a settled parameter type.
+    Contextual,
+    /// GEN-13: a named call whose dependent defaults can be omitted.
+    Defaults,
+    /// FN-1: a projected value read with substituted const inputs.
+    Projection,
+    /// CTRL-16: the selected branch can replace a written argument.
+    Branch,
+    /// TIME-8, FMT-3: a call checked again after graph inference.
+    Checked,
 }
 
-/// Only these three HIR roles lack a separate identity after cloning.
+/// These HIR roles lack a separate identity after cloning.
 type ReadKey = (OwnerId, Read, Location);
 
 /// The sources retained by one body reading. HIR clones keep their typed
@@ -70,10 +82,10 @@ impl<'a> Typer<'a> {
             .and_then(|records| records.get(&(root.owner, role, at)).copied());
         let site = self.carried_site(site, at)?;
         match role {
-            Read::Key => self.env.program.at_site(site),
             // ERR-7, TIME-1: an equal-span argument or statement has no
             // operation of its own. Preserve that distinction until #1617.
             Read::Pack | Read::Capture => self.operation(site),
+            _ => self.env.program.at_site(site),
         }
     }
 }
@@ -261,7 +273,7 @@ impl SourceUse {
         })
     }
 
-    /// The location of the arguments for the pair cache and diagnostics.
+    /// Where the argument list is written for scope and diagnostic checks.
     pub(super) fn list_at(&self) -> Location {
         self.list_site().map_or_else(
             || self.at(),

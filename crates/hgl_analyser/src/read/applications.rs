@@ -1313,6 +1313,7 @@ impl Reader<'_> {
             // judged until declaration signatures, struct fields and body
             // locals are available. Defer it without losing operand errors.
             Ok(value) if crate::constant::has_deferred_type_query(&value) => {
+                self.program.keep_query_source(self.owner, node);
                 ConstantValue::DeferredTypeQuery(self.location(node))
             }
             // GEN-8: a generic value argument is "a compile-time
@@ -1383,7 +1384,7 @@ impl Reader<'_> {
     /// `Some` only where it has generic parameters and each is a value
     /// with a default (GEN-2). Each is read as a value of its
     /// parameter's type, in the file the declaration is written in.
-    fn defaults_of(&self, (module, index): Id) -> Option<Vec<Argument>> {
+    fn defaults_of(&mut self, (module, index): Id) -> Option<Vec<Argument>> {
         let declaration = &self.program.modules[module].declarations[index];
         let (owner, body) = self.body_of((module, index))?;
         let forms = generic_forms(body);
@@ -1425,6 +1426,7 @@ impl Reader<'_> {
             // written (`signatures`), and says nothing more (ERR-9).
             let value = match read {
                 Ok(value) if crate::constant::has_deferred_type_query(&value) => {
+                    self.program.keep_query_source(owner, default);
                     ConstantValue::DeferredDefaultQuery(at)
                 }
                 Ok(value) => value,

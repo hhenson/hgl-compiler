@@ -743,16 +743,19 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
                     ConstantValue::Type(Box::new(ty)),
                     Some(Type::TypeValue),
                 )),
-                QueryType::InstanceDependent(bindings) => Ok(Typed::of(
-                    scope.program.specialize_query(
-                        &ConstantValue::InstanceTypeQuery {
-                            at: location,
-                            bindings,
-                        },
-                        scope.arguments,
-                    ),
-                    Some(Type::TypeValue),
-                )),
+                QueryType::InstanceDependent(bindings) => {
+                    scope.program.keep_query_source(at.owner, at.used);
+                    Ok(Typed::of(
+                        scope.program.specialize_query(
+                            &ConstantValue::InstanceTypeQuery {
+                                at: location,
+                                bindings,
+                            },
+                            scope.arguments,
+                        ),
+                        Some(Type::TypeValue),
+                    ))
+                }
                 QueryType::Reported => Err(Fault::Reported),
                 QueryType::Unresolved => Ok(Typed::unevaluated(Some(Type::TypeValue))),
             };

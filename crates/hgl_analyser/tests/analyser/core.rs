@@ -1733,3 +1733,106 @@ fn configured_addition_keeps_option_text_out_of_the_pattern() {
     ));
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
+
+/// CTRL-16, FMT-5: the converter takes the list from the branch selected
+/// in this field pass, even through grouping around the argument.
+#[test]
+fn formatting_uses_the_selected_branch_of_a_grouped_argument() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+struct Pair {
+    a: i64 = 0
+    b: i64 = 1
+}
+fn render(input: i64) -> i64 {
+    when valid(input) {
+        let fields = Pair()
+        for name in fields {
+            let text = format("{}", ((if name == "a" { [1] } else { [2] })))
+        }
+        return input
+    }
+}
+"#,
+    )]);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// CTRL-15, CTRL-16, FMT-3 and FMT-5: retrying a helper's pattern
+/// uses the argument selected in each field pass for the conversion.
+#[test]
+fn formatting_retries_the_argument_of_each_field_pass() {
+    // The zero-argument helper folds immediately. Passing the pattern
+    // through a parameter makes the check wait for its typed body.
+    for helper in [
+        "const fn pattern() -> str => \"{}\"\nconst P: str = pattern()\n",
+        "const fn pattern(text: str) -> str => text\nconst P: str = pattern(\"{}\")\n",
+    ] {
+        let checked = with_core(
+            &[
+                helper,
+                r#"struct Pair {
+    a: i64 = 0
+    b: i64 = 1
+}
+fn render(input: i64) -> i64 {
+    when valid(input) {
+        let fields = Pair()
+        for name in fields {
+            let text = format(P, if name == "a" { [1] } else { [2] })
+        }
+        return input
+    }
+}
+"#,
+            ]
+            .concat(),
+        );
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        let mut converted = Vec::new();
+        let body = common::body(&checked, "render");
+        hgl_analyser::hir::walk_statements(&body.statements, &mut |expr| {
+            if let ExprKind::Call {
+                arguments,
+                text: Some(plan),
+                ..
+            } = &expr.kind
+            {
+                let conversion = plan.conversions[1].as_ref().expect("list conversion");
+                assert_eq!(conversion.at, arguments[1].value.at);
+                converted.push(conversion.at);
+            }
+        });
+        assert_eq!(converted.len(), 2);
+        assert_ne!(converted[0], converted[1]);
+    }
+}
+
+/// GEN-14, FMT-5: the comparison reading reuses the list literal under
+/// a new argument wrapper. Its conversion belongs to that reading.
+#[test]
+fn formatting_keeps_the_argument_exposed_by_a_comparison() {
+    let checked = with_core(
+        r#"const fn show(a: i64, b: i64, c: i64, d: i64) -> str => format("{} {} {}", a<b, [1], c>(d))"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-19, FN-1: a reread for the format pattern substitutes the
+/// struct, but the grouped base is still the enclosing const input.
+#[test]
+fn getattr_keeps_the_const_binding_of_a_grouped_base() {
+    let checked = with_core(
+        r#"struct Config { pattern: str }
+const fn take(const text: str) -> str => text
+const fn show(const cfg: Config) -> str {
+    let tag = take(getattr_((cfg), "pattern"))
+    return format(cfg.pattern, 1)
+}
+const CONFIG: Config = Config(pattern: "{}")
+const fn run_it() -> str => show(CONFIG)
+"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}

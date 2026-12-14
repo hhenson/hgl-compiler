@@ -454,7 +454,8 @@ impl<'a> Typer<'a> {
             fixed: written,
             faulty,
             pack,
-        }) = self.explicit_generics(name, public, generics)
+            ..
+        }) = self.explicit_generics(name, public, list, generics)
         else {
             return self.unread_call(list);
         };

@@ -378,13 +378,23 @@ pub fn argument<'a>(
     arguments: &'a [Argument],
     name: &str,
 ) -> Option<&'a Argument> {
+    indexed_argument(signature, arguments, name).map(|(_, argument)| argument)
+}
+
+/// The position in the bound arguments, alongside the written operand.
+pub(crate) fn indexed_argument<'a>(
+    signature: &Signature,
+    arguments: &'a [Argument],
+    name: &str,
+) -> Option<(usize, &'a Argument)> {
     let position = signature
         .parameters
         .iter()
         .position(|parameter| parameter.name == name)?;
     arguments
         .iter()
-        .find(|argument| argument.parameter == Some(position) && argument.pack.is_none())
+        .enumerate()
+        .find(|(_, argument)| argument.parameter == Some(position) && argument.pack.is_none())
 }
 
 /// The index of the written argument that fills one place (FMT-2).

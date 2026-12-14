@@ -512,13 +512,19 @@ impl<'a> Typer<'a> {
         if let Some(selected) = selected {
             // CTRL-16: a constant condition in a concrete pass
             // checks only the selected branch.
-            if selected {
-                self.report_pack_branch(&then);
-                return self.flow_with_fit(&then, expected, value_use, fit);
-            }
-            if let Some(otherwise) = otherwise {
-                self.report_pack_branch(&otherwise);
-                return self.flow_with_fit(&otherwise, expected, value_use, fit);
+            if let Some(branch) = if selected { Some(then) } else { otherwise } {
+                self.report_pack_branch(&branch);
+                let (value, outcome, source) =
+                    self.flow_with_fit(&branch, expected, value_use, fit);
+                // A prepared argument keeps the whole if, while the HIR
+                // returned to its call carries only the chosen expression.
+                if matches!(
+                    node.parent_edge(),
+                    Some((_, crate::body::walk::Edge::Input(_)))
+                ) {
+                    self.retain_read(super::Read::Branch, value.at, branch.view().to(source));
+                }
+                return (value, outcome, source);
             }
             let (kind, outcome) = if value_use.is_used() {
                 (ExprKind::Literal(hir::Value::Null), Outcome::Null)

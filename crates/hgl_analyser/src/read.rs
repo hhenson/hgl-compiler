@@ -57,6 +57,7 @@ mod declarations;
 mod forms;
 mod packs;
 mod scan;
+pub(crate) use scan::call_entries;
 
 /// Reads the types of every module, filling in [`Module::details`] and
 /// [`Module::written`].

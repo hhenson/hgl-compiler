@@ -55,18 +55,7 @@ impl<'a> Typer<'a> {
     /// a wrapper with the same extent immediately precedes its child.
     pub(super) fn carried_site(&self, source: Option<Site>, at: Location) -> Option<Site> {
         let root = self.env.read_root();
-        let site = source.map(|mut site| {
-            let body = self.env.tree().owner(site.owner);
-            while site != root && site.origin.index() > 0 {
-                let previous = crate::body::OriginId(site.origin.0 - 1);
-                let outer = body.origin(previous);
-                if outer.span != body.origin(site.origin).span || !outer.is_written() {
-                    break;
-                }
-                site.origin = previous;
-            }
-            site
-        });
+        let site = source.map(|site| self.env.tree().outer_site(root, site));
         self.env.tree().assert_read_site(root, at, site);
         site
     }
