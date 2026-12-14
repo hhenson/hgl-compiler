@@ -83,7 +83,7 @@ namespace c_
 // same(lhs: Shape, rhs: Shape) -> bool (`const fn`), module demo.composites, line 160
 ::hgraph::Bool same_hgl([[maybe_unused]] const ::hgl::demo_hgl::composites_hgl::m_::Shape_hgl& lhs_hgl, [[maybe_unused]] const ::hgl::demo_hgl::composites_hgl::m_::Shape_hgl& rhs_hgl)
 {
-    return ::hglrt::eq__T_T<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>(lhs_hgl, rhs_hgl);
+    return ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d55_::of_1demo_1composites_1_1Shape_1hgl(lhs_hgl, rhs_hgl);
 }
 
 // as_base(shape: Shape) -> Base (`const fn`), module demo.composites, line 162

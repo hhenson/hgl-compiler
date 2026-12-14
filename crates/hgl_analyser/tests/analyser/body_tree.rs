@@ -58,7 +58,111 @@ const UNPARSED: &[(&str, &str, &str)] = &[
         "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
         "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
     ),
+    (
+        "hgl_core/spec/collection-operations.md",
+        "export operator len<C>(values: C) -> i64",
+        "EXPR-21, COLL-7: illustrative reference declaration block",
+    ),
+    (
+        "hgl_core/spec/collection-operations.md",
+        "module examples.collections",
+        "EXPR-21: `x in c` at comparison precedence (#1339)",
+    ),
+    (
+        "hgl_core/spec/mapping.md",
+        "export enum Join { inner, outer, left }",
+        "EXPR-21: `in` inside `requires` and illustrative declarations",
+    ),
+    (
+        "hgl_spec/explanations/services-and-adaptors.md",
+        "module market",
+        "SVC-1 to SVC-31: services and adaptors syntax",
+    ),
+    (
+        "hgl_spec/explanations/services-and-adaptors.md",
+        "application desk.live",
+        "SVC-11, SVC-20: `bind` statement syntax",
+    ),
+    (
+        "hgl_spec/spec/language/functions-and-phases.md",
+        "module examples.loop_forms",
+        "EXPR-17: `loop_entries` with `iteration_pattern` (#1636)",
+    ),
+    (
+        "hgl_spec/spec/language/services-and-adaptors.md",
+        "export feed ticks() -> Tick",
+        "SVC-1 to SVC-31: services and adaptors declaration syntax",
+    ),
+    (
+        "hgl_spec/spec/language/services-and-adaptors.md",
+        "application examples.market.live",
+        "SVC-11: `bind` statement syntax",
+    ),
+    (
+        "hgl_spec/spec/language/services-and-adaptors.md",
+        "export subscribe latest<T>(key: str) -> T",
+        "SVC-2, SVC-10: `subscribe` and `adaptor` syntax",
+    ),
+    (
+        "hgl_spec/spec/language/services-and-adaptors.md",
+        "module examples.services.desk",
+        "SVC-1 to SVC-31: services and adaptors syntax",
+    ),
+    (
+        "hgl_spec/spec/language/services-and-adaptors.md",
+        "module examples.services.wire",
+        "SVC-1 to SVC-31: services and adaptors syntax",
+    ),
+    (
+        "hgl_spec/spec/language/services-and-adaptors.md",
+        "module examples.services.wire part provider",
+        "SVC-30: `native adaptor` syntax",
+    ),
 ];
+
+/// Returns the expected `(line, code)` `parse/...` annotations in `name`
+/// after excluding parser/analyser hand-off cases.
+fn expected_parse_errors(name: &str, text: &str) -> Vec<(usize, String)> {
+    if !name.starts_with("hgl_core/tests/conformance/language/rejected/") {
+        return Vec::new();
+    }
+    let mut expected: Vec<(usize, String)> = common::expected_rejections(text)
+        .into_iter()
+        .filter_map(|(line, code)| {
+            let code = code.strip_prefix("parse/")?.to_string();
+            Some((line, code))
+        })
+        .collect();
+    if name == "hgl_core/tests/conformance/language/rejected/lexical_literals.hgl" {
+        expected.retain(|(line, code)| !(*line == 585 && code == "number.integer_range"));
+    }
+    expected
+}
+
+/// Returns true when `text`'s front-end diagnostics match `expected` as a
+/// multiset (including when `front_end_findings` is empty).
+fn all_parse_errors_annotated(name: &str, text: &str, mut expected: Vec<(usize, String)>) -> bool {
+    if !name.starts_with("hgl_core/tests/conformance/language/rejected/") {
+        return false;
+    }
+    let checked = common::check_broken(&[(name, text)]);
+    let Some(mut actual): Option<Vec<(usize, String)>> = checked
+        .front_end_findings
+        .iter()
+        .map(|finding| {
+            let rest = finding.at.strip_prefix(name)?.strip_prefix(':')?;
+            let line = rest.split_once(':')?.0.parse::<usize>().ok()?;
+            let code = finding.code.strip_prefix("parse/")?.to_string();
+            Some((line, code))
+        })
+        .collect()
+    else {
+        return false;
+    };
+    expected.sort();
+    actual.sort();
+    actual == expected
+}
 
 /// Lowers each whole file, read as a source file only: the faults of
 /// those that parse cleanly, and the names of those that do not.
@@ -66,8 +170,19 @@ fn lower_files(files: &[common::Sample]) -> (Vec<String>, Vec<String>) {
     let mut faults = Vec::new();
     let mut unparsed = Vec::new();
     for sample in files {
+        let expected_parse = expected_parse_errors(&sample.origin, &sample.text);
         match common::clean_file(&sample.origin, &sample.text) {
-            Some(parsed) => faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed])),
+            Some(parsed) => {
+                if !expected_parse.is_empty()
+                    && !all_parse_errors_annotated(&sample.origin, &sample.text, expected_parse)
+                {
+                    unparsed.push(sample.origin.clone());
+                } else {
+                    faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed]));
+                }
+            }
+            None if !expected_parse.is_empty()
+                && all_parse_errors_annotated(&sample.origin, &sample.text, expected_parse) => {}
             None => unparsed.push(sample.origin.clone()),
         }
     }

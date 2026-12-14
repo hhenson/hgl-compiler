@@ -225,7 +225,7 @@ fn a_requirement_met_again_through_the_view_holds_there() {
     );
 }
 
-/// GEN-16: a cycle through a `!` rejects at the call that began the
+/// GEN-16, GEN-24: a cycle through a `!` rejects at the call that began the
 /// whole test (`requires.cycle`): `text(Node?)` under `untext`'s `!`
 /// comes back to itself through `text`'s `each`, and the repeat stands
 /// under the `!` of `!(!text(T) -> str)`, so whether `untext` takes a

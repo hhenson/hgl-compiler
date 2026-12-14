@@ -3762,6 +3762,41 @@ fn type_trials_require_plain_types_and_exact_marked_slots() {
     }
 }
 
+/// GEN-7c (hgl_spec#491): the plain scalar or enum type a signature
+/// declares for a value parameter proves a callee's `type(N)`
+/// requirement without a `requires` clause on the caller (#1641, #1710).
+#[test]
+fn declared_plain_value_type_proves_callee_requirements_without_requires() {
+    let checked = module(concat!(
+        "enum Mode { slow, fast }\n",
+        "const fn configuration<N>() -> bool requires type(N) in {i64, str} => true\n",
+        "const fn typed<const N: i64>() -> bool => configuration<N>()\n",
+        "const fn wide<const N: f64>() -> bool => configuration<N>()\n",
+        "const fn enum_slot<M>() -> bool requires type(M) == Mode => true\n",
+        "const fn enum_only<const N: Mode>() -> bool => enum_slot<N>()\n",
+        "const fn with_unrelated_requires<T, const N: i64>() -> bool requires T == bool => configuration<N>()\n",
+        "const fn any_only<const N: any>() -> bool => configuration<N>()\n",
+        "const fn list_only<const N: list<i64>>() -> bool => configuration<N>()\n",
+        "test declared {\n",
+        "    assert typed<3>() && enum_only<.fast>() && with_unrelated_requires<bool, 1>()\n",
+        "}\n",
+    ));
+    let findings = checked.summary();
+    assert_eq!(findings.len(), 3, "{}", checked.report);
+    for (finding, line) in findings.iter().zip([5, 9, 10]) {
+        assert!(
+            finding.starts_with(&format!("m.hgl:{line}:")),
+            "{}",
+            checked.report
+        );
+        assert!(
+            finding.ends_with("constraint/requires.unmet GEN-7"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-3d and GEN-7c: only written plain alternatives supply a domain.
 /// A type function contributes no equality or finite membership.
 #[test]

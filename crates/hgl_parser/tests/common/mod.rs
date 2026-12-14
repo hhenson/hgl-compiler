@@ -84,21 +84,25 @@ pub fn run_within(limits: Limits, entry: Entry, text: &str) -> Outcome {
     let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics).syntax();
     diagnostics.sort_by_location();
 
-    assert_eq!(tree.text().to_string(), text, "the tree is lossless");
+    let source = sources.file(file);
+    assert_eq!(
+        tree.text().to_string(),
+        source.text(),
+        "the tree is lossless"
+    );
     let root = match entry {
         Entry::SourceFile => SyntaxKind::SourceFile,
         Entry::Declarations | Entry::Statements => SyntaxKind::Fragment,
     };
     assert_eq!(tree.kind(), root);
 
-    let source = sources.file(file);
     let findings = diagnostics
         .as_slice()
         .iter()
         .map(|diagnostic| {
             assert_eq!(diagnostic.category, Category::Parse);
             let span = diagnostic.primary.span;
-            assert!(span.start <= span.end && span.end as usize <= text.len());
+            assert!(span.start <= span.end && span.end as usize <= source.text().len());
             Finding {
                 code: diagnostic.code.as_str().to_string(),
                 catalogued: diagnostic.code.is_catalogued(),
@@ -127,12 +131,13 @@ pub fn entry_for(text: &str) -> Entry {
     let mut sources = SourceMap::new();
     let file = sources.add("test.hgl", text).unwrap();
     let tokens: Vec<Token> = lex(&sources, file, &mut Diagnostics::new());
+    let source_text = sources.file(file).text();
     let mut significant = tokens
         .iter()
         // The lexer does not count a line break as trivia: it may matter
         // (LEX-5). It does not matter to what the first two tokens are.
         .filter(|token| !token.kind.is_trivia() && token.kind != TokenKind::Newline)
-        .map(|token| (token.kind, &text[token.span.range()]));
+        .map(|token| (token.kind, &source_text[token.span.range()]));
     let first = significant.next();
     let second = significant.next();
     match (first, second) {
@@ -160,9 +165,10 @@ pub fn entry_for(text: &str) -> Entry {
         // `const` and `native` are names; they start a declaration when
         // `fn`, `const` or `type` follows.
         (Some((TokenKind::Ident, "const")), Some((TokenKind::KwFn, _))) => Entry::Declarations,
-        (Some((TokenKind::Ident, "native")), Some((TokenKind::KwFn | TokenKind::Ident, _))) => {
-            Entry::Declarations
-        }
+        (
+            Some((TokenKind::Ident, "native")),
+            Some((TokenKind::KwFn | TokenKind::KwImpl | TokenKind::Ident, _)),
+        ) => Entry::Declarations,
         _ => Entry::Statements,
     }
 }
@@ -194,7 +200,10 @@ fn files_under(directory: &Path, found: &mut Vec<PathBuf>) {
     paths.sort();
     for path in paths {
         if path.is_dir() {
-            files_under(&path, found);
+            // `hgl_core` has its own nested `spec/hgl_spec` submodule; test only top-level `spec/`.
+            if !path.ends_with(Path::new("hgl_core").join("spec").join("hgl_spec")) {
+                files_under(&path, found);
+            }
         } else {
             found.push(path);
         }

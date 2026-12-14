@@ -117,6 +117,7 @@ fn pack_declarations(program: &Program, diagnostics: &mut Diagnostics) {
                 };
                 let candidate = &signature.parameters[index];
                 if candidate.pack.is_none() {
+                    // GEN-22: fixed parameter where the operator declares a pack.
                     diagnostics.emit(
                         error(
                             Category::Operator,

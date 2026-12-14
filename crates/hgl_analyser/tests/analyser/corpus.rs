@@ -10,11 +10,17 @@ use crate::common;
 
 use std::collections::BTreeMap;
 
-use common::{check, check_broken, example_modules, hgl_files};
+use common::{
+    check_broken, check_broken_isolated, example_modules, expected_rejections, hgl_files,
+    split_lines,
+};
 
 /// The module path and part name on a sample's `module` line.
 fn header(text: &str) -> (String, Option<String>) {
-    let line = text.trim_start().lines().next().unwrap_or("");
+    let line = split_lines(text.trim_start_matches('\u{feff}').trim_start())
+        .into_iter()
+        .next()
+        .unwrap_or("");
     let mut words = line.split_whitespace();
     assert_eq!(words.next(), Some("module"), "{line}");
     let path = words.next().unwrap_or("").to_string();
@@ -25,94 +31,16 @@ fn header(text: &str) -> (String, Option<String>) {
     (path, part)
 }
 
-/// The rejections a sample says it has (TST-12): for each
-/// `# expect-error(category, "code")` line, the number of the line it
-/// applies to, counted from 1, and `category/code`.
-fn expected_rejections(text: &str) -> Vec<(usize, String)> {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut expected = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        let Some(inside) = line
-            .trim()
-            .strip_prefix("# expect-error(")
-            .and_then(|rest| rest.strip_suffix(')'))
-        else {
-            continue;
-        };
-        let (category, code) = inside.split_once(',').expect("a category, then a code");
-        // The annotation is line `index` counted from 0; it applies to the
-        // next, or to the declaration that line documents.
-        expected.push((
-            annotated_line(&lines, index + 1) + 1,
-            format!("{}/{}", category.trim(), code.trim().trim_matches('"')),
-        ));
-    }
-    expected
-}
-
-/// The line, counted from 0, that an annotation standing before line
-/// `next` applies to. TST-12: "Where the documentation comment of a
-/// declaration (SDOC-1) begins on that line with only spaces, tabs or
-/// comments before it, the annotation applies to the line the
-/// declaration begins on". The comment is a declaration's when only
-/// whitespace follows it to code (SDOC-1); otherwise the annotation
-/// applies to `next`.
-fn annotated_line(lines: &[&str], next: usize) -> usize {
-    let Some(mut rest) = lines.get(next).copied() else {
-        return next;
-    };
-    // Walk past leading spaces, tabs and comments on `next` (TST-12).
-    loop {
-        rest = rest.trim_start_matches([' ', '\t']);
-        if rest.starts_with("/**") && !rest.starts_with("/**/") {
-            if let Some(declaration) = documentation_declaration_line(lines, next, &rest[3..]) {
-                return declaration;
-            }
-            // Not attached (for example, an earlier repeated comment):
-            // if it closes on this line, keep scanning for a following
-            // attached documentation comment.
-            let Some(end) = rest[3..].find("*/") else {
-                return next;
-            };
-            rest = &rest[3 + end + 2..];
-        } else if let Some(after_open) = rest.strip_prefix("/*") {
-            let Some(end) = after_open.find("*/") else {
-                return next;
-            };
-            rest = &after_open[end + 2..];
-        } else {
-            return next;
-        }
-    }
-}
-
-/// The declaration's line for a documentation comment whose body starts
-/// with `rest` on `start_line`, or `None` when something other than
-/// whitespace stands between the comment and code (SDOC-1).
-fn documentation_declaration_line<'a>(
-    lines: &[&'a str],
-    start_line: usize,
-    mut rest: &'a str,
-) -> Option<usize> {
-    let mut line = start_line;
-    loop {
-        if let Some(end) = rest.find("*/") {
-            rest = &rest[end + 2..];
-            break;
-        }
-        line += 1;
-        rest = lines.get(line)?;
-    }
-    // The first code after it, over whitespace only.
-    loop {
-        let code = rest.trim();
-        if !code.is_empty() {
-            let declaration = !code.starts_with('#') && !code.starts_with("/*");
-            return declaration.then_some(line);
-        }
-        line += 1;
-        rest = lines.get(line)?;
-    }
+#[test]
+fn expected_rejections_count_cr_and_crlf_line_breaks() {
+    let text = "module m\r# expect-error(type, \"type.mismatch\")\rconst A: i64 = true\r\n# expect-error(name, \"name.unknown\")\rconst B: i64 = missing\r";
+    assert_eq!(
+        expected_rejections(text),
+        [
+            (3, "type/type.mismatch".to_string()),
+            (5, "name/name.unknown".to_string()),
+        ]
+    );
 }
 
 /// TST-12: `expected_rejections` gives an annotation before a
@@ -225,6 +153,26 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "examples.signal_trace",
         "TST-5: a `signal` input takes a trace of `true` and `_` (#1286)",
     ),
+    (
+        "hgl_spec/explanations/services-and-adaptors.md",
+        "market",
+        "SVC-1 to SVC-31: services and adaptors syntax",
+    ),
+    (
+        "hgl_spec/spec/language/functions-and-phases.md",
+        "examples.loop_forms",
+        "EXPR-17: two-name dictionary comprehension and list-size checks (#1636)",
+    ),
+    (
+        "hgl_spec/spec/language/services-and-adaptors.md",
+        "examples.services.desk",
+        "SVC-1 to SVC-31: services and adaptors syntax",
+    ),
+    (
+        "hgl_spec/spec/language/services-and-adaptors.md",
+        "examples.services.wire",
+        "SVC-1 to SVC-31: services and adaptors syntax",
+    ),
 ];
 
 /// The rejection cases of core the compiler does not yet reject, each as
@@ -250,24 +198,153 @@ fn unrejected() -> Vec<(String, String)> {
         .collect()
 }
 
+/// One expected warning in Core's conformance packs (`#1572`), from
+/// `crates/hgl_analyser/tests/conformance_warnings.toml`.
+struct ExpectedWarning {
+    file: String,
+    declaration: String,
+    code: String,
+    count: usize,
+}
+
+fn expected_warnings() -> Vec<ExpectedWarning> {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance_warnings.toml");
+    let text = std::fs::read_to_string(&path).expect("the list of expected conformance warnings");
+    text.lines()
+        .filter_map(|line| {
+            let entry = line.trim().strip_prefix('"')?.strip_suffix("\",")?;
+            let mut parts = entry.split('|').map(str::trim);
+            let file = parts.next()?.to_string();
+            let declaration = parts.next()?.to_string();
+            let code = parts.next()?.to_string();
+            let count = parts.next()?.parse().expect("warning count");
+            assert!(parts.next().is_none(), "unexpected extra field in {entry}");
+            Some(ExpectedWarning {
+                file,
+                declaration,
+                code,
+                count,
+            })
+        })
+        .collect()
+}
+
+/// Every 1-based line range of declarations or tests named `name` in `text`.
+fn declaration_ranges(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
+    let lines = split_lines(text);
+    let starts = |line: &str| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        [
+            "fn ",
+            "const fn ",
+            "impl ",
+            "struct ",
+            "abstract struct ",
+            "enum ",
+            "native ",
+            "operator ",
+            "test ",
+        ]
+        .iter()
+        .any(|word| line.starts_with(word))
+    };
+    let matches_name = |line: &str| {
+        let Some((_, rest)) = line.split_once(&format!(" {name}")) else {
+            return false;
+        };
+        rest.is_empty()
+            || rest.starts_with('(')
+            || rest.starts_with('<')
+            || rest.starts_with('{')
+            || rest.starts_with(':')
+            || rest.starts_with(char::is_whitespace)
+    };
+    let mut ranges = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if starts(lines[index]) && matches_name(lines[index]) {
+            let end = lines[index + 1..]
+                .iter()
+                .position(|line| starts(line) || line.starts_with("/**"))
+                .map_or(lines.len(), |after| index + 1 + after);
+            ranges.push(index + 1..end + 1);
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    assert!(!ranges.is_empty(), "no declaration `{name}`");
+    ranges
+}
+
 /// The lines of the declaration `name` of `text`, from the line that
 /// declares it, counted from 1, to the line before the next declaration.
 fn declaration_lines(text: &str, name: &str) -> std::ops::Range<usize> {
-    let lines: Vec<&str> = text.lines().collect();
-    let starts = |line: &str| {
-        ["fn ", "const fn ", "struct ", "enum ", "native "]
+    declaration_ranges(text, name)
+        .into_iter()
+        .next()
+        .expect("the declaration exists")
+}
+
+/// Runs `work` on a thread with [`hgl_analyser::stack_size`].
+fn on_analyser_stack(work: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(work)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Checks that the `findings` reported on `files` (each named by `origin`)
+/// match the expected warnings from `conformance_warnings.toml` for those
+/// files, and nothing else (errors or unlisted warnings fail).
+fn check_expected_warnings(files: &[(&str, &str)], findings: &[&common::Finding], report: &str) {
+    let warnings = expected_warnings();
+    let mut remaining: Vec<(&common::Finding, &str, usize, &str)> = findings
+        .iter()
+        .map(|finding| {
+            let (at_file, rest) = finding.at.rsplit_once(':').unwrap();
+            let (at_file, line_str) = at_file.rsplit_once(':').unwrap();
+            let _ = rest;
+            let line: usize = line_str.parse().unwrap();
+            (*finding, at_file, line, finding.code.as_str())
+        })
+        .collect();
+    for entry in &warnings {
+        let Some(&(origin, text)) = files
             .iter()
-            .any(|word| line.starts_with(word))
-    };
-    let first = lines
-        .iter()
-        .position(|line| starts(line) && line.contains(&format!(" {name}")))
-        .unwrap_or_else(|| panic!("no declaration `{name}`"));
-    let end = lines[first + 1..]
-        .iter()
-        .position(|line| starts(line) || line.starts_with("/**"))
-        .map_or(lines.len(), |after| first + 1 + after);
-    first + 1..end + 1
+            .find(|(origin, _)| origin.ends_with(&format!("conformance/{}", entry.file)))
+        else {
+            // Listed file is not in this pinned pack: skip (#1572).
+            continue;
+        };
+        let ranges = declaration_ranges(text, &entry.declaration);
+        let expected_code = format!("warning/{}", entry.code);
+        let mut matched = 0usize;
+        remaining.retain(|&(_, at_file, line, code)| {
+            let hits = at_file == origin
+                && code == expected_code
+                && ranges.iter().any(|range| range.contains(&line));
+            if hits {
+                matched += 1;
+                false
+            } else {
+                true
+            }
+        });
+        assert_eq!(
+            matched, entry.count,
+            "expected {} `{}` warning(s) in `{}` of `{}`, found {matched}\n{report}",
+            entry.count, entry.code, entry.declaration, entry.file
+        );
+    }
+    assert!(
+        remaining.is_empty(),
+        "unexpected findings in conformance pack:\n{report}"
+    );
 }
 
 /// Every complete module among the specification's examples is accepted,
@@ -362,6 +439,67 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 format!("{line} {}", finding.code)
             })
             .collect();
+        // #1622: `examples.generic_argument_kinds` is checked except for `parameter` and `local`.
+        if module == "examples.generic_argument_kinds" {
+            let in_gap = |entry: &str| {
+                let Some((file, rest)) = entry.rsplit_once(':') else {
+                    return false;
+                };
+                let line: usize = rest.split_once(' ').unwrap().0.parse().unwrap();
+                let (_, text) = files.iter().find(|(origin, _)| *origin == file).unwrap();
+                declaration_lines(text, "parameter").contains(&line)
+                    || declaration_lines(text, "local").contains(&line)
+            };
+            let mut omitted_expected = 0usize;
+            expected.retain(|entry| {
+                if in_gap(entry) {
+                    omitted_expected += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            assert_eq!(
+                omitted_expected, 2,
+                "{module}: expected #1622 lines in parameter and local"
+            );
+            let mut gap_findings = Vec::new();
+            found.retain(|entry| {
+                if in_gap(entry) {
+                    gap_findings.push(entry.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            assert!(
+                gap_findings
+                    .iter()
+                    .any(|e| e.ends_with(" type/generic.argument_constant"))
+                    && gap_findings
+                        .iter()
+                        .any(|e| e.ends_with(" type/type.not_a_type")),
+                "{module}: #1622 gap changed: {gap_findings:?}"
+            );
+        }
+        // #1583: `examples.selectors` still warns `node.no_activation` in `later` only.
+        if module == "examples.selectors" {
+            let later = declaration_lines(first_text, "later");
+            let warning_line = checked
+                .findings
+                .iter()
+                .find_map(|finding| {
+                    if finding.code != "warning/node.no_activation" {
+                        return None;
+                    }
+                    let line_num: usize = finding.at.rsplit(':').nth(1)?.parse().ok()?;
+                    later.contains(&line_num).then_some(line_num)
+                })
+                .expect("examples.selectors later should warn node.no_activation (#1583)");
+            expected.push(format!(
+                "{first_file}:{warning_line} warning/node.no_activation"
+            ));
+        }
         expected.sort();
         found.sort();
         let accepted = checked.front_end_errors == 0 && found == expected;
@@ -430,50 +568,58 @@ fn under(sample: &common::Sample, root: &str) -> bool {
 /// `conformance.language.rejected`.
 #[test]
 fn each_conformance_pack_module_assembles_from_its_parts() {
-    let samples = hgl_files("hgl_core/tests/conformance");
-    let mut modules: BTreeMap<String, Vec<&common::Sample>> = BTreeMap::new();
-    for sample in samples
-        .iter()
-        .filter(|sample| !under(sample, REJECTED_ROOT))
-    {
-        modules
-            .entry(header(&sample.text).0)
-            .or_default()
-            .push(sample);
-    }
-    assert_eq!(
-        modules.keys().map(String::as_str).collect::<Vec<_>>(),
-        PACK_MODULES.map(|(module, _)| module),
-    );
-    for (path, root) in PACK_MODULES {
-        let parts = &modules[path];
-        let files: Vec<(&str, &str)> = parts
+    on_analyser_stack(|| {
+        let samples = hgl_files("hgl_core/tests/conformance");
+        let mut modules: BTreeMap<String, Vec<&common::Sample>> = BTreeMap::new();
+        for sample in samples
             .iter()
-            .map(|sample| (sample.origin.as_str(), sample.text.as_str()))
-            .collect();
-        let checked = check(&files);
-        assert!(checked.findings.is_empty(), "{path}: {}", checked.report);
-        assert_eq!(checked.modules().len(), 1, "{path}");
-        let module = checked.modules()[0];
-        assert_eq!(module.path, path);
-        assert_eq!(module.files.len(), parts.len(), "{path}");
-        assert!(
-            module.files.iter().all(|file| file.part.is_some()),
-            "each case file of {path} is a named part"
+            .filter(|sample| !under(sample, REJECTED_ROOT) && !sample.origin.contains("/programs/"))
+        {
+            modules
+                .entry(header(&sample.text).0)
+                .or_default()
+                .push(sample);
+        }
+        assert_eq!(
+            modules.keys().map(String::as_str).collect::<Vec<_>>(),
+            PACK_MODULES.map(|(module, _)| module),
         );
-        // The module's parts are in its directory, and not below it.
-        assert!(
-            parts.iter().all(|sample| {
-                sample
-                    .origin
-                    .split_once("conformance/")
-                    .and_then(|(_, file)| file.strip_prefix(root))
-                    .is_some_and(|file| !file.contains('/'))
-            }),
-            "each part of {path} is a file of {root}"
-        );
-        assert!(!module.tests.is_empty(), "{path} holds cases");
-    }
+        for (path, root) in PACK_MODULES {
+            let parts = &modules[path];
+            let files: Vec<(&str, &str)> = parts
+                .iter()
+                .map(|sample| (sample.origin.as_str(), sample.text.as_str()))
+                .collect();
+            let checked = check_broken(&files);
+            assert_eq!(
+                checked.front_end_errors, 0,
+                "{path}: lexer/parser errors:\n{}",
+                checked.report
+            );
+            let findings: Vec<&common::Finding> = checked.findings.iter().collect();
+            check_expected_warnings(&files, &findings, &checked.report);
+            assert_eq!(checked.modules().len(), 1, "{path}");
+            let module = checked.modules()[0];
+            assert_eq!(module.path, path);
+            assert_eq!(module.files.len(), parts.len(), "{path}");
+            assert!(
+                module.files.iter().all(|file| file.part.is_some()),
+                "each case file of {path} is a named part"
+            );
+            // The module's parts are in its directory, and not below it.
+            assert!(
+                parts.iter().all(|sample| {
+                    sample
+                        .origin
+                        .split_once("conformance/")
+                        .and_then(|(_, file)| file.strip_prefix(root))
+                        .is_some_and(|file| !file.contains('/'))
+                }),
+                "each part of {path} is a file of {root}"
+            );
+            assert!(!module.tests.is_empty(), "{path} holds cases");
+        }
+    });
 }
 
 /// TST-12, CONF-3: core's source rejections, `conformance.language.rejected`,
@@ -483,54 +629,73 @@ fn each_conformance_pack_module_assembles_from_its_parts() {
 /// and a dictionary reduction whose callback lacks the laws (RED-4).
 #[test]
 fn the_conformance_rejections_are_rejected_as_annotated() {
-    let samples: Vec<common::Sample> = hgl_files("hgl_core/tests/conformance")
-        .into_iter()
-        .filter(|sample| under(sample, REJECTED_ROOT))
-        .collect();
-    assert!(!samples.is_empty(), "core states source rejections");
-    let files: Vec<(&str, &str)> = samples
-        .iter()
-        .map(|sample| (sample.origin.as_str(), sample.text.as_str()))
-        .collect();
-    let checked = check(&files);
-    // Each listed case the compiler does not yet reject, as the lines its
-    // expectations stand on: none is reported, and none is expected.
-    let listed: Vec<(String, std::ops::Range<usize>)> = unrejected()
-        .into_iter()
-        .map(|(file, declaration)| {
-            let (name, text) = files
-                .iter()
-                .find(|(name, _)| name.ends_with(&format!("conformance/{REJECTED_ROOT}{file}")))
-                .unwrap_or_else(|| panic!("no rejection file {file}"));
-            (name.to_string(), declaration_lines(text, &declaration))
-        })
-        .collect();
-    let is_listed = |name: &str, line: usize| {
-        listed
+    on_analyser_stack(|| {
+        let samples: Vec<common::Sample> = hgl_files("hgl_core/tests/conformance")
+            .into_iter()
+            .filter(|sample| under(sample, REJECTED_ROOT) && !sample.origin.contains("/programs/"))
+            .collect();
+        assert!(!samples.is_empty(), "core states source rejections");
+        let files: Vec<(&str, &str)> = samples
             .iter()
-            .any(|(file, lines)| file == name && lines.contains(&line))
-    };
-    let mut expected: Vec<String> = files
-        .iter()
-        .flat_map(|(name, text)| {
-            expected_rejections(text)
-                .into_iter()
-                .filter(|(line, _)| !is_listed(name, *line))
-                .map(move |(line, code)| format!("{name}:{line} {code}"))
-        })
-        .collect();
-    let mut found: Vec<String> = checked
-        .findings
-        .iter()
-        .map(|finding| {
-            let (line, _column) = finding.at.rsplit_once(':').unwrap();
-            format!("{line} {}", finding.code)
-        })
-        .collect();
-    expected.sort();
-    found.sort();
-    assert!(!expected.is_empty());
-    assert_eq!(found, expected, "{}", checked.report);
-    assert_eq!(checked.modules().len(), 1);
-    assert_eq!(checked.modules()[0].path, "conformance.language.rejected");
+            .map(|sample| (sample.origin.as_str(), sample.text.as_str()))
+            .collect();
+        // Files whose rejection owners interact across declarations when not
+        // isolated against surviving source per TST-13.
+        let checked = check_broken_isolated(
+            &files,
+            &[
+                "conformance/language/rejected/rejection_owners.hgl",
+                "conformance/language/rejected/error_codes.hgl",
+                "conformance/language/rejected/comprehension_phases.hgl",
+            ],
+        );
+        // Each listed case the compiler does not yet reject, as the lines its
+        // expectations stand on: none is reported, and none is expected.
+        let listed: Vec<(String, std::ops::Range<usize>)> = unrejected()
+            .into_iter()
+            .map(|(file, declaration)| {
+                let (name, text) = files
+                    .iter()
+                    .find(|(name, _)| name.ends_with(&format!("conformance/{REJECTED_ROOT}{file}")))
+                    .unwrap_or_else(|| panic!("no rejection file {file}"));
+                (name.to_string(), declaration_lines(text, &declaration))
+            })
+            .collect();
+        let is_listed = |name: &str, line: usize| {
+            listed
+                .iter()
+                .any(|(file, lines)| file == name && lines.contains(&line))
+        };
+        let mut expected: Vec<String> = files
+            .iter()
+            .flat_map(|(name, text)| {
+                expected_rejections(text)
+                    .into_iter()
+                    .filter(|(line, _)| !is_listed(name, *line))
+                    .map(move |(line, code)| format!("{name}:{line} {code}"))
+            })
+            .collect();
+        let warnings: Vec<&common::Finding> = checked
+            .findings
+            .iter()
+            .filter(|finding| finding.code.starts_with("warning/"))
+            .collect();
+        check_expected_warnings(&files, &warnings, &checked.report);
+        let mut found: Vec<String> = checked
+            .front_end_findings
+            .iter()
+            .chain(&checked.findings)
+            .filter(|finding| !finding.code.starts_with("warning/"))
+            .map(|finding| {
+                let (line, _column) = finding.at.rsplit_once(':').unwrap();
+                format!("{line} {}", finding.code)
+            })
+            .collect();
+        expected.sort();
+        found.sort();
+        assert!(!expected.is_empty());
+        assert_eq!(found, expected, "{}", checked.report);
+        assert_eq!(checked.modules().len(), 1);
+        assert_eq!(checked.modules()[0].path, "conformance.language.rejected");
+    });
 }

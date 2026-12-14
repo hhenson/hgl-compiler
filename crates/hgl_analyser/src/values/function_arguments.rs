@@ -1068,7 +1068,8 @@ impl<'a> Typer<'a> {
         ));
     }
 
-    /// FN-17's proposed template rule does not admit marked fixed inputs.
+    /// FN-17 and FN-21: a parameter written by a function type is plain and
+    /// does not admit `var`, `const`, or `ref` arguments.
     fn marked_function(&mut self, node: &SourceUse, signature: &Signature) {
         self.results.diagnostics.emit(error(
             Category::Type,

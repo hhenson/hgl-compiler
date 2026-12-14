@@ -32,6 +32,8 @@ fn solver_rollback_discards_public_requirement_answers() {
 }
 
 /// GEN-16: a candidate's own requirement must diagnose the negated cycle
+/// GEN-16, GEN-24: a requirement tested during a candidate probe that finds no
+/// other candidate leaves its cycle report (`requires.cycle`) intact if
 /// seen during an earlier, discarded check of its public contract.
 #[test]
 fn solver_rollback_reports_the_cycle_after_a_public_probe() {
