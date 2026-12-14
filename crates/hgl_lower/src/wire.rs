@@ -22,7 +22,7 @@ use std::borrow::Cow;
 use crate::calls::{
     KeyedMap, KeyedMapProblem, OrderedReduction, keyed_map_call, ordered_list_reduction,
 };
-use crate::reasons::{self, Reason};
+use crate::reasons::{self, Reason, SELECTION};
 use crate::selection::{self, Output, Site, Step};
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program, Role, Type};
@@ -468,8 +468,14 @@ impl<'a, 'p> Builder<'a, 'p> {
 
     fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         if let Some(inner) = widened_from(&expr.ty, ty) {
-            // TYPE-14: a target can refuse the view before taking its input.
             let of = self.connection(expr, inner);
+            // CTRL-5, TYPE-14: a refused selection has no result to widen.
+            // Keep capture refusals deferred until the target checks the view.
+            if let Err(error) = &of
+                && SELECTION.contains(&error.reason)
+            {
+                return of;
+            }
             return Ok(self.push(expr.at, Wired::View { of, ty: ty.clone() }, ty, false));
         }
         // CTRL-15: a child can take a loop key as a connection.

@@ -39,6 +39,7 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
 /// TYPE-14: both struct views are refused. MAP-6: an unsupported positional
 /// map is reported at the call, before trying to bind its argument pack.
 /// CTRL-5: a refused selection keeps its place between sibling views.
+/// CTRL-5, TYPE-14: it also precedes a view of its own result.
 /// NATIVE-7: an unavailable candidate is diagnosed before its arguments.
 #[test]
 fn graph_calls_report_each_refused_view_and_the_unwired_native() {
@@ -55,6 +56,9 @@ fn both(xs: list<i64>, ys: list<i64>) -> list<i64> => map(add, xs, ys)
 fn middle(p: Quote?, n: i64 = 0, q: Quote?) -> i64 => n
 fn mixed(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
     return middle(p, if flag { return n } else { n }, q)
+}
+fn widened(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
+    return middle(if flag { return n } else { p }, n, q)
 }
 operator tripled<T>(value: T) -> T
 native impl fn tripled(value: i64) -> i64
@@ -75,7 +79,9 @@ fn chosen(flag: bool, n: i64) -> i64 {
         (view, "m.hgl:9:19"),
         ("a `return` in an `if` over a connection", "m.hgl:9:22"),
         (view, "m.hgl:9:55"),
-        ("this call of connections", "m.hgl:14:12"),
+        ("a `return` in an `if` over a connection", "m.hgl:12:19"),
+        (view, "m.hgl:12:55"),
+        ("this call of connections", "m.hgl:17:12"),
     ] {
         let message = messages.next().expect(&errors);
         assert!(
