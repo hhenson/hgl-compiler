@@ -1261,7 +1261,12 @@ impl<'a> Typer<'a> {
                     let given = &given[literals[index].position];
                     AmbiguousLiteral {
                         at: given.value.at,
-                        source: given.node.as_ref().map(SourceUse::site),
+                        // EXPR-1: typing strips the groups, so the typed
+                        // literal is the ungrouped occurrence.
+                        source: given
+                            .node
+                            .as_ref()
+                            .map(|node| node.view().ungrouped().site()),
                         types: vec![first[index].clone(), second[index].clone()],
                     }
                 }),

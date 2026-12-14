@@ -97,7 +97,9 @@ impl<'a> Typer<'a> {
         match role {
             // ERR-7, TIME-1: an equal-span argument or statement has no
             // operation of its own. Preserve that distinction until #1617.
-            Read::Pack | Read::Capture | Read::Logic => self.operation(site),
+            Read::Pack | Read::Capture => self.operation(site),
+            // EXPR-6: Boolean settlement keeps its operation-only lookup.
+            Read::Logic => self.operation(site),
             // EXPR-2: the list leads back to the application it belongs to.
             Read::Operator => {
                 let origin = self.env.tree().origin(site).application?;
