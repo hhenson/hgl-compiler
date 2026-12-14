@@ -582,7 +582,7 @@ impl Reader<'_> {
         let mut result_input = None;
         for input in inputs {
             let label = match &input.role {
-                Role::Param(label) => label,
+                Role::Param(label, _) => label,
                 Role::Operand(Operand::Result) => {
                     result_input = Some(input);
                     continue;

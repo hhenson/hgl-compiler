@@ -17,13 +17,15 @@
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::{MAX_INTEGER_MAGNITUDE, decode_integer};
-use hgl_source::FileId;
+use hgl_source::{FileId, Span};
 
 use crate::body::terms::{
     Head, Hook, Literal, Operand, Passing, Policy, Primitive, Role, TypeConstructor,
 };
 use crate::body::walk::{extras, own, reached, roots, written};
-use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, TokenSite, Use, WrittenForm};
+use crate::body::{
+    BodyStore, ForbiddenWord, OwnerBody, OwnerRole, Slot, Term, TokenSite, Use, WrittenForm,
+};
 use crate::program::{DeclarationKind, Program, Role as CallableRole};
 use crate::{codes, error};
 
@@ -150,15 +152,32 @@ fn configuration_parameters(body: &OwnerBody, file: FileId, diagnostics: &mut Di
                 .map(|ty| (body.origin(ty.at).span, "a parameter that takes a function"))
         };
         if let Some((span, form)) = forbidden.or_else(function) {
-            diagnostics.emit(error(
-                Category::FunctionKind,
-                codes::PARAMETER_CONFIGURATION,
-                Location::new(file, span),
-                format!("a configuration parameter cannot be {form}"),
-                "FN-18",
-            ));
+            forbid_configuration(file, span, form, diagnostics);
         }
     }
+    // An entry the list recovered, a pack's ellipsis among them, is judged
+    // by the words it keeps (ERR-9).
+    for entry in &body.declaration.recovered_configuration {
+        if let Some((span, word)) = entry.forbidden {
+            let form = match word {
+                ForbiddenWord::Pack => "a pack",
+                ForbiddenWord::Ref => "`ref`",
+                ForbiddenWord::Var => "`var`",
+            };
+            forbid_configuration(file, span, form, diagnostics);
+        }
+    }
+}
+
+/// FN-18: reports the `form` of a configuration entry that none may take.
+fn forbid_configuration(file: FileId, span: Span, form: &str, diagnostics: &mut Diagnostics) {
+    diagnostics.emit(error(
+        Category::FunctionKind,
+        codes::PARAMETER_CONFIGURATION,
+        Location::new(file, span),
+        format!("a configuration parameter cannot be {form}"),
+        "FN-18",
+    ));
 }
 
 /// GEN-10: "`{n}`, `{n:*}`, and `{n:m}` mean exact, minimum, and

@@ -5,7 +5,7 @@
 
 use crate::common;
 
-use common::{Checked, check};
+use common::{Checked, check, check_broken};
 use hgl_analyser::hir::{ExprKind, Stmt};
 
 /// No lines.
@@ -1256,6 +1256,55 @@ test placements {
             "m.hgl:16:37 phase/run.position RUN-3",
             "m.hgl:17:41 phase/run.position RUN-3",
             "m.hgl:18:40 phase/run.position RUN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// RUN-3: placement is judged where the typer would not read the form: the
+/// initializer of a local the parser left unnamed, and what a rejected
+/// `eval` or `run` holds (#1523). A test's own block and an anonymous
+/// function keep their rules, and each word is reported once.
+#[test]
+fn eval_and_run_placement_is_reported_where_reading_stops_early() {
+    let checked = check_broken(&[(
+        "m.hgl",
+        r#"module m
+fn pass(value: i64) -> i64 => value
+const fn recovered_local() -> i64 {
+    let = eval pass(value: [7])
+    let = run pass(value: [7])
+    return 0
+}
+const fn nested() -> i64 => eval pass(value: [run pass(value: [7])])
+const fn nested_function() -> i64 => eval pass(value: [fn() -> i64 => run pass(value: [7])])
+test own_block {
+    let = eval pass(value: [7])
+    assert true
+}
+test anonymous {
+    let = fn() -> i64 => run pass(value: [7])
+    assert true
+}
+"#,
+    )]);
+    let placed: Vec<(&str, &str)> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code == "phase/run.position")
+        .map(|finding| (finding.at.as_str(), finding.primary.as_str()))
+        .collect();
+    assert_eq!(
+        placed,
+        [
+            ("m.hgl:4:11", "eval"),
+            ("m.hgl:5:11", "run"),
+            ("m.hgl:8:29", "eval"),
+            ("m.hgl:8:47", "run"),
+            ("m.hgl:9:38", "eval"),
+            ("m.hgl:9:71", "run"),
+            ("m.hgl:15:26", "run"),
         ],
         "{}",
         checked.report

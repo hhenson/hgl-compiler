@@ -10,8 +10,9 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::Span;
 
 use super::super::origin::{TokenRole, TokenSite};
+use super::super::owner::ForbiddenWord;
 use super::super::owner::{
-    FileHeader, ImportDescriptor, ModuleHeader, OwnerRole, PropertyClause, Slot,
+    FileHeader, ImportDescriptor, ModuleHeader, OwnerRole, PropertyClause, RecoveredEntry, Slot,
 };
 use super::super::terms::{Binder, Literal, Passing, Policy, Use};
 use super::{Kids, Lower, tokens};
@@ -421,6 +422,26 @@ impl Lower<'_> {
             .children()
             .filter(|kid| kid.kind() == K::Param)
             .collect();
+        if policy == Policy::Configuration {
+            // FN-18, ERR-9: an entry the list recovered keeps its origin.
+            let recovered: Vec<_> = list
+                .children()
+                .filter(|kid| kid.kind() != K::Param)
+                .map(|kid| RecoveredEntry {
+                    at: self.origin(&kid),
+                    forbidden: tokens(&kid).find_map(|token| {
+                        let word = match token.kind() {
+                            K::Ellipsis => ForbiddenWord::Pack,
+                            K::KwRef => ForbiddenWord::Ref,
+                            K::KwVar => ForbiddenWord::Var,
+                            _ => return None,
+                        };
+                        Some((token.span(), word))
+                    }),
+                })
+                .collect();
+            self.body.declaration.recovered_configuration = recovered;
+        }
         for param in params {
             let configuration = policy == Policy::Configuration;
             let index = if configuration {

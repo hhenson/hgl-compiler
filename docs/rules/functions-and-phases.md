@@ -294,7 +294,7 @@ parser: done
 
 analyser: partial
 
-- Binds configuration only by name in the braces. Checks defaults, missing and misplaced arguments, naming conflicts, and forbidden parameter modes.
+- Binds configuration only by name in the braces. Checks defaults, missing and misplaced arguments, naming conflicts, and forbidden parameter modes. An entry the list recovered, such as a pack's ellipsis, keeps its origin and its `ref`, `var` or pack report.
 - Holds omitted operator configuration defaults to the selected candidate's parameter types in the operator's defining scope (GEN-6, UNIT-7, UNIT-8).
 - Fits supplied configuration of a required operator call to the selected candidate's parameters when instantiating the caller (GEN-16, EXPR-5).
 - Configuration and named generic options go in braces when a dependent pack takes the callback's arguments in parentheses (FN-8).

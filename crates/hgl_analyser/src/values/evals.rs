@@ -7,6 +7,7 @@ use super::SourceUse;
 use crate::body::{
     Slot, Term, TokenSite,
     terms::{Head, Literal, Operand, Primitive},
+    walk,
 };
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
@@ -488,7 +489,47 @@ impl<'a> Typer<'a> {
     /// with [`Typer::eval`].
     pub(super) fn run_outside_own_statements(&mut self, node: &SourceUse) -> (ExprKind, Type) {
         report_run_outside_own_statements(node, self.env.file, self.results.diagnostics);
+        // What the rejected form holds is not read, and stands in the
+        // same place: each `eval` and `run` in it is rejected too.
+        self.report_held_run_placement(node, true);
         (ExprKind::Unread, Type::Unknown)
+    }
+
+    /// RUN-3: report, at its word, each `eval` and `run` that `node` holds
+    /// and nothing reads, so no placement check reaches it: the
+    /// initializer of a local the parser left unnamed, and what a
+    /// rejected form holds. `misplaced` is true where `node` already
+    /// stands outside a test's own statements; otherwise a form is
+    /// rejected where it stands in a function body, an anonymous function
+    /// or outside a test, and a test's own block keeps its forms. The
+    /// bodies of named helpers are other owners', read with their own.
+    pub(super) fn report_held_run_placement(&mut self, node: &SourceUse, misplaced: bool) {
+        let body = node.body();
+        let own = walk::own(body, node.used).term;
+        for held in walk::written(body, [node.used]) {
+            let Term::Apply {
+                head: Head::Primitive(kind @ (Primitive::Run | Primitive::Eval)),
+                ..
+            } = body.term(held.term)
+            else {
+                continue;
+            };
+            let outside =
+                misplaced || !self.env.testing() || self.env.anonymous.is_some() || held.in_lambda;
+            if held.term == own || !outside {
+                continue;
+            }
+            let origin = body.origin(held.site);
+            let word = origin
+                .tokens
+                .first()
+                .map_or(origin.span, |(_, token)| token.span);
+            report_run_position(
+                Location::new(self.env.file, word),
+                *kind == Primitive::Run,
+                self.results.diagnostics,
+            );
+        }
     }
 
     /// `eval target(...)` in a named test.

@@ -372,6 +372,9 @@ pub(crate) struct Descriptor {
     pub(crate) generic_list: Option<OriginId>,
     /// Its configuration parameters (FN-18).
     pub(crate) configuration: Vec<Binder>,
+    /// The entries of its configuration list that the grammar has no
+    /// parameter for, in written order (FN-18, ERR-9).
+    pub(crate) recovered_configuration: Vec<RecoveredEntry>,
     /// Its parameters (FN-5).
     pub(crate) parameters: Vec<Binder>,
     /// Its fields, enum members, native properties or operator
@@ -386,6 +389,28 @@ pub(crate) struct Descriptor {
     pub(crate) result_at: Option<OriginId>,
     /// True when the caller left the owner out (`ParsedFile::omit`).
     pub(crate) omitted: bool,
+}
+
+/// A configuration list entry the parser could not read as a parameter,
+/// such as the ellipsis of a pack (FN-18, ERR-9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecoveredEntry {
+    /// Where it is written.
+    pub(crate) at: OriginId,
+    /// The first word in it that no configuration parameter may carry,
+    /// by its span.
+    pub(crate) forbidden: Option<(Span, ForbiddenWord)>,
+}
+
+/// A word no configuration parameter may carry (FN-18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ForbiddenWord {
+    /// The `...` of a pack.
+    Pack,
+    /// `ref`.
+    Ref,
+    /// `var`.
+    Var,
 }
 
 /// One `properties<i64, f64> { associative, identity = 0 }` clause of

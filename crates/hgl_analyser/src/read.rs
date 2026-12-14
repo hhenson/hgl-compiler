@@ -468,6 +468,35 @@ pub(crate) fn type_parts(body: &OwnerBody, used: Use) -> Vec<Use> {
     }
 }
 
+/// [`type_parts`] by slot, for a constructor of types that each take their
+/// own place (`dict<K, V>`): an operand the parser found missing, or
+/// that is no type, is `None` in its slot, and the one after it keeps
+/// its own. A token the parser could not place holds no slot.
+pub(crate) fn type_slots(body: &OwnerBody, used: Use) -> Vec<Option<Use>> {
+    let used = own(body, used);
+    match body.term(used.term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(constructor)),
+            inputs,
+        } if !matches!(
+            constructor,
+            TypeConstructor::Function(_) | TypeConstructor::PackMember
+        ) =>
+        {
+            inputs
+                .iter()
+                .map(|input| input.value)
+                .filter(|value| !walk::is_stray(body, *value))
+                .map(|value| {
+                    Some(value)
+                        .filter(|value| !missing(body, *value) && type_position(body, *value))
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The first part of the type `used` that is a type ([`type_parts`]).
 pub(crate) fn type_input(body: &OwnerBody, used: Use) -> Option<Use> {
     type_parts(body, used)

@@ -76,7 +76,7 @@ impl<'a> Reader<'a> {
             return Some(ReflectedPack {
                 at,
                 name: name.text.to_string(),
-                bounds: cardinality(body, self.input_cardinality(input)),
+                bounds: cardinality(body, input_cardinality(input)),
             });
         }
         self.diagnostics.emit(error(
@@ -87,22 +87,6 @@ impl<'a> Reader<'a> {
             "GEN-17",
         ));
         None
-    }
-
-    /// GEN-10: the cardinality written after a function type's pack input,
-    /// `...{Fields}{1:*}`: a child its input's grammar keeps after the
-    /// pack, which the builder holds under the input's recovered gap.
-    fn input_cardinality(&self, input: &Input) -> Option<crate::body::OriginId> {
-        let body = self.body();
-        let Term::Gap { surviving } = body.term(input.value.term) else {
-            return None;
-        };
-        // GEN-10: select the written bounds after the pack.
-        surviving
-            .iter()
-            .skip(1)
-            .map(|child| walk::own(body, *child).at)
-            .find(|at| body.origin(*at).form == WrittenForm::Cardinality)
     }
 
     /// FN-8: `for` names a function parameter and `without` names one or
@@ -341,5 +325,14 @@ impl<'a> Reader<'a> {
             format!("`{}` {expects}", name.text),
             rule,
         ));
+    }
+}
+
+/// GEN-10: the cardinality written after a function type's pack input,
+/// `...{Fields}{1:*}`: the input's own written bound.
+fn input_cardinality(input: &Input) -> Option<crate::body::OriginId> {
+    match input.role {
+        Role::Param(_, bound) => bound,
+        _ => None,
     }
 }

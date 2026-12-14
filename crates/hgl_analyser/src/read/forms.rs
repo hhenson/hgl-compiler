@@ -135,6 +135,11 @@ impl Reader<'_> {
             .collect()
     }
 
+    /// The slots of the constructor `used` of types ([`super::type_slots`]).
+    fn type_slots(&self, used: Use) -> Vec<Option<Use>> {
+        super::type_slots(self.body(), used)
+    }
+
     /// The parts of the type `used` that are no types, its sizes, in
     /// written order, without the tokens the parser could not place.
     fn size_parts(&self, used: Use) -> Vec<Use> {
@@ -621,8 +626,9 @@ impl Reader<'_> {
 
     /// `dict<K, V>`: `dict_type = "dict", "<", value_type, ",", type, ">"`.
     fn dict(&mut self, used: Use, position: Position) -> Type {
-        let mut parts = self.type_parts(used).into_iter();
-        let key = parts.next().map_or(Type::Unknown, |key_node| {
+        // A missing key leaves the value in its own slot.
+        let mut parts = self.type_slots(used).into_iter();
+        let key = parts.next().flatten().map_or(Type::Unknown, |key_node| {
             self.key(key_node, "a dictionary's key");
             let ty = self.type_(key_node, Position::value("a dictionary's key", "TYPE-9"));
             self.key_type_inputs.push(KeyTypeInput {
@@ -635,6 +641,7 @@ impl Reader<'_> {
         });
         let value = parts
             .next()
+            .flatten()
             .map_or(Type::Unknown, |value| self.type_(value, position.part()));
         Type::Dict {
             key: Box::new(key),
@@ -646,10 +653,11 @@ impl Reader<'_> {
     /// error envelopes are ordinary atomic values" (TYPE-13).
     fn result(&mut self, used: Use) -> Type {
         let position = Position::value("a result's payload", "TYPE-13");
-        let mut parts = self.type_parts(used).into_iter();
+        let mut parts = self.type_slots(used).into_iter();
         let mut next = |reader: &mut Self| {
             parts
                 .next()
+                .flatten()
                 .map_or(Type::Unknown, |part| reader.type_(part, position))
         };
         let value = next(self);

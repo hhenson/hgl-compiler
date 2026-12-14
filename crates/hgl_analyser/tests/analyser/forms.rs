@@ -5,7 +5,7 @@
 
 use crate::common;
 
-use common::{body, check, module};
+use common::{body, check, check_broken, module};
 use hgl_analyser::Argument;
 use hgl_analyser::hir::{Callee, ExprKind, PackKey, walk_statements};
 
@@ -102,6 +102,46 @@ fn configuration_declarations_reject_forbidden_modes_and_names() {
         "{}",
         checked.report
     );
+}
+
+/// FN-18, ERR-9: a configuration entry the parser could not place keeps its
+/// written origin, so a pack the list recovered still reports at its
+/// ellipsis after the parser's report (#1526). A valid braced configuration
+/// is unchanged.
+#[test]
+fn a_recovered_configuration_entry_keeps_its_fn18_report() {
+    let checked = check_broken(&[("m.hgl", "module m\nconst fn f{...}() -> i64 => 0\n")]);
+    assert_eq!(checked.front_end_findings.len(), 1, "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:12 function-kind/parameter.configuration FN-18"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[0].primary, "...");
+
+    let valid = check(&[(
+        "m.hgl",
+        "module m\nconst fn g{offset: i64 = 1}() -> i64 => offset\n",
+    )]);
+    assert_eq!(valid.summary(), NONE, "{}", valid.report);
+}
+
+/// TYPE-9, ERR-9: a missing key or payload leaves the written one in its
+/// own slot, so the surviving type is not read as the missing one (#1490).
+/// A float is no dictionary key; as the value it is fine.
+#[test]
+fn a_missing_type_operand_does_not_shift_the_surviving_one() {
+    let checked = check_broken(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn dict_value(x: dict<, f64>) -> i64 => 0\n",
+            "const fn result_error(x: result<f64, >) -> i64 => 0\n",
+        ),
+    )]);
+    assert_eq!(checked.front_end_errors, 2, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// FN-8: "`...T` captures the positional ones ... `...{Fields}` captures

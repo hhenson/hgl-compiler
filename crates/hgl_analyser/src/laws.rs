@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::terms::{Head, NameKey, Operand, Policy, Predicate, Primitive, Role};
-use crate::body::walk::{own, written};
+use crate::body::walk::{own, through_recovery, written};
 use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, TermId, TokenSite, Use, WrittenForm};
 use crate::declared::{names_parameter, same_type};
 use crate::hir::Callee;
@@ -67,9 +67,11 @@ fn first_identifier(path: &[TokenSite]) -> Option<&TokenSite> {
 /// the parameter's name. It is written as a constraint call or as a plain
 /// call with one positional argument. Other call forms retain ordinary name
 /// resolution. Grouping is transparent (GEN-15): `(e)` is a use of
-/// `e`'s term. A node the parser recovered is read as its own node.
+/// `e`'s term. A node the parser recovered is read as its own node, and
+/// so is one a group wraps: `((associative(f) junk))` is the call, as the
+/// inner group's recovery gap stands where the outer group's term does.
 pub(crate) fn predicate(body: &OwnerBody, at: Use) -> Option<(Law, String)> {
-    predicate_term(body, own(body, at).term)
+    predicate_term(body, through_recovery(body, own(body, at).term))
 }
 
 /// [`predicate`] of the term `term` itself: a `Recovered` gap is none.

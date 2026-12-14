@@ -152,7 +152,10 @@ impl Lower<'_> {
     fn constructed(&mut self, node: &SyntaxNode, constructor: TypeConstructor) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);
-        let inputs = self.generic_arguments(node);
+        let inputs = match slots_of(constructor) {
+            Some(slots) => self.slotted_operands(node, slots),
+            None => self.generic_arguments(node),
+        };
         self.set(
             id,
             Term::Apply {
@@ -161,6 +164,70 @@ impl Lower<'_> {
             },
         );
         Use { term: id, at: site }
+    }
+
+    /// The operands of a fixed-arity constructor, each in the slot its
+    /// grammar writes it in: the slots are set apart by the commas, so an
+    /// operand the parser found missing keeps its place and leaves the
+    /// ones written after it where they are (`dict<, V>`, ERR-9).
+    fn slotted_operands(&mut self, node: &SyntaxNode, slots: Slots) -> Vec<Input> {
+        let open = self.insertion(node, &[SyntaxKind::Lt, SyntaxKind::LParen]);
+        let commas: Vec<u32> = tokens(node)
+            .filter(|token| token.kind() == SyntaxKind::Comma)
+            .map(|token| token.span().end)
+            .collect();
+        // A slot is the number of commas written before its operand.
+        let kids: Vec<(usize, SyntaxNode)> = node
+            .children()
+            .map(|kid| {
+                let slot = commas
+                    .iter()
+                    .filter(|end| **end <= kid.span().start)
+                    .count();
+                (slot, kid)
+            })
+            .collect();
+        // The slots the grammar requires, and an optional one the
+        // writer began with its comma.
+        let expected = slots.required.max((commas.len() + 1).min(slots.admitted));
+        let total = expected.max(kids.last().map_or(0, |(slot, _)| slot + 1));
+        let mut inputs = Vec::new();
+        let mut written_end = open;
+        for slot in 0..total {
+            let mode = (slot >= slots.types).then_some(ReadMode::Value);
+            let here: Vec<&SyntaxNode> = kids
+                .iter()
+                .filter(|(of, _)| *of == slot)
+                .map(|(_, kid)| kid)
+                .collect();
+            if here.is_empty() {
+                let at = if slot == 0 {
+                    open
+                } else {
+                    commas.get(slot - 1).copied().unwrap_or(written_end)
+                };
+                let value = self.missing(node, at);
+                inputs.push(Input {
+                    role: Role::Generic,
+                    mode: mode.unwrap_or(ReadMode::Type),
+                    value,
+                    at: value.at,
+                });
+                written_end = at;
+                continue;
+            }
+            for kid in here {
+                let value = self.lower(kid);
+                inputs.push(Input {
+                    role: Role::Generic,
+                    mode: mode.unwrap_or_else(|| mode_of(kid)),
+                    value,
+                    at: value.at,
+                });
+                written_end = kid.span().end;
+            }
+        }
+        inputs
     }
 
     /// `Ps[arg]` in a type position (GEN-17): the pack and the key, each
@@ -301,6 +368,11 @@ impl Lower<'_> {
             _ => None,
         };
         let mut kids = Kids::of(param);
+        // GEN-10: the bound after a pack is the input's own, not a child
+        // the grammar has no place for.
+        let cardinality = kids
+            .kind(SyntaxKind::Cardinality)
+            .map(|bound| self.origin(&bound));
         let value = match kids.take(|_| true) {
             Some(value) => self.lower(&value),
             None => self.missing(param, param.span().end),
@@ -309,7 +381,7 @@ impl Lower<'_> {
         let value = self.finish(param, value, kids);
         self.record(param, value);
         Input {
-            role: Role::Param(label),
+            role: Role::Param(label, cardinality),
             mode: ReadMode::Type,
             value,
             at,
@@ -525,4 +597,40 @@ impl Lower<'_> {
             self.missing(node, node.span().start)
         }
     }
+}
+
+/// The operand slots of a fixed-arity type constructor, as its grammar
+/// writes them.
+#[derive(Debug, Clone, Copy)]
+struct Slots {
+    /// How many slots the grammar requires.
+    required: usize,
+    /// How many it admits: a slot past the required ones stands after
+    /// a written comma.
+    admitted: usize,
+    /// How many of the leading slots are types; the rest are extents.
+    types: usize,
+}
+
+/// The slots of `constructor`, or none where it takes any number of
+/// operands (`tuple<…>`) or wraps the one type before it (`T?`).
+fn slots_of(constructor: TypeConstructor) -> Option<Slots> {
+    let (required, admitted, types) = match constructor {
+        // `list<T>` and `list<T, n>`: an element and an optional extent.
+        TypeConstructor::List => (1, 2, 1),
+        TypeConstructor::Dict | TypeConstructor::Result => (2, 2, 2),
+        // `rolling_window<T, maximum>` with an optional minimum.
+        TypeConstructor::RollingWindow => (2, 3, 1),
+        TypeConstructor::Set
+        | TypeConstructor::Endpoint
+        | TypeConstructor::Atomic
+        | TypeConstructor::Delta
+        | TypeConstructor::StripNull => (1, 1, 1),
+        _ => return None,
+    };
+    Some(Slots {
+        required,
+        admitted,
+        types,
+    })
 }

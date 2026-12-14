@@ -17,7 +17,7 @@
 use super::Written;
 use crate::body::{
     OwnerRole, Slot, Term,
-    terms::{Aggregate, CoreName, Head, Operand, Primitive, ReadMode, TypeConstructor},
+    terms::{Aggregate, CoreName, Head, Literal, Operand, Primitive, ReadMode, TypeConstructor},
     walk,
 };
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
@@ -50,7 +50,10 @@ impl<'a> Written<'a> {
         self.inputs().iter().filter_map(move |input| {
             let value = self.child_use(input.value)?;
             (input.mode != ReadMode::Type
-                && !matches!(value.term(), Term::Gap { .. })
+                && !matches!(
+                    value.term(),
+                    Term::Gap { .. } | Term::Atom(Literal::Unbounded)
+                )
                 && value.constructor() != Some(TypeConstructor::Pack))
             .then_some(value)
         })

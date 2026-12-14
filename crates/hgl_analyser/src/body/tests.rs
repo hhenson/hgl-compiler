@@ -14,9 +14,10 @@ use hgl_source::{SourceMap, Span};
 
 use super::dump::{View, store as dump_store};
 use super::origin::WrittenForm;
-use super::owner::OwnerRole;
+use super::owner::{OwnerBody, OwnerRole};
 use super::terms::{
-    CollectionMode, Head, Match, Operand, Primitive, ReadMode, Role, StaticChoice, Term,
+    CollectionMode, Head, Input, Match, Operand, Primitive, ReadMode, Role, StaticChoice, Term,
+    TypeConstructor,
 };
 use super::{BodyStore, Built, build, verify};
 use crate::{ParsedFile, codes};
@@ -482,6 +483,126 @@ fn a_recovered_else_if_keeps_its_selection_in_the_else_arm() {
     assert!(body.origin(arms[1].body.at).span.start > outer_else);
 }
 
+/// The inputs of the first type constructor `wanted` the owner's terms apply.
+fn constructed_inputs(body: &OwnerBody, wanted: fn(TypeConstructor) -> bool) -> &[Input] {
+    body.terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(constructor)),
+                inputs,
+            } if wanted(*constructor) => Some(inputs.as_slice()),
+            _ => None,
+        })
+        .expect("the type constructor")
+}
+
+/// GEN-17, GEN-10: a function type's valid pack input keeps its pack as the
+/// input's value and its written bound on the input, not in a recovery gap
+/// (#1488).
+#[test]
+fn a_function_type_pack_keeps_its_bound_on_the_input() {
+    let text = "module m\noperator pass<R, ...Ps>(f: fn(fixed: i64, ...{Ps}{1:*}) -> R) -> R\n";
+    let (_, built) = built(text);
+    let body = &built.store.owners[0];
+    let inputs = constructed_inputs(body, |kind| matches!(kind, TypeConstructor::Function(_)));
+    let params: Vec<&Input> = inputs
+        .iter()
+        .filter(|input| matches!(input.role, Role::Param(..)))
+        .collect();
+    assert_eq!(params.len(), 2);
+    let pack = params[1];
+    // The edge is the pack itself; no recovered gap stands between.
+    let Term::Apply {
+        head: Head::Primitive(Primitive::Type(TypeConstructor::Pack)),
+        ..
+    } = body.term(pack.value.term)
+    else {
+        panic!("the pack input's value is the pack")
+    };
+    assert_ne!(body.origin(pack.value.at).form, WrittenForm::Recovered);
+    let Role::Param(None, Some(bound)) = pack.role else {
+        panic!("the pack input carries its written bound: {:?}", pack.role)
+    };
+    let start = text.find("{1:*}").expect("the bound") as u32;
+    assert_eq!(body.origin(bound).form, WrittenForm::Cardinality);
+    assert_eq!(body.origin(bound).span, Span::new(start, start + 5));
+    // The fixed input has no bound.
+    assert!(matches!(params[0].role, Role::Param(Some(_), None)));
+}
+
+/// TYPE-9, ERR-9: a missing operand of a fixed-arity constructor keeps its
+/// slot, so a surviving operand stays in its own (#1490). `tuple<>` is valid
+/// and has no operand.
+#[test]
+fn a_missing_type_operand_keeps_the_surviving_operand_in_its_slot() {
+    let dict = |text: &str| {
+        let (_, built) = built(text);
+        let body = built.store.owners[0].clone();
+        let inputs = constructed_inputs(&body, |kind| kind == TypeConstructor::Dict).to_vec();
+        (body, inputs)
+    };
+    let first = "module m\nconst fn f(x: dict<, i64>) -> i64 => 0\n";
+    let (body, inputs) = dict(first);
+    assert_eq!(inputs.len(), 2);
+    let after_open = first.find('<').expect("the bracket") as u32 + 1;
+    assert_eq!(body.origin(inputs[0].value.at).form, WrittenForm::Missing);
+    assert_eq!(
+        body.origin(inputs[0].value.at).span,
+        Span::empty(after_open)
+    );
+    let value = first.find("i64>").expect("the value") as u32;
+    assert_eq!(
+        body.origin(inputs[1].value.at).span,
+        Span::new(value, value + 3)
+    );
+    assert!(inputs.iter().all(|input| input.mode == ReadMode::Type));
+
+    let last = "module m\nconst fn f(x: dict<i64, >) -> i64 => 0\n";
+    let (body, inputs) = dict(last);
+    assert_eq!(inputs.len(), 2);
+    let key = last.find("i64,").expect("the key") as u32;
+    assert_eq!(
+        body.origin(inputs[0].value.at).span,
+        Span::new(key, key + 3)
+    );
+    assert_eq!(body.origin(inputs[1].value.at).form, WrittenForm::Missing);
+    assert_eq!(body.origin(inputs[1].value.at).span, Span::empty(key + 4));
+
+    // Control: the written operands, and an empty tuple.
+    let (body, inputs) = dict("module m\nconst fn f(x: dict<str, i64>) -> i64 => 0\n");
+    assert!(
+        inputs
+            .iter()
+            .all(|input| body.origin(input.value.at).form != WrittenForm::Missing)
+    );
+    let (_, built) = built("module m\nconst fn f(x: tuple<>) -> i64 => 0\n");
+    let body = &built.store.owners[0];
+    assert!(constructed_inputs(body, |kind| kind == TypeConstructor::Tuple).is_empty());
+}
+
+/// TYPE-10: a list's extent is a value in its slot, whether it is a
+/// number or `unbounded`; an omitted extent has no edge (#1491).
+#[test]
+fn a_list_extent_is_a_value_operand_in_its_slot() {
+    let modes = |text: &str| {
+        let (_, built) = built(text);
+        let body = &built.store.owners[0];
+        constructed_inputs(body, |kind| kind == TypeConstructor::List)
+            .iter()
+            .map(|input| input.mode)
+            .collect::<Vec<_>>()
+    };
+    for (extent, expected) in [
+        ("", vec![ReadMode::Type]),
+        (", 3", vec![ReadMode::Type, ReadMode::Value]),
+        (", unbounded", vec![ReadMode::Type, ReadMode::Value]),
+    ] {
+        let text = format!("module m\nconst fn f(x: list<f64{extent}>) -> i64 => 0\n");
+        assert_eq!(modes(&text), expected, "{text}");
+    }
+}
+
 /// EXPR-17: the surviving entry of a list comprehension is in the iterator's scope.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
@@ -539,6 +660,79 @@ fn a_missing_comprehension_domain_keeps_the_entry_bound() {
         }),
         "{diagnostics:?}"
     );
+}
+
+/// EXPR-17: a list comprehension's domain is read in the enclosing scope,
+/// where the missing entry after the colon leaves it alone (#1544). Core
+/// backs the analysis, so this stays with the missing-domain control above.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
+#[test]
+fn a_missing_comprehension_entry_keeps_the_domain_in_the_enclosing_scope() {
+    let analysed = |text: &str| {
+        let mut sources = SourceMap::new();
+        let demo = parsed(&mut sources, "demo.hgl", text);
+        let mut files = vec![demo];
+        files.extend(
+            crate::CORE_FILES
+                .iter()
+                .map(|(name, text)| parsed(&mut sources, name, text)),
+        );
+        let mut diagnostics = Diagnostics::new();
+        let program = crate::analyse(&files, &mut diagnostics);
+        (files[0].file, program, diagnostics)
+    };
+
+    // The domain is the parameter `rows`, not the iteration's `item`.
+    let text = "module demo\nconst fn f(rows: list<i64>) -> list<i64> => [for item in rows: ]\n";
+    let (file, program, diagnostics) = analysed(text);
+    let store = &program.body_tree;
+    let owner = store.files[0].items[0];
+    let body = store.owner(owner);
+    let (domain, entry) = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Iterate {
+                domain,
+                body,
+                collect: CollectionMode::List,
+                ..
+            } => Some((domain, body)),
+            _ => None,
+        })
+        .expect("the list comprehension");
+    let use_at = text.rfind("rows").expect("the domain") as u32;
+    assert_eq!(body.origin(domain.at).span, Span::new(use_at, use_at + 4));
+    let parameter = text.find("rows").expect("the parameter") as u32;
+    let module = program.module("demo").expect("the module");
+    assert_eq!(
+        module
+            .bindings
+            .get(&super::TermKey::new(owner, domain.term)),
+        Some(&crate::Binding::Local {
+            at: Location::new(file, Span::new(parameter, parameter + 4)),
+            kind: crate::LocalKind::Parameter,
+        }),
+        "{diagnostics:?}"
+    );
+    // The entry is the empty one the missing child leaves after the colon.
+    assert_eq!(body.origin(entry.at).form, WrittenForm::Missing);
+    let colon = text.rfind(':').expect("the colon") as u32 + 1;
+    assert_eq!(body.origin(entry.at).span, Span::empty(colon));
+
+    // With no enclosing `item`, the domain's `item` is unknown: the iteration
+    // name is not in scope in its own domain.
+    let text = "module demo\nconst fn g() -> list<i64> => [for item in item: ]\n";
+    let (file, program, diagnostics) = analysed(text);
+    let domain_at = text.rfind("item").expect("the domain") as u32;
+    assert!(
+        diagnostics.as_slice().iter().any(|diagnostic| {
+            diagnostic.code == Code::Catalogued(codes::NAME_UNKNOWN)
+                && diagnostic.primary == Location::new(file, Span::new(domain_at, domain_at + 4))
+        }),
+        "{diagnostics:?}"
+    );
+    drop(program);
 }
 
 #[test]
