@@ -5006,6 +5006,26 @@ fn generic_field_defaults_write_both_lambda_types() {
     }
 }
 
+/// UNIT-9, TYPE-5, CTRL-12/15: the default a field takes is the last one
+/// its parents in list order and its own body give, and the layout keeps
+/// the first path's slot. Each case is written and runs.
+#[test]
+fn inherited_defaults_resolve_in_parent_order() {
+    let emitted = emit(&[(
+        "demo.inherited_defaults.hgl",
+        include_str!("fixtures/demo.inherited_defaults.hgl"),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for name in [
+        "a_declaration_without_a_default_removes_none",
+        "a_field_reached_by_two_paths_takes_the_last_parents_default",
+        "a_default_survives_a_defaultless_path",
+        "a_shared_fields_place_is_the_first_paths",
+    ] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
+    }
+}
+
 /// What the target does not write of the composites yet is reported
 /// where it is written, and nothing is miswritten: a struct that holds
 /// itself (TYPE-6) and an application of a generic struct that its C++

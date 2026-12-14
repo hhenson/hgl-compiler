@@ -1,0 +1,78 @@
+module demo.inherited_defaults
+
+# UNIT-9: a field's default is the last one its parents, in the order of
+# the struct's list, and its own body give. A declaration that writes no
+# default gives none and removes none (TYPE-5).
+
+abstract struct A { x: i64 = 1 }
+abstract struct B { x: i64 }
+abstract struct Two { x: i64 = 2 }
+struct M : A, B {}
+struct N : B, A {}
+struct M2 : A { x: i64 }
+struct ATwoB : A, Two, B {}
+struct Re : A, Two { x: i64 }
+
+test a_declaration_without_a_default_removes_none {
+    assert M().x == 1
+    assert N().x == 1
+    assert M2().x == 1
+    assert ATwoB().x == 2
+    assert Re().x == 2
+}
+
+abstract struct Root { d: i64 = 0 }
+abstract struct Left : Root { d = 1 }
+abstract struct Right : Root {}
+abstract struct Right3 : Root { d = 3 }
+abstract struct Left2 : Root { d: i64 = 1 }
+abstract struct Mid : Left {}
+struct LeftRight : Left, Right {}
+struct RightLeft : Right, Left {}
+struct LeftRight3 : Left, Right3 {}
+struct Right3Left : Right3, Left {}
+struct Left2Right : Left2, Right {}
+struct RightLeft2 : Right, Left2 {}
+struct MidRight : Mid, Right {}
+struct RightMid : Right, Mid {}
+
+test a_field_reached_by_two_paths_takes_the_last_parents_default {
+    assert LeftRight().d == 0
+    assert RightLeft().d == 1
+    assert LeftRight3().d == 3
+    assert Right3Left().d == 1
+    assert Left2Right().d == 0
+    assert RightLeft2().d == 1
+    assert MidRight().d == 0
+    assert RightMid().d == 1
+}
+
+# A path with no default removes none: the default written on the other
+# path stands in both parent orders.
+abstract struct Bare { value: i64 }
+abstract struct Gives : Bare { value = 7 }
+abstract struct GivesNothing : Bare {}
+struct Forward : Gives, GivesNothing {}
+struct Reverse : GivesNothing, Gives {}
+
+test a_default_survives_a_defaultless_path {
+    assert Forward().value == 7
+    assert Reverse().value == 7
+}
+
+# CTRL-12/15: a field reached by two paths keeps the first path's slot,
+# and a loop visits the parents' fields before the struct's own.
+abstract struct WithX { x: i64 = 1 }
+abstract struct AddsY : WithX { y: i64 = 2 }
+abstract struct OnlyX : WithX {}
+struct Both : AddsY, OnlyX {}
+
+const fn field_names(both: Both) -> str {
+    var names = ""
+    for name in both { names += name }
+    return names
+}
+
+test a_shared_fields_place_is_the_first_paths {
+    assert field_names(Both()) == "xy"
+}
