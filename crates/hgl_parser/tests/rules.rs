@@ -1860,6 +1860,34 @@ fn a_sequence_that_mixes_values_and_pairs_is_rejected() {
     );
 }
 
+// ---- EXPR-17 ----
+
+#[test]
+fn a_loop_form_takes_an_iteration_pattern() {
+    // EXPR-17: "`loop_entries = "for", iteration_pattern, "in", iterable,
+    // ":", expression`": one name, or two (CTRL-12).
+    assert_eq!(
+        statements("[for x in xs: x]"),
+        "ExprStmt[ListComprehension[\"[\" \"for\" \"x\" \"in\" NameExpr[\"xs\"] \":\" NameExpr[\"x\"] \"]\"]]"
+    );
+    assert_eq!(
+        statements("[for key, price in prices: price]"),
+        "ExprStmt[ListComprehension[\"[\" \"for\" \"key\" \",\" \"price\" \"in\" \
+         NameExpr[\"prices\"] \":\" NameExpr[\"price\"] \"]\"]]"
+    );
+    // A third name, or a missing second one, is a syntax error.
+    assert!(
+        !run(Entry::Statements, "[for a, b, c in xs: a]")
+            .findings
+            .is_empty()
+    );
+    assert!(
+        !run(Entry::Statements, "[for a, in xs: a]")
+            .findings
+            .is_empty()
+    );
+}
+
 // ---- EXPR-10 ----
 
 #[test]

@@ -819,8 +819,8 @@ impl fmt::Display for Argument {
             // TYPE-18, FMT-5: a constant argument of a type is written
             // by its canonical value, the spelling a Type's conversion
             // gives (`Type::canonical_spelling`), not by the expression
-            // that supplied it: `W<5m>` in a diagnostic is
-            // `W<300000000us>`. The source text remains the fallback
+            // that supplied it: `W<300s>` in a diagnostic is
+            // `W<5m>`. The source text remains the fallback
             // where no value is known (UNIT-13).
             Argument::Constant(argument) => {
                 f.write_str(&crate::type_values::constant_spelling(argument))

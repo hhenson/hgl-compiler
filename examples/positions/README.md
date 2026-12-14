@@ -31,6 +31,8 @@ and not the whole book each time.
 - A dictionary of whole events, `dict<str, atomic<Fill>>`, each entry
   given whole to its child of `map` ([TYPE-9][types], [TYPE-16][types],
   [MAP-2][core-mapping]).
+- A loop form with two names over a dictionary, one reporting row for each
+  entry ([EXPR-17][expressions], [CTRL-12][control]).
 - Tests that compare whole values and the deltas a reader sees
   ([TST-5][tests], [TST-6][tests]).
 - Sources that replay fills and price changes, and an application that
@@ -367,6 +369,41 @@ export fn quantity_at(snapshot: atomic<PositionSnapshot>, const instrument: str)
     snapshot_quantity(snapshot, instrument)
 ```
 
+A value function can turn a snapshot into reporting rows. A loop form
+with two names, `[for instrument, quantity in snapshot.quantities: ...]`,
+binds each instrument and its quantity as a `for` statement does
+([EXPR-17][expressions], [CTRL-12][control]). A dictionary promises no
+order, so neither does the list of rows, and the check below reads rows
+by instrument.
+
+```hgl
+/** One reporting row of a snapshot: an instrument and its quantity. */
+export struct PositionRow {
+    instrument: str
+    quantity: i64
+}
+
+/** A row for each entry of a snapshot's dictionary. The order is not promised. */
+const fn position_rows(snapshot: PositionSnapshot) -> list<PositionRow> =>
+    [for instrument, quantity in snapshot.quantities: PositionRow(instrument: instrument, quantity: quantity)]
+
+/** The quantity the rows give one instrument; an absent one has none. */
+const fn row_quantity(snapshot: PositionSnapshot, instrument: str) -> i64 {
+    var found = 0
+    for row in position_rows(snapshot) {
+        if row.instrument == instrument { found += row.quantity }
+    }
+    return found
+}
+
+test a_snapshot_projects_to_reporting_rows {
+    let snapshot = PositionSnapshot(quantities: ["AAPL": 60, "MSFT": 50])
+    assert row_quantity(snapshot, "AAPL") == 60
+    assert row_quantity(snapshot, "MSFT") == 50
+    assert row_quantity(snapshot, "GOOG") == 0
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -382,8 +419,9 @@ passed   executable  examples.positions::the_last_fill_of_each_instrument_is_kep
 passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
 passed   executable  examples.positions::the_first_short_position_ends_the_search
 passed   executable  examples.positions::a_snapshot_arrives_whole
+passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
 rejection cases: 0 passed, 0 failed
-executable cases: 9 passed, 0 failed, 0 not run
+executable cases: 10 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
@@ -411,6 +449,8 @@ position it kept.
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [sources]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
+[control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
+[expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md

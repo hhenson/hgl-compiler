@@ -223,11 +223,11 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::ListComprehension {
-                binding,
+                names,
                 sequence,
                 entry,
                 ..
-            } => self.list_comprehension(scope, value, (*binding, sequence, entry)),
+            } => self.list_comprehension(scope, value, (names, sequence, entry)),
             // EXPR-9: a sequence is what its type says it makes: a list
             // here.
             ExprKind::Sequence(entries) if matches!(value.ty, Type::List { .. }) => {

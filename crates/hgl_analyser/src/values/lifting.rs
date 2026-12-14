@@ -884,7 +884,7 @@ pub(super) fn record_with(
                     kind:
                         ExprKind::ListComprehension {
                             composition: true,
-                            binding,
+                            names,
                             sequence,
                             entry,
                             ordinary_size,
@@ -892,12 +892,7 @@ pub(super) fn record_with(
                     ty,
                     ..
                 }) => {
-                    settling |= settle_loop_bindings(
-                        program,
-                        locals,
-                        sequence,
-                        std::slice::from_ref(binding),
-                    );
+                    settling |= settle_loop_bindings(program, locals, sequence, names);
                     match ty {
                         Type::Unknown if matches!(sequence.kind, ExprKind::Range { .. }) => {
                             let entry_category = category(program, locals, entry);

@@ -133,9 +133,11 @@ impl Emitter<'_> {
         // out", as an eval's (`tests`): where more than one of them may
         // fail, or one runs statements, each argument and each default is
         // held first, in that order, as its HGL type.
+        // CTRL-17: the call stands in the body read for copies, so a loop
+        // form in an argument that changes the place it reads holds a copy.
         let entry_arguments = Body {
             locals: run.locals.clone(),
-            statements: Vec::new(),
+            statements: vec![Stmt::Expr(run.call.clone())],
         };
         let mut scope = Scope::cold(program, &entry_arguments);
         let (callee, arguments) = match &run.call.kind {
