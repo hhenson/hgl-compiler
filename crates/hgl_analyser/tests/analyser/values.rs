@@ -4076,6 +4076,7 @@ fn a_const_parameter_takes_what_is_fixed() {
 /// `Side(\"buy\")` the member of that exact name. Construction is
 /// checked: a constant that is no member's number or name rejects, and
 /// a value that is none fails where it is evaluated."
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_enum_is_constructed_from_a_number_or_a_name() {
     let checked = module(concat!(
@@ -5543,6 +5544,7 @@ fn symbol_operands_skip_the_public_configuration_slots() {
 }
 
 /// FN-19, TIME-1 and TIME-4: validity facts name the selected entry.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn temporal_pack_guards_do_not_admit_unselected_payloads() {
     for (source, hint) in [
@@ -5666,6 +5668,7 @@ fn probe(input: i64) -> bool => selected(input)"#,
 
 /// GEN-7, TIME-4 and TIME-5: the declaration checks an unfitted entry's
 /// admission even when there are no calls to read its body again.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_uncalled_pack_declaration_checks_a_projected_entrys_admission() {
     for (source, rule) in [

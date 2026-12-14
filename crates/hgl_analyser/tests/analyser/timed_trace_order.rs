@@ -29,6 +29,7 @@ fn findings(trace: &str, expectation: bool) -> Vec<String> {
 
 /// TST-7: keys strictly increase in inputs and expectations, using
 /// instant ordering for datetimes rather than their written local time.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn constant_timed_trace_keys_strictly_increase() {
     let mut missing = Vec::new();
@@ -53,6 +54,7 @@ fn constant_timed_trace_keys_strictly_increase() {
 
 /// TST-7: increasing keys pass. Keys not known in source keep their
 /// execution-time ordering check, including equal dynamic keys.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn ordered_and_dynamic_timed_trace_keys_keep_their_rules() {
     for trace in [

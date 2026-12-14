@@ -174,6 +174,7 @@ fn constant_control(const v: list<i64, 2>) -> i64 => constant(v)",
 /// over `list<T>` both admit a fixed-size list, the sized one is more
 /// specific and is selected, with no tie, in either declaration order. A
 /// growing list, or a fixed list of another size, selects the unsized one.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_sized_candidate_outranks_an_unsized_one_in_either_order() {
     let pairs = [
@@ -221,6 +222,7 @@ const fn growing(a: list<i64>) -> i64 => pick(a)"
 /// GEN-5, TYPE-10: a fixed-size list at an unsized `list<T>` is an exact
 /// match, so the list candidate outranks one over `any` or a bare type
 /// variable, in either declaration order, as it does for a growing list.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_unsized_list_candidate_outranks_any_and_a_type_variable() {
     let wide = [

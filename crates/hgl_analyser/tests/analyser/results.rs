@@ -1341,6 +1341,7 @@ fn a_graph_instance_recovers_a_deferred_captures_output() {
 
 /// ERR-7, GEN-5: an equal-span statement or positional argument owns
 /// the reported site of a capture checked only in an instance.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn deferred_capture_at_a_wrapper_keeps_its_report() {
     for (call, subject) in [

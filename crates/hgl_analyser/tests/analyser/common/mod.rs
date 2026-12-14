@@ -1,7 +1,4 @@
-//! Helpers shared by the modules of the analyser integration test binary.
-//!
-//! Cargo compiles `tests/analyser/main.rs` as one test program; the files
-//! beside it are modules of that program rather than separate test binaries.
+//! Helpers shared by the analyser integration test targets.
 
 // Keep shared helpers available to every test module without making each
 // module's particular subset determine this module's warnings.

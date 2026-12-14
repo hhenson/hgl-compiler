@@ -47,12 +47,14 @@ fn header_reads_are_judged_after(count: usize) {
 }
 
 /// See [`header_reads_are_judged_after`]: 1,000 handlers.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_header_is_judged_after_a_thousand_handlers() {
     header_reads_are_judged_after(1_000);
 }
 
 /// See [`header_reads_are_judged_after`]: 5,000 handlers.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_header_is_judged_after_five_thousand_handlers() {
     header_reads_are_judged_after(5_000);

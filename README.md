@@ -60,6 +60,20 @@ cargo run -- run path/to/sources --arg upto=5 --config length=10s
 cargo doc --workspace --no-deps --open
 ```
 
+### Test tiers
+
+`cargo test --workspace` runs the gate. Use
+`cargo test --workspace --features nightly` for the full set of slow,
+corpus and subprocess tests. Both leave the SDK tests and the check
+that needs a current issue list to their own jobs.
+
+With the hgraph SDK configured, `scripts/check-hgraph-sdk.sh 16 8`
+runs the cases in `crates/hgl_cli/tests/hgraph/gate.txt` with 16 build
+jobs shared by eight cases. Add `--full` for the nightly suite.
+Sanitizer builds run the full suite automatically.
+
+### Commands
+
 `hgl tokens` prints one token per line with its position, kind, text and, for
 a literal, the value read from it. `hgl tree` prints the syntax tree, one
 node or token per line; `--fragment declarations` or `--fragment statements`

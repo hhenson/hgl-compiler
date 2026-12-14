@@ -88,6 +88,7 @@ fn the_whole_program_is_accepted_but_for_its_cycle_and_an_unknown_operator() {
 
 /// Each file in turn is cut short at every character, with the others
 /// whole.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn every_prefix_of_every_file_is_analysed() {
     // Each cut as the index of the file cut and where it ends.
@@ -163,6 +164,7 @@ fn declarations_with_missing_parts_are_analysed() {
 /// bounds that depth (`hgl_parser::Limits`), and `hgl_analyser::stack_size`
 /// says how much stack source within those bounds needs. The `hgl`
 /// command runs on a thread with that much.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn the_analyser_fits_the_stack_it_asks_for() {
     let limits = hgl_parser::Limits::default();
@@ -215,6 +217,7 @@ fn the_analyser_fits_the_stack_it_asks_for() {
 /// (GEN-2). One such value inside another would double the work at each
 /// level, so the pass counts them for each statement and stops reading
 /// again past its bound: the analysis ends.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn values_read_again_are_counted_for_each_statement() {
     let depth = 40;
@@ -255,6 +258,7 @@ fn values_read_again_are_counted_for_each_statement() {
 /// past it is not judged, and is never accepted. `pick` gives what its
 /// list holds, so each candidate expects the call inside as a different
 /// type, and no reading of it stands for another (#1039).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn candidate_trials_past_a_statements_bound_are_reported() {
     let checked = nested_calls(

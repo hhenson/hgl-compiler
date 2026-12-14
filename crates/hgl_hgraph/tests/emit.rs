@@ -5473,6 +5473,7 @@ fn a_struct_of_another_module_is_named_through_its_types_header() {
 
 /// FN-17: the checker accepts the callable arguments. The target must
 /// finish when specializing a call keeps wrapping its current argument.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn growing_callable_specializations_are_reported_at_the_call() {
     let cases = [
@@ -5535,6 +5536,7 @@ fn emit_on_analysis_stack(source: &str) -> Emitted {
 
 /// FN-17: reusing `apply` across a chain allows 64 requests for deeper
 /// arguments and declines the next. A shorter chain checks key growth.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn callable_growth_limit_counts_requests_on_one_chain() {
     for (wrappers, expected) in [
@@ -5585,6 +5587,7 @@ fn callable_growth_limit_counts_requests_on_one_chain() {
 
 /// FN-17: every occurrence of the same named target costs space in a
 /// copied anonymous callback. One more block crosses the exact size limit.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn callable_size_limit_counts_repeated_targets() {
     for (returned, expected) in [
@@ -5624,6 +5627,7 @@ fn callable_size_limit_counts_repeated_targets() {
 
 /// FN-17: a static argument can be copied only if its insertion into the
 /// called body stays within the structural nesting limit.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn callable_depth_limit_counts_the_specialized_body() {
     for (returned, expected) in [
