@@ -184,42 +184,62 @@ impl Lower<'_> {
         slots: Slots,
     ) -> (Vec<Input>, Vec<SyntaxNode>) {
         let open = self.insertion(node, &[SyntaxKind::Lt, SyntaxKind::LParen]);
-        let commas: Vec<u32> = tokens(node)
-            .filter(|token| token.kind() == SyntaxKind::Comma)
-            .map(|token| token.span().end)
-            .collect();
-        // An operand's slot is the number of commas written before it, but
-        // not before the slot after the last operand: with the comma
-        // missing (`rolling_window<f64 5s, 0s>`) the parser reads the next
-        // operand as the next slot's, and so does the builder.
+        // The children and commas are walked in written order, and each
+        // slot records the site that opens it: the first one's after the
+        // bracket, a later one's after its comma. With the comma missing
+        // (`rolling_window<f64 5s, 0s>`) the parser reads a second operand
+        // as the next slot's, and so does the builder; that slot opens
+        // where the operand before it ends. A missing operand's gap is
+        // pinned at its slot's site.
+        let mut sites = vec![open];
+        let mut slot = 0;
+        let mut occupied = false;
+        let mut previous_end = open;
         let mut placed: Vec<(usize, SyntaxNode)> = Vec::new();
         let mut strays = Vec::new();
-        let mut last: Option<usize> = None;
-        for kid in node.children() {
+        // `children_with_tokens` gives each child as a `NodeOrToken`: a
+        // node, or a token such as a comma.
+        for element in node.children_with_tokens() {
+            let kid = match element {
+                rowan::NodeOrToken::Node(kid) => kid,
+                rowan::NodeOrToken::Token(token) => {
+                    if token.kind() == SyntaxKind::Comma {
+                        slot += 1;
+                        occupied = false;
+                        open_slot(&mut sites, slot, token.span().end);
+                    }
+                    continue;
+                }
+            };
+            if occupied {
+                slot += 1;
+                open_slot(&mut sites, slot, previous_end);
+            }
+            // An expression where the type is due (`rolling_window<5s,
+            // 0s>`): the parser found the type missing and read the
+            // expression as the first extent, so the type's edge stays
+            // empty before it.
+            if slot < slots.types
+                && slots.types < slots.admitted
+                && kid.kind() != SyntaxKind::Error
+                && mode_of(&kid) == ReadMode::Value
+            {
+                slot = slots.types;
+                open_slot(&mut sites, slot, kid.span().start);
+            }
+            occupied = true;
+            previous_end = kid.span().end;
             // An `Error` node is an operand the parser could not read: it
             // keeps its place and leaves the slot empty.
-            let stray = kid.kind() == SyntaxKind::Error;
-            let written = commas
-                .iter()
-                .filter(|end| **end <= kid.span().start)
-                .count();
-            let slot = last.map_or(written, |last| written.max(last + 1));
-            if slot >= slots.admitted {
-                strays.push(kid);
-            } else if stray {
-                last = Some(slot);
+            if slot >= slots.admitted || kid.kind() == SyntaxKind::Error {
                 strays.push(kid);
             } else {
-                last = Some(slot);
                 placed.push((slot, kid));
             }
         }
-        // The slots the grammar requires, an optional one the writer began
-        // with its comma, and any an operand was placed in.
-        let total = slots
-            .required
-            .max((commas.len() + 1).min(slots.admitted))
-            .max(last.map_or(0, |last| last + 1));
+        // The slots the grammar requires, and any a comma or an operand
+        // opened that it admits.
+        let total = slots.required.max(sites.len().min(slots.admitted));
         let mut filled: Vec<Option<SyntaxNode>> = vec![None; total];
         for (slot, kid) in placed {
             filled[slot] = Some(kid);
@@ -239,10 +259,9 @@ impl Lower<'_> {
                     (self.lower(&kid), mode)
                 }
                 None => {
-                    let at = match slot {
-                        0 => open,
-                        _ => commas.get(slot - 1).copied().unwrap_or(written_end),
-                    };
+                    // A required slot nothing opened (`dict<K>`) is missing
+                    // after the last operand written.
+                    let at = sites.get(slot).copied().unwrap_or(written_end);
                     written_end = at;
                     let mode = if extent {
                         ReadMode::Value
@@ -642,6 +661,14 @@ struct Slots {
     admitted: usize,
     /// How many of the leading slots are types; the rest are extents.
     types: usize,
+}
+
+/// Records that `slot` opens at `at`, and any slot before it that nothing
+/// opened at the same site.
+fn open_slot(sites: &mut Vec<u32>, slot: usize, at: u32) {
+    while sites.len() <= slot {
+        sites.push(at);
+    }
 }
 
 /// The slots of `constructor`, or none where it takes any number of

@@ -616,10 +616,8 @@ impl Reader<'_> {
                 continue;
             }
             let name = label.as_ref().map(|name| name.text.to_string());
-            let ty = written_type(body, written).map_or(Type::Unknown, |written| {
-                let ty = self.type_(written, position);
-                self.record(written, self.span(written), ty)
-            });
+            let ty = written_type(body, written)
+                .map_or(Type::Unknown, |written| self.read_once(written, position));
             parameters.push(FunctionParameter::Fixed { name, ty });
         }
         let result = result_input
@@ -630,8 +628,7 @@ impl Reader<'_> {
                 } else {
                     Position::PLAIN
                 };
-                let ty = self.type_(written, position);
-                self.record(written, self.span(written), ty)
+                self.read_once(written, position)
             });
         let reference = result_input.is_some_and(|input| {
             body.origin(input.at)

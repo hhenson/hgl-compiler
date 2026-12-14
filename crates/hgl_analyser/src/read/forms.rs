@@ -21,12 +21,29 @@ impl Reader<'_> {
         // A type the parser recovered is one type, read once, whether it is
         // reached by its recovery gap or by its own node. The place it is
         // written in is told by the use that occupies the slot.
-        let inner = walk::own(self.body(), used);
-        let span = self.span(inner);
-        if let Some(ty) = self.read.get(&inner.term) {
-            return ty.clone();
+        if let Some(ty) = self.read_before(used) {
+            return ty;
         }
         let position = self.position(used);
+        self.read_once(used, position)
+    }
+
+    /// The type `used` read before, under the key [`Reader::read_once`]
+    /// records it by.
+    fn read_before(&self, used: Use) -> Option<Type> {
+        let inner = walk::own(self.body(), used);
+        self.read.get(&inner.term).cloned()
+    }
+
+    /// Reads the type `used` in `position` once: a type the parser
+    /// recovered is recorded by its own node, not by the recovery gap
+    /// around it, so it is the same type whichever use reaches it.
+    pub(super) fn read_once(&mut self, used: Use, position: Position) -> Type {
+        if let Some(ty) = self.read_before(used) {
+            return ty;
+        }
+        let inner = walk::own(self.body(), used);
+        let span = self.span(inner);
         let ty = self.type_(used, position);
         self.record(inner, span, ty)
     }

@@ -690,6 +690,58 @@ fn a_stray_child_fills_no_type_slot() {
     assert_ne!(forms[2], WrittenForm::Missing);
 }
 
+/// TYPE-11, ERR-9: each slot of a window opens where it is written: after
+/// the bracket, after its comma, or after the operand before it where that
+/// comma is missing. A missing operand's gap is pinned there, and an
+/// expression where the type is due leaves the type's slot empty (#1490).
+#[test]
+fn a_windows_missing_operands_are_pinned_at_their_own_sites() {
+    // Each case: the arguments, then each slot's text, or `None` with the
+    // text the slot's empty gap follows.
+    let cases: [(&str, [Result<&str, &str>; 3]); 3] = [
+        ("5s, 0s", [Err("<"), Ok("5s"), Ok("0s")]),
+        ("f64 5s, ", [Ok("f64"), Ok("5s"), Err("5s,")]),
+        ("f64 1 ..< 2, 0s", [Ok("f64"), Err("f64"), Ok("0s")]),
+    ];
+    for (arguments, slots) in cases {
+        let text = format!("module m\nconst fn f(x: rolling_window<{arguments}>) -> i64 => 0\n");
+        let (_, built) = built(&text);
+        let body = &built.store.owners[0];
+        let inputs = constructed_inputs(body, |kind| kind == TypeConstructor::RollingWindow);
+        assert_eq!(inputs.len(), 3, "{text}");
+        let opened = text.find("rolling_window<").expect("the window") as u32;
+        for (input, slot) in inputs.iter().zip(slots) {
+            let origin = body.origin(input.value.at);
+            let found = |written: &str| {
+                text[opened as usize..].find(written).expect("the text") as u32 + opened
+            };
+            match slot {
+                Ok(written) => {
+                    let start = found(written);
+                    assert_ne!(origin.form, WrittenForm::Missing, "{arguments}");
+                    assert_eq!(
+                        origin.span,
+                        Span::new(start, start + written.len() as u32),
+                        "{arguments}"
+                    );
+                }
+                Err(after) => {
+                    let end = found(after) + after.len() as u32;
+                    assert_eq!(origin.form, WrittenForm::Missing, "{arguments}");
+                    assert_eq!(origin.span, Span::empty(end), "{arguments}");
+                }
+            }
+        }
+        // The type slot is read as a type and the extents as values.
+        let modes: Vec<ReadMode> = inputs.iter().map(|input| input.mode).collect();
+        assert_eq!(
+            modes,
+            [ReadMode::Type, ReadMode::Value, ReadMode::Value],
+            "{arguments}"
+        );
+    }
+}
+
 /// TYPE-10: a list's extent is a value in its slot, whether it is a
 /// number or `unbounded`; an omitted extent has no edge (#1491).
 #[test]

@@ -6,8 +6,8 @@
 use crate::common;
 
 use common::{body, check, check_broken, module};
-use hgl_analyser::Argument;
 use hgl_analyser::hir::{Callee, ExprKind, PackKey, walk_statements};
+use hgl_analyser::{Argument, Detail, Scalar, Type};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -144,10 +144,34 @@ fn a_missing_type_operand_does_not_shift_the_surviving_one() {
             "module m\n",
             "const fn dict_value(x: dict<, f64>) -> i64 => 0\n",
             "const fn result_error(x: result<f64, >) -> i64 => 0\n",
+            "const fn result_value(x: result<, f64>) -> i64 => 0\n",
         ),
     )]);
-    assert_eq!(checked.front_end_errors, 2, "{}", checked.report);
+    assert_eq!(checked.front_end_errors, 3, "{}", checked.report);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // TYPE-13: with the value missing, `f64` stays the error payload.
+    let module = checked.program.module("m").expect("the module");
+    let parameter = |index: usize| {
+        let Detail::Callable(signature) = &module.details[index] else {
+            panic!("expected a callable");
+        };
+        signature.parameters[0].ty.clone()
+    };
+    let f64 = Type::Scalar(Scalar::F64);
+    assert_eq!(
+        parameter(2),
+        Type::Result {
+            value: Box::new(Type::Unknown),
+            error: Box::new(f64.clone()),
+        }
+    );
+    assert_eq!(
+        parameter(1),
+        Type::Result {
+            value: Box::new(f64),
+            error: Box::new(Type::Unknown),
+        }
+    );
 }
 
 /// TYPE-11, ERR-9: a missing maximum leaves the minimum in its own slot, so
@@ -191,7 +215,7 @@ fn a_windows_sizes_are_judged_each_in_their_own_slot() {
     const KIND: &str = "type/rolling_window.size_kind";
     const BOUNDS: &str = "type/rolling_window.size_bounds";
     let bad = "\"bad\"";
-    let cases: [(&str, &[(&str, &str)]); 16] = [
+    let cases: [(&str, &[(&str, &str)]); 19] = [
         // The maximum written, the comma written.
         ("f64, 5s, 0s", &[]),
         ("f64, 5s, \"bad\"", &[(KIND, bad)]),
@@ -210,6 +234,11 @@ fn a_windows_sizes_are_judged_each_in_their_own_slot() {
         ("f64 1 ..< 2, \"bad\"", &[(KIND, bad)]),
         ("f64 1 ..< 2, -1s", &[(BOUNDS, "-1s")]),
         ("f64 1 ..< 2, 0", &[(BOUNDS, "0")]),
+        // The type missing before the maximum, which keeps its slot.
+        ("5s, 0s", &[]),
+        ("5s, -1s", &[(BOUNDS, "-1s")]),
+        // The first comma missing and the minimum begun but not written.
+        ("f64 5s, ", &[]),
         // Ticks: a positive maximum and a minimum of one.
         ("f64, 5, 0", &[(BOUNDS, "0")]),
         ("f64, 5, 1", &[]),
@@ -225,6 +254,32 @@ fn a_windows_sizes_are_judged_each_in_their_own_slot() {
             .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
             .collect();
         assert_eq!(found, expected, "{arguments}\n{}", checked.report);
+    }
+}
+
+/// TYPE-11, ERR-9: a recovered window is read once, whether it stands in a
+/// list, a callback's input or a callback's result (#1490).
+#[test]
+fn a_recovered_window_in_another_type_is_reported_once() {
+    let window = "rolling_window<f64, 1 ..< 2, \"bad\">";
+    for source in [
+        format!("fn f(w: list<{window}>) {{}}\n"),
+        format!("fn f(cb: fn({window}) -> i64) {{}}\n"),
+        format!("fn f(cb: fn() -> {window}) {{}}\n"),
+        format!("fn f(w: {window}) {{}}\n"),
+    ] {
+        let checked = check_broken(&[("m.hgl", &format!("module m\n{source}"))]);
+        let found: Vec<(&str, &str)> = checked
+            .findings
+            .iter()
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [("type/rolling_window.size_kind", "\"bad\"")],
+            "{source}{}",
+            checked.report
+        );
     }
 }
 
