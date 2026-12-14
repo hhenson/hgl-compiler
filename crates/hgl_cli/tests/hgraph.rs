@@ -1446,10 +1446,15 @@ fn endpoint_read_forms_run_on_the_sdk() {
         .position(|line| line.contains("# consuming read"))
         .expect("the read to which the error points")
         + 1;
+    let failure = stdout
+        .split_once(
+            "FAILED   executable  demo.endpoint_read_forms::a_plain_child_failure_points_to_the_read\n",
+        )
+        .and_then(|(_, tail)| tail.lines().next());
     assert!(
-        stdout.contains("FAILED   executable  demo.endpoint_read_forms::a_plain_child_failure_points_to_the_read\n")
-            && stdout.contains("value.unset_read")
-            && stdout.contains(&format!("raised at {file}:{line}")),
+        failure.is_some_and(|report| report.contains(&format!(
+            "value.unset_read: the child read has no complete value, raised at {file}:{line}"
+        ))),
         "{stdout}"
     );
     let child_line = fixture
