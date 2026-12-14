@@ -12,14 +12,7 @@ use hgl_lower::instances::Instances;
 
 use super::lifting::{reader_inner, reader_operand};
 
-/// A call's recorded input read and the parameter it supplies.
-#[derive(Clone, PartialEq)]
-pub(super) struct Reading {
-    /// The parameter position in the node's declared signature.
-    pub(super) parameter: usize,
-    /// The read, including the connection it reads.
-    pub(super) form: Expr,
-}
+pub(super) use hgl_lower::wire::Reading;
 
 /// Locate the outermost required read whose publication can fail
 /// the consumer even if no handler reads it (ERR-12, ERR-15).

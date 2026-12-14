@@ -198,47 +198,6 @@ impl Family for Control {
         }
         let indent = INDENT.repeat(depth);
         match statement {
-            // CTRL-14: "A `var` keeps the category of its first value".
-            Stmt::Declare {
-                local,
-                value: Some(value),
-            } if scope.body.locals[*local].kind == LocalKind::Var
-                && emitter.role(*local) == Role::Connection =>
-            {
-                let declared = &scope.body.locals[*local];
-                let (ty, at, name) = (declared.ty.clone(), declared.at, scope.local(*local));
-                let port = emitter.connection(scope, value, &ty);
-                if let Some(schema) = emitter.temporal_schema(&ty, at) {
-                    text.push_str(&format!(
-                        "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {name} = {port};\n"
-                    ));
-                }
-                true
-            }
-            // A `var` declared with no value is given one on each path
-            // before it is read (CTRL-14: "With none before, every branch
-            // that does not return assigns it").
-            Stmt::Declare { local, value: None } if emitter.role(*local) == Role::Connection => {
-                let declared = &scope.body.locals[*local];
-                let (ty, at, name) = (declared.ty.clone(), declared.at, scope.local(*local));
-                if let Some(schema) = emitter.temporal_schema(&ty, at) {
-                    text.push_str(&format!(
-                        "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {name}{{}};\n"
-                    ));
-                }
-                true
-            }
-            // A real assignment to a `let` rejects (EXPR-3): one that
-            // reaches here is the binding of a case of a `switch` over
-            // an ordinary value, hoisted by UNIT-12 and given its value
-            // here (`statements::hoisted_body`).
-            Stmt::Assign { local, value, .. } if emitter.role(*local) == Role::Connection => {
-                let declared = &scope.body.locals[*local];
-                let (ty, name) = (declared.ty.clone(), scope.local(*local));
-                let port = emitter.connection(scope, value, &ty);
-                text.push_str(&format!("{indent}{name} = {port};\n"));
-                true
-            }
             // EXPR-15: "In a graph, an assignment into a place of a `var`
             // is copy on write ... `point.x = price` rebinds `point` to a
             // new connection". The `var` is given that new port; a `let`
@@ -276,18 +235,8 @@ impl Family for Control {
         else {
             return None;
         };
-        if !condition.is_connection() {
-            return Some(emitter.composed_if(scope, value, condition, then, otherwise.as_deref()));
-        }
-        // CTRL-13: an `if` over a connection whose value is used is a
-        // selection that gives that value (`hgl_lower::selection`).
-        let lowered = emitter.at_site(scope, |site| selection::value(site, value))?;
-        Some(match lowered {
-            Ok(selection) => emitter
-                .selection(scope, selection)
-                .unwrap_or_else(|| "0".to_string()),
-            Err(unwritten) => emitter.missing(unwritten.at, unwritten.reason.text),
-        })
+        // CTRL-13: temporal conditions already produced Step::Selection.
+        Some(emitter.composed_if(scope, value, condition, then, otherwise.as_deref()))
     }
 }
 
@@ -352,7 +301,7 @@ impl Emitter<'_> {
     /// Lowers what stands where the graph being written is, with `lower`
     /// given the [`Site`]: the locals with a value there, those that hold
     /// a connection, and the result a `return` gives.
-    fn at_site<T>(&self, scope: &Scope, lower: impl FnOnce(&Site) -> T) -> T {
+    pub(super) fn at_site<T>(&self, scope: &Scope, lower: impl FnOnce(&Site) -> T) -> T {
         let locals = &scope.body.locals;
         let site = Site {
             program: self.program,
@@ -360,6 +309,11 @@ impl Emitter<'_> {
             locals,
             bound: &self.control.bound,
             is_connection: &|local| self.role(local) == Role::Connection,
+            reads: &|value| {
+                self.readers
+                    .at_call(self.program, self.instances, value)
+                    .map_or(&[], |(_, reads)| reads)
+            },
             unrolled: self.control.unrolling > 0,
             result: self
                 .temporal
@@ -417,13 +371,26 @@ impl Emitter<'_> {
         text: &mut String,
     ) {
         let mut run = Vec::new();
+        let mut producers = Vec::new();
         for step in steps {
             match step {
                 Step::Hir(statement) => run.push(statement),
                 step => {
                     self.statements(scope, &run, depth, text);
                     run.clear();
-                    self.write_step(scope, step, depth, text);
+                    if step.temp().is_some() {
+                        producers.push(step);
+                    } else if let Step::Wire(wire) = step {
+                        self.wire_statement(
+                            scope,
+                            std::mem::take(&mut producers),
+                            wire,
+                            depth,
+                            text,
+                        );
+                    } else {
+                        self.write_step(scope, step, depth, text);
+                    }
                 }
             }
         }
@@ -433,6 +400,7 @@ impl Emitter<'_> {
     /// Prints a step already decided by lowering.
     fn write_step(&mut self, scope: &mut Scope, step: Step, depth: usize, text: &mut String) {
         match step {
+            Step::Wire(wire) => self.wire_statement(scope, vec![], wire, depth, text),
             Step::Each(each) => self.composition_loop(scope, each, depth, text),
             Step::Hir(Stmt::For {
                 names,
@@ -806,7 +774,7 @@ impl Emitter<'_> {
     /// configuration, an `hgraph::Scalar`, given where it is compiled. A
     /// branch that needs the live store or can fail during composition
     /// is compiled by its callback on activation (FN-9, ERR-5).
-    fn selection(&mut self, scope: &mut Scope, selection: Selection) -> Option<String> {
+    pub(super) fn selection(&mut self, scope: &mut Scope, selection: Selection) -> Option<String> {
         let program = self.program;
         let locals = &scope.body.locals;
         let (key, at, what) = (&selection.key, selection.at, selection.form.keyword());
@@ -1073,7 +1041,7 @@ impl Emitter<'_> {
             }
         }
         Some(match selection.gives.as_slice() {
-            [] | [Output::Value(_)] => call,
+            [] | [Output::Value { .. }] => call,
             [Output::Returned(_)] => format!("return {call}"),
             [Output::Var(var)] => format!("{} = {call}", scope.local(*var)),
             outputs => {
@@ -1088,7 +1056,7 @@ impl Emitter<'_> {
                             let name = scope.local(*var);
                             bindings.push_str(&format!("{name} = {field}; "));
                         }
-                        Output::Value(_) => value = format!("return {field}; "),
+                        Output::Value { .. } => value = format!("return {field}; "),
                         Output::Returned(_) => {
                             unreachable!("a returning selection has a single output")
                         }
