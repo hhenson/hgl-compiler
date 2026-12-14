@@ -538,7 +538,8 @@ impl Lower<'_> {
         // The parser reads no default after a `var` parameter or a
         // function-typed one, so a glued `>=` there closes the type and
         // nothing more.
-        let default_barred = tokens(node).any(|token| token.kind() == K::KwVar)
+        let default_barred = (node.kind() == K::Param
+            && tokens(node).any(|token| token.kind() == K::KwVar))
             || annotation_node
                 .as_ref()
                 .is_some_and(|annotation| annotation.kind() == K::FunctionType);

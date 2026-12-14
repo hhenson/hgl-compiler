@@ -2514,7 +2514,7 @@ fn angle_reading_in_a_generic_argument_survives_additive_restrictions() {
 /// differ by the two characters the glued form saves.
 #[test]
 fn a_default_after_a_glued_type_close_keeps_its_boundary() {
-    let cases: [(&str, &str, &[&str], &[&str]); 15] = [
+    let cases: [(&str, &str, &[&str], &[&str]); 16] = [
         // UNIT-7: the default reads no parameter, so `xs` is not the
         // parameter itself.
         (
@@ -2579,6 +2579,14 @@ fn a_default_after_a_glued_type_close_keeps_its_boundary() {
             "const fn f<const N: list<i64{C}xs>(xs: list<i64>) -> i64 => 1\n",
             &["m.hgl:2:33 name/default.formal_argument UNIT-7"],
             &["m.hgl:2:31 name/default.formal_argument UNIT-7"],
+        ),
+        // LEX-9: a field named `var` takes its default; `var` is no
+        // parameter modifier there.
+        (
+            "field named var",
+            "struct S2 {\n    xs: list<i64>\n    var: list<i64{C}xs\n}\n",
+            &["m.hgl:4:22 name/default.formal_argument UNIT-7"],
+            &["m.hgl:4:20 name/default.formal_argument UNIT-7"],
         ),
         // The default may begin on the next line, as after `> =`.
         (
