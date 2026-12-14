@@ -127,6 +127,7 @@ fn nested_scalar_boolean_forms_fit_the_reading_budget() {
 
 /// EXPR-6: a nullable guard does not make a nested scalar operand
 /// depend on it when that operand uses different bindings.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn nested_nullable_guards_fit_the_reading_budget() {
     let parameters = (0..24)
@@ -150,6 +151,7 @@ fn nested_nullable_guards_fit_the_reading_budget() {
 
 /// EXPR-6 and ERR-12: each nested level uses the binding its guard refines.
 /// Probing the graph's categories must not recursively replay scalar flow.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn nested_scalar_guarded_reads_fit_the_reading_budget() {
     // Match the analyser stack used by `hgl`; these 24 levels contain
@@ -209,6 +211,7 @@ fn scalar_guarded_subtrees_keep_their_flow_inside_temporal_logic() {
 
 /// EXPR-6, ERR-3/12 and FN-6: a scalar negation keeps its operand's
 /// category while an outer connective learns its short-circuit facts.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn negated_scalar_calls_keep_short_circuit_presence_facts() {
     for expression in [
@@ -240,6 +243,7 @@ fn negated_scalar_calls_keep_short_circuit_presence_facts() {
 
 /// ERR-12 and FN-3/6: scalar facts do not protect the wrong binding,
 /// the wrong branch, an earlier read, or a separate temporal argument.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn negated_calls_still_require_their_own_presence_fact() {
     for (parameters, expression) in [

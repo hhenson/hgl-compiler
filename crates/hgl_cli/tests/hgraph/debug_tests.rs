@@ -320,6 +320,7 @@ fn debug_test_usage_and_empty_selection() {
 }
 
 /// TST-14: a surviving-source error stops preparation and uses stderr.
+#[cfg(feature = "nightly")]
 #[test]
 fn debug_test_source_errors_leave_stdout_empty() {
     let root = scratch("debug-test-source-error");
@@ -350,6 +351,7 @@ fn debug_test_source_errors_leave_stdout_empty() {
 
 /// TST-13: the debugger description reports a failed rejection using the
 /// same source detail as the ordinary test runner.
+#[cfg(feature = "nightly")]
 #[test]
 fn debug_test_rejection_failures_preserve_the_plan_and_diagnostic() {
     let root = scratch("debug-test-rejection-error");

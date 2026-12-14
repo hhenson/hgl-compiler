@@ -108,6 +108,7 @@ fn the_same_keyed_candidate_over_lists() {
 
 /// GEN-3: `strip_null(T)` reads a type only where a type is written in
 /// a `requires`; written elsewhere it is no type (`type.not_a_type`).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn strip_null_outside_a_requires_is_no_type() {
     for written in [

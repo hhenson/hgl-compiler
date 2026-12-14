@@ -82,6 +82,7 @@ fn judged_alike(template: &str, expected: &[&str]) {
 /// (TYPE-7), so `+` tries it as each candidate's parameter: no
 /// candidate takes a `bool` and it (`symbols.rs`, the operand read
 /// again and the candidates tried, `candidates.rs`).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_symbol_with_an_operand_of_its_place_is_judged_after_any_count() {
     judged_alike(
@@ -98,6 +99,7 @@ fn a_symbol_with_an_operand_of_its_place_is_judged_after_any_count() {
 
 /// GEN-5 for an operator called by its name (`operators.rs`): the
 /// argument `.nan` is tried as each candidate's parameter.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_named_operator_call_is_judged_after_any_count() {
     judged_alike(
@@ -115,6 +117,7 @@ fn a_named_operator_call_is_judged_after_any_count() {
 /// GEN-7: "A generic body is checked under its stated requirements": a
 /// call the requirement does not answer is selected among the
 /// candidates, and `T` and `.nan` select none (`requirements.rs`).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_call_in_a_generic_body_is_judged_after_any_count() {
     judged_alike(
@@ -132,6 +135,7 @@ fn a_call_in_a_generic_body_is_judged_after_any_count() {
 /// TST-6: a trace is compared "with a trace written out": the sequence
 /// before an eval is read as a trace of the eval's cells, learnt from a
 /// reading of the eval that is taken back (`evals.rs`).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_sequence_compared_with_an_eval_is_judged_after_any_count() {
     judged_alike(
@@ -153,6 +157,7 @@ fn a_sequence_compared_with_an_eval_is_judged_after_any_count() {
 /// them the others are read first to learn their type, and each is then
 /// read as an element of it: the `[]` of `{ [] }` is a `list<i64>`
 /// (`expressions.rs`).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_sequence_with_a_block_is_judged_after_any_count() {
     judged_alike(
@@ -170,6 +175,7 @@ fn a_sequence_with_a_block_is_judged_after_any_count() {
 /// GEN-2: a generic call's arguments say what `T` is. With a block among
 /// them each is read to learn it and that reading taken back, and every
 /// argument is then read where it is written (`inference.rs`).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_generic_call_with_a_block_is_judged_after_any_count() {
     judged_alike(
@@ -188,6 +194,7 @@ fn a_generic_call_with_a_block_is_judged_after_any_count() {
 /// TYPE-10, EXPR-9: a sequence written out given to a `list<T, 2>` is
 /// held to its size once `T` is known: three entries are no
 /// `list<i64, 2>` (`inference.rs`).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_sequence_given_to_a_generic_fixed_list_is_judged_after_any_count() {
     judged_alike(
@@ -207,6 +214,7 @@ fn a_sequence_given_to_a_generic_fixed_list_is_judged_after_any_count() {
 /// parameter its type names is, "before any argument is held to its
 /// place": `fallback: 1` makes `T` an `i64`, and the `null` given to `T`
 /// is then no value of it (`inference.rs`).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_generic_value_argument_is_judged_after_any_count() {
     judged_alike(
@@ -225,6 +233,7 @@ fn a_generic_value_argument_is_judged_after_any_count() {
 /// TIME-7: "In a hook, `return value` ... take[s] a complete value of
 /// the result's type T, published whole, or a `delta<T>`": `(first,
 /// null)` is no `tuple<f64, f64>` and is its delta (`node.rs`).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_published_delta_is_judged_after_any_count() {
     judged_alike(
@@ -288,6 +297,7 @@ fn on_sized_stack(text: String) -> Vec<String> {
 /// place, so its reading is kept and used again for each (#1039):
 /// before readings were kept four levels were past the allowance, and
 /// before they were kept whatever the place, eight.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_nested_comparison_is_judged_at_any_depth() {
     for depth in [4, 7, 8, 16, 40] {
@@ -314,6 +324,7 @@ fn a_nested_comparison_is_judged_at_any_depth() {
 /// nested through the operator are judged at any depth, with a result
 /// or with none (#821, #1039). Thirteen resultless levels were past the
 /// allowance (`reading.limit`) before readings were kept.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn nested_callbacks_are_judged_within_the_construct_reading_allowance() {
     for (depth, resultless) in [(6, true), (13, true), (14, false), (40, true), (40, false)] {

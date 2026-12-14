@@ -49,6 +49,7 @@ fn the_dump_is_deterministic_and_names_selected_callees() {
 
 /// GEN-13: a rejected growing generic instance keeps `dump-typed-bodies`
 /// bounded and preserves the ordered `generic.instance_limit` diagnostic.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn dump_typed_bodies_stays_bounded_on_rejected_growing_generic() {
     let root = scratch("dump-growing-generic");

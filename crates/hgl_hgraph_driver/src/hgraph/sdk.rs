@@ -2207,6 +2207,7 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
     #[test]
     fn the_selected_lld_version_changes_the_toolchain_key() {
         let bundle = release(None);
@@ -2320,6 +2321,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
     #[test]
     fn cmake_ninja_launcher_passes_a_copy_of_stdin_to_jobs() {
         use std::os::unix::fs::PermissionsExt as _;

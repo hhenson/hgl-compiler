@@ -7,6 +7,10 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+# Include the extended test suite in cargo test.
+nightly = []
+
 [dependencies]
 hgl_source.workspace = true
 hgl_diagnostics.workspace = true
@@ -22,3 +26,23 @@ syn.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "analyser_declarations"
+path = "tests/analyser/analyser_declarations.rs"
+
+[[test]]
+name = "analyser_generics"
+path = "tests/analyser/analyser_generics.rs"
+
+[[test]]
+name = "analyser_calls"
+path = "tests/analyser/analyser_calls.rs"
+
+[[test]]
+name = "analyser_graphs"
+path = "tests/analyser/analyser_graphs.rs"
+
+[[test]]
+name = "analyser_values"
+path = "tests/analyser/analyser_values.rs"

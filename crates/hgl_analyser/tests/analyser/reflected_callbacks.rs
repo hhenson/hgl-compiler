@@ -81,6 +81,7 @@ impl const fn choice<...Ps>(cb: const fn(...{{Ps}}) -> i64, tag: i64) -> i64 => 
 
 /// Check cardinality after reading the anonymous callback, and retain
 /// its own result and annotation diagnostics (FN-17, GEN-17).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_candidate_checks_the_anonymous_callbacks_reflected_bounds_after_reading_it() {
     for (count, callback, code) in [
@@ -203,6 +204,7 @@ const fn with_types() -> i64 => inspect(total<i64, f64>)",
     assert!(matches!(&positional.ty, Type::Parameter { name, .. } if name == "Ts"));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn written_operator_callbacks_respect_finite_result_memberships() {
     // GEN-3 and FN-17: admit any member of each stated set. The receiver
@@ -270,6 +272,7 @@ const fn entry(flags: dict<str, bool>, prices: dict<str, i64>) -> i64 =>
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn written_callback_result_requirements_use_the_known_nested_type() {
     // GEN-3: the candidate gives a known result member type even where

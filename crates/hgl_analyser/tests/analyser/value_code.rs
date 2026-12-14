@@ -482,6 +482,7 @@ fn candidates_with_their_own_packs_are_ranked_by_phase() {
 /// entry or two, so the phase decides between them in value code and in
 /// composition. A pack the call leaves empty keeps its element type
 /// (hgl_spec#301).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn mixed_packs_bound_alike_are_ranked_by_phase() {
     let body = "{\n    when valid([]) { return 1 }\n}\n";
@@ -524,6 +525,7 @@ fn mixed_packs_bound_alike_are_ranked_by_phase() {
 /// either stay ambiguous, in value code and in composition, whichever
 /// phase the call's arguments have (the pick and gather examples of
 /// hgl_spec#301), and each pair warns `operator.candidates_tie` (GEN-6).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn unlike_omitted_parameters_and_empty_packs_are_not_ranked_by_phase() {
     let value = "impl const fn";
@@ -593,6 +595,7 @@ fn unlike_omitted_parameters_and_empty_packs_are_not_ranked_by_phase() {
 /// operator, so two candidates sharing its name with unlike types are
 /// still of the same parameter types, omitted or given, and the phase
 /// decides (GEN-6, hgl_spec#300).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_shared_candidate_only_option_does_not_stop_the_phase_deciding() {
     let declared = concat!(

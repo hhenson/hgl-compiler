@@ -9,6 +9,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Include the extended test suite in cargo test.
+nightly = []
+
 [dependencies]
 clap.workspace = true
 regex.workspace = true

@@ -1,0 +1,22 @@
+//! Integration tests for calls in the analyser.
+
+mod common;
+
+mod aggregate_candidates;
+mod any_and_laws;
+mod default_callbacks;
+mod dependent_packs;
+mod forwarded_callbacks;
+mod function_names;
+mod obligations;
+mod operator_defaults;
+mod operator_literal_options;
+mod pack_key_loops;
+mod pack_literals;
+mod parameter_defaults;
+mod position_selection;
+mod public_requirements;
+mod reflected_callbacks;
+mod repeated_variables;
+mod requirements;
+mod reserved_function_names;

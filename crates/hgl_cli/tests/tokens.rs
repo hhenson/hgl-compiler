@@ -48,6 +48,7 @@ fn accepted_source_prints_tokens_and_exits_zero() {
     assert!(!stdout.contains("Whitespace"), "{stdout}");
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn trivia_flag_prints_every_token() {
     let path = fixture("accepted.hgl");
@@ -66,6 +67,7 @@ fn trivia_flag_prints_every_token() {
     assert!(kept.len() < stdout.lines().count());
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn rejected_source_reports_each_error_and_exits_one() {
     let output = hgl(&["tokens", &fixture("rejected.hgl")]);
@@ -99,6 +101,7 @@ fn rejected_source_reports_each_error_and_exits_one() {
     assert!(!stderr.contains("compiler-local"), "{stderr}");
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_malformed_temporal_literal_is_reported_once() {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("literals");
@@ -129,6 +132,7 @@ fn a_malformed_temporal_literal_is_reported_once() {
     assert!(stderr.contains("malformed-date.hgl:2:15"), "{stderr}");
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_tenor_is_printed_with_the_counts_it_denotes() {
     // LEX-28: "the literal denotes a count of months and a count of
@@ -170,6 +174,7 @@ fn a_tenor_is_printed_with_the_counts_it_denotes() {
     assert!(stderr.contains("rule LEX-28"), "{stderr}");
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn source_that_is_not_utf8_is_rejected_not_unreadable() {
     // LEX-16: the bytes are source the language rejects, so the exit
@@ -203,6 +208,7 @@ fn source_that_is_not_utf8_is_rejected_not_unreadable() {
     assert!(!stdout.contains("Duration"), "{stdout}");
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_leading_byte_order_mark_is_ignored() {
     // LEX-16: positions count from the first character after it.
@@ -219,6 +225,7 @@ fn a_leading_byte_order_mark_is_ignored() {
     assert_eq!(first, ["1:1", "KwLet", "\"let\""]);
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn every_line_break_form_gives_the_same_report() {
     // LEX-15.
@@ -264,6 +271,7 @@ fn every_line_break_form_gives_the_same_report() {
     assert_eq!(run("cr.hgl", "\r"), expected);
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_missing_file_exits_two() {
     let output = hgl(&["tokens", &fixture("no_such_file.hgl")]);
@@ -272,6 +280,7 @@ fn a_missing_file_exits_two() {
     assert!(text(&output.stderr).starts_with("hgl: cannot read "));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_usage_error_exits_two() {
     let output = hgl(&["tokens"]);

@@ -458,6 +458,7 @@ fn entry_arguments_read_the_injected_run_configuration() {
 /// (`run.configuration`), and an entry of the application's `inject
 /// run_config` "that names no field is an argument that names no
 /// parameter (`argument.unknown`)".
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_run_statement_that_calls_no_entry_is_reported() {
     let cases = [
@@ -626,6 +627,7 @@ fn an_applications_path_is_no_other_files() {
 /// `module.duplicate_part` and `application.duplicate_path` are reported
 /// once, in the owner's file, and in no surviving file, regardless of
 /// path order or how many surviving files hold the path.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn duplicate_file_errors_report_once_in_the_rejection_owner() {
     // Duplicate part: owner sorts first.

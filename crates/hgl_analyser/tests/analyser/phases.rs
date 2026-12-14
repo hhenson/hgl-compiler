@@ -944,6 +944,7 @@ fn a_tests_local_constant_injects_no_run_config() {
 
 /// TST-10: the parser reports an absent raises argument once. Analyser
 /// validation applies to a supplied argument.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_missing_raises_argument_is_reported_once() {
     for (tail, expected) in [
@@ -1126,6 +1127,7 @@ fn wrong_local(f: const fn(i64) -> i64, t: i64) -> i64 {
 /// FN-4: an invariant callback rejection is told once, at the inner
 /// call that fixes the binding, and not again at a forwarding caller.
 /// A rejection only a caller's binding makes is still told at the call.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn invariant_callback_rejections_stay_at_the_binding_site() {
     // The scalar counterpart: `pick`'s value definition takes `str`,
@@ -1286,6 +1288,7 @@ fn one_injection_with_two_names_gets_one_callback_error() {
 /// EXPR-5, FN-4, FN-17: the open capture search spends the allowance
 /// of the statement reporting a failed trial, including a later return
 /// that reads the callbacks through their initializers.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn capture_search_exhaustion_points_to_the_failing_scope() {
     let join = |item: fn(usize) -> String| (0..14).map(item).collect::<Vec<_>>().join(", ");
@@ -1318,6 +1321,7 @@ fn capture_search_exhaustion_points_to_the_failing_scope() {
 
 /// FN-7, FN-17: recovery can leave an identifier between a lambda's
 /// parameters. It must not introduce another local or change the arity.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn recovered_words_do_not_add_lambda_parameters() {
     for (body, expected) in [

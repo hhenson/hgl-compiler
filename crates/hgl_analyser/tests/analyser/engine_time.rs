@@ -43,6 +43,7 @@ fn engine_time_keeps_datetime_specifiers_and_unused_argument_checks() {
     assert_eq!(checked.findings[0].code, "type/format.unused");
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn eval_input_values_have_no_cycle_time() {
     // FMT-9, TST-3: replay values and const arguments are made before

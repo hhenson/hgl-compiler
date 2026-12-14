@@ -50,6 +50,7 @@ fn concrete_overlap_warns_until_a_more_specific_candidate_takes_it() {
 
 /// GEN-6 and FN-18: a shared required configuration option can witness
 /// a tie. Options with different names cannot be supplied to both candidates.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn required_configuration_can_witness_a_tie() {
     let definitions = concat!(
@@ -84,6 +85,7 @@ fn required_configuration_can_witness_a_tie() {
 
 /// FN-18: a candidate default cannot make it legal to omit a required
 /// public configuration argument. Supplying it can admit a concrete winner.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_candidate_default_does_not_replace_required_public_configuration() {
     let crossed = concat!(
@@ -115,6 +117,7 @@ fn a_candidate_default_does_not_replace_required_public_configuration() {
 
 /// FN-18 and GEN-6: supplying required public configuration can witness
 /// a tie while an optional candidate-only option is omitted.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn public_configuration_can_witness_a_tie_with_candidate_defaults() {
     let definitions = PAINT;
@@ -171,6 +174,7 @@ fn public_configuration_can_witness_a_tie_with_candidate_defaults() {
 
 /// GEN-6: a candidate that narrows an optional public option cannot
 /// inherit its written null default, so the witness must supply a value.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn narrowed_configuration_requires_a_value_instead_of_a_null_default() {
     let declarations = PAINT
@@ -213,6 +217,7 @@ fn narrowed_configuration_requires_a_value_instead_of_a_null_default() {
 
 /// GEN-6: a structured witness can use the exact list type. A more specific
 /// candidate for the complete call still prevents a declaration warning.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn structured_inputs_can_witness_a_tie() {
     let definitions = concat!(
@@ -248,6 +253,7 @@ fn structured_inputs_can_witness_a_tie() {
 
 /// GEN-6: the all-default call is a witness even when the full
 /// signatures cannot take the same pair of ordinary arguments.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn omitted_arguments_can_tie_candidates_with_different_types() {
     let definitions = "operator select_pair<A, B>(a: A, b: B) -> i64\n\
@@ -402,6 +408,7 @@ fn crossed_ref_candidates_warn_until_a_more_specific_candidate_takes_it() {
 /// GEN-6h, GEN-6i and ERR-10: a more specific candidate, or a value
 /// candidate beside a temporal `ref` one, is no tie; an acknowledgement
 /// suppresses only its own declaration's warning.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn ref_candidates_without_a_tie_do_not_warn() {
     let checked = module(concat!(
@@ -437,6 +444,7 @@ fn ref_candidates_without_a_tie_do_not_warn() {
 
 /// TST-1 and GEN-6: a declaration witness sees the module's test
 /// candidates both for the operator it checks and through requirements.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn declaration_witnesses_resolve_requirements_in_the_test_view() {
     let declarations = concat!(
@@ -505,6 +513,7 @@ fn test_only_requirement_candidates_supply_a_view_for_production_candidates() {
 
 /// TST-1: a helper candidate from a different module's test can prove a
 /// tie only where that test module can name the operator.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn test_requirement_evidence_respects_operator_visibility() {
     let helper = "module witness.base\nexport operator enabled<T>(x: T) -> i64\n";
@@ -572,6 +581,7 @@ fn declaration_witnesses_honour_the_public_requirement() {
 
 /// GEN-6: each admitted candidate's default supplies the omitted type
 /// when checking the public requirement.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn declaration_witnesses_check_the_public_requirement_after_defaults() {
     let own_defaults = concat!(
@@ -631,6 +641,7 @@ fn an_inherited_public_default_is_a_tie_witness() {
 /// GEN-6 and GEN-5: unused tied concrete `convert` candidates warn at both
 /// declarations for core and program enums, and matching calls remain
 /// ambiguous, matching the user-defined operator control.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn tied_concrete_convert_candidates_warn_for_core_and_program_enums() {
     let core_enum = concat!(
@@ -692,6 +703,7 @@ fn tied_concrete_convert_candidates_warn_for_core_and_program_enums() {
 
 /// GEN-6: solving an unbound public type parameter against `requires`
 /// witnesses valid result-wrapped ties and still rejects impossible bounds.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn result_constrained_public_requires_solves_or_rejects_unbound_generics() {
     let checked = module(concat!(
@@ -745,6 +757,7 @@ fn disjoint_concrete_convert_candidates_do_not_warn() {
 
 /// GEN-6 and GEN-5: unbound Boolean, category, negated equality and large
 /// finite intersections witness declaration ties regardless of member order.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn unbound_boolean_category_negated_and_intersected_requires_witness_ties() {
     for (clause, call_arg) in [("!B", "false"), ("B", "true"), ("!(B == true)", "false")] {
@@ -808,6 +821,7 @@ fn unbound_boolean_category_negated_and_intersected_requires_witness_ties() {
 
 /// GEN-6 and GEN-5: non-binding set members preserve the unconstrained
 /// alternative across intersections, and explicit choices survive disjunctions.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn nonbinding_set_alternatives_and_disjoined_explicit_choices_witness_ties() {
     for (generics, clause, call_args) in [
@@ -852,6 +866,7 @@ const WEAVE: &str = concat!(
 );
 
 /// GEN-6: a tie that needs only some of the optional names still warns.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn intermediate_optional_subsets_can_witness_a_tie() {
     let checked = module(WEAVE);
@@ -919,6 +934,7 @@ const FULL_MINUS_ONE_ONLY: &str = concat!(
 
 /// GEN-6: with three shared optional names, required-plus-one witnesses a
 /// tie that neither required-only, full-minus-one, nor full can reach.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn required_plus_one_can_witness_a_tie_with_three_optionals() {
     let checked = module(REQUIRED_PLUS_ONE_ONLY);
@@ -962,6 +978,7 @@ fn required_plus_one_can_witness_a_tie_with_three_optionals() {
 
 /// GEN-6: with three shared optional names, full-minus-one witnesses a tie
 /// that neither required-only, required-plus-one, nor full can reach.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn full_minus_one_can_witness_a_tie_with_three_optionals() {
     let checked = module(FULL_MINUS_ONE_ONLY);
@@ -1032,6 +1049,7 @@ const SIX_OPTIONALS_MIDDLE_ONLY: &str = concat!(
 /// GEN-6: with four shared optional names, a tie only at `{gate, c, d}`
 /// (distance 2 from both required-only and full) still warns, and adding a
 /// concrete winner for `{gate, c, d}` clears all warnings.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn subset_two_from_both_endpoints_can_witness_a_tie() {
     let checked = module(FOUR_OPTIONALS_MIDDLE_ONLY);
@@ -1085,6 +1103,7 @@ fn subset_two_from_both_endpoints_can_witness_a_tie() {
 /// GEN-6: with six shared optional names partitioned by six concrete winners,
 /// a tie only at `{gate, a, b, c}` (distance 3 from both endpoints) warns at
 /// both tied declarations while preserving all call-site winners.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn subset_three_from_both_endpoints_can_witness_a_tie() {
     let checked = module(SIX_OPTIONALS_MIDDLE_ONLY);
@@ -1163,6 +1182,7 @@ const TEN_GENERIC_SLOTS: &str = concat!(
 /// GEN-6: ten bare generic configuration slots where only `p00` is defaulted
 /// must warn at both crossed declarations when `T` binds to `i64`, while
 /// supplying all ten selects the concrete blocker without ambiguity.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn generic_configuration_slots_preserve_full_minus_one_witness() {
     let checked = module(TEN_GENERIC_SLOTS);
@@ -1216,6 +1236,7 @@ const TEN_DEFAULTED_GENERIC_SLOTS: &str = concat!(
 /// GEN-6: even when all ten bare generic configuration slots are genuinely
 /// optional (defaulted), boundary subset preservation still finds the unique
 /// full-minus-one tie at `{p01..p09}` out of 1024 subsets.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn ten_defaulted_generic_configuration_slots_preserve_full_minus_one_boundary() {
     let checked = module(TEN_DEFAULTED_GENERIC_SLOTS);
