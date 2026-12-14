@@ -13,7 +13,7 @@
 //! exceptions the design fixes. A `Literal` has one tag per token class;
 //! an application's file-level `RunStmt` and `StoreStmt` are `RunItem`
 //! and `StoreItem`, so that `RunStmt` does not collide with `RunExpr`;
-//! and `Missing`, `Recovered` and `UnreadComparison` stand for what has no
+//! and `Missing` and `Recovered` stand for what has no
 //! node of its own.
 
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxToken};
@@ -123,7 +123,7 @@ written_forms! {
         RaisesAssertion = RaisesAssertion, Error = Error,
     }
     literals { Integer, Float, String, TextBlock, Bool, Null, Duration, Tenor, Temporal }
-    synthetic { Missing, Recovered, UnreadComparison }
+    synthetic { Missing, Recovered }
 }
 
 impl WrittenForm {
@@ -454,7 +454,7 @@ pub(crate) struct Origin {
     /// [`WrittenForm::is_scope`], or else the owner's own origin.
     pub(crate) enclosing_scope: Option<OriginId>,
     /// True for an origin with a rowan node of its own; false for
-    /// `Missing`, `Recovered` and `UnreadComparison`.
+    /// `Missing` and `Recovered`.
     pub(crate) written: bool,
 }
 

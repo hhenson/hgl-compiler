@@ -1156,6 +1156,10 @@ fn a_generic_types_name_decides_an_undecided_constructor() {
         checked.summary(),
         [
             "m.hgl:5:27 type/argument.unexpected TYPE-5",
+            // EXPR-1: the second comparison takes the first one's bool.
+            "m.hgl:6:23 operator/operator.no_candidate OPS-2",
+            "m.hgl:7:17 type/type.mismatch GEN-13",
+            "m.hgl:7:24 operator/operator.no_candidate OPS-2",
             "m.hgl:8:16 name/name.unknown UNIT-10",
             "m.hgl:9:19 type/generic.invalid_application GEN-14",
         ]
@@ -2092,4 +2096,409 @@ test override {{ assert ordinary(9,(11,),12)==12 }}
         };
         assert_eq!(codes, expected, "{entry}\n{}", checked.report);
     }
+}
+
+/// GEN-14, EXPR-1, EXPR-2: the same tokens under both bindings. Print
+/// each typed call with its operands' exact source slices, outer first.
+#[test]
+fn angle_reading_goldens() {
+    use hgl_analyser::hir::{Callee, ExprKind, Node, walk_statement_nodes};
+    for (declarations, source, result, expected) in [
+        (
+            "const fn a<const B: i64, const C: i64>(v: i64) -> i64 => v\nconst fn f(v: i64) -> i64 => v",
+            "f(a<b,c>(d))",
+            "i64",
+            &["f(a<b,c>(d))", "a(d)"][..],
+        ),
+        (
+            "const a: i64 = 1\nconst fn f(l: bool, r: bool) -> bool => l && r",
+            "f(a<b,c>(d))",
+            "bool",
+            &["f(a<b, c>(d))", "lt_(a, b)", "gt_(c, d)"][..],
+        ),
+        (
+            "const fn a<const B: i64>(v: i64) -> i64 => v",
+            "x + a<b>(c) * y",
+            "i64",
+            &["add_(x, a<b>(c) * y)", "mul_(a<b>(c), y)", "a(c)"][..],
+        ),
+        (
+            "const a: i64 = 1\nimpl const fn gt_(lhs: bool, rhs: i64) -> bool => lhs",
+            "x + a<b>(c) * y",
+            "bool",
+            &[
+                "gt_(x + a<b, (c) * y)",
+                "lt_(x + a, b)",
+                "add_(x, a)",
+                "mul_(c, y)",
+            ][..],
+        ),
+    ] {
+        let checked = module(&format!(
+            "const b: i64 = 2\nconst c: i64 = 3\n{declarations}\nconst fn read(x: i64, y: i64, d: i64) -> {result} => {source}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let [decision] = checked.program.module("m").unwrap().decisions.as_slice() else {
+            panic!("one choice")
+        };
+        assert_eq!(decision.constructor, Some(result == "i64"));
+        let file = checked.sources.file(decision.at.file);
+        assert_eq!(
+            file.slice(decision.at.span),
+            if source.starts_with('f') {
+                "a<b,c>(d)"
+            } else {
+                "a<b>(c)"
+            }
+        );
+        let mut calls = Vec::new();
+        walk_statement_nodes(&common::body(&checked, "read").statements, &mut |node| {
+            let Node::Expression(expr) = node else { return };
+            let ExprKind::Call {
+                callee, arguments, ..
+            } = &expr.kind
+            else {
+                return;
+            };
+            let (Callee::Function {
+                module,
+                declaration,
+                ..
+            }
+            | Callee::Candidate {
+                module,
+                declaration,
+                ..
+            }) = callee
+            else {
+                panic!("concrete callee")
+            };
+            let name = &checked.program.modules[*module].declarations[*declaration].name;
+            let values = arguments
+                .iter()
+                .map(|arg| file.slice(arg.value.at.span))
+                .collect::<Vec<_>>()
+                .join(", ");
+            calls.push(format!("{name}({values})"));
+        });
+        assert_eq!(calls, expected, "{source}");
+    }
+}
+
+/// GEN-14: the losing arm contributes neither a lookup nor a type error.
+#[test]
+fn angle_reading_diagnostics() {
+    let checked =
+        module("const fn a<T>(v: T) -> T => v\nconst fn bad(x:i64) -> i64 => x + a<3>(x) * x\n");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:37 type/generic.argument_kind GEN-14"],
+        "{}",
+        checked.report
+    );
+    let checked = module(
+        "const fn f(l:bool,r:bool) -> bool => l && r\nconst fn bad(a:i64,c:i64,d:i64) -> bool => f(a<missing,c>(d))\n",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].primary, "missing");
+    assert_eq!(checked.findings[0].code, "name/name.unknown");
+}
+
+/// GEN-14, EXPR-2: shared nested choices resolve once. Two independent
+/// comma boundaries can also change the same call.
+#[test]
+fn angle_reading_nested_and_sibling_choices() {
+    for (call, count) in [
+        ("f(a<b,c>(id<1>(d)))", 2),
+        ("id<1>(f(a<b,c>(d)))", 2),
+        ("g(a<b,c>(d),a<b,c>(d))", 2),
+        ("(a<b,c>(d)) == (true, false)", 1),
+        ("(id<1>(d)) == d", 1),
+        ("h<1>(a<b,c>(d))", 2),
+        ("f(a<b,c>(d)) && f(a<b,c>(d))", 2),
+    ] {
+        let checked = module(&format!(
+            "const fn id<const N: i64,T>(value:T) -> T => value\nconst fn f(l:bool,r:bool) -> bool => l && r\nconst fn h<const N:i64>(p:bool,q:bool) -> bool => p && q\nconst fn g(p:bool,q:bool,r:bool,s:bool) -> bool => p && q && r && s\nconst fn read(a:i64,b:i64,c:i64,d:i64) -> bool => {call}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{call}\n{}", checked.report);
+        assert_eq!(
+            checked.program.module("m").unwrap().decisions.len(),
+            count,
+            "{call}"
+        );
+    }
+}
+
+/// GEN-14, EXPR-1, EXPR-2, EXPR-8, EXPR-9: the inner split can
+/// change the outermost call, tuple or list.
+#[test]
+fn angle_reading_exposes_a_nested_comma() {
+    for (expr, result) in [
+        ("g(a<b<c,d>(e)>(f))", "bool"),
+        ("(a<b<c,d>(e)>(f))", "tuple<bool,bool>"),
+        ("[a<b<c,d>(e)>(f)]", "list<bool>"),
+    ] {
+        let checked = module(&format!(
+            "impl const fn gt_(l:bool,r:i64) -> bool => l\n\
+             impl const fn lt_(l:bool,r:i64) -> bool => l\n\
+             const fn g(x:bool,y:bool) -> bool => x && y\n\
+             const fn read(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64) -> {result} => {expr}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let decisions = &checked.program.module("m").unwrap().decisions;
+        assert_eq!(decisions.len(), 2);
+        assert!(decisions.iter().all(|d| d.constructor == Some(false)));
+    }
+}
+
+/// GEN-14, CTRL-10, EXPR-9, FN-10 and FN-14: both brace readings
+/// and a lambda parameter whose scope ends at the exposed comma.
+#[test]
+fn angle_reading_selects_a_set_block_or_shorter_arrow() {
+    let checked = module(
+        "const fn make(a:i64,b:i64,c:i64,d:i64) -> set<bool> => { a<b,c>(d) }\n\
+         const fn build<const B:i64,const C:i64>(d:i64) -> i64 => d\n\
+         const fn block(d:i64) -> i64 => { build<1,2>(d) }\n\
+         const fn apply(f:const fn(i64) -> bool, rhs:bool) -> bool => f(1) && rhs\n\
+         const fn call(b:i64,c:i64,d:i64) -> bool => apply(fn(x) => x<b,c>(d))\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let decisions: Vec<_> = checked
+        .program
+        .module("m")
+        .unwrap()
+        .decisions
+        .iter()
+        .map(|d| d.constructor)
+        .collect();
+    assert_eq!(decisions, [Some(false), Some(true), Some(false)]);
+}
+
+/// GEN-14, TYPE-16, EXPR-16 and GEN-3: no bare comparison fits.
+#[test]
+fn angle_reading_cannot_bypass_a_required_label_or_additive_bound() {
+    for source in [
+        "struct Row { flag:bool }\nconst fn foo(a:i64,b:i64,c:i64,d:i64) -> delta<Row> => delta<Row>(flag:a<b,c>(d))",
+        "fn foo(a:i64,b:i64,c:i64) { for i in 0..<a<b>(c) {} }",
+        "fn foo(a:i64,b:i64,c:i64) { for i in a<b>(c)..<10 {} }",
+        "fn foo<T>(a:i64,b:i64,c:i64) requires a<b>(c) == true {}",
+    ] {
+        let checked = module(source);
+        assert!(checked.program.module("m").unwrap().decisions.is_empty());
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|f| f.code == "type/type.not_a_type" && f.primary == "a"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// UNIT-10, GEN-14, FN-14: losing the binding of a run loses neither
+/// surrounding names nor the type error on a sibling argument.
+#[test]
+fn angle_reading_keeps_unrelated_diagnostics_in_order() {
+    let checked = module(
+        "const fn good(x:i64,y:i64) -> bool => true\n\
+         const fn call() -> bool => good(\"bad\",unknown_a<b,c>(d))\n\
+         const fn callee() -> bool => missing_fn(\"bad\",unknown_a<b,c>(d))\n\
+         const fn binary() -> bool => missing_x + unknown_a<b>(c) * missing_y\n\
+         const fn captures(b:i64,c:i64) -> bool {\n\
+             var x = 1\nvar y = 2\nlet f = fn() => x + y<b>(c)\nreturn true\n}\n",
+    );
+    let reports: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|f| (f.primary.as_str(), f.code.as_str()))
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("\"bad\"", "type/type.mismatch"),
+            ("unknown_a", "name/name.unknown"),
+            ("missing_fn", "name/name.unknown"),
+            ("unknown_a", "name/name.unknown"),
+            ("missing_x", "name/name.unknown"),
+            ("unknown_a", "name/name.unknown"),
+            ("missing_y", "name/name.unknown"),
+            ("x", "name/name.captured"),
+            ("y", "name/name.captured"),
+            (">", "operator/operator.no_candidate"),
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10, GEN-17, FN-19: a moved selection preserves the domain's
+/// contextual call, including the arity after comparison selection.
+#[test]
+fn angle_reading_keeps_contextual_domains() {
+    for (body, codes) in [
+        ("requires each U in types(a<b,c>(d)) { U == T } {}", &[][..]),
+        (
+            "requires each U in field_types(a<b,c>(d)) { U == T } {}",
+            &["type/field_types.form"][..],
+        ),
+        (
+            "{ for i in arg_keys(a<b,c>(d)) {} }",
+            &["type/type.mismatch"][..],
+        ),
+        (
+            "{ let names = {for k in arg_keys(a<b,c>(d)): 1} }",
+            &["type/type.mismatch"][..],
+        ),
+    ] {
+        let checked = module(&format!("fn foo<T>(a:i64,b:i64,c:i64,d:i64) {body}\n"));
+        assert_eq!(
+            checked
+                .findings
+                .iter()
+                .map(|f| f.code.as_str())
+                .collect::<Vec<_>>(),
+            codes,
+            "{}",
+            checked.report
+        );
+        let decisions = &checked.program.module("m").unwrap().decisions;
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].constructor, Some(false));
+    }
+}
+
+/// GEN-14: the implementation limit rejects one overlapping expression
+/// and resets for the next. No guessed arm supplies a diagnostic.
+#[test]
+fn angle_reading_limit_is_local_to_the_expression() {
+    let list = ["a<b,c>(d)"; 24].join(",");
+    let checked = module(&format!(
+        "const fn foo(a:i64,b:i64,c:i64,d:i64) -> bool {{\nlet many = [{list}]\nreturn (a<b,c>(d)) == (true,true)\n}}\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:12 local:type/generic.choice_limit GEN-14"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.program.module("m").unwrap().decisions.len(), 1);
+}
+
+/// FN-10, FN-14, GEN-14: the second guard stands outside the arrow
+/// after the first comparison exposes the enclosing argument separator.
+#[test]
+fn angle_reading_guard_uses_the_selected_arrow_scope() {
+    let apply = "const fn apply(cb:const fn(i64) -> bool, rhs:bool) -> bool => cb(1) && rhs\n";
+    let call = "const fn foo(a:i64,b:i64,c:i64) -> bool => apply(fn(x) => a<b,c>(1) + x<1,2>(3))\n";
+    let missing = module(&format!("{apply}{call}"));
+    assert!(
+        missing
+            .findings
+            .iter()
+            .any(|f| f.primary == "x" && f.code == "name/name.unknown"),
+        "{}",
+        missing.report
+    );
+    let generic = module(&format!(
+        "{apply}const fn x<const A:i64,const B:i64>(e:i64) -> i64 => e\n{call}"
+    ));
+    let local = module(
+        "const fn three(cb:const fn(i64) -> bool, p:bool, q:bool) -> bool => cb(1) && p && q\n\
+         impl const fn lt_(l:bool,r:i64) -> bool => l\n\
+         const fn foo(a:i64,b:i64,c:i64) -> bool {\nvar v = 1\nreturn three(fn(x) => a<b,c>(1) + v<1,2>(3))\n}\n",
+    );
+    for (checked, decision) in [
+        (&missing, None),
+        (&generic, Some(true)),
+        (&local, Some(false)),
+    ] {
+        if decision.is_some() {
+            assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        }
+        let decisions = &checked.program.module("m").unwrap().decisions;
+        assert_eq!(
+            decisions.iter().map(|d| d.constructor).collect::<Vec<_>>(),
+            [Some(false), decision]
+        );
+    }
+}
+
+/// EXPR-9, GEN-14: each key and value holds a single expression.
+/// The nested generic call keeps its own comma.
+#[test]
+fn angle_reading_pairs_admit_a_nested_generic_comma() {
+    for (expr, ty) in [
+        ("{1:a<b<1,2>(e)>(f)}", "dict<i64,bool>"),
+        ("[1:a<b<1,2>(e)>(f)]", "dict<i64,bool>"),
+        ("{a<b<1,2>(e)>(f):1}", "dict<bool,i64>"),
+        ("[a<b<1,2>(e)>(f):1]", "dict<bool,i64>"),
+    ] {
+        let checked = module(&format!(
+            "impl const fn gt_(l:bool,r:i64) -> bool => l\n\
+             const fn b<const C:i64,const D:i64>(e:i64) -> i64 => e\n\
+             const fn foo(a:i64,e:i64,f:i64) -> {ty} => {expr}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let decisions = &checked.program.module("m").unwrap().decisions;
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].constructor, Some(false));
+    }
+}
+
+/// UNIT-10, GEN-14: skip the arguments of an unresolved application,
+/// including a selection hoisted from an argument onto the call itself.
+#[test]
+fn angle_reading_skips_hidden_guards() {
+    for prefix in ["", "1 + "] {
+        let checked = module(&format!(
+            "const fn foo(inner:i64) -> bool => {prefix}unknown<1>(inner<1,2>(3))\n"
+        ));
+        let m = checked.program.module("m").unwrap();
+        assert!(m.uses.is_empty(), "{:?}", m.uses);
+        assert_eq!(m.decisions.len(), 1);
+        assert_eq!(m.decisions[0].constructor, None);
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].primary, "unknown");
+    }
+}
+
+/// UNIT-10, GEN-14: a rejected domain leaves its binders and body.
+#[test]
+fn angle_reading_limit_preserves_loop_body_resolution() {
+    let list = ["a<b,c>(d)"; 24].join(",");
+    let checked = module(&format!(
+        "const fn foo(a:i64,b:i64,c:i64,d:i64) {{ for item in [{list}] {{ let value = missing(item) }} }}\n"
+    ));
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "local:type/generic.choice_limit");
+    assert_eq!(checked.findings[1].code, "name/name.unknown");
+    assert_eq!(checked.findings[1].primary, "missing");
+    assert!(
+        checked
+            .program
+            .module("m")
+            .unwrap()
+            .uses
+            .iter()
+            .any(|u| u.name == "item")
+    );
+}
+
+/// GEN-14c, EXPR-16, GEN-3: the parenthesized constant comparison
+/// in a generic argument is independent of the outer additive slot.
+#[test]
+fn angle_reading_in_a_generic_argument_survives_additive_restrictions() {
+    let checked = module(
+        "const A:i64 = 1\n\
+         const fn outer<T,const P:bool>(n:i64) -> i64 => n\n\
+         fn bounds() { for i in 0 ..< outer<i64,(A<1>(false))>(3) {} }\n\
+         fn constraint<const N:i64>() requires outer<i64,(A<1>(false))>(N) == 3 {}\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let decisions = &checked.program.module("m").unwrap().decisions;
+    assert_eq!(
+        decisions.iter().map(|d| d.constructor).collect::<Vec<_>>(),
+        [Some(false), Some(false)]
+    );
 }

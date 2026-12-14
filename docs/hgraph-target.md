@@ -30,7 +30,7 @@ system GCC 15 on Ubuntu 26.04, with CMake and Ninja on `PATH`.
 analysed program
     |  hgl_lower   (shared facts: copies, instances, categories, child graphs)
 lowered facts
-    |  hgl_hgraph     (one C++ unit for each HGL module)
+    |  hgl_hgraph     (C++ units grouped by HGL source file)
 C++ sources
     |  hgl_hgraph_driver (precompiled header, ninja, a fast linker)
 one executable for each test module or application
@@ -48,7 +48,7 @@ one executable for each test module or application
 
 | HGL | C++ |
 | --- | --- |
-| Module | A declaration header, a types header where needed, and a translation unit for its definitions and generic instances. A mixed application and test build may add a `test-mod-<module>.cpp` unit for its test definitions |
+| Module | A declaration header, a types header where needed, and translation units grouped by source file. Generic instances go with their declarations. A mixed application and test build puts test definitions in separate `test-mod-` units |
 | Value function, each concrete instance | A function. `var` parameters are references; a `let` or a parameter is a `const` reference; a copy is made where the copy rule says and nowhere else |
 | Scalars | hgraph's `Int`, `Float`, `Bool`, `Str`, `Bytes`, `Date`, `Time`, `DateTime`, `TimeDelta`, `CivilDateTime`, `ZonedDateTime`, `ZoneId`, `ZonedTime` and `Tenor`. Tenor literals keep their calendar or business-day form |
 | Struct | A generated struct with HGL's equality. As a temporal value, a nominal bundle whose whole value is the struct. A struct that holds itself through a nullable field with a null default (TYPE-6) holds the field's payload indirectly, `hglrt::recursive<T>`, which names the struct without needing it complete, and has no delta or temporal bundle of its own |
@@ -83,6 +83,12 @@ C++ does not check what Rust would. Three rules stand in for it.
   undefined-behaviour sanitizers.
 
 ## Building and turnaround
+
+Each source file contributing definitions or tests gets its own unit.
+The target splits units over 128 KiB between complete pieces. One large
+definition or test can exceed that limit. More units can compile at once,
+so set `CMAKE_BUILD_PARALLEL_LEVEL` to limit concurrent jobs on a machine
+with a memory budget.
 
 A warm build, test or run starts the selected C++ compiler once with
 `-dM -E` to confirm its family and version. It then uses the prepared

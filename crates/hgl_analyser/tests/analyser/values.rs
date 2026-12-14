@@ -556,6 +556,58 @@ fn only_a_var_is_assigned_and_with_its_own_type() {
     );
 }
 
+/// EXPR-3: "`let` is immutable; `var` may be assigned within the same
+/// category/type." EXPR-18: a compound assignment is an assignment too.
+/// UNIT-13: a module constant is no `var`, so neither it nor a place
+/// inside it is assigned (#1574). TYPE-14: an assigned `null` is read
+/// against the constant's declared type, so only the write rejects.
+#[test]
+fn a_module_constant_is_not_assigned() {
+    let checked = module(concat!(
+        "struct Point {\n",
+        "    x: i64\n",
+        "}\n",
+        "const k: i64 = 1\n",
+        "const point: Point = Point(x: 0)\n",
+        "const maybe: i64? = null\n",
+        "const fn plain() -> i64 {\n",
+        "    k = 2\n",
+        "    return k\n",
+        "}\n",
+        "const fn compound() -> i64 {\n",
+        "    k += 1\n",
+        "    return k\n",
+        "}\n",
+        "const fn inside() -> i64 {\n",
+        "    point.x = 1\n",
+        "    return point.x\n",
+        "}\n",
+        "const fn nullable() -> i64? {\n",
+        "    maybe = null\n",
+        "    return maybe\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:5 name/binding.immutable EXPR-3",
+            "m.hgl:13:5 name/binding.immutable EXPR-3",
+            "m.hgl:17:5 name/binding.immutable EXPR-3",
+            "m.hgl:21:5 name/binding.immutable EXPR-3",
+        ]
+    );
+    assert_eq!(
+        messages(&checked),
+        [
+            "`k` is a constant and cannot be assigned: only a `var` can",
+            "`k` is a constant and cannot be assigned: only a `var` can",
+            "`point` is a constant and is read-only all the way down: no field or element of it \
+             is assigned",
+            "`maybe` is a constant and cannot be assigned: only a `var` can",
+        ]
+    );
+}
+
 // ---- Tuples and sequences ----
 
 /// EXPR-9: "The use site and expected type constrain element types ...

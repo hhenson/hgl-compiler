@@ -48,6 +48,8 @@ mod handle;
 pub(crate) mod input;
 pub(crate) mod origin;
 pub(crate) mod owner;
+mod selected;
+pub(crate) use selected::select;
 mod sites;
 pub(crate) mod terms;
 #[cfg(test)]
@@ -75,7 +77,7 @@ pub(crate) struct BodyStore {
     /// One header per parsed file, in the order the files were given.
     pub(crate) files: Vec<FileHeader>,
     /// Every owner. An [`owner::OwnerId`] is a position here.
-    pub(crate) owners: Vec<OwnerBody>,
+    pub(crate) owners: Vec<std::sync::Arc<OwnerBody>>,
 }
 
 impl BodyStore {
@@ -99,6 +101,12 @@ impl BodyStore {
         body.sites
             .all_at(at.span)
             .find(|site| (scope.source_order..end).contains(&self.origin(*site).source_order))
+    }
+
+    /// Migration check for #1645. Converted readers carry their own site
+    /// and compare it with the old index only in debug builds.
+    pub(crate) fn assert_read_site(&self, root: Site, at: Location, site: Option<Site>) {
+        debug_assert_eq!(site, self.site_at(root, at), "source of {at:?} in {root:?}");
     }
 
     /// The owner `id`.

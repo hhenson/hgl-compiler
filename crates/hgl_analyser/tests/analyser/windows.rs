@@ -138,8 +138,9 @@ fn a_duration_times_an_integer_is_followed_in_either_order() {
     );
 }
 
-/// TIME-9: "`all_valid` takes only a collection or a window; another
-/// endpoint is rejected (`endpoint.argument`)". TYPE-11 and END-9: "That
+/// TIME-9: "`all_valid` takes only a type with children or a window;
+/// another endpoint, a set's among them, is rejected
+/// (`endpoint.argument`)". TYPE-11 and END-9: "That
 /// value, read in a hook or given to a lifted helper (FN-12), is a
 /// `list<V>` of the values held, oldest first". So a hook gives a
 /// window's value where a `list<V>` is expected, and a graph gives a
