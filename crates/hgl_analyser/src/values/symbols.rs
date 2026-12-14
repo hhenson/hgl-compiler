@@ -4,10 +4,11 @@
 //! (NUM-1, EXPR-6, EXPR-10, GEN-5). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
+use super::written::Written;
 use crate::body::{
     Term,
     origin::TokenRole,
-    terms::{CoreName, Head, Operand},
+    terms::{Aggregate, CoreName, Head, Operand},
 };
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
@@ -1029,9 +1030,9 @@ impl<'a> Typer<'a> {
                 this.read_source(operand.source(), Some(&expected))
             } else if let Some(Type::Nullable(payload)) = other
                 && operand.by_place
-                && operand.source().ungrouped().view().aggregate().is_some()
                 && whole(payload)
                 && !open(payload)
+                && takes_shape(operand.source(), payload)
             {
                 // TYPE-14, EXPR-5, EXPR-8: "A `T` is a value where a `T?`
                 // is expected", and `==` compares two values of one
@@ -1569,6 +1570,37 @@ fn beside(node: &SourceUse, other: &Type) -> Type {
     } else {
         Type::Unknown
     }
+}
+
+/// True where `node`, a tuple written out, can take the shape of `ty`: `ty`
+/// is a tuple of as many positions, and each entry that is itself written
+/// out takes its position's shape in turn. A `null` or any other entry
+/// takes the position's type. Where the shape is not there, the literal is
+/// read as written and its own rejection stands: `(null, 3, 4)` beside a
+/// two-position payload, or `[]` beside an `i64?` (TYPE-14, EXPR-8, EXPR-9).
+fn takes_shape(node: &SourceUse, ty: &Type) -> bool {
+    let node = node.ungrouped();
+    let view = node.view();
+    if view.aggregate() != Some(Aggregate::Product) || view.pair() {
+        return false;
+    }
+    let Type::Tuple(positions) = ty else {
+        return false;
+    };
+    let entries: Vec<_> = view.entries().map(Written::retain).collect();
+    entries.len() == positions.len()
+        && entries.iter().zip(positions).all(|(entry, position)| {
+            let ungrouped = entry.ungrouped();
+            let position = match position {
+                Type::Nullable(inner) => inner,
+                position => position,
+            };
+            match ungrouped.view().aggregate() {
+                None => true,
+                Some(Aggregate::Product) => takes_shape(entry, position),
+                Some(_) => !matches!(position, Type::Scalar(_)),
+            }
+        })
 }
 
 /// True when an expression is the literal `null`, in parentheses or not.

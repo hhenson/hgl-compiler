@@ -245,6 +245,47 @@ impl Emitter<'_> {
         )
     }
 
+    /// True where `ty` is, or holds at any depth, a struct, an enum or a
+    /// native type that a program declares a candidate of `eq_`, `ne_` or
+    /// `compare_` for (OPS-2). C++'s equality of what holds it does not call
+    /// that candidate (#1748).
+    pub(super) fn declares_equality(&self, ty: &Type) -> bool {
+        let program = self.program;
+        let named = |ty: &Type| matches!(ty, Type::Named { .. });
+        if !ty.any_part(&named, &|_| false) {
+            return false;
+        }
+        let same = |wanted: &Type, found: &Type| match (wanted, found) {
+            (
+                Type::Named {
+                    module: a,
+                    declaration: b,
+                    ..
+                },
+                Type::Named {
+                    module: c,
+                    declaration: d,
+                    ..
+                },
+            ) => (a, b) == (c, d),
+            _ => false,
+        };
+        program.modules.iter().enumerate().any(|(index, module)| {
+            module.declarations.iter().enumerate().any(|(at, declaration)| {
+                matches!(declaration.name.as_str(), "eq_" | "ne_" | "compare_")
+                    && matches!(
+                        &program.modules[index].details[at],
+                        Detail::Callable(signature) if signature.parameters.iter().any(|parameter| {
+                            parameter.ty.any_part(
+                                &|found| ty.any_part(&|held| same(held, found), &|_| false),
+                                &|_| false,
+                            )
+                        })
+                    )
+            })
+        })
+    }
+
     /// `left == right` or `left != right` where one is a `T?` and the
     /// other a `T` or a `T?` (TYPE-14: "A T is a value where a `T?` is
     /// expected"; OPS-2: "`==` and `!=` compare two values of one type"):

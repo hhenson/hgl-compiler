@@ -216,6 +216,18 @@ impl Emitter<'_> {
                 left,
                 right,
             } => {
+                // OPS-2: C++'s equality of a tuple or an optional compares
+                // a position by its type's own `==`, which is no program's
+                // `eq_` (#1748): such a comparison is not written.
+                let declared = [left, right]
+                    .into_iter()
+                    .find(|operand| self.declares_equality(&operand.ty));
+                if let Some(operand) = declared {
+                    return self.missing_reason(
+                        value.at,
+                        reasons::with(&reasons::DECLARED_EQUALITY, &[&operand.ty]),
+                    );
+                }
                 match self.nullable_equality(scope, *operator == BinaryOperator::Equal, left, right)
                 {
                     Some(written) => written,

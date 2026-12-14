@@ -118,3 +118,32 @@ test mismatch {
         checked.report
     );
 }
+
+/// TYPE-14, EXPR-8, EXPR-9, OPS-2: a literal that cannot take the shape of the
+/// payload beside it is read as written, so its own rejection stands (#1742).
+#[test]
+fn a_literal_that_cannot_take_the_payloads_shape_keeps_its_rejection() {
+    for (body, code) in [
+        (
+            "let changed = delta<Row>(cells: (\"a\", 3))\n    assert changed.cells == (null, 3, 4)",
+            "type/null.context_type",
+        ),
+        (
+            "let changed = delta<Row>(cells: (\"a\", 3))\n    assert changed.cells == ((null, 3, 4), 4)",
+            "type/null.context_type",
+        ),
+        (
+            "let x: i64? = 3\n    assert x == []",
+            "type/sequence.context_type",
+        ),
+    ] {
+        let source =
+            format!("struct Row {{ cells: tuple<str, i64> }}\ntest rejected {{\n    {body}\n}}\n");
+        let checked = module(&source);
+        assert!(
+            checked.findings.iter().any(|finding| finding.code == code),
+            "{body}\n{}",
+            checked.report
+        );
+    }
+}

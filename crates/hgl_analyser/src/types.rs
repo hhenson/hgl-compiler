@@ -380,7 +380,7 @@ impl Type {
     /// argument. `constant` is asked of each constant inside it: a
     /// list's size, a window's sizes and a constant generic argument;
     /// `|_| false` looks at the types alone.
-    pub(crate) fn any_part(
+    pub fn any_part(
         &self,
         test: &dyn Fn(&Type) -> bool,
         constant: &dyn Fn(&Constant) -> bool,

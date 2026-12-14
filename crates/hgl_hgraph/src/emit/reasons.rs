@@ -43,6 +43,7 @@ catalogue! {
     TRACE_CELL = "a trace of `{}`", Some("TST-5"), None;
     ENUM_MEMBER = "this member", Some("TYPE-7"), None;
     VALUE_EXPRESSION = "this expression", None, None;
+    DECLARED_EQUALITY = "an equality of `{}`, which holds a type with a declared `eq_` or `compare_`", Some("OPS-2"), Some(1748);
     TUPLE_POSITION = "a tuple's position that is no literal", Some("EXPR-7"), None;
     ELEMENT_READ = "this read of an element", Some("EXPR-7"), None;
     EMPTY_VALUE_BLOCK = "a block with no value", Some("EXPR-5"), None;

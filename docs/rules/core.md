@@ -201,7 +201,7 @@ transpiler: partial
 - Writes core's ordered comparison and value equality, including zoned equality and the
   `utc` option.
 - Compares `bytes` lexicographically as unsigned octets (TYPE-1).
-- Left: a tuple, an optional or a struct compares by C++ equality of its parts, so a program's `eq_` for a position's type is not used (#1748).
+- Left: a tuple, an optional or a struct compares by C++ equality of its parts, so a program's `eq_` for a position's type is not used (#1748). A `T?` compared with a `T` that holds such a type is declined, not written.
 
 ## OPS-3
 
