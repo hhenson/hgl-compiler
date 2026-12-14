@@ -18,6 +18,9 @@ use super::{Around, Holds, Position, Reader, type_position};
 impl Reader<'_> {
     /// Reads a type that stands in no other type, once.
     pub(super) fn outermost(&mut self, used: Use) -> Type {
+        // A type the parser recovered is one type, read once, whether it is
+        // reached by its recovery gap or by its own node.
+        let used = walk::own(self.body(), used);
         let span = self.span(used);
         if let Some(ty) = self.read.get(&used.term) {
             return ty.clone();
@@ -693,7 +696,10 @@ impl Reader<'_> {
             // only the bounds that need a maximum are left.
             if let Some(minimum_node) = minimum_node {
                 let read = self.typed_constant(minimum_node, None);
-                self.size_kind(minimum_node, &read);
+                if self.size_kind(minimum_node, &read).is_some() {
+                    let minimum = self.held(minimum_node, read, None, None);
+                    self.minimum_bounds(minimum_node, &minimum.value);
+                }
                 self.note_values_in(minimum_node);
             }
             return Type::Unknown;
@@ -731,6 +737,21 @@ impl Reader<'_> {
     /// count or duration ... Omitted minimum equals maximum ... Tick sizes
     /// are positive; duration maximum is positive and minimum may be
     /// zero ... Minimum cannot exceed maximum."
+    /// TYPE-11: a window's minimum is at least one tick, or a duration that
+    /// is not negative, whatever its maximum is. True when it reports.
+    fn minimum_bounds(&mut self, node: Use, minimum: &ConstantValue) -> bool {
+        match minimum {
+            ConstantValue::Int(ticks) if *ticks <= 0 => {
+                self.bounds(node, "a window's minimum is at least one tick");
+            }
+            ConstantValue::Duration(length) if *length < 0 => {
+                self.bounds(node, "a window's minimum duration is not negative");
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn window_sizes(
         &mut self,
         (maximum_node, maximum, maximum_read): (Use, &Constant, &Result<Typed, Fault>),
@@ -785,13 +806,10 @@ impl Reader<'_> {
         let Some((minimum_node, minimum)) = minimum else {
             return;
         };
+        if self.minimum_bounds(minimum_node, &minimum.value) {
+            return;
+        }
         match (&maximum.value, &minimum.value) {
-            (_, ConstantValue::Int(ticks)) if *ticks <= 0 => {
-                self.bounds(minimum_node, "a window's minimum is at least one tick");
-            }
-            (_, ConstantValue::Duration(length)) if *length < 0 => {
-                self.bounds(minimum_node, "a window's minimum duration is not negative");
-            }
             (ConstantValue::Int(maximum), ConstantValue::Int(minimum))
             | (ConstantValue::Duration(maximum), ConstantValue::Duration(minimum))
                 if minimum > maximum =>

@@ -196,16 +196,18 @@ impl Lower<'_> {
         let mut strays = Vec::new();
         let mut last: Option<usize> = None;
         for kid in node.children() {
-            if kid.kind() == SyntaxKind::Error {
-                strays.push(kid);
-                continue;
-            }
+            // An `Error` node is an operand the parser could not read: it
+            // keeps its place and leaves the slot empty.
+            let stray = kid.kind() == SyntaxKind::Error;
             let written = commas
                 .iter()
                 .filter(|end| **end <= kid.span().start)
                 .count();
             let slot = last.map_or(written, |last| written.max(last + 1));
             if slot >= slots.admitted {
+                strays.push(kid);
+            } else if stray {
+                last = Some(slot);
                 strays.push(kid);
             } else {
                 last = Some(slot);

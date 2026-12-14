@@ -182,6 +182,52 @@ fn a_missing_window_maximum_does_not_make_the_minimum_the_maximum() {
     assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
 }
 
+/// TYPE-11, ERR-9: each size of a window is judged in its own slot, whether
+/// the maximum is written, missing or an `Error` node, and whether the first
+/// comma is written or missing (#1490). `KIND` and `BOUNDS` are the
+/// catalogued codes; a case lists the findings with the text each is at.
+#[test]
+fn a_windows_sizes_are_judged_each_in_their_own_slot() {
+    const KIND: &str = "type/rolling_window.size_kind";
+    const BOUNDS: &str = "type/rolling_window.size_bounds";
+    let bad = "\"bad\"";
+    let cases: [(&str, &[(&str, &str)]); 16] = [
+        // The maximum written, the comma written.
+        ("f64, 5s, 0s", &[]),
+        ("f64, 5s, \"bad\"", &[(KIND, bad)]),
+        ("f64, 5s, -1s", &[(BOUNDS, "-1s")]),
+        // The maximum missing.
+        ("f64, , 0s", &[]),
+        ("f64, , \"bad\"", &[(KIND, bad)]),
+        ("f64, , -1s", &[(BOUNDS, "-1s")]),
+        ("f64, , 0", &[(BOUNDS, "0")]),
+        // The first comma missing: the parser reads the maximum all the same.
+        ("f64 5s, 0s", &[]),
+        ("f64 5s, \"bad\"", &[(KIND, bad)]),
+        ("f64 5s, -1s", &[(BOUNDS, "-1s")]),
+        // The maximum an `Error` node, the comma missing.
+        ("f64 1 ..< 2, 0s", &[]),
+        ("f64 1 ..< 2, \"bad\"", &[(KIND, bad)]),
+        ("f64 1 ..< 2, -1s", &[(BOUNDS, "-1s")]),
+        ("f64 1 ..< 2, 0", &[(BOUNDS, "0")]),
+        // Ticks: a positive maximum and a minimum of one.
+        ("f64, 5, 0", &[(BOUNDS, "0")]),
+        ("f64, 5, 1", &[]),
+    ];
+    for (arguments, expected) in cases {
+        let checked = check_broken(&[(
+            "m.hgl",
+            &format!("module m\nfn f(w: rolling_window<{arguments}>) {{}}\n"),
+        )]);
+        let found: Vec<(&str, &str)> = checked
+            .findings
+            .iter()
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(found, expected, "{arguments}\n{}", checked.report);
+    }
+}
+
 /// FN-8: "`...T` captures the positional ones ... `...{Fields}` captures
 /// the named ones, each under its source name, where `Fields` is a
 /// declared type pack."
