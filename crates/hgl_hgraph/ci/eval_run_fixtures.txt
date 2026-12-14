@@ -24,7 +24,6 @@ crates/hgl_cli/tests/fixtures/demo.wake_sources.hgl	15	compiler	Hgraph sampled w
 crates/hgl_cli/tests/fixtures/demo.window_children.hgl	9	compiler	Hgraph child schemas, arrival deltas and endpoint readers for windows in temporal collections #1325
 crates/hgl_cli/tests/fixtures/demo.window_withdrawal.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_cli/tests/fixtures/test_local_declarations.hgl	10	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/audit.capture_keys.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/audit.covered_switch_loop_return.hgl	2	compiler	Covering enum switch as a loop return continuation and early return #1502
 crates/hgl_hgraph/tests/fixtures/audit.loop_nonlocal.hgl	3	compiler	A held producer port, stable local source and ordered fitted arguments in fixed-position loop emission #1405
 crates/hgl_hgraph/tests/fixtures/audit.multiple_bindings.hgl	9	compiler	Independent selection outputs, eager child terminals and definite captures after wiring-time loops #1386
@@ -32,70 +31,44 @@ crates/hgl_hgraph/tests/fixtures/audit.raise_temporal_branch.hgl	2	compiler	base
 crates/hgl_hgraph/tests/fixtures/audit.temporal_loop_return.hgl	7	compiler	Early return, carried bindings and continuation lifetime in enumerable graph passes #1406
 crates/hgl_hgraph/tests/fixtures/audit.var_and_value.hgl	9	compiler	Consumed selection outputs, nested reference bundles and wiring-time expression bindings #1386
 crates/hgl_hgraph/tests/fixtures/audit.wiring_switch_in_temporal_arm.hgl	4	compiler	Selection-time switch failures and enclosing mapping composition #1501
-crates/hgl_hgraph/tests/fixtures/core_conformance.named_test_helpers.hgl	2	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.activity.hgl	4	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.apps.backtest.hgl	0	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.apps.hgl	1	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.apps.live.hgl	0	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.atomic_collection_fields.hgl	5	compiler	TYPE-9 native bundle emission and same-module diagnostic isolation (#1226)
-crates/hgl_hgraph/tests/fixtures/demo.atomic_list_fields.hgl	7	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.atomic_struct_dict.hgl	8	compiler	Hgraph TSD of TS<S> entries, entry delta and staged keyed writes for dict<K, atomic<S>> #1224
 crates/hgl_hgraph/tests/fixtures/demo.bare_callback_templates.hgl	4	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.bool_keys.hgl	3	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.bound_result_children.hgl	2	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.call_roles.hgl	17	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.callable_block_defaults.hgl	2	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.callback_alternatives.hgl	14	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.candidate_function_arguments.hgl	17	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.candidate_names.hgl	4	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.capture.operators.hgl	2	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.categories.hgl	22	compiler	Hgraph instances selected by the abstract and concrete struct categories #1071
 crates/hgl_hgraph/tests/fixtures/demo.comprehension_phases.hgl	9	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.configuration_parameters.hgl	2	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.configurations.hgl	4	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.control.hgl	18	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.dictionary_entry_result.hgl	1	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.endpoint_hook_checks.hgl	4	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.endpoint_read_forms.hgl	15	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.endpoint_read_forms.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.engine_time.hgl	8	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.exact_candidates.hgl	4	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.explicit_unbounded.hgl	10	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.fallible.hgl	8	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.explicit_unbounded.hgl	1	compiler	held until #1290 (hgl_core#515)
 crates/hgl_hgraph/tests/fixtures/demo.fixed_list_candidates.hgl	10	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.fixed_list_field.hgl	6	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.forwarded_packs.hgl	19	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.function_arguments.hgl	12	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.generic-struct-traces.hgl	9	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.generic_endpoint_read_forms.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.generic_null_defaults.hgl	9	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.generic_yield_time.hgl	1	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.graph_list_literals.hgl	11	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.graph_null_comparison.hgl	2	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.graph_nullable_equality.hgl	2	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.growing_map.hgl	8	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.instance_literals.hgl	15	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.instance_result_context.hgl	9	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.instance_result_shapes.hgl	7	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.instance_selection.hgl	19	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.keyed.hgl	11	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.keyed_cancellation.hgl	14	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.keyed_constants.hgl	1	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.keyed_last_write.hgl	13	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.keyed_map_key_changes.hgl	3	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.keyed_map_literals.hgl	2	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.lifting.hgl	10	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.list_size_values.hgl	7	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.lists.hgl	7	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.logical_connections.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.nested.hgl	18	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.nested_dictionary_observations.hgl	3	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.nested_dictionary_read.hgl	2	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.nested_scalar_guards.hgl	9	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.nullable_branches.hgl	4	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.operator_configuration.hgl	6	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.operator_literal_options.hgl	21	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.option_declarations.hgl	8	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.ordered_reduce_captures.hgl	6	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.pack_child_operations.hgl	2	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.pack_endpoint_guards.hgl	4	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.pack_key_conditions.hgl	7	compiler	baseline 2026-12-06
@@ -105,13 +78,8 @@ crates/hgl_hgraph/tests/fixtures/demo.packs.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.range_rejections.hgl	8	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.ranges.hgl	9	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.rebind_place.hgl	5	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.recorded_replay.hgl	3	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.reference_children.hgl	5	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.reference_designations.hgl	5	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.reference_invalid.hgl	4	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.references.hgl	15	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.reflected_eval_inputs.hgl	3	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.signals.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.store.child_start.hgl	12	compiler	FN-9 selection-time store and lowered callbacks #541
 crates/hgl_hgraph/tests/fixtures/demo.store.failing.hgl	0	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.store.generic_keys.hgl	4	compiler	baseline 2026-12-06
@@ -123,13 +91,12 @@ crates/hgl_hgraph/tests/fixtures/demo.store.reserved.hgl	63	compiler	baseline 20
 crates/hgl_hgraph/tests/fixtures/demo.store.reserved_routes.hgl	18	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.store.unbuilt.hgl	0	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.string_append.hgl	3	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.struct_iteration.hgl	5	compiler	Hgraph field loops over a value typed as an abstract parent #1071
 crates/hgl_hgraph/tests/fixtures/demo.structs.hgl	25	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.temporal.hgl	8	golden	Temporal emission, including whole tuple constant connections (FN-3, #1267)
 crates/hgl_hgraph/tests/fixtures/demo.timing.hgl	17	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.type_argument_kinds.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.type_values.hgl	27	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.unread_null_input.hgl	4	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.unread_null_input.hgl	1	compiler	CONF-4 wording case from hgl_core#511 ruling, comment 59448
 crates/hgl_hgraph/tests/fixtures/demo.var_places.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.windows.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.written_pack_types.hgl	12	compiler	baseline 2026-12-06
