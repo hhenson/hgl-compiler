@@ -207,6 +207,9 @@ const fn apply(f: const fn(value: i64) -> i64, x: i64) -> i64 => f(x)
 const fn via_generic(x: i64) -> i64 => apply(other::increase<i64>, x)
 const fn forward<...Args>(args: ...Args) => another(...args)
 
+# GEN-10: a type pack expands among the types of a tuple.
+const fn echo<...Ts>(xs: tuple<...Ts>) -> tuple<...Ts> => xs
+
 export const limit: i64 = 2 * 5
 
 # TYPE-18: an unevaluated type query has its own expression node.

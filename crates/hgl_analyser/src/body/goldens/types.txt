@@ -1,6 +1,6 @@
-file 0 SourceFile@0..418/81 module demo.types ModuleDecl@0..17/2
-  items=[o0] examples=[]
-  #0 SourceFile@0..418/81 order=0
+file 0 SourceFile@0..489/98 module demo.types ModuleDecl@0..17/2
+  items=[o0, o1] examples=[]
+  #0 SourceFile@0..489/98 order=0
   #1 ModuleDecl@0..17/2 order=1 keyword="module"@0..6
   #2 ModulePath@7..17/1 order=2 name="demo"@7..11 dot="."@11..12 name="types"@12..17
 owner o0 demo.types.typed function file=0 FnDecl@19..417/78 name="typed"@22..27 ref_result
@@ -170,3 +170,37 @@ n48 Ref lexical(a) Name@416..417/1
   #75 ScalarType@409..412/1 order=78 scope=#0 keyword="i64"@409..412
   #76 ArrowBody@413..417/2 order=79 scope=#76 arrow="=>"@413..415
   #77 Name@416..417/1 order=80 scope=#76 name="a"@416..417
+owner o1 demo.types.expanded function file=0 FnDecl@419..488/17 name="expanded"@422..430
+  generic[0] "Ts"@434..436 generic_pack
+  param[0] "row"@438..441 type=n0
+  result=n3 body=n6
+n0 Apply specialize NamedType@443..453/4
+  callee -> n1   generic -> n2
+n1 Ref lexical(Row) NamedType@443..453/4
+n2 Ref lexical(Ts) NamedType@450..452/1
+n3 Apply type(Tuple) TupleType@458..475/4 open="<"@463..464 comma=","@467..468 close=">"@474..475
+  generic -> n4   generic -> n5
+n4 Ref builtin(str) ScalarType@464..467/1
+n5 Ref lexical(Ts) NamedType@472..474/1
+n6 Region ArrowBody@476..488/3 arrow="=>"@476..478 steps=[] tail=n7
+n7 Apply identity(getattr_) Member@479..488/2
+  base -> n8   key -> n9
+n8 Ref lexical(row) Name@479..482/1
+n9 Atom member("cells") Member@479..488/2
+  #0 FnDecl@419..488/17 order=81 scope=#0 keyword="fn"@419..421 name="expanded"@422..430
+  #1 GenericParams@430..437/2 order=82 scope=#0 open="<"@430..431 close=">"@436..437
+  #2 GenericParam@431..436/1 order=83 scope=#0 ellipsis="..."@431..434 name="Ts"@434..436
+  #3 ParamList@437..454/6 order=84 scope=#0 open="("@437..438 close=")"@453..454
+  #4 Param@438..453/5 order=85 scope=#0 name="row"@438..441 colon=":"@441..442
+  #5 NamedType@443..453/4 order=86 scope=#0 name="Row"@443..446
+  #6 GenericArgs@446..453/3 order=87 scope=#0 open="<"@446..447 close=">"@452..453
+  #7 TypeExpansion@447..452/2 order=88 scope=#0 wrapped=#8 ellipsis="..."@447..450
+  #8 NamedType@450..452/1 order=89 scope=#0 name="Ts"@450..452
+  #9 ReturnType@455..475/5 order=90 scope=#0 wrapped=#10 arrow="->"@455..457
+  #10 TupleType@458..475/4 order=91 scope=#0 keyword="tuple"@458..463 open="<"@463..464 comma=","@467..468 close=">"@474..475
+  #11 ScalarType@464..467/1 order=92 scope=#0 keyword="str"@464..467
+  #12 TypeExpansion@469..474/2 order=93 scope=#0 wrapped=#13 ellipsis="..."@469..472
+  #13 NamedType@472..474/1 order=94 scope=#0 name="Ts"@472..474
+  #14 ArrowBody@476..488/3 order=95 scope=#14 arrow="=>"@476..478
+  #15 Member@479..488/2 order=96 scope=#14 dot="."@482..483 name="cells"@483..488
+  #16 Name@479..482/1 order=97 scope=#14 name="row"@479..482

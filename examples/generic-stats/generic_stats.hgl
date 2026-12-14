@@ -64,6 +64,9 @@ export const fn changed_fields<S>(before: S, after: S) -> str
     return names
 }
 
+/** Read the changed field names from an audit row with any trailing values. */
+export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
+
 /** Total the readings, counting a missing batch as zero. */
 operator batch_total<T>(values: T) -> f64
 
@@ -130,8 +133,11 @@ test batch_totals_accept_missing_readings {
 
 test changed_fields_compares_each_field_by_name {
     let before = Money(currency: "GBP", minor: 150)
-    assert changed_fields(before, Money(currency: "GBP", minor: 250)) == "minor;"
-    assert changed_fields(before, Money(currency: "EUR", minor: 250)) == "currency;minor;"
+    let after = Money(currency: "GBP", minor: 250)
+    let row = (changed_fields(before, after), after.currency, after.minor)
+    assert audit_names(row) == "minor;"
+    let other = Money(currency: "EUR", minor: 250)
+    assert audit_names((changed_fields(before, other), other)) == "currency;minor;"
     assert changed_fields(before, before) == ""
 }
 

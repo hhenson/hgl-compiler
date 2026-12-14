@@ -677,11 +677,14 @@ pub mod codes {
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
+        /// Only a declared pack name can be expanded until #1349 (GEN-10).
+        pub const PACK_PATTERN: &str = "pack.pattern";
+
         /// GEN-14 alternatives exceed the compiler's lowering allowance.
         pub const CHOICE_LIMIT: &str = "generic.choice_limit";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 3] = [LOOP_CARRIED, SCHEMAS_FORM, CHOICE_LIMIT];
+        pub const ALL: [&str; 4] = [LOOP_CARRIED, SCHEMAS_FORM, PACK_PATTERN, CHOICE_LIMIT];
     }
 }
 

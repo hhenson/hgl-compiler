@@ -240,6 +240,8 @@ define_syntax_kinds! {
         StripNullType,
         /// `<i64, 3>` after a name
         GenericArgs,
+        /// An expansion among type arguments, `...Ts` (GEN-10).
+        TypeExpansion,
         /// `tuple<i64, str>`
         TupleType,
         /// `list<f64>` or `list<f64, 3>`
