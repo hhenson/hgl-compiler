@@ -946,6 +946,33 @@ fn formatting_checks_conversions_of_values_and_nullable_payloads() {
     );
 }
 
+/// FMT-5, TYPE-10: the formatter uses the ordinary unsized list converter
+/// for a fixed list, including a member of another list or a nullable payload.
+#[test]
+fn formatting_fixed_lists_uses_the_unsized_converter() {
+    let mut files = hgl_analyser::CORE_FILES.to_vec();
+    files.push((
+        "m.hgl",
+        r#"module m
+const fn converted(value: list<i64, 2>) -> str => convert<str>(value)
+const fn direct(value: list<i64, 2>) -> str => format("{}", value)
+const fn nested(value: list<list<i64, 2>>) -> str => format("{}", value)
+const fn nullable(value: list<i64, 2>?) -> str => format("{}", value)
+"#,
+    ));
+    // The pinned Core still has a sized overload that can mask the recheck.
+    let sized = "impl const fn convert<T, N>(value: list<T, N>) -> str";
+    let checked = common::check_with(&files, |name, text| {
+        if name == "<core>/core/collection_text.hgl" && text.contains(sized) {
+            vec![common::span_of(text, sized, "\n}")]
+        } else {
+            Vec::new()
+        }
+    });
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// UNIT-13, FMT-4: a pattern returned by a value function is checked
 /// when the module constant supplies it to a formatting call.
 #[test]
