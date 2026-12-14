@@ -4,7 +4,7 @@
 //! The tests that build and run C++ need hgraph's C++ SDK, which the
 //! environment variables `HGL_HGRAPH_SDK` and `HGL_HGRAPH_DEPS` name.
 //! Run all SDK tests with `cargo test -p hgl_cli --test hgraph -- --ignored`.
-//! The plain SDK gate selects the names in `hgraph/gate.txt`. Other
+//! The SDK script's `--gate` selects the names in `hgraph/gate.txt`. Other
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
