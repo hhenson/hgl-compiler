@@ -72,15 +72,19 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
     ) -> Expr {
         self.expression_with_fit(node, expected, value_use, ExpressionFit::Value)
+            .0
     }
 
+    /// Return the occurrence that produced the expression alongside it.
+    /// EXPR-1 can remove a group, TIME-9 can keep it and CTRL-16 can
+    /// return a selected branch. All three stay in the operand's owner.
     pub(super) fn expression_with_fit(
         &mut self,
         node: &SourceUse,
         expected: Option<&Type>,
         value_use: ValueUse,
         fit: ExpressionFit,
-    ) -> Expr {
+    ) -> (Expr, Use) {
         // GEN-5, EXPR-5: a call whose result its place cannot shape is
         // read once, whatever its place (#1039). Reject other shapes at
         // dispatch before looking up or retaining a trial operand.
@@ -96,7 +100,8 @@ impl<'a> Typer<'a> {
             ) || node.callee().is_some())
             && let Some(result) = self.closed_result(node)
         {
-            return self.memoised_closed(node, expected, (value_use, fit), result);
+            let value = self.memoised_closed(node, expected, (value_use, fit), result);
+            return (value, node.used);
         }
         self.expression_with_fit_read(node, expected, value_use, fit)
     }
@@ -108,10 +113,10 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         value_use: ValueUse,
         fit: ExpressionFit,
-    ) -> Expr {
+    ) -> (Expr, Use) {
         self.expressing += 1;
         let reported = self.results.diagnostics.len();
-        let mut value = self.expression_read(node, expected, value_use, fit);
+        let (mut value, source) = self.expression_read(node, expected, value_use, fit);
         // A call with a settled type already has a result. Only an
         // unknown type needs the callee's signature to distinguish absence.
         if value_use == ValueUse::Required
@@ -140,10 +145,10 @@ impl<'a> Typer<'a> {
         }) {
             value.ty = Type::Unknown;
         }
-        match expected {
-            Some(expected) => self.endpoint_read_form(value, expected),
-            None => value,
+        if let Some(expected) = expected {
+            value = self.endpoint_read_form(value, expected);
         }
+        (value, source)
     }
 
     /// [`Typer::expression`], counted.
@@ -153,7 +158,7 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         value_use: ValueUse,
         fit: ExpressionFit,
-    ) -> Expr {
+    ) -> (Expr, Use) {
         // RUN-3 places an eval or run before TIME-9 reads an endpoint
         // argument. A forbidden one falls through to the placement check.
         let misplaced_run = matches!(
@@ -168,7 +173,7 @@ impl<'a> Typer<'a> {
         if let Some(Type::Endpoint(_)) = expected
             && !misplaced_run
         {
-            return self.endpoint_given(node);
+            return (self.endpoint_given(node), node.used);
         }
         // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
         // expected", and its atomic twin is W where a `delta<atomic<W?>>`
@@ -194,7 +199,7 @@ impl<'a> Typer<'a> {
             && (node.delta_literal() || takes_its_type(node))
             && !written_null(node)
         {
-            return self.read_literal_part(node, &lifted, fit);
+            return self.expression_with_fit(node, Some(&lifted), ValueUse::Required, fit);
         }
         let at = node.at();
         let own = node.view().own().used;
@@ -218,7 +223,16 @@ impl<'a> Typer<'a> {
                     Type::TypeValue,
                 )
             }
-            Term::Ref(NameKey::Lexical(_)) => return self.name(node),
+            Term::Ref(NameKey::Lexical(_)) => return (self.name(node), node.used),
+            // FN-17 condition 7: a name with generic arguments and no
+            // call is a function reference (`function_reference`,
+            // FN-17d), written only as the argument of a parameter that
+            // takes a function. Read anywhere else, it rejects as the
+            // name would.
+            Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                ..
+            } if node.reference() => return (self.function_reference_value(node), node.used),
             Term::Apply {
                 head: Head::Primitive(Primitive::Aggregate(Aggregate::Product)),
                 ..
@@ -285,7 +299,9 @@ impl<'a> Typer<'a> {
                 }
                 _ => self.typed_constructor(node, expected),
             },
-            // GEN-14: replay only the selected construction.
+            // GEN-14: comparisons and wider choices already dispatch
+            // through their selected operators and calls. A construction
+            // at the original run retains its application key.
             Term::Select { .. }
                 if !node.conditional()
                     && self.env.module.decided(node.owner, node.used) == Some(true) =>
@@ -328,7 +344,7 @@ impl<'a> Typer<'a> {
             }
             // A block or an `if` whose value is used.
             _ if node.block() || node.conditional() => {
-                let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
+                let (value, outcome, source) = self.flow_with_fit(node, expected, value_use, fit);
                 // CTRL-10: "A block whose last statement is an
                 // expression has that expression's value and type; any
                 // other block has none."
@@ -362,9 +378,9 @@ impl<'a> Typer<'a> {
                             "TYPE-14",
                         )),
                     }
-                    return value;
+                    return (value, source);
                 }
-                return value;
+                return (value, source);
             }
             _ => (ExprKind::Unread, Type::Unknown),
         };
@@ -382,9 +398,9 @@ impl<'a> Typer<'a> {
         };
         // TIME-1: a read in a hook of a temporal input's child.
         if node.projection() {
-            return self.child_read(node.view(), value);
+            return (self.child_read(node.view(), value), node.used);
         }
-        value
+        (value, node.used)
     }
 
     /// TYPE-18: check a cold `type(e)` operand without runtime effects,
@@ -758,12 +774,20 @@ impl<'a> Typer<'a> {
         );
     }
 
+    /// EXPR-1, FN-8, FN-17: grouping does not change whether an
+    /// argument needs a callable slot before it can be read.
+    pub(super) fn deferred_function(&self, node: &SourceUse) -> bool {
+        let inner = node.ungrouped();
+        inner.reference() || self.function_name(&inner).is_some()
+    }
+
     /// An operand whose place is not known, as in a call this pass does
     /// not read or for a parameter whose type was rejected. A function
     /// named there may be what a parameter takes (FN-17), so it is left
-    /// unread rather than reported as a value.
+    /// unread rather than reported as a value. A function reference is
+    /// left so too.
     pub(super) fn unknown_operand(&mut self, node: &SourceUse) -> Expr {
-        if self.function_name(node).is_some() {
+        if self.deferred_function(node) {
             return Expr {
                 kind: ExprKind::Unread,
                 ty: Type::Unknown,
@@ -823,6 +847,40 @@ impl<'a> Typer<'a> {
             )
             .with_related(declared, format!("{kind} declared here")),
         );
+    }
+
+    /// FN-17 condition 7: a function reference (`function_reference`,
+    /// FN-17d) read as an ordinary value. It is written only as the
+    /// argument of a parameter that takes a function, which the
+    /// argument reader takes before this one. A type's name is no
+    /// ordinary value either (GEN-13).
+    fn function_reference_value(&mut self, node: &SourceUse) -> Expr {
+        let unread = Expr {
+            kind: ExprKind::Unread,
+            ty: Type::Unknown,
+            at: node.at(),
+            category: ValueCategory::Unsettled,
+        };
+        let Some(callee) = node.operand(Operand::Callee) else {
+            return unread;
+        };
+        let Some(name) = callee.name() else {
+            return unread;
+        };
+        if let Some((module, first)) = self.function_name(&callee) {
+            let declared = &self.env.program.modules[module].declarations[first];
+            let operator = declared.kind == DeclarationKind::Operator;
+            self.reject_function_name_value(name.text.as_ref(), operator, callee.at(), declared.at);
+        } else if let Some((module, &[declaration])) = self.named_declarations(&callee) {
+            let declared = &self.env.program.modules[module].declarations[declaration];
+            if matches!(
+                declared.kind,
+                DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
+            ) {
+                self.reject_type_name_value(name.text.as_ref(), callee.at(), declared.at);
+            }
+        }
+        unread
     }
 
     /// A read of the local `local`, written at `node`. EXPR-3: "every
@@ -1213,6 +1271,7 @@ impl<'a> Typer<'a> {
         fit: ExpressionFit,
     ) -> Expr {
         self.expression_with_fit(node, Some(ty), ValueUse::Required, fit)
+            .0
     }
 
     /// Fit a literal component after it has been read.

@@ -468,6 +468,7 @@ dependencies = [
  "hgl_lower",
  "hgl_parser",
  "hgl_source",
+ "proc-macro2",
 ]
 
 [[package]]

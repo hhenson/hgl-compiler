@@ -216,9 +216,10 @@ fn scheduled_calls_keep_their_meaning_beside_a_rejected_binding() {
 /// FN-14: "An anonymous function's scope is the scope around it plus its
 /// parameters". TIME-9: "A call gives an `endpoint<T>` parameter a
 /// temporal input of the enclosing node by its name, a child of one ...
-/// or `out`, and nothing else", and "`all_valid` takes only a
-/// collection or a window; another endpoint is rejected
-/// (`endpoint.argument`)". So an operation in an anonymous function is
+/// or `out`, and nothing else", and "`all_valid` takes only a type with
+/// children or a window; another endpoint, a set's among them, is
+/// rejected (`endpoint.argument`)". So an operation in an anonymous
+/// function is
 /// given what it would be given where the function is written: not the
 /// function's own parameter, nor a `let` of its body, and not an
 /// endpoint at all in a value function; core's `is_active` alike, and a

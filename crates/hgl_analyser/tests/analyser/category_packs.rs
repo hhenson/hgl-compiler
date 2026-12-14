@@ -321,6 +321,148 @@ fn ambiguous(items: dict<i64, str>) -> i64 => select(count, items)
     );
 }
 
+/// GEN-17: the selected callback's reflected inputs in declaration order.
+fn reflected_inputs(checked: &common::Checked, name: &str) -> Vec<String> {
+    use hgl_analyser::hir::{ExprKind, Stmt};
+
+    let [
+        Stmt::Return {
+            value: Some(value), ..
+        },
+    ] = common::body(checked, name).statements.as_slice()
+    else {
+        panic!("{name} returns a value");
+    };
+    let ExprKind::Call { callee, .. } = &value.kind else {
+        panic!("{name} returns a call");
+    };
+    callee
+        .type_packs()
+        .iter()
+        .find(|pack| pack.reflected.is_some())
+        .expect("Ps")
+        .types
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// GEN-5m, FN-17: both receivers can select an implementation of typed.
+/// Only one gives value the element type the list supplies. GEN-17
+/// orders the reflected inputs by declaration even for reversed arguments.
+#[test]
+fn exact_reflected_callback_input_beats_nullable_in_either_order() {
+    let plain = r#"impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 1"#;
+    let nullable = r#"impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>, list<strip_null(Ps[k]), 2>} }
+        && !each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 2"#;
+    for (first, second) in [(plain, nullable), (nullable, plain)] {
+        let source = format!(
+            r#"module m
+operator typed<O, T>(flag: bool, value: T) -> O
+impl const fn typed(flag: bool, value: i64?) -> i64 => 500
+impl const fn typed(flag: bool, value: i64) -> i64 => value
+operator visit<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+{first}
+{second}
+fn named(items: list<i64, 2>) -> i64 => visit(typed<i64>, value: items, flag: true)
+fn positional(items: list<i64, 2>) -> i64 => visit(typed<i64>, true, items)
+fn written(items: list<i64, 2>) -> i64 => visit(typed<i64, i64?>, true, items)
+"#,
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        assert!(!checked.rejected, "{}", checked.report);
+        for (name, expected) in [("named", "i64"), ("positional", "i64"), ("written", "i64?")] {
+            assert_eq!(reflected_inputs(&checked, name)[1], expected, "{name}");
+        }
+    }
+}
+
+/// GEN-5e, GEN-5m: compare each supplied argument where it binds in
+/// each callback. Candidate options can differ in number, order and name
+/// (GEN-6e, GEN-6f, UNIT-8), even for the same positional argument.
+#[test]
+fn reflected_callback_options_follow_each_written_argument() {
+    let checked = common::module(
+        r#"operator visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 1
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>, list<strip_null(Ps[k]), 2>} }
+        && !each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 2
+
+operator typed<O, T>(value: T) -> O
+impl const fn typed(value: i64?, extra: bool = false) -> i64 => 500
+impl const fn typed(value: i64) -> i64 => value
+fn omitted(items: list<i64, 2>) -> i64 => visit(typed<i64>, items)
+
+operator ordered<O, F>(flag: F) -> O
+impl const fn ordered(flag: bool, extra: bool = false, value: i64? = null) -> i64 => 500
+impl const fn ordered(flag: bool, value: i64 = 0, extra: bool = false) -> i64 => value
+fn reordered(items: list<i64, 2>) -> i64 => visit(ordered<i64>, true, value: items)
+
+operator renamed<O, F>(flag: F) -> O
+impl const fn renamed(flag: bool, alt: i64 = 0) -> i64 => alt
+impl const fn renamed(flag: bool, opt: i64? = null) -> i64 => 500
+fn positional(items: list<i64, 2>) -> i64 => visit(renamed<i64>, true, items)
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(reflected_inputs(&checked, "omitted"), ["i64"]);
+    assert_eq!(
+        reflected_inputs(&checked, "reordered"),
+        ["bool", "i64", "bool"]
+    );
+    assert_eq!(reflected_inputs(&checked, "positional"), ["bool", "i64"]);
+}
+
+/// GEN-5m, GEN-5e: the dictionary supplies two different exact readings.
+/// The list still favors the receiver that takes its element as i64,
+/// whether that preference comes before or after the dictionary key.
+#[test]
+fn distinct_exact_readings_preserve_the_preference_at_another_key() {
+    let checked = common::module(
+        r#"operator typed<O, A, B>(x: A, y: B) -> O
+impl const fn typed(x: i64?, y: i64?) -> i64 => 500
+impl const fn typed(x: i64, y: i64) -> i64 => x
+operator visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {list<Ps[k], 2>, dict<Ps[k], i64?>} } => 1
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) {
+        As[k] in {list<Ps[k], 2>, list<strip_null(Ps[k]), 2>, dict<i64, Ps[k]>}
+    } => 2
+fn first(xs: list<i64, 2>, d: dict<i64, i64?>) -> i64 => visit(typed<i64>, xs, d)
+fn last(xs: list<i64, 2>, d: dict<i64, i64?>) -> i64 => visit(typed<i64>, d, xs)
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    for name in ["first", "last"] {
+        assert_eq!(reflected_inputs(&checked, name), ["i64", "i64"], "{name}");
+    }
+}
+
+/// GEN-5m: these receivers infer different types directly from the
+/// dictionary. Neither widens the type its reading supplies.
+#[test]
+fn distinct_exact_reflected_readings_stay_ambiguous() {
+    rejects(
+        r#"module m
+operator typed<O, T>(value: T) -> O
+impl const fn typed(value: i64?) -> i64 => 500
+impl const fn typed(value: i64) -> i64 => value
+operator visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] == dict<Ps[k], i64?> } => 1
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] == dict<i64, Ps[k]> } => 2
+fn members(items: dict<i64, i64?>) -> i64 => visit(typed<i64>, items)
+"#,
+        "operator/operator.ambiguous",
+    );
+}
+
 #[test]
 fn written_operator_arguments_complete_inputs_without_breaking_ties() {
     // FN-17 and GEN-5: complete T from the declared alternatives. One

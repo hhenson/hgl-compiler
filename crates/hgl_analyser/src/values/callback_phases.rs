@@ -236,9 +236,13 @@ impl Typer<'_> {
 
     /// A relay whose caller still supplies an open formal must expose only
     /// calls determined by the bindings already present (FN-4, GEN-7).
-    pub(super) fn independent_callback_body(&self, found: Tables<'_>) -> Option<crate::hir::Body> {
-        self.read_graph_captures(found, self.selection.callback_captures.clone(), true)
-            .0
+    pub(super) fn independent_callback_body(
+        &self,
+        found: Tables<'_>,
+    ) -> (Option<crate::hir::Body>, super::ReadSources) {
+        let (body, _, sources) =
+            self.read_graph_captures(found, self.selection.callback_captures.clone(), true);
+        (body, sources)
     }
 
     fn read_graph_captures(
@@ -246,7 +250,7 @@ impl Typer<'_> {
         found: Tables<'_>,
         captures: Vec<ValueCategory>,
         independent: bool,
-    ) -> (Option<crate::hir::Body>, Diagnostics) {
+    ) -> (Option<crate::hir::Body>, Diagnostics, super::ReadSources) {
         let selecting = RefCell::new(Vec::new());
         let mut reports = Diagnostics::new();
         let unsettled = HashSet::new();
@@ -272,7 +276,8 @@ impl Typer<'_> {
             trial.results.selected_pack_branches = self.results.selected_pack_branches;
         }
         let (body, _) = trial.graph();
-        (body, reports)
+        let sources = trial.sources;
+        (body, reports, sources)
     }
 }
 

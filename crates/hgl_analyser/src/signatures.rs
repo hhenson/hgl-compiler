@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
 
-use crate::body::terms::{NameKey, Primitive};
+use crate::body::terms::{Head, Hook, NameKey, Predicate, Primitive};
 use crate::body::walk::{extras, own, written};
 use crate::body::{BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm};
 use crate::constant::{Constants, Fault, Scope};
@@ -306,7 +306,7 @@ fn ref_tokens(body: &OwnerBody) -> Vec<&TokenSite> {
 fn native_node(body: &OwnerBody) -> bool {
     crate::forms::native_hooks(body)
         .iter()
-        .any(|keyword| keyword.is_when())
+        .any(|(kind, _)| *kind == Hook::When)
 }
 
 /// FN-15: "A value function, a `const fn` or a native one, may mark a
@@ -529,16 +529,20 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 let mut misplaced = false;
                 for construct in written(body, [default]) {
                     let origin = body.origin(construct.site);
-                    if !matches!(origin.form, WrittenForm::Eval | WrittenForm::Run) {
+                    let Term::Apply {
+                        head: Head::Primitive(kind @ (Primitive::Run | Primitive::Eval)),
+                        ..
+                    } = body.term(construct.term)
+                    else {
                         continue;
-                    }
+                    };
                     let word = origin
                         .tokens
                         .first()
                         .map_or(origin.span, |(_, token)| token.span);
                     report_run_position(
                         Location::new(file, word),
-                        origin.form == WrittenForm::Run,
+                        *kind == Primitive::Run,
                         diagnostics,
                     );
                     misplaced = true;
@@ -586,6 +590,7 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 .map(|requires| own(body, requires));
             let terms = condition.map_or_else(Vec::new, |condition| written(body, [condition]));
             for term in &terms {
+                // GEN-3: only a bare Boolean requirement is judged here.
                 if body.origin(term.site).form != WrittenForm::ConstraintValue {
                     continue;
                 }
@@ -626,11 +631,12 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             }
             let extras = extras(body);
             for term in &terms {
+                // GEN-3: a written relation excludes pack-key membership.
                 if body.origin(term.site).form != WrittenForm::ConstraintRelation {
                     continue;
                 }
                 let Term::Apply {
-                    head: crate::body::terms::Head::Primitive(Primitive::Predicate(_)),
+                    head: Head::Primitive(Primitive::Predicate(predicate)),
                     inputs,
                 } = body.term(term.term)
                 else {
@@ -650,7 +656,7 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 }
                 // The generic value parameter a lone name is.
                 let option = |operand: &Use| {
-                    if body.origin(operand.at).form != WrittenForm::NamedType {
+                    if !crate::read::type_position(body, *operand) {
                         return None;
                     }
                     let Term::Ref(NameKey::Lexical(path)) = body.term(operand.term) else {
@@ -675,18 +681,14 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     continue;
                 }
                 let place = format!("`{}`", generic.name);
+                // GEN-3 checks each member of a written constraint set.
                 if body.origin(compared.at).form == WrittenForm::ConstraintSet {
                     if let Term::Apply { inputs, .. } = body.term(compared.term) {
                         for member in inputs {
                             check(member.value, ty, &place, diagnostics);
                         }
                     }
-                } else if body
-                    .origin(term.site)
-                    .tokens
-                    .iter()
-                    .any(|(_, token)| token.is_equal_equal())
-                {
+                } else if *predicate == Predicate::Equal {
                     check(*compared, ty, &place, diagnostics);
                 }
             }
@@ -701,12 +703,9 @@ pub(crate) fn generic_default(
     generic: &crate::types::GenericParameter,
 ) -> Option<Use> {
     let written = body.declaration.generics.iter().find(|written| {
-        body.origin(written.at)
-            .tokens
-            .iter()
-            .map(|(_, token)| token)
-            .take_while(|token| !token.is_colon())
-            .any(|token| token.span.start == generic.at.span.start)
+        written
+            .parameter_name()
+            .is_some_and(|name| name.span.start == generic.at.span.start)
     })?;
     written
         .default

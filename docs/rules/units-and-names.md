@@ -14,7 +14,7 @@ analyser: done
 
 transpiler: done
 
-- One module's headers, unit and test artifacts use role-prefixed stems that preserve case distinctions on a case-insensitive filesystem.
+- A module shares headers across its files. Part and chunk suffixes distinguish translation units without changing declaration or test identity. Role-prefixed stems preserve case distinctions on a case-insensitive filesystem.
 
 ## UNIT-2
 
@@ -89,11 +89,11 @@ transpiler: partial
 
 ## UNIT-9
 
-analyser: planned
+analyser: partial
 
-- Inherited defaults compared; a conflict needs an override
-- Compared by bound expression and canonical type, a literal by its value however it is written (UNIT-13): `= 1` and `= 1.0` of an `f64` field are one default
-- Not built: two parents' defaults of one field are not compared, so a struct that has the field from both is accepted whatever they are, `= 1` beside `= 1.0` as one default and `= 1` beside `= 2` too
+- For a field the child does not write, every direct parent with that field must agree on `i64`, `f64`, `bool` or `str` without substitution. The analyser compares checked literals and a single unary minus before a numeric literal. It keeps the minus and compares values in the field's type, so `1` and `1.0` agree for `f64` (LEX-7, EXPR-5, UNIT-13).
+- Two differing literals give one compiler-local `field.default_conflict` per field at the child name (proposed UNIT-16). A default-only override or a typed declaration in the child resolves the choice. Incompatible field types keep `field.conflict` (TYPE-4).
+- Only defaults retained by the direct parents' member tables participate (hgl-compiler#1702). Named constants, enum members and temporal literals remain unchecked (hgl-compiler#1704), as do other field types, substitutions and expression comparisons (hgl-compiler#1705).
 
 ## UNIT-10
 

@@ -1,7 +1,7 @@
-//! The analyser against the rules on a collection's child (TIME-1,
-//! TIME-4, TIME-9, END-8, ERR-14), trace cells written whole or as a
-//! delta (TST-5), and the list's delta (TYPE-16). Each test cites its
-//! rule.
+//! The analyser against the rules on a child of a type with children
+//! (TIME-1, TIME-4, TIME-9, END-8, ERR-14), trace cells written whole or
+//! as a delta (TST-5), and the list's delta (TYPE-16). Each test cites
+//! its rule.
 //!
 //! A finding is written `file:line:column category/code rule`.
 
@@ -114,12 +114,51 @@ fn a_child_named_when_compiled_is_read_where_it_is_admitted() {
     );
 }
 
+/// CTRL-16, TIME-1: each field pass gives the child read the selected
+/// block as its key. Both children are admitted.
+#[test]
+fn child_index_keeps_the_selected_block() {
+    let checked = module(concat!(
+        "struct Pair { a: i64 = 0\n b: i64 = 1 }\n",
+        "fn pick(xs: list<i64, 2>) -> i64 {\n",
+        "    when valid(xs[0]) && valid(xs[1]) {\n",
+        "        let s = Pair()\n",
+        "        for name in s {\n",
+        "            let entry = xs[if name == \"a\" { 0 } else { 1 }]\n",
+        "        }\n",
+        "        return 0\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-12, TIME-9: even in an invalid dictionary type, the endpoint
+/// argument is checked at the whole key, including its parentheses.
+#[test]
+fn child_index_keeps_the_grouped_endpoint_argument() {
+    let checked = module(concat!(
+        "fn bad(d: dict<endpoint<i64>, i64>) -> i64 {\n",
+        "    when all_valid(d) {\n",
+        "        return d[(0)]\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:16 type/endpoint.position TYPE-12",
+            "m.hgl:4:18 phase/endpoint.argument TIME-9",
+        ]
+    );
+}
+
 /// TIME-1: "Elsewhere, `parts[i]`, it is checked when it runs". ERR-14:
 /// "Where the place expects `result<T, error>`, T the child's type, it
 /// gives `ok` of the child's value, or, for a child that is not valid,
-/// `err`". EXPR-5: the place contextualizes "a collection's child read
-/// where that is checked when it runs". The language's `at` and
-/// `checked_at`.
+/// `err`". EXPR-5: the place contextualizes "a child of a type with
+/// children read where that is checked when it runs". The language's `at`
+/// and `checked_at`.
 #[test]
 fn a_child_known_when_it_runs_is_checked_then() {
     let checked = module(concat!(
@@ -223,6 +262,22 @@ fn an_inferred_let_holds_a_child_until_its_use() {
             if read.kind == ExprKind::BoundChild(*entry) && *checked == result)
         );
         assert!(use_.at.span.start > binding.at.span.end);
+    }
+}
+
+/// FN-19, TIME-1, ERR-14: the bare positional argument currently hides
+/// the pack operation from the checked whole read (#1617).
+#[test]
+fn packed_whole_read_keeps_the_argument_site() {
+    for (entry, expected) in [
+        ("parts[0]", vec!["m.hgl:4:47 type/type.mismatch EXPR-5"]),
+        ("(parts[0])", vec![]),
+    ] {
+        let checked = module(&format!(
+            "const fn examine(x: result<list<i64>, error>) -> i64 => 0\n\
+             fn guarded(parts: ...list<i64>) -> i64 {{\n    when all_valid(parts[0]) {{ return examine({entry}) }}\n}}\n"
+        ));
+        assert_eq!(checked.summary(), expected, "{}", checked.report);
     }
 }
 
@@ -433,9 +488,9 @@ fn mutable(parts: list<i64, 2>) -> i64 {
     );
 }
 
-/// TIME-1: "A child of a collection (TIME-9), an element, a field or an
-/// entry, is an endpoint whether or not it is valid". END-8: "`valid`,
-/// `modified`, `delta_value` and `last_modified` take it, and
+/// TIME-1: "A child of a type with children (TIME-9), an element, a field
+/// or an entry, is an endpoint whether or not it is valid". END-8:
+/// "`valid`, `modified`, `delta_value` and `last_modified` take it, and
 /// `all_valid` where it is a collection". TIME-9: `is_active` operates
 /// "on direct temporal inputs"; an `atomic<V>`'s field is computed from
 /// the whole value and is no child; `start` gives no input to an
@@ -541,8 +596,10 @@ fn a_trace_cell_is_written_whole_or_as_a_delta() {
 }
 
 /// TYPE-16: "A `list<V, N>` keeps its bounds: a constant entry past
-/// them rejects (`delta.index_bounds`)"; the catalogue's row is
-/// "Negative/out-of-fixed-range index". A negative `size_modified`
+/// them rejects (`delta.index_bounds`)"; the catalogue's row is "A
+/// position below zero, in `updated` or `removed`, or one outside a
+/// fixed list, or an `updated` index at or past the size a
+/// `size_modified` of the same delta gives". A negative `size_modified`
 /// "reduces the list by that count", and an entry past a growing list's
 /// end extends it: neither rejects.
 #[test]

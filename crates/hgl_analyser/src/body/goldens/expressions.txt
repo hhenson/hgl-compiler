@@ -288,7 +288,7 @@ owner o5 demo.expressions.constructions function file=0 FnDecl@794..1267/103 nam
   result=n1 body=n2
 n0 Ref builtin(i64) ScalarType@820..823/1
 n1 Ref builtin(bool) ScalarType@828..832/1
-n2 Region Block@833..1267/97 open="{"@833..834 close="}"@1266..1267 steps=[n3, n8, n15, n21, n28, n32, n36, n39, n47, n61]
+n2 Region Block@833..1267/97 open="{"@833..834 close="}"@1266..1267 steps=[n3, n8, n16, n22, n29, n33, n37, n40, n48, n62]
 n3 Bind "boxed"@843..848 let default=n4 LocalDecl@839..869/7
 n4 Apply callable(n5) TypedConstructor@851..869/6
   generic -> n6   labelled "value"@860..865 -> n7 Arg@860..868/2
@@ -297,101 +297,104 @@ n6 Ref builtin(i64) ScalarType@855..858/1
 n7 Atom integer("7") Integer@867..868/1
 n8 Bind "compared"@878..886 let default=n9 LocalDecl@874..896/7
 n9 Select UndecidedConstructor@889..896/6
-  static(constructor) -> n10
+  static(constructor n11) -> n10
   static(comparison) -> n14
 n10 Apply callable(n11) UndecidedConstructor@889..896/6
   generic -> n12   positional -> n13 Arg@894..895/2
 n11 Ref lexical(a) UndecidedConstructor@889..896/6
 n12 Ref lexical(b) NamedType@891..892/1
 n13 Ref lexical(c) Name@894..895/1
-n14 Gap UnreadComparison@889..896/0 open="<"@890..891 close=">"@892..893 open="("@893..894 close=")"@895..896 surviving=[]
-n15 Bind "reference"@905..914 let default=n16 LocalDecl@901..937/8
-n16 Apply callable(n17) Call@917..937/7
-  labelled "f"@923..924 -> n18 Arg@923..936/4
-n17 Ref lexical(apply) Name@917..922/1
-n18 Apply specialize FunctionReference@926..936/3
-  callee -> n19   generic -> n20
-n19 Ref lexical(twice) FunctionReference@926..936/3
-n20 Ref builtin(i64) ScalarType@932..935/1
-n21 Bind "change"@946..952 let default=n22 LocalDecl@942..985/9
-n22 Apply callable(n23) DeltaConstructor@955..985/8
-  generic -> n24   labelled "added"@972..977 -> n26 Arg@972..984/3
-n23 Ref builtin(delta) DeltaConstructor@955..985/8
-n24 Apply type(List) ListType@961..970/2 open="<"@965..966 close=">"@969..970
-  generic -> n25
-n25 Ref builtin(f64) ScalarType@966..969/1
-n26 Apply aggregate(sequence) Sequence@979..984/2 open="["@979..980 close="]"@983..984
-  positional -> n27
-n27 Atom float("1.0") Float@980..983/1
-n28 Bind "failure"@994..1001 let default=n29 LocalDecl@990..1025/5
-n29 Apply callable(n30) TypeCall@1004..1025/4
-  labelled "message"@1010..1017 -> n31 Arg@1010..1024/2
-n30 Ref builtin(error) TypeCall@1004..1025/4
-n31 Atom string("\"bad\"") String@1019..1024/1
-n32 Bind "text"@1034..1038 let default=n33 LocalDecl@1030..1047/5
-n33 Apply callable(n34) TypeCall@1041..1047/4
-  positional -> n35 Arg@1045..1046/2
-n34 Ref builtin(str) TypeCall@1041..1047/4
-n35 Ref lexical(x) Name@1045..1046/1
-n36 Bind "kind"@1056..1060 let default=n37 LocalDecl@1052..1070/3
-n37 Apply type_query TypeOf@1063..1070/2 open="("@1067..1068 close=")"@1069..1070
-  operand:cold -> n38
-n38 Ref lexical(x) Name@1068..1069/1
-n39 Bind "lambda"@1079..1085 let default=n40 LocalDecl@1075..1117/12
-n40 Lambda Fn@1088..1117/11 result=n42 body=n43
+n14 Apply identity(gt_) Binary@889..896/6 operator=">"@892..893
+  left -> n15   right -> n13 via Paren@893..896/2
+n15 Apply identity(lt_) Binary@889..892/3 operator="<"@890..891
+  left -> n11 via Name@889..890/1   right -> n12 via Name@891..892/1
+n16 Bind "reference"@905..914 let default=n17 LocalDecl@901..937/8
+n17 Apply callable(n18) Call@917..937/7
+  labelled "f"@923..924 -> n19 Arg@923..936/4
+n18 Ref lexical(apply) Name@917..922/1
+n19 Apply specialize FunctionReference@926..936/3
+  callee -> n20   generic -> n21
+n20 Ref lexical(twice) FunctionReference@926..936/3
+n21 Ref builtin(i64) ScalarType@932..935/1
+n22 Bind "change"@946..952 let default=n23 LocalDecl@942..985/9
+n23 Apply callable(n24) DeltaConstructor@955..985/8
+  generic -> n25   labelled "added"@972..977 -> n27 Arg@972..984/3
+n24 Ref builtin(delta) DeltaConstructor@955..985/8
+n25 Apply type(List) ListType@961..970/2 open="<"@965..966 close=">"@969..970
+  generic -> n26
+n26 Ref builtin(f64) ScalarType@966..969/1
+n27 Apply aggregate(sequence) Sequence@979..984/2 open="["@979..980 close="]"@983..984
+  positional -> n28
+n28 Atom float("1.0") Float@980..983/1
+n29 Bind "failure"@994..1001 let default=n30 LocalDecl@990..1025/5
+n30 Apply callable(n31) TypeCall@1004..1025/4
+  labelled "message"@1010..1017 -> n32 Arg@1010..1024/2
+n31 Ref builtin(error) TypeCall@1004..1025/4
+n32 Atom string("\"bad\"") String@1019..1024/1
+n33 Bind "text"@1034..1038 let default=n34 LocalDecl@1030..1047/5
+n34 Apply callable(n35) TypeCall@1041..1047/4
+  positional -> n36 Arg@1045..1046/2
+n35 Ref builtin(str) TypeCall@1041..1047/4
+n36 Ref lexical(x) Name@1045..1046/1
+n37 Bind "kind"@1056..1060 let default=n38 LocalDecl@1052..1070/3
+n38 Apply type_query TypeOf@1063..1070/2 open="("@1067..1068 close=")"@1069..1070
+  operand:cold -> n39
+n39 Ref lexical(x) Name@1068..1069/1
+n40 Bind "lambda"@1079..1085 let default=n41 LocalDecl@1075..1117/12
+n41 Lambda Fn@1088..1117/11 result=n43 body=n44
   param[0] "y"@1091..1092
-  param[1] "z"@1094..1095 type=n41
-n41 Ref builtin(i64) ScalarType@1097..1100/1
-n42 Ref builtin(i64) ScalarType@1105..1108/1
-n43 Region ArrowBody@1109..1117/4 arrow="=>"@1109..1111 steps=[] tail=n44
-n44 Apply identity(add_) Binary@1112..1117/3 operator="+"@1114..1115
-  left -> n45   right -> n46
-n45 Ref lexical(y) Name@1112..1113/1
-n46 Ref lexical(z) Name@1116..1117/1
-n47 Bind "configured"@1126..1136 let default=n48 LocalDecl@1122..1196/20
-n48 Apply identity(add_) Binary@1139..1196/19 operator="+"@1163..1164
-  left -> n49   config "zero"@1165..1169 -> n55 ConfigArg@1165..1177/2   right -> n57
-n49 Apply callable(n50) Call@1139..1162/10
-  config "zero"@1143..1147 -> n51 ConfigArg@1143..1155/2   positional -> n53 Arg@1157..1158/2   positional -> n54 Arg@1160..1161/2
-n50 Ref lexical(add) Name@1139..1142/1
-n51 Apply identity(getattr_) ImpliedMember@1149..1155/1
-  key -> n52
-n52 Atom member("error") ImpliedMember@1149..1155/1
-n53 Ref lexical(x) Name@1157..1158/1
-n54 Atom integer("1") Integer@1160..1161/1
-n55 Apply identity(getattr_) ImpliedMember@1171..1177/1
-  key -> n56
-n56 Atom member("error") ImpliedMember@1171..1177/1
-n57 Apply identity(neg_) Unary@1179..1196/5 operator="-"@1179..1180
-  config "zero"@1181..1185 -> n58 ConfigArg@1181..1193/2   operand -> n60
-n58 Apply identity(getattr_) ImpliedMember@1187..1193/1
-  key -> n59
-n59 Atom member("error") ImpliedMember@1187..1193/1
-n60 Ref lexical(x) Name@1195..1196/1
-n61 Leave owner Return@1201..1265/20 value=n62
-n62 Select If@1208..1265/19
-  boolean(n63) -> n66
-  default -> n68
-n63 Apply identity(gt_) Binary@1211..1216/3 operator=">"@1213..1214
-  left -> n64   right -> n65
-n64 Ref lexical(x) Name@1211..1212/1
-n65 Atom integer("0") Integer@1215..1216/1
-n66 Region Block@1217..1225/3 open="{"@1217..1218 close="}"@1224..1225 steps=[] tail=n67 via Expr@1219..1223/2
-n67 Atom bool(true) Bool@1219..1223/1
-n68 Select If@1231..1265/12
-  boolean(n69) -> n72
-  default -> n74
-n69 Apply identity(lt_) Binary@1234..1239/3 operator="<"@1236..1237
-  left -> n70   right -> n71
-n70 Ref lexical(x) Name@1234..1235/1
-n71 Atom integer("0") Integer@1238..1239/1
-n72 Region Block@1240..1249/3 open="{"@1240..1241 close="}"@1248..1249 steps=[] tail=n73 via Expr@1242..1247/2
-n73 Atom bool(false) Bool@1242..1247/1
-n74 Region Block@1255..1265/5 open="{"@1255..1256 close="}"@1264..1265 steps=[] tail=n75 via Expr@1257..1263/4
-n75 Apply identity(eq_) Binary@1257..1263/3 operator="=="@1259..1261
-  left -> n76   right -> n77
-n76 Ref lexical(x) Name@1257..1258/1
-n77 Atom integer("0") Integer@1262..1263/1
+  param[1] "z"@1094..1095 type=n42
+n42 Ref builtin(i64) ScalarType@1097..1100/1
+n43 Ref builtin(i64) ScalarType@1105..1108/1
+n44 Region ArrowBody@1109..1117/4 arrow="=>"@1109..1111 steps=[] tail=n45
+n45 Apply identity(add_) Binary@1112..1117/3 operator="+"@1114..1115
+  left -> n46   right -> n47
+n46 Ref lexical(y) Name@1112..1113/1
+n47 Ref lexical(z) Name@1116..1117/1
+n48 Bind "configured"@1126..1136 let default=n49 LocalDecl@1122..1196/20
+n49 Apply identity(add_) Binary@1139..1196/19 operator="+"@1163..1164
+  left -> n50   config "zero"@1165..1169 -> n56 ConfigArg@1165..1177/2   right -> n58
+n50 Apply callable(n51) Call@1139..1162/10
+  config "zero"@1143..1147 -> n52 ConfigArg@1143..1155/2   positional -> n54 Arg@1157..1158/2   positional -> n55 Arg@1160..1161/2
+n51 Ref lexical(add) Name@1139..1142/1
+n52 Apply identity(getattr_) ImpliedMember@1149..1155/1
+  key -> n53
+n53 Atom member("error") ImpliedMember@1149..1155/1
+n54 Ref lexical(x) Name@1157..1158/1
+n55 Atom integer("1") Integer@1160..1161/1
+n56 Apply identity(getattr_) ImpliedMember@1171..1177/1
+  key -> n57
+n57 Atom member("error") ImpliedMember@1171..1177/1
+n58 Apply identity(neg_) Unary@1179..1196/5 operator="-"@1179..1180
+  config "zero"@1181..1185 -> n59 ConfigArg@1181..1193/2   operand -> n61
+n59 Apply identity(getattr_) ImpliedMember@1187..1193/1
+  key -> n60
+n60 Atom member("error") ImpliedMember@1187..1193/1
+n61 Ref lexical(x) Name@1195..1196/1
+n62 Leave owner Return@1201..1265/20 value=n63
+n63 Select If@1208..1265/19
+  boolean(n64) -> n67
+  default -> n69
+n64 Apply identity(gt_) Binary@1211..1216/3 operator=">"@1213..1214
+  left -> n65   right -> n66
+n65 Ref lexical(x) Name@1211..1212/1
+n66 Atom integer("0") Integer@1215..1216/1
+n67 Region Block@1217..1225/3 open="{"@1217..1218 close="}"@1224..1225 steps=[] tail=n68 via Expr@1219..1223/2
+n68 Atom bool(true) Bool@1219..1223/1
+n69 Select If@1231..1265/12
+  boolean(n70) -> n73
+  default -> n75
+n70 Apply identity(lt_) Binary@1234..1239/3 operator="<"@1236..1237
+  left -> n71   right -> n72
+n71 Ref lexical(x) Name@1234..1235/1
+n72 Atom integer("0") Integer@1238..1239/1
+n73 Region Block@1240..1249/3 open="{"@1240..1241 close="}"@1248..1249 steps=[] tail=n74 via Expr@1242..1247/2
+n74 Atom bool(false) Bool@1242..1247/1
+n75 Region Block@1255..1265/5 open="{"@1255..1256 close="}"@1264..1265 steps=[] tail=n76 via Expr@1257..1263/4
+n76 Apply identity(eq_) Binary@1257..1263/3 operator="=="@1259..1261
+  left -> n77   right -> n78
+n77 Ref lexical(x) Name@1257..1258/1
+n78 Atom integer("0") Integer@1262..1263/1
   #0 FnDecl@794..1267/103 order=135 scope=#0 modifier="const"@794..799 keyword="fn"@800..802 name="constructions"@803..816
   #1 ParamList@816..824/3 order=136 scope=#0 open="("@816..817 close=")"@823..824
   #2 Param@817..823/2 order=137 scope=#0 name="x"@817..818 colon=":"@818..819
@@ -495,7 +498,11 @@ n77 Atom integer("0") Integer@1262..1263/1
   #100 Binary@1257..1263/3 order=235 scope=#83 operator="=="@1259..1261
   #101 Name@1257..1258/1 order=236 scope=#83 name="x"@1257..1258
   #102 Integer@1262..1263/1 order=237 scope=#83 literal="0"@1262..1263
-  #103 UnreadComparison@889..896/0 order=150 scope=#14 synthetic name="a"@889..890 open="<"@890..891 close=">"@892..893 open="("@893..894 close=")"@895..896
+  #103 Binary@889..896/6 order=150 scope=#14 operator=">"@892..893
+  #104 Binary@889..892/3 order=151 scope=#14 operator="<"@890..891
+  #105 Name@889..890/1 order=152 scope=#14 name="a"@889..890
+  #106 Name@891..892/1 order=153 scope=#14 name="b"@891..892
+  #107 Paren@893..896/2 order=154 scope=#14 wrapped=#20 open="("@893..894 close=")"@895..896
 owner o6 demo.expressions.evaluated test file=0 TestDecl@1269..1364/23 name="evaluated"@1274..1283
   body=n0
 n0 Region Block@1284..1364/22 open="{"@1284..1285 close="}"@1363..1364 steps=[n1, n9]

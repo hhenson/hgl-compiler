@@ -14,7 +14,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | Part | Where | What it does |
 | --- | --- | --- |
 | Emitter | `crates/hgl_hgraph/src/emit.rs` and `emit/` by concern: `names`, `types`, `composites`, `values`, `statements`, `expressions`, `calls`, `nodes`, `graphs`, `sources`, `tests`, `apps`; the temporal forms through the dispatch point, `forms` ("Temporal forms: what a construct lane reads" below), and its families `scalars`, `endpoints`, `nodes`, `sources`, `graphs`, `tests`, `windows`, `references`, `apps`, `scheduling`, `activity`, `lifting`, `control`, `nullables`, `structs`, `keyed`, `lists` | Writes each declaration, instance, named test and application's run statement as a piece: a prototype for the module's header, a definition for its unit, the functions it calls, and the first form in it not written |
-| Assembly | `crates/hgl_hgraph/src/assemble.rs` | Keeps the pieces the target can write and the generic instances they reach. Writes the module's declarations and types headers, its definition units and the runnable entry units. A mixed build separates test definitions into `test-mod-<module>.cpp` units |
+| Assembly | `crates/hgl_hgraph/src/assemble.rs` | Keeps the pieces the target can write and the generic instances they reach. Writes the module's declarations and types headers, its definition units and the runnable entry units. A mixed build separates test definitions into `test-mod-` units |
 | Runtime library | `crates/hgl_hgraph/src/runtime.rs`, `build.rs` | Carries `runtime/hgraph` in `hgl`, and reads from its headers which of core's natives it defines |
 | Build driver | `crates/hgl_hgraph_driver` | Finds the toolchain, prepares it once, builds a program in a workspace kept between runs, runs the executables and reads their results |
 
@@ -314,7 +314,7 @@ declares an `enum class` of the name; and its test host,
 `hglrt::testing`. An executable is run as `EXE RESULTS NAME...`, and the
 results are `start N`, `passed N`, `failed N LINE TEXT` and `unloaded N
 TEXT` (`hglrt/host.h`), read by `hgraph/results.rs`, with LINE a line of
-the module's unit. The
+the unit holding that test. The
 driver runs a test held to a time limit (TST-17) in a process of its
 own, which it ends at the limit; the host's own limit, `NAME@MICROSECONDS`,
 is not used yet.
@@ -469,6 +469,16 @@ definitions and builds a test executable for each module with runnable
 tests. `--format json` reports a versioned object with `workspace`, `target`,
 `units`, `applications`, `tests` and `reused`. A module unit uses its HGL
 path in `units`, such as `p21.a`. A separate test unit uses `test:p21.a`.
+The path repeats for each unit of that kind.
+
+The assembler groups pieces by declaring file (UNIT-1, GEN-2) and shares
+the module header. A single file or the unnamed file keeps the module
+stem. In a multi-file module, part `rates` of `desk` produces
+`mod-desk.part-rates.cpp` and module `desk.rates` produces
+`mod-desk-rates.cpp`. Above 128 KiB the assembler halves the sequence of
+pieces until each unit fits or holds one piece. Further units use suffixes
+`.2.cpp`, `.3.cpp` and so on. Each has its own line mappings (TST-15).
+The linker takes all units of each reachable module and view.
 
 `hgl build --compile-commands` writes `compile_commands.json` in the
 workspace using `ninja -t compdb` for its module and entry rules.

@@ -2369,11 +2369,11 @@ const C: Type = type({query})
     }
 }
 
-/// TYPE-18, GEN-14, UNIT-13: the comparison reading of `C<b>(c)`
-/// depends on C's value. Querying C alone needs only its declared type.
+/// TYPE-18, GEN-14, UNIT-13: a cold comparison reads C's declared
+/// type as it does with spaces. OPS-2 still checks the second operator.
 #[test]
-fn cold_queries_keep_the_value_edge_of_an_undecided_head() {
-    for operand in ["C<b>(c)", "C"] {
+fn cold_queries_read_a_selected_comparison_without_a_value_dependency() {
+    for operand in ["C<b>(c)", "C < b > (c)", "C"] {
         let source = format!(
             r#"module m
 const b: i64 = 2
@@ -2386,15 +2386,9 @@ const T: Type = type({operand})
         if operand == "C" {
             assert!(checked.findings.is_empty(), "{}", checked.report);
         } else {
-            assert_eq!(
-                checked.summary(),
-                [
-                    "m.hgl:4:7 name/constant.cycle UNIT-13",
-                    "m.hgl:5:7 name/constant.cycle UNIT-13",
-                ],
-                "{}",
-                checked.report
-            );
+            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+            assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+            assert_eq!(checked.findings[0].primary, ">");
         }
     }
 }
@@ -2646,5 +2640,66 @@ fn bare_generic_struct_and_spelled_default_agree_in_cold_queries() {
             "{declarations}\n{}",
             checked.report
         );
+    }
+}
+
+/// TYPE-18, UNIT-13, GEN-14: qualifying a constant must not restore
+/// the constructor's value dependency. The self-import has its own
+/// UNIT-3 diagnostic under both spellings.
+#[test]
+fn angle_reading_qualified_cold_name_has_no_constant_cycle() {
+    for operand in ["alias::C<b>(c)", "alias::C < b > (c)"] {
+        let text = format!(
+            "module m\nuse m as alias\nexport const C:i64 = if T == type(true) {{1}} else {{0}}\nconst b:i64 = 1\nconst c:i64 = 2\nconst T:Type = type({operand})\n"
+        );
+        let checked = check(&[("m.hgl", &text)]);
+        assert_eq!(
+            checked
+                .findings
+                .iter()
+                .map(|f| f.code.as_str())
+                .collect::<Vec<_>>(),
+            ["module/import.cycle", "operator/operator.no_candidate"],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// TYPE-18, GEN-8: the query in a generic default has the declaration's
+/// source, even when two calls select different overloads for it.
+#[test]
+fn calls_reuse_the_written_query_in_an_instance_dependent_default() {
+    use hgl_analyser::hir::{Callee, walk_statements};
+
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+operator sample<T, R>(x: T) -> R
+impl const fn sample<T>(x: T) -> i64 => 1
+impl const fn sample(x: list<str>) -> bool => true
+const fn rows<T>() -> list<T> => []
+const fn kind<T, const K: Type = type(sample(rows<T>()))>(x: T) -> Type => K
+const fn one() -> Type => kind(1)
+const fn two() -> Type => kind("")
+"#,
+    )]);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, expected) in [("one", Scalar::I64), ("two", Scalar::Bool)] {
+        let mut default = None;
+        walk_statements(&common::body(&checked, caller).statements, &mut |value| {
+            if let ExprKind::Call {
+                callee: Callee::Function { generics, .. },
+                ..
+            } = &value.kind
+                && let Some(Argument::Constant(Constant {
+                    value: ConstantValue::Type(ty),
+                    ..
+                })) = generics.get(1)
+            {
+                default = Some((**ty).clone());
+            }
+        });
+        assert_eq!(default, Some(Type::Scalar(expected)), "{caller}");
     }
 }

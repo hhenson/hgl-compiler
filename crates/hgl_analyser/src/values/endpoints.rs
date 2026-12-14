@@ -1,8 +1,8 @@
 //! The endpoint operations, `valid(input)`, `modified(input)` and the
 //! rest, and the argument of an `endpoint<T>` parameter: each names a
 //! temporal input of the node, or `out`, and does not read it (TIME-9).
-//! Part of the typing pass ([`super`]); a child of a collection named as
-//! an endpoint is read in [`super::children`].
+//! Part of the typing pass ([`super`]); a child of a type with children
+//! named as an endpoint is read in [`super::children`].
 
 use super::SourceUse;
 use crate::body::{
@@ -303,11 +303,12 @@ if only.sequence() && only.view().entries().next().is_none());
                 ));
             }
         }
-        // TIME-9: "`all_valid` takes only a collection or a window;
-        // another endpoint is rejected (`endpoint.argument`)". A
-        // collection is "a list, a tuple, a struct and a dictionary", and
-        // "A window is valid and all valid as TYPE-11 has it": core's
-        // END-9, "`all_valid(x)` where it holds at least its minimum".
+        // TIME-9: "`all_valid` takes only a type with children or a
+        // window; another endpoint, a set's among them, is rejected
+        // (`endpoint.argument`)". A type with children is "a list, a
+        // tuple, a struct and a dictionary", and "A window is valid and
+        // all valid as TYPE-11 has it": core's END-9, "`all_valid(x)`
+        // where it holds at least its minimum".
         if operation == EndpointOperation::AllValid
             && let Some(inputs) = &inputs
         {
@@ -377,7 +378,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     // END-3, TIME-1, TIME-4: reading a direct input's
                     // delta requires its admission, including in a result
                     // or nullable place. A delta is not a whole payload
-                    // read of every child of a collection.
+                    // read of every child of a type with children.
                     if let Some(input) = input.filter(|&input| self.is_temporal_input(input))
                         && self.modes.hook != Some(Hook::Start)
                     {
@@ -1035,8 +1036,8 @@ pub(super) fn endpoint_argument(node: &SourceUse) -> SourceUse {
     ungrouped(node.clone())
 }
 
-/// TIME-9: `all_valid` takes a window or a collection. An unknown or
-/// parameterised type can be checked where the instance supplies it.
+/// TIME-9: `all_valid` takes a window or a type with children. An unknown
+/// or parameterised type can be checked where the instance supplies it.
 fn all_valid_shape(ty: &Type) -> bool {
     matches!(
         ty,
@@ -1058,11 +1059,15 @@ fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {
         Category::Phase,
         codes::ENDPOINT_ARGUMENT,
         at,
-        format!("`all_valid` takes a collection or a window, and `{ty}` is neither"),
+        format!(
+            "`all_valid` takes a type with children (a list, a tuple, a struct or a dictionary) \
+             or a window, and `{ty}` is neither"
+        ),
         "TIME-9",
     )
     .with_note(
-        "a collection is a list, a tuple, a struct or a dictionary; a window is a `rolling_window`",
+        "a type with children is a list, a tuple, a struct or a dictionary; a window is a \
+         `rolling_window`",
     )
 }
 

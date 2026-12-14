@@ -169,6 +169,31 @@ pub(crate) struct SourceOwner {
     pub(crate) example: bool,
 }
 
+/// GEN-14 alternate preorder. Contiguous origins in a shared subtree
+/// need just one range even when many outer choices refer to it.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ComparisonOrder {
+    pub(super) ranges: Vec<std::ops::Range<u32>>,
+}
+
+impl ComparisonOrder {
+    pub(super) fn push(&mut self, id: OriginId) {
+        if let Some(last) = self.ranges.last_mut()
+            && last.end == id.0
+        {
+            last.end += 1;
+        } else {
+            self.ranges.push(id.0..id.0 + 1);
+        }
+    }
+
+    pub(super) fn ids(&self) -> impl Iterator<Item = OriginId> + '_ {
+        self.ranges
+            .iter()
+            .flat_map(|range| range.clone().map(OriginId))
+    }
+}
+
 /// One owner's body: its descriptor, roots, terms and origins.
 #[derive(Debug, Clone)]
 pub(crate) struct OwnerBody {
@@ -180,6 +205,14 @@ pub(crate) struct OwnerBody {
     pub(crate) at: OriginId,
     /// The roots, in slot order (written order).
     pub(crate) roots: Vec<(Slot, Use)>,
+    /// Length of the lossless tree's written prefix in the origin table.
+    pub(super) primary: usize,
+    /// GEN-14: the written preorder of each alternate subtree by selection.
+    pub(super) comparisons: Vec<(super::TermId, ComparisonOrder)>,
+    /// GEN-14 choices whose expansion exhausted the enclosing expression's allowance.
+    pub(crate) limited_choices: Vec<super::TermId>,
+    /// Written preorder after resolution when a comparison was selected.
+    pub(super) order: Vec<OriginId>,
     /// The terms. A parent's ID is reserved before its children's.
     pub(crate) terms: Vec<Term>,
     /// RUN-6: the braces of each injection binder and run form. Empty
@@ -191,8 +224,8 @@ pub(crate) struct OwnerBody {
     /// For each term, the origin it was made at: its written node, or the
     /// source operation a generated term is blamed on.
     pub(crate) term_sites: Vec<OriginId>,
-    /// The origins. Those of written nodes come first, in the owner's
-    /// preorder; synthetic ones follow.
+    /// The lossless tree's origins in preorder, followed by synthetic
+    /// origins and the additional written nodes of GEN-14 alternatives.
     pub(crate) origins: Vec<Origin>,
     /// The owners written inside this one, in order: a test context's
     /// items, a test's helpers. An example is no child of the
@@ -222,6 +255,26 @@ impl OwnerBody {
         &self.origins[id.index()]
     }
 
+    /// GEN-14: a selected comparison may reuse an origin in a new
+    /// position. Nested owners also leave gaps in source order.
+    pub(super) fn written_position(&self, id: OriginId) -> usize {
+        if self.order.is_empty() {
+            return id.index();
+        }
+        let order = self.origin(id).source_order;
+        self.order
+            .partition_point(|&id| self.origin(id).source_order < order)
+    }
+
+    /// The origin at a position in this owner's selected preorder.
+    pub(super) fn written_id(&self, position: usize) -> OriginId {
+        if self.order.is_empty() {
+            OriginId(position as u32)
+        } else {
+            self.order[position]
+        }
+    }
+
     /// Written origins in this owner's part of the subtree, root first.
     /// The preorder counts include nested owners, whose origins are in
     /// separate tables. Stop at the preorder limit even on equal spans.
@@ -233,11 +286,22 @@ impl OwnerBody {
         let end = origin
             .source_order
             .saturating_add(origin.written_node_count);
-        self.origins[root.index()..]
-            .iter()
-            .take_while(move |item| item.is_written() && item.source_order < end)
-            .enumerate()
-            .map(move |(index, item)| (OriginId(root.0 + index as u32), item))
+        let limit = if self.order.is_empty() {
+            self.primary
+        } else {
+            self.order.len()
+        };
+        (self.written_position(root)..limit)
+            .map(move |index| {
+                let id = self.written_id(index);
+                (id, self.origin(id))
+            })
+            .take_while(move |(_, item)| item.source_order < end)
+    }
+
+    /// GEN-14: a written node of a retained comparison trial.
+    pub(crate) fn comparison_origin(&self, id: OriginId) -> bool {
+        id.index() >= self.primary && self.origin(id).written
     }
 
     /// The use written at this exact site, including an erased wrapper.

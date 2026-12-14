@@ -85,10 +85,11 @@ condition but names no code). Only a catalogued code may satisfy
 reports the catalogue's one code for the grammar, `syntax.expected_token`,
 and its two for documentation comments, `doc.unattached` and
 `doc.repeated` (SDOC-1). Its one local code is `syntax.nesting_limit`:
-the limit is the compiler's, not the language's. The analyser's codes
-are catalogued (`hgl_analyser::codes`), one of them a warning. Its local
-codes are `loop.carried` (CTRL-15), `reading.limit` (EXPR-5), and
-`function.value` and `function.reference_unread` (FN-17).
+the compiler bounds nesting. The analyser lists its local codes in
+`hgl_analyser::codes::local`. They are `loop.carried` (CTRL-15),
+`schemas.form` (GEN-10) and `generic.choice_limit` (GEN-14). The last
+bounds overlapping parser alternatives during lowering. The separate
+`reading.limit` (EXPR-5) is catalogued.
 An expression that takes its type from its place is read again as
 each candidate's parameter it is tried as, and those readings nest.
 Each statement read where no expression is, each
@@ -176,7 +177,7 @@ the job the way the design needs is dropped.
 | `dirs` | `hgl_hgraph_driver` | the user's cache directory, where the hgraph target's builds are kept |
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them |
-| `proc-macro2` | `hgl_analyser`'s tests | lexes the analyser's own Rust files for the body-tree boundary check's `WrittenForm::` count (#1552) |
+| `proc-macro2` | `hgl_analyser` and `hgl_hgraph` tests | lexes Rust source to count `WrittenForm::` at the body-tree boundary (#1552) and `ExprKind::` and `Callee::` at the graph lowering boundary (#1656) |
 | `syn` | `hgl_analyser`'s tests | parses the analyser's own Rust files for the same check's items that would hide a `WrittenForm` tag: imports, renames, aliases, constants and `impl`s (#1552) |
 
 The hgraph target's build driver runs programs, not crates: GCC 15 or

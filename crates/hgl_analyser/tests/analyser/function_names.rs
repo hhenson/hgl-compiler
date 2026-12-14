@@ -183,11 +183,131 @@ fn a_forwarded_entry_is_checked_against_the_callback_parameter_it_reaches() {
 fn a_forwarded_function_reaching_a_function_parameter_is_accepted() {
     let checked = module(concat!(
         "const fn twice(x: i64) -> i64 => x * 2\n",
+        "const fn scale<T>(x: T) -> T => x\n",
         "const fn applied_value(member: i64, apply: const fn(i64) -> i64) -> i64 => apply(member)\n",
         "operator pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R\n",
         "impl const fn pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)\n",
         "const fn positional() -> i64 => pass(applied_value, 3, twice)\n",
         "const fn named() -> i64 => pass(applied_value, member: 3, apply: twice)\n",
+        // FN-17d: an explicit reference reaches the same callback slots.
+        "const fn generic_positional() -> i64 => pass(applied_value, 3, scale<i64>)\n",
+        // EXPR-1: grouping a callback leaves its role unchanged.
+        "const fn grouped() -> i64 => pass(applied_value, 3, (scale<i64>))\n",
+        "const fn grouped_named() -> i64 => pass(applied_value, member: 3, apply: ((twice)))\n",
+        "const fn generic_named() -> i64 => pass(applied_value, member: 3, apply: scale<i64>)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-17 condition 7: a name written with generic arguments and no call
+/// (`function_reference`, FN-17d) is written only as the argument of a
+/// parameter that takes a function. Read, stored or returned anywhere
+/// else, it gives one `function.value` at that use, and no parse error
+/// and no `generic.invalid_application`.
+#[test]
+fn a_function_reference_read_as_a_value_rejects() {
+    let checked = module(concat!(
+        "const fn scale<T>(x: T) -> T => x\n",
+        "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+        "const fn widened(f: const fn(i64) -> f64, x: i64) -> f64 => f(x)\n",
+        "const fn ident<T>(x: T) -> T => x\n",
+        "const fn scaled() -> i64 => apply(scale<i64>, 2) + apply(f: scale<i64>, x: 2)\n",
+        "const fn converted() -> f64 => widened(convert<f64>, 8)\n",
+        "const fn held() -> i64 {\n",
+        "    let a = convert<f64>\n",
+        "    let b = scale<i64>\n",
+        "    return 1\n",
+        "}\n",
+        "const fn returned() -> i64 => scale<i64>\n\n",
+        "const fn listed() -> list<i64> => [scale<i64>]\n",
+        "const fn ordinary() -> i64 => ident(scale<i64>)\n",
+        "const fn grouped() -> i64 => apply((scale<i64>), 2)\n",
+        "const fn plus() -> i64 => scale<i64> + 1\n",
+        "const fn eq() -> bool => scale<i64> == scale<i64>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:13 type/function.value FN-17",
+            "m.hgl:10:13 type/function.value FN-17",
+            "m.hgl:13:31 type/function.value FN-17",
+            "m.hgl:15:36 type/function.value FN-17",
+            "m.hgl:16:37 type/function.value FN-17",
+            "m.hgl:18:27 type/function.value FN-17",
+            "m.hgl:19:26 type/function.value FN-17",
+            "m.hgl:19:40 type/function.value FN-17",
+        ],
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked
+            .report
+            .contains("`scale` names a function and cannot be read as a value"),
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked
+            .report
+            .contains("`convert` names an operator and cannot be read as a value"),
+        "{}",
+        checked.report,
+    );
+}
+
+/// FN-17, ERR-9: a parameter whose type failed leaves its explicit
+/// reference unread, as it leaves a bare function name's use unread.
+#[test]
+fn a_reference_in_an_unread_call_is_left_unread() {
+    let checked = module(concat!(
+        "const fn scale<T>(x: T) -> T => x\n",
+        "const fn take(x: Missing) -> i64 => 0\n",
+        "const fn call() -> i64 => take(scale<i64>)\n",
+        "const fn grouped() -> i64 => take(((scale<i64>)))\n",
+        "const fn bare(x: i64) -> i64 => x\n",
+        "const fn grouped_bare() -> i64 => take((bare))\n",
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code != "type/function.value"),
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "name/name.unknown"),
+        "{}",
+        checked.report,
+    );
+}
+
+/// FN-17, GEN-14c: a reference cannot take a surrounding list's closer.
+/// A sequence, negation or required operand on the next line keeps
+/// the comparison reading (LEX-5, EXPR-1).
+#[test]
+fn references_leave_comparisons_and_angle_lists_intact() {
+    let checked = module(concat!(
+        "const limit: i64 = 2\n",
+        "struct Gate<const B: bool> { n: i64 }\n",
+        "struct Holder { g: Gate<1 + limit<4> }\n",
+        "struct Nested { g: list<Gate<1 + limit<4>> }\n",
+        "struct Pair { g: tuple<Gate<1 + limit<4>, i64> }\n",
+        "struct Tag<const P: tuple<bool, bool>> { x: i64 }\n",
+        "struct Example { field: Tag<(limit<2, 3> -1)> }\n",
+        "const fn pair(a: i64) -> tuple<bool, bool> => (a<2, 3> [1, 2][0])\n",
+        "const fn spaced(a: i64, b: i64) -> bool => a<2 && b> [1][0]\n",
+        "const fn attached(a: i64, b: i64) -> bool => a<2 && b>[1, 2][0]\n",
+        "const fn continued(a: i64, b: i64) -> bool => a<2 && b>\n    3\n",
+        "const fn block(a: i64, b: i64, c: i64) -> bool {\n",
+        "    let h = a<2 && b>\n        c\n    return h\n}\n",
+        // LEX-5: parentheses suppress even blank-line separation.
+        "const fn grouped(a: i64, b: i64) -> bool => (a<2 && b>\n\n    3)\n",
+        "const fn indexed(a: i64, b: i64) -> bool => a<2 && b>\n    [3][0]\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

@@ -10,13 +10,13 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
-use super::constants::parameter_default_type;
+use super::constants::{default_at, parameter_default_type};
 use super::fit::{open, whole};
 use super::requirements::{
     IndependentSourceBodies, Made, MakingCall, MakingPath, concrete_default_calls,
     dependent_default_call_sites, emit_labeled_instance_report,
 };
-use super::{Tables, Typer, lifting};
+use super::{Tables, Typer, Written, lifting};
 use crate::declared::names_parameter;
 use crate::hir::{self, Body, Callee, ConfigurationRead, Expr, ExprKind, Value};
 use crate::program::{Module, Program};
@@ -343,6 +343,7 @@ fn check_declared_defaults(
             (owner, generics, callee.type_packs()),
             (
                 default,
+                default_at(program, &unit.declarations[owner.1], parameter),
                 &concrete,
                 at,
                 follows_omitted_default(parameter, default),
@@ -405,6 +406,9 @@ fn check_inherited_defaults(
         if !configuration_default(parameter) || supplied(slot) {
             continue;
         }
+        // GEN-6: the expression belongs to the public binder even when
+        // the candidate parameter supplies its concrete expected type.
+        let written = default_at(program, &owner.declarations[operator.1], parameter);
         let parameter = &candidate.parameters[slot];
         let ty = program.specialize_type(&parameter.ty, &map);
         let concrete = Parameter {
@@ -414,7 +418,7 @@ fn check_inherited_defaults(
         checking.specialize(
             program,
             (*operator, operator_generics, &packs),
-            (default, &concrete, at, false),
+            (default, written, &concrete, at, false),
             diagnostics,
         );
     }
@@ -426,7 +430,13 @@ impl Defaults<'_> {
         &mut self,
         program: &Program,
         (owner, generics, type_packs): ((usize, usize), &[Argument], &[hir::TypePackArgument]),
-        (default, parameter, at, carry_path): (&hir::DefaultExpr, &Parameter, Location, bool),
+        (default, written, parameter, at, carry_path): (
+            &hir::DefaultExpr,
+            Option<Written<'_>>,
+            &Parameter,
+            Location,
+            bool,
+        ),
         diagnostics: &mut Diagnostics,
     ) {
         let pack_condition = default.needs_pack_specialization();
@@ -484,7 +494,7 @@ impl Defaults<'_> {
         );
         if !reports.has_errors() && reads_generic_value(default) {
             with_configuration_typer(program, owner, &mut reports, |typer| {
-                typer.check_default_evaluation(default.value.at, parameter, generics);
+                typer.check_default_evaluation(written, default.value.at, parameter, generics);
             });
         }
         for report in reports.as_slice() {

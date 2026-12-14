@@ -1,0 +1,477 @@
+//! Graph expressions in lowering (FN-3, EXPR-2). A run is flat: only
+//! operands name earlier steps. Its names are local to that run, including
+//! when a selection starts a separate run in each of its children.
+
+mod anonymous;
+mod calls;
+mod inputs;
+
+pub use anonymous::{anonymous_arguments, anonymous_signature};
+pub use inputs::{Reading, reader_inner, reader_operand, widened_from};
+
+use std::borrow::Cow;
+
+use crate::calls::{
+    KeyedMap, KeyedMapProblem, OrderedReduction, keyed_map_call, ordered_list_reduction,
+};
+use crate::reasons::{self, Reason};
+use crate::selection::{self, Output, Site, Step};
+use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, Stmt};
+use hgl_analyser::{LocalKind, Program, Role, Type};
+use hgl_diagnostics::Location;
+
+/// One step gives this connection and one later operand takes it.
+/// Its number is the step's position in this run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Temp(pub u32);
+
+/// Something available before the step. Only value code and forms
+/// awaiting their move to lowering retain expressions.
+#[derive(Debug, Clone)]
+pub enum Operand {
+    /// The current binding, including a rebound variable (CTRL-14).
+    #[non_exhaustive]
+    Local {
+        /// A local in the enclosing body.
+        local: LocalId,
+    },
+    /// The connection a previous step made.
+    #[non_exhaustive]
+    Temp {
+        /// Its single-use name.
+        name: Temp,
+    },
+    /// A child or harness input already supplied by its caller.
+    #[non_exhaustive]
+    Input {
+        /// Position among supplied arguments followed by supplied defaults.
+        index: usize,
+    },
+    /// Ordinary code evaluated during composition (FN-3, FN-9).
+    #[non_exhaustive]
+    Value {
+        /// The expression in the caller's scope.
+        value: Box<Expr>,
+    },
+    /// A default is evaluated in its own enclosing scope (UNIT-7).
+    #[non_exhaustive]
+    Default {
+        /// Parameter before pack expansion.
+        parameter: usize,
+        /// The checked default with this call's generic arguments in place (GEN-2).
+        value: Box<DefaultExpr>,
+    },
+    /// An omitted nullable ordinary parameter (UNIT-8).
+    #[non_exhaustive]
+    Null {},
+    /// A connection still written by another family during the move.
+    #[non_exhaustive]
+    Hir {
+        /// Its analysed form.
+        value: Box<Expr>,
+        /// ERR-12: a refined local still names its port where no projection is needed.
+        local: Option<LocalId>,
+    },
+}
+
+/// A connection made or named in a graph.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Wire {
+    /// The source of this step.
+    pub at: Location,
+    /// What to wire.
+    pub what: Wired,
+    /// None for a call standing alone.
+    pub gives: Option<Output>,
+    /// EXPR-2: hold the arguments in evaluation order before calling.
+    pub sequenced: bool,
+    /// EXPR-15, CTRL-14: a declaration introduces storage, an assignment reuses it.
+    pub declares: Option<LocalKind>,
+    /// FN-7: a call standing alone can give a result that is ignored.
+    pub discarded: bool,
+}
+
+/// The operation of a wire, independent of a target.
+#[derive(Debug, Clone)]
+pub enum Wired {
+    /// Bind, rebind or return an existing connection.
+    #[non_exhaustive]
+    Alias {
+        /// The existing connection.
+        of: Operand,
+    },
+    /// A temporal function, candidate or anonymous graph (GEN-5, FN-17).
+    #[non_exhaustive]
+    Call {
+        /// The resolved call.
+        call: Box<Call>,
+    },
+    /// An ordinary value offered as a connection (FN-3).
+    #[non_exhaustive]
+    Constant {
+        /// The value at composition.
+        value: Operand,
+        /// The connection's type.
+        ty: Type,
+    },
+    /// An omitted temporal input that never ticks (UNIT-8).
+    #[non_exhaustive]
+    Silent {
+        /// The parameter's type.
+        ty: Type,
+    },
+    /// The same publications seen as nullable or as a signal (TYPE-14, TYPE-12).
+    #[non_exhaustive]
+    View {
+        /// The producer.
+        of: Operand,
+        /// The type through which it is observed.
+        ty: Type,
+    },
+}
+
+/// A temporal call with its runtime inputs settled.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Call {
+    /// The selected declaration or anonymous graph, including reference mode (FN-16).
+    pub callee: Callee,
+    /// The concrete position in Instances (GEN-2).
+    pub instance: Option<usize>,
+    /// Runtime inputs in parameter order.
+    pub inputs: Vec<Input>,
+    /// Consumer reads in written order until the reader family moves (ERR-12, ERR-15).
+    pub reads: Vec<Reading>,
+}
+
+impl Call {
+    /// EXPR-2: written arguments first, then defaults in parameter order.
+    /// Each index addresses the corresponding slot of the runtime call.
+    pub fn evaluation_order(&self) -> Vec<(usize, &Input)> {
+        let mut order: Vec<_> = self.inputs.iter().enumerate().collect();
+        // Stable sorting keeps the omitted inputs in declaration order.
+        order.sort_by_key(|(_, input)| input.written.unwrap_or(usize::MAX));
+        order
+    }
+}
+
+/// What supplies one runtime parameter.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Input {
+    /// Position in the expanded signature.
+    pub parameter: usize,
+    /// The connection or ordinary value taken, or its refusal. The target
+    /// visits this result in written order only if it can wire the callee.
+    pub from: Result<Operand, Unwritten>,
+    /// Source position, absent for defaults (EXPR-2).
+    pub written: Option<usize>,
+    /// The ordinary type to hold for a const parameter (EXPR-2).
+    pub constant: Option<(Type, Location)>,
+    /// TYPE-10: a fixed list passed to an unsized ordinary parameter gives its entries.
+    pub entries: Option<(Type, Location)>,
+}
+
+/// Ordered steps of one expression and the connection they leave.
+#[derive(Debug, Clone)]
+pub struct Run {
+    /// Producers precede their consumers.
+    pub steps: Vec<Step>,
+    /// The last use in the run.
+    pub result: Operand,
+}
+
+/// A statement of a graph during the transition from the HIR walk.
+#[derive(Debug)]
+pub enum Statement {
+    /// Reserve a local until its first assignment on each path (CTRL-14).
+    Reserve(LocalId),
+    /// A run ending in a binding, return or standalone call.
+    Steps(Vec<Step>),
+}
+
+/// A refusal with any detail needed to identify the call.
+#[derive(Debug, Clone)]
+pub struct Unwritten {
+    /// Where the failure arose.
+    pub at: Location,
+    /// The catalogued form.
+    pub reason: &'static Reason,
+    /// The parameter of an incomplete call (UNIT-8).
+    pub parameter: Option<String>,
+    /// A specialization whose limit the target can report (FN-17).
+    pub instance: Option<Box<(Callee, Vec<Argument>)>>,
+}
+
+impl Unwritten {
+    fn new(at: Location, reason: &'static Reason) -> Self {
+        Self {
+            at,
+            reason,
+            parameter: None,
+            instance: None,
+        }
+    }
+}
+
+/// Input positions the enclosing run has already evaluated (CEVAL-1, CRUN-8).
+#[derive(Default)]
+pub struct Held<'a> {
+    /// Written argument positions.
+    pub given: &'a [usize],
+    /// Declaration parameter positions.
+    pub defaults: &'a [usize],
+    /// Arguments that still need their consumer's read (ERR-12).
+    pub raw: &'a [usize],
+}
+
+/// A connection used without any further conversion.
+pub fn value(site: &Site, expr: &Expr) -> Result<Run, Unwritten> {
+    let mut builder = Builder::new(site);
+    let result = builder.port(expr)?;
+    Ok(Run {
+        steps: builder.steps,
+        result,
+    })
+}
+
+/// A value or connection taken as a connection of the requested type (FN-3).
+pub fn connection(site: &Site, expr: &Expr, ty: &Type) -> Result<Run, Unwritten> {
+    let mut builder = Builder::new(site);
+    let result = builder.connection(expr, ty)?;
+    Ok(Run {
+        steps: builder.steps,
+        result,
+    })
+}
+
+/// A call made by a harness or by a child with inputs held already.
+pub fn held_call(site: &Site, expr: &Expr, held: Held) -> Result<Run, Unwritten> {
+    let mut builder = Builder::new(site);
+    let result = if mapping(site.program, expr).is_some() {
+        hir(expr)
+    } else {
+        builder.call(expr, held)?
+    };
+    Ok(Run {
+        steps: builder.steps,
+        result,
+    })
+}
+
+/// CTRL-14, EXPR-15, FN-7: lower a binding, assignment, composition return
+/// or call statement. Returns inside an ordinary expression belong to it.
+pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Statement>, Unwritten> {
+    let mut builder = Builder::new(site);
+    let mut declares = None;
+    let mut discarded = false;
+    let (at, source, gives) = match stmt {
+        Stmt::Declare { local, value } if (site.is_connection)(*local) => {
+            let Some(value) = value else {
+                return Ok(Some(Statement::Reserve(*local)));
+            };
+            let declared = &site.locals[*local];
+            declares = Some(declared.kind);
+            (
+                declared.at,
+                builder.connection(value, &declared.ty)?,
+                Some(Output::Var(*local)),
+            )
+        }
+        Stmt::Assign {
+            local, value, at, ..
+        } if (site.is_connection)(*local) => (
+            *at,
+            builder.connection(value, &site.locals[*local].ty)?,
+            Some(Output::Var(*local)),
+        ),
+        Stmt::Return {
+            value: Some(value),
+            at,
+        } if !in_value => {
+            let result = site
+                .result
+                .ok_or_else(|| Unwritten::new(*at, &reasons::WIRE_RETURN))?;
+            (
+                *at,
+                builder.connection(value, result)?,
+                Some(Output::Returned(result.clone())),
+            )
+        }
+        Stmt::Expr(value) => {
+            let ExprKind::Call { callee, .. } = &value.kind else {
+                return Ok(None);
+            };
+            if !value.is_lifted() && !temporal(site.program, callee) {
+                return Ok(None);
+            }
+            discarded = callee.has_result(site.program) == Some(true);
+            (value.at, builder.port(value)?, None)
+        }
+        Stmt::Inject { at, .. } => return Err(Unwritten::new(*at, &reasons::WIRE_INJECT)),
+        _ => return Ok(None),
+    };
+    // Give the last producer its destination directly. A bare local or
+    // a selection with other outputs needs an alias for this use.
+    if let Operand::Temp { name } = source
+        && let Step::Wire(wire) = &mut builder.steps[name.0 as usize]
+    {
+        wire.gives = gives;
+        wire.declares = declares;
+        wire.discarded = discarded;
+    } else {
+        builder.steps.push(Step::Wire(Wire {
+            at,
+            what: Wired::Alias { of: source },
+            gives,
+            sequenced: false,
+            declares,
+            discarded,
+        }));
+    }
+    Ok(Some(Statement::Steps(builder.steps)))
+}
+
+fn temporal(program: &Program, callee: &Callee) -> bool {
+    matches!(callee, Callee::Anonymous(function) if !function.template.value)
+        || callee.declaration().is_some_and(|(module, declaration)| {
+            program.modules[module].declarations[declaration]
+                .kind
+                .role()
+                == Some(Role::Temporal)
+        })
+}
+
+/// MAP-1, RED-5: callbacks still handled by their own families until move 4.
+pub enum Mapping<'a> {
+    /// A map or an unresolved operator exposing a map problem.
+    Map(&'a Expr, Result<KeyedMap, KeyedMapProblem>),
+    /// A growing ordered reduction.
+    Reduction(OrderedReduction),
+}
+
+/// Resolve the two descriptions that already have analysed callbacks.
+pub fn mapping<'a>(program: &Program, value: &'a Expr) -> Option<Mapping<'a>> {
+    if let Some(map) = keyed_map_call(program, value) {
+        return Some(Mapping::Map(value, map));
+    }
+    if let ExprKind::Call {
+        callee: Callee::DeferredOperator(_),
+        arguments,
+        ..
+    } = &value.kind
+    {
+        return arguments.iter().find_map(|arg| {
+            let problem = keyed_map_call(program, &arg.value)?.err()?;
+            Some(Mapping::Map(&arg.value, Err(problem)))
+        });
+    }
+    ordered_list_reduction(program, value).map(Mapping::Reduction)
+}
+
+fn hir(expr: &Expr) -> Operand {
+    Operand::Hir {
+        local: None,
+        value: Box::new(expr.clone()),
+    }
+}
+
+struct Builder<'a, 'p> {
+    site: &'a Site<'p>,
+    // EXPR-2: a run can bind additional locals between arguments.
+    bound: Cow<'p, [LocalId]>,
+    steps: Vec<Step>,
+}
+
+impl<'a, 'p> Builder<'a, 'p> {
+    fn new(site: &'a Site<'p>) -> Self {
+        Self {
+            site,
+            bound: Cow::Borrowed(site.bound),
+            steps: Vec::new(),
+        }
+    }
+
+    fn next(&self) -> Temp {
+        Temp(u32::try_from(self.steps.len()).expect("graph run fits in a source file"))
+    }
+
+    fn push(&mut self, at: Location, what: Wired, ty: &Type, sequenced: bool) -> Operand {
+        let name = self.next();
+        self.steps.push(Step::Wire(Wire {
+            at,
+            what,
+            gives: Some(Output::Value {
+                name,
+                ty: ty.clone(),
+            }),
+            sequenced,
+            declares: None,
+            discarded: false,
+        }));
+        Operand::Temp { name }
+    }
+
+    fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
+        if let Some(inner) = widened_from(&expr.ty, ty) {
+            let of = self.connection(expr, inner)?;
+            return Ok(self.push(expr.at, Wired::View { of, ty: ty.clone() }, ty, false));
+        }
+        // CTRL-15: a child can take a loop key as a connection.
+        if expr.is_connection()
+            || matches!(expr.kind, ExprKind::Local(local) if (self.site.is_connection)(local))
+        {
+            return self.port(expr);
+        }
+        let value = Operand::Value {
+            value: Box::new(expr.clone()),
+        };
+        Ok(self.push(
+            expr.at,
+            Wired::Constant {
+                value,
+                ty: ty.clone(),
+            },
+            ty,
+            false,
+        ))
+    }
+
+    fn port(&mut self, expr: &Expr) -> Result<Operand, Unwritten> {
+        let site = self.site;
+        match &expr.kind {
+            ExprKind::Local(local) if (site.is_connection)(*local) => {
+                // ERR-12: a refined nullable read still belongs to the reader family.
+                if matches!(&site.locals[*local].ty, Type::Nullable(inner) if **inner == expr.ty) {
+                    return Ok(Operand::Hir {
+                        value: Box::new(expr.clone()),
+                        local: Some(*local),
+                    });
+                }
+                Ok(Operand::Local { local: *local })
+            }
+            ExprKind::Block {
+                statements,
+                value: Some(tail),
+            } if statements.is_empty() => self.connection(tail, &expr.ty),
+            ExprKind::Call { callee, .. }
+                if !expr.is_lifted()
+                    && temporal(site.program, callee)
+                    && mapping(site.program, expr).is_none() =>
+            {
+                self.call(expr, Held::default())
+            }
+            _ => {
+                let name = self.next();
+                if let Some(selection) = selection::named_value(site, &self.bound, expr, name) {
+                    self.steps.push(Step::Selection(
+                        selection.map_err(|e| Unwritten::new(e.at, e.reason))?,
+                    ));
+                    return Ok(Operand::Temp { name });
+                }
+                Ok(hir(expr))
+            }
+        }
+    }
+}

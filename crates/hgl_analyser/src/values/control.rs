@@ -4,7 +4,7 @@
 
 use super::SourceUse;
 use crate::body::{
-    Term, TokenSite,
+    Term, TokenSite, Use,
     terms::{Head, Match, Operand, Predicate, Primitive},
 };
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
@@ -227,28 +227,34 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         value_use: ValueUse,
     ) -> (Expr, Outcome) {
-        self.flow_with_fit(node, expected, value_use, ExpressionFit::Value)
+        let (value, outcome, _) =
+            self.flow_with_fit(node, expected, value_use, ExpressionFit::Value);
+        (value, outcome)
     }
 
+    /// CTRL-16: carry the selected occurrence through nested conditionals.
     pub(super) fn flow_with_fit(
         &mut self,
         node: &SourceUse,
         expected: Option<&Type>,
         value_use: ValueUse,
         fit: ExpressionFit,
-    ) -> (Expr, Outcome) {
+    ) -> (Expr, Outcome, Use) {
         // "Parentheses select grouping" (EXPR-1).
         let node = &ungrouped(node.clone());
         // SOURCE-4: a block or an `if` whose value is used is a value
         // expression, and a `yield` inside it is reported.
         let valued = value_use.is_used() && (node.block() || node.conditional());
         let read = |typer: &mut Self| match node.term() {
-            Term::Region { .. } if node.block() => typer.block(node, expected, value_use, fit),
+            Term::Region { .. } if node.block() => {
+                let (value, outcome) = typer.block(node, expected, value_use, fit);
+                (value, outcome, node.used)
+            }
             Term::Select { .. } if node.conditional() => {
                 typer.conditional(node, expected, value_use, fit)
             }
             _ => {
-                let value = typer.expression_with_fit(node, expected, value_use, fit);
+                let (value, source) = typer.expression_with_fit(node, expected, value_use, fit);
                 let outcome = if value_use == ValueUse::Inferred
                     && value.ty == Type::Unknown
                     && let ExprKind::Call { callee, .. } = &value.kind
@@ -258,7 +264,7 @@ impl<'a> Typer<'a> {
                 } else {
                     Outcome::Value(value.ty.clone())
                 };
-                (value, outcome)
+                (value, outcome, source)
             }
         };
         if valued {
@@ -308,7 +314,7 @@ impl<'a> Typer<'a> {
                 (Some(Box::new(value)), Outcome::Returns)
             }
             Some(last) => {
-                let (value, outcome) = self.flow_with_fit(&last, expected, value_use, fit);
+                let (value, outcome, _) = self.flow_with_fit(&last, expected, value_use, fit);
                 match (outcome, expected) {
                     (Outcome::Value(_), Some(expected)) if !open(expected) => {
                         let reported = self.results.diagnostics.len();
@@ -422,7 +428,7 @@ impl<'a> Typer<'a> {
         // further.
         let frame = self.flow.present.len();
         self.flow.present.extend_from_slice(proved);
-        let (value, outcome) = self.flow_with_fit(node, expected, value_use, fit);
+        let (value, outcome, _) = self.flow_with_fit(node, expected, value_use, fit);
         self.flow.present.truncate(frame);
         Branch {
             value,
@@ -453,7 +459,7 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         value_use: ValueUse,
         fit: ExpressionFit,
-    ) -> (Expr, Outcome) {
+    ) -> (Expr, Outcome, Use) {
         let at = node.at();
         let (Some(condition), Some(then)) = (node.guard(), node.branch(true)) else {
             self.forget();
@@ -464,7 +470,7 @@ impl<'a> Typer<'a> {
                 at,
                 category: ValueCategory::Unsettled,
             };
-            return (unread, Outcome::Value(Type::Unknown));
+            return (unread, Outcome::Value(Type::Unknown), node.used);
         };
         let otherwise = node.branch(false);
         let guard = ungrouped(condition.clone());
@@ -478,14 +484,14 @@ impl<'a> Typer<'a> {
                 kind => {
                     // An unresolved guard leaves both alternatives to its instance.
                     let branches = (&then, otherwise.as_ref());
-                    return self.instance_branches(kind, branches, expected, value_use, at);
+                    return self.instance_branches(kind, branches, expected, value_use, node);
                 }
             }
         } else if self.instance_field_condition(&guard) {
             // CTRL-16: "such an `if` ... has its branch selected and
             // checked in each instance where its loop ... names one".
             let branches = (&then, otherwise.as_ref());
-            return self.instance_branches(ExprKind::Unread, branches, expected, value_use, at);
+            return self.instance_branches(ExprKind::Unread, branches, expected, value_use, node);
         } else {
             self.active_field_condition(&condition)
                 .or_else(|| self.active_pack_condition(&condition))
@@ -506,13 +512,19 @@ impl<'a> Typer<'a> {
         if let Some(selected) = selected {
             // CTRL-16: a constant condition in a concrete pass
             // checks only the selected branch.
-            if selected {
-                self.report_pack_branch(&then);
-                return self.flow_with_fit(&then, expected, value_use, fit);
-            }
-            if let Some(otherwise) = otherwise {
-                self.report_pack_branch(&otherwise);
-                return self.flow_with_fit(&otherwise, expected, value_use, fit);
+            if let Some(branch) = if selected { Some(then) } else { otherwise } {
+                self.report_pack_branch(&branch);
+                let (value, outcome, source) =
+                    self.flow_with_fit(&branch, expected, value_use, fit);
+                // A prepared argument keeps the whole if, while the HIR
+                // returned to its call carries only the chosen expression.
+                if matches!(
+                    node.parent_edge(),
+                    Some((_, crate::body::walk::Edge::Input(_)))
+                ) {
+                    self.retain_read(super::Read::Branch, value.at, branch.view().to(source));
+                }
+                return (value, outcome, source);
             }
             let (kind, outcome) = if value_use.is_used() {
                 (ExprKind::Literal(hir::Value::Null), Outcome::Null)
@@ -533,6 +545,7 @@ impl<'a> Typer<'a> {
                     category: ValueCategory::Value,
                 },
                 outcome,
+                node.used,
             );
         }
         let condition = checked_condition.unwrap_or_else(|| self.condition(&condition));
@@ -730,6 +743,7 @@ impl<'a> Typer<'a> {
                 category: ValueCategory::Unsettled,
             },
             outcome,
+            node.used,
         )
     }
 
@@ -1139,8 +1153,8 @@ impl<'a> Typer<'a> {
         (then, otherwise): (&SourceUse, Option<&SourceUse>),
         expected: Option<&Type>,
         value_use: ValueUse,
-        at: Location,
-    ) -> (Expr, Outcome) {
+        node: &SourceUse,
+    ) -> (Expr, Outcome, Use) {
         self.flow.unsure = true;
         for assignment in then
             .operations()
@@ -1162,10 +1176,10 @@ impl<'a> Typer<'a> {
         let read = Expr {
             kind,
             ty,
-            at,
+            at: node.at(),
             category: ValueCategory::Unsettled,
         };
-        (read, outcome)
+        (read, outcome, node.used)
     }
 
     /// CTRL-16: in a generic body, a condition that is a constant once
@@ -1322,7 +1336,7 @@ impl<'a> Typer<'a> {
         let returned = self.flow.returned;
         let present = self.flow.present.len();
         let range_scope = self.enter_range_bindings(&sequence, &[binding]);
-        let value = self.expression_with_fit(&entry, element, ValueUse::Required, fit);
+        let (value, _) = self.expression_with_fit(&entry, element, ValueUse::Required, fit);
         self.flow.unrolled_range_bindings.truncate(range_scope);
         let value = match element {
             Some(element) => {

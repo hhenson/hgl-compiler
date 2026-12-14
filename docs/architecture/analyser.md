@@ -99,7 +99,7 @@ What the pass decides beyond finding a name:
 | An anonymous function | FN-14 | Uses parameters, generic parameters, `let` locals and iteration bindings of what is around it; a `var`, `state`, `cache` or injected capability is rejected |
 | A test helper used outside the tests | TST-2 | Rejected. A test and a helper see the helpers |
 | `alias::name` | UNIT-2 | The alias is one of its file; the name a public declaration of that module |
-| `name<...>(...)` that reads two ways | GEN-14 | A constructor when `name` is a generic type, comparisons otherwise; recorded for the passes that read it. The names inside are the same under either reading |
+| `name<...>(...)` that reads two ways | GEN-14 | A generic type, function or operator selects the application. Other ordinary bindings select comparisons. Later passes see only the chosen subtree. |
 | A generic type before a comparison's `<` | GEN-14 | Rejected: an application its arguments do not complete |
 | `inject` | TIME-8 | Names one of the six capabilities. Any other name is rejected |
 
@@ -309,7 +309,8 @@ else".
 | Any other statement of the body | `node.statement` | FN-2 |
 | `inject out` in a function that declares no result | `inject.out_without_result` | TIME-7 |
 | `state`, `cache`, `start`, `when` or `stop` in a `const fn` | `node.in_value_function` | FN-1 |
-| `inject` in a `const fn`, or in the contract of a native one | `node.in_value_function` | FN-9, NATIVE-3 |
+| `inject` in a `const fn` | `node.in_value_function` | FN-9 |
+| `inject` in the contract of a native const implementation | `native.const_inject` | NATIVE-3 |
 | `inject`, `state`, `cache` or a hook in an anonymous function written in a node | `node.in_value_function` | FN-9, FN-3 |
 | A temporal input read in a `cache`'s initialiser | `cache.input_read` | TIME-5, TIME-6 |
 | A connection in a graph given to a value candidate's option by a symbol's configuration, `a =={abs: tolerance} b` | `connection.as_constant` | EXPR-14 |

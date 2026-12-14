@@ -417,7 +417,10 @@ impl Emitter<'_> {
                 let operand = self.expression(scope, read);
                 self.nullable_payload(Raise::Execution, &operand, &value.ty, value.at)
             }
-            ExprKind::Eval { .. } => self.missing_reason(value.at, &reasons::VALUE_EVAL),
+            // An eval is the Tests family's (`forms`), which answers
+            // every expression before this value-code writer; the
+            // analyser rejects one outside a test or an application
+            // (`run.position`, RUN-3).
             // TST-4: the harness's own comparison of two traces; what
             // either side lacks is reported first.
             ExprKind::TraceCompare { left, right, .. } => {

@@ -258,6 +258,32 @@ fn a_part_of_out_of_a_ref_result_is_not_assigned() {
     );
 }
 
+/// EXPR-18: "Elsewhere than in a `when` it rejects, as a write of `out`
+/// does (`out.lifecycle`, TIME-7), and so does one on `out` of a `ref`
+/// result, which takes a designation and no value (`binding.immutable`,
+/// FN-16)." The endpoint is named and not read, so `ref.read` is not
+/// reported as well (#1575).
+#[test]
+fn a_compound_assignment_to_out_of_a_ref_result_is_not_made() {
+    let checked = module(concat!(
+        "fn relay(ref target: f64) -> ref f64 {\n",
+        "    inject out\n",
+        "    when {\n",
+        "        out += 1.0\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:9 name/binding.immutable FN-16"]
+    );
+    assert_eq!(
+        checked.findings[0].message,
+        "`out` of a `ref` result takes a designation and no value, so a compound assignment does \
+         not read and write it"
+    );
+}
+
 /// FN-16: "A `signal` parameter is not marked either, and a mark on one
 /// rejects: a signal has no payload to designate (TYPE-12) ...
 /// Proposed: ... a mark on what is no node, or on a `signal` parameter,
@@ -297,8 +323,9 @@ fn a_signal_parameter_is_not_marked_ref() {
     );
 }
 
-/// ERR-14: "A read of a collection's child that is checked when it runs
-/// ... takes its form from its place (EXPR-5) ... and so does ... a read
+/// ERR-14: "A read of a child of a type with children that is checked
+/// when it runs ... takes its form from its place (EXPR-5) ... and so
+/// does ... a read
 /// of a window's value before it is `all_valid`, T being the `list<V>` it
 /// reads as (TYPE-11)." TYPE-11: "A read of it before the window is
 /// `all_valid` fails with `value.unset_read`, or gives an `err` of an

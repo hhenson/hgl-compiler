@@ -443,23 +443,6 @@ impl Program {
             })
     }
 
-    /// TYPE-18: the public constant value keeps a diagnostic location.
-    /// Use the store's exact-site index to recover its query operand.
-    pub(super) fn declaration_operand(
-        &self,
-        module: &Module,
-        at: Location,
-    ) -> Option<(usize, super::Written<'_>)> {
-        module
-            .declarations
-            .iter()
-            .enumerate()
-            .find_map(|(index, declaration)| {
-                let body = self.body_tree.owner(declaration.typing_owner());
-                Some((index, self.at_site(body.sites.at(at)?)?))
-            })
-    }
-
     /// GEN-7: annotations inside one body use, in publication order.
     pub(super) fn annotations_in(
         &self,
