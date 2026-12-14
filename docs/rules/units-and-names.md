@@ -14,7 +14,7 @@ analyser: done
 
 transpiler: done
 
-- One module's headers, unit and test artifacts use role-prefixed stems that preserve case distinctions on a case-insensitive filesystem.
+- A module shares headers across its files. Part and chunk suffixes distinguish translation units without changing declaration or test identity. Role-prefixed stems preserve case distinctions on a case-insensitive filesystem.
 
 ## UNIT-2
 

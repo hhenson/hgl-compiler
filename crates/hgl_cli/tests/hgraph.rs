@@ -444,10 +444,7 @@ fn emit_writes_a_unit_a_header_and_an_entry() {
         &[],
     );
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(
-        text(&output.stdout),
-        format!("wrote 6 files for hgraph to {}\n", argument(&out))
-    );
+    assert_eq!(text(&output.stdout), common::emit_summary(&out));
     for file in [
         "modules/type-core.h",
         "modules/mod-core.h",
@@ -509,10 +506,7 @@ fn emit_writes_a_nullable_recursive_struct_indirectly() {
         &[],
     );
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(
-        text(&output.stdout),
-        format!("wrote 7 files for hgraph to {}\n", argument(&out))
-    );
+    assert_eq!(text(&output.stdout), common::emit_summary(&out));
     let types = text(&std::fs::read(out.join("modules/type-demo-recursive.h")).unwrap());
     assert!(
         types.contains("::hglrt::recursive<::hgl::demo_hgl::recursive_hgl::m_::Link_hgl>"),
@@ -2685,9 +2679,15 @@ eval present(values: [via(7)])
             .to_owned()
     };
     let production = argument(&root.join("production"));
-    let production_units = serde_json::json!(["core", "p21.a", "p21.app"]);
     let built = build(&production, &[]);
-    assert_eq!(built["units"], production_units);
+    let production_units = built["units"].as_array().unwrap();
+    // UNIT-1: the inventory lists core once for each of its units.
+    let core = production_units
+        .iter()
+        .take_while(|name| *name == "core")
+        .count();
+    assert!(core > 1);
+    assert_eq!(production_units[core..], ["p21.a", "p21.app"]);
     assert_eq!(built["tests"], serde_json::json!([]));
     let production_manifest = manifest(&production);
     assert!(
@@ -2791,7 +2791,7 @@ eval present(values: [via(7)])
     }
 
     let rebuilt = build(&workspace, &[]);
-    assert_eq!(rebuilt["units"], production_units);
+    assert_eq!(rebuilt["units"], built["units"]);
     assert_eq!(rebuilt["tests"], serde_json::json!([]));
     let rebuilt_manifest = manifest(&workspace);
     assert!(

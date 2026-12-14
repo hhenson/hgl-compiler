@@ -26,8 +26,8 @@ use crate::emit::{
 };
 use crate::{
     Application, Executable, File, GENERATED_HEADER, Output, Test, Unit, application_path,
-    entry_path, header_name, header_path, runtime, test_stem, types_header_name, types_header_path,
-    unit_path,
+    entry_path, header_name, header_path, path_stem, runtime, test_stem, types_header_name,
+    types_header_path,
 };
 
 /// What blocks each piece of one module: the first form each needs that
@@ -162,24 +162,25 @@ pub(crate) fn output(
     };
     let mut files = Vec::new();
     let mut units = Vec::new();
-    let mut unit_of = BTreeMap::new();
+    let mut units_of = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
     // For each test of each module, where its statements start in the
-    // module's unit.
+    // unit that holds the test.
     let mut test_lines: Vec<Vec<Vec<(usize, Location)>>> = written
         .iter()
         .map(|module| vec![Vec::new(); module.tests.len()])
         .collect();
     for (index, module) in written.iter().enumerate() {
-        let path = &program.modules[index].path;
+        let declared = &program.modules[index];
+        let path = &declared.path;
         // A type's declaration is in the header alone; each other piece
         // that is clear has its definition in the unit.
-        let defined: Vec<(bool, &Piece)> = module
+        let defined: Vec<(usize, bool, &Piece)> = module
             .declarations
             .iter()
             .zip(&blocks[index].declarations)
             .enumerate()
-            .map(|(of, (piece, blocked))| (test_only(&(index, of, None)), piece, blocked))
+            .map(|(of, (piece, blocked))| (of, test_only(&(index, of, None)), piece, blocked))
             .chain(
                 module
                     .instances
@@ -189,17 +190,17 @@ pub(crate) fn output(
                         let used = (index, *of, Some(suffix.clone()));
                         reached
                             .contains(&used)
-                            .then(|| (test_only(&used), piece, blocked))
+                            .then(|| (*of, test_only(&used), piece, blocked))
                     }),
             )
-            .filter(|(test_only, piece, blocked)| {
+            .filter(|(_, test_only, piece, blocked)| {
                 (include_tests || !test_only)
                     && blocked.is_none()
                     && !(piece.text.is_empty()
                         && piece.declaration.is_empty()
                         && piece.layout.is_none())
             })
-            .map(|(test_only, piece, _)| (test_only, piece))
+            .map(|(of, test_only, piece, _)| (declared.declarations[of].file, test_only, piece))
             .collect();
         let tests: Vec<(usize, &Piece)> = module
             .tests
@@ -219,7 +220,7 @@ pub(crate) fn output(
         // header includes; its other declarations are in its header.
         let (typed, functions): (Vec<&Piece>, Vec<&Piece>) = defined
             .iter()
-            .map(|(_, piece)| *piece)
+            .map(|(_, _, piece)| *piece)
             .partition(|piece| piece.is_type);
         // The modules whose enums and structs its declarations name: its
         // header includes their types headers, and no other module's
@@ -239,9 +240,10 @@ pub(crate) fn output(
         );
         if !typed.is_empty() {
             header.push_str(&format!("#include \"{}\"\n", types_header_name(path)));
+            let types = types_header_path(path);
             files.push(File {
-                path: types_header_path(path),
-                text: types_header(program, index, &typed),
+                text: restored(types_header(program, index, &typed), &types),
+                path: types,
             });
         }
         for &module in &named {
@@ -250,44 +252,58 @@ pub(crate) fn output(
                 types_header_name(&program.modules[module].path)
             ));
         }
-        let declared = module_namespace(path);
-        header.push_str(&declarations(declared.trim_start_matches("::"), &functions));
-        let header = File {
-            path: header_path(path),
-            text: header,
-        };
-        let module_header = header.path.clone();
-        files.push(header);
+        let namespace = module_namespace(path);
+        header.push_str(&declarations(
+            namespace.trim_start_matches("::"),
+            &functions,
+        ));
+        let module_header = header_path(path);
+        files.push(File {
+            text: restored(header, &module_header),
+            path: module_header.clone(),
+        });
 
-        let mut production = Vec::new();
-        let mut testing = Vec::new();
-        for (test_only, piece) in defined {
-            if test_only {
-                testing.push(piece);
-            } else {
-                production.push(piece);
+        // UNIT-1, GEN-2: a definition, including a generic instance,
+        // belongs to its declaration's file. Keep the TST-2 views
+        // separate and in the analyser's file order within each view.
+        let mut by_file = BTreeMap::<(bool, usize), UnitPieces>::new();
+        // Keep the includes and namespace of a single-file module
+        // byte-for-byte, but never count headers as pieces to split.
+        let mut header_only = BTreeMap::<bool, Vec<&Piece>>::new();
+        for (file, test_only, piece) in defined {
+            if piece.text.is_empty() {
+                if declared.files.len() == 1 {
+                    header_only.entry(test_only).or_default().push(piece);
+                }
+                continue;
             }
+            by_file
+                .entry((test_only, file))
+                .or_default()
+                .definitions
+                .push(piece);
         }
-        let production = UnitPieces {
-            definitions: &production,
-            tests: if split_tests { &[] } else { &tests },
-            application,
-        };
-        let testing = UnitPieces {
-            definitions: &testing,
-            tests: if split_tests { &tests } else { &[] },
-            application: None,
-        };
-        for (tests_only, content) in [(false, production), (true, testing)] {
+        for (test, piece) in tests {
+            let file = declared.tests[test].file;
+            by_file
+                .entry((split_tests, file))
+                .or_default()
+                .tests
+                .push((test, piece));
+        }
+        if let Some(piece) = application {
+            // UNIT-14: an application has exactly one file.
+            by_file.entry((false, 0)).or_default().application = Some(piece);
+        }
+        for ((tests_only, file), content) in by_file {
             let owner = UnitOwner {
                 module: index,
                 tests_only,
             };
-            if content.pieces().next().is_none() {
-                continue;
-            }
+            let headers = header_only.remove(&tests_only).unwrap_or_default();
             let calls: BTreeSet<_> = content
                 .pieces()
+                .chain(headers.iter().copied())
                 .flat_map(|piece| {
                     piece
                         .reach
@@ -309,24 +325,42 @@ pub(crate) fn output(
                 .map(|used| used.module)
                 .filter(|&used| used != index)
                 .collect();
-            dependencies.insert(owner, calls);
-            let source = if tests_only {
-                format!("modules/{}.cpp", crate::path_stem("test-mod-", path))
-            } else {
-                unit_path(path)
+            dependencies
+                .entry(owner)
+                .or_insert_with(BTreeSet::new)
+                .extend(calls);
+            let prefix = if tests_only { "test-mod-" } else { "mod-" };
+            let mut stem = path_stem(prefix, path);
+            // A dot never occurs in a module stem. Keep the old name
+            // even for a single file with a part name (UNIT-1).
+            if declared.files.len() > 1
+                && let Some(part) = &declared.files[file].part
+            {
+                stem.push_str(&path_stem(".part-", part));
+            }
+            let render = |chunk: &UnitPieces<'_>| {
+                unit_text(
+                    program,
+                    index,
+                    chunk,
+                    &headers,
+                    &included,
+                    &mut test_lines[index],
+                )
             };
-            let text = unit_text(program, index, &content, &included, &mut test_lines[index]);
-            unit_of.insert(owner, units.len());
-            files.push(File {
-                path: source.clone(),
-                text,
-            });
-            units.push(Unit {
-                module: path.clone(),
-                test_only: tests_only,
-                source,
-                header: module_header.clone(),
-            });
+            for file in content.files(&stem, render) {
+                units_of
+                    .entry(owner)
+                    .or_insert_with(Vec::new)
+                    .push(units.len());
+                units.push(Unit {
+                    module: path.clone(),
+                    test_only: tests_only,
+                    source: file.path.clone(),
+                    header: module_header.clone(),
+                });
+                files.push(file);
+            }
         }
     }
 
@@ -372,7 +406,7 @@ pub(crate) fn output(
                 tests_only: split_tests,
             },
         ];
-        let links = link_units(roots.to_vec(), &dependencies, &unit_of);
+        let links = link_units(roots.to_vec(), &dependencies, &units_of);
         let source = entry_path(&declared.path);
         files.push(File {
             path: source.clone(),
@@ -415,7 +449,7 @@ pub(crate) fn output(
                     tests_only: false,
                 }],
                 &dependencies,
-                &unit_of,
+                &units_of,
             );
         }
         applications.push(application);
@@ -454,9 +488,6 @@ pub(crate) fn output(
         }
     }
 
-    for file in &mut files {
-        file.text = restored(&file.text, &file.path);
-    }
     let output = Output {
         files,
         units,
@@ -467,7 +498,11 @@ pub(crate) fn output(
     (output, blocking)
 }
 
-/// The C++ object that owns definitions for one module and view.
+/// Bound translation units to keep individual C++ compiles small.
+/// One indivisible piece can exceed the bound.
+const UNIT_BYTES: usize = 128 * 1024;
+
+/// All objects of one module and view are linked together.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct UnitOwner {
     module: usize,
@@ -475,13 +510,56 @@ struct UnitOwner {
 }
 
 /// Each kind of piece written into one translation unit.
+#[derive(Default)]
 struct UnitPieces<'a> {
-    definitions: &'a [&'a Piece],
-    tests: &'a [(usize, &'a Piece)],
+    definitions: Vec<&'a Piece>,
+    tests: Vec<(usize, &'a Piece)>,
     application: Option<&'a Piece>,
 }
 
 impl<'a> UnitPieces<'a> {
+    /// Measure the complete file, including its own #line restores.
+    /// Render each half anew for local test lines. The stack visits
+    /// the left half first so file numbers follow the piece order.
+    fn files(self, stem: &str, mut render: impl FnMut(&Self) -> String) -> Vec<File> {
+        let mut files = Vec::new();
+        let mut pending = vec![self];
+        while let Some(mut chunk) = pending.pop() {
+            let path = if files.is_empty() {
+                format!("modules/{stem}.cpp")
+            } else {
+                format!("modules/{stem}.{}.cpp", files.len() + 1)
+            };
+            let text = restored(render(&chunk), &path);
+            if text.len() > UNIT_BYTES
+                && let Some(rest) = chunk.bisect()
+            {
+                pending.push(rest);
+                pending.push(chunk);
+            } else {
+                files.push(File { path, text });
+            }
+        }
+        files
+    }
+
+    /// Leave the first half here and return the second, preserving
+    /// definition, test and run statement order. A single piece stays whole.
+    fn bisect(&mut self) -> Option<Self> {
+        let count =
+            self.definitions.len() + self.tests.len() + usize::from(self.application.is_some());
+        if count < 2 {
+            return None;
+        }
+        let middle = count / 2;
+        let definitions = middle.min(self.definitions.len());
+        Some(Self {
+            definitions: self.definitions.split_off(definitions),
+            tests: self.tests.split_off(middle - definitions),
+            application: self.application.take(),
+        })
+    }
+
     fn pieces(&self) -> impl Iterator<Item = &'a Piece> + '_ {
         self.definitions
             .iter()
@@ -510,7 +588,7 @@ fn follow_uses<'a>(
 fn link_units(
     mut pending: Vec<UnitOwner>,
     dependencies: &BTreeMap<UnitOwner, BTreeSet<UnitOwner>>,
-    unit_of: &BTreeMap<UnitOwner, usize>,
+    units_of: &BTreeMap<UnitOwner, Vec<usize>>,
 ) -> Vec<usize> {
     let mut reached = BTreeSet::new();
     while let Some(unit) = pending.pop() {
@@ -522,7 +600,9 @@ fn link_units(
     }
     reached
         .iter()
-        .filter_map(|unit| unit_of.get(unit).copied())
+        .filter_map(|unit| units_of.get(unit))
+        .flatten()
+        .copied()
         .collect()
 }
 
@@ -532,12 +612,17 @@ fn unit_text(
     program: &Program,
     index: usize,
     content: &UnitPieces<'_>,
+    headers: &[&Piece],
     included: &BTreeSet<usize>,
     test_lines: &mut [Vec<(usize, Location)>],
 ) -> String {
     let path = &program.modules[index].path;
     let mut unit = format!("{GENERATED_HEADER}\n#include \"{}\"\n", header_name(path));
-    if content.pieces().any(|piece| piece.formatting) {
+    if content
+        .pieces()
+        .chain(headers.iter().copied())
+        .any(|piece| piece.formatting)
+    {
         unit.push_str("#include <hglrt/formatting.h>\n");
     }
     for &used in included {
@@ -546,16 +631,14 @@ fn unit_text(
             header_name(&program.modules[used].path)
         ));
     }
-    if !content.definitions.is_empty() {
+    if !content.definitions.is_empty() || !headers.is_empty() {
         let namespace = module_namespace(path);
         let declared = namespace.trim_start_matches("::");
         unit.push_str(&format!("\nnamespace {declared}\n{{\n"));
-        for piece in content.definitions {
-            if !piece.text.is_empty() {
-                unit.push('\n');
-                unit.push_str(&piece.text);
-                restore_after(&mut unit, &piece.text);
-            }
+        for piece in &content.definitions {
+            unit.push('\n');
+            unit.push_str(&piece.text);
+            restore_after(&mut unit, &piece.text);
         }
         unit.push_str(&format!("\n}}  // namespace {declared}\n"));
     }
@@ -563,15 +646,16 @@ fn unit_text(
         let namespace = test_namespace(path);
         let declared = namespace.trim_start_matches("::");
         unit.push_str(&format!("\nnamespace {declared}\n{{\n"));
-        for (test, piece) in content.tests {
+        let mut first = unit.matches('\n').count() + 2;
+        for (test, piece) in &content.tests {
             unit.push('\n');
-            let first = unit.matches('\n').count() + 1;
             test_lines[*test] = piece
                 .statements
                 .iter()
                 .map(|(line, at)| (first + line, *at))
                 .collect();
             unit.push_str(&piece.text);
+            first += piece.text.matches('\n').count() + 1;
         }
         unit.push_str(&format!("\n}}  // namespace {declared}\n"));
     }
@@ -791,9 +875,9 @@ fn application_entry(program: &Program, index: usize) -> String {
 /// directive that numbers the line after it as the file's own: a test's
 /// statements are told to the test host by their lines in the file, and a
 /// failure elsewhere names them.
-fn restored(text: &str, path: &str) -> String {
+fn restored(text: String, path: &str) -> String {
     if !text.contains(RESTORE) {
-        return text.to_string();
+        return text;
     }
     let mut out = String::with_capacity(text.len());
     for (number, line) in text.split_inclusive('\n').enumerate() {
