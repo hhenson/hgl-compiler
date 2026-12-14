@@ -341,6 +341,66 @@ fn the_site_index_answers_as_node_at_for_equal_spans_and_misses() {
     assert_eq!(body.sites.at(Location::new(file, Span::new(23, 25))), None);
 }
 
+/// TST-13, SDOC-9: restoring one item must produce the complete diagnostics
+/// of a fresh analysis, including examples attached to that declaration.
+#[test]
+fn rejection_checks_restore_only_the_requested_item() {
+    let mut sources = SourceMap::new();
+    let mut file = parsed(
+        &mut sources,
+        "reject.hgl",
+        concat!(
+            "module cases\n",
+            "use missing::{thing}\n",
+            "/**\nAn example.\n\nExamples:\n    ```hgl\n    assert 1\n    ```\n*/\n",
+            "export const fn documented() -> bool => 1\n",
+            "test {\n    const fn helper() -> i64 => true\n}\n",
+            "test bad { assert true }\ntest bad { assert false }\n",
+        ),
+    );
+    let built = build(std::slice::from_ref(&file));
+    let header = &built.store.files[0];
+    file.omit.push(header.origin(header.imports[0].at).span);
+    for owner in &built.store.owners {
+        if matches!(
+            owner.declaration.role,
+            OwnerRole::Function | OwnerRole::Test
+        ) {
+            file.omit.push(owner.span());
+        }
+    }
+    assert_eq!(file.omit.len(), 5);
+    file.omit.remove(3); // TST-1: the first test survives, the second duplicates it.
+    let mut surviving = Diagnostics::new();
+    let (_, checks) = crate::analyse_for_rejections(std::slice::from_ref(&file), &mut surviving);
+    assert!(!surviving.has_errors(), "{surviving:?}");
+    for index in [2, 1, 3, 0, 2] {
+        let mut fresh = file.clone();
+        let span = fresh.omit.remove(index);
+        let mut expected = Diagnostics::new();
+        let program = crate::analyse(&[fresh], &mut expected);
+        assert!(expected.has_errors(), "item {index}");
+        if index == 1 {
+            assert!(
+                program.modules[0]
+                    .tests
+                    .iter()
+                    .any(|test| test.documentation_example)
+            );
+            // TST-4: the fence itself must reject the non-bool assertion.
+            let fence = file.examples[0].test.span();
+            assert!(expected.as_slice().iter().any(|d| {
+                d.code.as_str() == codes::TYPE_MISMATCH
+                    && fence.start <= d.primary.span.start
+                    && d.primary.span.end <= fence.end
+            }));
+        }
+        let mut actual = Diagnostics::new();
+        checks.check(Location::new(file.file, span), &mut actual);
+        assert_eq!(actual.as_slice(), expected.as_slice(), "item {index}");
+    }
+}
+
 #[test]
 fn a_test_indexes_its_helpers_as_node_at_scans_them() {
     // TST-1: a helper is an owner of its own, written inside the test.
