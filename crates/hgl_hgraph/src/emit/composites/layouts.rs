@@ -410,6 +410,7 @@ fn constant_argument(
         ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => {
             type_tag(value, queries)
         }
+        ConstantValue::Str(_) | ConstantValue::Duration(_) => value_tag(value),
         ConstantValue::Parameter { name, .. } if queries.is_some() => {
             Some(names::template_parameter(name))
         }
@@ -443,6 +444,22 @@ fn type_tag(value: &ConstantValue, queries: Option<&[ConstantValue]>) -> Option<
         .iter()
         .position(|query| query.same(value) == Some(true))?;
     Some(query_parameter(index))
+}
+
+/// TYPE-3, TYPE-18, FMT-5: a `str` or `duration` argument has no C++
+/// template parameter type of its own, so it is carried as the same
+/// structural tag a `Type` is: its identity, `ConstantValue::key`, which
+/// tells one value from another, and the text FMT-5 writes in a type's
+/// text, `Two<"x, y", "z">` and `Timed<5m>`.
+fn value_tag(value: &ConstantValue) -> Option<String> {
+    let identity = value.key()?;
+    let spelling = value.canonical_spelling()?;
+    Some(format!(
+        "::{}::type_tag{{{}, {}}}",
+        runtime::NAMESPACE,
+        names::string(&identity),
+        names::string(&spelling)
+    ))
 }
 
 fn query_parameter(index: usize) -> String {
@@ -699,8 +716,13 @@ fn template_head(
             GenericKind::Plain | GenericKind::Type => format!("class {name}"),
             // A value written with no type is a size, or has its kind once
             // resolved (GEN-13): the template takes it as it comes. A `Type`
-            // parameter receives a structural `hglrt::type_tag<N>` (TYPE-18).
-            GenericKind::Value(Type::Unknown | Type::TypeValue) => format!("auto {name}"),
+            // parameter receives a structural `hglrt::type_tag<N>` (TYPE-18),
+            // as a `str` or a `duration` one does (`value_tag`).
+            GenericKind::Value(
+                Type::Unknown
+                | Type::TypeValue
+                | Type::Scalar(hgl_analyser::Scalar::Str | hgl_analyser::Scalar::Duration),
+            ) => format!("auto {name}"),
             GenericKind::Value(
                 ty @ Type::Scalar(
                     hgl_analyser::Scalar::I64

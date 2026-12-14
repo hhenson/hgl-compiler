@@ -1226,7 +1226,7 @@ analyser: partial
 
 transpiler: partial
 
-- A Type value converts to its canonical diagnostic spelling, including fixed collection sizes, generic arguments and nullable suffixes (TYPE-18). Generic-type diagnostics share that one spelling: a constant argument is written by its canonical value, `W<300000000us>` for `W<5m>` and `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, with the source text where no value is known (#909).
+- A Type value converts to its canonical diagnostic spelling, including fixed collection sizes, generic arguments and nullable suffixes (TYPE-18). Generic-type diagnostics share that one spelling: a constant argument is written by its canonical value, `W<5m>` for `W<300s>` (a duration as FMT-5 writes it, in its largest units: `1h30m`, `1s500ms`, `-250ms`, `0s`) and `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, with the source text where no value is known (#909).
 - Enum arguments display their declared enum name, independently of their qualified identity key.
 - Value defaults are written in Core's scalar forms. Ordinary Core HGL candidates assemble growing lists, fixed lists, sets, dictionaries and tuples in traversal order, select each member's conversion, quote and escape strings and render absent members as `null`. Tuple text preserves the singleton comma (EXPR-8).
 - The empty tuple's text is `()`, from Core's zero-member candidate (hgl_core#235).

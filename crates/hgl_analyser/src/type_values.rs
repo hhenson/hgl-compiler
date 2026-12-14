@@ -559,6 +559,7 @@ impl Program {
 fn value_spelling(value: &ConstantValue) -> Option<String> {
     Some(match value {
         ConstantValue::Type(ty) => ty.canonical_spelling(),
+        ConstantValue::Duration(microseconds) => duration_spelling(*microseconds),
         ConstantValue::Member(member) => match &member.of {
             Some(crate::EnumOf { written, .. }) => format!(
                 "{}.{}",
@@ -583,10 +584,48 @@ fn value_spelling(value: &ConstantValue) -> Option<String> {
     })
 }
 
+impl ConstantValue {
+    /// The constant as a type's text writes it (TYPE-18, FMT-5): a
+    /// `duration` in its largest units, a `str` as a literal. `None` for
+    /// one not valued, as [`ConstantValue::key`].
+    pub fn canonical_spelling(&self) -> Option<String> {
+        value_spelling(self)
+    }
+}
+
+/// A duration as FMT-5 writes it with no specifier: its literal, in its
+/// largest units, a whole number of each unit that is not zero (`1h30m`,
+/// `1s500ms`), `0s` for none, and a `-` before one below zero.
+fn duration_spelling(microseconds: i64) -> String {
+    /// Microseconds in each unit, largest first (LEX-13).
+    const UNITS: [(u64, &str); 6] = [
+        (86_400_000_000, "d"),
+        (3_600_000_000, "h"),
+        (60_000_000, "m"),
+        (1_000_000, "s"),
+        (1_000, "ms"),
+        (1, "us"),
+    ];
+    if microseconds == 0 {
+        return "0s".to_string();
+    }
+    // `unsigned_abs` keeps the least `i64` in range.
+    let mut rest = microseconds.unsigned_abs();
+    let mut text = if microseconds < 0 { "-" } else { "" }.to_string();
+    for (size, unit) in UNITS {
+        let count = rest / size;
+        rest %= size;
+        if count > 0 {
+            text.push_str(&format!("{count}{unit}"));
+        }
+    }
+    text
+}
+
 /// A constant's canonical spelling inside a type's text (TYPE-18,
 /// FMT-5): the value it comes to, written by `ConstantValue::key`
-/// ([`value_spelling`]), and the expression as written where no value
-/// is known. Type values and generic-type diagnostics share this one
+/// ([`value_spelling`]) with a duration as FMT-5 writes it, and the
+/// expression as written where no value is known. Type values and generic-type diagnostics share this one
 /// path, so a diagnostic writes the same constant text a `Type`'s
 /// conversion does.
 pub(crate) fn constant_spelling(constant: &Constant) -> String {
