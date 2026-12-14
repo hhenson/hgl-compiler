@@ -356,3 +356,26 @@ fn a_mistyped_exclusion_reports_only_the_mismatch() {
         checked.report
     );
 }
+
+/// FN-8d with GEN-8, ERR-9: the same call through an operator callback
+/// selects no implementation by the pack's arguments while its exclusion is
+/// unknown, so only the mismatch is reported.
+#[test]
+fn a_mistyped_exclusion_selects_no_operator_implementation() {
+    let checked = module(concat!(
+        "operator blast(face: str, depth: i64) -> i64\n",
+        "impl const fn blast(face: str, depth: i64) -> i64 => depth\n",
+        "const fn depth_of<R, ...Ps, ...As, const hold: str>(\n",
+        "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
+        ") -> i64 => args[\"depth\"]\n",
+        "const fn mistyped() -> i64 {\n",
+        "    return depth_of{hold: 1}(blast, depth: 9)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:27 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+}

@@ -550,6 +550,11 @@ impl Typer<'_> {
                 } else {
                     Vec::new()
                 };
+            // FN-8d, ERR-9: while an exclusion is unknown the pack's keys are
+            // not, so what the callback's selection reports is taken back;
+            // the call reports that exclusion alone.
+            let unknown = for_this.is_some_and(|(_, pack)| unknown_exclusion(pack, map));
+            let mark = unknown.then(|| self.mark());
             let mut callback = self.function_argument_with_inputs(
                 &assigned[position].value,
                 &template,
@@ -562,8 +567,11 @@ impl Typer<'_> {
                     law_inputs: &law_inputs,
                 },
             );
+            if let Some(mark) = mark {
+                self.take_back(mark, false);
+            }
             let mut reflected = reflect(&template, &callback);
-            if let Some((slot, declaration)) = for_this {
+            if let Some((slot, _)) = for_this {
                 match bind(program, &template, &callback, &arguments, &excluded) {
                     Ok(bound) => {
                         reflected = bound.reflected;
@@ -584,7 +592,7 @@ impl Typer<'_> {
                     // FN-8d, ERR-9: an exclusion that read as unknown, a
                     // constant of the wrong type, leaves the keys unknown.
                     // The call reports that mismatch, not what follows.
-                    Err(_) if unknown_exclusion(declaration, map) => {}
+                    Err(_) if unknown => {}
                     Err(fault) => {
                         rejected = true;
                         let sites: Vec<_> = supplied
