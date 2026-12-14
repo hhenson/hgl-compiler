@@ -303,7 +303,7 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/phases.rs", 2),
     ("src/read/applications.rs", 1),
     ("src/read/declarations.rs", 4),
-    ("src/read/packs.rs", 3),
+    ("src/read/packs.rs", 2),
     ("src/read/scan.rs", 2),
     ("src/resolve.rs", 6),
     ("src/signatures.rs", 4),

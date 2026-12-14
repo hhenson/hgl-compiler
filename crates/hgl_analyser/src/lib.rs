@@ -677,6 +677,9 @@ pub mod codes {
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
+        /// Only a declared pack name can be expanded until #1349 (GEN-10).
+        pub const PACK_PATTERN: &str = "pack.pattern";
+
         /// A struct inherits one field from two parents with different
         /// defaults and writes no override (UNIT-9). UNIT-16, proposed,
         /// names the code and the child struct's name (#1642).
@@ -686,9 +689,10 @@ pub mod codes {
         pub const CHOICE_LIMIT: &str = "generic.choice_limit";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 4] = [
+        pub const ALL: [&str; 5] = [
             LOOP_CARRIED,
             SCHEMAS_FORM,
+            PACK_PATTERN,
             FIELD_DEFAULT_CONFLICT,
             CHOICE_LIMIT,
         ];

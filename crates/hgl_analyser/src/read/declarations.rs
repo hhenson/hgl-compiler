@@ -875,7 +875,7 @@ impl Reader<'_> {
 
     /// The generic parameters named by uses inside the node `used` was
     /// made at.
-    fn named_generics(&self, used: Use) -> impl Iterator<Item = Location> + '_ {
+    pub(super) fn named_generics(&self, used: Use) -> impl Iterator<Item = Location> + '_ {
         walk::references(self.body(), used).filter_map(move |reference| {
             match self.binding(reference) {
                 Some(Binding::Local {

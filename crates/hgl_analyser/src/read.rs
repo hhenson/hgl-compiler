@@ -690,6 +690,13 @@ enum Holds {
     Other,
 }
 
+/// GEN-10: an expansion is written on a generic input, but its type
+/// belongs directly to the enclosing tuple or application. Other
+/// wrappers, such as a function parameter, supply their own context.
+fn direct_input(input: &crate::body::terms::Input) -> bool {
+    input.at == input.value.at || input.role == crate::body::terms::Role::Generic
+}
+
 /// What holds a written node, as the parser's tree had it.
 #[derive(Debug, Clone, Copy)]
 enum Around<'b> {
@@ -825,7 +832,7 @@ impl<'a> Reader<'a> {
             },
             Around::Input { parent, input } => {
                 use crate::body::terms::{Operand, Role};
-                if input.at != input.value.at {
+                if !direct_input(input) {
                     // An input with a node of its own: a function type's
                     // `-> T` holds its result; the others (an argument, a
                     // parameter) hold no rule's operand.
@@ -905,7 +912,7 @@ impl<'a> Reader<'a> {
     /// is, the relation it is compared in.
     fn parent_use(&self, used: Use) -> Option<Use> {
         match self.around(used) {
-            Around::Input { parent, input } if input.at == input.value.at => Some(parent),
+            Around::Input { parent, input } if direct_input(input) => Some(parent),
             Around::Edge { parent, .. } => Some(parent),
             _ => None,
         }

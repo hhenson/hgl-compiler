@@ -55,48 +55,8 @@ const UNPARSED: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "struct Pair<A, B> { fields: tuple<A, B> }",
-        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "struct Pair<A, B> {",
-        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
         "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "const fn echo<...Ts>(value: tuple<...Ts>) -> tuple<...Ts> => value",
-        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "module examples.categories",
-        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "module examples.tuple_specificity",
-        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "const fn pick<const K: i64>(v: i64) -> str {",
-        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "module examples.pack_expansion",
-        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "module examples.pack_patterns",
-        "GEN-10, GEN-29: `tuple<...Ts>` (#1336)",
     ),
 ];
 
