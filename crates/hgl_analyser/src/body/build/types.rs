@@ -188,23 +188,39 @@ impl Lower<'_> {
             .filter(|token| token.kind() == SyntaxKind::Comma)
             .map(|token| token.span().end)
             .collect();
-        // The slots the grammar requires, and an optional one the
-        // writer began with its comma.
-        let total = slots.required.max((commas.len() + 1).min(slots.admitted));
-        let mut filled: Vec<Option<SyntaxNode>> = vec![None; total];
+        // An operand's slot is the number of commas written before it, but
+        // not before the slot after the last operand: with the comma
+        // missing (`rolling_window<f64 5s, 0s>`) the parser reads the next
+        // operand as the next slot's, and so does the builder.
+        let mut placed: Vec<(usize, SyntaxNode)> = Vec::new();
         let mut strays = Vec::new();
+        let mut last: Option<usize> = None;
         for kid in node.children() {
-            // A slot is the number of commas written before its operand.
-            let slot = commas
+            if kid.kind() == SyntaxKind::Error {
+                strays.push(kid);
+                continue;
+            }
+            let written = commas
                 .iter()
                 .filter(|end| **end <= kid.span().start)
-                .count()
-                .min(total - 1);
-            if kid.kind() == SyntaxKind::Error || filled[slot].is_some() {
+                .count();
+            let slot = last.map_or(written, |last| written.max(last + 1));
+            if slot >= slots.admitted {
                 strays.push(kid);
             } else {
-                filled[slot] = Some(kid);
+                last = Some(slot);
+                placed.push((slot, kid));
             }
+        }
+        // The slots the grammar requires, an optional one the writer began
+        // with its comma, and any an operand was placed in.
+        let total = slots
+            .required
+            .max((commas.len() + 1).min(slots.admitted))
+            .max(last.map_or(0, |last| last + 1));
+        let mut filled: Vec<Option<SyntaxNode>> = vec![None; total];
+        for (slot, kid) in placed {
+            filled[slot] = Some(kid);
         }
         let mut inputs = Vec::new();
         let mut written_end = open;

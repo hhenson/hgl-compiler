@@ -685,11 +685,19 @@ impl Reader<'_> {
         let value = self.inner(used, Position::value("a window's value", "TYPE-11"));
         // A missing maximum leaves the minimum in its own slot.
         let mut sizes = self.size_slots(used).into_iter();
-        let Some(Some(maximum_node)) = sizes.next() else {
-            // The parser has reported the missing size.
+        let maximum_node = sizes.next().flatten();
+        let minimum_node = sizes.next().flatten();
+        let Some(maximum_node) = maximum_node else {
+            // The parser has reported the missing maximum. A written
+            // minimum is still a size of its own: its kind is judged, and
+            // only the bounds that need a maximum are left.
+            if let Some(minimum_node) = minimum_node {
+                let read = self.typed_constant(minimum_node, None);
+                self.size_kind(minimum_node, &read);
+                self.note_values_in(minimum_node);
+            }
             return Type::Unknown;
         };
-        let minimum_node = sizes.next().flatten();
         // A size is a tick count or a duration: either is read as it is.
         let maximum_read = self.typed_constant(maximum_node, None);
         let minimum_read = minimum_node.map(|node| self.typed_constant(node, None));

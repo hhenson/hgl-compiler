@@ -157,6 +157,24 @@ fn a_missing_window_maximum_does_not_make_the_minimum_the_maximum() {
     let broken = check_broken(&[("m.hgl", "module m\nfn f(w: rolling_window<f64, , 0s>) {}\n")]);
     assert_eq!(broken.front_end_errors, 1, "{}", broken.report);
     assert_eq!(broken.summary(), NONE, "{}", broken.report);
+    // The first comma missing: the minimum is still the minimum.
+    let unseparated = check_broken(&[(
+        "m.hgl",
+        "module m\nfn f(w: rolling_window<f64 5s, 0s>) {}\n",
+    )]);
+    assert_eq!(unseparated.front_end_errors, 1, "{}", unseparated.report);
+    assert_eq!(unseparated.summary(), NONE, "{}", unseparated.report);
+    // A surviving minimum is judged by itself.
+    let bad = check_broken(&[(
+        "m.hgl",
+        "module m\nfn f(w: rolling_window<f64, , \"bad\">) {}\n",
+    )]);
+    assert_eq!(
+        bad.summary(),
+        ["m.hgl:2:31 type/rolling_window.size_kind TYPE-11"],
+        "{}",
+        bad.report
+    );
     let accepted = check(&[(
         "m.hgl",
         "module m\nfn f(w: rolling_window<f64, 5s, 0s>) {}\n",

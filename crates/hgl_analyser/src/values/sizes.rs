@@ -242,11 +242,11 @@ impl Typer<'_> {
     /// between maximum and minimum (TYPE-11).
     fn check_window_size_expressions(&mut self, node: Written<'_>, in_header: bool) {
         let mut sizes = node.extent_slots().into_iter();
-        let Some(Some(max_node)) = sizes.next() else {
-            return;
-        };
+        // A missing maximum leaves a written minimum to be judged by itself.
+        let max_node = sizes.next().flatten();
         let min_node = sizes.next().flatten();
-        let max_resolved = self.resolve_size_expression(max_node, None, in_header);
+        let max_resolved =
+            max_node.and_then(|max| self.resolve_size_expression(max, None, in_header));
         let min_resolved =
             min_node.and_then(|min| self.resolve_size_expression(min, None, in_header));
 
@@ -280,7 +280,7 @@ impl Typer<'_> {
             })
         };
 
-        let max_kind = check_kind(self, max_node, max_resolved.as_ref());
+        let max_kind = max_node.and_then(|max| check_kind(self, max, max_resolved.as_ref()));
         let Some(min_node) = min_node else {
             return;
         };
@@ -296,6 +296,7 @@ impl Typer<'_> {
             Some(ResolvedSize::Evaluated(_) | ResolvedSize::Connection(_))
         );
         if newly_resolved
+            && let Some(max_node) = max_node
             && let (Some(max_kind), Some(min_kind)) = (max_kind, min_kind)
             && matches!(
                 (max_kind, min_kind),

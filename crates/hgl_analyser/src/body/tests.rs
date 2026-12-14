@@ -594,14 +594,26 @@ fn a_stray_child_fills_no_type_slot() {
             .collect();
         forms
     };
-    // No comma: the second type is no value; the value slot is missing.
+    // No comma: the parser reads the second type as the value, so do we.
     let forms = edges(
         "module m\nconst fn f(x: dict<str i64>) -> i64 => 0\n",
         |kind| kind == TypeConstructor::Dict,
     );
     assert_eq!(forms.len(), 2);
-    assert_ne!(forms[0], WrittenForm::Missing);
-    assert_eq!(forms[1], WrittenForm::Missing);
+    assert!(forms.iter().all(|form| *form != WrittenForm::Missing));
+    // A second operand where no slot is left fills none.
+    let forms = edges(
+        "module m\nconst fn f(x: set<i64 f64>) -> i64 => 0\n",
+        |kind| kind == TypeConstructor::Set,
+    );
+    assert_eq!(forms.len(), 1);
+    // A missing first comma keeps the minimum in its own slot.
+    let forms = edges(
+        "module m\nconst fn f(x: rolling_window<f64 5s, 0s>) -> i64 => 0\n",
+        |kind| kind == TypeConstructor::RollingWindow,
+    );
+    assert_eq!(forms.len(), 3);
+    assert!(forms.iter().all(|form| *form != WrittenForm::Missing));
     // The stray `42` fills no slot: the type slot is missing.
     let forms = edges(
         "module m\nconst fn f(x: strip_null(42)) -> i64 => 0\n",
