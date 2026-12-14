@@ -35,6 +35,8 @@ fn workspace_crates_fit_within_limit() -> Result<()> {
 fn file_at_limit_passes_and_over_limit_fails() -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let root = scratch.path();
+    // A workspace root pins the classification to the scratch tree.
+    make_workspace(root)?;
     fs::create_dir_all(root.join("pkg/src"))?;
     fs::write(root.join("pkg/src/at_limit.rs"), "line\n".repeat(5))?;
     fs::write(root.join("pkg/src/over_limit.rs"), "line\n".repeat(6))?;
@@ -62,6 +64,8 @@ fn file_at_limit_passes_and_over_limit_fails() -> Result<()> {
 fn test_files_have_their_own_limit() -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let root = scratch.path();
+    // A workspace root pins the classification to the scratch tree.
+    make_workspace(root)?;
     fs::create_dir_all(root.join("pkg/tests/nested"))?;
     fs::create_dir_all(root.join("pkg/src/emit"))?;
     fs::write(root.join("pkg/tests/long.rs"), "line\n".repeat(8))?;
@@ -90,9 +94,17 @@ fn test_files_have_their_own_limit() -> Result<()> {
     Ok(())
 }
 
+/// Write a `Cargo.toml` with a `[workspace]` table in `dir`, making it a workspace root.
+fn make_workspace(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join("Cargo.toml"), "[workspace]\nmembers = []\n")?;
+    Ok(())
+}
+
 #[test]
 fn a_scan_root_inside_a_tests_directory_still_classifies_its_files_as_tests() -> Result<()> {
     let scratch = tempfile::tempdir()?;
+    make_workspace(scratch.path())?;
     let root = scratch.path().join("crates/hgl_cli/tests");
     fs::create_dir_all(&root)?;
     fs::write(root.join("hgraph.rs"), "line\n".repeat(8))?;
@@ -116,9 +128,54 @@ fn a_scan_root_inside_a_tests_directory_still_classifies_its_files_as_tests() ->
 }
 
 #[test]
+fn narrowing_the_scan_root_keeps_the_same_classification() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    make_workspace(scratch.path())?;
+    // A `crates` directory nested under a `tests` directory: the last `crates`
+    // component must not hide the enclosing `tests`.
+    let fixture = scratch.path().join("crates/hgl_cli/tests/crates/fixture");
+    fs::create_dir_all(&fixture)?;
+    fs::write(fixture.join("probe.rs"), "line\n".repeat(8))?;
+    let limits = Limits {
+        source: 5,
+        test: 100,
+    };
+
+    assert!(
+        scan(&scratch.path().join("crates"), limits)?
+            .violations
+            .is_empty()
+    );
+    assert!(scan(&fixture, limits)?.violations.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_checkout_path_containing_tests_does_not_make_source_a_test() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let checkout = scratch.path().join("crates/tests/hgl-compiler");
+    make_workspace(&checkout)?;
+    fs::create_dir_all(checkout.join("crates/pkg/src"))?;
+    fs::write(checkout.join("crates/pkg/src/lib.rs"), "line\n".repeat(8))?;
+    let limits = Limits {
+        source: 5,
+        test: 100,
+    };
+
+    for root in [checkout.clone(), checkout.join("crates")] {
+        let report = scan(&root, limits)?;
+        assert_eq!(report.violations.len(), 1, "{root:?}");
+        assert_eq!(report.violations[0].kind, Kind::Source);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_subtree_scan_enforces_only_its_caps() -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let root = scratch.path();
+    // A workspace root pins the classification to the scratch tree.
+    make_workspace(root)?;
     fs::create_dir_all(root.join("src"))?;
     fs::write(root.join("src/lib.rs"), "line\n".repeat(3))?;
     // Caps far above the longest file (and no test files at all) are not stale here.
@@ -136,6 +193,8 @@ fn a_subtree_scan_enforces_only_its_caps() -> Result<()> {
 fn limit_over_the_slack_above_the_worst_file_is_loose() -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let root = scratch.path();
+    // A workspace root pins the classification to the scratch tree.
+    make_workspace(root)?;
     fs::create_dir_all(root.join("pkg/src"))?;
     fs::create_dir_all(root.join("pkg/tests"))?;
     fs::write(root.join("pkg/src/lib.rs"), "line\n".repeat(200))?;

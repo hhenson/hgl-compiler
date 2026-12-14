@@ -9,7 +9,7 @@ use crate::Result;
 
 /// Longest non-test Rust source file under `crates/` when the limit was last set
 /// (hgl-compiler#1658). It holds itself down: the workspace test fails when the limit
-/// is more than [`SLACK_LINES`] above the longest file, and names the number to write.
+/// is more than `SLACK_LINES` (100) above the longest file, and names the number to write.
 pub(crate) const MAX_SOURCE_LINES: usize = 7330;
 
 /// Longest Rust test file (a path under a `tests` directory) under `crates/` when the
@@ -119,22 +119,30 @@ impl ScanReport {
     }
 }
 
+/// The path of `root` below its workspace root: the nearest ancestor (or `root` itself)
+/// whose `Cargo.toml` has a `[workspace]` table. Empty when `root` is not inside a
+/// workspace, so a scan of a loose directory classifies by the paths under it alone.
+/// `root` must be canonical.
+fn path_in_workspace(root: &Path) -> PathBuf {
+    for ancestor in root.ancestors() {
+        let manifest = fs::read_to_string(ancestor.join("Cargo.toml")).unwrap_or_default();
+        if manifest.lines().any(|line| line.trim() == "[workspace]") {
+            return root.strip_prefix(ancestor).unwrap_or(root).to_path_buf();
+        }
+    }
+    PathBuf::new()
+}
+
 /// Classify a file as source or test by its workspace path: a file under any `tests`
 /// directory is a test file, and the file's own name does not count (so `emit/tests.rs`
-/// is source). The path is the part of `root` below `crates` (or `root`'s last
-/// component when it has no `crates` part) followed by `relative`, so scanning
-/// `crates/hgl_cli/tests` alone still sees the `tests` directory.
-fn kind_of(root: &Path, relative: &Path) -> Kind {
-    let root: Vec<_> = root.components().collect();
-    let below = match root.iter().rposition(|part| part.as_os_str() == "crates") {
-        Some(crates) => &root[crates + 1..],
-        None => &root[root.len().saturating_sub(1)..],
-    };
-    let inside = relative.parent().unwrap_or(Path::new("")).components();
-    if below
-        .iter()
-        .copied()
-        .chain(inside)
+/// is source). `in_workspace` is the scan root's path below the workspace root, so
+/// narrowing the scan to `crates/hgl_cli/tests` keeps the `tests` directory in view, and
+/// directories above the workspace root (a checkout under `tests/`) do not count.
+fn kind_of(in_workspace: &Path, relative: &Path) -> Kind {
+    let inside = relative.parent().unwrap_or(Path::new(""));
+    if in_workspace
+        .components()
+        .chain(inside.components())
         .any(|part| part.as_os_str() == "tests")
     {
         Kind::Test
@@ -150,7 +158,7 @@ pub(crate) fn scan(root: &Path, limits: Limits) -> Result<ScanReport> {
         return Err(format!("file-length root is not a directory: {}", root.display()).into());
     }
     // Resolve `.` and `..` so the root's own directory names are known.
-    let named_root = root.canonicalize()?;
+    let in_workspace = path_in_workspace(&root.canonicalize()?);
 
     let mut checked = 0usize;
     let mut max_source = 0usize;
@@ -169,7 +177,7 @@ pub(crate) fn scan(root: &Path, limits: Limits) -> Result<ScanReport> {
         let contents = fs::read_to_string(path)?;
         let lines = contents.lines().count();
         let relative = path.strip_prefix(root).unwrap_or(path).to_path_buf();
-        let kind = kind_of(&named_root, &relative);
+        let kind = kind_of(&in_workspace, &relative);
         checked += 1;
         match kind {
             Kind::Source => max_source = max_source.max(lines),
