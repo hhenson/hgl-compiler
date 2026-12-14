@@ -174,11 +174,15 @@ impl GraphDestinations {
                 kind:
                     ExprKind::ListComprehension {
                         composition: true,
-                        binding,
+                        names,
                         ..
                     },
                 ..
-            }) => body.locals[*binding].category = ValueCategory::Unsettled,
+            }) => {
+                for &binding in names {
+                    body.locals[binding].category = ValueCategory::Unsettled;
+                }
+            }
             _ => {}
         });
         let owner = &program.modules[module];
@@ -1151,13 +1155,13 @@ impl Regions {
         let region = self.introduced.len();
         self.introduced.push(names.iter().copied().collect());
         move |node| match node {
-            Node::Statement(Stmt::Declare { local, .. } | Stmt::Inject { local, .. })
-            | Node::Expression(Expr {
-                kind: ExprKind::ListComprehension { binding: local, .. },
-                ..
-            }) => {
+            Node::Statement(Stmt::Declare { local, .. } | Stmt::Inject { local, .. }) => {
                 self.introduced[region].insert(*local);
             }
+            Node::Expression(Expr {
+                kind: ExprKind::ListComprehension { names, .. },
+                ..
+            }) => self.introduced[region].extend(names),
             Node::Statement(Stmt::For { names, .. }) => self.introduced[region].extend(names),
             Node::Statement(
                 Stmt::Assign { at, .. } | Stmt::AssignPlace { at, .. } | Stmt::Return { at, .. },

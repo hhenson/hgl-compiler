@@ -398,6 +398,24 @@ impl Copies {
     /// Reads the blocks inside `value`: a block's statements are a
     /// scope of their own, as an `if`'s are.
     fn nested(&mut self, program: &Program, locals: &[Local], value: &Expr, loops: &[&[Stmt]]) {
+        // EXPR-17: a list's loop form over a place, as a `for`, runs over
+        // what the place held when it began: its first name is bound to
+        // a copy where its entry changes the place (CTRL-17).
+        if let ExprKind::ListComprehension {
+            composition: false,
+            names,
+            sequence,
+            entry,
+            ..
+        } = &value.kind
+            && let Some(first) = names.first()
+            && self
+                .places(program, locals, sequence)
+                .iter()
+                .any(|&place| changes_in(program, locals, entry, place))
+        {
+            self.copied.insert(*first);
+        }
         match &value.kind {
             ExprKind::Block {
                 statements,
@@ -534,7 +552,26 @@ fn gives_its_own(program: &Program, callee: &Callee) -> bool {
 /// part of it, or give it or a part of it to a `var` parameter.
 pub fn changes(program: &Program, locals: &[Local], statements: &[Stmt], place: usize) -> bool {
     let mut changed = false;
-    walk_statement_nodes(statements, &mut |node| match node {
+    walk_statement_nodes(statements, &mut |node| {
+        changed |= node_changes(program, locals, node, place);
+    });
+    changed
+}
+
+/// True where the expression `value` changes the place `place`, as
+/// [`changes`] reads statements: a block inside it may assign the place.
+pub fn changes_in(program: &Program, locals: &[Local], value: &Expr, place: usize) -> bool {
+    let mut changed = false;
+    value.walk_nodes(&mut |node| {
+        changed |= node_changes(program, locals, node, place);
+    });
+    changed
+}
+
+/// True where this one node changes the place `place`.
+fn node_changes(program: &Program, locals: &[Local], node: Node<'_>, place: usize) -> bool {
+    let mut changed = false;
+    match node {
         Node::Statement(Stmt::Assign { local, .. }) => changed |= *local == place,
         Node::Statement(Stmt::AssignPlace { place: written, .. }) => {
             changed |= place_of(locals, written) == Some(place);
@@ -567,7 +604,7 @@ pub fn changes(program: &Program, locals: &[Local], statements: &[Stmt], place: 
             }
         }
         _ => {}
-    });
+    }
     changed
 }
 

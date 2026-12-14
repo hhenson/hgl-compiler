@@ -65,7 +65,11 @@ pub(super) fn read(node: &SyntaxNode, binding: Span) -> WrittenSignature {
             .filter_map(|element| element.as_node())
             .flat_map(SyntaxNode::descendants)
     };
-    let anonymous = anonymous_bindings(nodes());
+    let mut anonymous = anonymous_bindings(nodes());
+    anonymous.extend(comprehension_bindings(nodes()));
+    // EXPR-17: the colon after a loop form's iterable separates it from
+    // the entry; it labels no name.
+    let separators = loop_separators(nodes());
     let locals = local_bindings(nodes());
     // Follow the existing lossless tokens up to the end of the header.
     let tokens: Vec<_> = std::iter::successors(node.first_token(), |token| token.next_token())
@@ -104,9 +108,9 @@ pub(super) fn read(node: &SyntaxNode, binding: Span) -> WrittenSignature {
                     && scope.start <= first.span().start
                     && first.span().end <= scope.end
             })
-            || tokens
-                .get(after)
-                .is_some_and(|token| token.kind() == SyntaxKind::Colon)
+            || tokens.get(after).is_some_and(|token| {
+                token.kind() == SyntaxKind::Colon && !separators.contains(&token.span().start)
+            })
             || index
                 .checked_sub(1)
                 .is_some_and(|before| tokens[before].kind() == SyntaxKind::Dot);
@@ -142,7 +146,7 @@ pub(super) fn read(node: &SyntaxNode, binding: Span) -> WrittenSignature {
     parts
 }
 
-/// EXPR-3/17, CTRL-12 and FN-19: read each binding pattern from its
+/// EXPR-3, CTRL-12 and FN-19: read each binding pattern from its
 /// syntax node, including both dictionary iteration names. Conservatively
 /// leave these local spellings plain throughout the retained header.
 fn local_bindings(nodes: impl Iterator<Item = SyntaxNode>) -> HashSet<String> {
@@ -150,10 +154,7 @@ fn local_bindings(nodes: impl Iterator<Item = SyntaxNode>) -> HashSet<String> {
     for node in nodes.filter(|node| {
         matches!(
             node.kind(),
-            SyntaxKind::LocalDecl
-                | SyntaxKind::ForStmt
-                | SyntaxKind::ListComprehension
-                | SyntaxKind::PackComprehension
+            SyntaxKind::LocalDecl | SyntaxKind::ForStmt | SyntaxKind::PackComprehension
         )
     }) {
         let tokens: Vec<_> = node
@@ -210,4 +211,54 @@ fn anonymous_bindings(nodes: impl Iterator<Item = SyntaxNode>) -> Vec<(String, S
         }
     }
     bindings
+}
+
+/// EXPR-17, CTRL-12: a list's loop form binds its one or two names in
+/// its entry only, not in its iterable: `[for key, table in (table): table]`
+/// still refers to a `table` of the module in the parentheses.
+fn comprehension_bindings(nodes: impl Iterator<Item = SyntaxNode>) -> Vec<(String, Span)> {
+    let mut bindings = Vec::new();
+    for node in nodes.filter(|node| node.kind() == SyntaxKind::ListComprehension) {
+        let tokens: Vec<_> = node
+            .children_with_tokens()
+            .filter_map(|element| element.into_token())
+            .collect();
+        // The pattern's names are the identifiers before `in`, and the
+        // entry is what follows the colon, to the node's end.
+        let Some(colon) = tokens
+            .iter()
+            .find(|token| token.kind() == SyntaxKind::Colon)
+        else {
+            continue;
+        };
+        let entry = Span::new(colon.span().end, node.span().end);
+        let count = if tokens.iter().any(|token| token.kind() == SyntaxKind::Comma) {
+            2
+        } else {
+            1
+        };
+        for name in tokens
+            .iter()
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+            .take(count)
+        {
+            bindings.push((name.text().to_string(), name.span()));
+            bindings.push((name.text().to_string(), entry));
+        }
+    }
+    bindings
+}
+
+/// The start of the colon each list's loop form puts between its iterable
+/// and its entry.
+fn loop_separators(nodes: impl Iterator<Item = SyntaxNode>) -> Vec<u32> {
+    nodes
+        .filter(|node| node.kind() == SyntaxKind::ListComprehension)
+        .filter_map(|node| {
+            node.children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .find(|token| token.kind() == SyntaxKind::Colon)
+        })
+        .map(|colon| colon.span().start)
+        .collect()
 }

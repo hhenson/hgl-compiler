@@ -43,6 +43,10 @@ function compares two values of any struct field by field.
   over `field_types(S)` ([GEN-10][generics], [GEN-3][generics]).
 - A type pack in an audit row, `tuple<str, ...Ts>`, and a struct that holds
   it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]).
+- A generic struct whose `const` argument is a `str`, `Amount<"GBP">`,
+  that the compiler tells apart from `Amount<"EUR">`
+  ([TYPE-3][types], [GEN-8][generics], [GEN-13][generics],
+  [TYPE-18][types], [FMT-5][core-formatting]).
 - Explicit generic arguments on a call, `summary<Money>(...)`
   ([GEN-8][generics]), and compile-time rejection of an unmet
   requirement (`requires.unmet`, [GEN-3][generics]).
@@ -351,12 +355,55 @@ const fn reading_change<Position>(values: list<f64, 2>) -> f64
     requires type(Position) == i64 => values[1] - reading_at<Position>(values)
 ```
 
+An amount can carry its currency in its type, as a `const` argument that
+is a `str` ([GEN-13][generics]). `Amount<"GBP">` and `Amount<"EUR">` are
+two types, so a function that takes one currency cannot be given the other,
+and the type's text shows the argument ([TYPE-18][types],
+[FMT-5][core-formatting]):
+
+```hgl
+export struct Amount<const Currency: str> {
+    minor: i64
+}
+```
+
+`add_amounts` reads its currency from its arguments and returns the same
+one ([GEN-2][generics]):
+
+```hgl
+export const fn add_amounts<const Currency: str>(
+    a: Amount<Currency>,
+    b: Amount<Currency>,
+) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
+```
+
+```hgl
+test amounts_carry_their_currency {
+    let pounds = add_amounts(Amount<"GBP">(minor: 150), Amount<"GBP">(minor: 250))
+    assert pounds.minor == 400
+    assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
+    assert type(pounds) != type(Amount<"EUR">(minor: 400))
+}
+```
+
+Adding pounds to euros is rejected when the program is checked:
+
+```hgl
+# expect-error(type, "type.mismatch")
+const fn mixed_currencies() -> i64 => add_amounts(Amount<"GBP">(minor: 1), Amount<"EUR">(minor: 1)).minor
+```
+
+The `str` argument is written with Rust's escapes, not HGL's, for a
+character such as U+0000 (hgl-compiler#1667), and `Amount` is used as an
+ordinary value here: a node that publishes one is not written yet.
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+passed   rejection   ./generic_stats.hgl:188 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -365,8 +412,9 @@ passed   executable  examples.generic_stats::batch_totals_accept_missing_reading
 passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
 passed   executable  examples.generic_stats::an_audit_row_is_held_in_a_struct
 passed   executable  examples.generic_stats::movement_from_the_first_reading
-rejection cases: 0 passed, 0 failed
-executable cases: 8 passed, 0 failed, 0 not run
+passed   executable  examples.generic_stats::amounts_carry_their_currency
+rejection cases: 1 passed, 0 failed
+executable cases: 9 passed, 0 failed, 0 not run
 ```
 
 An `eval` application returning `atomic<Summary<Money>>` is left out:
@@ -382,3 +430,4 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [core-numeric]: https://github.com/hhenson/hgl_core/blob/main/spec/numeric-operators.md
 [core-scalar]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
+[core-formatting]: https://github.com/hhenson/hgl_core/blob/main/spec/formatting.md

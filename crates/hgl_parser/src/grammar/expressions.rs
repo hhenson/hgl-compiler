@@ -1027,7 +1027,8 @@ impl Parser<'_> {
 
     /// ```text
     /// sequence_literal = "[", [ sequence_entries | loop_entries ], "]" ;
-    /// loop_entries = "for", IDENTIFIER, "in", iterable, ":", expression ;
+    /// loop_entries = "for", iteration_pattern, "in", iterable, ":", expression ;
+    /// iteration_pattern = IDENTIFIER, [ ",", IDENTIFIER ] ;
     /// sequence_entries = sequence_values | sequence_pairs ;
     /// sequence_pair = sequence_item, ":", sequence_item ;
     /// sequence_item = expression | "_" ;
@@ -1041,10 +1042,14 @@ impl Parser<'_> {
         // LEX-5: line breaks do not count inside brackets.
         let kind = self.nested(Context::LIST, |parser| {
             // EXPR-17: a list comprehension starts with `for` and gives
-            // one expression for each item of its iterable.
+            // one expression for each item of its iterable. Its names are
+            // a `for` statement's (CTRL-12): one, or two over a dictionary.
             if parser.eat(KwFor) {
                 parser.context.comma_list = false;
                 parser.expect_name("an iteration name");
+                if parser.eat(Comma) {
+                    parser.expect_name("an iteration name");
+                }
                 if parser.expect_word("in") {
                     parser.loop_iterable();
                 }

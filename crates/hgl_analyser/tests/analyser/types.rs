@@ -143,12 +143,12 @@ fn every_form_of_type_is_read() {
         "(a: bool, b: i64, c: f64, d: str, e: bytes, f: any, g: date, h: time, i: datetime, \
          j: duration, k: civil_datetime, l: timezone, m: zoned_datetime, n: zoned_time)"
     );
-    // TYPE-18, FMT-5: a duration bound is written by its canonical
-    // value in microseconds.
+    // TYPE-18, FMT-5: a duration bound is written as FMT-5 writes a
+    // duration.
     assert_eq!(
         signature(&checked, "shapes"),
         "<T>(a: tuple<i64, str>, b: list<f64>, c: set<str>, d: dict<str, f64>, \
-         e: rolling_window<f64, 300000000us>, ref f: f64, g: signal, h: atomic<Quote>, i: result<f64, error>, \
+         e: rolling_window<f64, 5m>, ref f: f64, g: signal, h: atomic<Quote>, i: result<f64, error>, \
          j: error, k: delta<set<i64>>, l: T, m: f64?) -> list<dict<str, Box<Quote>>>"
     );
     assert_eq!(
@@ -1421,7 +1421,7 @@ fn an_unknown_type_is_reported_once_and_its_surroundings_are_checked() {
     );
     assert_eq!(
         signature(&checked, "f"),
-        "(a: set<_>, b: rolling_window<_, 300000000us, 3>, c: list<_, -1>)"
+        "(a: set<_>, b: rolling_window<_, 5m, 3>, c: list<_, -1>)"
     );
 }
 
