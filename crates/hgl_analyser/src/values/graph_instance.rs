@@ -707,7 +707,9 @@ impl GraphDestinations {
                 && case.value.is_none()
                 && case.label.ty == Type::Unknown
                 && matches!(case.label.kind, ExprKind::Unread)
-                && let Some(node) = typer.source_at(case.label.at).map(ungrouped)
+                && let Some(node) = typer
+                    .retained_operand(super::Read::Leaf, case.label.at)
+                    .map(|label| ungrouped(label.retain()))
                 && node.direct()
                 && node.implied()
             {
@@ -1102,7 +1104,7 @@ fn check_control(
                 // EXPR-15: report the original place, including in a
                 // runnable example whose positions refer to its comment.
                 let written = typer
-                    .operand_at(*at)
+                    .retained_operand(super::Read::Assignment, *at)
                     .and_then(|assignment| assignment.operand(Operand::Place))
                     .map_or(*at, super::Written::at);
                 scopes.check_write(

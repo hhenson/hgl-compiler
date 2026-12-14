@@ -7,6 +7,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | `struct Point { x: f64 }` | An aggregate `struct Point { ::hgraph::Float x; }` with `==` of each field (OPS-2), in the module's types header; `hglrt::fields<Point>` naming its members, `std::hash<Point>`, and its delta, `d_::Point` |
+//! | `struct Row<...Ts> { cells: tuple<str, Ts> }` | `template <class... Ts_> struct Row { ::std::tuple<::hgraph::Str, Ts_...> cells; }` (GEN-10); `Row<str, i64>` is `Row<::hgraph::Str, ::hgraph::Int>` |
 //! | `struct Box<T> { value: T }` | A class template, `template <class T_> struct Box`; `Box<i64>` is `Box<::hgraph::Int>` |
 //! | `abstract struct Shape { id: i64 }` | A class holding any struct that inherits from it, with a function of each field's name, `id()`; `hglrt::parents<Round>` lists what `Round` inherits from |
 //! | `Point(y: 2.0, x: 1.0)` | `Point{1.0, 2.0}`, its fields in their order; each held first, in the order written, where that order shows (TYPE-5, EXPR-2) |
@@ -20,7 +21,8 @@
 //! | `Side(1)`, `Side("buy")` | `::hglrt::enum_member<Side, ::hgraph::Int>(1, {{0, Side::buy}, ...})` |
 //! | `maybe == 1` of an `i64?` | `(maybe == 1)`: an optional and a value are equal where the optional holds that value |
 //!
-//! A struct that holds itself (TYPE-6) and a pack are not written yet.
+//! A struct that holds itself (TYPE-6) and a pack not last among a struct's
+//! parameters, or used other than as a tuple's position, are not written yet.
 
 use hgl_analyser::hir::Expr;
 use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Type};
@@ -37,7 +39,7 @@ use crate::runtime;
 
 pub(crate) use self::layouts::Layout;
 use self::layouts::struct_delta_type;
-pub(super) use self::layouts::{indirect_payload, struct_type};
+pub(super) use self::layouts::{indirect_payload, names_pack, struct_type};
 
 mod collections;
 mod construction;

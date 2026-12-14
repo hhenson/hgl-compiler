@@ -83,6 +83,17 @@ fn called(checked: &Checked, body: &Body) -> Vec<String> {
     found
 }
 
+/// The value a field gives: the tail of any blocks around it (CTRL-10).
+fn block_tail(mut value: &Expr) -> &Expr {
+    while let ExprKind::Block {
+        value: Some(tail), ..
+    } = &value.kind
+    {
+        value = tail;
+    }
+    value
+}
+
 /// The first call of a function in the body of `caller`: what it calls,
 /// with what it gives that function's generic parameters and what
 /// answers its requirements there.
@@ -3089,6 +3100,62 @@ fn graph_instances_resolve_members_of_deferred_bases() {
     }
 }
 
+/// CTRL-16 and TYPE-14: in a pack key loop's pass, an `if` on the key
+/// with no selected arm and no `else` is `null`. In an inferred field it
+/// has the field's type, written directly or as a block's tail (#1645).
+#[test]
+fn inferred_struct_fields_type_an_unselected_pack_pass_branch() {
+    for field in [
+        "if key == \"a\" { .buy }",
+        "{ if key == \"a\" { .buy } }",
+        "{\n            let unused = 1\n            if key == \"a\" { .buy }\n        }",
+    ] {
+        let checked = module(&format!(
+            r#"operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+enum Side {{ buy, sell }}
+struct Pair<U> {{
+    first: U?
+    second: U
+}}
+fn through<T, ...Ps>(const input: T, items: ...{{Ps}}) -> Side {{
+    let chosen = if predicate(input) {{ Side.sell }}
+    for key in arg_keys(Ps) {{
+        let pair = Pair(first: {field}, second: chosen)
+    }}
+    return Side.buy
+}}
+fn ordinary() -> Side => through(1, a: 1, b: 2)"#
+        ));
+        assert_eq!(checked.summary(), NONE, "{field}\n{}", checked.report);
+        let (module, declaration, ..) = first_call(body(&checked, "ordinary"));
+        common::monomorphise(&checked.program);
+        let made = checked
+            .program
+            .instances()
+            .of_declaration((module, declaration))[0];
+        let instance = checked.program.instance(made);
+        let mut fields = Vec::new();
+        walk_statements(&instance.body().statements, &mut |value: &Expr| {
+            if let ExprKind::Construct { arguments, .. } = &value.kind {
+                let field = &arguments[0].value;
+                let null = matches!(
+                    block_tail(field).kind,
+                    ExprKind::Literal(hgl_analyser::hir::Value::Null)
+                );
+                fields.push((field.ty.to_string(), null));
+            }
+        });
+        // The pass for `a` selects `.buy`; the pass for `b` has no arm.
+        assert_eq!(
+            fields,
+            [("Side".to_string(), false), ("Side?".to_string(), true)],
+            "{field}"
+        );
+    }
+}
+
 /// GEN-20: a place whose base is deferred is checked when it settles:
 /// `.value` of a chosen result is `binding.immutable` and no guard
 /// report; a place already reported as source is reported once (#1282).
@@ -4920,5 +4987,37 @@ fn nested_graph_branches_keep_their_own_entry_locals() {
         ["m.hgl:16:20 type/binding.category CTRL-14"],
         "{}",
         checked.report
+    );
+}
+
+/// ERR-9 and GEN-7: a selecting call inside a recovered group is read in
+/// the declared body as the same call written without the extra token,
+/// so its provisional result stays unsettled there (#1645).
+#[test]
+fn a_recovered_selecting_call_reads_as_written() {
+    let findings = |value: &str| {
+        common::check_broken(&[(
+            "m.hgl",
+            &format!(
+                "module m\n\
+                 operator predicate<T>(input: T) -> bool\n\
+                 impl const fn predicate<T>(input: T) -> bool => true\n\
+                 impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
+                 fn through<T>(const input: T) -> bool => {value}\n\
+                 fn ordinary() -> bool => through(1)\n"
+            ),
+        )])
+        .summary()
+    };
+    for (recovered, written) in [
+        ("(predicate(input) 1)", "(predicate(input))"),
+        ("{ (predicate(input) 1) }", "{ (predicate(input)) }"),
+        ("(predicate(input) + 1 2)", "(predicate(input) + 1)"),
+    ] {
+        assert_eq!(findings(recovered), findings(written), "{recovered}");
+    }
+    assert_eq!(
+        findings("(predicate(input) + 1 2)"),
+        ["m.hgl:5:60 operator/operator.no_candidate OPS-1"]
     );
 }

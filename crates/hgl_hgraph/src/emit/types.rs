@@ -81,9 +81,21 @@ pub(super) fn cpp_type_in(
             }
         }
         Type::Tuple(positions) => {
+            // GEN-10: a position that names a struct's type pack stands
+            // for each type of the pack, `Ts_...`, and so does its delta's
+            // (`delta_t<Ts_>`, optional) in the struct's delta.
             let positions: Option<Vec<String>> = positions
                 .iter()
-                .map(|position| cpp_type_in(program, position, queries))
+                .map(|position| {
+                    let written = cpp_type_in(program, position, queries)?;
+                    Some(
+                        if queries.is_some() && composites::names_pack(program, position) {
+                            format!("{written}...")
+                        } else {
+                            written
+                        },
+                    )
+                })
                 .collect();
             format!("::std::tuple<{}>", positions?.join(", "))
         }

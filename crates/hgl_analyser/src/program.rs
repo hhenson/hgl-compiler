@@ -312,8 +312,8 @@ impl Program {
             return None;
         };
         // An argument is given to each parameter before a type pack,
-        // place for place (GEN-2); a pack takes a sequence of them, which
-        // is not put in place here.
+        // place for place (GEN-2); a pack takes the ones its neighbours
+        // leave (GEN-10), as `specialized_members` has them.
         let map: Vec<(Location, &Argument)> = read
             .generics
             .iter()
@@ -321,6 +321,16 @@ impl Program {
             .map(|generic| generic.at)
             .zip(arguments)
             .collect();
+        if read
+            .generics
+            .iter()
+            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        {
+            return Some(
+                self.specialized_members(read, arguments)
+                    .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]),
+            );
+        }
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         Some(
             read.members

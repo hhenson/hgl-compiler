@@ -435,7 +435,7 @@ impl<'a> Typer<'a> {
     ) {
         let site = source.map(|node| node.ungrouped().site());
         let Some(written) = self
-            .carried_site(site, at)
+            .carried_site(site)
             .and_then(|site| self.env.program.at_site(site))
         else {
             return;

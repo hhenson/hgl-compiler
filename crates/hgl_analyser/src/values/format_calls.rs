@@ -272,7 +272,7 @@ impl Typer<'_> {
         if pattern.value.ty == Type::Unknown || matches!(pattern.value.kind, ExprKind::Unread) {
             return;
         }
-        let source = self.checked_operand(sites, index, pattern.value.at);
+        let source = self.checked_operand(sites, index);
         let written_pattern = (&pattern.value, source.as_ref());
         let text = match formatting::structural_pattern_in(
             self.env.program,
@@ -437,7 +437,7 @@ impl Typer<'_> {
                 let past_requiring = self.solver.past_requiring();
                 let cycles_before = self.solver.cycles();
                 let conversion = self.with_requirement_root(at, |typer| {
-                    typer.text_conversion(text_type, at, typer.checked_operand(sites, index, at))
+                    typer.text_conversion(text_type, at, typer.checked_operand(sites, index))
                 });
                 // GEN-13: where which conversion applies is not told for a
                 // requirement tested past the bound, the bound is reported,

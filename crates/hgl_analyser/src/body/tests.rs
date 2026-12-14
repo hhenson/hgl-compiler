@@ -324,19 +324,6 @@ fn the_site_index_answers_as_node_at_for_equal_spans_and_misses() {
         .collect();
     assert_eq!(all, [WrittenForm::Expr, WrittenForm::Call]);
     assert_eq!(body.origin(site.origin).span, call);
-    // TYPE-18: an inner query scope selects its own node when an outer
-    // statement shares its span, and cannot see its enclosing block.
-    let inner = body.sites.all_at(call).nth(1).expect("the call");
-    assert_eq!(
-        built.store.site_at(inner, Location::new(file, call)),
-        Some(inner)
-    );
-    assert_eq!(
-        built
-            .store
-            .site_at(inner, Location::new(file, body.origin(body.at).span)),
-        None
-    );
     // No node covers exactly `(x`.
     assert_eq!(body.sites.at(Location::new(file, Span::new(23, 25))), None);
 }
@@ -1523,24 +1510,14 @@ fn files_that_share_a_syntax_tree_verify() {
     for (header, file) in files.iter().enumerate() {
         let owner = built.store.files[header].items[0];
         let body = built.store.owner(owner);
-        let site = super::Site {
-            owner,
-            origin: body.at,
-        };
-        assert_eq!(built.store.owner(site.owner).key.file as usize, header);
+        assert_eq!(body.key.file as usize, header);
         let other = files[1 - header].file;
         assert!(
-            built
-                .store
-                .site_at(site, Location::new(file.file, body.span()))
+            body.sites
+                .at(Location::new(file.file, body.span()))
                 .is_some()
         );
-        assert!(
-            built
-                .store
-                .site_at(site, Location::new(other, body.span()))
-                .is_none()
-        );
+        assert!(body.sites.at(Location::new(other, body.span())).is_none());
     }
 }
 
@@ -1617,119 +1594,6 @@ fn constant_reads_use_the_retained_application() {
     );
     assert!(matches!(typed, Ok(ConstantValue::Int(2))), "{typed:?}");
     assert_eq!(queries, (true, false));
-}
-
-/// Typing looks up each location in the current owner's site index (#1469). Each of an
-/// application's store statements is read under its own owner, so the
-/// second statement's written nodes are found, in its own index, where
-/// a read under the first statement's owner finds none. A `type(...)`
-/// query in an `instantiate` item is read under the item's owner.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
-#[test]
-fn node_at_reads_the_index_under_the_owner_of_what_it_reads() {
-    let module = concat!(
-        "module demo\n",
-        "export fn beats(const every: duration = 1s) -> i64 {\n",
-        "    state count: i64 = 0\n",
-        "    while {\n",
-        "        count += 1\n",
-        "        yield every: count\n",
-        "    }\n",
-        "}\n",
-        "export const fn pick<T>() -> i64 => 3\n",
-        "const fn tagged<const K: Type>() -> i64 => 3\n",
-        "instantiate tagged<type(pick<i64>())>\n",
-    );
-    let application = concat!(
-        "application demo.app\n",
-        "use demo::{beats, pick}\n",
-        "const base: i64 = 2\n",
-        "inject global_state\n",
-        "put(global_state, \"limit\", base + 1)\n",
-        // A generic call: `node_at` reads its written arguments.
-        "put(global_state, \"picked\", pick<i64>())\n",
-        "eval beats()\n",
-    );
-    let mut sources = SourceMap::new();
-    let mut files: Vec<ParsedFile> = crate::CORE_FILES
-        .iter()
-        .map(|(name, text)| parsed(&mut sources, name, text))
-        .collect();
-    files.push(parsed(&mut sources, "demo.hgl", module));
-    files.push(parsed(&mut sources, "app.hgl", application));
-    let mut diagnostics = Diagnostics::new();
-    crate::values::NODE_AT_CHECKS.set(Some(Vec::new()));
-    crate::analyse(&files, &mut diagnostics);
-    let checks = crate::values::NODE_AT_CHECKS
-        .take()
-        .expect("the checks are recorded");
-    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    // The store is built the same way every time: its owners are the
-    // ones the analysis read under.
-    let built = build(&files);
-    let owners = |role: OwnerRole| {
-        built
-            .store
-            .owners
-            .iter()
-            .enumerate()
-            .filter(move |(_, body)| body.declaration.role == role)
-            .map(|(index, body)| (super::OwnerId(index as u32), body))
-    };
-    let found_under = |owner: super::OwnerId, body: &super::OwnerBody| {
-        let span = body.origin(body.at).span;
-        checks.iter().any(|(checked, at, found)| {
-            *checked == owner && *found && span.start <= at.span.start && at.span.end <= span.end
-        })
-    };
-    let statements: Vec<_> = owners(OwnerRole::StoreItem).collect();
-    assert_eq!(statements.len(), 3, "an inject and two puts");
-    let (picked, body) = statements[2];
-    assert!(found_under(picked, body), "the last store statement");
-    let (item, body) = owners(OwnerRole::Instantiate)
-        .next()
-        .expect("an instantiate item");
-    assert!(found_under(item, body), "the `type(...)` query's item");
-}
-
-/// The program keeps the body tree after analysis (#1469): a target's
-/// layout queries and monomorphisation type bodies on the program
-/// analysis returned, and their location lookups use the same index. A cold `type(...)` query, as a layout
-/// query reads one, is such a read.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
-#[test]
-fn node_at_reads_the_index_after_analysis() {
-    let text = concat!(
-        "module demo\n",
-        "const fn pick<T>() -> i64 => 3\n",
-        "const fn tagged<const K: Type>() -> i64 => 3\n",
-        "instantiate tagged<type(pick<i64>())>\n",
-    );
-    let mut sources = SourceMap::new();
-    let mut files: Vec<ParsedFile> = crate::CORE_FILES
-        .iter()
-        .map(|(name, text)| parsed(&mut sources, name, text))
-        .collect();
-    files.push(parsed(&mut sources, "demo.hgl", text));
-    let mut diagnostics = Diagnostics::new();
-    let program = crate::analyse(&files, &mut diagnostics);
-    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    // After analysis: the query read cold, under its item's owner.
-    let demo = files.last().expect("the module");
-    let item = program.module("demo").unwrap().instantiation_owners[0];
-    let body = program.body_tree.owner(item);
-    let used = body.use_at(first_form(body, WrittenForm::TypeOf)).unwrap();
-    crate::values::NODE_AT_CHECKS.set(Some(Vec::new()));
-    let _ = crate::values::query_type_of(&program, demo.file, (item, used));
-    let checks = crate::values::NODE_AT_CHECKS
-        .take()
-        .expect("the checks are recorded");
-    assert!(
-        checks
-            .iter()
-            .any(|(owner, _, found)| *owner == item && *found),
-        "no `node_at` checked after analysis: {checks:?}"
-    );
 }
 
 /// The walk the phase passes read a body by (#1439): each term once,

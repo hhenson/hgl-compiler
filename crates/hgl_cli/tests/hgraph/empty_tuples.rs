@@ -3,7 +3,8 @@
 use super::{hgl_in, scratch, sdk_named, text, write};
 
 /// EXPR-8 and GEN-10: `()` and `tuple<>` behave as ordinary values and
-/// pack bindings where the hgraph target runs them.
+/// pack bindings where the hgraph target runs them, and a struct that
+/// takes a type pack holds the tuple the pack makes (#1689).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn empty_tuple_cases_run_on_the_sdk() {
@@ -26,7 +27,7 @@ fn empty_tuple_cases_run_on_the_sdk() {
     );
     assert!(stdout.contains("rejection cases: 0 passed, 0 failed\n"));
     assert!(
-        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

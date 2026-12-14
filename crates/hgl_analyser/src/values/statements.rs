@@ -650,6 +650,8 @@ impl<'a> Typer<'a> {
             return self.unread(node);
         };
         let at = node.at();
+        // EXPR-15: a later check of the graph reports the place.
+        self.retain_read(super::Read::Assignment, at, node.view());
         let target = self.flow.locals[local].ty.clone();
         // TIME-7: "`inject out` exposes that same result for reads,
         // assignment, and admitted piecewise mutation ... `out` is read
