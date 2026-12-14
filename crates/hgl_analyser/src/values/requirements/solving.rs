@@ -2,6 +2,7 @@
 //! resolved operands, candidate admissions and the sites of diagnostics.
 
 use super::*;
+use crate::values::fit::fixed_list_for_unsized;
 use crate::values::requirement_solver::{
     AdmissionFrame, Answered, REQUIRING, ReplayVerdict, SpecRoot, Step, Tested, Testing,
 };
@@ -983,10 +984,11 @@ impl<'a> Typer<'a> {
             .find(|parameter| !parameter.configuration)
             .ok_or(NoCandidate)?;
         // The formatter holds the whole argument and needs the text
-        // itself. Use the selected tuple types when checking that fit.
+        // itself. Recheck with the selected types and the same TYPE-10
+        // fixed-list argument fit as an ordinary value candidate.
         let fits = packs
             .project(&supplied.ty, &given)
-            .is_ok_and(|taken| self.admits(&taken, ty));
+            .is_ok_and(|taken| self.admits(&taken, ty) || fixed_list_for_unsized(&taken, ty));
         let gives = signature
             .result
             .as_ref()
