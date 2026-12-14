@@ -66,8 +66,6 @@ pub(crate) use sites::{Site, TermKey};
 pub(crate) use terms::{Policy, Term, TermId, Use};
 use verify::Stats;
 
-use hgl_diagnostics::Location;
-
 use crate::ParsedFile;
 
 /// The frozen store of one analysis: every file's header and every
@@ -86,23 +84,6 @@ impl BodyStore {
         self.owner(site.owner).origin(site.origin)
     }
 
-    /// The outermost written occurrence at exactly this location under `root`.
-    /// A cold query outside a declaration uses its own subtree as the scope (TYPE-18).
-    pub(crate) fn site_at(&self, root: Site, at: Location) -> Option<Site> {
-        let body = self.owner(root.owner);
-        if root.origin == body.at {
-            return body.sites.at(at);
-        }
-        if self.files[body.key.file as usize].file != at.file {
-            return None;
-        }
-        let scope = self.origin(root);
-        let end = scope.source_order.saturating_add(scope.written_node_count);
-        body.sites
-            .all_at(at.span)
-            .find(|site| (scope.source_order..end).contains(&self.origin(*site).source_order))
-    }
-
     /// EXPR-2, CTRL-10: equal-span wrappers precede their operand in
     /// written order. Keep the outer occurrence within this read (#1617).
     pub(crate) fn outer_site(&self, root: Site, mut site: Site) -> Site {
@@ -119,12 +100,6 @@ impl BodyStore {
             site.origin = previous;
         }
         site
-    }
-
-    /// Migration check for #1645. Converted readers carry their own site
-    /// and compare it with the old index only in debug builds.
-    pub(crate) fn assert_read_site(&self, root: Site, at: Location, site: Option<Site>) {
-        debug_assert_eq!(site, self.site_at(root, at), "source of {at:?} in {root:?}");
     }
 
     /// The owner `id`.

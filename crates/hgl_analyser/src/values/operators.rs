@@ -1825,7 +1825,7 @@ impl<'a> Typer<'a> {
         {
             let listed: Vec<_> = types.iter().map(|ty| format!("`{ty}`")).collect();
             let text = self
-                .carried_site(*source, *literal)
+                .carried_site(*source)
                 .and_then(|site| self.env.program.at_site(site))
                 .map(|node| node.text().to_string())
                 .unwrap_or_default();

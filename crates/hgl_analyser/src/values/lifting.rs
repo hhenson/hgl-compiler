@@ -1313,18 +1313,12 @@ fn contextual_member(typer: &Typer<'_>, tail: &Expr) -> Option<SourceUse> {
     (node.direct() && node.implied()).then_some(node)
 }
 
-/// The expression written at a contextual tail's source location.
+/// The contextual leaf its read recorded at a tail's location (TYPE-7,
+/// TYPE-14, EXPR-9). Any other tail has no leaf to read again.
 pub(super) fn contextual_tail_use(typer: &Typer<'_>, tail: &Expr) -> Option<SourceUse> {
-    let mut site = typer.site_at(tail.at)?;
-    let origin = typer.env.tree().origin(site);
-    // CTRL-10, EXPR-2: a tail or positional payload can share its wrapper's span.
-    if matches!(
-        origin.form,
-        crate::body::WrittenForm::Expr | crate::body::WrittenForm::Arg
-    ) {
-        site.origin = origin.wrapped?;
-    }
-    typer.env.program.at_site(site).map(super::Written::retain)
+    typer
+        .retained_operand(super::Read::Tail, tail.at)
+        .map(super::Written::retain)
 }
 
 /// Replace only the contextual tail, keeping any statements already

@@ -1070,25 +1070,6 @@ impl Program {
             };
             Some((index, self.body_tree.outer_site(root, site)))
         });
-        // #1645: compare with the old declaration search until D4.
-        #[cfg(debug_assertions)]
-        {
-            let old = self
-                .modules
-                .iter()
-                .find(|module| module.files.iter().any(|file| file.file == at.file))
-                .and_then(|module| {
-                    module
-                        .declarations
-                        .iter()
-                        .enumerate()
-                        .find_map(|(index, decl)| {
-                            let site = self.body_tree.owner(decl.typing_owner()).sites.at(at)?;
-                            self.at_site(site).map(|_| (index, site))
-                        })
-                });
-            debug_assert_eq!(source, old, "deferred query at {at:?}");
-        }
         let (index, site) = source?;
         Some((
             self.module_of(site.owner)?,
@@ -1141,7 +1122,7 @@ impl<'a> Typer<'a> {
             .map(super::Written::site)
             .or_else(|| self.env.program.retained_operand(expr_at))
             .filter(|site| site.owner == root.owner);
-        let node = if let Some(site) = self.carried_site(source, expr_at) {
+        let node = if let Some(site) = self.carried_site(source) {
             let node = self.env.program.at_site(site)?.retain();
             self.remember_type_queries_in(&node);
             node
