@@ -4958,7 +4958,7 @@ fn temporal_structs_not_written_yet_are_reported() {
             "m.hgl:5:8 the hgraph target does not write a generic parameter of this kind of a struct yet",
             "m.hgl:8:11 the hgraph target does not write a temporal value of `Listed` yet",
             "m.hgl:11:12 the hgraph target does not write a temporal value of `Labeled<\"a\">` yet",
-            "m.hgl:18:11 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>` yet",
+            "m.hgl:17:11 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>` yet",
         ]
     );
 }
