@@ -44,7 +44,6 @@ catalogue! {
     ELEMENT_READ = "this read of an element", Some("EXPR-7"), None;
     EMPTY_VALUE_BLOCK = "a block with no value", Some("EXPR-5"), None;
     ERROR_PART = "this part of an error", None, None;
-    VALUE_EVAL = "an eval", Some("TST-3"), Some(837);
     TRACE_COMPARISON = "a comparison of traces", Some("TST-4"), None;
     TRACE_VALUE = "a trace", None, None;
     VALUE_BLOCK_STATEMENTS = "a block or an `if` with statements, as a value", Some("EXPR-5"), None;
