@@ -359,11 +359,6 @@ impl TokenSite {
         self.kind == SyntaxKind::Int
     }
 
-    /// True for the `=` of an initializer, a default or an assignment.
-    pub(crate) fn is_equals(&self) -> bool {
-        self.kind == SyntaxKind::Eq
-    }
-
     /// True for `:`.
     pub(crate) fn is_colon(&self) -> bool {
         self.kind == SyntaxKind::Colon

@@ -142,9 +142,9 @@ impl SourceUse {
         matches!(self.term(), Term::Atom(Literal::Category(_)))
     }
 
-    /// GEN-13: preserve the direct-query check pending #1630.
+    /// GEN-13, EXPR-1: a type query, written inside any grouping.
     fn type_query_operand(&self) -> bool {
-        self.direct()
+        self.ungrouped().direct()
             && matches!(
                 self.term(),
                 Term::Apply {

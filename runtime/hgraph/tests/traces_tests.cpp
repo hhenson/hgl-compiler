@@ -321,11 +321,17 @@ TEST_CASE("the text of a value, as the language writes it") {
           "@1969-12-31T23:59:59.000001Z");
     CHECK(text_of(hglrt::civil_datetime{year{2026} / 9 / 3, 9, 30}) == "@2026-09-03T09:30");
     CHECK(text_of(hglrt::duration{0}) == "0s");
-    CHECK(text_of(hglrt::duration{90s}) == "90s");
     CHECK(text_of(hglrt::duration{-5min}) == "-5m");
     CHECK(text_of(hglrt::duration{48h}) == "2d");
-    CHECK(text_of(hglrt::duration{1500ms}) == "1500ms");
     CHECK(text_of(hglrt::duration{7us}) == "7us");
+    // FMT-5 writes every unit a duration needs, with one leading sign.
+    CHECK(text_of(hglrt::duration{90s}) == "1m30s");
+    CHECK(text_of(hglrt::duration{1500ms}) == "1s500ms");
+    CHECK(text_of(hglrt::duration{90min}) == "1h30m");
+    CHECK(text_of(hglrt::duration{-(90min + 5s)}) == "-1h30m5s");
+    CHECK(text_of(hglrt::duration{-1500ms}) == "-1s500ms");
+    CHECK(text_of(hglrt::duration{1ms + 2us}) == "1ms2us");
+    CHECK(text_of(hglrt::duration{26h + 3s}) == "1d2h3s");
     const auto zones = hgraph::make_time_zone_provider();
     const hglrt::zoned_datetime london =
         hgraph::at_zone(sys_days{year{2026} / 9 / 3} + 8h + 30min, hgraph::ZoneId{"Europe/London"}, *zones);

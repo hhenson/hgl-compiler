@@ -57,6 +57,7 @@ analyser: done
 analyser: done
 
 - Generic value, parameter and field defaults resolve in the enclosing scope. A reference to a formal parameter of the callable or an instance field of the struct, written by it or inherited from a parent, reports `default.formal_argument` before outer lookup. Its own block bindings stay in scope during specialization.
+- A default after a type closed by a glued `>=` (LEX-17 recovery) keeps its boundary: it resolves, orders (UNIT-8) and counts as a default as after `> =`.
 - An imported default retains its defining module's private bindings, even where the caller binds the same name.
 - A plain GEN-18 law-predicate default may name its sole operand, a formal function parameter, to read its declared metadata. Calls with braced configuration use the ordinary default scope.
 

@@ -629,6 +629,9 @@ pub(crate) struct Binder {
     /// The written default, when one is; a `let`'s or a `state`'s
     /// initializer.
     pub(crate) default: Option<Use>,
+    /// The `=` that starts the default, or the glued `>=` standing for it
+    /// under LEX-17 recovery; `None` where there is no default.
+    pub(crate) assign: Option<TokenSite>,
     /// A pack's written cardinality, `{1:*}` (FN-19, GEN-17), by origin.
     pub(crate) cardinality: Option<OriginId>,
 }

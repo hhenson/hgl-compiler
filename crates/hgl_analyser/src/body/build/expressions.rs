@@ -357,6 +357,7 @@ impl Lower<'_> {
                 modifiers: Vec::new(),
                 annotation: None,
                 default: None,
+                assign: None,
                 cardinality: None,
             })
             .collect()
