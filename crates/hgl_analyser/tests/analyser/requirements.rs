@@ -5375,15 +5375,15 @@ fn a_candidate_level_any_keeps_binding() {
     assert_eq!(locals(&checked, "in_let")[2..], ["out: dict<str, f64>"]);
 }
 
-/// GEN-13, GEN-3: a grouped query leaves membership untold for a
-/// resolved pack call. Keep this distinction until #1630.
+/// GEN-13, GEN-3, EXPR-1: grouping a query leaves the verdict of a
+/// resolved pack call unchanged.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
-fn only_a_direct_query_decides_pack_membership() {
+fn a_grouped_query_decides_pack_membership() {
     for (query, value, accepted) in [
         ("type(N)", "7", true),
         ("type(N)", "7.5", false),
-        ("(type(N))", "7", false),
+        ("(type(N))", "7", true),
         ("(type(N))", "7.5", false),
     ] {
         let checked = module(&format!(

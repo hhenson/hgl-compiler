@@ -2804,10 +2804,10 @@ fn graph_instances_select_configured_symbols_after_types_settle() {
     assert_eq!(arguments[2].value.ty.to_string(), "f64");
 }
 
-/// GEN-7, GEN-14: preserve the concrete call in an undecided run until
-/// #1629 addresses replay of the unqualified name.
+/// GEN-7, GEN-14: an unqualified operator call in an undecided run is
+/// selected, and its result typed, once its argument settles.
 #[test]
-fn undecided_operator_stays_deferred_after_its_argument_settles() {
+fn undecided_operator_is_selected_after_its_argument_settles() {
     let checked = module(concat!(
         "struct ResultRow { value: i64 }\n",
         "operator predicate<T>(input: T) -> bool\n",
@@ -2831,15 +2831,15 @@ fn undecided_operator_stays_deferred_after_its_argument_settles() {
         panic!("the saved operator result");
     };
     let ExprKind::Call {
-        callee: Callee::DeferredOperator(_),
+        callee: Callee::Candidate { .. },
         arguments,
         ..
     } = &value.kind
     else {
-        panic!("the deferred operator: {:?}", value.kind);
+        panic!("the selected operator: {:?}", value.kind);
     };
     assert_eq!(arguments[0].value.ty.to_string(), "i64");
-    assert_eq!(value.ty, hgl_analyser::Type::Unknown);
+    assert_eq!(value.ty.to_string(), "ResultRow");
 }
 
 /// GEN-5 and GEN-8: a named operator uses the same written options,

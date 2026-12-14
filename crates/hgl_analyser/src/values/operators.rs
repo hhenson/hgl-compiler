@@ -1355,15 +1355,15 @@ impl<'a> Typer<'a> {
             .program
             .at_site(crate::body::Site { origin, ..site })?
             .retain();
-        // GEN-7, GEN-14: an undecided run has no separate unqualified
-        // name for replay. Only its constructor arm supplies one (#1629).
+        // GEN-7, GEN-14: an undecided run that has no constructor arm has no
+        // separate unqualified name for replay.
+        let list = application.construction();
         if !deferred.captured
-            && matches!(application.term(), crate::body::Term::Select { .. })
-            && !application.qualified()
+            && matches!(list.term(), crate::body::Term::Select { .. })
+            && !list.qualified()
         {
             return None;
         }
-        let list = application.construction();
         let callable = if deferred.captured {
             Some(super::calls::arguments_of(&list).into_iter().next()?.1)
         } else {
