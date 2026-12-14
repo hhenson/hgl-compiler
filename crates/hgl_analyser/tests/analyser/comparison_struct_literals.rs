@@ -82,3 +82,39 @@ test invalid_fields {{
         );
     }
 }
+
+/// TYPE-14, EXPR-5, EXPR-8, OPS-2: a tuple written out beside a `T?` is read
+/// as its `T`, on either side: a `null` and a nested tuple among its entries
+/// are fitted, and a position of another type is rejected (#1742).
+#[test]
+fn a_tuple_literal_beside_a_nullable_tuple_is_read_as_its_payload() {
+    let checked = module(
+        r#"
+struct Row { cells: tuple<tuple<str, i64>, i64> }
+test fitted {
+    let changed = delta<Row>(cells: (("a", 3), 4))
+    assert changed.cells == (("a", 3), 4)
+    assert (("a", 3), 4) != changed.cells
+    assert changed.cells != (null, 4)
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let checked = module(
+        r#"
+struct Row { cells: tuple<str, i64> }
+test mismatch {
+    let changed = delta<Row>(cells: ("a", 3))
+    assert changed.cells == ("a", "b")
+}
+"#,
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        checked.report
+    );
+}

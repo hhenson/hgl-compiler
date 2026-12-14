@@ -1027,6 +1027,18 @@ impl<'a> Typer<'a> {
             if super::operands::takes_its_type(operand.source()) {
                 let expected = beside(operand.source(), other.unwrap_or(&Type::Unknown));
                 this.read_source(operand.source(), Some(&expected))
+            } else if let Some(Type::Nullable(payload)) = other
+                && operand.by_place
+                && operand.source().ungrouped().view().aggregate().is_some()
+                && whole(payload)
+                && !open(payload)
+            {
+                // TYPE-14, EXPR-5, EXPR-8: "A `T` is a value where a `T?`
+                // is expected", and `==` compares two values of one
+                // type (OPS-2): a sequence or tuple written out beside a
+                // `T?` is read as its `T`, so its entries are fitted to
+                // the positions of `T` (a `null` among them included).
+                this.read_source(operand.source(), Some(payload))
             } else if operand.by_place && other.is_some_and(open) {
                 this.read_source(operand.source(), Some(&Type::Unknown))
             } else {

@@ -328,8 +328,7 @@ analyser: partial
 transpiler: partial
 
 - Uses optionals for ordinary `T?`, preserves null in admitted collection types and
-  compares a nullable value with its T, a tuple literal included where each of its
-  positions fits the payload's (`tuple<str?, i64?>?` of a delta's property, #1742). Writes nullable scalar and enum connections and
+  compares a nullable value with its T. Writes nullable scalar and enum connections and
   lifts T to a supported `T?` connection. A refined read in a temporal branch
   uses a connection of the payload's type (ERR-12).
 - Writes a nullable of a bundled struct whose fields (at any depth) are

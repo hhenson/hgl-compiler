@@ -193,13 +193,15 @@ analyser: partial
 - Selects Core's unsigned-octet ordering candidates when both operands are `bytes`.
 - An operand that is a generic parameter is compared as its declaration's requirements state (GEN-7)
 - Two zoned datetimes, in a value function, a hook and a graph: `==` and `!=` select core's candidates for them. The ordinary `utc` parameter can be a lifted input (EXPR-14). A zoned type has no ordering.
-- Left: a comparison with a nullable operand; other types in temporal bodies
+- A sequence or tuple written out beside a `T?` operand of `==` or `!=` is read as its `T`, so its entries are fitted to `T`'s positions, a `null` among them (TYPE-14, EXPR-5, #1742)
+- Left: a comparison with a nullable operand that judges its operands' types (#1749); other types in temporal bodies
 
-transpiler: done
+transpiler: partial
 
 - Writes core's ordered comparison and value equality, including zoned equality and the
   `utc` option.
 - Compares `bytes` lexicographically as unsigned octets (TYPE-1).
+- Left: a tuple, an optional or a struct compares by C++ equality of its parts, so a program's `eq_` for a position's type is not used (#1748).
 
 ## OPS-3
 

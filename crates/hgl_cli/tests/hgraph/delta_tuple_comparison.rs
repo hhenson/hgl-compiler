@@ -25,9 +25,9 @@ fn a_nullable_tuple_compares_with_a_tuple_literal_on_the_sdk() {
         "{stdout}{}",
         text(&output.stderr)
     );
-    assert!(stdout.contains("rejection cases: 0 passed, 0 failed\n"));
+    assert!(stdout.contains("rejection cases: 1 passed, 0 failed\n"));
     assert!(
-        stdout.ends_with("executable cases: 9 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
