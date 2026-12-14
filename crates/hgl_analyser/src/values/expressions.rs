@@ -6,7 +6,7 @@
 
 use super::{SourceUse, Written};
 use crate::body::{
-    Site, Term, Use,
+    Term, Use,
     terms::{
         Aggregate, CollectionMode, CoreName, Head, Literal, NameKey, Operand, Predicate, Primitive,
     },
@@ -140,20 +140,10 @@ impl<'a> Typer<'a> {
         }
         self.expressing -= 1;
         let read = node.view().to(source);
-        // TYPE-7, TYPE-14, EXPR-9: a later walk of the HIR can give this
-        // leaf the type of its place.
-        if read.at() == value.at
-            && (contextual_leaf(&read.retain())
-                || matches!(value.kind, ExprKind::Literal(Value::Null)))
-        {
-            self.retain_read(Read::Leaf, value.at, read);
-        }
+        self.record_leaf(read, &value);
+        // A recovered use's own site is the written call the set holds.
         if self.env.inputs.unsettled_results.is_some_and(|calls| {
-            let site = Site {
-                owner: read.owner,
-                origin: source.at,
-            };
-            self.carried_site(Some(site))
+            self.carried_site(Some(read.site()))
                 .is_some_and(|site| calls.contains(&site))
         }) {
             value.ty = Type::Unknown;
@@ -162,6 +152,16 @@ impl<'a> Typer<'a> {
             value = self.endpoint_read_form(value, expected);
         }
         (value, source)
+    }
+
+    /// TYPE-7, TYPE-14, EXPR-9: a later walk of the HIR can give this leaf
+    /// the type of its place, including a `null` a CTRL-16 `if` gives.
+    pub(super) fn record_leaf(&mut self, read: Written<'_>, value: &Expr) {
+        if read.at() == value.at
+            && (contextual_leaf(read) || matches!(value.kind, ExprKind::Literal(Value::Null)))
+        {
+            self.retain_read(Read::Leaf, value.at, read);
+        }
     }
 
     /// [`Typer::expression`], counted.

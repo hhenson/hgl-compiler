@@ -9,9 +9,7 @@ use hgl_diagnostics::Location;
 use hgl_source::Span;
 
 use super::{Typer, Written};
-use crate::body::terms::{
-    Aggregate, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
-};
+use crate::body::terms::{Aggregate, Head, Literal, Match, NameKey, Operand, Primitive, Role};
 use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, Term, TermId, TokenSite, Use, walk};
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
 
@@ -141,9 +139,9 @@ impl<'a> Typer<'a> {
 }
 
 /// TYPE-7, TYPE-14, EXPR-9: a written leaf whose place can give its type.
-pub(super) fn contextual_leaf(node: &SourceUse) -> bool {
-    let leaf = node.clone().ungrouped();
-    (leaf.direct() && leaf.implied()) || leaf.empty_collection() || leaf.view().null()
+pub(super) fn contextual_leaf(node: Written<'_>) -> bool {
+    let leaf = node.ungrouped();
+    (leaf.direct() && leaf.implied()) || leaf.empty_collection() || leaf.null()
 }
 
 /// CTRL-10, EXPR-2: a tail or positional payload can share its wrapper's span.
@@ -273,7 +271,7 @@ impl SourceUse {
 
     /// Whether this use is at its own term, outside any erased group.
     pub(super) fn direct(&self) -> bool {
-        self.site().origin == self.body().term_site(self.view().own().used.term)
+        self.view().direct()
     }
 
     /// A lexical reference written as an expression (UNIT-10).
@@ -525,10 +523,7 @@ impl SourceUse {
 
     /// EXPR-9: the empty sequence and brace literals need an expected type.
     pub(super) fn empty_collection(&self) -> bool {
-        matches!(
-            self.view().aggregate(),
-            Some(Aggregate::Sequence | Aggregate::Braces)
-        ) && self.view().inputs().is_empty()
+        self.view().empty_collection()
     }
 
     /// EXPR-5: literals exclude the absent entry and generated member names.
@@ -538,13 +533,7 @@ impl SourceUse {
 
     /// TYPE-7: a member without a receiver.
     pub(super) fn implied(&self) -> bool {
-        matches!(
-            self.term(),
-            Term::Apply {
-                head: Head::Identity(CoreName::GetAttr),
-                ..
-            }
-        ) && self.operand(Operand::Base).is_none()
+        self.view().implied()
     }
 
     /// CTRL-10: blocks can affect local flow even in a tentative read.

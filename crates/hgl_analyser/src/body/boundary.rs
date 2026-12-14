@@ -363,8 +363,12 @@ const FORBIDDEN_TOKENS: &[&str] = &[
     "binding_at",
     "written_key",
     "sites_in",
-    // Exact-span lookups from typed HIR back to the tree (#1645). A reader
-    // with HIR alone asks the typer's records (`retained_operand`).
+];
+
+/// Exact-span lookups from typed HIR back to the tree (#1645), forbidden
+/// in every file, the builder's included. A reader with HIR alone asks
+/// the typer's records (`retained_operand`).
+const EXACT_SPAN_TOKENS: &[&str] = &[
     "source_at",
     "operation_at",
     "site_at",
@@ -396,9 +400,9 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values/type_queries.rs", [2, 0, 0, 0]),
 ];
 
-/// Names forbidden as a call or a definition only (#1645). The typed HIR
-/// keeps a field `operand_at` (`ExprKind::DeferredNegation`), which is
-/// no lookup.
+/// Names forbidden as a call or a definition only (#1645), generic ones
+/// included. The typed HIR keeps a field `operand_at`
+/// (`ExprKind::DeferredNegation`), which is no lookup.
 const FORBIDDEN_CALLS: &[&str] = &["operand_at"];
 
 /// Lexical tables a converted reader must ask about by owner and use
@@ -754,6 +758,12 @@ fn macro_forms(tokens: &[Token]) -> Vec<(usize, &'static str)> {
 /// Every Rust file of the crate outside the builder module, relative to
 /// the manifest directory, including integration tests.
 fn outside_builder(root: &std::path::Path) -> Vec<String> {
+    rust_files(root, false)
+}
+
+/// Every Rust file of the crate relative to the manifest directory,
+/// including integration tests, and the builder module's when `builder`.
+fn rust_files(root: &std::path::Path, builder: bool) -> Vec<String> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -766,7 +776,7 @@ fn outside_builder(root: &std::path::Path) -> Vec<String> {
                 .expect("under the root")
                 .to_string_lossy()
                 .replace('\\', "/");
-            if relative == "src/body" || relative == "src/body.rs" {
+            if !builder && (relative == "src/body" || relative == "src/body.rs") {
                 continue;
             }
             if path.is_dir() {
@@ -824,11 +834,6 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
             }
         }
         if let Some(&forbidden) = FORBIDDEN_TOKENS.iter().find(|&&item| item == word) {
-            found.push((token.line, forbidden));
-        }
-        if let Some(&forbidden) = FORBIDDEN_CALLS.iter().find(|&&item| item == word)
-            && name(index + 1) == "("
-        {
             found.push((token.line, forbidden));
         }
         if !lexical {
@@ -892,8 +897,35 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     if lexical {
         found.extend(pattern_tables(file, text));
     }
+    found.extend(exact_span_reads(&stream));
     found.sort();
     found.dedup();
+    found
+}
+
+/// The exact-span lookups of #1645 in `stream`: any use of a retired name,
+/// and a call or definition of a name the HIR keeps as a field, with or
+/// without generic arguments (`operand_at(`, `operand_at<T>(`,
+/// `operand_at::<T>(`).
+fn exact_span_reads(stream: &[Token]) -> Vec<(usize, &'static str)> {
+    let name = |index: usize| {
+        stream.get(index).map_or("", |token| {
+            token.text.strip_prefix("r#").unwrap_or(&token.text)
+        })
+    };
+    let mut found = Vec::new();
+    for (index, token) in stream.iter().enumerate() {
+        let word = name(index);
+        if let Some(&forbidden) = EXACT_SPAN_TOKENS.iter().find(|&&item| item == word) {
+            found.push((token.line, forbidden));
+        }
+        let defined = index.checked_sub(1).map(name) == Some("fn");
+        if let Some(&forbidden) = FORBIDDEN_CALLS.iter().find(|&&item| item == word)
+            && (defined || matches!(name(index + 1), "(" | "<" | "::"))
+        {
+            found.push((token.line, forbidden));
+        }
+    }
     found
 }
 
@@ -1201,11 +1233,36 @@ mod tests {
             violations_in(file, "fn operand_at(&self) {}\nx.operand_at (at);"),
             [(1, "operand_at"), (2, "operand_at")]
         );
+        assert_eq!(
+            violations_in(file, "fn operand_at<T>(&self) {}\nx.operand_at::<T>(at);"),
+            [(1, "operand_at"), (2, "operand_at")]
+        );
         assert!(violations_in(file, "DeferredNegation { operand_at, .. }").is_empty());
+        assert!(violations_in(file, "let operand_at = negation.operand_at;").is_empty());
         assert_eq!(
             violations_in(file, "program.declaration_operand(at)"),
             [(1, "declaration_operand")]
         );
+    }
+
+    /// #1645: the builder keeps no exact-span lookup either. Its own
+    /// syntax-tree reads stay outside [`violations_in`]'s scope.
+    #[test]
+    fn no_file_reads_by_exact_span() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let files = rust_files(root, true);
+        assert!(files.iter().any(|file| file == "src/body.rs"));
+        let mut report = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(root.join(&file))
+                .unwrap_or_else(|error| panic!("{file} cannot be read: {error}"));
+            for (line, word) in exact_span_reads(&tokens(&text)) {
+                report.push(format!("{file}:{line}: {word}"));
+            }
+        }
+        assert!(report.is_empty(), "{}", report.join("\n"));
+        let builder = "impl BodyStore {\n    fn site_at(&self, at: Location) {}\n}";
+        assert_eq!(exact_span_reads(&tokens(builder)), [(2, "site_at")]);
     }
 
     /// Every converted file reads the written form exactly as often as

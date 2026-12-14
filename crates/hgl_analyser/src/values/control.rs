@@ -267,11 +267,14 @@ impl<'a> Typer<'a> {
                 (value, outcome, source)
             }
         };
-        if valued {
+        let (value, outcome, source) = if valued {
             self.with_position(|modes| &mut modes.valued, self.modes.valued + 1, read)
         } else {
             read(self)
-        }
+        };
+        // A block or conditional tail does not pass through expression reading.
+        self.record_leaf(node.view().to(source), &value);
+        (value, outcome, source)
     }
 
     /// CTRL-10: "A block whose last statement is an expression has that
