@@ -151,6 +151,66 @@ fn narrowing_the_scan_root_keeps_the_same_classification() -> Result<()> {
 }
 
 #[test]
+fn a_fixture_with_its_own_workspace_keeps_the_enclosing_classification() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    make_workspace(scratch.path())?;
+    let fixture = scratch.path().join("crates/hgl_cli/tests/fixture");
+    make_workspace(&fixture)?;
+    fs::create_dir_all(fixture.join("src"))?;
+    fs::write(fixture.join("src/lib.rs"), "line\n".repeat(8))?;
+    let limits = Limits {
+        source: 5,
+        test: 100,
+    };
+
+    assert!(
+        scan(&scratch.path().join("crates"), limits)?
+            .violations
+            .is_empty()
+    );
+    assert!(scan(&fixture, limits)?.violations.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_workspace_header_with_a_trailing_comment_is_a_workspace() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    fs::write(
+        scratch.path().join("Cargo.toml"),
+        "[workspace] # compiler crates\nmembers = []\n",
+    )?;
+    let root = scratch.path().join("crates/hgl_cli/tests");
+    fs::create_dir_all(&root)?;
+    fs::write(root.join("probe.rs"), "line\n".repeat(8))?;
+
+    let report = scan(
+        &root,
+        Limits {
+            source: 5,
+            test: 100,
+        },
+    )?;
+    assert!(report.violations.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_loose_tests_root_outside_a_workspace_keeps_the_test_cap() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let project = scratch.path().join("project");
+    fs::create_dir_all(project.join("tests"))?;
+    fs::write(project.join("tests/probe.rs"), "line\n".repeat(8))?;
+    let limits = Limits {
+        source: 5,
+        test: 100,
+    };
+
+    assert!(scan(&project, limits)?.violations.is_empty());
+    assert!(scan(&project.join("tests"), limits)?.violations.is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_checkout_path_containing_tests_does_not_make_source_a_test() -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let checkout = scratch.path().join("crates/tests/hgl-compiler");

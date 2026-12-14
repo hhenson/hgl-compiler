@@ -119,25 +119,31 @@ impl ScanReport {
     }
 }
 
-/// The path of `root` below its workspace root: the nearest ancestor (or `root` itself)
-/// whose `Cargo.toml` has a `[workspace]` table. Empty when `root` is not inside a
-/// workspace, so a scan of a loose directory classifies by the paths under it alone.
-/// `root` must be canonical.
+/// Whether `dir` holds a `Cargo.toml` with a `[workspace]` table.
+fn is_workspace_root(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("Cargo.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_some_and(|manifest| manifest.contains_key("workspace"))
+}
+
+/// The directory names above `root` that count for classification. `root` must be
+/// canonical. Inside a workspace this is `root`'s path below the outermost workspace
+/// root (so a fixture with a `[workspace]` of its own is classified as the enclosing
+/// scan classifies it). Outside any workspace it is `root`'s own name, so scanning
+/// `project/tests` treats its files as the scan of `project` does.
 fn path_in_workspace(root: &Path) -> PathBuf {
-    for ancestor in root.ancestors() {
-        let manifest = fs::read_to_string(ancestor.join("Cargo.toml")).unwrap_or_default();
-        if manifest.lines().any(|line| line.trim() == "[workspace]") {
-            return root.strip_prefix(ancestor).unwrap_or(root).to_path_buf();
-        }
+    match root.ancestors().filter(|dir| is_workspace_root(dir)).last() {
+        Some(workspace) => root.strip_prefix(workspace).unwrap_or(root).to_path_buf(),
+        None => root.file_name().map(PathBuf::from).unwrap_or_default(),
     }
-    PathBuf::new()
 }
 
 /// Classify a file as source or test by its workspace path: a file under any `tests`
 /// directory is a test file, and the file's own name does not count (so `emit/tests.rs`
-/// is source). `in_workspace` is the scan root's path below the workspace root, so
-/// narrowing the scan to `crates/hgl_cli/tests` keeps the `tests` directory in view, and
-/// directories above the workspace root (a checkout under `tests/`) do not count.
+/// is source). `in_workspace` is from [`path_in_workspace`], so narrowing the scan to
+/// `crates/hgl_cli/tests` keeps the `tests` directory in view, and directories above the
+/// workspace root (a checkout under `tests/`) do not count.
 fn kind_of(in_workspace: &Path, relative: &Path) -> Kind {
     let inside = relative.parent().unwrap_or(Path::new(""));
     if in_workspace
