@@ -276,10 +276,9 @@ transpiler: done
 
 ## EXPR-17
 
-parser: partial
+parser: done
 
-- Reads `[for name in iterable: expression]`.
-- Left: two-name dictionary comprehensions (`#1636`).
+- Reads `[for pattern in iterable: expression]`, where the pattern is one name or two, as a `for` statement's (CTRL-12).
 
 analyser: partial
 
@@ -288,11 +287,13 @@ analyser: partial
 - In an operator's public input pattern, a comprehension entry can keep a fixed list extent where the pattern omits it. The candidate still checks its own extent (TYPE-10, GEN-8).
 - A range in a forwarded body uses its enclosing instance's fitted bounds when the body is read again (GEN-7).
 - In composition, ordinary entries over a range make an ordinary list that a `const` parameter can take. A connection in a range's entries or the use of a fixed-list connection as the iterable makes a fixed list connection.
-- Left: two-name dictionary comprehensions and fixed-size list extent checking in compositions (`#1636`).
+- Binds one name over a list, a set or a range, and two over a dictionary, as a `for` statement does. The wrong number of names is `type.mismatch` (CTRL-12) at the iterable.
+- Left: a loop form over an ordinary list, set or dictionary in composition, and fixed-size list extent checking there (`#1634`).
 
 transpiler: partial
 
 - Builds growing and fixed ordinary lists. Composes a nonempty fixed list of connections over a range or a fixed input list.
+- Over a dictionary in value code, binds the key and the value by one structured binding and visits the entries in the order a `for` over the dictionary does. A composed loop form over a dictionary is not written (`#1634`).
 - Temporal conditionals and switches in an entry capture that pass's range binding or list child.
 - Cold constant initializers and field defaults keep their comprehension bindings. The target visits the source's extent and checks the count before constructing a fixed result.
 - The pinned hgraph SDK requires a positive extent for a fixed temporal list.

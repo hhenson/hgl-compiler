@@ -161,7 +161,7 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/functions-and-phases.md",
         "examples.loop_forms",
-        "EXPR-17: two-name dictionary comprehension and list-size checks (#1636)",
+        "EXPR-17: `shifted` and `shifted_unsized` iterate an ordinary list in composition (#1634)",
     ),
     (
         "hgl_spec/spec/language/services-and-adaptors.md",

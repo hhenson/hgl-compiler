@@ -1300,31 +1300,35 @@ impl<'a> Typer<'a> {
         fit: ExpressionFit,
     ) -> (ExprKind, Type) {
         let names = node.iteration_names();
-        let (Some(sequence_node), Some(entry), Some(name)) = (
+        let (Some(sequence_node), Some(entry), false) = (
             node.iteration_domain(),
             node.iteration_body(),
-            names.first(),
+            names.is_empty(),
         ) else {
             return (ExprKind::Unread, Type::Unknown);
         };
         let before_sequence = self.results.diagnostics.len();
         let mut sequence = self.loop_iterable(&sequence_node);
-        let binding_ty = self.loop_bindings(&sequence, 1).remove(0);
+        // EXPR-17: the names bind as a `for` statement's do (CTRL-12).
+        let binding_types = self.loop_bindings(&sequence, names.len());
         let sequence_reported = self.results.diagnostics.len() != before_sequence;
         let over = if self.modes.graph {
             self.category(&sequence)
         } else {
             ValueCategory::Value
         };
-        let (item_category, _) = bound_by_loop(over, &sequence.ty, 1);
-        let binding = self.declare(
-            name.text.as_ref(),
-            Location::new(self.env.file, name.span),
-            LocalKind::Iteration,
-            binding_ty,
-            true,
-        );
-        self.flow.locals[binding].category = item_category[0];
+        let (item_categories, _) = bound_by_loop(over, &sequence.ty, names.len());
+        let bindings: Vec<LocalId> = names
+            .iter()
+            .zip(binding_types)
+            .map(|(name, ty)| {
+                let at = Location::new(self.env.file, name.span);
+                self.declare(name.text.as_ref(), at, LocalKind::Iteration, ty, true)
+            })
+            .collect();
+        for (local, category) in bindings.iter().zip(item_categories) {
+            self.flow.locals[*local].category = category;
+        }
         let (element, expected_size) = match not_null(expected) {
             Some(Type::List { element, size }) => (Some(&**element), size.as_ref()),
             _ => (None, None),
@@ -1335,7 +1339,7 @@ impl<'a> Typer<'a> {
         let before = self.flow.assigned.clone();
         let returned = self.flow.returned;
         let present = self.flow.present.len();
-        let range_scope = self.enter_range_bindings(&sequence, &[binding]);
+        let range_scope = self.enter_range_bindings(&sequence, &bindings);
         let (value, _) = self.expression_with_fit(&entry, element, ValueUse::Required, fit);
         self.flow.unrolled_range_bindings.truncate(range_scope);
         let value = match element {
@@ -1391,7 +1395,7 @@ impl<'a> Typer<'a> {
         (
             ExprKind::ListComprehension {
                 composition: self.modes.graph,
-                binding,
+                names: bindings,
                 sequence: Box::new(sequence),
                 entry: Box::new(value),
                 ordinary_size: expected_size.filter(|_| pending_range).cloned(),

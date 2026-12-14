@@ -160,10 +160,13 @@ fn local_bindings(nodes: impl Iterator<Item = SyntaxNode>) -> HashSet<String> {
             .children_with_tokens()
             .filter_map(|element| element.into_token())
             .collect();
-        // Only a ForStmt's pattern has a direct comma; expressions of
-        // its iterable and body are child nodes, not tokens of the pattern.
-        let count = if node.kind() == SyntaxKind::ForStmt
-            && tokens.iter().any(|token| token.kind() == SyntaxKind::Comma)
+        // Only a `for` statement's or a list form's pattern has a direct
+        // comma; expressions of its iterable and body are child nodes,
+        // not tokens of the pattern.
+        let count = if matches!(
+            node.kind(),
+            SyntaxKind::ForStmt | SyntaxKind::ListComprehension
+        ) && tokens.iter().any(|token| token.kind() == SyntaxKind::Comma)
         {
             2
         } else {

@@ -152,7 +152,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         value: &Expr,
-        (binding, sequence, entry): (usize, &Expr, &Expr),
+        (bindings, sequence, entry): (&[usize], &Expr, &Expr),
     ) -> String {
         let Type::List { element, size } = &value.ty else {
             return self.missing_reason(value.at, &reasons::VALUE_LIST_COMPREHENSION);
@@ -176,22 +176,30 @@ impl Emitter<'_> {
             |(_, element)| format!("::std::vector<{element}>"),
         );
         let items = names::temporary("comprehension_items", self.temporary());
-        let name = scope.local(binding);
+        let names: Vec<_> = bindings.iter().map(|&local| scope.local(local)).collect();
         let saved = std::mem::take(&mut scope.before);
         scope.conditional += 1;
-        let header = if let ExprKind::Range { lower, upper } = &sequence.kind {
-            self.range_header(scope, lower, upper, &name)
+        let header = if let (ExprKind::Range { lower, upper }, [name]) =
+            (&sequence.kind, names.as_slice())
+        {
+            self.range_header(scope, lower, upper, name)
         } else {
             let source = self.expression(scope, sequence);
             let source_value = names::temporary("comprehension_source", self.temporary());
             scope
                 .before
                 .push(format!("const auto {source_value} = {source};"));
-            format!("for ([[maybe_unused]] const auto& {name} : {source_value}) {{")
+            // CTRL-12: a dictionary's key and value bind as a `for`
+            // statement's do, by a structured binding.
+            let bound = match names.as_slice() {
+                [name] => name.clone(),
+                _ => format!("[{}]", names.join(", ")),
+            };
+            format!("for ([[maybe_unused]] const auto& {bound} : {source_value}) {{")
         };
         let begin = std::mem::take(&mut scope.before).join("\n");
         let entry =
-            self.with_unrolled_bindings(&[binding], |emitter| emitter.expression(scope, entry));
+            self.with_unrolled_bindings(bindings, |emitter| emitter.expression(scope, entry));
         let before_entry = std::mem::replace(&mut scope.before, saved).join("\n");
         scope.conditional -= 1;
         scope.acted = true;
@@ -219,8 +227,13 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         value: &Expr,
-        (binding, sequence, entry): (usize, &Expr, &Expr),
+        (bindings, sequence, entry): (&[usize], &Expr, &Expr),
     ) -> String {
+        // CTRL-12, EXPR-17: only a dictionary takes two names, and a
+        // composed list comprehension over one is #1634's.
+        let [binding] = *bindings else {
+            return self.missing(value.at, "a composed list comprehension over a dictionary");
+        };
         let Some(Shape::Fixed(element, count)) = shape(&value.ty) else {
             return self.missing(
                 value.at,
@@ -768,17 +781,13 @@ impl Family for Lists {
         }
         if let ExprKind::ListComprehension {
             composition: true,
-            binding,
+            names,
             sequence,
             entry,
             ..
         } = &value.kind
         {
-            return Some(emitter.list_comprehension_port(
-                scope,
-                value,
-                (*binding, sequence, entry),
-            ));
+            return Some(emitter.list_comprehension_port(scope, value, (names, sequence, entry)));
         }
         let ExprKind::Index { base, index } = &value.kind else {
             return None;

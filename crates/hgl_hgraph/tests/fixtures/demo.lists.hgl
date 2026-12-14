@@ -27,6 +27,13 @@ const fn sum(values: list<i64>) -> i64 {
     return running
 }
 
+# A loop form over a dictionary binds a key and a value (EXPR-17, CTRL-12).
+const fn doubled_prices(prices: dict<str, f64>) -> list<f64> =>
+    [for key, price in prices: price * 2.0]
+
+const fn price_keys(prices: dict<str, f64>) -> list<str> =>
+    [for key, price in prices: key]
+
 # A lifted helper given the list whole (FN-12).
 fn total(count: i64) -> i64 => sum(readings(count))
 
