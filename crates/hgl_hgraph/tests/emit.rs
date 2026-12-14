@@ -5017,6 +5017,80 @@ test applied_bundle_schemas {
     ));
 }
 
+/// GEN-10, TYPE-3: a struct whose last generic parameter is a type pack is a
+/// C++ class template over a parameter pack, which a tuple field expands, and
+/// its concrete application names the pack's types in order (#1689). A pack
+/// that is not last, or a second one, is still reported.
+#[test]
+fn a_struct_with_a_type_pack_is_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.pack-struct.hgl",
+            r#"module demo.pack_struct
+
+struct Row<...Ts> { cells: tuple<str, Ts> }
+
+struct Mixed<T, ...Ts> {
+    head: T
+    cells: tuple<T, Ts>
+}
+
+test concrete {
+    let row = Row<str, i64>(cells: ("minor;", "GBP", 250))
+    assert row.cells[2] == 250
+    let mixed = Mixed<str, i64>(head: "h", cells: ("x", 1))
+    assert mixed.cells[1] == 1
+}
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let text_of = |path: &str| {
+        &emitted
+            .output
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .expect("generated file")
+            .text
+    };
+    let types = text_of("modules/type-demo-pack_struct.h");
+    assert!(
+        types.contains("template <class... Ts_p_>\nstruct Row_hgl\n{"),
+        "{types}"
+    );
+    assert!(types.contains("::std::tuple<::hgraph::Str, Ts_p_...> cells_hgl;"));
+    assert!(types.contains("template <class T_p_, class... Ts_p_>\nstruct Mixed_hgl\n{"));
+    // The delta's property holds each position's delta, as the pack does.
+    assert!(types.contains("::std::optional<::hglrt::delta_t<Ts_p_>>...>"));
+    let module = text_of("modules/mod-demo-pack_struct.cpp");
+    assert!(
+        module.contains("Row_hgl<::hgraph::Str, ::hgraph::Int>"),
+        "{module}"
+    );
+    assert!(module.contains("Mixed_hgl<::hgraph::Str, ::hgraph::Int>"));
+
+    let refused = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Front<...Ts, T> { cells: tuple<T, Ts> }\n",
+            "struct Two<...Ts, ...Us> { cells: tuple<Ts> }\n",
+        ),
+    )]);
+    assert_eq!(
+        refused.reported,
+        [
+            "m.hgl:2:8 the hgraph target does not write a generic parameter of this kind of a struct yet",
+            "m.hgl:3:8 the hgraph target does not write a generic parameter of this kind of a struct yet",
+        ]
+    );
+}
+
 /// Structs, sets, dictionaries and deltas as values (TYPE-3 to TYPE-6,
 /// TYPE-14, TYPE-16, EXPR-3, ERR-6, CTRL-12), an enum's member made from a
 /// value (TYPE-7), a zone and a time in it (TYPE-2), a `T?` compared with

@@ -53,13 +53,13 @@ analyser: partial
 transpiler: partial
 
 - Uses nominal C++ struct types and abstract bases, generating a template for supported
-  generic arguments.
+  generic arguments, a last type pack among them (`template <class... Ts_>`, #1689).
 - An abstract field whose name matches its type can be constructed and read through
   a concrete subtype.
 - Left: Reports self-containing structs (TYPE-6), unsupported fields or bases, and
   template applications that lose HGL atomic identity or would duplicate nullability.
-  Struct parameter packs and value parameters outside the supported constant kinds
-  are not emitted.
+  Value parameters outside the supported constant kinds are not emitted, nor is a
+  struct pack other than a last one that fields name as a tuple's position (GEN-10).
 
 ## TYPE-4
 

@@ -28,7 +28,9 @@ use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program};
 
-use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type,
+};
 use crate::{codes, error};
 
 enum PackEntryKey {
@@ -543,13 +545,22 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         };
         // The field's type, with the value's generic arguments in
-        // place. Where a pack's place is not filled in, it is not
-        // known.
+        // place. A pack takes the arguments its neighbours leave
+        // (GEN-10), as a loop over the struct's fields reads them
+        // (`field_types`); where they are not known, neither is it.
         let map: Vec<(Location, &Argument)> = fixed(&read.generics).zip(arguments).collect();
-        let ty = self
-            .env
-            .program
-            .specialize_type(&read.members[member].ty, &map);
+        let ty = if read
+            .generics
+            .iter()
+            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        {
+            super::requirements::field_types(program, whole)
+                .flatten()
+                .and_then(|types| types.into_iter().nth(member))
+                .unwrap_or(Type::Unknown)
+        } else {
+            program.specialize_type(&read.members[member].ty, &map)
+        };
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let ty = placed(ty, &own);
         let ty = if atomic {

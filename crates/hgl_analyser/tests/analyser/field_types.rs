@@ -654,3 +654,31 @@ fn a_disjunction_inside_the_each_body_shares_its_operations() {
         ["m.hgl:40:56 operator/operator.no_candidate GEN-5"]
     );
 }
+
+/// GEN-10, TYPE-3: a field of a struct that takes a type pack is read with
+/// the pack's types in place, so `row.cells[2]` is the `i64` of the written
+/// `Row<str, i64>`, and a use against another type is a mismatch (#1689).
+#[test]
+fn a_field_of_a_struct_with_a_pack_is_read_with_the_pack_in_place() {
+    let source = |read: &str| {
+        format!(
+            "module m\n\
+             struct Row<...Ts> {{ cells: tuple<str, Ts> }}\n\
+             test concrete {{\n\
+             \x20   let row = Row<str, i64>(cells: (\"minor;\", \"GBP\", 250))\n\
+             \x20   {read}\n\
+             }}\n"
+        )
+    };
+    let accepted = check(&[("m.hgl", &source("let n: i64 = row.cells[2]"))]);
+    assert!(!accepted.rejected, "{}", accepted.report);
+    let rejected = check(&[("m.hgl", &source("let n: str = row.cells[2]"))]);
+    assert!(
+        rejected
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        rejected.report
+    );
+}

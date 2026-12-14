@@ -4,6 +4,8 @@ struct Holder {
     payload: tuple<>
 }
 
+struct Row<...Ts> { cells: tuple<str, Ts> }
+
 const fn none() -> tuple<> => ()
 const fn one(x: tuple<>) -> tuple<> => x
 const fn identity<T>(value: T) -> T => value
@@ -52,4 +54,13 @@ test empty_tuple_candidates {
     assert shown(()) == "empty"
     assert shown((1, 2)) == "pack"
     assert each_struct(())
+}
+
+test pack_struct_fields {
+    let row = Row<str, i64>(cells: ("minor;", "GBP", 250))
+    assert row.cells[0] == "minor;"
+    assert row.cells[2] == 250
+    assert row.cells == ("minor;", "GBP", 250)
+    let moved = row
+    assert moved == row
 }
