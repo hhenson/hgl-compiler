@@ -41,6 +41,8 @@ pub(crate) struct GraphDestinations {
     captures: HashSet<Location>,
     unsettled_arguments: HashSet<Location>,
     index_bases: HashSet<Location>,
+    /// A known tuple's index whose category awaited selection (FN-3).
+    unsettled_tuple_indices: HashSet<Location>,
     list_assignments: HashSet<Location>,
     unsettled_iterations: HashSet<Location>,
     replay_source: bool,
@@ -54,6 +56,7 @@ impl GraphDestinations {
         let mut captures = HashSet::new();
         let mut unsettled_arguments = HashSet::new();
         let mut index_bases = HashSet::new();
+        let mut unsettled_tuple_indices = HashSet::new();
         let mut list_assignments = HashSet::new();
         let mut unsettled_iterations = HashSet::new();
         hir::walk_statement_nodes(&body.statements, &mut |node| {
@@ -104,6 +107,12 @@ impl GraphDestinations {
                 // rejected a set, even with unknown element types.
                 index_bases.insert(value.at);
             }
+            if let ExprKind::Index { base, index } = &value.kind
+                && matches!(indexed_payload(&base.ty), Type::Tuple(_))
+                && index.category == ValueCategory::Unsettled
+            {
+                unsettled_tuple_indices.insert(value.at);
+            }
             if let ExprKind::Capture(call) = &value.kind
                 && call.category == ValueCategory::Unsettled
             {
@@ -138,6 +147,7 @@ impl GraphDestinations {
             captures,
             unsettled_arguments,
             index_bases,
+            unsettled_tuple_indices,
             list_assignments,
             unsettled_iterations,
             replay_source,
@@ -573,7 +583,11 @@ impl GraphDestinations {
                 at,
                 ..
             }) => {
-                self.fit_index(typer, base, index, self.index_bases.contains(at));
+                let pending = (
+                    self.index_bases.contains(at),
+                    self.unsettled_tuple_indices.contains(at),
+                );
+                self.fit_index(typer, base, index, pending);
                 return;
             }
             _ => return,
@@ -644,12 +658,14 @@ impl GraphDestinations {
 
     /// A previously unknown base may need its result or nullable value
     /// read, and a newly known index must fit the selected collection.
+    /// A tuple's index is then checked where its base's kind or its own
+    /// category was pending (EXPR-7, FN-3).
     fn fit_index(
         &self,
         typer: &mut Typer<'_>,
         base: &mut Expr,
         index: &mut Expr,
-        base_kind_pending: bool,
+        (base_kind_pending, category_pending): (bool, bool),
     ) {
         let base_settled = self.known(base);
         let received = indexed_payload(&base.ty);
@@ -659,15 +675,18 @@ impl GraphDestinations {
         if base_settled && received != &base.ty && index_collection(received) {
             *base = typer.received(base.clone(), index_collection);
         }
-        if base_kind_pending && whole(&index.ty) && matches!(base.ty, Type::Tuple(_)) {
-            typer.tuple_index(&base.ty, index, None, true);
-        }
         if let Some((expected, place)) = index_operand(&base.ty)
             && whole(&index.ty)
             && (base_settled || self.known(index))
             && index.ty != *expected
         {
             *index = typer.fit(index.clone(), expected, place);
+        }
+        if (base_kind_pending || category_pending)
+            && whole(&index.ty)
+            && matches!(base.ty, Type::Tuple(_))
+        {
+            typer.tuple_index(&base.ty, index, None, true);
         }
     }
 
