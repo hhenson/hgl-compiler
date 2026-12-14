@@ -216,12 +216,17 @@ impl Emitter<'_> {
                 left,
                 right,
             } => {
-                // OPS-2: C++'s equality of a tuple or an optional compares
-                // a position by its type's own `==`, which is no program's
-                // `eq_` (#1748): such a comparison is not written.
-                let declared = [left, right]
-                    .into_iter()
-                    .find(|operand| self.declares_equality(&operand.ty));
+                // OPS-2: C++'s equality of a tuple compares a position by
+                // its type's own `==`, which is no program's `eq_`
+                // (#1748): a `T?` of a tuple that holds such a type is not
+                // written. A `T?` of the type itself is, as it was.
+                let declared = [left, right].into_iter().find(|operand| {
+                    let held = match &operand.ty {
+                        Type::Nullable(payload) => payload,
+                        other => other,
+                    };
+                    !matches!(held, Type::Named { .. }) && self.declares_equality(held)
+                });
                 if let Some(operand) = declared {
                     return self.missing_reason(
                         value.at,
