@@ -1270,6 +1270,32 @@ fn native_parts_match_whether_a_finite_constraint_is_present() {
     );
 }
 
+/// NATIVE-2 (#517): grouped bounds on either side stay outside the
+/// direct finite membership check until general equivalence is implemented.
+#[test]
+fn native_parts_defer_grouped_memberships() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "native const fn member<T>(value: T) -> T requires (T in {i64})\n",
+                "operator pick<T>(value: T) -> T\n",
+                "native impl const fn pick<T>(value: T) -> T\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn member<U>(value: U) -> U {}\n",
+                "native impl const fn pick<U>(value: U) -> U requires ((U in {i64})) {}\n",
+            ),
+        ),
+    ]);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
 /// NATIVE-2 compares known callback types. A symbolic size belongs to
 /// the signature that declares it and leaves that comparison deferred.
 #[test]

@@ -3,7 +3,7 @@
 use hgl_diagnostics::Category;
 use hgl_source::Span;
 
-use crate::body::terms::{Head, Literal, NameKey, Primitive, Term, TypeConstructor};
+use crate::body::terms::{Head, Literal, NameKey, Passing, Primitive, Term, TypeConstructor};
 use crate::body::walk;
 use crate::body::{OwnerRole, Policy, Slot, Use, WrittenForm};
 use crate::constant::{Fault, Typed};
@@ -13,7 +13,7 @@ use crate::types::{
 };
 use crate::{codes, error};
 
-use super::{Around, Holds, Position, Reader, binder_has, binder_tokens, is_const, is_type_form};
+use super::{Around, Holds, Position, Reader, type_position};
 
 impl Reader<'_> {
     /// Reads a type that stands in no other type, once.
@@ -48,7 +48,7 @@ impl Reader<'_> {
                 let Some(parameter) = self.parameter_of(used) else {
                     return Position::INPUT;
                 };
-                let pack = binder_has(body, parameter, |token| token.is_ellipsis());
+                let pack = parameter.policy == Policy::Pack;
                 if self.value_function {
                     // FN-1: a `const fn` "computes ordinary values": its
                     // parameter types are ordinary value types.
@@ -65,7 +65,7 @@ impl Reader<'_> {
                         signal: true,
                         ..Position::PACK
                     }
-                } else if is_const(body, parameter) {
+                } else if parameter.passing == Passing::Const {
                     // FN-1: "Parameter-level `const` instead fixes
                     // configuration."
                     Position::value("a `const` parameter", "FN-1")
@@ -131,7 +131,7 @@ impl Reader<'_> {
         let body = self.body();
         super::type_parts(body, used)
             .into_iter()
-            .filter(|part| is_type_form(walk::form(body, *part)))
+            .filter(|part| type_position(body, *part))
             .collect()
     }
 
@@ -143,8 +143,8 @@ impl Reader<'_> {
             .into_iter()
             .filter(|part| {
                 let form = walk::form(body, *part);
-                // A token the parser could not place is no size.
-                !is_type_form(form) && form != WrittenForm::Error
+                // ERR-9, TYPE-10: a stray token is no size.
+                !type_position(body, *part) && form != WrittenForm::Error
             })
             .collect()
     }
@@ -176,7 +176,7 @@ impl Reader<'_> {
                         .map(|element| {
                             // GEN-10 judges a bare name written as a
                             // type: the element a pack may stand in for.
-                            let pack = self.form(element) == WrittenForm::NamedType;
+                            let pack = self.named_type(element);
                             self.type_(
                                 element,
                                 Position {
@@ -244,22 +244,18 @@ impl Reader<'_> {
         {
             return self.pack_member(used);
         }
-        // TYPE-1 to TYPE-3, GEN-3: a name written as a type is a type,
-        // the same name written as an expression is not; the term is
-        // the same, so only the written form tells them apart.
-        match self.form(used) {
-            WrittenForm::ScalarType => match body.term(used.term) {
-                Term::Ref(NameKey::Builtin(word)) => {
-                    Scalar::from_word(word).map_or(Type::Unknown, Type::Scalar)
+        // TYPE-1 to TYPE-3: keyword types are builtin references. Only
+        // a lexical type position can name a declared type.
+        match body.term(used.term) {
+            Term::Ref(NameKey::Builtin(word)) if type_position(body, used) => match &**word {
+                "error" => Type::Error,
+                "signal" => {
+                    self.signal(used, position);
+                    Type::Signal
                 }
-                _ => Type::Unknown,
+                _ => Scalar::from_word(word).map_or(Type::Unknown, Type::Scalar),
             },
-            WrittenForm::ErrorType => Type::Error,
-            WrittenForm::SignalType => {
-                self.signal(used, position);
-                Type::Signal
-            }
-            WrittenForm::NamedType => {
+            _ if self.named_type(used) => {
                 let ty = self.named(used, position);
                 self.capability_position(used, &ty);
                 ty
@@ -271,14 +267,7 @@ impl Reader<'_> {
     /// True where `used` is the application of the type constructor
     /// `constructor`, written as its own node.
     fn is_constructor(&self, used: Use, constructor: TypeConstructor) -> bool {
-        let body = self.body();
-        let used = walk::own(body, used);
-        body.term_site(used.term) == used.at
-            && matches!(
-                body.term(used.term),
-                Term::Apply { head: Head::Primitive(Primitive::Type(found)), .. }
-                    if *found == constructor
-            )
+        super::constructor_of(self.body(), used) == Some(constructor)
     }
 
     /// True where `used` is the size `unbounded` (TYPE-10).
@@ -416,7 +405,7 @@ impl Reader<'_> {
         {
             // A property's name is its first token. It may be a reserved
             // word (LEX-9).
-            let Some((_, name)) = binder_tokens(body, property).first() else {
+            let Some(name) = property.name.as_ref() else {
                 continue;
             };
             let ty = super::written_type(body, property.annotation)

@@ -72,7 +72,7 @@ fn phase_of(store: &BodyStore, declaration: &Declaration) -> Option<Phase> {
             body.root(Slot::Contract)?;
             let node = crate::forms::native_hooks(body)
                 .iter()
-                .any(|keyword| keyword.is_when());
+                .any(|(kind, _)| *kind == Hook::When);
             return Some(if node { Phase::Node } else { Phase::Graph });
         }
         _ => return None,
@@ -90,7 +90,7 @@ fn phase_of(store: &BodyStore, declaration: &Declaration) -> Option<Phase> {
             Some(
                 Construct::State
                 | Construct::Cache
-                | Construct::Lifecycle
+                | Construct::Lifecycle(_)
                 | Construct::When
                 | Construct::Yield,
             ) => true,
@@ -183,7 +183,7 @@ enum Construct {
     /// `inject`: a capability lookup (TIME-8).
     Inject,
     /// `start` or `stop`: a hook registration (TIME-5).
-    Lifecycle,
+    Lifecycle(Hook),
     /// `when`: a hook registration (TIME-3).
     When,
     /// `yield`: a resumable effect (SOURCE-1).
@@ -212,7 +212,7 @@ impl Construct {
 
     /// `start`, `when`, `stop`.
     fn is_hook(self) -> bool {
-        matches!(self, Construct::Lifecycle | Construct::When)
+        matches!(self, Construct::Lifecycle(_) | Construct::When)
     }
 }
 
@@ -230,7 +230,7 @@ fn construct_of(body: &OwnerBody, term: TermId) -> Option<Construct> {
             Head::Primitive(Primitive::Capability) => Some(Construct::Inject),
             Head::Primitive(Primitive::Hook(_)) if inputs.is_empty() => None,
             Head::Primitive(Primitive::Hook(Hook::When)) => Some(Construct::When),
-            Head::Primitive(Primitive::Hook(_)) => Some(Construct::Lifecycle),
+            Head::Primitive(Primitive::Hook(kind)) => Some(Construct::Lifecycle(*kind)),
             Head::Primitive(Primitive::Yield) => Some(Construct::Yield),
             Head::Primitive(Primitive::Raises) => Some(Construct::Raises),
             _ => None,
@@ -735,16 +735,7 @@ fn source_body(
         .iter()
         .chain(&body.declaration.parameters)
     {
-        // FN-5: `const` before the name.
-        let names: Vec<&TokenSite> = body
-            .origin(parameter.at)
-            .tokens
-            .iter()
-            .map(|(_, token)| token)
-            .take_while(|token| !token.is_colon())
-            .filter(|token| token.is_identifier())
-            .collect();
-        let constant = names.len() > 1 && &*names[0].text == "const";
+        let constant = parameter.passing == crate::body::terms::Passing::Const;
         let function = parameter.annotation.is_some_and(|ty| {
             matches!(
                 body.term(own(body, ty).term),
@@ -824,7 +815,7 @@ fn source_body(
         }
         // TIME-5 has the declarations and the lifecycle hooks at the
         // level of the body, in a source as in any node.
-        if kind.is_some_and(|kind| kind.is_declaration() || kind == Construct::Lifecycle)
+        if kind.is_some_and(|kind| kind.is_declaration() || matches!(kind, Construct::Lifecycle(_)))
             && !in_body(site)
             && let Some((word, at)) = keyword(body, site, file)
         {
@@ -847,7 +838,7 @@ fn source_body(
     // statements, `yield` among them."
     let structured = statements.iter().any(|statement| {
         construct_of(body, statement.term)
-            .is_some_and(|kind| kind.is_declaration() || kind == Construct::Lifecycle)
+            .is_some_and(|kind| kind.is_declaration() || matches!(kind, Construct::Lifecycle(_)))
     });
     if !structured {
         return;
@@ -865,7 +856,7 @@ fn source_body(
     let mut reached = Place::Declarations;
     // Where the block, `start` and `stop` were first written.
     let mut block: Option<Location> = None;
-    let mut lifecycle: Vec<(&str, Location)> = Vec::new();
+    let mut lifecycle: Vec<(Hook, Location)> = Vec::new();
     for statement in &statements {
         let at = span(statement.at);
         let kind = construct_of(body, statement.term);
@@ -884,15 +875,12 @@ fn source_body(
         };
         let place = if kind.is_some_and(Construct::is_declaration) {
             Place::Declarations
-        } else if kind == Some(Construct::Lifecycle) {
+        } else if let Some(Construct::Lifecycle(marker)) = kind {
             let Some((word, word_at)) = keyword(body, statement.at, file) else {
                 continue;
             };
             // TIME-5: "At most one start and one stop are admitted."
-            match lifecycle
-                .iter()
-                .find(|(earlier, _)| *earlier == &*word.text)
-            {
+            match lifecycle.iter().find(|(earlier, _)| *earlier == marker) {
                 Some((_, first)) => {
                     diagnostics.emit(
                         error(
@@ -906,7 +894,7 @@ fn source_body(
                     );
                     continue;
                 }
-                None => lifecycle.push((&word.text, word_at)),
+                None => lifecycle.push((marker, word_at)),
             }
             // "A `yield` in a hook" is no part of the one block.
             for inner in own_constructs(body, [*statement]).iter().filter(|inner| {
@@ -922,7 +910,7 @@ fn source_body(
                     ),
                 );
             }
-            if word.is_start() {
+            if marker == Hook::Start {
                 Place::Start
             } else {
                 Place::Stop
@@ -1064,7 +1052,7 @@ fn node_body(
     // order.
     let mut hook: Option<Location> = None;
     // Where `start` and `stop` were first written.
-    let mut lifecycle: Vec<(&str, Location)> = Vec::new();
+    let mut lifecycle: Vec<(Hook, Location)> = Vec::new();
     for statement in &statements {
         let Some(kind) = construct_of(body, statement.term).filter(|kind| kind.is_node()) else {
             // FN-2: "and nothing else: a local that every hook reads is
@@ -1126,12 +1114,9 @@ fn node_body(
             }
         } else if kind.is_hook() {
             hook.get_or_insert(at);
-            if kind == Construct::Lifecycle {
+            if let Construct::Lifecycle(marker) = kind {
                 // TIME-5: "At most one start and one stop are admitted."
-                match lifecycle
-                    .iter()
-                    .find(|(earlier, _)| *earlier == &*word.text)
-                {
+                match lifecycle.iter().find(|(earlier, _)| *earlier == marker) {
                     Some((_, first)) => diagnostics.emit(
                         error(
                             Category::Phase,
@@ -1142,7 +1127,7 @@ fn node_body(
                         )
                         .with_related(*first, "the first"),
                     ),
-                    None => lifecycle.push((&word.text, at)),
+                    None => lifecycle.push((marker, at)),
                 }
             }
         }

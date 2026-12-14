@@ -392,7 +392,7 @@ struct Within {
 }
 
 /// How a reference was written, where the rules of a name depend on it.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Named {
     /// A name in an expression.
     Expression,
@@ -411,6 +411,55 @@ enum Named {
     ConstraintValue,
     /// The name an `instantiate` item asks for.
     Instantiation,
+}
+
+/// GEN-3: a single reference can be a Boolean requirement at the
+/// clause root, in a conjunction or negation, or as a quantifier body.
+/// GEN-8 instantiation targets are read directly by `apply`.
+fn reference_class(body: &OwnerBody, term: TermId) -> Named {
+    use crate::body::walk::{self, Edge, Holder};
+    let at = Use {
+        term,
+        at: body.term_site(term),
+    };
+    if crate::read::type_position(body, at) {
+        return Named::Type { arguments: false };
+    }
+    let condition = match body
+        .parents
+        .holder(walk::outer_term(body, term))
+        .map(|(holder, _)| holder)
+    {
+        Some(Holder::Root(Slot::Requires)) => true,
+        Some(Holder::Term {
+            parent,
+            edge: Edge::Input(_),
+        }) => matches!(
+            body.term(parent.term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(
+                    Predicate::And | Predicate::Or | Predicate::Not
+                )),
+                ..
+            }
+        ),
+        Some(Holder::Term {
+            parent,
+            edge: Edge::Body,
+        }) => matches!(
+            body.term(parent.term),
+            Term::Iterate {
+                collect: CollectionMode::All | CollectionMode::Any,
+                ..
+            }
+        ),
+        _ => false,
+    };
+    if condition {
+        Named::ConstraintValue
+    } else {
+        Named::Expression
+    }
 }
 
 /// How lookup treats a name after ordinary scope and prelude checks.
@@ -511,12 +560,6 @@ fn parameters(body: &OwnerBody) -> Vec<&Binder> {
         .collect();
     parameters.sort_by_key(|parameter| body.origin(parameter.at).span.start);
     parameters
-}
-
-/// The name a binder declares, when it is an identifier: in `const n:
-/// i64` that is `n`, and in `const: i64` it is `const` (FN-5).
-fn binder_name(binder: &Binder) -> Option<&TokenSite> {
-    binder.name.as_ref().filter(|name| name.is_identifier())
 }
 
 impl Resolver<'_> {
@@ -676,12 +719,13 @@ impl Resolver<'_> {
     fn run_form(&mut self, root: Use) {
         let store = self.store;
         let body = store.owner(self.owner());
-        let form = body.origin(root.at).form;
-        let run = matches!(form, WrittenForm::Run | WrittenForm::Eval);
         match body.term(root.term) {
-            Term::Apply { inputs, .. } if run => {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Run | Primitive::Eval),
+                inputs,
+            } => {
                 for input in inputs {
-                    if body.origin(input.at).form != WrittenForm::ConfigArg {
+                    if !matches!(input.role, InputRole::Configuration(_)) {
                         self.walk(input.value, Parent::Other, Within::default());
                     }
                 }
@@ -727,7 +771,7 @@ impl Resolver<'_> {
         // arguments".
         self.hidden = parameters
             .iter()
-            .filter_map(|parameter| binder_name(parameter))
+            .filter_map(|parameter| parameter.parameter_name())
             .map(|name| Hidden {
                 name: name.text.to_string(),
                 at: self.at(name),
@@ -748,9 +792,9 @@ impl Resolver<'_> {
         }
         self.hidden.clear();
         for parameter in &parameters {
-            if let Some(name) = binder_name(parameter) {
+            if let Some(name) = parameter.parameter_name() {
                 // FN-14, FN-15: a `var` parameter names a mutable place.
-                let kind = if parameter.modifiers.iter().any(TokenSite::is_var) {
+                let kind = if parameter.passing == crate::body::terms::Passing::Var {
                     LocalKind::Var
                 } else {
                     LocalKind::Parameter
@@ -778,9 +822,6 @@ impl Resolver<'_> {
             else {
                 continue;
             };
-            if body.origin(annotation.at).form != WrittenForm::PackType {
-                continue;
-            }
             // The callable, then each excluded key: a reference each,
             // made at the clause.
             for input in inputs {
@@ -835,7 +876,7 @@ impl Resolver<'_> {
         // before any type is read, so that in `<const N: T, T>` the
         // type of `N` finds the `T` written after it.
         for parameter in generics {
-            if let Some(name) = binder_name(parameter) {
+            if let Some(name) = parameter.parameter_name() {
                 self.bind(parameter.at, name, LocalKind::GenericParameter);
             }
         }
@@ -1010,7 +1051,7 @@ impl Resolver<'_> {
             .declaration
             .generics
             .iter()
-            .filter_map(binder_name)
+            .filter_map(Binder::parameter_name)
             .map(|name| &*name.text)
             .collect();
         body.roots
@@ -1173,6 +1214,7 @@ impl Resolver<'_> {
             Term::Ref(_) => self.reference(at, parent, within),
             Term::Apply { head, inputs } => self.apply(at.term, head, inputs, parent, within),
             Term::Region { .. } => {
+                // CTRL-10: only a written block establishes a block scope.
                 if self.term_form(at.term) == WrittenForm::Block {
                     self.block(at, parent == Parent::TestBlock, within);
                 } else {
@@ -1220,22 +1262,13 @@ impl Resolver<'_> {
         let Term::Ref(NameKey::Lexical(path)) = body.term(term) else {
             return;
         };
-        // GEN-14: a shared reference in the comparison subtree is a
-        // value name even when its first occurrence is a type operand.
+        // GEN-14: the comparison can reuse a type operand's term for
+        // a value name. Its first parent belongs to the other reading.
         let inner = crate::body::walk::ungrouped(body, at);
-        let form = if body.comparison_origin(inner.at) {
-            self.form(inner)
+        let named = if body.comparison_origin(inner.at) && inner.at != body.term_site(term) {
+            Named::Expression
         } else {
-            self.term_form(term)
-        };
-        let named = match form {
-            WrittenForm::Name => Named::Expression,
-            WrittenForm::NamedType => Named::Type { arguments: false },
-            WrittenForm::ConstraintValue => Named::ConstraintValue,
-            WrittenForm::Instantiation => Named::Instantiation,
-            // A name made at a construct of its own is that construct's,
-            // which looks it up ([`Resolver::own_name`]).
-            _ => return,
+            reference_class(body, term)
         };
         let key = self.term_key(term);
         self.name_use(WrittenName {
@@ -1289,6 +1322,7 @@ impl Resolver<'_> {
         match head {
             Head::Callable(callee) => {
                 match form {
+                    // FN-17, GEN-10: a bare callee and a grouped one have different lookup contexts.
                     WrittenForm::Call => {
                         let view = parent == Parent::QuantifierDomain;
                         let callee_parent = match self.form(*callee) {
@@ -1302,9 +1336,11 @@ impl Resolver<'_> {
                         };
                         self.walk(*callee, callee_parent, within);
                     }
+                    // GEN-8: a written generic application supplies its own callee.
                     WrittenForm::TypedConstructor => {
                         self.own_name(*callee, Named::Constructor, parent, within)
                     }
+                    // GEN-14: publish the guard when the selected arm reaches the run.
                     WrittenForm::UndecidedConstructor => match self.publish_guard(callee.term) {
                         // UNIT-10: an unresolved guard hides only this run.
                         Some(None) => return,
@@ -1320,6 +1356,7 @@ impl Resolver<'_> {
             }
             Head::Identity(identity) => {
                 self.inputs(inputs, within);
+                // GEN-14: only a written binary comparison can open generic arguments.
                 if *identity
                     == crate::body::terms::CoreName::Binary(crate::hir::BinaryOperator::Less)
                     && form == WrittenForm::Binary
@@ -1329,9 +1366,13 @@ impl Resolver<'_> {
             }
             Head::Primitive(primitive) => match primitive {
                 Primitive::Specialize => {
-                    let named = match form {
-                        WrittenForm::NamedType => Named::Type { arguments: true },
-                        _ => Named::Reference,
+                    let named = if inputs
+                        .first()
+                        .is_some_and(|input| input.mode == crate::body::terms::ReadMode::Type)
+                    {
+                        Named::Type { arguments: true }
+                    } else {
+                        Named::Reference
                     };
                     for input in inputs {
                         match input.role {
@@ -1369,6 +1410,7 @@ impl Resolver<'_> {
                         }
                     }
                 }
+                // EXPR-9, TYPE-5: only a keyed brace entry may supply a field label.
                 Primitive::Aggregate(_) if form == WrittenForm::Keyed => {
                     for input in inputs {
                         self.walk(input.value, Parent::KeyedEntry, within);
@@ -1470,6 +1512,7 @@ impl Resolver<'_> {
                     self.walk(input.value, Parent::Other, within);
                 }
                 InputRole::Operand(Operand::Value) => match body.term(input.value.term) {
+                    // EXPR-15: visit the shared place once in a written update.
                     Term::Apply { inputs: update, .. }
                         if input.value.at == body.term_site(input.value.term)
                             && self.term_form(input.value.term) == WrittenForm::Assign =>
@@ -1517,7 +1560,7 @@ impl Resolver<'_> {
             Policy::Cache => LocalKind::Cache,
             _ => LocalKind::Let,
         };
-        if let Some(name) = binder.name.as_ref().filter(|name| name.is_identifier()) {
+        if let Some(name) = binder.parameter_name() {
             self.bind(binder.at, name, kind);
         }
     }
@@ -1668,7 +1711,7 @@ impl Resolver<'_> {
                 ..Frame::default()
             };
             for parameter in params {
-                if let Some(name) = binder_name(parameter)
+                if let Some(name) = parameter.parameter_name()
                     && !self
                         .frames
                         .iter()
@@ -1843,7 +1886,7 @@ impl Resolver<'_> {
                 Term::Select {
                     subject: Some(_),
                     arms,
-                } if self.term_form(statement(body, step).term) == WrittenForm::Switch => {
+                } => {
                     for arm in arms {
                         self.declared_later(arm.body, frame);
                     }
@@ -1989,9 +2032,8 @@ impl Resolver<'_> {
     /// GEN-17: resolve the arguments of the pack form's call, whose
     /// configuration is excluded from the argument list.
     fn pack_key_arguments(&mut self, inputs: &[Input], within: Within) {
-        let owner = self.store.owner(self.owner());
         for input in inputs {
-            if owner.origin(input.at).form != WrittenForm::ConfigArg {
+            if !matches!(input.role, InputRole::Configuration(_)) {
                 self.input(input, within);
             }
         }
@@ -2064,6 +2106,7 @@ impl Resolver<'_> {
         else {
             return;
         };
+        // GEN-10: the view must be written as a call with a bare callee.
         if self.term_form(call.term) != WrittenForm::Call || self.form(*callee) != WrittenForm::Name
         {
             return;
@@ -2079,8 +2122,9 @@ impl Resolver<'_> {
         }
         let arguments: Vec<&Input> = inputs
             .iter()
-            .filter(|input| body.origin(input.at).form != WrittenForm::ConfigArg)
+            .filter(|input| !matches!(input.role, InputRole::Configuration(_)))
             .collect();
+        // GEN-10: one ordinary argument naming the subject, never a spread.
         let subject = match arguments.as_slice() {
             [argument]
                 if body.origin(argument.at).form == WrittenForm::Arg
@@ -2151,7 +2195,11 @@ impl Resolver<'_> {
             .declaration
             .generics
             .iter()
-            .find(|generic| binder_name(generic).is_some_and(|name| name.span == declared.span))
+            .find(|generic| {
+                generic
+                    .parameter_name()
+                    .is_some_and(|name| name.span == declared.span)
+            })
             .is_some_and(|generic| {
                 matches!(generic.policy, Policy::GenericPack | Policy::GenericValue)
             })
@@ -2863,6 +2911,7 @@ impl Resolver<'_> {
         else {
             return;
         };
+        // GEN-14, LEX-27: only an adjacent name can start the application.
         if self.form(left.value) != WrittenForm::Name {
             return;
         }
@@ -2929,6 +2978,7 @@ fn arg_keys_call(
     else {
         return None;
     };
+    // GEN-17: the grouped operand must still call a bare arg_keys.
     if body.origin(body.term_site(domain.term)).form != WrittenForm::Call
         || form(*callee) != WrittenForm::Name
     {
@@ -2949,7 +2999,7 @@ fn arg_keys_call(
     Some((callee.term, name, inputs))
 }
 
-/// The statement a step stands for: the step itself, or what a
+/// ERR-9: the statement a step stands for: the step itself, or what a
 /// recovered gap holds first.
 fn statement(body: &OwnerBody, step: Use) -> Use {
     match body.term(step.term) {
@@ -2962,9 +3012,6 @@ fn statement(body: &OwnerBody, step: Use) -> Use {
 
 /// The path of a written base type: its name, or the name it specializes.
 fn base_path(body: &OwnerBody, base: Use) -> Option<&[TokenSite]> {
-    if body.origin(body.term_site(base.term)).form != WrittenForm::NamedType {
-        return None;
-    }
     match body.term(base.term) {
         Term::Ref(NameKey::Lexical(path)) => Some(path),
         Term::Apply {
