@@ -188,7 +188,7 @@ analyser: done
 
 analyser: partial
 
-- In a value function: `for` over a list, a set or a dictionary; `while` with its condition (`while.condition`); a `switch`'s selector, and each label a constant of its type (CTRL-6)
+- In a value function: `for` over a list, a set or a dictionary; `while` with its condition (`while.condition`), in an anonymous function inside a source too (FN-14, #1595); a `switch`'s selector, and each label a constant of its type (CTRL-6)
 - Value code and hooks traverse a known nominal struct in parent-first
   declaration order. A one-name pattern binds the field name. A two-name
   pattern also binds the field at its own type (CTRL-15). An explicitly

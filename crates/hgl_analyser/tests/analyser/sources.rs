@@ -290,6 +290,32 @@ fn a_yield_writes_a_value_of_the_sources_type() {
     );
 }
 
+/// CTRL-12: "the form with no condition is a source's (SOURCE-4) and
+/// rejects there." FN-14: an anonymous function has its own body, and is
+/// no source inside one (#1595).
+#[test]
+fn an_anonymous_function_in_a_source_has_no_conditionless_while() {
+    let checked = module(concat!(
+        "fn source(const n: i64) -> i64 {\n",
+        "    let f = fn(x: i64) -> i64 {\n",
+        "        while {\n",
+        "            if x > 3 { return x }\n",
+        "        }\n",
+        "        return 1\n",
+        "    }\n",
+        "    while {\n",
+        "        yield 1us: f(n)\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:9 phase/while.condition CTRL-12"],
+        "{}",
+        checked.report
+    );
+}
+
 /// SOURCE-1: "A temporal `fn` whose body has a `yield` is a source". The
 /// analyser says which declarations are (`Module::is_source`), so that no
 /// target works it out again: a node and a graph are not.

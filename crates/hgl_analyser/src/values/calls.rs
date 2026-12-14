@@ -1807,8 +1807,12 @@ impl<'a> Typer<'a> {
             contextual,
             missing_pack_context,
             type_packs: reflected,
+            rejected_dependent,
         } = self.infer_arguments(name, list, &places, found, Takes::Parameters);
-        if computed {
+        // FN-8: an argument the callback's pack rejects is reported at
+        // the call alone. Without the pack's keys the callee's body
+        // would report what follows from that rejection (#1628).
+        if computed || rejected_dependent {
             return (unread_call_kind(arguments), Type::Unknown);
         }
         let mut type_packs = vec![None; generics.len()];

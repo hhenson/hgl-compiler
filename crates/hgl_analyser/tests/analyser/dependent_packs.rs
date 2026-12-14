@@ -271,3 +271,44 @@ operator bad_key<...Ps, ...As, const key: i64 = 0>(f: fn(...{Ps}), args: ...{As 
         checked.report
     );
 }
+
+/// FN-8d with FN-8b: an argument a pack declared for a function cannot
+/// match is reported at the call, once. The instance's body, which reads
+/// the pack, reports nothing that follows from it (#1628). A call whose
+/// arguments match still has its body checked.
+#[test]
+fn a_rejected_argument_of_a_pack_without_reports_only_at_the_call() {
+    let checked = module(concat!(
+        "const fn blast(face: str, depth: i64, charge: i64 = 2, wet: bool = false) -> i64 => depth * charge\n",
+        "const fn depth_of<R, ...Ps, ...As, const hold: set<str>>(\n",
+        "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
+        ") -> i64 => args[\"depth\"]\n",
+        "fn sum<R, ...Ps, ...As, const hold: str = \"face\">(\n",
+        "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
+        ") -> i64 => args[\"depth\"] + args[\"charge\"]\n",
+        "const fn unexpected() -> i64 {\n",
+        "    return depth_of{hold: [\"face\"]}(blast, 9, 1, true, 5)\n",
+        "}\n",
+        "fn unknown(x: i64) -> i64 {\n",
+        "    return sum(blast, x, nope: 1)\n",
+        "}\n",
+        "fn duplicate(x: i64) -> i64 {\n",
+        "    return sum(blast, depth: x, depth: 1)\n",
+        "}\n",
+        // Matched: `\"x\"` is for `depth`, and the body reads a `str`.
+        "fn matched() -> i64 {\n",
+        "    return sum(blast, \"x\", 9)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:56 type/argument.unexpected FN-8",
+            "m.hgl:13:26 name/argument.unknown FN-8",
+            "m.hgl:16:33 name/argument.duplicate EXPR-2",
+            "m.hgl:19:12 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+}

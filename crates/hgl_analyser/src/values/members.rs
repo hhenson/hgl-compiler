@@ -1042,7 +1042,20 @@ impl<'a> Typer<'a> {
             // fault does not establish the type of the element.
             _ => return Type::Unknown,
         }
-        if report {
+        // FN-3: a connection where a constant is required rejects as
+        // `connection.as_constant`; the `tuple.index` row (EXPR-7)
+        // leaves that case to it.
+        if report && self.modes.graph && self.category(index) == ValueCategory::Connection {
+            self.results.diagnostics.emit(error(
+                Category::Phase,
+                codes::CONNECTION_AS_CONSTANT,
+                index.at,
+                "a tuple's index is a constant that selects the element's type, and this is a \
+                 connection"
+                    .to_string(),
+                "FN-3",
+            ));
+        } else if report {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TUPLE_INDEX,
