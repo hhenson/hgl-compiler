@@ -825,6 +825,8 @@ struct PackBinding {
     /// Their combined weight: each tuple that names the pack holds all of
     /// them.
     sequence: usize,
+    /// False where the types are not all known yet.
+    settled: bool,
 }
 
 impl<'a> MemberBinding<'a> {
@@ -867,10 +869,10 @@ impl<'a> MemberBinding<'a> {
             )
             .collect();
         // An argument the struct's construction has not settled stands
-        // for a pack whose arity is not known: it is no one type.
-        if types.contains(&Type::Unknown) {
-            return None;
-        }
+        // for a pack whose arity is not known: it is no one type, and a
+        // member that names the pack is not known either
+        // (`specialize_member`); the others are.
+        let settled = !types.contains(&Type::Unknown);
         let heaviest = types.iter().map(weight).max().unwrap_or(1);
         let sequence = types.iter().map(weight).sum();
         Some(Self {
@@ -880,6 +882,7 @@ impl<'a> MemberBinding<'a> {
                 types,
                 heaviest,
                 sequence,
+                settled,
             }),
         })
     }
@@ -926,6 +929,23 @@ impl Program {
         let Some(pack) = &binding.pack else {
             return self.specialize_type(ty, &binding.map);
         };
+        if !pack.settled {
+            // The pack's arity is not known: a member that names it has
+            // no type yet, and the rest are the arguments' alone.
+            let names_pack = ty.any_part(
+                &|part| match part {
+                    Type::Parameter { at, .. } => *at == pack.at,
+                    Type::PackMember { pack: at, .. } => *at == pack.at,
+                    _ => false,
+                },
+                &|_| false,
+            );
+            return if names_pack {
+                Type::Unknown
+            } else {
+                self.specialize_type(ty, &binding.map)
+            };
+        }
         // `Ts[key]` (GEN-17): the member at the key the struct's
         // arguments give, as a read of the field finds it.
         let indexed = |parameter: Location, _: &str, key: &Constant| match key.value {

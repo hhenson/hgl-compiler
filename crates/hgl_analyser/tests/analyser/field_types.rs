@@ -757,7 +757,7 @@ fn an_unsettled_pack_keeps_its_arity_unknown() {
     assert!(!checked.rejected, "{}", checked.report);
 }
 
-/// GEN-13, GEN-10: each occurrence of `...Ts` in a field expands the whole
+/// GEN-10: each occurrence of `...Ts` in a field expands the whole
 /// sequence, so the type-size bound charges the sequence's combined weight:
 /// 50 occurrences over 100 types are built (and a mismatch is found), 101
 /// are over the bound and stay unknown (#1689).
@@ -788,5 +788,33 @@ fn a_pack_expansion_is_charged_its_combined_weight() {
             .all(|finding| finding.code != "type/type.mismatch"),
         "{}",
         over.report
+    );
+}
+
+/// GEN-10, EXPR-5: where a construction leaves the pack unsettled, the
+/// fields that do not name it keep their types, so a use against another
+/// type is still a mismatch (#1689).
+#[test]
+fn an_unsettled_pack_keeps_the_other_fields_known() {
+    let source = |read: &str| {
+        format!(
+            "module m\n\
+             struct Row<...Ts> {{\n    id: i64\n    cells: tuple<...Ts>\n}}\n\
+             test inferred {{\n\
+             \x20   let row = Row(id: 1, cells: (\"GBP\", 250))\n\
+             \x20   {read}\n\
+             }}\n"
+        )
+    };
+    let accepted = check(&[("m.hgl", &source("let n: i64 = row.id"))]);
+    assert!(!accepted.rejected, "{}", accepted.report);
+    let rejected = check(&[("m.hgl", &source("let bad: str = row.id"))]);
+    assert!(
+        rejected
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        rejected.report
     );
 }
