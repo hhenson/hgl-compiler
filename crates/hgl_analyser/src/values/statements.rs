@@ -1122,6 +1122,9 @@ impl<'a> Typer<'a> {
                 None => break,
             }
         }
+        if payloads.is_empty() {
+            return;
+        }
         let diagnostics = &mut self.results.diagnostics;
         let mut index = diagnostics.len();
         while index > 0 {
