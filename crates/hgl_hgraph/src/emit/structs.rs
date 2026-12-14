@@ -116,6 +116,16 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
     if depth > 32 || inherited(program, *module, *declaration) || cpp_type(program, ty).is_none() {
         return false;
     }
+    // GEN-10: no bundle traits are written for a struct with a type pack
+    // (`bundle_traits`), so hgraph holds none as a nominal bundle.
+    if let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
+        && read
+            .generics
+            .iter()
+            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+    {
+        return false;
+    }
     let supported = arguments.iter().all(|argument| match argument {
         Argument::Type(ty) => bundle_field(program, ty, depth + 1, checked).is_some(),
         Argument::Constant(constant) => bundle_value_argument(&constant.value),

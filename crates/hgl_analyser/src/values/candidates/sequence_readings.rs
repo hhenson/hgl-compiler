@@ -362,7 +362,7 @@ impl<'a> Typer<'a> {
                 if let Some((_, set)) = admitted_sets.iter().find(|(other, _)| *other == site) {
                     let at = reading.source.at();
                     let literal = self
-                        .carried_site(Some(site), at)
+                        .carried_site(Some(site))
                         .and_then(|outer| self.env.program.at_site(outer))
                         .map(Written::text)
                         .unwrap_or_default();

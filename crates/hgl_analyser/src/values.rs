@@ -786,14 +786,6 @@ struct Selected<'e> {
     arguments: &'e [hir::Argument],
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Index lookups made while a test records this thread: the owner, the location, and
-    /// whether a node was found (#1469). `None` records nothing.
-    pub(crate) static NODE_AT_CHECKS: RefCell<Option<Vec<(crate::body::OwnerId, Location, bool)>>> =
-        const { RefCell::new(None) };
-}
-
 /// A temporary declaration covers the full span of its owner.
 fn stand_in(
     tree: &BodyStore,
@@ -1079,10 +1071,18 @@ impl<'a> Typer<'a> {
     fn call_arguments_at(&mut self, owner: OwnerId, used: Use) -> Option<&'a CallArguments> {
         let call = self.env.call_of(owner, used)?;
         self.check_written_type(owner, used);
+        let written = self.env.program.operand_use(owner, used);
+        // GEN-8: a provisional projection reads these arguments again.
+        if !call.arguments.is_empty() {
+            self.retain_read(Read::Generics, written.at(), written);
+        }
         if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
-            for (location, argument) in &call.arguments {
+            // GEN-8, ERR-9: the entries pair with the arguments in order.
+            let mut entries = crate::read::generic_entries(written.body(), used).into_iter();
+            for (_, argument) in &call.arguments {
+                let source = entries.next().map(|entry| written.to(entry).site());
                 if matches!(argument, Argument::Type(_))
-                    && let Some(site) = self.site_at(*location)
+                    && let Some(site) = self.carried_site(source)
                 {
                     self.check_type_size_at(site);
                 }
@@ -1122,19 +1122,6 @@ impl<'a> Typer<'a> {
             || self.env.signature.result.as_ref(),
             |scope| scope.result.as_ref(),
         )
-    }
-
-    /// The outermost written occurrence at exactly this location inside the current read.
-    fn site_at(&self, at: Location) -> Option<WrittenSite> {
-        let root = self.env.read_root();
-        let found = self.env.tree().site_at(root, at);
-        #[cfg(test)]
-        NODE_AT_CHECKS.with_borrow_mut(|checks| {
-            if let Some(checks) = checks {
-                checks.push((root.owner, at, found.is_some()));
-            }
-        });
-        found
     }
 
     /// Adds a local. `assigned` says whether it has a value from the

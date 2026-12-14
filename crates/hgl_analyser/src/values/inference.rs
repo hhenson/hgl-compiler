@@ -700,9 +700,9 @@ impl<'a> Typer<'a> {
         let sources: Vec<_> = given
             .into_iter()
             .flat_map(|given| &given.arguments)
-            .map(|(at, _)| {
+            .map(|_| {
                 let source = entries.next().map(|used| call.view().to(used).site());
-                self.env.program.at_site(self.carried_site(source, *at)?)
+                self.env.program.at_site(self.carried_site(source)?)
             })
             .collect();
         // FN-4/6: call_named has selected the role. Only that signature

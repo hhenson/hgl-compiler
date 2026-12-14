@@ -203,7 +203,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/type_queries.rs", 0),
     ("values/instantiations.rs", 0),
     ("values/call_checks.rs", 0),
-    ("values/operands.rs", 1),
+    ("values/operands.rs", 3),
     // Slice 5 (#1441), C3: operators.
     ("values/symbols.rs", 0),
     ("values/operators.rs", 0),
@@ -226,7 +226,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/node.rs", 0),
     ("values/capabilities.rs", 0),
     ("values/endpoints.rs", 1),
-    ("values/lifting.rs", 2),
+    ("values/lifting.rs", 0),
     // Slice 5 (#1441), C4: tests and run.
     ("values/evals.rs", 1),
     // Slice 5 (#1441), C4: dispatch and remaining helpers.
@@ -258,34 +258,6 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("cycles/callbacks.rs", 0),
     ("error_codes.rs", 0),
     ("layout_queries.rs", 0),
-];
-
-/// Calls to the four exact-span helpers and the sparse HIR reader (#1645).
-/// An unlisted file has zero calls. Only HIR without a use needs the last
-/// column. D4 removes the first four columns and forbids their helpers.
-const SPAN_READS: &[(&str, [usize; 5])] = &[
-    // source_at, operand_at, operation_at, site_at, retained_operand
-    ("values/children.rs", [0, 0, 0, 0, 3]),
-    ("values/constants.rs", [0, 0, 0, 0, 0]),
-    ("values/results.rs", [0, 0, 0, 0, 1]),
-    ("values/members.rs", [0, 0, 0, 0, 1]),
-    ("values/candidates/sequence_readings.rs", [0, 0, 0, 0, 0]),
-    ("values/calls.rs", [0, 0, 0, 0, 3]),
-    ("values/inference.rs", [0, 0, 0, 0, 0]),
-    ("values/format_calls.rs", [0, 0, 0, 0, 0]),
-    ("values/call_checks.rs", [0, 0, 0, 0, 3]),
-    ("values/function_arguments.rs", [0, 0, 0, 0, 0]),
-    ("values/type_queries.rs", [0, 0, 0, 0, 2]),
-    ("values/symbols.rs", [0, 0, 0, 0, 2]),
-    ("values/operators.rs", [0, 0, 0, 0, 2]),
-    ("values/provisional_types.rs", [0, 2, 0, 0, 0]),
-    ("values/graph_instance.rs", [1, 1, 0, 0, 0]),
-    ("values/expressions.rs", [0, 0, 0, 1, 0]),
-    ("values/lifting.rs", [0, 0, 0, 1, 0]),
-    ("values/endpoints.rs", [1, 0, 0, 0, 0]),
-    ("values.rs", [0, 0, 0, 2, 0]),
-    ("values/written.rs", [0, 0, 0, 1, 0]),
-    ("values/operands.rs", [0, 1, 0, 0, 0]),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -392,6 +364,46 @@ const FORBIDDEN_TOKENS: &[&str] = &[
     "written_key",
     "sites_in",
 ];
+
+/// Exact-span lookups from typed HIR back to the tree (#1645), forbidden
+/// in every file, the builder's included. A reader with HIR alone asks
+/// the typer's records (`retained_operand`).
+const EXACT_SPAN_TOKENS: &[&str] = &[
+    "source_at",
+    "operation_at",
+    "site_at",
+    "declaration_operand",
+];
+
+/// Calls to the typer's sparse HIR reader and to the readers that still go
+/// from typed HIR to the store by location after typing (#1645, #1744).
+/// An unlisted file has zero calls. Only HIR without a use needs
+/// `retained_operand`; the other three columns fall with #1744.
+const SOURCE_READS: &[(&str, [usize; 4])] = &[
+    // retained_operand, term_key_at, local_binding, store_binding
+    ("const_inputs.rs", [0, 3, 2, 1]),
+    ("key_types.rs", [0, 1, 0, 0]),
+    ("lookup.rs", [0, 2, 0, 0]),
+    ("store_keys.rs", [0, 0, 0, 1]),
+    ("values/call_checks.rs", [3, 0, 0, 0]),
+    ("values/calls.rs", [3, 0, 0, 0]),
+    ("values/children.rs", [3, 0, 0, 0]),
+    ("values/endpoints.rs", [1, 0, 0, 0]),
+    ("values/format_calls.rs", [0, 3, 0, 0]),
+    ("values/graph_instance.rs", [2, 0, 0, 0]),
+    ("values/lifting.rs", [1, 0, 0, 0]),
+    ("values/members.rs", [1, 0, 0, 0]),
+    ("values/operators.rs", [2, 0, 0, 0]),
+    ("values/provisional_types.rs", [2, 0, 0, 0]),
+    ("values/results.rs", [1, 0, 0, 0]),
+    ("values/symbols.rs", [2, 0, 0, 0]),
+    ("values/type_queries.rs", [2, 0, 0, 0]),
+];
+
+/// Names forbidden as a call or a definition only (#1645), generic ones
+/// included. The typed HIR keeps a field `operand_at`
+/// (`ExprKind::DeferredNegation`), which is no lookup.
+const FORBIDDEN_CALLS: &[&str] = &["operand_at"];
 
 /// Lexical tables a converted reader must ask about by owner and use
 /// (#1553, #1644). Their producers still populate them and roll back trials.
@@ -746,6 +758,12 @@ fn macro_forms(tokens: &[Token]) -> Vec<(usize, &'static str)> {
 /// Every Rust file of the crate outside the builder module, relative to
 /// the manifest directory, including integration tests.
 fn outside_builder(root: &std::path::Path) -> Vec<String> {
+    rust_files(root, false)
+}
+
+/// Every Rust file of the crate relative to the manifest directory,
+/// including integration tests, and the builder module's when `builder`.
+fn rust_files(root: &std::path::Path, builder: bool) -> Vec<String> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -758,7 +776,7 @@ fn outside_builder(root: &std::path::Path) -> Vec<String> {
                 .expect("under the root")
                 .to_string_lossy()
                 .replace('\\', "/");
-            if relative == "src/body" || relative == "src/body.rs" {
+            if !builder && (relative == "src/body" || relative == "src/body.rs") {
                 continue;
             }
             if path.is_dir() {
@@ -879,8 +897,35 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     if lexical {
         found.extend(pattern_tables(file, text));
     }
+    found.extend(exact_span_reads(&stream));
     found.sort();
     found.dedup();
+    found
+}
+
+/// The exact-span lookups of #1645 in `stream`: any use of a retired name,
+/// and a call or definition of a name the HIR keeps as a field, with or
+/// without generic arguments (`operand_at(`, `operand_at<T>(`,
+/// `operand_at::<T>(`).
+fn exact_span_reads(stream: &[Token]) -> Vec<(usize, &'static str)> {
+    let name = |index: usize| {
+        stream.get(index).map_or("", |token| {
+            token.text.strip_prefix("r#").unwrap_or(&token.text)
+        })
+    };
+    let mut found = Vec::new();
+    for (index, token) in stream.iter().enumerate() {
+        let word = name(index);
+        if let Some(&forbidden) = EXACT_SPAN_TOKENS.iter().find(|&&item| item == word) {
+            found.push((token.line, forbidden));
+        }
+        let defined = index.checked_sub(1).map(name) == Some("fn");
+        if let Some(&forbidden) = FORBIDDEN_CALLS.iter().find(|&&item| item == word)
+            && (defined || matches!(name(index + 1), "(" | "<" | "::"))
+        {
+            found.push((token.line, forbidden));
+        }
+    }
     found
 }
 
@@ -1126,16 +1171,15 @@ mod tests {
         assert!(report.is_empty(), "{}", report.join("\n"));
     }
 
-    /// #1645: include qualified calls and macro bodies. A declaration or
-    /// the HIR field named `operand_at` is not a call.
-    fn span_reads(text: &str) -> [usize; 5] {
-        let mut counts = [0; 5];
+    /// #1645: include qualified calls and macro bodies. A definition is
+    /// not a call.
+    fn source_reads(text: &str) -> [usize; 4] {
+        let mut counts = [0; 4];
         let names = [
-            "source_at",
-            "operand_at",
-            "operation_at",
-            "site_at",
             "retained_operand",
+            "term_key_at",
+            "local_binding",
+            "store_binding",
         ];
         let code = tokens(text);
         for (i, pair) in code.windows(2).enumerate() {
@@ -1151,25 +1195,74 @@ mod tests {
     }
 
     #[test]
-    fn span_reads_match_their_rows() {
+    fn source_reads_match_their_rows() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut rows = std::collections::BTreeMap::from_iter(SPAN_READS.iter().copied());
-        assert_eq!(rows.len(), SPAN_READS.len());
+        let mut rows = std::collections::BTreeMap::from_iter(SOURCE_READS.iter().copied());
+        assert_eq!(rows.len(), SOURCE_READS.len());
         for file in outside_builder(root) {
             let path = file.strip_prefix("src/").unwrap_or(&file);
             let expected = rows.remove(path).unwrap_or_default();
             let text = std::fs::read_to_string(root.join(&file)).unwrap();
-            assert_eq!(span_reads(&text), expected, "{file}");
+            assert_eq!(source_reads(&text), expected, "{file}");
         }
         assert!(rows.is_empty(), "missing readers {rows:?}");
     }
 
     #[test]
-    fn span_reads_count_calls_only() {
-        let code = r#"fn operand_at() { use_it!(x.r#operand_at ()); }
-            Typer::site_at(x, at); x.retained_operand(role, at); // x.source_at()
-            let operand_at = "operation_at()";"#;
-        assert_eq!(span_reads(code), [0, 1, 0, 1, 1]);
+    fn source_reads_count_calls_only() {
+        let code = r#"fn term_key_at() { use_it!(x.r#term_key_at ()); }
+            Program::local_binding(x, at); x.retained_operand(role, at); // x.store_binding()
+            let store_binding = "local_binding()";"#;
+        assert_eq!(source_reads(code), [1, 1, 1, 0]);
+    }
+
+    /// #1645: the exact-span helpers stay gone. `operand_at` is forbidden
+    /// as a call or a definition only, so the HIR field stays legal.
+    #[test]
+    fn exact_span_helpers_are_forbidden() {
+        let file = "src/values/expressions.rs";
+        assert_eq!(
+            violations_in(file, "let site = typer.site_at(at);"),
+            [(1, "site_at")]
+        );
+        assert_eq!(
+            violations_in(file, "self.source_at(at).map(ungrouped)"),
+            [(1, "source_at")]
+        );
+        assert_eq!(
+            violations_in(file, "fn operand_at(&self) {}\nx.operand_at (at);"),
+            [(1, "operand_at"), (2, "operand_at")]
+        );
+        assert_eq!(
+            violations_in(file, "fn operand_at<T>(&self) {}\nx.operand_at::<T>(at);"),
+            [(1, "operand_at"), (2, "operand_at")]
+        );
+        assert!(violations_in(file, "DeferredNegation { operand_at, .. }").is_empty());
+        assert!(violations_in(file, "let operand_at = negation.operand_at;").is_empty());
+        assert_eq!(
+            violations_in(file, "program.declaration_operand(at)"),
+            [(1, "declaration_operand")]
+        );
+    }
+
+    /// #1645: the builder keeps no exact-span lookup either. Its own
+    /// syntax-tree reads stay outside [`violations_in`]'s scope.
+    #[test]
+    fn no_file_reads_by_exact_span() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let files = rust_files(root, true);
+        assert!(files.iter().any(|file| file == "src/body.rs"));
+        let mut report = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(root.join(&file))
+                .unwrap_or_else(|error| panic!("{file} cannot be read: {error}"));
+            for (line, word) in exact_span_reads(&tokens(&text)) {
+                report.push(format!("{file}:{line}: {word}"));
+            }
+        }
+        assert!(report.is_empty(), "{}", report.join("\n"));
+        let builder = "impl BodyStore {\n    fn site_at(&self, at: Location) {}\n}";
+        assert_eq!(exact_span_reads(&tokens(builder)), [(2, "site_at")]);
     }
 
     /// Every converted file reads the written form exactly as often as
