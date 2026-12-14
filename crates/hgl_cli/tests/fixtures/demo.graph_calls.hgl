@@ -1,0 +1,16 @@
+module demo.graph_calls
+
+# FN-17, EXPR-2, ERR-7. The callback selects an instance. The written
+# argument is held before the lift or the capture takes it.
+const fn inc(n: i64) -> i64 => n + 1
+const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+fn direct(n: i64) -> i64 => apply(inc, n + 1)
+fn bounded(n: i64) -> i64 => capture(apply, inc, n + 1).value
+
+# GEN-2, ERR-12. Each specialized call at the same source location
+# selects its own reader variant of the consuming node.
+const fn maybe<const K: i64>(x: i64) -> i64? => x + K
+fn take(x: i64) -> i64 { when { return x } }
+fn relay<const K: i64>(x: i64) -> i64 => take(maybe<K>(x))
+fn first(x: i64) -> i64 => relay<1>(x)
+fn second(x: i64) -> i64 => relay<2>(x)

@@ -3,7 +3,7 @@
 
 use super::calls::Order;
 use super::{Builder, Held, Operand, Unwritten, Wired, reader_inner, reader_operand, widened_from};
-use crate::calls::{may_fail, runtime_arguments};
+use crate::calls::may_fail;
 use crate::graphs::{composes_store, computed_while_built};
 use crate::reasons;
 use crate::selection::{Built, Captures, Graph, Output, Step, bind_expression};
@@ -92,8 +92,14 @@ impl Builder<'_, '_> {
             configured: Vec::new(),
             stores: Vec::new(),
         };
-        for (position, argument) in runtime_arguments(arguments) {
+        for (position, argument) in arguments.iter().enumerate() {
             let arg = &argument.value;
+            // EXPR-2, ERR-7: a callback counts for argument order even
+            // though it does not cross the boundary as a runtime input.
+            let changing = order.include(arg);
+            if matches!(arg.kind, ExprKind::StaticCallable(_)) {
+                continue;
+            }
             let index = concrete.map_or_else(
                 || argument.parameter.filter(|_| argument.pack.is_none()),
                 |item| item.parameter(argument),
@@ -131,7 +137,7 @@ impl Builder<'_, '_> {
                     given.push((position, Some(ty.clone())));
                     (self.connection(source, ty), ty.clone(), source.at, None)
                 };
-            if order.include(arg) && from.is_ok() {
+            if changing && from.is_ok() {
                 bind_expression(&mut self.bound, arg);
             }
             inputs.push(CaptureInput {

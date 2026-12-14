@@ -94,7 +94,7 @@ impl Builder<'_, '_> {
         self.push(
             value.at,
             Wired::Read {
-                of,
+                of: Ok(of),
                 reads: vec![read],
                 other: None,
             },
@@ -205,8 +205,12 @@ impl Builder<'_, '_> {
         reads: Vec<Read>,
         other: Option<&Expr>,
     ) -> Result<Operand, Unwritten> {
-        let of = self.port(input)?;
-        let other = other.map(|v| self.port(v)).transpose()?;
+        // OPS-2, EXPR-2: keep both inputs even if lowering one refuses it.
+        // This lets the printer interleave target and lowering diagnostics.
+        let (of, other) = match other {
+            Some(right) => (self.port(input), Some(self.port(right))),
+            None => (Ok(self.port(input)?), None),
+        };
         Ok(self.push(value.at, Wired::Read { of, reads, other }, &value.ty, false))
     }
 }

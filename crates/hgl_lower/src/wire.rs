@@ -110,12 +110,12 @@ pub enum Wired {
     /// A read with its own node (ERR-4, ERR-12, ERR-15).
     #[non_exhaustive]
     Read {
-        /// The physical connection.
-        of: Operand,
+        /// The physical connection or the refusal at this input.
+        of: Result<Operand, Unwritten>,
         /// Operations on its payload, in order.
         reads: Vec<Read>,
         /// OPS-2: the other connection for a nullable comparison.
-        other: Option<Operand>,
+        other: Option<Result<Operand, Unwritten>>,
     },
     /// A temporal error boundary (ERR-7).
     #[non_exhaustive]

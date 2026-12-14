@@ -49,8 +49,6 @@ pub(super) struct HeldInputs<'a> {
     pub(super) given: &'a [(usize, String)],
     /// Supplied defaults, indexed by parameter position.
     pub(super) defaults: &'a [(usize, String)],
-    /// Supplied arguments that still need a read at the consuming node.
-    pub(super) raw_ports: &'a [usize],
 }
 
 impl Emitter<'_> {
@@ -206,11 +204,7 @@ impl Emitter<'_> {
         self.temporal_call_in_form(
             scope,
             value,
-            HeldInputs {
-                given,
-                defaults,
-                ..HeldInputs::default()
-            },
+            HeldInputs { given, defaults },
             ResultForm::Whole,
         )
     }
@@ -234,7 +228,7 @@ impl Emitter<'_> {
                         .iter()
                         .map(|&(pos, _)| pos)
                         .collect::<Vec<_>>(),
-                    raw: held.raw_ports,
+                    raw: &[],
                 },
             )
         });

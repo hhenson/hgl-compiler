@@ -430,11 +430,7 @@ impl Emitter<'_> {
     ) {
         self.node_with_inputs(index, instance, signature, body, shown, None);
         let readers = self.readers;
-        for (number, reads) in readers
-            .declared(self.module, index, instance)
-            .iter()
-            .enumerate()
-        {
+        for (number, reads) in readers.declared(self.module, index, instance).enumerate() {
             self.node_with_inputs(
                 index,
                 instance,

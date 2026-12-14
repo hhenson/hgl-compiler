@@ -73,9 +73,9 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         printer: &mut Printer,
-        of: &Operand,
+        of: &Result<Operand, wire::Unwritten>,
         reads: &[Read],
-        other: Option<&Operand>,
+        other: Option<&Result<Operand, wire::Unwritten>>,
     ) -> Option<String> {
         let first = &reads[0];
         let last = reads.last()?;
@@ -84,14 +84,10 @@ impl Emitter<'_> {
             let Some(schema) = super::nullables::Nullables.schema(self, &first.input) else {
                 return Some(self.missing_reason(first.at, &reasons::NULLABLE_COMPARISON));
             };
-            let port = printer
-                .operand(self, scope, of, ResultForm::Whole)
-                .unwrap_or_else(|| "0".into());
+            let port = printer.supply(self, scope, of);
             scope.acted = true;
             return Some(if let Some(other) = other {
-                let right = printer
-                    .operand(self, scope, other, ResultForm::Whole)
-                    .unwrap_or_else(|| "0".into());
+                let right = printer.supply(self, scope, other);
                 format!(
                     "::hgraph::wire<::{library}::CompareNullable<{schema}, {equal}>>({WIRING}, {port}, {right})"
                 )
@@ -101,9 +97,7 @@ impl Emitter<'_> {
                 )
             });
         }
-        let port = printer
-            .operand(self, scope, of, ResultForm::Whole)
-            .unwrap_or_else(|| "0".into());
+        let port = printer.supply(self, scope, of);
         if first.kind == ReadKind::Present {
             // A refined bundle already names the port.
             if super::nullables::nullable_struct(&first.input) {
@@ -252,7 +246,6 @@ impl Emitter<'_> {
             HeldInputs {
                 given: &supplied,
                 defaults,
-                ..HeldInputs::default()
             },
             ResultForm::Whole,
         )
@@ -530,7 +523,10 @@ impl Emitter<'_> {
             .iter()
             .filter_map(|step| {
                 let Step::Wire(wire) = step else { return None };
-                let wire::Wired::Read { of, reads, .. } = &wire.what else {
+                let wire::Wired::Read {
+                    of: Ok(of), reads, ..
+                } = &wire.what
+                else {
                     return None;
                 };
                 Some((step.temp()?, of, reads))

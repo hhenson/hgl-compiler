@@ -8,7 +8,7 @@ use super::{
     Builder, Call, Input, Operand, Read, ReadKind, Run, Unwritten, Wired, anonymous_arguments,
     anonymous_signature, reader_inner, reader_operand,
 };
-use crate::calls::{LeftOut, left_out, may_fail, runtime_arguments};
+use crate::calls::{LeftOut, left_out, may_fail};
 use crate::instances::NativePack;
 use crate::reasons;
 use crate::selection::{Site, bind_expression};
@@ -158,8 +158,15 @@ impl Builder<'_, '_> {
             .filter(|arg| matches!(arg.value.kind, ExprKind::StaticCallable(_)))
             .cloned()
             .collect();
-        for (position, argument) in runtime_arguments(arguments) {
+        for (position, argument) in arguments.iter().enumerate() {
             let arg = &argument.value;
+            let supplied = given.iter().position(|(pos, _)| *pos == position);
+            // EXPR-2, FN-17: count even a static callback in the conservative
+            // failure tally, though it supplies no runtime slot.
+            let changing = supplied.is_none() && order.include(arg);
+            if matches!(arg.kind, ExprKind::StaticCallable(_)) {
+                continue;
+            }
             let at = arg.at;
             let index = parameter_for(argument)
                 .filter(|&index| index < inputs.len())
@@ -169,7 +176,6 @@ impl Builder<'_, '_> {
                 return Err(Unwritten::new(at, &reasons::LIFT_CALL));
             }
             let raw = reader_operand(arg);
-            let supplied = given.iter().position(|(pos, _)| *pos == position);
             let input_ty = match supplied {
                 Some(i) => given[i].1.as_ref(),
                 None => raw.is_connection().then_some(&raw.ty),
@@ -181,7 +187,7 @@ impl Builder<'_, '_> {
                     value: Box::new(arg.clone()),
                 }),
             };
-            if supplied.is_none() && order.include(arg) && from.is_ok() {
+            if changing && from.is_ok() {
                 bind_expression(&mut self.bound, arg);
             }
             let mut input = Input::new(index, parameter, from, Some(position));

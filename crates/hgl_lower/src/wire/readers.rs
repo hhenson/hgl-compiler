@@ -11,11 +11,20 @@ use std::collections::BTreeMap;
 
 type InstanceKey = (usize, usize, Option<String>);
 
+// GEN-2, ERR-12: two specializations can read the same types at the same
+// span from different operands. Keep the original forms for identity in
+// lowering. The printer receives only the selected reads.
+#[derive(PartialEq)]
+struct Variant {
+    forms: Vec<Expr>,
+    reads: Vec<Reading>,
+}
+
 /// Physical input variants used by calls in the program, including
 /// those in resolved generic bodies (GEN-2).
 #[derive(Default)]
 pub struct Readers {
-    variants: BTreeMap<InstanceKey, Vec<Vec<Reading>>>,
+    variants: BTreeMap<InstanceKey, Vec<Variant>>,
 }
 
 impl Readers {
@@ -51,15 +60,15 @@ impl Readers {
             {
                 self.collect(program, instances, &function.body);
             }
-            let Some((key, reads)) = node_reads(program, instances, value) else {
+            let Some((key, variant)) = node_reads(program, instances, value) else {
                 return;
             };
-            if reads.is_empty() {
+            if variant.reads.is_empty() {
                 return;
             }
             let variants = self.variants.entry(key).or_default();
-            if !variants.contains(&reads) {
-                variants.push(reads);
+            if !variants.contains(&variant) {
+                variants.push(variant);
             }
         });
     }
@@ -70,10 +79,12 @@ impl Readers {
         module: usize,
         declaration: usize,
         instance: Option<&str>,
-    ) -> &[Vec<Reading>] {
+    ) -> impl Iterator<Item = &[Reading]> {
         self.variants
             .get(&(module, declaration, instance.map(str::to_string)))
-            .map_or(&[], Vec::as_slice)
+            .into_iter()
+            .flatten()
+            .map(|variant| variant.reads.as_slice())
     }
 
     /// The wiring variant and its physical reads for this HIR call.
@@ -83,10 +94,10 @@ impl Readers {
         instances: &Instances,
         value: &Expr,
     ) -> Option<(usize, &[Reading])> {
-        let (key, reads) = node_reads(program, instances, value)?;
+        let (key, wanted) = node_reads(program, instances, value)?;
         let variants = self.variants.get(&key)?;
-        let number = variants.iter().position(|variant| *variant == reads)?;
-        Some((number, &variants[number]))
+        let number = variants.iter().position(|variant| *variant == wanted)?;
+        Some((number, &variants[number].reads))
     }
 }
 
@@ -96,7 +107,7 @@ fn node_reads(
     program: &Program,
     instances: &Instances,
     value: &Expr,
-) -> Option<(InstanceKey, Vec<Reading>)> {
+) -> Option<(InstanceKey, Variant)> {
     let ExprKind::Call {
         callee, arguments, ..
     } = &value.kind
@@ -123,7 +134,7 @@ fn node_reads(
         None
     };
     let signature = instance.map_or(signature, |instance| &instance.signature);
-    let reads = runtime_arguments(arguments)
+    let (forms, reads) = runtime_arguments(arguments)
         .filter_map(|(_, argument)| {
             let parameter = instance.map_or_else(
                 || argument.parameter.filter(|_| argument.pack.is_none()),
@@ -138,14 +149,15 @@ fn node_reads(
             {
                 return None;
             }
-            Some(Reading {
+            let reading = Reading {
                 parameter,
                 reads: reader_chain(&argument.value),
-            })
+            };
+            Some((argument.value.clone(), reading))
         })
-        .collect();
+        .unzip();
     let suffix = instance.map(|instance| instance.suffix.clone());
-    Some(((module, declaration, suffix), reads))
+    Some(((module, declaration, suffix), Variant { forms, reads }))
 }
 
 /// Whole publications and their deltas can be read directly for

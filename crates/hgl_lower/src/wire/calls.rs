@@ -135,7 +135,7 @@ impl Builder<'_, '_> {
                         of = self.push(
                             read.at,
                             Wired::Read {
-                                of,
+                                of: Ok(of),
                                 reads: vec![read.clone()],
                                 other: None,
                             },

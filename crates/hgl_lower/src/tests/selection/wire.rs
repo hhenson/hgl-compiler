@@ -442,7 +442,7 @@ fn contextual_reads_are_placed_once() {
         [
             Step::Wire(Wire {
                 what: Wired::Read {
-                    of: Operand::Input { index: 0 },
+                    of: Ok(Operand::Input { index: 0 }),
                     ..
                 },
                 ..

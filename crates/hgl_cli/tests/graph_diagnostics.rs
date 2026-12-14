@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{argument, hgl, scratch, text, write};
+use common::{argument, fixture, hgl, scratch, text, write};
 
 /// EXPR-2, CTRL-7, CTRL-14: the second written argument can capture the
 /// first one's binding even when their parameter order is reversed.
@@ -108,4 +108,61 @@ fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
             "twice_hgl(wiring_, ::hgraph::wire<read_01_>(wiring_, input_00_), input_02_)"
         )
     );
+}
+
+fn graph_calls(scenario: &str) -> String {
+    let out = scratch(scenario).join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.graph_calls.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    std::fs::read_to_string(out.join("modules/mod-demo-graph_calls.cpp")).unwrap()
+}
+
+/// FN-17, EXPR-2, ERR-7: count the static callback when deciding
+/// whether to hold the written arguments of a lift or a capture.
+#[test]
+fn static_callbacks_preserve_argument_holding() {
+    let code = graph_calls("graph_callbacks");
+    assert!(code.contains("return [&] { const auto argument_02_ = ::hgraph::wire<lifted_00_>"));
+    assert!(code.contains(
+        "return ::hglrt::captured_value([&] { const auto argument_04_ = ::hgraph::wire<lifted_01_>"
+    ));
+}
+
+/// GEN-2, ERR-12: the same read of two specialized producers has two
+/// distinct consumer variants, even when both have the same schema.
+#[test]
+fn contextual_readers_keep_specialized_operands_distinct() {
+    let code = graph_calls("graph_variants");
+    for number in [0, 1] {
+        let call = format!("::take_hgl_read_{number}_(wiring_,");
+        assert_eq!(code.matches(&call).count(), 1, "{call}");
+    }
+}
+
+/// OPS-2, ERR-7, NATIVE-7: report both unavailable captures in source order.
+#[test]
+fn nullable_comparison_reports_both_refused_inputs() {
+    let out = scratch("graph_refusals").join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.graph_refusals.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    let mut messages = errors.split("error[build/target.unsupported]").skip(1);
+    for place in ["graph_refusals.hgl:6:31", "graph_refusals.hgl:6:57"] {
+        let message = messages.next().expect(&errors);
+        assert!(
+            message.contains("a `capture` of a call of this") && message.contains(place),
+            "{errors}"
+        );
+    }
+    assert!(messages.next().is_none(), "{errors}");
 }
