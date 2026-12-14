@@ -591,16 +591,23 @@ impl Lower<'_> {
             Some(condition) => self.lower(&condition),
             None => self.missing(node, self.insertion(node, &[SyntaxKind::KwIf])),
         };
-        let then = match kids.kind(SyntaxKind::Block) {
+        // CTRL-1: `else` bounds the arms. The true block ends before it, so
+        // a block that only follows `else` is the default arm's, never the
+        // true arm's (#1489).
+        let else_word = tokens(node).find(|token| token.kind() == SyntaxKind::KwElse);
+        let then_limit = else_word.as_ref().map(|word| word.span().start);
+        let then = match kids.take(|kid| {
+            kid.kind() == SyntaxKind::Block
+                && then_limit.is_none_or(|limit| kid.span().end <= limit)
+        }) {
             Some(then) => self.lower(&then),
-            None => self.missing(node, node.span().end),
+            None => self.missing(node, then_limit.unwrap_or(node.span().end)),
         };
         let mut arms = vec![Arm {
             test: Match::Boolean(condition),
             body: then,
             at: then.at,
         }];
-        let else_word = tokens(node).find(|token| token.kind() == SyntaxKind::KwElse);
         if let Some(word) = else_word {
             let otherwise = match kids.after(word.span().end, |_| true) {
                 Some(otherwise) => self.lower(&otherwise),

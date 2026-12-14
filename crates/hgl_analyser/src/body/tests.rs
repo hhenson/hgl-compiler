@@ -419,6 +419,33 @@ fn recovery_keeps_missing_children_and_readable_siblings() {
     assert_eq!(missing.written_node_count, 0);
 }
 
+/// CTRL-1: in a recovered `if flag else { value }` the block follows `else`,
+/// so it is the default arm; the true arm is the missing one (#1489).
+#[test]
+fn a_recovered_conditional_keeps_its_block_in_the_else_arm() {
+    let text = "module demo\nconst fn f(flag: bool) -> i64 => if flag else { 1 }\n";
+    let (_, built) = built(text);
+    let body = &built.store.owners[0];
+    let arms = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Select {
+                subject: None,
+                arms,
+            } if matches!(arms[0].test, Match::Boolean(_)) => Some(arms),
+            _ => None,
+        })
+        .expect("the conditional");
+    assert_eq!(arms.len(), 2);
+    assert_eq!(arms[1].test, Match::Default);
+    assert_eq!(body.origin(arms[0].body.at).form, WrittenForm::Missing);
+    assert_ne!(body.origin(arms[1].body.at).form, WrittenForm::Missing);
+    let else_word = text.find("else").expect("else") as u32;
+    assert!(body.origin(arms[0].body.at).span.end <= else_word);
+    assert!(body.origin(arms[1].body.at).span.start > else_word);
+}
+
 /// EXPR-17: the surviving entry of a list comprehension is in the iterator's scope.
 #[test]
 fn a_missing_comprehension_domain_keeps_the_entry_bound() {
