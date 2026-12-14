@@ -155,12 +155,6 @@ pub(crate) fn through_recovery(body: &OwnerBody, mut term: TermId) -> TermId {
     term
 }
 
-/// True for a child the parser could not place: an `Error` node, which
-/// holds no slot of its parent's grammar.
-pub(crate) fn is_stray(body: &OwnerBody, used: Use) -> bool {
-    form(body, used) == WrittenForm::Error
-}
-
 /// True where `term` is the gap the builder makes around a recovered
 /// node, or around the children an owner or a binder has no place for.
 pub(crate) fn is_recovered(body: &OwnerBody, term: TermId) -> bool {

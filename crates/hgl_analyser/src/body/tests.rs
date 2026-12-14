@@ -581,6 +581,43 @@ fn a_missing_type_operand_keeps_the_surviving_operand_in_its_slot() {
     assert!(constructed_inputs(body, |kind| kind == TypeConstructor::Tuple).is_empty());
 }
 
+/// ERR-9: a constructor has one edge for each grammar slot. A node the parser
+/// could not place, or a second one in a slot, is no edge (#1490).
+#[test]
+fn a_stray_child_fills_no_type_slot() {
+    let edges = |text: &str, wanted: fn(TypeConstructor) -> bool| {
+        let (_, built) = built(text);
+        let body = built.store.owners[0].clone();
+        let forms: Vec<WrittenForm> = constructed_inputs(&body, wanted)
+            .iter()
+            .map(|input| body.origin(input.value.at).form)
+            .collect();
+        forms
+    };
+    // No comma: the second type is no value; the value slot is missing.
+    let forms = edges(
+        "module m\nconst fn f(x: dict<str i64>) -> i64 => 0\n",
+        |kind| kind == TypeConstructor::Dict,
+    );
+    assert_eq!(forms.len(), 2);
+    assert_ne!(forms[0], WrittenForm::Missing);
+    assert_eq!(forms[1], WrittenForm::Missing);
+    // The stray `42` fills no slot: the type slot is missing.
+    let forms = edges(
+        "module m\nconst fn f(x: strip_null(42)) -> i64 => 0\n",
+        |kind| kind == TypeConstructor::StripNull,
+    );
+    assert_eq!(forms, [WrittenForm::Missing]);
+    // A missing maximum keeps the minimum in the third slot.
+    let forms = edges(
+        "module m\nconst fn f(x: rolling_window<f64, , 0s>) -> i64 => 0\n",
+        |kind| kind == TypeConstructor::RollingWindow,
+    );
+    assert_eq!(forms.len(), 3);
+    assert_eq!(forms[1], WrittenForm::Missing);
+    assert_ne!(forms[2], WrittenForm::Missing);
+}
+
 /// TYPE-10: a list's extent is a value in its slot, whether it is a
 /// number or `unbounded`; an omitted extent has no edge (#1491).
 #[test]

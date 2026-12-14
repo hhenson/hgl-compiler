@@ -90,6 +90,23 @@ pub(crate) fn report_run_outside_own_statements(
     report_run_position(word, node.real_time(), diagnostics);
 }
 
+/// RUN-3: `run` written in a test that is no integration test, at its word.
+fn report_run_in_plain_test(word: Location, diagnostics: &mut Diagnostics) {
+    diagnostics.emit(
+        error(
+            Category::Phase,
+            codes::RUN_POSITION,
+            word,
+            "`run` is written in a test that is no integration test".to_string(),
+            "RUN-3",
+        )
+        .with_note(
+            "a test evaluates in simulation, `eval target(...)`; an `integration_test` \
+             may run in real time",
+        ),
+    );
+}
+
 /// RUN-3: the `run.position` report itself, at the word of a `run`
 /// (`run` true) or an `eval`, for a reader of the body tree or of the
 /// parser's nodes.
@@ -516,7 +533,10 @@ impl<'a> Typer<'a> {
             };
             let outside =
                 misplaced || !self.env.testing() || self.env.anonymous.is_some() || held.in_lambda;
-            if held.term == own || !outside {
+            // A test's own `run` is read as `eval` reads it, and is no
+            // integration test's.
+            let plain_run = !outside && *kind == Primitive::Run && !self.env.integration();
+            if held.term == own || !(outside || plain_run) {
                 continue;
             }
             let origin = body.origin(held.site);
@@ -524,11 +544,12 @@ impl<'a> Typer<'a> {
                 .tokens
                 .first()
                 .map_or(origin.span, |(_, token)| token.span);
-            report_run_position(
-                Location::new(self.env.file, word),
-                *kind == Primitive::Run,
-                self.results.diagnostics,
-            );
+            let at = Location::new(self.env.file, word);
+            if plain_run {
+                report_run_in_plain_test(at, self.results.diagnostics);
+            } else {
+                report_run_position(at, *kind == Primitive::Run, self.results.diagnostics);
+            }
         }
     }
 
@@ -571,19 +592,7 @@ impl<'a> Typer<'a> {
                 Some(word) => Location::new(self.env.file, word.span),
                 None => at,
             };
-            self.results.diagnostics.emit(
-                error(
-                    Category::Phase,
-                    codes::RUN_POSITION,
-                    word,
-                    "`run` is written in a test that is no integration test".to_string(),
-                    "RUN-3",
-                )
-                .with_note(
-                    "a test evaluates in simulation, `eval target(...)`; an `integration_test` \
-                     may run in real time",
-                ),
-            );
+            report_run_in_plain_test(word, self.results.diagnostics);
         }
         let config = self.run_configuration(node.configuration());
         let inherited = self.injected_run_config();

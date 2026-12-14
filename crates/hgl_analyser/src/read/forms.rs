@@ -140,16 +140,23 @@ impl Reader<'_> {
         super::type_slots(self.body(), used)
     }
 
-    /// The parts of the type `used` that are no types, its sizes, in
-    /// written order, without the tokens the parser could not place.
-    fn size_parts(&self, used: Use) -> Vec<Use> {
+    /// The sizes of the type `used`, by slot, after its element: a size
+    /// the parser found missing, or that is no size, is `None` in its
+    /// slot, and the one after it keeps its own (ERR-9, TYPE-10,
+    /// TYPE-11). The builder gives the constructor one edge for each slot.
+    fn size_slots(&self, used: Use) -> Vec<Option<Use>> {
         let body = self.body();
-        super::type_parts(body, used)
-            .into_iter()
-            .filter(|part| {
-                let form = walk::form(body, *part);
-                // ERR-9, TYPE-10: a stray token is no size.
-                !type_position(body, *part) && form != WrittenForm::Error
+        let used = walk::own(body, used);
+        let Term::Apply { inputs, .. } = body.term(used.term) else {
+            return Vec::new();
+        };
+        inputs
+            .iter()
+            .skip(1)
+            .map(|input| input.value)
+            .map(|part| {
+                Some(part)
+                    .filter(|part| !super::missing(body, *part) && !type_position(body, *part))
             })
             .collect()
     }
@@ -532,9 +539,11 @@ impl Reader<'_> {
         // The size is the part after the element: `unbounded`, or an
         // expression.
         let size = self
-            .size_parts(used)
+            .size_slots(used)
             .first()
-            .map(|size| self.list_size(*size));
+            .copied()
+            .flatten()
+            .map(|size| self.list_size(size));
         Type::list(element, size)
     }
 
@@ -674,12 +683,13 @@ impl Reader<'_> {
     fn rolling_window(&mut self, used: Use, position: Position) -> Type {
         self.ordinary(used, position, false);
         let value = self.inner(used, Position::value("a window's value", "TYPE-11"));
-        let mut sizes = self.size_parts(used).into_iter();
-        let Some(maximum_node) = sizes.next() else {
+        // A missing maximum leaves the minimum in its own slot.
+        let mut sizes = self.size_slots(used).into_iter();
+        let Some(Some(maximum_node)) = sizes.next() else {
             // The parser has reported the missing size.
             return Type::Unknown;
         };
-        let minimum_node = sizes.next();
+        let minimum_node = sizes.next().flatten();
         // A size is a tick count or a duration: either is read as it is.
         let maximum_read = self.typed_constant(maximum_node, None);
         let minimum_read = minimum_node.map(|node| self.typed_constant(node, None));

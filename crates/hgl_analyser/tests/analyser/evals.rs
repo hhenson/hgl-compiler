@@ -1287,6 +1287,14 @@ test anonymous {
     let = fn() -> i64 => run pass(value: [7])
     assert true
 }
+test plain {
+    let = run pass(value: [7])
+    assert true
+}
+integration_test live {
+    let = run pass(value: [7])
+    assert true
+}
 "#,
     )]);
     let placed: Vec<(&str, &str)> = checked
@@ -1305,6 +1313,7 @@ test anonymous {
             ("m.hgl:9:38", "eval"),
             ("m.hgl:9:71", "run"),
             ("m.hgl:15:26", "run"),
+            ("m.hgl:19:11", "run"),
         ],
         "{}",
         checked.report
