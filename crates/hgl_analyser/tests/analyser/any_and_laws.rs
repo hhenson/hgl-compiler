@@ -441,6 +441,36 @@ fn a_law_default_is_a_bool_and_other_defaults_cannot_read_formal_arguments() {
 }
 
 #[test]
+fn a_grouped_recovered_law_default_keeps_its_gen18_report() {
+    // GEN-18, GEN-15, ERR-9: grouping and recovery are followed to the
+    // predicate; the report keeps the whole default's span (#1527).
+    for default in ["(associative(f) junk)", "((associative(f) junk))"] {
+        let rejected = check_broken(&[(
+            "m.hgl",
+            &format!(
+                "module m\nconst fn bad<const law: i64 = {default}>(f: const fn(i64, i64) -> i64) -> i64 => law\n"
+            ),
+        )]);
+        assert_eq!(rejected.front_end_errors, 1, "{}", rejected.report);
+        let laws: Vec<_> = rejected
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "GEN-18")
+            .collect();
+        assert_eq!(laws.len(), 1, "{default}: {}", rejected.report);
+        let finding = laws[0];
+        assert_eq!(finding.code, "type/type.mismatch");
+        assert_eq!(finding.rule, "GEN-18");
+        assert_eq!(
+            finding.message,
+            "a law predicate gives `bool`, and the generic value parameter `law` is `i64`"
+        );
+        assert_eq!(finding.at, "m.hgl:2:31", "{}", rejected.report);
+        assert_eq!(finding.primary, default);
+    }
+}
+
+#[test]
 fn a_configured_law_call_uses_the_ordinary_default_scope() {
     // UNIT-7, GEN-18: only the plain law predicate may read a formal.
     let declarations = concat!(

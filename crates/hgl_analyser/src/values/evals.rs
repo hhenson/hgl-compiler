@@ -7,6 +7,7 @@ use super::SourceUse;
 use crate::body::{
     Slot, Term, TokenSite,
     terms::{Head, Literal, Operand, Primitive},
+    walk,
 };
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
@@ -87,6 +88,23 @@ pub(crate) fn report_run_outside_own_statements(
         .map(|word| Location::new(file, word.span))
         .unwrap_or(at);
     report_run_position(word, node.real_time(), diagnostics);
+}
+
+/// RUN-3: `run` written in a test that is no integration test, at its word.
+fn report_run_in_plain_test(word: Location, diagnostics: &mut Diagnostics) {
+    diagnostics.emit(
+        error(
+            Category::Phase,
+            codes::RUN_POSITION,
+            word,
+            "`run` is written in a test that is no integration test".to_string(),
+            "RUN-3",
+        )
+        .with_note(
+            "a test evaluates in simulation, `eval target(...)`; an `integration_test` \
+             may run in real time",
+        ),
+    );
 }
 
 /// RUN-3: the `run.position` report itself, at the word of a `run`
@@ -488,7 +506,51 @@ impl<'a> Typer<'a> {
     /// with [`Typer::eval`].
     pub(super) fn run_outside_own_statements(&mut self, node: &SourceUse) -> (ExprKind, Type) {
         report_run_outside_own_statements(node, self.env.file, self.results.diagnostics);
+        // What the rejected form holds is not read, and stands in the
+        // same place: each `eval` and `run` in it is rejected too.
+        self.report_held_run_placement(node, true);
         (ExprKind::Unread, Type::Unknown)
+    }
+
+    /// RUN-3: report, at its word, each `eval` and `run` that `node` holds
+    /// and nothing reads, so no placement check reaches it: the
+    /// initializer of a local the parser left unnamed, and what a
+    /// rejected form holds. `misplaced` is true where `node` already
+    /// stands outside a test's own statements; otherwise a form is
+    /// rejected where it stands in a function body, an anonymous function
+    /// or outside a test, and a test's own block keeps its forms. The
+    /// bodies of named helpers are other owners', read with their own.
+    pub(super) fn report_held_run_placement(&mut self, node: &SourceUse, misplaced: bool) {
+        let body = node.body();
+        let own = walk::own(body, node.used).term;
+        for held in walk::written(body, [node.used]) {
+            let Term::Apply {
+                head: Head::Primitive(kind @ (Primitive::Run | Primitive::Eval)),
+                ..
+            } = body.term(held.term)
+            else {
+                continue;
+            };
+            let outside =
+                misplaced || !self.env.testing() || self.env.anonymous.is_some() || held.in_lambda;
+            // A test's own `run` is read as `eval` reads it, and is no
+            // integration test's.
+            let plain_run = !outside && *kind == Primitive::Run && !self.env.integration();
+            if held.term == own || !(outside || plain_run) {
+                continue;
+            }
+            let origin = body.origin(held.site);
+            let word = origin
+                .tokens
+                .first()
+                .map_or(origin.span, |(_, token)| token.span);
+            let at = Location::new(self.env.file, word);
+            if plain_run {
+                report_run_in_plain_test(at, self.results.diagnostics);
+            } else {
+                report_run_position(at, *kind == Primitive::Run, self.results.diagnostics);
+            }
+        }
     }
 
     /// `eval target(...)` in a named test.
@@ -530,19 +592,7 @@ impl<'a> Typer<'a> {
                 Some(word) => Location::new(self.env.file, word.span),
                 None => at,
             };
-            self.results.diagnostics.emit(
-                error(
-                    Category::Phase,
-                    codes::RUN_POSITION,
-                    word,
-                    "`run` is written in a test that is no integration test".to_string(),
-                    "RUN-3",
-                )
-                .with_note(
-                    "a test evaluates in simulation, `eval target(...)`; an `integration_test` \
-                     may run in real time",
-                ),
-            );
+            report_run_in_plain_test(word, self.results.diagnostics);
         }
         let config = self.run_configuration(node.configuration());
         let inherited = self.injected_run_config();

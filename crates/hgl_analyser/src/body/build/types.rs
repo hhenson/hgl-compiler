@@ -152,7 +152,10 @@ impl Lower<'_> {
     fn constructed(&mut self, node: &SyntaxNode, constructor: TypeConstructor) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);
-        let inputs = self.generic_arguments(node);
+        let (inputs, strays) = match slots_of(constructor) {
+            Some(slots) => self.slotted_operands(node, slots),
+            None => (self.generic_arguments(node), Vec::new()),
+        };
         self.set(
             id,
             Term::Apply {
@@ -160,7 +163,122 @@ impl Lower<'_> {
                 inputs,
             },
         );
-        Use { term: id, at: site }
+        let constructed = Use { term: id, at: site };
+        if strays.is_empty() {
+            constructed
+        } else {
+            self.recovered(node, Some(constructed), &strays)
+        }
+    }
+
+    /// The operands of a fixed-arity constructor: one edge for each slot
+    /// its grammar writes, in order. The commas set the slots apart, so
+    /// an operand the parser found missing keeps its place and leaves the
+    /// ones written after it where they are (`dict<, V>`, ERR-9). A child
+    /// that fills no slot, a node the parser could not place or a second
+    /// one in a slot, is no edge: it is returned apart, to be kept under
+    /// the constructor's recovery gap.
+    fn slotted_operands(
+        &mut self,
+        node: &SyntaxNode,
+        slots: Slots,
+    ) -> (Vec<Input>, Vec<SyntaxNode>) {
+        let open = self.insertion(node, &[SyntaxKind::Lt, SyntaxKind::LParen]);
+        // The children and commas are walked in written order, and each
+        // slot records the site that opens it: the first one's after the
+        // bracket, a later one's after its comma. With the comma missing
+        // (`rolling_window<f64 5s, 0s>`) the parser reads a second operand
+        // as the next slot's, and so does the builder; that slot opens
+        // where the operand before it ends. A missing operand's gap is
+        // pinned at its slot's site.
+        let mut sites = vec![open];
+        let mut slot = 0;
+        let mut occupied = false;
+        let mut previous_end = open;
+        let mut placed: Vec<(usize, SyntaxNode)> = Vec::new();
+        let mut strays = Vec::new();
+        // `children_with_tokens` gives each child as a `NodeOrToken`: a
+        // node, or a token such as a comma.
+        for element in node.children_with_tokens() {
+            let kid = match element {
+                rowan::NodeOrToken::Node(kid) => kid,
+                rowan::NodeOrToken::Token(token) => {
+                    if token.kind() == SyntaxKind::Comma {
+                        slot += 1;
+                        occupied = false;
+                        open_slot(&mut sites, slot, token.span().end);
+                    }
+                    continue;
+                }
+            };
+            if occupied {
+                slot += 1;
+                open_slot(&mut sites, slot, previous_end);
+            }
+            // An expression where the type is due (`rolling_window<5s,
+            // 0s>`): the parser found the type missing and read the
+            // expression as the first extent, so the type's edge stays
+            // empty before it.
+            if slot < slots.types
+                && slots.types < slots.admitted
+                && kid.kind() != SyntaxKind::Error
+                && mode_of(&kid) == ReadMode::Value
+            {
+                slot = slots.types;
+                open_slot(&mut sites, slot, kid.span().start);
+            }
+            occupied = true;
+            previous_end = kid.span().end;
+            // An `Error` node is an operand the parser could not read: it
+            // keeps its place and leaves the slot empty.
+            if slot >= slots.admitted || kid.kind() == SyntaxKind::Error {
+                strays.push(kid);
+            } else {
+                placed.push((slot, kid));
+            }
+        }
+        // The slots the grammar requires, and any a comma or an operand
+        // opened that it admits.
+        let total = slots.required.max(sites.len().min(slots.admitted));
+        let mut filled: Vec<Option<SyntaxNode>> = vec![None; total];
+        for (slot, kid) in placed {
+            filled[slot] = Some(kid);
+        }
+        let mut inputs = Vec::new();
+        let mut written_end = open;
+        for (slot, operand) in filled.into_iter().enumerate() {
+            let extent = slot >= slots.types;
+            let (value, mode) = match operand {
+                Some(kid) => {
+                    written_end = kid.span().end;
+                    let mode = if extent {
+                        ReadMode::Value
+                    } else {
+                        mode_of(&kid)
+                    };
+                    (self.lower(&kid), mode)
+                }
+                None => {
+                    // A required slot nothing opened (`dict<K>`) is missing
+                    // after the last operand written.
+                    let at = sites.get(slot).copied().unwrap_or(written_end);
+                    written_end = at;
+                    let mode = if extent {
+                        ReadMode::Value
+                    } else {
+                        ReadMode::Type
+                    };
+                    (self.missing(node, at), mode)
+                }
+            };
+            inputs.push(Input {
+                role: Role::Generic,
+                mode,
+                value,
+                at: value.at,
+            });
+        }
+        (inputs, strays)
     }
 
     /// `Ps[arg]` in a type position (GEN-17): the pack and the key, each
@@ -301,6 +419,11 @@ impl Lower<'_> {
             _ => None,
         };
         let mut kids = Kids::of(param);
+        // GEN-10: the bound after a pack is the input's own, not a child
+        // the grammar has no place for.
+        let cardinality = kids
+            .kind(SyntaxKind::Cardinality)
+            .map(|bound| self.origin(&bound));
         let value = match kids.take(|_| true) {
             Some(value) => self.lower(&value),
             None => self.missing(param, param.span().end),
@@ -309,7 +432,7 @@ impl Lower<'_> {
         let value = self.finish(param, value, kids);
         self.record(param, value);
         Input {
-            role: Role::Param(label),
+            role: Role::Param(label, cardinality),
             mode: ReadMode::Type,
             value,
             at,
@@ -525,4 +648,48 @@ impl Lower<'_> {
             self.missing(node, node.span().start)
         }
     }
+}
+
+/// The operand slots of a fixed-arity type constructor, as its grammar
+/// writes them.
+#[derive(Debug, Clone, Copy)]
+struct Slots {
+    /// How many slots the grammar requires.
+    required: usize,
+    /// How many it admits: a slot past the required ones stands after
+    /// a written comma.
+    admitted: usize,
+    /// How many of the leading slots are types; the rest are extents.
+    types: usize,
+}
+
+/// Records that `slot` opens at `at`, and any slot before it that nothing
+/// opened at the same site.
+fn open_slot(sites: &mut Vec<u32>, slot: usize, at: u32) {
+    while sites.len() <= slot {
+        sites.push(at);
+    }
+}
+
+/// The slots of `constructor`, or none where it takes any number of
+/// operands (`tuple<…>`) or wraps the one type before it (`T?`).
+fn slots_of(constructor: TypeConstructor) -> Option<Slots> {
+    let (required, admitted, types) = match constructor {
+        // `list<T>` and `list<T, n>`: an element and an optional extent.
+        TypeConstructor::List => (1, 2, 1),
+        TypeConstructor::Dict | TypeConstructor::Result => (2, 2, 2),
+        // `rolling_window<T, maximum>` with an optional minimum.
+        TypeConstructor::RollingWindow => (2, 3, 1),
+        TypeConstructor::Set
+        | TypeConstructor::Endpoint
+        | TypeConstructor::Atomic
+        | TypeConstructor::Delta
+        | TypeConstructor::StripNull => (1, 1, 1),
+        _ => return None,
+    };
+    Some(Slots {
+        required,
+        admitted,
+        types,
+    })
 }

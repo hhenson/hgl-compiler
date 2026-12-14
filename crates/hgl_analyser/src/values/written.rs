@@ -410,7 +410,7 @@ fn same_role(left: &Role, right: &Role) -> bool {
         | (Role::Binder, Role::Binder) => true,
         (Role::Labelled(a), Role::Labelled(b))
         | (Role::Configuration(a), Role::Configuration(b)) => a.text == b.text,
-        (Role::Param(a), Role::Param(b)) => {
+        (Role::Param(a, _), Role::Param(b, _)) => {
             a.as_ref().map(|token| &token.text) == b.as_ref().map(|token| &token.text)
         }
         (Role::Operand(a), Role::Operand(b)) => a == b,

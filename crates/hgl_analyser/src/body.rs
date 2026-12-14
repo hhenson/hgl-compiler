@@ -60,7 +60,7 @@ pub(crate) mod walk;
 pub(crate) use handle::ParseHandle;
 pub(crate) use origin::{OriginId, TokenRole, TokenSite, WrittenForm};
 pub(crate) use owner::{
-    Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
+    Documented, FileHeader, ForbiddenWord, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
 };
 pub(crate) use sites::{Site, TermKey};
 pub(crate) use terms::{Policy, Term, TermId, Use};

@@ -436,8 +436,9 @@ pub(crate) enum Role {
     /// A generic argument (GEN-8).
     Generic,
     /// A parameter of a function type, with its name where one is written
-    /// (FN-17).
-    Param(Option<TokenSite>),
+    /// (FN-17) and the cardinality written after its pack, `{1:*}`, by
+    /// origin (GEN-10, GEN-17).
+    Param(Option<TokenSite>, Option<OriginId>),
     /// A name an operation binds: each name of an `inject`.
     Binder,
     /// A named operand slot a primitive or identity defines.

@@ -479,6 +479,8 @@ impl<'a> Typer<'a> {
             return self.unread(node);
         };
         let Some(name) = &binder.name else {
+            // The initializer is not read, but RUN-3 still places its forms.
+            self.report_held_run_placement(node, false);
             return self.unread(node);
         };
         // `state` and `cache` are a node's (TIME-5, TIME-6): each is
