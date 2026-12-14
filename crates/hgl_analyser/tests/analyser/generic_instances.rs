@@ -864,6 +864,35 @@ fn graph_instances_check_while_conditions_after_selection() {
     );
 }
 
+/// GEN-7, FN-3 and EXPR-7: a tuple's index whose category awaits the
+/// instance's selection is checked there, with its base already known: a
+/// connection is `connection.as_constant`, an ordinary value that is no
+/// constant `tuple.index` (#1611).
+#[test]
+fn graph_instances_check_tuple_indices_after_selection() {
+    let checked = module(concat!(
+        "operator position<T>(value: T) -> i64\n",
+        "impl const fn position<T>(value: T) -> i64 => 0\n",
+        "impl fn position(value: i64) -> i64 { when { return value } }\n",
+        "fn pick<T>(const input: T, pair: tuple<i64, i64>) -> i64 {\n",
+        "    let i: i64 = position(input)\n",
+        "    return pair[i]\n",
+        "}\n",
+        "fn temporal_index(pair: tuple<i64, i64>) -> i64 => pick(1, pair)\n",
+        "fn ordinary_index(pair: tuple<i64, i64>) -> i64 => pick(\"s\", pair)\n",
+        "fn unused<T>(const input: T, pair: tuple<i64, i64>) -> i64 => pair[position(input)]\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:52 phase/connection.as_constant FN-3",
+            "m.hgl:10:52 type/tuple.index EXPR-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7 and CTRL-13: an inferred local follows the no-else expression's
 /// type once its selected condition is an ordinary value or connection.
 #[test]

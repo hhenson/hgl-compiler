@@ -271,3 +271,111 @@ operator bad_key<...Ps, ...As, const key: i64 = 0>(f: fn(...{Ps}), args: ...{As 
         checked.report
     );
 }
+
+/// FN-8d with FN-8b: an argument a pack declared for a function cannot
+/// match is reported at the call, once. The instance's body, which reads
+/// the pack, reports nothing that follows from it (#1628). A call whose
+/// arguments match still has its body checked.
+#[test]
+fn a_rejected_argument_of_a_pack_without_reports_only_at_the_call() {
+    let checked = module(concat!(
+        "const fn blast(face: str, depth: i64, charge: i64 = 2, wet: bool = false) -> i64 => depth * charge\n",
+        "const fn depth_of<R, ...Ps, ...As, const hold: set<str>>(\n",
+        "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
+        ") -> i64 => args[\"depth\"]\n",
+        "fn sum<R, ...Ps, ...As, const hold: str = \"face\">(\n",
+        "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
+        ") -> i64 => args[\"depth\"] + args[\"charge\"]\n",
+        "const fn unexpected() -> i64 {\n",
+        "    return depth_of{hold: [\"face\"]}(blast, 9, 1, true, 5)\n",
+        "}\n",
+        "fn unknown(x: i64) -> i64 {\n",
+        "    return sum(blast, x, nope: 1)\n",
+        "}\n",
+        "fn duplicate(x: i64) -> i64 {\n",
+        "    return sum(blast, depth: x, depth: 1)\n",
+        "}\n",
+        // Matched: `\"x\"` is for `depth`, and the body reads a `str`.
+        "fn matched() -> i64 {\n",
+        "    return sum(blast, \"x\", 9)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:56 type/argument.unexpected FN-8",
+            "m.hgl:13:26 name/argument.unknown FN-8",
+            "m.hgl:16:33 name/argument.duplicate EXPR-2",
+            "m.hgl:19:12 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-8d with EXPR-2: an exclusion given twice in the braces is reported
+/// once; the pack's keys are then not known, so the instance's body adds
+/// nothing (#1628).
+#[test]
+fn a_duplicated_exclusion_reports_only_at_the_call() {
+    let checked = module(concat!(
+        "const fn blast(face: str, depth: i64 = 1) -> i64 => depth\n",
+        "const fn depth_of<R, ...Ps, ...As, const hold: str>(\n",
+        "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
+        ") -> i64 => args[\"depth\"]\n",
+        "const fn twice() -> i64 {\n",
+        "    return depth_of{hold: \"depth\", hold: \"face\"}(blast, 9)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:36 name/argument.duplicate EXPR-2"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-8d with GEN-8, EXPR-5: an exclusion of the wrong type is reported
+/// once, as the mismatch it is; the pack's keys are then not known, so no
+/// missing argument or body error follows (ERR-9, #1628).
+#[test]
+fn a_mistyped_exclusion_reports_only_the_mismatch() {
+    let checked = module(concat!(
+        "const fn blast(face: str, depth: i64 = 1) -> i64 => depth\n",
+        "const fn depth_of<R, ...Ps, ...As, const hold: str>(\n",
+        "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
+        ") -> i64 => args[\"depth\"]\n",
+        "const fn mistyped() -> i64 {\n",
+        "    return depth_of{hold: 1}(blast, depth: 9)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:27 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-8d with GEN-8, ERR-9: the same call through an operator callback
+/// selects no implementation by the pack's arguments while its exclusion is
+/// unknown, so only the mismatch is reported.
+#[test]
+fn a_mistyped_exclusion_selects_no_operator_implementation() {
+    let checked = module(concat!(
+        "operator blast(face: str, depth: i64) -> i64\n",
+        "impl const fn blast(face: str, depth: i64) -> i64 => depth\n",
+        "const fn depth_of<R, ...Ps, ...As, const hold: str>(\n",
+        "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
+        ") -> i64 => args[\"depth\"]\n",
+        "const fn mistyped() -> i64 {\n",
+        "    return depth_of{hold: 1}(blast, depth: 9)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:27 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+}

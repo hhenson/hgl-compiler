@@ -443,14 +443,16 @@ fn reflected_bounds(
 
 impl Typer<'_> {
     /// Read callback identity and dependent keys before fitting arguments
-    /// whose written types themselves use a pack member (GEN-17).
+    /// whose written types themselves use a pack member (GEN-17). The
+    /// flag is true when the arguments of a pack declared for the
+    /// callback do not match it (FN-8), which is reported at the call.
     pub(super) fn read_dependent_call(
         &mut self,
         (name, list): (&TokenSite, &SourceUse),
         (callable, dependent): (Candidate<'_>, Option<usize>),
         (slots, map, defaulted): (&[Slot<'_>], &[(Location, &GenericArgument)], &[usize]),
         (assigned, values): (&mut [Assigned], &mut [Option<Expr>]),
-    ) -> Vec<TypePackArgument> {
+    ) -> (Vec<TypePackArgument>, bool) {
         let program = self.env.program;
         let (module, _, signature) = callable;
         let declared = &program.modules[module];
@@ -465,6 +467,7 @@ impl Typer<'_> {
         let evidence = dependent
             .map(|_| CallbackEvidence::from_callables(program, [(callable, map, defaulted)]));
         let mut packs = Vec::new();
+        let mut rejected = false;
         for (index, parameter) in signature.parameters.iter().enumerate() {
             let Type::Function(template) = &parameter.ty else {
                 continue;
@@ -547,6 +550,11 @@ impl Typer<'_> {
                 } else {
                     Vec::new()
                 };
+            // FN-8d, ERR-9: while an exclusion is unknown the pack's keys are
+            // not, so what the callback's selection reports is taken back;
+            // the call reports that exclusion alone.
+            let unknown = for_this.is_some_and(|(_, pack)| unknown_exclusion(pack, map));
+            let mark = unknown.then(|| self.mark());
             let mut callback = self.function_argument_with_inputs(
                 &assigned[position].value,
                 &template,
@@ -559,6 +567,9 @@ impl Typer<'_> {
                     law_inputs: &law_inputs,
                 },
             );
+            if let Some(mark) = mark {
+                self.take_back(mark, false);
+            }
             let mut reflected = reflect(&template, &callback);
             if let Some((slot, _)) = for_this {
                 match bind(program, &template, &callback, &arguments, &excluded) {
@@ -578,7 +589,12 @@ impl Typer<'_> {
                         specialize_named_pack(&mut callback, own_named);
                     }
                     Err(Fault::Deferred) => {}
+                    // FN-8d, ERR-9: an exclusion that read as unknown, a
+                    // constant of the wrong type, leaves the keys unknown.
+                    // The call reports that mismatch, not what follows.
+                    Err(_) if unknown => {}
                     Err(fault) => {
+                        rejected = true;
                         let sites: Vec<_> = supplied
                             .iter()
                             .map(|(offset, _)| {
@@ -621,7 +637,7 @@ impl Typer<'_> {
             values[position] = Some(callback);
         }
         packs.sort_by_key(|pack| pack.parameter);
-        packs
+        (packs, rejected)
     }
 
     /// FN-8 and FN-17: read each function named in a pack declared for a
@@ -906,6 +922,21 @@ pub(super) fn pack_exclusions<'a>(
         })
         .flat_map(exclusion_names)
         .collect()
+}
+
+/// True when a constant of a pack's `without` clause read as unknown, as
+/// one of the wrong type does (FN-8d).
+fn unknown_exclusion(
+    dependent: &crate::program::DependentPack,
+    map: &[(Location, &GenericArgument)],
+) -> bool {
+    dependent.without.iter().any(|at| {
+        map.iter().any(|(declared, argument)| {
+            declared == at
+                && matches!(argument, GenericArgument::Constant(constant)
+                    if matches!(constant.value, ConstantValue::Unknown))
+        })
+    })
 }
 
 /// The names supplied by one constant in a `without` clause (FN-8).
