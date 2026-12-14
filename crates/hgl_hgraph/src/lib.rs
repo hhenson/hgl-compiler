@@ -3,8 +3,8 @@
 //! runtime layers (`docs/hgraph-target.md`).
 //!
 //! This is a transpiler, the last stage of the pipeline. It reads the
-//! analysed program and writes C++ source: for each module a
-//! translation unit and a header, and for each module with tests an
+//! analysed program and writes C++ source: for each module
+//! translation units and a shared header, and for each module with tests an
 //! entry unit, the `main` of one executable that runs the module's
 //! tests chosen when it runs. The generated code links `libhglrt`, this
 //! repository's C++ runtime library ([`runtime`]), and hgraph. Building
@@ -83,10 +83,10 @@ pub struct File {
 /// What the target wrote for a program.
 #[derive(Debug, Clone)]
 pub struct Output {
-    /// The files: each module's header and unit, and each entry unit.
+    /// The files: each module's headers and units, and each entry unit.
     pub files: Vec<File>,
-    /// The translation units, in module order. A module can add a
-    /// separate test unit when applications and tests share a build.
+    /// Translation units in module, production/test and file order.
+    /// Large files can contribute several units.
     pub units: Vec<Unit>,
     /// The executables, one for each module with a test that can be
     /// run, in the order of the program's modules.
@@ -172,7 +172,7 @@ impl Test {
             .then(|| self.timeout.unwrap_or(hgl_analyser::INTEGRATION_LIMIT))
     }
 
-    /// The statement of the test that line `line` of its module's unit
+    /// The statement of the test that line `line` of its generated unit
     /// is part of: the last one to start at or before it.
     pub fn statement_at(&self, line: usize) -> Option<Location> {
         self.statements
@@ -231,7 +231,8 @@ pub fn types_header_path(module: &str) -> String {
     format!("modules/{}", types_header_name(module))
 }
 
-/// The translation unit of module `module`, such as `modules/mod-demo-calc.cpp`.
+/// The first unit of a single-file module or its unnamed file, such
+/// as `modules/mod-demo-calc.cpp`. See [`Output::units`] for all paths.
 pub fn unit_path(module: &str) -> String {
     format!("modules/{}.cpp", path_stem("mod-", module))
 }
@@ -279,7 +280,7 @@ pub fn application_path(path: &str) -> String {
     format!("applications/{}.cpp", application_stem(path))
 }
 
-/// Writes `program` as C++: each module's header and unit, and an entry
+/// Writes `program` as C++: each module's headers and units, and an entry
 /// unit for each module with a test that can be run and for each
 /// application that can be.
 ///
