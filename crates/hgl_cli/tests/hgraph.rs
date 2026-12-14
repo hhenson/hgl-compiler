@@ -2940,6 +2940,82 @@ fn a_loop_form_over_a_dictionary_survives_its_entry_assigning_it_on_the_sdk() {
     );
 }
 
+/// UNIT-14, EXPR-17, CTRL-17: the arguments of an application's entry
+/// run in the body read for copies, so a loop form there that changes
+/// the dictionary it reads (by an index assignment, or through a `var`
+/// parameter) still reads the entries the dictionary held when it began.
+/// Before the fix each read the changed value, 99.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_loop_form_in_an_entry_argument_reads_a_snapshot_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("dictionary-loop-form-entry");
+    write(
+        &root,
+        "demo.apps.hgl",
+        concat!(
+            "module demo.apps\n",
+            "export fn ticks(const values: list<i64>, const every: duration = 1s) -> i64 {\n",
+            "    for value in values {\n",
+            "        yield every: value\n",
+            "    }\n",
+            "}\n",
+            "export const fn overwrite(var book: dict<i64, i64>) {\n",
+            "    book[0] = 99\n",
+            "}\n",
+        ),
+    );
+    for (application, change) in [
+        ("snapshot_index", "book[k] = 99"),
+        ("snapshot_var", "overwrite(book)"),
+    ] {
+        write(
+            &root,
+            &format!("demo.apps.{application}.hgl"),
+            &format!(
+                concat!(
+                    "application demo.apps.{application}\n",
+                    "use demo.apps::{{ticks, overwrite}}\n",
+                    "inject run_config{{length: 10s}}\n",
+                    "eval ticks(values: {{\n",
+                    "    var book: dict<i64, i64> = [0: 10]\n",
+                    "    let seen = [for k, v in book: {{\n",
+                    "        {change}\n",
+                    "        v\n",
+                    "    }}]\n",
+                    "    seen\n",
+                    "}})\n",
+                ),
+                application = application,
+                change = change,
+            ),
+        );
+        let output = hgl_in(
+            &[
+                "run",
+                &argument(&root),
+                "--application",
+                &format!("demo.apps.{application}"),
+            ],
+            &[],
+            &[],
+        );
+        let stdout = text(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{stdout}{}",
+            text(&output.stderr)
+        );
+        assert!(
+            stdout.contains("  10\n") && !stdout.contains("99"),
+            "{application}: {stdout}"
+        );
+    }
+}
+
 /// FN-19 and CTRL-16: let-bound entries keep their keys and values when
 /// read or spread. UNIT-8 supplies a default for an omitted graph input.
 #[test]
