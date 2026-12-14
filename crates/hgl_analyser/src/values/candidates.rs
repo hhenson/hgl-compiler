@@ -20,7 +20,8 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::arguments::Takes;
 use super::callback_evidence::{CallbackEvidence, ResultRequirement};
 use super::dependent_packs::{
-    PackTypes, dependent_slot, operator_packs, reflects, specialize_named_pack,
+    InferredInputs, InputMatch, PackTypes, dependent_slot, operator_packs, reflects,
+    specialize_named_pack,
 };
 use super::fit::{
     accepts_float, arithmetic, checked_child_result, fixed_list_for_unsized, is_integer_literal,
@@ -794,6 +795,7 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 let mut callbacks = Vec::new();
+                let mut inferred_inputs = None;
                 let mut ambiguous_literal = None;
                 if reflects(declared_in, signature) {
                     let slots: Vec<_> = bound.iter().map(|place| place.parameter()).collect();
@@ -803,6 +805,7 @@ impl<'a> Typer<'a> {
                         continue;
                     };
                     callbacks = resolved.callbacks;
+                    inferred_inputs = resolved.inferred;
                     for pack in resolved.packs {
                         type_packs.retain(|current| current.parameter != pack.parameter);
                         type_packs.push(pack);
@@ -981,6 +984,7 @@ impl<'a> Typer<'a> {
                     type_packs,
                     bound: bound.clone(),
                     callbacks,
+                    inferred_inputs,
                     public_generics: None,
                     public_type_packs: Vec::new(),
                     dependent_callbacks: given
@@ -2750,17 +2754,22 @@ impl<'a> Typer<'a> {
                         }),
                     ));
                 }
-                self.operator_function_argument(
+                // The trial records its single chosen reading through the shared inputs.
+                let inferred = std::cell::Cell::default();
+                let value = self.operator_function_argument(
                     source,
                     &template,
                     &CallbackInputs {
                         supplied: Some(&supplied),
                         excluded: &excluded,
                         evidence: Some(&evidence),
+                        inferred: Some(&inferred),
                         result_shapes: &result_shapes,
                         law_inputs: &law_inputs,
                     },
-                )
+                );
+                checking[position].dependent_callback.as_mut()?.inferred = inferred.into_inner();
+                value
             } else {
                 self.operator_function_argument(source, &template, &CallbackInputs::default())
             };
@@ -4170,6 +4179,8 @@ pub(super) struct Given {
 /// Context from the enclosing operator for an independent bare callback trial.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct DependentCallback {
+    /// GEN-5m: the types this trial's dependent arguments supply in written order.
+    pub(super) inferred: Vec<Option<Type>>,
     /// The public callback template, with the ordinary enclosing inputs resolved.
     pub(super) template: FunctionType,
     /// Positions of the arguments captured by the public dependent pack.
@@ -4807,6 +4818,8 @@ pub(super) struct Chosen<'s> {
     callbacks: Vec<(usize, hir::TypePackArgument)>,
     /// The trial's bare callback reads. Only the admitted candidate supplies them.
     dependent_callbacks: Vec<(usize, Expr)>,
+    /// The dependent callback slot and the inputs inferred in this trial (GEN-5m).
+    inferred_inputs: Option<Box<InferredInputs>>,
     /// Public defaults and generics as resolved with this candidate's callback.
     public_generics: Option<Vec<Argument>>,
     /// The public reflection's keys and prefix from that same callback trial.
@@ -5462,11 +5475,37 @@ fn callback_match(
     };
     let left_exact = fits_without_widening((left_type, left_written, left), right_type);
     let right_exact = fits_without_widening((right_type, right_written, right), left_type);
-    result.and(match (left_exact, right_exact) {
+    let reflected = reflected_match((left, left_index), (right, right_index));
+    result.and(reflected).and(match (left_exact, right_exact) {
         (true, false) => Specific::More,
         (false, true) => Specific::Less,
         _ => Specific::Same,
     })
+}
+
+/// GEN-5e, GEN-5m: compare the same written argument in each trial.
+/// Different exact readings tie only at that argument.
+fn reflected_match(left: (&Chosen, usize), right: (&Chosen, usize)) -> Specific {
+    use InputMatch::{Exact, Widened};
+
+    fn inputs<'a>((chosen, slot): (&'a Chosen, usize)) -> Option<&'a InferredInputs> {
+        chosen
+            .inferred_inputs
+            .as_deref()
+            .filter(|inputs| inputs.slot == slot)
+    }
+    let (Some(left), Some(right)) = (inputs(left), inputs(right)) else {
+        return Specific::Same;
+    };
+    let mut order = Specific::Same;
+    for pair in left.supplied.iter().zip(&right.supplied) {
+        order = order.and(match pair {
+            (Some(Exact(a)), Some(Widened(b))) if a == b => Specific::More,
+            (Some(Widened(a)), Some(Exact(b))) if a == b => Specific::Less,
+            _ => Specific::Same,
+        });
+    }
+    order
 }
 
 /// A callback input's type variable also occurs in an ordinary parameter
