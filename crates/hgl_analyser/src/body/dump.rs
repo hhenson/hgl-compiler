@@ -277,6 +277,9 @@ fn binder_text(body: &OwnerBody, binder: &Binder, implied: Option<Policy>) -> St
     if Some(binder.policy) != implied {
         let _ = write!(text, " {}", binder.policy.name());
     }
+    if binder.passing != super::terms::Passing::Ordinary {
+        let _ = write!(text, " passing={:?}", binder.passing);
+    }
     for modifier in &binder.modifiers {
         let _ = write!(text, " modifier={}", site(modifier));
     }
@@ -545,7 +548,9 @@ fn arm_text(body: &OwnerBody, arm: &Arm) -> String {
         Match::Boolean(condition) => format!("boolean({})", use_text(body, *condition)),
         Match::Label(label) => format!("label({})", use_text(body, *label)),
         Match::Default => "default".to_string(),
-        Match::Static(StaticChoice::Constructor) => "static(constructor)".to_string(),
+        Match::Static(StaticChoice::Constructor { guard, .. }) => {
+            format!("static(constructor {})", use_text(body, *guard))
+        }
         Match::Static(StaticChoice::Comparison) => "static(comparison)".to_string(),
     };
     let mut text = format!("{test} -> {}", use_text(body, arm.body));

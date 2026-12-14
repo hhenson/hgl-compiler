@@ -1,7 +1,7 @@
 //! The body tree's clean-parse lowering check (#1468, designer finding 2
 //! on #1437): a tree the parser reads without a fault lowers to core
-//! terms with no `Recovered` or `Missing` origin, no gap but the
-//! comparison arm of an undecided `<…>` run (GEN-14), and no name token
+//! terms with no `Recovered` or `Missing` origin, no gap in either
+//! reading of an undecided `<…>` run (GEN-14), and no name token
 //! that no term or binder holds.
 //!
 //! The corpus is every piece of HGL of the pinned specification and core

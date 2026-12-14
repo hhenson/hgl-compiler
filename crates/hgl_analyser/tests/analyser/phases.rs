@@ -395,7 +395,9 @@ fn a_value_function_has_no_state_no_capability_and_no_hooks() {
             "m.hgl:4:5 phase/node.in_value_function FN-1",
             "m.hgl:9:5 phase/node.in_value_function FN-9",
             "m.hgl:10:5 phase/node.in_value_function FN-1",
-            "m.hgl:19:37 phase/node.in_value_function FN-9",
+            // NATIVE-3 gives a native const implementation's `inject`
+            // its own code.
+            "m.hgl:19:37 phase/native.const_inject NATIVE-3",
         ]
     );
 }

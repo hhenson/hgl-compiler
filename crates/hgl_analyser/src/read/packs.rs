@@ -4,7 +4,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::declarations::cardinality;
 use super::{Holds, Reader, type_input};
-use crate::body::terms::{Input, NameKey, Operand, Role, Term};
+use crate::body::terms::{CoreName, Head, Input, NameKey, Operand, Role, Term, TypeConstructor};
 use crate::body::walk;
 use crate::body::{TokenSite, Use, WrittenForm};
 use crate::constant::{self, Fault};
@@ -23,12 +23,14 @@ impl<'a> Reader<'a> {
         };
         let mut accepted = true;
         for input in inputs.iter().filter(|input| input.role == Role::Generic) {
-            let origin = body.origin(input.at);
-            if origin.form != WrittenForm::TypeExpansion {
+            // GEN-10: only an expansion has a generic input site
+            // distinct from the type it wraps.
+            if input.at == input.value.at {
                 continue;
             }
+            let origin = body.origin(input.at);
             let ty = input.value;
-            if self.bare_named_type(ty) && self.pack_binding(ty).is_some() {
+            if self.named_type(ty) && self.bare_named_type(ty) && self.pack_binding(ty).is_some() {
                 continue;
             }
             accepted = false;
@@ -87,7 +89,7 @@ impl<'a> Reader<'a> {
         None
     }
 
-    /// The cardinality written after a function type's pack input,
+    /// GEN-10: the cardinality written after a function type's pack input,
     /// `...{Fields}{1:*}`: a child its input's grammar keeps after the
     /// pack, which the builder holds under the input's recovered gap.
     fn input_cardinality(&self, input: &Input) -> Option<crate::body::OriginId> {
@@ -95,6 +97,7 @@ impl<'a> Reader<'a> {
         let Term::Gap { surviving } = body.term(input.value.term) else {
             return None;
         };
+        // GEN-10: select the written bounds after the pack.
         surviving
             .iter()
             .skip(1)
@@ -191,14 +194,14 @@ impl<'a> Reader<'a> {
                 .map(|input| input.value)
         };
         let (base, key) = (operand(Operand::Base)?, operand(Operand::Key)?);
-        if self.form(used) == WrittenForm::PackMemberType {
+        if super::constructor_of(body, used) == Some(TypeConstructor::PackMember) {
             let name = |part: Use| match body.term(part.term) {
                 Term::Ref(NameKey::Lexical(path)) => path.first().map(|_| part),
                 _ => None,
             };
             return Some((name(base)?, name(key)?));
         }
-        // A lone name: no child of its own, a qualified name included.
+        // GEN-17: a lone name has no child of its own, a qualified name included.
         let bare_name = |operand: Use| {
             let bare = body.origin(operand.at).form == WrittenForm::Name
                 && match body.term(operand.term) {
@@ -213,7 +216,16 @@ impl<'a> Reader<'a> {
     /// The parser keeps the ordinary index tree for an ambiguous
     /// operand. It denotes a type here when its base names a type pack.
     pub(super) fn indexed_pack(&self, used: Use) -> bool {
-        self.form(used) == WrittenForm::Index
+        let body = self.body();
+        let direct = walk::own(body, used);
+        body.term_site(direct.term) == direct.at
+            && matches!(
+                body.term(direct.term),
+                Term::Apply {
+                    head: Head::Identity(CoreName::GetItem),
+                    ..
+                }
+            )
             && self
                 .pack_member_names(used)
                 .is_some_and(|(pack, _)| self.pack_binding(pack).is_some())
@@ -222,7 +234,8 @@ impl<'a> Reader<'a> {
     /// GEN-17: a key by itself in a constraint is a value, as in
     /// `key in arg_keys(As)`. The parser reads such a bare name as a type.
     pub(super) fn constraint_pack_key(&self, used: Use) -> bool {
-        self.bare_named_type(used)
+        self.named_type(used)
+            && self.bare_named_type(used)
             && matches!(self.holds(used), Holds::Relation | Holds::Set)
             && matches!(
                 self.binding(used),
@@ -296,12 +309,9 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// GEN-6, GEN-10, GEN-17: the parser read a lone name as a type,
-    /// with no qualification or generic arguments.
+    /// True when the named type `used` writes no child of its own: no
+    /// qualification and no generic arguments.
     pub(super) fn bare_named_type(&self, used: Use) -> bool {
-        if self.form(used) != WrittenForm::NamedType {
-            return false;
-        }
         let body = self.body();
         match body.term(walk::own(body, used).term) {
             Term::Ref(NameKey::Lexical(path)) => !path.iter().any(TokenSite::is_qualifier),

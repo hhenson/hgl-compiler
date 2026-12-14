@@ -42,6 +42,7 @@ pub(crate) fn assemble(
     let mut sources = BTreeMap::new();
     for (index, header) in store.files.iter().enumerate() {
         sources.insert(header.file, header.source.clone());
+        // UNIT-1, UNIT-14: only source files contribute module or application headers.
         if header.origin(header.root).form != WrittenForm::SourceFile {
             continue;
         }

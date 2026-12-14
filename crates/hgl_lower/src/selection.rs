@@ -16,11 +16,13 @@
 //! value that may fail (ERR-5, FN-9). What a target cannot write of it,
 //! a capability a child reads, say, is the target's to report.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use crate::{
     instances::Instances,
     reasons::{self, Reason},
+    wire::{Reading, Temp, Wire},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_statement_nodes};
@@ -48,6 +50,9 @@ pub struct Site<'a> {
     /// For each local, whether it holds a connection there (CTRL-14: "A
     /// `var` keeps the category of its first value").
     pub is_connection: &'a dyn Fn(usize) -> bool,
+    /// ERR-12, ERR-15: the contextual reads available at a consumer,
+    /// until the reader family moves into lowering.
+    pub reads: &'a dyn Fn(&Expr) -> &'a [Reading],
     /// Whether a composition loop still encloses this selection after pass expansion.
     pub unrolled: bool,
     /// The result of the graph, which a `return` gives.
@@ -95,7 +100,12 @@ pub enum Output {
     /// The enclosing graph's return connection.
     Returned(Type),
     /// The connection of a consumed expression.
-    Value(Type),
+    Value {
+        /// The single use after this step.
+        name: Temp,
+        /// The connection's type.
+        ty: Type,
+    },
 }
 
 impl Output {
@@ -103,7 +113,7 @@ impl Output {
     pub fn ty<'a>(&'a self, locals: &'a [Local]) -> &'a Type {
         match self {
             Self::Var(local) => &locals[*local].ty,
-            Self::Returned(ty) | Self::Value(ty) => ty,
+            Self::Returned(ty) | Self::Value { ty, .. } => ty,
         }
     }
 }
@@ -156,12 +166,30 @@ pub struct Graph {
     reason = "HIR dominates these runs; keep its statements inline until the remaining families move"
 )]
 pub enum Step {
+    /// One connection made or named (FN-3).
+    Wire(Wire),
     /// Runtime selection of one child graph (CTRL-2, CTRL-15).
     Selection(Selection),
     /// Composition passes in this graph (CTRL-7, CTRL-15).
     Each(crate::each::Each),
     /// A statement for the existing graph walk.
     Hir(Stmt),
+}
+
+impl Step {
+    /// The single temporary given to a later operand, alongside any
+    /// rebindings a selection makes (CTRL-4).
+    pub fn temp(&self) -> Option<Temp> {
+        let outputs = match self {
+            Self::Wire(wire) => wire.gives.as_slice(),
+            Self::Selection(selection) => &selection.gives,
+            Self::Hir(_) | Self::Each(_) => return None,
+        };
+        outputs.iter().find_map(|output| match output {
+            Output::Value { name, .. } => Some(*name),
+            _ => None,
+        })
+    }
 }
 
 /// A runtime selection over a connection (CTRL-2, CTRL-15). Its branches
@@ -606,6 +634,17 @@ fn statement_block(statements: Vec<Stmt>, at: Location) -> Stmt {
 /// while the condition is false (CTRL-3)". `None` where `value` is no
 /// `if` over a connection.
 pub fn value(site: &Site, value: &Expr) -> Option<Result<Selection, Unwritten>> {
+    named_value(site, site.bound, value, Temp(0))
+}
+
+/// A selection within an expression run takes its name and current bindings
+/// from that run. Earlier arguments may already have bound locals (EXPR-2).
+pub(crate) fn named_value(
+    site: &Site,
+    bound: &[usize],
+    value: &Expr,
+    name: Temp,
+) -> Option<Result<Selection, Unwritten>> {
     let ExprKind::If {
         condition,
         then,
@@ -640,9 +679,13 @@ pub fn value(site: &Site, value: &Expr) -> Option<Result<Selection, Unwritten>> 
     ];
     Some(selection(
         site,
+        bound,
         (condition, Form::If),
         branches,
-        Some(Output::Value(value.ty.clone())),
+        Some(Output::Value {
+            name,
+            ty: value.ty.clone(),
+        }),
         value.at,
     ))
 }
@@ -727,6 +770,7 @@ fn returned(
         .collect();
     selection(
         site,
+        site.bound,
         (key, form),
         branches,
         Some(Output::Returned(result.clone())),
@@ -792,7 +836,7 @@ fn assigned(
             value: None,
         })
         .collect();
-    selection(site, (key, form), branches, None, at)
+    selection(site, site.bound, (key, form), branches, None, at)
 }
 
 /// CTRL-11, CTRL-14: a first binding can cross a child boundary only
@@ -857,6 +901,19 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
     bound
 }
 
+/// EXPR-2, CTRL-14: a later argument or child sees only first bindings
+/// made on every path. Even a conditional write requires sequencing.
+pub(crate) fn bind_expression(bound: &mut Cow<'_, [usize]>, value: &Expr) -> bool {
+    let assigned = assigned_outside(&[], Some(value));
+    for &var in &assigned {
+        if !bound.contains(&var) && binds_on_exit(var, &[], Some(value)) {
+            // Clone the site's slice only when the expression adds a binding.
+            bound.to_mut().push(var);
+        }
+    }
+    !assigned.is_empty()
+}
+
 /// The selection over the connection `key` of `branches`, giving
 /// the consumed value and escaping connections, or the enclosing return.
 ///
@@ -866,6 +923,7 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
 /// ordinary value a branch reads is its configuration.
 fn selection(
     site: &Site,
+    entry: &[usize],
     (key, form): (&Expr, Form),
     branches: Vec<Pending>,
     result: Option<Output>,
@@ -895,14 +953,8 @@ fn selection(
     assigned.sort_unstable();
     assigned.dedup();
     // EXPR-2: the key runs before the children capture their inputs.
-    let mut bound = site.bound.to_vec();
-    let key_bindings = assigned_outside(&[], Some(key));
-    let key_assigns = !key_bindings.is_empty();
-    bound.extend(
-        key_bindings
-            .into_iter()
-            .filter(|&var| binds_on_exit(var, &[], Some(key))),
-    );
+    let mut bound = Cow::Borrowed(entry);
+    let key_assigns = bind_expression(&mut bound, key);
     for var in assigned {
         if !(site.is_connection)(var) {
             return Err(Unwritten {
@@ -984,7 +1036,7 @@ fn selection(
             if !matches!(branch.key, Key::Unmatched) {
                 for output in &gives {
                     match output {
-                        Output::Value(_) => sources.push(branch.value.clone()),
+                        Output::Value { .. } => sources.push(branch.value.clone()),
                         Output::Var(var) => {
                             sources.push(Some(Expr {
                                 kind: ExprKind::Local(*var),

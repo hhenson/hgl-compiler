@@ -356,34 +356,84 @@ impl<'a> Reader<'a> {
 
 // ---- Reading the core ----
 
-/// True for a written form that is a type, as this reader reads one: a
-/// function type and a pack are read where they stand, `unbounded` as
-/// a size. The written-type rules (TYPE-1 to TYPE-3, GEN-3, GEN-17)
-/// judge the form: a name or an index written in a type position is a
-/// type, and the same term written as an expression is a value.
-pub(crate) fn is_type_form(form: WrittenForm) -> bool {
-    matches!(
-        form,
-        WrittenForm::ScalarType
-            | WrittenForm::NamedType
-            | WrittenForm::PackMemberType
-            | WrittenForm::StripNullType
-            | WrittenForm::TupleType
-            | WrittenForm::ListType
-            | WrittenForm::SetType
-            | WrittenForm::DictType
-            | WrittenForm::RollingWindowType
-            | WrittenForm::EndpointType
-            | WrittenForm::SignalType
-            | WrittenForm::AtomicType
-            | WrittenForm::ResultType
-            | WrittenForm::ErrorType
-            | WrittenForm::DeltaType
-            | WrittenForm::NullableType
-    )
+/// TYPE-1 to TYPE-3, GEN-3: use the slot or input mode for references.
+/// FN-17 callable signatures and FN-19 packs have their own readers.
+/// TYPE-10's unbounded operand is an extent even on a type edge.
+pub(crate) fn type_position(body: &OwnerBody, used: Use) -> bool {
+    use crate::body::terms::{NameKey, ReadMode};
+    use walk::{Edge, Holder};
+    let used = own(body, used);
+    let holder = body.parents.holder(walk::outer_term(body, used.term));
+    body.term_site(used.term) == used.at
+        && match body.term(used.term) {
+            Term::Ref(NameKey::Lexical(_)) => match holder {
+                Some((Holder::Root(slot), _)) => matches!(
+                    slot,
+                    Slot::GenericType(_)
+                        | Slot::ConfigType(_)
+                        | Slot::ParamType(_)
+                        | Slot::Result
+                        | Slot::Base(_)
+                        | Slot::MemberType(_)
+                        | Slot::PropertyDomain(_)
+                        | Slot::Type
+                ),
+                Some((Holder::Term { parent, edge }, _)) => match edge {
+                    Edge::Annotation | Edge::ParamAnnotation(_) | Edge::Result => true,
+                    Edge::Input(i) => {
+                        matches!(body.term(parent.term), Term::Apply { inputs, .. } if inputs[i].mode == ReadMode::Type)
+                    }
+                    // GEN-10, ERR-9: a quantifier domain and recovery's
+                    // surviving children have no input mode. A bare Ts can
+                    // be written as a type or as a value on these edges.
+                    Edge::Domain | Edge::Surviving(_) => {
+                        body.origin(used.at).form == WrittenForm::NamedType
+                    }
+                    _ => false,
+                },
+                None => false,
+            },
+            // A builtin callee shares its construction's site (LEX-10).
+            Term::Ref(NameKey::Builtin(_)) => !matches!(
+                holder,
+                Some((
+                    Holder::Term {
+                        edge: Edge::Callee,
+                        ..
+                    },
+                    _
+                ))
+            ),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(constructor)),
+                ..
+            } => !matches!(
+                constructor,
+                TypeConstructor::Function(_) | TypeConstructor::Pack
+            ),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                inputs,
+            } => inputs
+                .first()
+                .is_some_and(|callee| callee.mode == ReadMode::Type),
+            _ => false,
+        }
 }
 
-/// True for a child the parser found missing: an empty gap at an
+/// The type constructor at a direct occurrence, including under ERR-9 recovery.
+fn constructor_of(body: &OwnerBody, used: Use) -> Option<TypeConstructor> {
+    let used = own(body, used);
+    match body.term(used.term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(constructor)),
+            ..
+        } if body.term_site(used.term) == used.at => Some(*constructor),
+        _ => None,
+    }
+}
+
+/// ERR-9: true for a child the parser found missing: an empty gap at an
 /// insertion site, where the parser's tree has no node. A missing child
 /// is the parser's report and no term's meaning, so the reader tells it
 /// by its origin.
@@ -421,12 +471,12 @@ pub(crate) fn type_parts(body: &OwnerBody, used: Use) -> Vec<Use> {
 pub(crate) fn type_input(body: &OwnerBody, used: Use) -> Option<Use> {
     type_parts(body, used)
         .into_iter()
-        .find(|part| is_type_form(walk::form(body, *part)))
+        .find(|part| type_position(body, *part))
 }
 
 /// `used`, where it is written and is a type.
 pub(crate) fn written_type(body: &OwnerBody, used: Option<Use>) -> Option<Use> {
-    used.filter(|used| !missing(body, *used) && is_type_form(walk::form(body, *used)))
+    used.filter(|used| !missing(body, *used) && type_position(body, *used))
 }
 
 /// The written type of a constant's declaration: of its type and its
@@ -451,31 +501,6 @@ pub(crate) fn constant_expression(body: &OwnerBody) -> Option<Use> {
 /// The written default of a binder, when one is written after its `=`.
 fn default_of(body: &OwnerBody, binder: &Binder) -> Option<Use> {
     binder.default.filter(|default| !missing(body, *default))
-}
-
-/// The names directly inside a written node before its `:`.
-fn names_before_colon(tokens: &[(crate::body::TokenRole, TokenSite)]) -> Vec<&TokenSite> {
-    tokens
-        .iter()
-        .map(|(_, token)| token)
-        .take_while(|token| !token.is_colon())
-        .filter(|token| token.is_identifier())
-        .collect()
-}
-
-/// The written tokens of a binder's own node.
-fn binder_tokens<'b>(
-    body: &'b OwnerBody,
-    binder: &Binder,
-) -> &'b [(crate::body::TokenRole, TokenSite)] {
-    &body.origin(binder.at).tokens
-}
-
-/// True when a binder's node holds a token `wanted` accepts.
-fn binder_has(body: &OwnerBody, binder: &Binder, wanted: impl Fn(&TokenSite) -> bool) -> bool {
-    binder_tokens(body, binder)
-        .iter()
-        .any(|(_, token)| wanted(token))
 }
 
 /// GEN-2: generic parameter defaults applied when a bare struct `NamedType`
@@ -526,14 +551,6 @@ fn is_null(body: &OwnerBody, expression: Use) -> bool {
     matches!(body.term(used.term), Term::Atom(Literal::Null))
 }
 
-/// True when a parameter is marked `const`. In `const: i64` the word is
-/// the parameter's name (FN-5), so the mark is a `const` with a name
-/// after it.
-fn is_const(body: &OwnerBody, parameter: &Binder) -> bool {
-    let names = names_before_colon(binder_tokens(body, parameter));
-    names.len() > 1 && &*names[0].text == "const"
-}
-
 impl<'a> Reader<'a> {
     // ---- The owner being read ----
 
@@ -563,6 +580,21 @@ impl<'a> Reader<'a> {
     /// The location of the node `used` was made at.
     fn location(&self, used: Use) -> Location {
         self.at(self.span(used))
+    }
+
+    /// GEN-14: a lexical name or specialization in a type position
+    /// can still resolve to a value parameter.
+    fn named_type(&self, used: Use) -> bool {
+        let body = self.body();
+        let used = own(body, used);
+        matches!(
+            body.term(used.term),
+            Term::Ref(crate::body::terms::NameKey::Lexical(_))
+                | Term::Apply {
+                    head: Head::Primitive(Primitive::Specialize),
+                    ..
+                }
+        ) && type_position(body, used)
     }
 
     /// The written form of the node `used` was made at.

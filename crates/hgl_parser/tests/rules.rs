@@ -3562,3 +3562,162 @@ fn an_errors_block_stands_among_declarations_not_in_a_test() {
     // It is not exported: `export` takes a declaration of a name.
     rejected(Entry::Declarations, "export errors { \"a.b\" }");
 }
+
+/// GEN-14, EXPR-1 and EXPR-2: the retained comparison must group just
+/// like a directly written comparison. Both forks keep the same bytes.
+#[test]
+fn comparison_forks_end_at_the_first_common_expression() {
+    use hgl_parser::{HasSpan, Limits, outline, parse};
+    let cases = [
+        ("f(a<b,c>(d))", "f(a < b,c > (d))"),
+        ("x + a<b>(c) * y", "x + a < b > (c) * y"),
+        ("-a<b>(c).v", "-a < b > (c).v"),
+        ("x <= a<b>(c)", "x <= a < b > (c)"),
+        ("(a<b,c>(d))", "(a < b,c > (d))"),
+        ("[x, a<b,c>(d), y]", "[x, a < b,c > (d), y]"),
+        ("f(x, -a<b,c>(d) + y, z)", "f(x, -a < b,c > (d) + y, z)"),
+        ("a<b>(c)[i]", "a < b > (c)[i]"),
+        ("lib::a<b>(c)", "lib::a < b > (c)"),
+        // FN-10: the arrow stops before the comma.
+        ("f(fn(x) => x<b,c>(d))", "f(fn(x) => x < b,c > (d))"),
+        ("(fn(x) => a<b,c>(d))", "(fn(x) => a < b,c > (d))"),
+        ("[fn(x) => a<b,c>(d)]", "[fn(x) => a < b,c > (d)]"),
+        // EXPR-9, CTRL-10: the same braces can hold a block or set.
+        ("{ a<b,c>(d) }", "{ a < b,c > (d) }"),
+    ];
+    for (written, spaced) in cases {
+        let mut sources = hgl_source::SourceMap::new();
+        let file = sources
+            .add(
+                "angles.hgl",
+                format!("let answer = flag && {written} == true\n"),
+            )
+            .unwrap();
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+        let parsed = parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::Statements,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let run = parsed
+            .syntax()
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::UndecidedConstructor)
+            .unwrap();
+        let fork = parsed.comparisons.fork(&run).unwrap();
+        assert_eq!(fork.constructor.text().to_string(), written);
+        assert_eq!(fork.comparison.text().to_string(), written);
+        assert_eq!(fork.comparison.span(), fork.constructor.span());
+        assert_eq!(
+            format!("ExprStmt[{}]", outline(&fork.comparison)),
+            statements(spaced),
+            "{written}"
+        );
+    }
+}
+
+/// GEN-14: only retain a comparison if it fits the enclosing grammar.
+#[test]
+fn angle_readings_respect_the_expression_slot() {
+    for source in [
+        // TYPE-16, EXPR-10, EXPR-9, TST-4: no unlabelled next entry.
+        "delta<Row>(flag:a<b,c>(d))",
+        "f{opt:a<b,c>(d)}()",
+        "[1:a<b,c>(d)]",
+        "{key:a<b,c>(d)}",
+        "assert raises(a<b,c>(d)) {}",
+        // EXPR-16: both bounds stop at additive expressions.
+        "for i in 0..<a<b>(c) {}",
+        "for i in a<b>(c) + 1..<10 {}",
+    ] {
+        let tree = statements(source);
+        assert!(tree.contains("TypedConstructor"), "{tree}");
+        assert!(!tree.contains("UndecidedConstructor"), "{tree}");
+    }
+    for source in [
+        // GEN-3, FN-8: additive operands and parameter defaults.
+        "fn f() requires a<b>(c) == true {}",
+        "fn f() requires pred(a<b,c>(d)) {}",
+        "fn f(v:i64 = a<b,c>(d)) {}",
+        "fn f{v:i64 = a<b,c>(d)}() {}",
+    ] {
+        let tree = declarations(source);
+        assert!(tree.contains("TypedConstructor"), "{tree}");
+    }
+    // Parentheses reset the grammar. A plain iterable is unrestricted.
+    for source in ["for i in 0..<(a<b>(c)) {}", "for i in a<b>(c) {}"] {
+        assert!(statements(source).contains("UndecidedConstructor"));
+    }
+}
+
+/// GEN-14, EXPR-9: an entry's colon rules out the reading that
+/// exposes a comma, even if several other comparisons lead to it.
+#[test]
+fn pair_restricts_only_the_run_that_splits() {
+    use hgl_parser::{Limits, parse};
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources
+        .add("pair.hgl", "let answer = {1:a<b<c<d,e>(f)>(g)>(h)}\n")
+        .unwrap();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+    let parsed = parse(
+        &sources,
+        file,
+        &tokens,
+        Entry::Statements,
+        Limits::default(),
+        &mut diagnostics,
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let mut root = parsed.syntax();
+    for name in ["a", "b"] {
+        let run = root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::UndecidedConstructor)
+            .unwrap();
+        assert!(run.text().to_string().starts_with(name));
+        root = parsed.comparisons.fork(&run).unwrap().comparison;
+    }
+    assert!(
+        root.descendants()
+            .any(|n| n.kind() == SyntaxKind::TypedConstructor && n.text() == "c<d,e>(f)")
+    );
+    assert!(
+        !root
+            .descendants()
+            .any(|n| n.kind() == SyntaxKind::UndecidedConstructor)
+    );
+}
+
+/// GEN-14c: at the current generic nesting level a bare greater-than
+/// closes an argument list. Parentheses admit the comparison trial.
+/// EXPR-16 and GEN-3 restrict only the outer additive expression.
+#[test]
+fn angle_readings_inside_generic_arguments_keep_their_delimiter() {
+    for source in [
+        "f(outer<A<b<1,2>(E)>(F)>(5))",
+        "for i in 0 ..< outer<i64,A<1>(2)>(3) {}",
+        "fn read<const N:i64>() requires outer<i64,A<1>(2)>(N) == 3 {}",
+    ] {
+        let parse = |text: &str| {
+            if source.starts_with("fn ") {
+                declarations(text)
+            } else {
+                statements(text)
+            }
+        };
+        let bare = parse(source);
+        assert!(bare.contains("TypedConstructor[\"A\""), "{bare}");
+        let grouped = source
+            .replace("A<b<1,2>(E)>(F)", "(A<b<1,2>(E)>(F))")
+            .replace("A<1>(2)", "(A<1>(2))");
+        let grouped = parse(&grouped);
+        assert!(grouped.contains("UndecidedConstructor[\"A\""), "{grouped}");
+    }
+}

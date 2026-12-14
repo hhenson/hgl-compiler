@@ -2,6 +2,7 @@
 //! They share the immutable store, so cloning one never copies a subtree.
 //! The borrowed view is the same Written used by the direct readers.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use hgl_diagnostics::Location;
@@ -12,7 +13,70 @@ use crate::body::terms::{
     Aggregate, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
 };
 use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, Term, TermId, TokenSite, Use, walk};
-use crate::program::{Binding, Declaration, Program};
+use crate::program::{Binding, Declaration, DeclarationKind, Program};
+
+/// The role of a typed expression whose source a later check still needs.
+/// A capture shares its report location with the call it covers (ERR-7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Read {
+    /// ERR-7: an operation awaiting its concrete phase.
+    Capture,
+    /// FN-19: a pack selection in a temporal read.
+    Pack,
+    /// EXPR-7: the key of a collection projection.
+    Key,
+}
+
+/// Only these three HIR roles lack a separate identity after cloning.
+type ReadKey = (OwnerId, Read, Location);
+
+/// The sources retained by one body reading. HIR clones keep their typed
+/// location and role. Only the typer keeps the corresponding use. A trial
+/// can fill this table without rollback because the site depends solely
+/// on the written occurrence, never on the selected type or candidate.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReadSources {
+    // Allocate only for a read with deferred operands. A graph instance
+    // shares the lexical records until it reads another operand.
+    records: Option<Arc<HashMap<ReadKey, Site>>>,
+}
+
+impl ReadSources {
+    /// Whether the lexical graph needs to pass anything to its instances.
+    pub(super) fn is_empty(&self) -> bool {
+        self.records.is_none()
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// Retain the occurrence as the typed operand is made.
+    pub(super) fn retain_read(&mut self, role: Read, at: Location, node: Written<'_>) {
+        debug_assert_eq!(node.at(), at);
+        let key = (node.owner, role, at);
+        let site = node.site();
+        let records = self.sources.records.get_or_insert_default();
+        let saved = Arc::make_mut(records).entry(key).or_insert(site);
+        debug_assert_eq!(*saved, site);
+    }
+
+    /// Use only when the caller has HIR alone. The current owner distinguishes
+    /// an instance's source from any operand supplied by another declaration.
+    pub(super) fn retained_operand(&self, role: Read, at: Location) -> Option<Written<'a>> {
+        let root = self.env.read_root();
+        let site = self
+            .sources
+            .records
+            .as_ref()
+            .and_then(|records| records.get(&(root.owner, role, at)).copied());
+        let site = self.carried_site(site, at)?;
+        match role {
+            Read::Key => self.env.program.at_site(site),
+            // ERR-7, TIME-1: an equal-span argument or statement has no
+            // operation of its own. Preserve that distinction until #1617.
+            Read::Pack | Read::Capture => self.operation(site),
+        }
+    }
+}
 
 /// An operand whose lifetime can outlast the typer that first read it.
 #[derive(Clone)]
@@ -180,7 +244,7 @@ impl SourceUse {
             && let Some(arm) = arms.first()
             && matches!(
                 arm.test,
-                Match::Static(crate::body::terms::StaticChoice::Constructor)
+                Match::Static(crate::body::terms::StaticChoice::Constructor { .. })
             )
         {
             return self.to(arm.body);
@@ -458,6 +522,29 @@ impl<'a> Typer<'a> {
             } => Some((*module, declarations)),
             Binding::Local { .. } => None,
         }
+    }
+
+    /// UNIT-13: the module constant an operand names, if it names one,
+    /// with the type it is written with. A constant is no `var`, so
+    /// neither it nor a place inside it is assigned (EXPR-3, EXPR-18,
+    /// GEN-20).
+    pub(super) fn module_constant(
+        &self,
+        node: &SourceUse,
+    ) -> Option<(&'a Declaration, Option<&'a crate::types::Type>)> {
+        let (module, declarations) = self.named_declarations(node)?;
+        let module = &self.env.program.modules[module];
+        let (declaration, position) = declarations.iter().find_map(|&position| {
+            let declaration = &module.declarations[position];
+            (declaration.kind == DeclarationKind::Constant).then_some((declaration, position))
+        })?;
+        // TYPE-14: the type the constant is written with is what the
+        // assigned expression is read against.
+        let ty = match module.details.get(position) {
+            Some(crate::types::Detail::Constant(ty)) => Some(ty),
+            _ => None,
+        };
+        Some((declaration, ty))
     }
 }
 

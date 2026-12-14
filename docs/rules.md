@@ -68,6 +68,9 @@ sample in the parser corpus test.
 The parser reads `value_type` and its variants as `type`. Which types are
 value types is the analyser's to check (TYPE-12, TYPE-14). Both tuple
 productions accept type expansions, as do generic argument lists (GEN-10).
+When both readings of `name<…>(…)` parse, the parser retains both trees
+and the analyser selects one by name binding (GEN-14). Overlapping
+choices are subject to the local `generic.choice_limit` during lowering.
 
 ## Chapters
 
@@ -130,7 +133,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | A temporal value of an enum: read, published, replayed, recorded, wired as a constant | TYPE-7, TYPE-16 |
 | `inject clock`, `logger`, `global_state`, and a property of each | TIME-8, CAP-1, CAP-2, CAP-3 |
 | A source, and its `state`, `cache`, `inject`, `start` and `stop` | SOURCE-1, SOURCE-2, SOURCE-3, SOURCE-4 |
-| `inject scheduler` and `inject alarm` in a node; `schedule`, `un_schedule`, `reset`; what woke the node, which decides the handlers it runs; `scheduled()` and `modified([])` read as a `bool` | TIME-3, TIME-8, TIME-9, CAP-4, CAP-5 |
+| `inject scheduler` and `inject alarm` in a node; `schedule`, `un_schedule`, `reset`; what woke the node, which decides the handlers it runs; `scheduled()` and `modified([])` read as a `bool` | TIME-3, TIME-8, TIME-9, TIME-11, CAP-4, CAP-5 |
 | A graph; a value where a connection is expected; a lifted call, an input that binds its default or null where it is not valid, a parameter left out bound as configuration, a sink | FN-2, FN-3, FN-6, FN-11 |
 | A constant tuple with supported member forms, published whole at graph start | FN-3, TYPE-9, TIME-7 |
 | `eval`, dense and timed traces, their comparison, a `let` of one, a trace given to a `const fn`; an eval of a value function | TST-4 to TST-8, TST-16 |
@@ -165,7 +168,7 @@ unsupported case blocks only the pieces that depend on it.
 | Rule | Remaining work |
 | --- | --- |
 | CTRL-7, CTRL-12, CTRL-15, CTRL-2 | Unroll graph loops over fields and fixed structure, reject changing membership (`for.sequence` proposed) and move dynamic child startup to core mapping. The dictionary conformance case stays passing. [#373](https://github.com/hhenson/hgl-compiler/issues/373), [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
-| ERR-6 | Implement the exact-type `get` fallback, including a nullable fallback value. |
+| IDX-4 | Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283) once hgl_core#498 is pinned. |
 | FN-17, GEN-17, FN-8 | Parameter reflection and packs declared for a function, including `pack.name`. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |
 | FN-18 | Configuration with a pack declared for a function and compatibility with function types. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |
 | GEN-3, GEN-6, GEN-10, GEN-18 | Read `any`, law predicates and bare Boolean constraints. [#367](https://github.com/hhenson/hgl-compiler/issues/367) |
@@ -222,5 +225,5 @@ the runtime case counts.
 | Tests registered by name and run as named, from an entry unit that includes no hgraph header; `assert`; `assert raises`; a test held to a time limit, failed once past it and its runs stopped | TST-2, TST-10, TST-11, TST-15, TST-17 | `host.h`, `testing.h` | `testing_tests.cpp` |
 | Traces of scalars, nullables, tuples and lists, written dense and timed, each cell whole or a delta; their comparison with an eval's recording and the values its result held, and where two first differ; what one written out replays to an input and gives a `const fn`, a cell written whole published from what each position of a list or a tuple held, a list of lists among them | TST-4, TST-5, TST-6, TST-7, TST-9, TST-16, CEVAL-2, TYPE-16 | `traces.h`, `testing.h` | `traces_tests.cpp`, `testing_tests.cpp` |
 | A run's bounds, the run in simulation and in real time, its store and its recording; an eval and its failure | CRUN-1, CRUN-2, CRUN-3, CRUN-7, CRUN-8, CEVAL-1, CEVAL-4, CEVAL-5, CEVAL-6, RUN-3 | `testing.h` | `testing_tests.cpp`, `sources_tests.cpp` |
-| A window of a tick count and of a duration, hgraph's `TSW` and `TSWDuration`: a publication to one; `all_valid`; its value read checked, where hgraph reads the values held below the minimum (`hgraph_window_read.cpp`, hgraph alone); its delta, the value that arrived, none at an exit alone, plain and where a `result` is taken; `removed_value` where a `result` is taken; values leaving by age, and `last_modified` at an exit | TYPE-11, END-3, END-9, ERR-14 | `windows.h` | `window_tests.cpp`, `hgraph_window_read.cpp` |
+| A window of a tick count and of a duration, hgraph's `TSW` and `TSWDuration`: a publication to one; `all_valid`; its value read checked, where hgraph reads the values held below the minimum (`hgraph_window_read.cpp`, hgraph alone); its delta, absent at branch entry or an exit alone, in plain, result and nullable reads; `removed_value` where a `result` is taken; values leaving by age, and `last_modified` at an exit | CTRL-2, TYPE-11, END-3, END-9, ERR-14 | `windows.h` | `window_tests.cpp`, `hgraph_window_read.cpp` |
 | An application's run: its store set before its graph is built, its output as text; its host, from an entry unit that includes no hgraph header, writing what became of the run, and stopping a run in real time asked down standard input or by an interrupt, as at its end; a simulation asked to stop, and a second interrupt, ending at once | UNIT-14, RUN-1, RUN-3, RUN-4, CRUN-1, CRUN-6, CRUN-7, CRUN-8 | `application.h`, `application_host.h` | `application_tests.cpp` |

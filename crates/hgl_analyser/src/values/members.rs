@@ -14,14 +14,16 @@ use crate::body::{
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
+use super::control::ValueUse;
 use super::dependent_packs::MemberFault;
+use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, hook_payload_type, is_atomic_field, not_null, open, whole};
 use super::forms::received_type;
 use super::forwarded_packs::BoundPack;
 use super::inference::{fixed, placed, type_pack};
 
 use super::results::{captured_output, proof_binding};
-use super::{Fact, Typer};
+use super::{Fact, Read, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program};
@@ -143,8 +145,29 @@ struct AnonymousIndexContext<'a> {
     dependent_locals: HashSet<&'a str>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Visits in the outer FN-7 search and the lambda evidence walk.
+    pub(crate) static INDEX_VISITS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// EXPR-15: the store and its generated update share the place. Follow
+/// only the first incoming edge recorded by the owner, in both FN-7 walks.
+fn scan_children(node: Written<'_>) -> impl Iterator<Item = Written<'_>> {
+    let parent = node.own().used.term;
+    node.term()
+        .edges()
+        .into_iter()
+        .filter_map(move |(edge, child)| {
+            let (holder, first) = node.body().parents.parent(child.term)?;
+            (holder.term == parent && first == edge).then(|| node.to(child))
+        })
+}
+
 impl AnonymousIndexContext<'_> {
     fn scan(&self, node: Written<'_>) -> bool {
+        #[cfg(test)]
+        INDEX_VISITS.update(|(outer, inner)| (outer + 1, inner));
         // EXPR-1, FN-7: a discarded lambda points to its own site,
         // inside both an expression statement and any parentheses.
         let used = node.own().used;
@@ -178,10 +201,7 @@ impl AnonymousIndexContext<'_> {
             }
             _ => {}
         }
-        node.term()
-            .edges()
-            .into_iter()
-            .any(|(_, part)| self.scan(node.to(part)))
+        scan_children(node).any(|part| self.scan(part))
     }
 
     /// Only an indexed lambda needs lexical evidence. TYPE-18 queries
@@ -217,6 +237,8 @@ impl AnonymousIndexContext<'_> {
         shadowed: &mut HashSet<&'p str>,
         evidence: &mut IndexEvidence,
     ) {
+        #[cfg(test)]
+        INDEX_VISITS.update(|(outer, inner)| (outer, inner + 1));
         let mut added = Vec::new();
         match node.term() {
             Term::Apply {
@@ -249,8 +271,8 @@ impl AnonymousIndexContext<'_> {
             }
             _ => {}
         }
-        for (_, part) in node.term().edges() {
-            self.scan_anonymous_body(node.to(part), shadowed, evidence);
+        for part in scan_children(node) {
+            self.scan_anonymous_body(part, shadowed, evidence);
         }
         for name in added {
             shadowed.remove(name);
@@ -679,6 +701,7 @@ impl<'a> Typer<'a> {
         };
         let root = base.ungrouped();
         if let Some(named) = self.local_use(root).filter(|&local| self.names_pack(local)) {
+            self.retain_read(Read::Pack, node.at(), node);
             let pack = self.pack_origin(named);
             if self.flow.bound_packs.contains_key(&pack) {
                 return self.bound_pack_entry(pack, named, node, index);
@@ -737,30 +760,28 @@ impl<'a> Typer<'a> {
         // result's, and a nullable list's, tuple's or dictionary's.
         let base = self.received(base, index_collection);
         self.check_index_base(&base.ty, base.at);
-        let (index, ty) = match &base.ty {
-            Type::List { .. } | Type::Dict { .. } => {
-                let (expected, place) =
-                    index_operand(&base.ty).expect("a list or dictionary index");
-                let index = self.expression_use(index, Some(expected));
-                let ty = index_result(&base.ty, None)
-                    .cloned()
-                    .unwrap_or(Type::Unknown);
-                (self.fit(index, expected, place), ty)
-            }
-            Type::Tuple(_) => {
-                let (integer, place) = index_operand(&base.ty).expect("a tuple index");
-                let mut value = self.expression_use(index, Some(integer));
-                let ty = self.tuple_index(&base.ty, &mut value, Some(index), true);
-                (self.fit(value, integer, place), ty)
-            }
-            _ => (
-                self.expression_use(index, Some(&Type::Unknown)),
-                Type::Unknown,
-            ),
+        let operand = index_operand(&base.ty);
+        let expected = operand.map_or(&Type::Unknown, |(ty, _)| ty);
+        let (mut value, source) = self.expression_with_fit(
+            &index.retain(),
+            Some(expected),
+            ValueUse::Required,
+            ExpressionFit::Value,
+        );
+        let ty = if matches!(base.ty, Type::Tuple(_)) {
+            self.tuple_index(&base.ty, &mut value, Some(index), true)
+        } else {
+            index_result(&base.ty, None)
+                .cloned()
+                .unwrap_or(Type::Unknown)
         };
+        if let Some((expected, place)) = operand {
+            value = self.fit(value, expected, place);
+        }
+        self.retain_read(Read::Key, value.at, index.to(source));
         let kind = ExprKind::Index {
             base: Box::new(base),
-            index: Box::new(index),
+            index: Box::new(value),
         };
         (kind, ty)
     }
@@ -841,7 +862,7 @@ impl<'a> Typer<'a> {
     fn pack_entry_key(&mut self, index: Written<'_>) -> PackEntryKey {
         let at = index.at();
         let text = index.text().trim().to_owned();
-        let source = match self.typed_value(index, None) {
+        let source = match self.typed_written_value(index, None) {
             Ok(read)
                 if read.ty().is_none_or(|ty| {
                     !whole(ty) || matches!(ty, Type::Scalar(Scalar::Str | Scalar::I64))
@@ -986,7 +1007,7 @@ impl<'a> Typer<'a> {
         let found = match index.kind {
             ExprKind::Literal(Value::Int(position)) => Ok(ConstantValue::Int(position)),
             _ => written
-                .or_else(|| self.operand_at(index.at))
+                .or_else(|| self.retained_operand(Read::Key, index.at))
                 .map_or(Err(Fault::Reported), |node| {
                     self.read_value(node, Some(integer))
                 }),

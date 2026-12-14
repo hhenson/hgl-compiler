@@ -293,7 +293,7 @@ impl Parser<'_> {
         } else if self.at(LParen) {
             self.start(ConstraintParen);
             self.bump();
-            self.nested(Context::LIST, |parser| {
+            self.nested(Context::PLAIN, |parser| {
                 parser.constraint();
                 parser.close(RParen);
             });
@@ -349,7 +349,7 @@ impl Parser<'_> {
         if self.at(LParen) && self.suffix_at(0) {
             self.attached(Bracket::Call);
             self.bump();
-            self.nested(Context::LIST, |parser| {
+            self.nested(Context::PLAIN, |parser| {
                 parser.list(RParen, "a type or a value", false, |parser| {
                     parser.constraint_operand();
                 });
@@ -399,7 +399,9 @@ impl Parser<'_> {
             return;
         }
         if self.at_bare_pack_member() {
+            let start = self.mark();
             self.binary_expr(ADDITIVE);
+            self.restrict_runs(start, true);
             return;
         }
         // A name is a type and an expression both. It is read as a type
@@ -421,7 +423,9 @@ impl Parser<'_> {
         if verdict == Verdict::Yes {
             self.type_();
         } else {
+            let start = self.mark();
             self.binary_expr(ADDITIVE);
+            self.restrict_runs(start, true);
         }
     }
 }

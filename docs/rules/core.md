@@ -356,7 +356,7 @@ transpiler: unscheduled
 
 analyser: partial
 
-- Checks the exact fallback type and distinguishes a written `null` from a nullable expression (ERR-6).
+- Checks a supplied fallback against the dictionary's exact value type (`lookup.default_type`). The supplied form gives that type directly. A written `null` selects the plain two-argument read.
 - Left: Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283). Pinned Core lacks that candidate and still calls `get<T>(store, key)` in the fallback body until hgl_core#498 is pinned.
 
 transpiler: partial
@@ -366,7 +366,10 @@ transpiler: partial
 
 ## IDX-5
 
-analyser: unscheduled
+analyser: partial
+
+- An assignment to a field of an `error` rejects with `binding.immutable` (GEN-20), however the error is held.
+- Left: core's value candidate of `getattr_` for a struct or an `error` is not selected by reads yet.
 
 transpiler: unscheduled
 

@@ -448,7 +448,11 @@ impl<'b> At<'b> {
 
 /// The body of `owner`, from the program's store.
 fn body_of(program: &Program, owner: OwnerId) -> Option<&OwnerBody> {
-    program.body_tree.owners.get(owner.index())
+    program
+        .body_tree
+        .owners
+        .get(owner.index())
+        .map(AsRef::as_ref)
 }
 
 /// The written expression `used` of `owner`, or `Reported` where the
@@ -1270,7 +1274,7 @@ pub(crate) fn is_unevaluated_type_query_use(
                     TypeConstructor::List | TypeConstructor::RollingWindow,
                 )),
                 Some(_),
-            ) if !crate::read::is_type_form(walk::form(body, child)) => return false,
+            ) if !crate::read::type_position(body, child) => return false,
             // The key of an index, and the key a pack membership tests.
             (
                 Head::Identity(CoreName::GetItem),
@@ -1621,7 +1625,7 @@ pub(crate) fn written_type(
             let size = written_inputs(at)
                 .into_iter()
                 .map(|input| at.to(input.value))
-                .find(|part| !crate::read::is_type_form(part.form()))
+                .find(|part| !crate::read::type_position(body, part.used))
                 .map(|size| {
                     // Share the constants being followed so a constant
                     // whose type names itself, `const A: list<i64, A>`, ends.
@@ -1648,7 +1652,7 @@ pub(crate) fn written_type(
         WrittenForm::TupleType => written_inputs(at)
             .into_iter()
             .map(|input| at.to(input.value))
-            .filter(|element| crate::read::is_type_form(element.form()))
+            .filter(|element| crate::read::type_position(body, element.used))
             .map(|element| written_type((owner, body, element.used), program, file, constants))
             .collect::<Option<Vec<Type>>>()
             .map(Type::Tuple),

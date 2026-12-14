@@ -101,7 +101,7 @@ impl Parser<'_> {
         // LEX-27: a call is written without a space.
         self.attached(Bracket::Call);
         self.bump();
-        self.nested(Context::LIST, |parser| {
+        self.nested(Context::PLAIN, |parser| {
             parser.type_();
             parser.close(RParen);
         });

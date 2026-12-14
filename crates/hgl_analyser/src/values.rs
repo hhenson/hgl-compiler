@@ -80,7 +80,8 @@ pub(crate) use candidate_contracts::check_candidate_contracts;
 mod candidates;
 // Capabilities, and the uses of one that reject (TIME-8).
 mod capabilities;
-// The read of a collection's child, and the endpoint a child is (TIME-1).
+// The read of a child of a type with children, and the endpoint a child is
+// (TIME-1).
 mod children;
 // The values a body reads as compile-time constants (UNIT-8, UNIT-13, GEN-8).
 mod collection_constants;
@@ -104,6 +105,7 @@ pub(crate) use evals::report_run_position;
 mod expressions;
 // What a place expects of a value, and the values that fit it (EXPR-5, TYPE-14).
 mod fit;
+pub(crate) use fit::negated;
 mod format_calls;
 // The form a result takes from its place, and a `T?` read where a T is expected (ERR-12, ERR-15).
 mod forms;
@@ -127,9 +129,12 @@ mod lifting;
 mod members;
 mod operands;
 mod written;
-use operands::SourceUse;
+pub(crate) use operands::ReadSources;
+use operands::{Read, SourceUse};
 use written::Written;
 mod modes;
+#[cfg(test)]
+pub(crate) use members::INDEX_VISITS;
 pub(crate) use members::has_dependent_index;
 // A node's body and a source's: hooks, headers, admission (FN-2, TIME-3).
 mod node;
@@ -266,6 +271,7 @@ pub(crate) fn check(
         // The calls each body selects for each instance, by the
         // declaration whose body it is.
         let mut selected = Vec::with_capacity(module.declarations.len());
+        let mut graph_sources = Vec::new();
         let mut graph_return_checks = Vec::with_capacity(module.declarations.len());
         let mut deferred_type_fits = Vec::new();
         let mut callback_phase_bodies = Vec::new();
@@ -369,6 +375,9 @@ pub(crate) fn check(
                     }
                     if typer.results.unsettled_list_size {
                         deferred_list_sizes.push((index, position));
+                    }
+                    if !typer.sources.is_empty() {
+                        graph_sources.push((declaration.typing_owner(), typer.sources));
                     }
                     check_return = pending;
                     body
@@ -560,6 +569,7 @@ pub(crate) fn check(
             .direct_anonymous
             .extend(direct.into_inner());
         program.modules[index].graph_return_checks = graph_return_checks;
+        program.graph_sources.extend(graph_sources);
         program.generic_field_loops.extend(generic_field_loops);
         program.deferred_type_fits.extend(deferred_type_fits);
         program.callback_phase_bodies.extend(callback_phase_bodies);
@@ -603,6 +613,16 @@ pub(crate) fn check(
 /// resolved during body typing, by owner and term.
 type ResolvedWritten = Vec<(crate::body::TermKey, Type)>;
 
+/// The body and the evidence from the same GEN-7 reading.
+pub(crate) struct InstanceRead {
+    /// The checked expressions and statements.
+    pub(crate) body: hir::Body,
+    /// The arms selected by this instance (CTRL-16).
+    pub(crate) branches: Vec<Location>,
+    /// Operands for deferred checks during graph settlement.
+    pub(crate) sources: ReadSources,
+}
+
 /// Check the lexical body with the concrete types of an instance
 /// (GEN-7). Endpoint admission and forwarded calls use the same local
 /// flow and written annotations as ordinary source checking.
@@ -613,7 +633,7 @@ pub(crate) fn reread_instance_body(
     inputs: crate::InstanceInputs<'_>,
     project: &dyn Fn(&Type) -> Type,
     diagnostics: &mut Diagnostics,
-) -> Option<(hir::Body, Vec<Location>)> {
+) -> Option<InstanceRead> {
     let owner = &program.modules[module];
     let declared = &owner.declarations[declaration];
     let store = &program.body_tree;
@@ -677,22 +697,29 @@ pub(crate) fn reread_instance_body(
     typer.results.selected_pack_branches = Some(&selected);
     // FN-17, GEN-17: a concrete pack may reveal a pair that the source
     // reading could not visit. Use this instance's actual callback bindings.
-    let body =
-        if owner.phases[declaration] == Some(Phase::Graph) && typer.mark_open_instance_captures() {
-            let before = typer.results.diagnostics.len();
-            let (body, _) = typer.graph();
-            if typer.selection.unsettled_callback_pair() {
-                typer.check_open_pair_reports(found, before);
-                // Keep selected pack arms from the same reading as the returned body.
-                selected.borrow_mut().clear();
-                typer.independent_callback_body(found)
-            } else {
-                body
-            }
+    let (body, sources) = if owner.phases[declaration] == Some(Phase::Graph) {
+        let open = typer.mark_open_instance_captures();
+        let before = typer.results.diagnostics.len();
+        let (body, _) = typer.graph();
+        if open && typer.selection.unsettled_callback_pair() {
+            typer.check_open_pair_reports(found, before);
+            // The independent reading supplies both the branches and the uses.
+            selected.borrow_mut().clear();
+            typer.independent_callback_body(found)
         } else {
-            typer.body_at_phase(owner.phases[declaration])
-        }?;
-    Some((body, selected.into_inner()))
+            (body, typer.sources)
+        }
+    } else {
+        (
+            typer.body_at_phase(owner.phases[declaration]),
+            ReadSources::default(),
+        )
+    };
+    Some(InstanceRead {
+        body: body?,
+        branches: selected.into_inner(),
+        sources,
+    })
 }
 
 /// GEN-1: a written argument needs a type unless it takes a whole result.
@@ -843,6 +870,8 @@ fn store_stand_ins(tree: &BodyStore, module: &Module) -> Vec<Declaration> {
 struct Typer<'a> {
     /// The fixed context shared by this read and its helpers.
     env: Rc<Env<'a>>,
+    /// Typed operands whose written uses survive a trial or settlement.
+    sources: ReadSources,
     /// The outputs produced by the read and their rollback journal.
     results: Results<'a>,
     /// Immediate-call values and observations local to an anonymous body.
@@ -995,6 +1024,7 @@ impl<'a> Typer<'a> {
         let rereads = allowance(env.tree().origin(env.read_root()).written_node_count);
         Typer {
             env: Rc::new(env),
+            sources: ReadSources::default(),
             results: Results::new(selecting, diagnostics),
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
@@ -1438,11 +1468,11 @@ enum Fact {
     Success(LocalId),
     /// It is a failure: a result whose `.error` may be read (ERR-3).
     Failure(LocalId),
-    /// Every child of this collection is valid, one level deep:
+    /// Every child of this type with children is valid, one level deep:
     /// `all_valid(parts)`, which "admits every child" (TIME-1).
     AllValid(children::ChildPath),
-    /// This child of a collection is valid: `valid(parts[1])`, which
-    /// admits "that one" (TIME-1).
+    /// This child of a type with children is valid: `valid(parts[1])`,
+    /// which admits "that one" (TIME-1).
     ChildValid(children::ChildPath),
     /// A guard selects an entry, but its key needs the instance (GEN-7).
     DeferredPackGuard { pack: LocalId, all_valid: bool },

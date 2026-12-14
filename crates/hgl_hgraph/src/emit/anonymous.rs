@@ -2,8 +2,8 @@
 //! (FN-14, FN-17). Its identity selects code at compile time and only
 //! its ordinary arguments and captures reach the helper it calls.
 
-use hgl_analyser::hir::{AnonymousFunction, Argument, ValueCategory};
-use hgl_analyser::{Parameter, Signature};
+use hgl_analyser::Signature;
+use hgl_analyser::hir::{AnonymousFunction, Argument};
 
 use super::Emitter;
 use super::names;
@@ -68,62 +68,13 @@ impl Emitter<'_> {
     }
 }
 
-/// The helper's parameters are the explicit inputs followed by those
-/// supplied from the lexical scope. A graph's scalar capture is taken
-/// as a value and a temporal capture as its connection (FN-3, FN-14).
-pub(super) fn anonymous_signature(function: &AnonymousFunction) -> Signature {
-    let inputs = function.template.parameters.len();
-    let parameters = function
-        .body
-        .locals
-        .iter()
-        .take(inputs + function.captures.len())
-        .enumerate()
-        .map(|(index, local)| Parameter {
-            configuration: false,
-            name: local.name.clone(),
-            at: local.at,
-            constant: !function.template.value
-                && index >= inputs
-                && local.category == ValueCategory::Value,
-            var: false,
-            reference: false,
-            ty: local.ty.clone(),
-            pack: None,
-            pack_bounds: (0, None),
-            has_default: false,
-        })
-        .collect();
-    Signature {
-        generics: Vec::new(),
-        parameters,
-        result: function.template.result.clone(),
-        reference: function.template.reference,
-    }
-}
+pub(super) use hgl_lower::wire::anonymous_signature;
 
-/// The captures as expressions of the caller. A generated lifted node
-/// already supplies its own held captures, in the same parameter slots.
+/// Bind captures to the calling body's locals (FN-14).
 pub(super) fn anonymous_arguments(
     scope: &Scope,
     function: &AnonymousFunction,
     arguments: &[Argument],
 ) -> Option<Vec<Argument>> {
-    let mut bound = arguments.to_vec();
-    for (index, &capture) in function.captures.iter().enumerate() {
-        let parameter = Some(function.template.parameters.len() + index);
-        if arguments
-            .iter()
-            .any(|argument| argument.parameter == parameter)
-        {
-            continue;
-        }
-        let local = scope.body.locals.get(capture)?;
-        bound.push(Argument {
-            parameter,
-            pack: None,
-            value: function.capture_value(index, local, function.at),
-        });
-    }
-    Some(bound)
+    hgl_lower::wire::anonymous_arguments(&scope.body.locals, function, arguments)
 }

@@ -561,10 +561,16 @@ pub(crate) enum Match {
 }
 
 /// The readings of an undecided `<…>` run (GEN-14).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StaticChoice {
-    /// The generic construction or call.
-    Constructor,
+    /// The generic construction or call, guarded by the original name
+    /// even if the selection encloses a larger expression (GEN-14).
+    Constructor {
+        guard: Use,
+        /// FN-10: functions between the guard and this particular
+        /// enclosing slot, innermost first. A shared Ref has many paths.
+        lambdas: Box<[TermId]>,
+    },
     /// The two comparisons.
     Comparison,
 }
@@ -613,6 +619,8 @@ pub(crate) struct Binder {
     pub(crate) at: OriginId,
     /// How the name stores or passes its value.
     pub(crate) policy: Policy,
+    /// The passing mode fixed by the builder (FN-5, FN-15, FN-16).
+    pub(crate) passing: Passing,
     /// The modifier words written before the name (`const`, `var`,
     /// `ref`), in order.
     pub(crate) modifiers: Vec<TokenSite>,
@@ -623,6 +631,27 @@ pub(crate) struct Binder {
     pub(crate) default: Option<Use>,
     /// A pack's written cardinality, `{1:*}` (FN-19, GEN-17), by origin.
     pub(crate) cardinality: Option<OriginId>,
+}
+
+impl Binder {
+    /// ERR-9: a recovered modifier without an identifier is no parameter name.
+    pub(crate) fn parameter_name(&self) -> Option<&TokenSite> {
+        self.name.as_ref().filter(|name| name.is_identifier())
+    }
+}
+
+/// How a parameter is passed, independent of its pack or storage policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Passing {
+    /// No passing modifier.
+    #[default]
+    Ordinary,
+    /// Compile-time value (FN-5).
+    Const,
+    /// Mutable copy (FN-15).
+    Var,
+    /// Reference (FN-16).
+    Ref,
 }
 
 /// How a binder stores or passes its value.

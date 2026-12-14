@@ -152,22 +152,38 @@ test providers {
         .find(|test| test.name == "providers")
         .unwrap();
     assert!(test.blocked.is_none(), "{:?}", test.blocked);
-    let unit = &output
-        .files
+    // UNIT-1, GEN-2: the provider calls are spread across
+    // different Core parts. Check every Core unit linked by this test.
+    let executable = &output.executables[test.executable.expect("runnable providers test")];
+    let core: Vec<_> = executable
+        .units
         .iter()
-        .find(|f| f.path == "modules/mod-core.cpp")
-        .unwrap()
-        .text;
+        .map(|&index| &output.units[index])
+        .filter(|unit| unit.module == "core")
+        .map(|unit| {
+            output
+                .files
+                .iter()
+                .find(|file| file.path == unit.source)
+                .expect("source of linked Core unit")
+                .text
+                .as_str()
+        })
+        .collect();
     for call in [
         "::hglrt::get_dict_result<::hgraph::Str, ::std::optional<::hgraph::Int>>",
         "::hglrt::keys_dict_K__V_<::hgraph::Str, ::std::optional<::hgraph::Int>>",
         "::hglrt::convert_E<::hgraph::Int>(rule_hgl)",
         "::fmt::format_to(",
     ] {
-        assert!(unit.contains(call), "missing {call}");
+        assert!(
+            core.iter().any(|unit| unit.contains(call)),
+            "missing {call}"
+        );
     }
-    let writes: Vec<_> = unit
-        .lines()
+    let writes: Vec<_> = core
+        .iter()
+        .flat_map(|unit| unit.lines())
         .filter(|line| line.contains("put_GlobalState_str_V"))
         .collect();
     assert_eq!(writes.len(), 2, "{writes:?}");

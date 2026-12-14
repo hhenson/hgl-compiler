@@ -150,18 +150,14 @@ field values ([GEN-2][generics]).
 
 `mean` takes a fixed-size list `list<f64, N>` ([TYPE-10][types]) whose
 size is a `const` generic value parameter ([GEN-13][generics]). `N` is
-read as a compile-time constant in `total / N` ([GEN-7][generics],
-[NUM-1][core-numeric]), and the `for` loop sums the elements in order
-([CTRL-12][control]). Writing `requires N != 0` rules out an empty list
+read as a compile-time constant in `batch_total(values) / N`
+([GEN-7][generics], [NUM-1][core-numeric]).
+Writing `requires N != 0` rules out an empty list
 at compile time ([GEN-3][generics]):
 
 ```hgl
 export const fn mean<const N: i64>(values: list<f64, N>) -> f64 requires N != 0 {
-    var total: f64 = 0.0
-    for value in values {
-        total += value
-    }
-    return total / N
+    return batch_total(values) / N
 }
 ```
 
@@ -224,9 +220,14 @@ test money_uses_its_own_operator_candidates {
     let large = Money(currency: "GBP", minor: 250)
     assert small + large == Money(currency: "GBP", minor: 400)
     assert small < large
+    assert (small<large, large.minor>(small.minor)) == (true, true)
     assert larger(small, large) == large
 }
 ```
+
+The last pair of comparisons checks the ordering in both directions.
+Since `small` is a local value, `<` compares and the comma separates the
+two results ([GEN-14][generics]).
 
 `assert eval` runs `summary` over dense traces, with `_` marking a
 silent cycle ([TST-5][tests], [TST-6][tests]). For `i64` and `f64`,
@@ -278,6 +279,20 @@ test mean_of_fixed_size_lists {
 }
 ```
 
+`batch_total` sums the readings in order ([CTRL-12][control]). The
+list written in the first call selects the `list<f64>` candidate.
+The `list<f64>?` candidate would widen it ([GEN-5][generics]).
+The second call supplies an optional batch, so the nullable candidate
+handles the missing value ([TYPE-14][types]).
+
+```hgl
+test batch_totals_accept_missing_readings {
+    let missing: list<f64>? = null
+    assert batch_total([2.0, 5.0]) == 7.0
+    assert batch_total(missing) == 0.0
+}
+```
+
 `changed_fields` is instantiated for `Money`, whose fields are compared
 in declaration order. Each audit row starts with the names of the
 changed fields. The pack `...Ts` supplies the types of the remaining
@@ -301,6 +316,20 @@ test changed_fields_compares_each_field_by_name {
 }
 ```
 
+`reading_change` compares the latest reading with one chosen by a
+compile-time position. Its requirement states that the position is an
+`i64`, which satisfies the membership required by `reading_at`
+([GEN-7][generics], [GEN-13][generics]).
+
+```hgl
+const fn reading_at<const Position: i64>(values: list<f64, 2>) -> f64
+    requires type(Position) in {i64} => values[Position]
+
+/** Measure the change from a chosen reading to the latest one. */
+const fn reading_change<Position>(values: list<f64, 2>) -> f64
+    requires type(Position) == i64 => values[1] - reading_at<Position>(values)
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -311,9 +340,11 @@ passed   executable  examples.generic_stats::money_uses_its_own_operator_candida
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
 passed   executable  examples.generic_stats::mean_of_fixed_size_lists
+passed   executable  examples.generic_stats::batch_totals_accept_missing_readings
 passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
+passed   executable  examples.generic_stats::movement_from_the_first_reading
 rejection cases: 0 passed, 0 failed
-executable cases: 5 passed, 0 failed, 0 not run
+executable cases: 7 passed, 0 failed, 0 not run
 ```
 
 An `eval` application returning `atomic<Summary<Money>>` is left out:

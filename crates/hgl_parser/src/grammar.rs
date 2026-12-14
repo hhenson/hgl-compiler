@@ -24,7 +24,7 @@
 //! * After an error, parsing goes on with what is there. Later stages can
 //!   rely on a node's kind, never on a node being complete.
 
-mod expressions;
+pub(crate) mod expressions;
 mod generics;
 mod items;
 mod statements;

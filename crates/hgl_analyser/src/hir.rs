@@ -765,9 +765,9 @@ pub enum ExprKind {
     /// It also names a captured parent's endpoint when a value helper
     /// binds a child of that parent (FN-14).
     BoundChild(LocalId),
-    /// A read of a collection's child that is checked when it runs
-    /// (TIME-1, ERR-14): `parts[i]` in a hook, whose child is known only
-    /// then. A child that is not valid fails the read with
+    /// A read of a child of a type with children that is checked when it
+    /// runs (TIME-1, ERR-14): `parts[i]` in a hook, whose child is known
+    /// only then. A child that is not valid fails the read with
     /// `value.unset_read`. Where `result` is true the place expects a
     /// `result<T, error>`: the read gives `ok` of the child's value, or
     /// `err` of an `error` with that code, and the expression is of that

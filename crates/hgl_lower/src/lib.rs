@@ -27,6 +27,7 @@
 //!   take, bind and return, as child graphs (CTRL-7, CTRL-14);
 //! * [`each`]: passes of composition loops in the enclosing graph (CTRL-7, CTRL-15);
 //! * [`selection`]: graph steps for runtime branch selection (CTRL-2, CTRL-15);
+//! * [`wire`]: ordered steps for graph connections and calls (FN-3, EXPR-2);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
 //! * [`optimise`]: body optimisations, starting with in-place string
@@ -50,6 +51,7 @@ pub mod pieces;
 pub mod reasons;
 pub mod selection;
 pub mod types;
+pub mod wire;
 
 #[cfg(test)]
 mod tests;

@@ -793,6 +793,30 @@ fn a_place_of_a_state_or_of_out_is_assigned() {
     );
 }
 
+/// EXPR-18: "Elsewhere than in a `when` it rejects, as a write of `out`
+/// does (`out.lifecycle`, TIME-7)." One use draws one rejection: the
+/// place is named rather than read, so `start`'s own read message is not
+/// added (#1578).
+#[test]
+fn a_compound_assignment_to_out_in_start_is_reported_once() {
+    let checked = module(concat!(
+        "fn compound(price: f64) -> f64 {\n",
+        "    inject out\n",
+        "    start {\n",
+        "        out += 1.0\n",
+        "    }\n",
+        "    when {\n",
+        "        out = price\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), ["m.hgl:5:9 phase/out.lifecycle TIME-7"]);
+    assert_eq!(
+        checked.findings[0].message,
+        "`out` is written only in a `when`, and this is `start`"
+    );
+}
+
 /// TYPE-18, TIME-9, FN-9: a cold query in a test has no node body in
 /// which to look for an injected scheduler.
 #[test]

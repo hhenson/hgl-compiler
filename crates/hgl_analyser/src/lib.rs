@@ -216,6 +216,9 @@ pub mod codes {
     pub const IMPL_REQUIRES: &str = "impl.requires";
     /// A native implementation completes no declaration (NATIVE-2).
     pub const NATIVE_MISSING_DECLARATION: &str = "native.missing_declaration";
+    /// A native implementation's signature matches no native declaration
+    /// of its name and role (NATIVE-2).
+    pub const NATIVE_SIGNATURE: &str = "native.signature";
     /// A local is used before the statement that declares it (UNIT-6).
     pub const NAME_USED_BEFORE_DECLARATION: &str = "name.used_before_declaration";
     /// A declaration outside the tests uses one declared for them
@@ -252,6 +255,8 @@ pub mod codes {
     pub const PACK_DUPLICATE: &str = "pack.duplicate";
     /// A native const implementation has a lifecycle hook (NATIVE-3).
     pub const NATIVE_CONST_HOOK: &str = "native.const_hook";
+    /// A native const implementation has an `inject` (NATIVE-3).
+    pub const NATIVE_CONST_INJECT: &str = "native.const_inject";
     /// A native implementation has `start;` or `stop;` and no `when;`
     /// (NATIVE-3).
     pub const NATIVE_HOOK_WITHOUT_WHEN: &str = "native.hook_without_when";
@@ -446,8 +451,10 @@ pub mod codes {
     /// A constant delta that names one member, key or position both as
     /// added or updated and as removed (TYPE-16).
     pub const DELTA_OVERLAP: &str = "delta.overlap";
-    /// A constant position of a list's delta that is negative, or past
-    /// a fixed list's bounds (TYPE-16).
+    /// A constant position of a list's delta that is negative, past a
+    /// fixed list's bounds, or in `updated` at or past the size a
+    /// constant nonnegative `size_modified` of the same delta gives
+    /// (TYPE-16).
     pub const DELTA_INDEX_BOUNDS: &str = "delta.index_bounds";
     /// `signal` somewhere other than the whole type of an input
     /// (TYPE-12).
@@ -524,7 +531,7 @@ pub mod codes {
     /// A value's type is not the type its place requires (EXPR-5),
     /// or `null` stands where the type is not nullable (TYPE-14).
     pub const TYPE_MISMATCH: &str = "type.mismatch";
-    /// A dictionary's fallback is not its exact value type (ERR-6).
+    /// A dictionary's fallback is not its exact value type (IDX-4).
     pub const LOOKUP_DEFAULT_TYPE: &str = "lookup.default_type";
     /// `ok` or `err` where no complete `result<T, E>` is expected
     /// (ERR-2).
@@ -659,10 +666,8 @@ pub mod codes {
     /// where it supplies types (GEN-16).
     pub const REQUIREMENT_OPERAND: &str = "requirement.operand";
 
-    /// Codes local to this compiler: the specification rejects what
-    /// they report and its catalogue has no row for it. Each is
-    /// proposed to the specification, and is replaced by the catalogued
-    /// code when one is agreed.
+    /// Codes local to this compiler for implementation limits and
+    /// rejections without a corresponding catalogue row.
     pub mod local {
         /// A return or an assignment to an outer `var` in a graph
         /// loop that still makes a child per member. The pinned CTRL-15
@@ -675,8 +680,22 @@ pub mod codes {
         /// Only a declared pack name can be expanded until #1349 (GEN-10).
         pub const PACK_PATTERN: &str = "pack.pattern";
 
+        /// A struct inherits one field from two parents with different
+        /// defaults and writes no override (UNIT-9). UNIT-16, proposed,
+        /// names the code and the child struct's name (#1642).
+        pub const FIELD_DEFAULT_CONFLICT: &str = "field.default_conflict";
+
+        /// GEN-14 alternatives exceed the compiler's lowering allowance.
+        pub const CHOICE_LIMIT: &str = "generic.choice_limit";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 3] = [LOOP_CARRIED, SCHEMAS_FORM, PACK_PATTERN];
+        pub const ALL: [&str; 5] = [
+            LOOP_CARRIED,
+            SCHEMAS_FORM,
+            PACK_PATTERN,
+            FIELD_DEFAULT_CONFLICT,
+            CHOICE_LIMIT,
+        ];
     }
 }
 
@@ -698,6 +717,8 @@ fn analyse_store(
     error_codes::check(&mut program, diagnostics);
     let before_bodies = diagnostics.len();
     resolve::resolve(&mut program, store, diagnostics);
+    let selected = body::select(&mut program);
+    let store = &selected;
     forms::check(&program, store, diagnostics);
     phases::classify(&mut program, store);
     read::read(&mut program, diagnostics);
@@ -707,6 +728,8 @@ fn analyse_store(
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics);
+    // UNIT-9: compare literals after checking all defaults where declared.
+    declared::check_default_conflicts(&program, diagnostics);
     key_types::check_instantiations(&program, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
     resolve::warn_hidden_callables(&program, store, diagnostics);

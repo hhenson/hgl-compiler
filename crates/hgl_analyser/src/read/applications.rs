@@ -2,7 +2,7 @@
 
 use hgl_diagnostics::{Category, Location};
 
-use crate::body::terms::{Head, Primitive, Term};
+use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
 use crate::body::walk;
 use crate::body::{TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, Scope, Typed};
@@ -13,7 +13,7 @@ use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms};
 use super::scan::{GenericList, generic_list};
-use super::{Holds, Id, Position, Reader, default_of, is_type_form, written_type};
+use super::{Holds, Id, Position, Reader, default_of, type_position, written_type};
 
 /// `1 argument`, `2 arguments`.
 fn arguments(count: u64) -> String {
@@ -541,6 +541,7 @@ impl Reader<'_> {
                     .entries
                     .iter()
                     .copied()
+                    // ERR-9: recovery tokens occupy no GEN-8 slot.
                     .filter(|argument| self.form(*argument) != WrittenForm::Error)
                 {
                     let (minimum, maximum) = self.pack_bounds(argument).unwrap_or((1, Some(1)));
@@ -587,7 +588,7 @@ impl Reader<'_> {
     /// pack of the declaration being read: the fewest and the most
     /// (GEN-10). `None` for any other argument, which is one.
     fn pack_bounds(&self, argument: Use) -> Option<(u64, Option<u64>)> {
-        if self.form(argument) != WrittenForm::NamedType || self.specialized(argument) {
+        if !self.named_type(argument) || self.specialized(argument) {
             return None;
         }
         let binding = self.binding(argument)?;
@@ -689,6 +690,7 @@ impl Reader<'_> {
         // The place of the target's pack parameter, when it has one.
         let pack_at = parameters.iter().position(|(_, kind)| *kind == Kind::Pack);
         for &argument in &list.entries {
+            // ERR-9: recovery tokens occupy no GEN-8 slot.
             let kind = self.form(argument);
             if kind == WrittenForm::Error {
                 continue;
@@ -725,8 +727,11 @@ impl Reader<'_> {
             if target.is_none()
                 && known_at.is_some()
                 && at_least > 0
-                && kind == WrittenForm::NamedType
-                && (self.text(argument) == "Type"
+                && self.named_type(argument)
+                && (self.bare_named_type(argument)
+                    && self
+                        .name_of(argument)
+                        .is_some_and(|name| &*name.text == "Type")
                     || self
                         .program
                         .contextual_type_reports_of(self.owner, argument)
@@ -833,7 +838,7 @@ impl Reader<'_> {
 
             let argument_index = arguments.len();
             if defer_contextual
-                && kind == WrittenForm::NamedType
+                && self.named_type(argument)
                 && !self.specialized(argument)
                 && let Some(value_error) = self
                     .program
@@ -860,7 +865,7 @@ impl Reader<'_> {
                 );
                 arguments.push(Argument::Type(ty));
             } else if defer_contextual
-                && kind == WrittenForm::NamedType
+                && self.named_type(argument)
                 && !self.qualified(argument)
                 && !self.specialized(argument)
                 && self
@@ -874,7 +879,7 @@ impl Reader<'_> {
             } else if kind == WrittenForm::Hole {
                 // GEN-8: `_` in an `instantiate` keeps a parameter open.
                 arguments.push(Argument::Type(Type::Unknown));
-            } else if !is_type_form(kind) && !self.indexed_pack(argument) {
+            } else if !type_position(self.body(), argument) && !self.indexed_pack(argument) {
                 // An expression is a value (GEN-14).
                 if let Some((name, _)) = type_slot {
                     self.value_in_type_slot(argument, &target_name, name);
@@ -967,7 +972,7 @@ impl Reader<'_> {
                 // A name that is not known may yet be a constant; one
                 // known to be a type is not: a declared type, or a
                 // generic parameter settled as a type.
-                let is_type = kind != WrittenForm::NamedType
+                let is_type = !self.named_type(argument)
                     || matches!(ty, Type::TypeValue | Type::Named { .. })
                     || self.is_type_parameter(&ty);
                 // Where its place is known, the parameter there takes a
@@ -1112,7 +1117,7 @@ impl Reader<'_> {
     /// a type is required. TYPE-18 gives the contextual spelling `Type`
     /// its descriptor reading in those slots.
     fn resolve_value_name(&mut self, node: Use, want: Kind) -> Option<ValueNameKind> {
-        if self.form(node) != WrittenForm::NamedType || self.specialized(node) {
+        if !self.named_type(node) || self.specialized(node) {
             return None;
         }
         let name = self.name_of(node)?;
@@ -1262,17 +1267,17 @@ impl Reader<'_> {
                 else {
                     return false;
                 };
-                // The first name each enclosing `for` binds.
-                self.body()
-                    .parents
+                // CTRL-12: check the first binding of each enclosing `for` statement.
+                body.parents
                     .ancestors(node.term)
-                    .filter(|part| body.origin(body.term_site(part.term)).form == WrittenForm::For)
-                    .filter_map(|statement| {
-                        body.origin(body.term_site(statement.term))
-                            .tokens
-                            .iter()
-                            .map(|(_, token)| token)
-                            .find(|token| token.is_identifier())
+                    .filter_map(|part| match body.term(part.term) {
+                        Term::Iterate {
+                            kind: IterationKind::Each,
+                            collect: CollectionMode::Nothing,
+                            binders,
+                            ..
+                        } => binders.first()?.name.as_ref(),
+                        _ => None,
                     })
                     .any(|name| self.at(name.span) == *at)
             })
@@ -1293,7 +1298,7 @@ impl Reader<'_> {
         // GEN-14: a type slot never reaches constant evaluation, so value-only
         // lookup failures cannot reject a valid descriptor argument there.
         // Keep ordinary UNIT/FN diagnostics when this path selects a value.
-        if self.form(node) == WrittenForm::NamedType
+        if self.named_type(node)
             && let Some(reports) = self.program.contextual_type_reports_of(self.owner, node)
         {
             for report in reports {

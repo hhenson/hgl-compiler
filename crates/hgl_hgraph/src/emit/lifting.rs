@@ -1411,31 +1411,7 @@ fn nullable_connection_local(value: &Expr) -> Option<LocalId> {
     }
 }
 
-/// The operand of a form specified to read in the consumer's node.
-pub(super) fn reader_inner(value: &Expr) -> Option<&Expr> {
-    match &value.kind {
-        ExprKind::Raised {
-            result,
-            raise: Raise::Reader,
-        }
-        | ExprKind::OrNull {
-            result,
-            reader: true,
-        } => Some(result),
-        ExprKind::NullRead {
-            value,
-            raise: Raise::Reader,
-            ..
-        } => Some(value),
-        _ => None,
-    }
-}
-
-/// The unconverted input of one or more reader forms. A call-node
-/// form stays with its producer.
-pub(super) fn reader_operand(value: &Expr) -> &Expr {
-    reader_inner(value).map_or(value, reader_operand)
-}
+pub(super) use hgl_lower::wire::{reader_inner, reader_operand};
 
 /// The connection a chain of an error's property reads reads from: the
 /// operand under its part reads and their ERR-12 nullable reads (ERR-4).

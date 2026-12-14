@@ -1,18 +1,20 @@
-//! The read of a collection's child, and the endpoint a child is. Part
-//! of the typing pass ([`super`]): a node's hooks read a temporal
+//! The read of a child of a type with children, and the endpoint a child
+//! is. Part of the typing pass ([`super`]): a node's hooks read a temporal
 //! input's children here.
 //!
-//! TIME-1: "A child of a collection (TIME-9), an element, a field or an
-//! entry, is an endpoint whether or not it is valid: `parts[1]` is given
-//! to `valid` and passed on as a connection while it is invalid. In a
-//! hook, a read of a child's value, or of its `delta_value`, requires
-//! that child's admission: `all_valid(parts)` admits every child,
+//! TIME-1: "A child of a type with children (TIME-9), an element, a field
+//! or an entry, is an endpoint whether or not it is valid: `parts[1]` is
+//! given to `valid` and passed on as a connection while it is invalid. In
+//! a hook, a read of a child's value, or of its `delta_value`, requires
+//! that child's admission: `all_valid(parts)` admits every child, but for
+//! one read whole as a struct, a tuple or a fixed list (below),
 //! `valid(parts[1])` or `valid(quote.bid)` that one, and `valid(parts)`
 //! none (TIME-4). Where the read names its child when the program is
 //! compiled, at a constant index or a field, one that is not admitted
 //! rejects (`payload.unguarded`). Elsewhere, `parts[i]`, it is checked
 //! when it runs: a child that is not valid fails it (`value.unset_read`),
-//! or gives an `err` where its place takes a `result` (ERR-14)."
+//! or gives an `err` where its place takes a `result` and null where it
+//! takes a `T?` (ERR-14)."
 //!
 //! A child's `delta_value` is an endpoint operation on it, and is judged
 //! where the operation is read ([`Typer::child_operation`]).
@@ -27,7 +29,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable, window_value};
 use super::node::RefRead;
-use super::{BOOL, Fact, Typer};
+use super::{BOOL, Fact, Read, Typer};
 use crate::hir::{
     EndpointOperation, Expr, ExprKind, Hook, LabelValue, LocalId, PackEndpointSelection, PackKey,
     ValueCategory,
@@ -245,7 +247,7 @@ impl Typer<'_> {
     /// A structural entry has children of its own (FN-19, TIME-1).
     /// Use the input's endpoint type before any hook payload projection.
     fn packed_child_root(&self, value: &Expr) -> Option<(ChildOrigin, Location)> {
-        let written = self.operation_at(value.at)?;
+        let written = self.retained_operand(Read::Pack, value.at)?;
         let root = written.operand(Operand::Base)?.ungrouped();
         let input = self.local_use(root)?;
         let (key, ty) = match &value.kind {
@@ -305,7 +307,7 @@ impl Typer<'_> {
             ExprKind::PackEntry { pack, key } => self.packed_input_type(*pack, Some(key)),
             ExprKind::DeferredPackRead => {
                 let base = self
-                    .operation_at(value.at)?
+                    .retained_operand(Read::Pack, value.at)?
                     .operand(Operand::Base)?
                     .ungrouped();
                 self.packed_input_type(self.local_use(base)?, None)
@@ -472,7 +474,7 @@ impl Typer<'_> {
             Type::Dict { key, .. } => (**key).clone(),
             _ => Type::Scalar(Scalar::I64),
         };
-        let written = self.operand_at(index.at)?;
+        let written = self.retained_operand(Read::Key, index.at)?;
         let value = self.read_value(written, Some(&key)).ok()?;
         match super::label(self.env.program, &value, &key)? {
             LabelValue::Int(value) => Some(Step::Position(value)),
@@ -780,8 +782,9 @@ impl Typer<'_> {
             return (ExprKind::Unread, ty);
         };
         self.child_in_start(at, &child);
-        // TIME-9: "`all_valid` takes only a collection or a window;
-        // another endpoint is rejected (`endpoint.argument`)".
+        // TIME-9: "`all_valid` takes only a type with children or a
+        // window; another endpoint, a set's among them, is rejected
+        // (`endpoint.argument`)".
         if operation == EndpointOperation::AllValid
             && !collection(&child.ty)
             && !matches!(
@@ -795,14 +798,15 @@ impl Typer<'_> {
                     codes::ENDPOINT_ARGUMENT,
                     child.at,
                     format!(
-                        "`all_valid` takes a collection or a window, and `{}` is neither",
+                        "`all_valid` takes a type with children (a list, a tuple, a struct or a \
+                         dictionary) or a window, and `{}` is neither",
                         child.ty
                     ),
                     "TIME-9",
                 )
                 .with_note(
-                    "a collection is a list, a tuple, a struct or a dictionary; a window is a \
-                     `rolling_window`",
+                    "a type with children is a list, a tuple, a struct or a dictionary; a window \
+                     is a `rolling_window`",
                 ),
             );
         }

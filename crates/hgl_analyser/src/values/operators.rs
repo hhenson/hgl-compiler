@@ -765,8 +765,9 @@ impl<'a> Typer<'a> {
             type_packs: mut operator_type_packs,
             unfit,
         } = self.argument_output_requested(operator, public, found, &given, said);
-        // ERR-6: the fallback form gives the payload type a caller writes.
-        // A plain read still requests the whole result of that payload.
+        // IDX-4: the fallback form gives the payload type a caller
+        // writes. ERR-6: a plain read still requests the whole result of
+        // that payload.
         if dictionary_fallback && let Some(Type::Result { value, .. }) = requested {
             requested = Some(*value);
         }
@@ -1604,6 +1605,7 @@ impl<'a> Typer<'a> {
                 .then(|| match substitute_within(public_type?, &map) {
                     Type::Function(template) => Some(Box::new(DependentCallback {
                         template: *template,
+                        inferred: Vec::new(),
                         supplied: dependent_positions.clone(),
                         excluded: excluded.iter().map(|name| (*name).to_string()).collect(),
                         call: None,
@@ -1660,6 +1662,7 @@ impl<'a> Typer<'a> {
                             supplied: Some(&supplied),
                             excluded: &excluded,
                             evidence: evidence.as_ref(),
+                            inferred: None,
                             result_shapes: &result_shapes,
                             law_inputs: &law_inputs,
                         }
@@ -1731,7 +1734,7 @@ impl<'a> Typer<'a> {
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
                     self.give_in(key, node.clone(), Some(schema))
                 } else if dependent_positions.contains(&position)
-                    && self.function_name(&node).is_some()
+                    && self.deferred_function(&node)
                 {
                     // FN-8 and FN-17: an entry of a pack declared for a
                     // function goes to that function's own parameters,
@@ -2639,7 +2642,7 @@ pub(super) fn core_dictionary_fallback(
         && fallback.name == "fallback"
 }
 
-/// How the call supplies the optional dictionary fallback (ERR-6).
+/// How the call supplies the optional dictionary fallback (IDX-4).
 pub(super) enum DictionaryFallback {
     /// The call is no dictionary fallback read, or it omits the fallback.
     Omitted,
@@ -2735,6 +2738,8 @@ impl Typer<'_> {
         if let Some(value) = value_type
             && !dictionary_fallback_type(argument, value)
         {
+            // IDX-4 (hgl_core): the fallback has exactly the dictionary's
+            // value type; ERR-6 keeps the read's form.
             return Err(Box::new(error(
                 Category::Type,
                 codes::LOOKUP_DEFAULT_TYPE,
@@ -2743,7 +2748,7 @@ impl Typer<'_> {
                     "the fallback has type `{}` and the dictionary's value type is `{value}`",
                     argument.ty()
                 ),
-                "ERR-6",
+                "IDX-4",
             )));
         }
         Ok(DictionaryFallback::Value)
@@ -2781,7 +2786,7 @@ fn with_operator_packs(
     (kind, ty)
 }
 
-/// ERR-6 requires the fallback's exact type. A literal can take its
+/// IDX-4 requires the fallback's exact type. A literal can take its
 /// expected type under EXPR-5; an open generic is checked in its instance.
 pub(super) fn dictionary_fallback_type(argument: &Given, expected: &Type) -> bool {
     let actual = argument.ty();

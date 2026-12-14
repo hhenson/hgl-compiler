@@ -155,20 +155,20 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("declare.rs", 6),
     ("imports.rs", 0),
     ("documentation.rs", 1),
-    ("resolve.rs", 37),
+    ("resolve.rs", 23),
     // Slice 3 (#1439).
     ("forms.rs", 1),
     ("phases.rs", 3),
-    ("laws.rs", 11),
-    ("signatures.rs", 7),
-    ("signatures/native.rs", 2),
+    ("laws.rs", 5),
+    ("signatures.rs", 3),
+    ("signatures/native.rs", 1),
     // Slice 4 (#1440).
-    ("read.rs", 18),
-    ("read/applications.rs", 11),
-    ("read/declarations.rs", 9),
-    ("read/forms.rs", 8),
-    ("read/packs.rs", 6),
-    ("read/scan.rs", 22),
+    ("read.rs", 3),
+    ("read/applications.rs", 3),
+    ("read/declarations.rs", 2),
+    ("read/forms.rs", 3),
+    ("read/packs.rs", 2),
+    ("read/scan.rs", 6),
     ("types.rs", 0),
     ("constant.rs", 48),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
@@ -260,8 +260,97 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("layout_queries.rs", 0),
 ];
 
+/// Calls to the four exact-span helpers and the sparse HIR reader (#1645).
+/// An unlisted file has zero calls. Only HIR without a use needs the last
+/// column. D4 removes the first four columns and forbids their helpers.
+const SPAN_READS: &[(&str, [usize; 5])] = &[
+    // source_at, operand_at, operation_at, site_at, retained_operand
+    ("values/children.rs", [0, 0, 0, 0, 3]),
+    ("values/constants.rs", [0, 0, 0, 0, 0]),
+    ("values/results.rs", [0, 0, 0, 0, 1]),
+    ("values/members.rs", [0, 0, 0, 0, 1]),
+    ("values/candidates/sequence_readings.rs", [0, 0, 0, 0, 0]),
+    ("values/calls.rs", [3, 0, 0, 0, 0]),
+    // #1668: CallArguments supplies locations for two paired-default
+    // reads and one field-name read. D2 takes all six inference calls.
+    ("values/inference.rs", [3, 3, 0, 0, 0]),
+    ("values/format_calls.rs", [3, 0, 0, 0, 0]),
+    ("values/call_checks.rs", [2, 0, 0, 0, 0]),
+    ("values/function_arguments.rs", [1, 0, 0, 0, 0]),
+    ("values/type_queries.rs", [1, 0, 0, 0, 0]),
+    ("values/symbols.rs", [4, 0, 0, 0, 0]),
+    ("values/operators.rs", [1, 0, 1, 1, 0]),
+    ("values/provisional_types.rs", [0, 2, 0, 0, 0]),
+    ("values/graph_instance.rs", [1, 1, 0, 0, 0]),
+    ("values/expressions.rs", [0, 0, 0, 1, 0]),
+    ("values/lifting.rs", [0, 0, 0, 1, 0]),
+    ("values/endpoints.rs", [1, 0, 0, 0, 0]),
+    ("values.rs", [0, 0, 0, 2, 0]),
+    ("values/written.rs", [0, 0, 0, 2, 0]),
+    ("values/operands.rs", [0, 1, 0, 0, 0]),
+];
+
 /// The type whose paths [`WRITTEN_FORMS`] counts.
 const WRITTEN_FORM: &str = "WrittenForm";
+
+/// Exact counts of TokenSite predicates (#1648). Every other Rust
+/// file outside the builder, including a new file, has a count of zero.
+const TOKEN_READS: &[(&str, usize)] = &[
+    ("src/assemble.rs", 1),
+    ("src/constant.rs", 5),
+    ("src/declare.rs", 3),
+    ("src/error_codes.rs", 1),
+    ("src/forms.rs", 8),
+    ("src/laws.rs", 4),
+    ("src/phases.rs", 2),
+    ("src/read/applications.rs", 1),
+    ("src/read/declarations.rs", 4),
+    ("src/read/packs.rs", 2),
+    ("src/read/scan.rs", 2),
+    ("src/resolve.rs", 6),
+    ("src/signatures.rs", 4),
+    ("src/values/calls.rs", 1),
+    ("src/values/endpoints.rs", 1),
+    ("src/values/evals.rs", 2),
+    ("src/values/expressions.rs", 1),
+    ("src/values/operands.rs", 1),
+    ("src/values/results.rs", 1),
+    ("src/values/written.rs", 3),
+];
+
+/// Collect the predicate names from the implementation so adding a
+/// predicate also makes its uses count. The token scan counts method
+/// calls and associated paths, including inside macros and via aliases.
+fn token_predicates() -> std::collections::HashSet<String> {
+    let file = syn::parse_file(include_str!("origin.rs")).expect("origin.rs parses");
+    let mut names = std::collections::HashSet::new();
+    for item in file.items {
+        if let syn::Item::Impl(block) = item
+            && let syn::Type::Path(ty) = &*block.self_ty
+            && ty.path.is_ident("TokenSite")
+        {
+            for item in block.items {
+                if let syn::ImplItem::Fn(method) = item {
+                    let name = method.sig.ident.to_string();
+                    if name.starts_with("is_") {
+                        names.insert(name);
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+fn token_reads(text: &str, predicates: &std::collections::HashSet<String>) -> usize {
+    tokens(text)
+        .windows(2)
+        .filter(|pair| {
+            matches!(pair[0].text.as_str(), "." | "::")
+                && predicates.contains(pair[1].text.trim_start_matches("r#"))
+        })
+        .count()
+}
 
 /// Parser types and entry points. Matching identifiers also catches
 /// imports under another name and re-exports.
@@ -281,6 +370,8 @@ const FORBIDDEN: &[&str] = &[
 /// No caller may open a parse handle or restore a migration adapter.
 /// Match even raw identifiers and paths split across lines.
 const FORBIDDEN_TOKENS: &[&str] = &[
+    "is_type_form",
+    "binder_has",
     "syntax_node",
     "node_of_site",
     "locate_node",
@@ -352,10 +443,10 @@ const PARSING: &[&str] = &[
     "fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {",
     "pub fn clean_parse(name: &str, text: &str) -> Option<ParsedFile> {",
     "let tree = parse(",
-    "ParsedFile::new(file, tree.syntax())",
+    "ParsedFile::new(file, &tree)",
     "let parsed_root = tree.syntax();",
     "let examples = parse_examples(&sources, file, &parsed_root, limits, &mut diagnostics);",
-    "let mut parsed = ParsedFile::new(file, parsed_root).with_source(sources.file(file).clone());",
+    "let mut parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());",
     "parsed.examples = examples;",
 ];
 
@@ -1035,6 +1126,52 @@ mod tests {
         assert!(report.is_empty(), "{}", report.join("\n"));
     }
 
+    /// #1645: include qualified calls and macro bodies. A declaration or
+    /// the HIR field named `operand_at` is not a call.
+    fn span_reads(text: &str) -> [usize; 5] {
+        let mut counts = [0; 5];
+        let names = [
+            "source_at",
+            "operand_at",
+            "operation_at",
+            "site_at",
+            "retained_operand",
+        ];
+        let code = tokens(text);
+        for (i, pair) in code.windows(2).enumerate() {
+            if pair[1].text != "(" || (i > 0 && code[i - 1].text == "fn") {
+                continue;
+            }
+            let word = pair[0].text.trim_start_matches("r#");
+            if let Some(index) = names.iter().position(|&name| name == word) {
+                counts[index] += 1;
+            }
+        }
+        counts
+    }
+
+    #[test]
+    fn span_reads_match_their_rows() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut rows = std::collections::BTreeMap::from_iter(SPAN_READS.iter().copied());
+        assert_eq!(rows.len(), SPAN_READS.len());
+        for file in outside_builder(root) {
+            let path = file.strip_prefix("src/").unwrap_or(&file);
+            let expected = rows.remove(path).unwrap_or_default();
+            let text = std::fs::read_to_string(root.join(&file)).unwrap();
+            assert_eq!(span_reads(&text), expected, "{file}");
+        }
+        assert!(rows.is_empty(), "missing readers {rows:?}");
+    }
+
+    #[test]
+    fn span_reads_count_calls_only() {
+        let code = r#"fn operand_at() { use_it!(x.r#operand_at ()); }
+            Typer::site_at(x, at); x.retained_operand(role, at); // x.source_at()
+            let operand_at = "operation_at()";"#;
+        assert_eq!(span_reads(code), [0, 1, 0, 1, 1]);
+    }
+
     /// Every converted file reads the written form exactly as often as
     /// its row says (rule 7, #1552).
     #[test]
@@ -1068,6 +1205,36 @@ mod tests {
             }
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
+    }
+
+    #[test]
+    fn token_reads_match_their_rows() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let predicates = token_predicates();
+        let mut actual = Vec::new();
+        for file in outside_builder(root) {
+            let text = std::fs::read_to_string(root.join(&file)).expect("read Rust source");
+            let count = token_reads(&text, &predicates);
+            if count != 0 {
+                actual.push((file, count));
+            }
+        }
+        let expected: Vec<_> = TOKEN_READS
+            .iter()
+            .map(|(file, n)| (file.to_string(), *n))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn token_reads_count_methods_and_paths_in_macros() {
+        let predicates = token_predicates();
+        let sample = r#"inspect!(t . r#is_ref (), Site :: is_var, "x.is_fn()"); // t.is_ref()
+            fn is_var() {}"#;
+        assert_eq!(token_reads(sample, &predicates), 2);
+        for old in ["r#is_type_form", "binder_has"] {
+            assert_eq!(violations(old).len(), 1);
+        }
     }
 
     /// No file outside the builder hides a written-form tag from the

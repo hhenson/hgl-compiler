@@ -3,6 +3,7 @@
 use crate::body::TokenSite;
 use crate::values::SourceUse;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Location};
 
@@ -259,6 +260,24 @@ pub(super) struct OperatorPacks {
     pub(super) packs: Vec<TypePackArgument>,
     /// Each supplied callback's own typed pack, by written argument position.
     pub(super) callbacks: Vec<(usize, TypePackArgument)>,
+    /// The inputs supplied to the dependent callback before widening (GEN-5m).
+    pub(super) inferred: Option<Box<InferredInputs>>,
+}
+
+/// The argument types that selected this trial's callback (GEN-5m, GEN-17).
+pub(super) struct InferredInputs {
+    /// The receiving callback parameter.
+    pub(super) slot: usize,
+    /// One entry per written argument, retaining gaps without a comparable input.
+    pub(super) supplied: Vec<Option<InputMatch>>,
+}
+
+/// How a reflected callback takes the type supplied by one reading (GEN-5m).
+pub(super) enum InputMatch {
+    /// The callback takes the supplied type as it is.
+    Exact(Type),
+    /// The callback takes the nullable form of this supplied type.
+    Widened(Type),
 }
 
 /// A mismatch of an operator's public dependent call.
@@ -284,6 +303,7 @@ pub(super) fn operator_packs(
     let mut result = OperatorPacks {
         packs: Vec::new(),
         callbacks: Vec::new(),
+        inferred: None,
     };
     for (index, parameter) in signature.parameters.iter().enumerate() {
         let Type::Function(template) = &parameter.ty else {
@@ -328,10 +348,45 @@ pub(super) fn operator_packs(
             let bound = bind(program, template, value, &arguments, &without).map_err(|fault| {
                 OperatorFault {
                     callback,
-                    supplied,
+                    supplied: supplied.clone(),
                     fault,
                 }
             })?;
+            // GEN-6f, GEN-17: options can change the reflected order and
+            // even the name a positional argument binds. Look up each key
+            // in this trial's Ps and keep the written order of As (GEN-5e).
+            if let Some(reading) = &given[callback].dependent_callback
+                && template.named_pack.is_some()
+            {
+                let inputs: HashMap<_, _> =
+                    bound.reflected.iter().map(|(key, ty)| (key, ty)).collect();
+                // A receiver option can take an argument out of its pack.
+                // Keep that gap when pairing the public readings with Ps.
+                let mut by_argument = vec![None; given.len()];
+                for (&position, (key, _)) in supplied.iter().zip(&bound.captured) {
+                    by_argument[position] = inputs.get(key).copied();
+                }
+                let supplied = reading
+                    .supplied
+                    .iter()
+                    .zip(&reading.inferred)
+                    .map(|(&position, ty)| {
+                        let ty = ty.as_ref()?;
+                        let input = by_argument[position]?;
+                        match input {
+                            _ if input == ty => Some(InputMatch::Exact(ty.clone())),
+                            Type::Nullable(inner) if inner.as_ref() == ty => {
+                                Some(InputMatch::Widened(ty.clone()))
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect();
+                result.inferred = Some(Box::new(InferredInputs {
+                    slot: index,
+                    supplied,
+                }));
+            }
             reflected = bound.reflected;
             if let Some(pack) = bound.own_named {
                 result.callbacks.push((callback, pack));
@@ -499,6 +554,7 @@ impl Typer<'_> {
                     supplied: for_this.is_some().then_some(&arguments),
                     excluded: &excluded,
                     evidence: evidence.as_ref().filter(|_| for_this.is_some()),
+                    inferred: None,
                     result_shapes: &result_shapes,
                     law_inputs: &law_inputs,
                 },
@@ -653,7 +709,7 @@ impl Typer<'_> {
             && given
                 .node
                 .as_ref()
-                .is_some_and(|node| self.function_name(node).is_some())
+                .is_some_and(|node| self.deferred_function(node))
     }
 
     /// Check reflected bounds and written member types now that the

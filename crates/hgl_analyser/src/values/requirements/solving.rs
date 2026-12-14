@@ -15,6 +15,21 @@ const RED_ZONE: usize = 256 * 1024;
 /// some dozens of levels.
 const STACK_GROWTH: usize = 4 * 1024 * 1024;
 
+/// Facts available only at the place this requirement is tested.
+#[derive(Default)]
+pub(super) struct TrialFacts<'a> {
+    /// GEN-18 answers supplied by the call's static function arguments.
+    pub(super) laws: &'a [(crate::body::Site, Option<bool>)],
+    /// GEN-6 options supplied by the call, including defaults.
+    pub(super) options: &'a [CandidateOption],
+    /// GEN-17 evidence for a type parameter's identity.
+    pub(super) symbolic_member: bool,
+    /// GEN-7c evidence for a forwarded value parameter's type.
+    pub(super) value_types: &'a [(usize, Type)],
+    /// GEN-7c: records that the tested condition used a stated type.
+    pub(super) used_value_type: Option<&'a Cell<bool>>,
+}
+
 impl<'a> Typer<'a> {
     /// Read a call's candidates with the call itself available to repeat
     /// through their requirements (GEN-5, GEN-16).
@@ -132,8 +147,10 @@ impl<'a> Typer<'a> {
             (module, declaration),
             (generics, type_packs),
             member_fault,
-            (laws, &[]),
-            false,
+            TrialFacts {
+                laws,
+                ..TrialFacts::default()
+            },
         )
     }
 
@@ -150,8 +167,11 @@ impl<'a> Typer<'a> {
             (module, declaration),
             (generics, type_packs),
             None,
-            (laws, options),
-            false,
+            TrialFacts {
+                laws,
+                options,
+                ..TrialFacts::default()
+            },
         )
     }
 
@@ -162,8 +182,7 @@ impl<'a> Typer<'a> {
         (module, declaration): (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
-        (laws, options): (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
-        symbolic_member: bool,
+        trial: TrialFacts<'_>,
     ) -> Option<(SourceUse, Option<bool>, bool)> {
         let program = self.env.program;
         let (parameters, condition) = required(program, (module, declaration))?;
@@ -185,9 +204,7 @@ impl<'a> Typer<'a> {
         // never reach, or an option's relation that settles the
         // condition first, tests nothing (GEN-15, GEN-6).
         let callable = |node: &SourceUse| -> Option<bool> {
-            if !laws.is_empty()
-                && let Some((_, answer)) = laws.iter().find(|(site, _)| *site == node.site())
-            {
+            if let Some((_, answer)) = trial.laws.iter().find(|(site, _)| *site == node.site()) {
                 return *answer;
             }
             // GEN-10: a call in the body of an `each` or an `any` over
@@ -230,8 +247,10 @@ impl<'a> Typer<'a> {
             generics,
             &condition,
             &Told {
-                symbolic_member,
-                options,
+                symbolic_member: trial.symbolic_member,
+                value_types: trial.value_types,
+                used_value_type: trial.used_value_type,
+                options: trial.options,
                 constant: &constant,
                 callable: &callable,
                 quantified: &quantified,

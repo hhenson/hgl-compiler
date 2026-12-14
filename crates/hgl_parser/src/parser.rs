@@ -30,6 +30,7 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 use hgl_lexer::TokenKind;
 use hgl_source::{FileId, Span};
 
+use crate::angles::{RangeKey, Split, Trial};
 use crate::codes;
 use crate::event::Event;
 use crate::grammar::{can_begin, is_reserved_word};
@@ -62,7 +63,7 @@ impl Context {
         comma_list: false,
     };
     /// Comma-separated expressions: parentheses, sequence brackets,
-    /// arguments, operator configuration.
+    /// ordinary call arguments.
     pub(crate) const LIST: Context = Context {
         newlines: false,
         no_brace: false,
@@ -113,6 +114,9 @@ pub(crate) enum Choice {
     Constructor,
     /// An argument that is a name with explicit generic arguments and no call (FN-17).
     FunctionReference,
+    /// A name with explicit generic arguments and no call, where no
+    /// operand follows the closing `>` for a comparison to take (FN-17d).
+    ReferenceOnly,
     /// A generic argument is a type, rather than an expression.
     GenericArgument,
     /// A constraint operand is a type, rather than an expression.
@@ -159,6 +163,7 @@ pub(crate) struct Report {
 pub(crate) struct Snapshot {
     position: usize,
     events: usize,
+    runs: usize,
     reports: usize,
     errors: usize,
     last_error_at: Option<usize>,
@@ -189,6 +194,9 @@ pub(crate) struct Parser<'a> {
     /// Index of the significant token the cursor stands on.
     pub(crate) position: usize,
     events: Vec<Event>,
+    /// GEN-14: undecided openings at the current delimiter level and
+    /// the retained trial for each opening.
+    runs: Vec<(usize, RangeKey)>,
     reports: Vec<Report>,
     /// Number of errors found, counting those not reported because one was
     /// already reported at the same token. Grammar functions compare it
@@ -210,6 +218,11 @@ pub(crate) struct Parser<'a> {
     /// the start of generic arguments. Set while the comparison reading of
     /// `name < ...` is tried (GEN-14).
     pub(crate) no_generic_at: Option<usize>,
+    /// GEN-14: resume both readings at this token, with the surrounding
+    /// operators and suffixes still pending.
+    pub(crate) comparison_end: Option<usize>,
+    /// The expression nodes and commas of successful comparison trials.
+    comparisons: crate::angles::Trials,
     /// Answers already worked out, so that probes nested in probes do not
     /// repeat work. The key is the question, the token position and the
     /// context.
@@ -238,6 +251,7 @@ impl<'a> Parser<'a> {
             file,
             position: 0,
             events: Vec::new(),
+            runs: Vec::new(),
             reports: Vec::new(),
             errors: 0,
             last_error_at: None,
@@ -246,6 +260,8 @@ impl<'a> Parser<'a> {
             entry_start: None,
             no_generic_at: None,
             decisions: HashMap::new(),
+            comparison_end: None,
+            comparisons: Default::default(),
             probing: 0,
             unclosed_from: HashSet::new(),
             depth: 0,
@@ -254,13 +270,106 @@ impl<'a> Parser<'a> {
     }
 
     /// Ends the parse, giving the events and the errors found.
-    pub(crate) fn finish_parse(self) -> (Vec<Event>, Vec<Diagnostic>) {
+    pub(crate) fn finish_parse(self) -> (Vec<Event>, Vec<Diagnostic>, crate::angles::Trials) {
         let reports = self
             .reports
             .into_iter()
             .map(|report| report.diagnostic)
             .collect();
-        (self.events, reports)
+        (self.events, reports, self.comparisons)
+    }
+
+    /// Keep a successful trial across rollback (GEN-14). Its marks
+    /// become local to a fragment starting at the original name.
+    pub(crate) fn retain_comparison(&mut self, snapshot: &Snapshot, split: bool) {
+        let first = snapshot.events;
+        let mut events = vec![Event::Start(SyntaxKind::Fragment)];
+        events.extend(self.events[first..].iter().map(|event| match *event {
+            Event::StartAt(mark, kind) => Event::StartAt(mark - first + 1, kind),
+            other => other,
+        }));
+        events.push(Event::Finish);
+        let nested = self.runs[snapshot.runs..]
+            .iter()
+            .filter_map(|&(event, key)| {
+                let trial = self.comparisons.get(&key)?;
+                if trial.split {
+                    Some(Split::Here(event - first + 1))
+                } else if trial.may_split() {
+                    Some(Split::Nested(key))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.comparisons.insert(
+            (
+                snapshot.position,
+                self.position,
+                snapshot.context.comma_list,
+            ),
+            Trial {
+                events,
+                split,
+                nested,
+            },
+        );
+    }
+
+    /// GEN-14: record the event before wrapping the application.
+    pub(crate) fn undecided(&mut self, start: usize) {
+        self.runs.push((
+            self.events.len(),
+            (start, self.position, self.context.comma_list),
+        ));
+    }
+
+    /// EXPR-9: a comma can stand inside a nested comparison trial.
+    pub(crate) fn may_split(&self, mark: Mark) -> bool {
+        self.runs
+            .iter()
+            .rev()
+            .take_while(|(event, _)| *event >= mark.0)
+            .any(|(_, key)| self.comparisons.get(key).is_some_and(Trial::may_split))
+    }
+
+    /// EXPR-16, GEN-3 and EXPR-9: the delimiter following a prefix
+    /// can rule out comparisons or comma splits at this level. Nested
+    /// calls and parentheses retain their own choices.
+    pub(crate) fn restrict_runs(&mut self, mark: Mark, additive: bool) {
+        let mut pending = Vec::new();
+        for &(index, key) in self
+            .runs
+            .iter()
+            .rev()
+            .take_while(|(event, _)| *event >= mark.0)
+        {
+            if additive || self.comparisons.get(&key).is_some_and(|trial| trial.split) {
+                Self::require_constructor(&mut self.events[index]);
+            } else {
+                pending.push(key);
+            }
+        }
+        // In a pair, a<b<c,d>(e)>(f) may still compare a if b takes
+        // its comma as a generic separator. Restrict just the run that
+        // would expose the comma, even several trials down.
+        while let Some(key) = pending.pop() {
+            let Some(trial) = self.comparisons.get_mut(&key) else {
+                continue;
+            };
+            for split in trial.nested.drain(..) {
+                match split {
+                    Split::Here(event) => Self::require_constructor(&mut trial.events[event]),
+                    Split::Nested(child) => pending.push(child),
+                }
+            }
+        }
+    }
+
+    fn require_constructor(event: &mut Event) {
+        if let Event::StartAt(_, kind) = event {
+            *kind = SyntaxKind::TypedConstructor;
+        }
     }
 
     // ---- Cursor ----
@@ -534,7 +643,9 @@ impl<'a> Parser<'a> {
     /// be called once with the parser and gives an `R`".
     pub(crate) fn nested<R>(&mut self, context: Context, parse: impl FnOnce(&mut Self) -> R) -> R {
         let outer = std::mem::replace(&mut self.context, context);
+        let runs = self.runs.len();
         let result = parse(self);
+        self.runs.truncate(runs);
         self.context = outer;
         result
     }
@@ -687,6 +798,7 @@ impl<'a> Parser<'a> {
         Snapshot {
             position: self.position,
             events: self.events.len(),
+            runs: self.runs.len(),
             reports: self.reports.len(),
             errors: self.errors,
             last_error_at: self.last_error_at,
@@ -701,6 +813,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn rollback(&mut self, snapshot: &Snapshot) {
         self.position = snapshot.position;
         self.events.truncate(snapshot.events);
+        self.runs.truncate(snapshot.runs);
         self.reports.truncate(snapshot.reports);
         self.errors = snapshot.errors;
         self.last_error_at = snapshot.last_error_at;
@@ -730,6 +843,7 @@ impl<'a> Parser<'a> {
         }
         let snapshot = self.snapshot();
         let no_generic_at = self.no_generic_at;
+        let comparison_end = self.comparison_end;
         // Inside the probe every error counts, including one at a token
         // that already has a report.
         self.last_error_at = None;
@@ -738,6 +852,7 @@ impl<'a> Parser<'a> {
         self.probing -= 1;
         self.rollback(&snapshot);
         self.no_generic_at = no_generic_at;
+        self.comparison_end = comparison_end;
         if shared {
             self.decisions.insert(key, verdict);
         }
@@ -895,47 +1010,50 @@ impl<'a> Parser<'a> {
         // Where each entry of this list started.
         let mut starts: Vec<usize> = Vec::new();
         self.bump();
-        let outer = std::mem::replace(&mut self.context, Context::ANGLE);
-        loop {
-            let at_close = |parser: &Self| parser.at(SyntaxKind::Gt) || parser.at(SyntaxKind::GtEq);
-            if at_close(self) {
-                if shape.count == 0 {
-                    self.expected(what);
-                }
-                break;
-            }
-            let start = self.position;
-            if arguments {
-                if self.probing > 0 && self.unclosed_from.contains(&start) {
-                    // No `>` is reached from here. Outside a probe the
-                    // list is read on all the same, for its diagnostics.
+        // GEN-14: restrictions on an enclosing range or constraint
+        // stop at the angle delimiter, just as at parentheses.
+        self.nested(Context::ANGLE, |parser| {
+            loop {
+                let at_close =
+                    |parser: &Self| parser.at(SyntaxKind::Gt) || parser.at(SyntaxKind::GtEq);
+                if at_close(parser) {
+                    if shape.count == 0 {
+                        parser.expected(what);
+                    }
                     break;
                 }
-                starts.push(start);
-            }
-            let errors = self.errors;
-            let is_type = entry(self);
-            if self.position == start {
-                if self.errors == errors {
-                    self.expected(what);
+                let start = parser.position;
+                if arguments {
+                    if parser.probing > 0 && parser.unclosed_from.contains(&start) {
+                        // No `>` is reached from here. Outside a probe the
+                        // list is read on all the same, for its diagnostics.
+                        break;
+                    }
+                    starts.push(start);
                 }
-                break;
-            }
-            shape.count += 1;
-            shape.all_types &= is_type;
-            if !self.at(SyntaxKind::Comma) {
-                break;
-            }
-            shape.commas.push(self.position);
-            self.bump();
-            if at_close(self) {
-                if !trailing {
-                    self.expected(what);
+                let errors = parser.errors;
+                let is_type = entry(parser);
+                if parser.position == start {
+                    if parser.errors == errors {
+                        parser.expected(what);
+                    }
+                    break;
                 }
-                break;
+                shape.count += 1;
+                shape.all_types &= is_type;
+                if !parser.at(SyntaxKind::Comma) {
+                    break;
+                }
+                shape.commas.push(parser.position);
+                parser.bump();
+                if at_close(parser) {
+                    if !trailing {
+                        parser.expected(what);
+                    }
+                    break;
+                }
             }
-        }
-        self.context = outer;
+        });
         shape.closed = self.close_angle();
         if !shape.closed {
             self.unclosed_from.extend(starts);
@@ -1139,4 +1257,26 @@ fn starts_a_line(kind: SyntaxKind) -> bool {
             | SyntaxKind::KwModule
             | SyntaxKind::KwAbstract
     )
+}
+
+/// GEN-14: a run registered by an angle-list entry must never be
+/// rewritten by an enclosing additive restriction (EXPR-16, GEN-3).
+#[test]
+fn angle_list_keeps_entry_runs_local() {
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("angles.hgl", "<A<1>(2)>").unwrap();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+    let input = Input::new(sources.file(file), &tokens);
+    let mut parser = Parser::new(&input, file, crate::Limits::DEFAULT.nesting);
+    // Exercise the delimiter boundary independently of the grammar's
+    // verdict on a bare greater-than at this nesting level (GEN-14c).
+    let shape = parser.angle_list("an argument", true, true, |entry| {
+        let start = entry.position;
+        entry.expression();
+        entry.undecided(start);
+        false
+    });
+    assert!(shape.closed);
+    assert!(parser.runs.is_empty());
 }
