@@ -95,7 +95,9 @@ struct type_value {
 /// and its canonical diagnostic spelling for generic structs parameterized by
 /// `const Kind: Type` (TYPE-18, GEN-13, FMT-5).
 /// A `str` or `duration` value argument is carried the same way: its
-/// identity is the value's key, its spelling the text FMT-5 gives.
+/// identity is the value's key, its spelling the text FMT-5 gives. A `str`'s key and
+/// text carry the compiler's Rust `Debug` escapes, not HGL's literal writer
+/// (#1667).
 template <std::size_t N, std::size_t M = N>
 struct type_tag {
     char identity[N]{};

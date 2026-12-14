@@ -1057,6 +1057,15 @@ TEST_CASE("nominal_struct_name distinguishes generic value arguments and builds 
     CHECK(hglrt::applied_struct_name<
               hglrt::value_arg<hglrt::type_tag{"list<declaration(1,0)<>,2>", "list<Descriptor, 2>"}>>(
               "test::Tagged") == "test::Tagged<list<Descriptor, 2>>");
+    // TYPE-18, FMT-5: a `duration` or `str` argument's tag shows its text, not its key.
+    CHECK(hglrt::applied_struct_name<hglrt::value_arg<hglrt::type_tag{"-250000us", "-250ms"}>>("test::Timed") ==
+          "test::Timed<-250ms>");
+    CHECK(hglrt::applied_struct_name<hglrt::value_arg<hglrt::type_tag{"\"x, y\"", "\"x, y\""}>,
+                                     hglrt::value_arg<hglrt::type_tag{"\"z\"", "\"z\""}>>("test::Two") ==
+          "test::Two<\"x, y\", \"z\">");
+    // One text for two values would make one type of two: the key tells them apart.
+    static_assert(hglrt::nominal_struct_name<"Timed", hglrt::value_arg<hglrt::type_tag{"300000000us", "5m"}>>.sv() !=
+                  hglrt::nominal_struct_name<"Timed", hglrt::value_arg<hglrt::type_tag{"360000000us", "5m"}>>.sv());
 }
 
 // The generated code sets the HGL file and line at each publication.

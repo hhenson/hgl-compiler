@@ -451,6 +451,11 @@ fn type_tag(value: &ConstantValue, queries: Option<&[ConstantValue]>) -> Option<
 /// structural tag a `Type` is: its identity, `ConstantValue::key`, which
 /// tells one value from another, and the text FMT-5 writes in a type's
 /// text, `Two<"x, y", "z">` and `Timed<5m>`.
+///
+/// For an ordinary value only: a temporal value of such a struct is still
+/// declined. A `str` is written with Rust's `Debug` escapes, as
+/// `ConstantValue::key` does, which differ from HGL's literal writer
+/// (U+0000 is `\0`; #1667).
 fn value_tag(value: &ConstantValue) -> Option<String> {
     let identity = value.key()?;
     let spelling = value.canonical_spelling()?;
