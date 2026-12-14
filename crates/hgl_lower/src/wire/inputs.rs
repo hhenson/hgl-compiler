@@ -8,8 +8,8 @@ use hgl_analyser::hir::{Expr, ExprKind, Raise};
 pub struct Reading {
     /// The parameter position in the node's declared signature.
     pub parameter: usize,
-    /// The read, including the connection it reads.
-    pub form: Expr,
+    /// The operations on the physical input in evaluation order.
+    pub reads: Vec<super::Read>,
 }
 
 /// The operand of a form specified to read in the consumer's node.

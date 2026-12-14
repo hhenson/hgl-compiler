@@ -532,24 +532,23 @@ impl Emitter<'_> {
         at: Location,
     ) -> Option<String> {
         let form = self.input_reader(local)?.clone();
-        let underlying = super::lifting::reader_operand(&form);
+        let underlying = &form.reads[0];
         let name = scope.local(local);
-        let value = self.temporal_read(&underlying.ty, &name, at);
-        let value = self.apply_reader_chain(&form, &value);
-        Some(match &form.ty {
+        let value = self.temporal_read(&underlying.input, &name, at);
+        let value = self.apply_reader_chain(&form.reads, &value);
+        Some(match &form.reads.last()?.ty {
             Type::Nullable(payload) if **payload == *ty => format!("(*({value}))"),
             _ => value,
         })
     }
 
     /// The contextual read written when the handler uses this parameter.
-    pub(super) fn input_reader(&self, local: usize) -> Option<&Expr> {
+    pub(super) fn input_reader(&self, local: usize) -> Option<&hgl_lower::wire::Reading> {
         self.temporal
             .as_ref()?
             .input_reads
             .iter()
             .find(|read| read.parameter == local)
-            .map(|read| &read.form)
     }
 
     /// The payload of an optional, using the raise recorded by the

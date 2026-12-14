@@ -85,3 +85,27 @@ fn chosen(flag: bool, n: i64) -> i64 {
     }
     assert!(messages.next().is_none(), "{errors}");
 }
+
+/// ERR-7, ERR-12: a graph reads the first nullable port inside the
+/// boundary. Its reader is named before the next child input (#1656).
+#[test]
+fn a_captured_reader_precedes_the_next_input() {
+    let directory = scratch("capture_read");
+    let source = write(
+        &directory,
+        "m.hgl",
+        "module m
+fn twice(n: i64, k: i64) -> i64 => n + k
+fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
+",
+    );
+    let out = directory.join("out");
+    let output = hgl(&["emit", &source, "--out", &argument(&out)]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let code = std::fs::read_to_string(out.join("modules/mod-m.cpp")).unwrap();
+    assert!(
+        code.contains(
+            "twice_hgl(wiring_, ::hgraph::wire<read_01_>(wiring_, input_00_), input_02_)"
+        )
+    );
+}

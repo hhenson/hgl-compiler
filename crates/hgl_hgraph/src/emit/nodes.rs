@@ -32,11 +32,11 @@ use hgl_lower::nodes::{Handler, Timer, is_input, is_out, required_inputs, subscr
 use super::Emitter;
 use super::forms::Family;
 use super::names;
-use super::readers::{Reading, watches_failure};
 use super::scheduling::{DROPPED_WAKES, DatedWakes, dated_wakes, drop_log};
 use super::statements::{Scope, statement_at};
 use super::values::INDENT;
 use crate::runtime;
+use hgl_lower::wire::{Reading, watches_failure};
 
 /// The name of every temporal function's struct, in a namespace of the
 /// function's own name (`Placed`): no member it has, `name`, `eval` or
@@ -487,9 +487,8 @@ impl Emitter<'_> {
         if let Some((_, reads)) = readers {
             context.input_reads = reads.to_vec();
             for read in reads {
-                physical.parameters[read.parameter].ty =
-                    super::lifting::reader_operand(&read.form).ty.clone();
-                if let Some(form) = watches_failure(&read.form) {
+                physical.parameters[read.parameter].ty = read.reads[0].input.clone();
+                if let Some(form) = watches_failure(&read.reads) {
                     watched.push((read.parameter, form));
                 }
             }
@@ -622,7 +621,7 @@ impl Emitter<'_> {
         let mut checks = String::new();
         for &(local, form) in &watched {
             let parameter = &physical.parameters[local];
-            let Some(schema) = self.temporal_schema(&parameter.ty, form.at) else {
+            let Some(schema) = self.temporal_schema(&parameter.ty, form.last().unwrap().at) else {
                 return;
             };
             let view = names::input_watch(local);

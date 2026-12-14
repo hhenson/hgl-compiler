@@ -174,8 +174,9 @@ a specialization of `std::hash`, written in the global namespace, names
 it as it is.
 
 **A lifted call** (FN-6) is a node of its own, a struct `lifted_00_` in
-the graph's struct (`lifting::lifted`): each argument the analyser
-records as a connection is an `hgraph::In` of its temporal form,
+the graph's struct. Lowering supplies the ordinary body, the input
+reads and the admission rules in `Wired::Lifted`. The printer
+(`lifting::lifted_step`) writes each connection as an `hgraph::In` of its temporal form,
 required valid, and each other one configuration, an `hgraph::Scalar<"p",
 T>`, given as `static_cast<T>(value)` where the graph is built. Its
 `eval` is the call of the function written by the value code's writer

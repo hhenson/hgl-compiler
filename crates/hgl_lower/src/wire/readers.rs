@@ -1,48 +1,26 @@
-//! Contextual reads of a connection at a temporal node's input
-//! (ERR-12 and ERR-15). The hgraph target writes a wiring variant for a
-//! node when a call gives it an input with a different physical
-//! schema. Its handlers and place types are those of the HGL node.
+//! Resolve node input variants for the graph before targets print them
+//! (ERR-12, ERR-15). Include reached instances and anonymous bodies.
 
-use hgl_lower::calls::runtime_arguments;
-use std::collections::BTreeMap;
-
-use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Raise, walk_statements};
+use super::reads::reader_chain;
+use super::{Reading, reader_inner, reader_operand};
+use crate::calls::runtime_arguments;
+use crate::instances::Instances;
+use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, walk_statements};
 use hgl_analyser::{Detail, Phase, Program, Type};
-use hgl_lower::instances::Instances;
-
-use super::lifting::{reader_inner, reader_operand};
-
-pub(super) use hgl_lower::wire::Reading;
-
-/// Locate the outermost required read whose publication can fail
-/// the consumer even if no handler reads it (ERR-12, ERR-15).
-pub(super) fn watches_failure(value: &Expr) -> Option<&Expr> {
-    match value.kind {
-        ExprKind::Raised {
-            raise: Raise::Reader,
-            ..
-        }
-        | ExprKind::NullRead {
-            raise: Raise::Reader,
-            ..
-        } => Some(value),
-        _ => reader_inner(value).and_then(watches_failure),
-    }
-}
+use std::collections::BTreeMap;
 
 type InstanceKey = (usize, usize, Option<String>);
 
 /// Physical input variants used by calls in the program, including
 /// those in resolved generic bodies (GEN-2).
 #[derive(Default)]
-pub(crate) struct Readers {
+pub struct Readers {
     variants: BTreeMap<InstanceKey, Vec<Vec<Reading>>>,
 }
 
 impl Readers {
-    /// Read the HIR only once to collect the variants whose wiring
-    /// declarations must be available across C++ translation units.
-    pub(crate) fn of(program: &Program, instances: &Instances) -> Self {
+    /// Collect the input variants a node needs across all modules.
+    pub fn of(program: &Program, instances: &Instances) -> Self {
         let mut readers = Self::default();
         let mut collect = |body: &Body| readers.collect(program, instances, body);
         for (module, unit) in program.modules.iter().enumerate() {
@@ -87,7 +65,7 @@ impl Readers {
     }
 
     /// The wiring variants this declaration or instance writes.
-    pub(super) fn declared(
+    pub fn declared(
         &self,
         module: usize,
         declaration: usize,
@@ -162,7 +140,7 @@ fn node_reads(
             }
             Some(Reading {
                 parameter,
-                form: argument.value.clone(),
+                reads: reader_chain(&argument.value),
             })
         })
         .collect();

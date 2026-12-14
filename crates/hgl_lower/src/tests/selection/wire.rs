@@ -266,3 +266,204 @@ fn a_call_names_its_lowered_specialization() {
         expected
     ));
 }
+
+const LIFTING: &str = r#"module m
+const fn scaled(a: i64, b: i64 = 2, c: i64 = 3) -> i64 => a * b + c
+fn lifted(n: i64, k: i64) -> i64 => scaled(b: k, a: n + 1)
+fn nested(n: i64, k: i64) -> i64 => capture(scaled, n + 1, k).value
+fn twice(n: i64, k: i64) -> i64 => n + k
+fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
+fn configured(n: i64, const k: i64) -> i64 {
+    let remainder = 10 % k
+    return n + remainder
+}
+fn guarded(n: i64, const k: i64) -> i64 => capture(configured, n, k).value
+fn direct(n: i64?) -> i64 => n
+fn consumer(n: i64) -> i64 { when { return n } }
+fn consume(n: i64?) -> i64 => consumer(n)
+fn require(n: i64?) -> i64 => scaled(n)
+const fn attempt(n: i64) -> result<i64, error> => ok(n)
+fn produce(n: i64) -> i64 => attempt(n)
+fn node(n: i64) -> result<i64, error> { when { return attempt(n) } }
+fn publish(n: i64) -> i64 => node(n)
+fn member(e: error) -> str => e.context.phase
+"#;
+
+fn steps(program: &hgl_analyser::Program, name: &str) -> Vec<Step> {
+    let at = At::new(program, name, 0);
+    wire::value(&at.site(false, true), returned(at.body))
+        .unwrap()
+        .steps
+}
+
+/// FN-6, FN-11, EXPR-2: the nested producer precedes the lifted helper.
+/// Its local inputs follow written order and omitted configuration comes last.
+#[test]
+fn lifting_binds_defaults_and_admits_in_evaluation_order() {
+    let program = program(&[("m.hgl", LIFTING)]);
+    let steps = steps(&program, "lifted");
+    let [Step::Wire(first), Step::Wire(second)] = steps.as_slice() else {
+        panic!("two lifted calls")
+    };
+    assert!(matches!(first.what, Wired::Lifted { .. }));
+    let Wired::Lifted { lifted } = &second.what else {
+        panic!("outer lift")
+    };
+    assert_eq!(
+        lifted
+            .body
+            .locals
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect::<Vec<_>>(),
+        ["b", "a", "c"]
+    );
+    assert!(matches!(
+        lifted.call.inputs[0].from,
+        Ok(Operand::Temp { name: Temp(0) })
+    ));
+    assert!(matches!(
+        lifted.admits[0].as_ref().unwrap().fallback,
+        Some(Operand::Default { parameter: 1, .. })
+    ));
+    assert!(lifted.admits[1].as_ref().unwrap().fallback.is_none());
+    assert!(lifted.admits[2].is_none());
+    assert!(matches!(
+        lifted.call.inputs[2].from,
+        Ok(Operand::Default { parameter: 2, .. })
+    ));
+}
+
+/// ERR-7: the argument's lift is outside the boundary. Its consumer
+/// takes the child graph's input, never the enclosing temporary.
+#[test]
+fn capture_has_a_separate_child_run() {
+    let program = program(&[("m.hgl", LIFTING)]);
+    let steps = steps(&program, "nested");
+    let [Step::Wire(_), Step::Wire(boundary), Step::Wire(field)] = steps.as_slice() else {
+        panic!("argument, capture, field")
+    };
+    let Wired::Capture { capture } = &boundary.what else {
+        panic!("capture")
+    };
+    assert!(matches!(
+        capture.inputs[0].from,
+        Ok(Operand::Temp { name: Temp(0) })
+    ));
+    let [
+        Step::Wire(Wire {
+            what: Wired::Lifted { lifted },
+            gives: Some(Output::Returned(_)),
+            ..
+        }),
+    ] = capture.child.steps.as_slice()
+    else {
+        panic!("lifted child")
+    };
+    assert!(matches!(
+        lifted.call.inputs[0].from,
+        Ok(Operand::Input { index: 0 })
+    ));
+    assert!(matches!(
+        field.what,
+        Wired::Captured {
+            capture: Operand::Temp { name: Temp(1) },
+            error: false
+        }
+    ));
+}
+
+/// ERR-7, FN-9: a captured graph can fail during composition.
+#[test]
+fn capture_records_work_done_inside_the_child() {
+    let program = program(&[("m.hgl", LIFTING)]);
+    let run = steps(&program, "guarded");
+    let Step::Wire(Wire {
+        what: Wired::Capture { capture },
+        ..
+    }) = &run[0]
+    else {
+        panic!("boundary")
+    };
+    assert_eq!(capture.child.captures.configured, [1]);
+    assert!(capture.child.built.fallible.is_some());
+}
+
+/// ERR-12, ERR-15: a read belongs to the producer, its consumer or a
+/// separate node. A graph inside ERR-7 reads on the child side.
+#[test]
+fn contextual_reads_are_placed_once() {
+    use crate::wire::ReadKind;
+    let program = program(&[("m.hgl", LIFTING)]);
+    for name in ["consume", "require"] {
+        let run = steps(&program, name);
+        let [Step::Wire(wire)] = run.as_slice() else {
+            panic!("{name} needs just a consumer")
+        };
+        let call = match &wire.what {
+            Wired::Call { call } if name == "consume" => {
+                assert!(call.variant.is_some());
+                call.as_ref()
+            }
+            Wired::Lifted { lifted } if name == "require" => &lifted.call,
+            _ => panic!("consumer"),
+        };
+        assert!(wire::watches_failure(&call.inputs[0].reads).is_some());
+        assert!(call.publishes.is_empty());
+    }
+    for name in ["produce", "publish"] {
+        let run = steps(&program, name);
+        let [Step::Wire(wire)] = run.as_slice() else {
+            panic!("{name} needs just a producer")
+        };
+        let call = match &wire.what {
+            Wired::Call { call } => call.as_ref(),
+            Wired::Lifted { lifted } => &lifted.call,
+            _ => panic!("producer"),
+        };
+        assert!(matches!(
+            call.publishes.as_slice(),
+            [wire::Read {
+                kind: ReadKind::Raised(_),
+                ..
+            }]
+        ));
+    }
+    let run = steps(&program, "bounded");
+    let Step::Wire(Wire {
+        what: Wired::Capture { capture },
+        ..
+    }) = &run[0]
+    else {
+        panic!("boundary")
+    };
+    assert!(matches!(
+        capture.child.steps.as_slice(),
+        [
+            Step::Wire(Wire {
+                what: Wired::Read {
+                    of: Operand::Input { index: 0 },
+                    ..
+                },
+                ..
+            }),
+            Step::Wire(Wire {
+                what: Wired::Call { .. },
+                ..
+            })
+        ]
+    ));
+    for (name, count) in [("direct", 1), ("member", 3)] {
+        let run = steps(&program, name);
+        let [
+            Step::Wire(Wire {
+                what: Wired::Read { reads, .. },
+                ..
+            }),
+        ] = run.as_slice()
+        else {
+            panic!("{name} needs a separate reader")
+        };
+        assert_eq!(reads.len(), count);
+    }
+}

@@ -22,6 +22,7 @@ mod wire;
 struct At<'p> {
     program: &'p Program,
     instances: Instances,
+    readers: crate::wire::readers::Readers,
     body: &'p Body,
     bound: Vec<usize>,
     is_connection: Box<dyn Fn(usize) -> bool>,
@@ -55,16 +56,18 @@ impl<'p> At<'p> {
                     || body.locals[local].category == ValueCategory::Connection
             })
             .collect();
+        let instances = crate::tests::typed(
+            program,
+            CallableLimits {
+                size: 128,
+                depth: 16,
+                growth: 16,
+            },
+        );
         Self {
             program,
-            instances: crate::tests::typed(
-                program,
-                CallableLimits {
-                    size: 128,
-                    depth: 16,
-                    growth: 16,
-                },
-            ),
+            readers: crate::wire::readers::Readers::of(program, &instances),
+            instances,
             body,
             bound,
             is_connection: Box::new(move |local| connections[local]),
@@ -79,7 +82,7 @@ impl<'p> At<'p> {
             locals: &self.body.locals,
             bound: &self.bound,
             is_connection: &self.is_connection,
-            reads: &|_| &[],
+            readers: &self.readers,
             unrolled,
             result: self.result.as_ref().filter(|_| result),
         }

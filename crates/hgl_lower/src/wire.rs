@@ -4,7 +4,15 @@
 
 mod anonymous;
 mod calls;
+mod capture;
 mod inputs;
+mod lifting;
+pub mod readers;
+mod reads;
+
+pub use capture::{Capture, CaptureInput};
+pub use lifting::{Admits, Lifted, lifted};
+pub use reads::{Read, ReadKind, null_test, watches_failure};
 
 pub use anonymous::{anonymous_arguments, anonymous_signature};
 pub use inputs::{Reading, reader_inner, reader_operand, widened_from};
@@ -69,8 +77,6 @@ pub enum Operand {
     Hir {
         /// Its analysed form.
         value: Box<Expr>,
-        /// ERR-12: a refined local still names its port where no projection is needed.
-        local: Option<LocalId>,
     },
 }
 
@@ -95,6 +101,36 @@ pub struct Wire {
 /// The operation of a wire, independent of a target.
 #[derive(Debug, Clone)]
 pub enum Wired {
+    /// A value helper over temporal inputs (FN-6, FN-11).
+    #[non_exhaustive]
+    Lifted {
+        /// The call, admission policy and ordinary evaluation body.
+        lifted: Box<Lifted>,
+    },
+    /// A read with its own node (ERR-4, ERR-12, ERR-15).
+    #[non_exhaustive]
+    Read {
+        /// The physical connection.
+        of: Operand,
+        /// Operations on its payload, in order.
+        reads: Vec<Read>,
+        /// OPS-2: the other connection for a nullable comparison.
+        other: Option<Operand>,
+    },
+    /// A temporal error boundary (ERR-7).
+    #[non_exhaustive]
+    Capture {
+        /// Inputs and the graph inside the boundary.
+        capture: Box<Capture>,
+    },
+    /// One of the boundary's two connections (ERR-7).
+    #[non_exhaustive]
+    Captured {
+        /// The error boundary.
+        capture: Operand,
+        /// True for the error connection, false for the value.
+        error: bool,
+    },
     /// Bind, rebind or return an existing connection.
     #[non_exhaustive]
     Alias {
@@ -141,8 +177,10 @@ pub struct Call {
     pub instance: Option<usize>,
     /// Runtime inputs in parameter order.
     pub inputs: Vec<Input>,
-    /// Consumer reads in written order until the reader family moves (ERR-12, ERR-15).
-    pub reads: Vec<Reading>,
+    /// ERR-12, ERR-15: the variant of a node with contextual input reads.
+    pub variant: Option<usize>,
+    /// ERR-15: reads the producer performs before publication.
+    pub publishes: Vec<Read>,
 }
 
 impl Call {
@@ -165,6 +203,8 @@ pub struct Input {
     /// The connection or ordinary value taken, or its refusal. The target
     /// visits this result in written order only if it can wire the callee.
     pub from: Result<Operand, Unwritten>,
+    /// ERR-12, ERR-15: reads the consumer makes of this physical input.
+    pub reads: Vec<Read>,
     /// Source position, absent for defaults (EXPR-2).
     pub written: Option<usize>,
     /// The ordinary type to hold for a const parameter (EXPR-2).
@@ -198,7 +238,7 @@ pub struct Unwritten {
     pub at: Location,
     /// The catalogued form.
     pub reason: &'static Reason,
-    /// The parameter of an incomplete call (UNIT-8).
+    /// The missing parameter (UNIT-8) or a guarded operator (OPS-5).
     pub parameter: Option<String>,
     /// A specialization whose limit the target can report (FN-17).
     pub instance: Option<Box<(Callee, Vec<Argument>)>>,
@@ -372,7 +412,6 @@ pub fn mapping<'a>(program: &Program, value: &'a Expr) -> Option<Mapping<'a>> {
 
 fn hir(expr: &Expr) -> Operand {
     Operand::Hir {
-        local: None,
         value: Box::new(expr.clone()),
     }
 }
@@ -439,17 +478,50 @@ impl<'a, 'p> Builder<'a, 'p> {
     }
 
     fn port(&mut self, expr: &Expr) -> Result<Operand, Unwritten> {
+        // EXPR-2: a refused operand can remain beside successful siblings.
+        // Discard its partial producers and bindings along with its result.
+        let start = self.steps.len();
+        let bound = self.bound.len();
+        let result = self.lower_port(expr);
+        if result.is_err() {
+            self.steps.truncate(start);
+            if self.bound.len() > bound {
+                self.bound.to_mut().truncate(bound);
+            }
+        }
+        result
+    }
+
+    fn lower_port(&mut self, expr: &Expr) -> Result<Operand, Unwritten> {
         let site = self.site;
         match &expr.kind {
             ExprKind::Local(local) if (site.is_connection)(*local) => {
-                // ERR-12: a refined nullable read still belongs to the reader family.
-                if matches!(&site.locals[*local].ty, Type::Nullable(inner) if **inner == expr.ty) {
-                    return Ok(Operand::Hir {
-                        value: Box::new(expr.clone()),
-                        local: Some(*local),
-                    });
+                // ERR-12: a refined local still holds its declared connection.
+                let declared = &site.locals[*local].ty;
+                if matches!(declared, Type::Nullable(inner) if **inner == expr.ty) {
+                    return Ok(self.refined(expr, *local, declared));
                 }
                 Ok(Operand::Local { local: *local })
+            }
+            ExprKind::Call { .. } if expr.is_lifted() => {
+                self.lift(expr, &[], &[], Some(&expr.ty), None)
+            }
+            ExprKind::Capture(call) => self.capture(expr, call),
+            ExprKind::Captured { capture, error } => {
+                let capture = match capture.kind {
+                    ExprKind::Local(id) if (site.is_connection)(id) => Operand::Local { local: id },
+                    ExprKind::Capture(_) => self.port(capture)?,
+                    _ => return Err(Unwritten::new(capture.at, &reasons::CAPTURE_READ)),
+                };
+                Ok(self.push(
+                    expr.at,
+                    Wired::Captured {
+                        capture,
+                        error: *error,
+                    },
+                    &expr.ty,
+                    false,
+                ))
             }
             ExprKind::Block {
                 statements,
@@ -463,6 +535,9 @@ impl<'a, 'p> Builder<'a, 'p> {
                 self.call(expr, Held::default())
             }
             _ => {
+                if let Some(read) = self.read(expr) {
+                    return read;
+                }
                 let name = self.next();
                 if let Some(selection) = selection::named_value(site, &self.bound, expr, name) {
                     self.steps.push(Step::Selection(
