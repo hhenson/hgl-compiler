@@ -18,15 +18,16 @@ fn workspace_crates_fit_within_limit() -> Result<()> {
         .join("crates");
     let report = scan(&crates, WORKSPACE_LIMITS)?;
     assert!(report.checked > 0);
-    assert!(
-        report.violations.is_empty(),
-        "unexpected violations: {:?}",
-        report.violations
-    );
-    // Each limit holds itself down: a change that shortens the longest file lowers it.
-    let loose = report.loose_limits(WORKSPACE_LIMITS);
-    assert!(loose.is_empty(), "{}", loose.join("; "));
-    assert!(check(&crates, WORKSPACE_LIMITS)?);
+    // One scan reports every failure: a file over its limit, and a limit that sits too
+    // far above its worst file (each holds itself down: a change that shortens the
+    // longest file lowers it).
+    let mut failures: Vec<String> = report
+        .violations
+        .iter()
+        .map(|violation| format!("{violation:?}"))
+        .collect();
+    failures.extend(report.loose_limits(WORKSPACE_LIMITS));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
 }
 
@@ -66,8 +67,8 @@ fn test_files_have_their_own_limit() -> Result<()> {
     fs::write(root.join("pkg/tests/long.rs"), "line\n".repeat(8))?;
     fs::write(root.join("pkg/tests/nested/deep.rs"), "line\n".repeat(9))?;
     // A file named `tests.rs` is source: only a directory makes a file a test file.
-    fs::write(root.join("pkg/src/emit/tests.rs"), "line\n".repeat(4))?;
-    fs::write(root.join("pkg/src/lib.rs"), "line\n".repeat(5))?;
+    fs::write(root.join("pkg/src/emit/tests.rs"), "line\n".repeat(5))?;
+    fs::write(root.join("pkg/src/lib.rs"), "line\n".repeat(4))?;
 
     let report = scan(root, Limits { source: 4, test: 8 })?;
     assert_eq!((report.max_source, report.max_test), (5, 9));
@@ -80,12 +81,54 @@ fn test_files_have_their_own_limit() -> Result<()> {
                 lines: 9,
             },
             Violation {
-                path: PathBuf::from("pkg/src/lib.rs"),
+                path: PathBuf::from("pkg/src/emit/tests.rs"),
                 kind: Kind::Source,
                 lines: 5,
             },
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn a_scan_root_inside_a_tests_directory_still_classifies_its_files_as_tests() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path().join("crates/hgl_cli/tests");
+    fs::create_dir_all(&root)?;
+    fs::write(root.join("hgraph.rs"), "line\n".repeat(8))?;
+
+    let report = scan(
+        &root,
+        Limits {
+            source: 100,
+            test: 5,
+        },
+    )?;
+    assert_eq!(
+        report.violations,
+        vec![Violation {
+            path: PathBuf::from("hgraph.rs"),
+            kind: Kind::Test,
+            lines: 8,
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_subtree_scan_enforces_only_its_caps() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    fs::create_dir_all(root.join("src"))?;
+    fs::write(root.join("src/lib.rs"), "line\n".repeat(3))?;
+    // Caps far above the longest file (and no test files at all) are not stale here.
+    assert!(check(
+        root,
+        Limits {
+            source: 1000,
+            test: 1000
+        }
+    )?);
     Ok(())
 }
 
@@ -112,8 +155,6 @@ fn limit_over_the_slack_above_the_worst_file_is_loose() -> Result<()> {
     };
     let messages = scan(root, loose)?.loose_limits(loose);
     assert_eq!(messages.len(), 2);
-    assert!(!check(root, loose)?);
-    assert!(check(root, tight)?);
     assert!(
         messages[0].contains("set MAX_SOURCE_LINES to 200"),
         "{messages:?}"

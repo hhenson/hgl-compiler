@@ -17,7 +17,9 @@ pub(crate) const MAX_SOURCE_LINES: usize = 7330;
 pub(crate) const MAX_TEST_LINES: usize = 7820;
 
 /// How far a limit may sit above the longest file it measures before the workspace
-/// test asks for it to be lowered.
+/// test asks for it to be lowered. Only the workspace test applies it: a scan of a
+/// subtree or with custom caps enforces its caps and nothing more.
+#[cfg(test)]
 pub(crate) const SLACK_LINES: usize = 100;
 
 /// Which of the two limits a file is measured against.
@@ -39,6 +41,7 @@ impl Kind {
     }
 
     /// The constant that holds this kind's limit, named in messages.
+    #[cfg(test)]
     fn constant(self) -> &'static str {
         match self {
             Kind::Source => "MAX_SOURCE_LINES",
@@ -85,6 +88,7 @@ pub(crate) struct ScanReport {
 
 impl ScanReport {
     /// The longest file seen of `kind`.
+    #[cfg(test)]
     pub(crate) fn max_seen(&self, kind: Kind) -> usize {
         match kind {
             Kind::Source => self.max_source,
@@ -92,6 +96,7 @@ impl ScanReport {
         }
     }
 
+    #[cfg(test)]
     /// One message per limit set more than [`SLACK_LINES`] above the longest file it
     /// measures, each naming the number to write. Empty when every limit is tight.
     pub(crate) fn loose_limits(&self, limits: Limits) -> Vec<String> {
@@ -114,12 +119,22 @@ impl ScanReport {
     }
 }
 
-/// Classify a path relative to the scan root: a file under any `tests` directory is a
-/// test file, and the file's own name does not count (so `emit/tests.rs` is source).
-fn kind_of(relative: &Path) -> Kind {
-    let directories = relative.parent().unwrap_or(Path::new(""));
-    if directories
-        .components()
+/// Classify a file as source or test by its workspace path: a file under any `tests`
+/// directory is a test file, and the file's own name does not count (so `emit/tests.rs`
+/// is source). The path is the part of `root` below `crates` (or `root`'s last
+/// component when it has no `crates` part) followed by `relative`, so scanning
+/// `crates/hgl_cli/tests` alone still sees the `tests` directory.
+fn kind_of(root: &Path, relative: &Path) -> Kind {
+    let root: Vec<_> = root.components().collect();
+    let below = match root.iter().rposition(|part| part.as_os_str() == "crates") {
+        Some(crates) => &root[crates + 1..],
+        None => &root[root.len().saturating_sub(1)..],
+    };
+    let inside = relative.parent().unwrap_or(Path::new("")).components();
+    if below
+        .iter()
+        .copied()
+        .chain(inside)
         .any(|part| part.as_os_str() == "tests")
     {
         Kind::Test
@@ -134,6 +149,8 @@ pub(crate) fn scan(root: &Path, limits: Limits) -> Result<ScanReport> {
     if !root.is_dir() {
         return Err(format!("file-length root is not a directory: {}", root.display()).into());
     }
+    // Resolve `.` and `..` so the root's own directory names are known.
+    let named_root = root.canonicalize()?;
 
     let mut checked = 0usize;
     let mut max_source = 0usize;
@@ -152,7 +169,7 @@ pub(crate) fn scan(root: &Path, limits: Limits) -> Result<ScanReport> {
         let contents = fs::read_to_string(path)?;
         let lines = contents.lines().count();
         let relative = path.strip_prefix(root).unwrap_or(path).to_path_buf();
-        let kind = kind_of(&relative);
+        let kind = kind_of(&named_root, &relative);
         checked += 1;
         match kind {
             Kind::Source => max_source = max_source.max(lines),
@@ -180,12 +197,10 @@ pub(crate) fn scan(root: &Path, limits: Limits) -> Result<ScanReport> {
     })
 }
 
-/// Check every `.rs` file under `root` against `limits`, and that no limit sits more
-/// than [`SLACK_LINES`] above the longest file it measures. Report what fails.
+/// Check every `.rs` file under `root` against `limits` and report what exceeds them.
 pub(crate) fn check(root: &Path, limits: Limits) -> Result<bool> {
     let report = scan(root, limits)?;
-    let loose = report.loose_limits(limits);
-    if report.violations.is_empty() && loose.is_empty() {
+    if report.violations.is_empty() {
         println!(
             "checked {} Rust files under {} (longest source {}, limit {}; longest test {}, limit {})",
             report.checked,
@@ -206,9 +221,6 @@ pub(crate) fn check(root: &Path, limits: Limits) -> Result<bool> {
             violation.kind.name(),
             limits.of(violation.kind)
         );
-    }
-    for message in &loose {
-        eprintln!("{message}");
     }
     Ok(false)
 }
