@@ -4,13 +4,10 @@
 //! loop over the struct's fields.
 
 use crate::values::SourceUse;
-use hgl_diagnostics::Location;
 
 use crate::FIELD_TYPES;
-use crate::declared::{substitute_with_packs, weight};
 use crate::program::Program;
-use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Type};
-use crate::values::inference::fixed;
+use crate::types::{Detail, NamedKind, Type};
 
 /// The view name and the type's name in a `field_types(S)` form, the
 /// iterable of an `each` or an `any`.
@@ -44,65 +41,9 @@ pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Opt
             else {
                 return None;
             };
-            // A type pack takes the arguments its neighbours leave, in
-            // order (GEN-10): `Packed<i64, bool>` gives `Ts` both.
-            let generics = &read.generics;
-            let Some(pack) = generics
-                .iter()
-                .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-            else {
-                let map: Vec<(Location, &Argument)> = fixed(generics).zip(arguments).collect();
-                return Some(Some(
-                    read.members
-                        .iter()
-                        .map(|member| program.specialize_type(&member.ty, &map))
-                        .collect(),
-                ));
-            };
-            let after = generics.len() - pack - 1;
-            let taken = arguments.len().checked_sub(pack + after)?;
-            let types: Vec<Type> = arguments[pack..pack + taken]
-                .iter()
-                .map(|argument| match argument {
-                    Argument::Type(ty) => Some(ty.clone()),
-                    Argument::Constant(_) | Argument::NoResult => None,
-                })
-                .collect::<Option<_>>()?;
-            let map: Vec<(Location, &Argument)> = generics[..pack]
-                .iter()
-                .map(|generic| generic.at)
-                .zip(&arguments[..pack])
-                .chain(
-                    generics[pack + 1..]
-                        .iter()
-                        .map(|generic| generic.at)
-                        .zip(&arguments[pack + taken..]),
-                )
-                .collect();
-            let at = generics[pack].at;
-            let heaviest = types.iter().map(weight).max().unwrap_or(1);
-            // `Ts[key]` (GEN-17): the member at the key the struct's
-            // arguments give, as a read of the field finds it.
-            let indexed = |parameter: Location, _: &str, key: &Constant| match key.value {
-                ConstantValue::Int(position) if parameter == at => usize::try_from(position)
-                    .ok()
-                    .and_then(|position| types.get(position).cloned()),
-                _ => None,
-            };
-            Some(Some(
-                read.members
-                    .iter()
-                    .map(|member| {
-                        program.resolve_instance_type(substitute_with_packs(
-                            &member.ty,
-                            &map,
-                            &indexed,
-                            &|parameter| (parameter == at).then(|| types.clone()),
-                            heaviest,
-                        ))
-                    })
-                    .collect(),
-            ))
+            // A type pack takes the arguments its neighbours leave
+            // (GEN-10): `Packed<i64, bool>` gives `Ts` both.
+            Some(Some(program.specialized_members(read, arguments)?))
         }
         _ => Some(None),
     }
