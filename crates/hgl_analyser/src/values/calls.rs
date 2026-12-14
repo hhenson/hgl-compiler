@@ -1747,7 +1747,15 @@ impl<'a> Typer<'a> {
         // FN-8d, EXPR-2: a generic value rejected in the braces of a call
         // with a pack declared for its callback, a `without` exclusion
         // given twice among them, leaves the pack's keys unknown (ERR-9).
-        let rejected_generics = braces_only && self.results.diagnostics.len() != reported;
+        // A constant of the wrong type is read as unknown without a report
+        // here; `generic_values` reports it, below or at the early return.
+        let mistyped = values.iter().any(|(index, node)| {
+            matches!(&found[*index], Some(Argument::Constant(constant))
+                if matches!(constant.value, ConstantValue::Unknown))
+                && !program.is_field_name_argument(node.owner, node.used)
+        });
+        let rejected_generics =
+            braces_only && (self.results.diagnostics.len() != reported || mistyped);
 
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
@@ -1817,6 +1825,10 @@ impl<'a> Typer<'a> {
         // the call alone. Without the pack's keys the callee's body
         // would report what follows from that rejection (#1628).
         if computed || rejected_dependent || rejected_generics {
+            // ERR-9: the mismatch of a braced value is the one report.
+            if rejected_generics && !computed {
+                self.generic_values(name, callee, generics, (&values, &[]), &mut found);
+            }
             return (unread_call_kind(arguments), Type::Unknown);
         }
         let mut type_packs = vec![None; generics.len()];

@@ -334,3 +334,25 @@ fn a_duplicated_exclusion_reports_only_at_the_call() {
         checked.report
     );
 }
+
+/// FN-8d with GEN-8, EXPR-5: an exclusion of the wrong type is reported
+/// once, as the mismatch it is; the pack's keys are then not known, so no
+/// missing argument or body error follows (ERR-9, #1628).
+#[test]
+fn a_mistyped_exclusion_reports_only_the_mismatch() {
+    let checked = module(concat!(
+        "const fn blast(face: str, depth: i64 = 1) -> i64 => depth\n",
+        "const fn depth_of<R, ...Ps, ...As, const hold: str>(\n",
+        "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
+        ") -> i64 => args[\"depth\"]\n",
+        "const fn mistyped() -> i64 {\n",
+        "    return depth_of{hold: 1}(blast, depth: 9)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:27 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+}

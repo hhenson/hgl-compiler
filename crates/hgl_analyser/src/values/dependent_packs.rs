@@ -563,7 +563,7 @@ impl Typer<'_> {
                 },
             );
             let mut reflected = reflect(&template, &callback);
-            if let Some((slot, _)) = for_this {
+            if let Some((slot, declaration)) = for_this {
                 match bind(program, &template, &callback, &arguments, &excluded) {
                     Ok(bound) => {
                         reflected = bound.reflected;
@@ -581,6 +581,10 @@ impl Typer<'_> {
                         specialize_named_pack(&mut callback, own_named);
                     }
                     Err(Fault::Deferred) => {}
+                    // FN-8d, ERR-9: an exclusion that read as unknown, a
+                    // constant of the wrong type, leaves the keys unknown.
+                    // The call reports that mismatch, not what follows.
+                    Err(_) if unknown_exclusion(declaration, map) => {}
                     Err(fault) => {
                         rejected = true;
                         let sites: Vec<_> = supplied
@@ -910,6 +914,21 @@ pub(super) fn pack_exclusions<'a>(
         })
         .flat_map(exclusion_names)
         .collect()
+}
+
+/// True when a constant of a pack's `without` clause read as unknown, as
+/// one of the wrong type does (FN-8d).
+fn unknown_exclusion(
+    dependent: &crate::program::DependentPack,
+    map: &[(Location, &GenericArgument)],
+) -> bool {
+    dependent.without.iter().any(|at| {
+        map.iter().any(|(declared, argument)| {
+            declared == at
+                && matches!(argument, GenericArgument::Constant(constant)
+                    if matches!(constant.value, ConstantValue::Unknown))
+        })
+    })
 }
 
 /// The names supplied by one constant in a `without` clause (FN-8).
