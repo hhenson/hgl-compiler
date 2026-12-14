@@ -708,7 +708,7 @@ impl<'a> Typer<'a> {
                 if let Some(note) = self.cycle_note() {
                     report = report.with_rule("GEN-3, GEN-16").with_note(note);
                 }
-                self.results.diagnostics.emit(report);
+                self.reject(report, callee, generics, &[]);
             }
             // GEN-7: a generic body "is judged once, where it is declared,
             // by what its `requires` states, and never again for the
@@ -727,10 +727,14 @@ impl<'a> Typer<'a> {
             {
                 self.report_past_requiring(past_requiring, at);
             }
-            None if unvalued && !passes_on(generics, &own) => self
-                .results
-                .diagnostics
-                .emit(untold(program, callee, at, &condition)),
+            None if unvalued && !passes_on(generics, &own) => {
+                self.reject(
+                    untold(program, callee, at, &condition),
+                    callee,
+                    generics,
+                    &[],
+                );
+            }
             _ => {}
         }
         true
@@ -811,8 +815,34 @@ impl<'a> Typer<'a> {
                 "this compiler cannot judge the condition for these type packs",
             ),
         };
-        self.results.diagnostics.emit(report);
+        self.reject(report, callee, generics, type_packs);
         true
+    }
+
+    /// Reports `report`, which rejects the call or application of
+    /// `callee` given `generics` and `type_packs` (GEN-3), and records the
+    /// rejection: the instance walks leave the call out by this decision,
+    /// made with every fact the call gave, its static functions' laws
+    /// among them (GEN-18), and do not judge it again (ERR-9).
+    fn reject(
+        &mut self,
+        report: Diagnostic,
+        callee: (usize, usize),
+        generics: &[Argument],
+        type_packs: &[hir::TypePackArgument],
+    ) {
+        let rejected = crate::program::RejectedInstance {
+            at: report.primary,
+            callee,
+            generics: generics.to_vec(),
+            type_packs: pack_types(type_packs),
+        };
+        let mut recorded = self.env.program.rejected_instances.borrow_mut();
+        if !recorded.contains(&rejected) {
+            recorded.push(rejected);
+        }
+        drop(recorded);
+        self.results.diagnostics.emit(report);
     }
 
     /// GEN-10, ERR-9: an existential known to be false rejects the call
@@ -858,9 +888,8 @@ impl<'a> Typer<'a> {
             return false;
         }
         if !unmet_reported(self.results.diagnostics, at) {
-            self.results
-                .diagnostics
-                .emit(unmet(self.env.program, callee, at, &condition));
+            let report = unmet(self.env.program, callee, at, &condition);
+            self.reject(report, callee, &generics, type_packs);
         }
         true
     }
@@ -2094,17 +2123,17 @@ impl<'a> Typer<'a> {
             return true;
         }
         if held == Some(false) {
-            self.results
-                .diagnostics
-                .emit(unmet(self.env.program, callee, at, &condition));
+            let report = unmet(self.env.program, callee, at, &condition);
+            self.reject(report, callee, generics, packs);
         } else if held.is_none() {
-            self.results.diagnostics.emit(untold_with_reason(
+            let report = untold_with_reason(
                 self.env.program,
                 callee,
                 at,
                 &condition,
                 "the function's declared law is not known for this call",
-            ));
+            );
+            self.reject(report, callee, generics, packs);
         }
         true
     }
@@ -3446,7 +3475,6 @@ pub(super) fn instances_hold(
                     program,
                     (made.callee, made.at),
                     (&made.generics, &made.type_packs),
-                    made.test_candidates,
                     diagnostics,
                 )
         })
@@ -4571,49 +4599,43 @@ fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
     })
 }
 
-/// True where the call or struct application of `callee` at `at` was
-/// rejected because its `requires` does not hold with `generics` and
-/// `type_packs` (GEN-3). A rejected one makes no instance, so no body is
-/// read for it: a report from that body would cascade (ERR-9).
+/// True where the typer rejected the call or struct application of
+/// `callee` at `at`, given `generics` and `type_packs`, because its
+/// `requires` does not hold (GEN-3). A rejected one makes no instance, so
+/// no body is read for it: a report from that body would cascade (ERR-9).
 ///
+/// The decision is the one the typer recorded
+/// ([`Program::rejected_instances`]), made with every fact the call gave.
 /// Several applications written in one annotation share one location,
-/// `tuple<OnlyInt<str>, Holder<T>>`, so a report there does not say which
-/// was rejected. Each is judged again by its own arguments, with nothing
-/// reported; only where a `requires.unmet` is reported at `at` already.
+/// `tuple<OnlyInt<str>, Holder<T>>`: each is told by its own callee and
+/// arguments, so only the one rejected is left out.
 pub(super) fn rejected_instance(
     program: &Program,
     (callee, at): ((usize, usize), Location),
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-    test_candidates: Option<crate::TestCandidateScope>,
     diagnostics: &Diagnostics,
 ) -> bool {
-    if !unmet_reported(diagnostics, at) || required(program, callee).is_none() {
+    if !unmet_reported(diagnostics, at) {
         return false;
     }
-    let unit = &program.modules[callee.0];
-    let (written, arguments) = super::tables(unit);
-    let sink = RefCell::new(Vec::new());
-    let found = super::Tables {
-        annotations: &written,
-        applications: &arguments,
-        selecting: &sink,
-    };
-    let empty = Signature {
-        generics: Vec::new(),
-        parameters: Vec::new(),
-        result: None,
-        reference: false,
-    };
-    // TST-1: the requirement sees the making call's test candidates.
-    let env = super::Env::new(program, unit, &unit.declarations[callee.1], &empty, found)
-        .with_test_candidates(test_candidates);
-    // The judgement is reported already: this reading reports nothing.
-    let mut unreported = Diagnostics::new();
-    let mut typer = Typer::from_env(env, found.selecting, &mut unreported);
-    matches!(
-        typer.requires_told_with_packs(callee, generics, type_packs, None),
-        Some((_, Some(false), _))
-    )
+    let type_packs = pack_types(type_packs);
+    program.rejected_instances.borrow().iter().any(|rejected| {
+        rejected.at.file == at.file
+            && rejected.at.span.start == at.span.start
+            && rejected.callee == callee
+            && rejected.generics == generics
+            && rejected.type_packs == type_packs
+    })
+}
+
+/// The types of each pack in `type_packs`, by the pack's generic
+/// position: what tells two calls' packs apart for
+/// [`rejected_instance`].
+fn pack_types(type_packs: &[hir::TypePackArgument]) -> Vec<(usize, Vec<Type>)> {
+    type_packs
+        .iter()
+        .map(|pack| (pack.parameter, pack.types.clone()))
+        .collect()
 }
 
 /// The output an arrowless requirement asks of a fixed-result

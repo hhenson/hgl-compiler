@@ -3751,6 +3751,29 @@ fn an_unmet_application_leaves_its_neighbour_checked() {
     );
 }
 
+/// GEN-3, GEN-18, ERR-9: a call rejected by the law its static function
+/// argument does not declare makes no instance. The rejection is the one
+/// made with the function given, so `delta<Type>?` in the body is not read
+/// for it (#1688).
+#[test]
+fn a_call_rejected_by_a_function_law_reads_no_instance() {
+    let checked = module(concat!(
+        "const fn ordinary(a: i64, b: i64) -> i64 => a + b\n",
+        "const fn gate<T>(f: const fn(i64, i64) -> i64) -> i64\n",
+        "    requires associative(f) {\n",
+        "    let d: delta<T>? = null\n",
+        "    return 1\n",
+        "}\n",
+        "const fn bad() -> i64 => gate<Type>(ordinary)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:26 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report,
+    );
+}
+
 /// GEN-3, ERR-9: a call of a pack-forwarding body rejected by its own
 /// `requires` makes no forwarding instance, so the branch it would select
 /// is not read for it (#1688).

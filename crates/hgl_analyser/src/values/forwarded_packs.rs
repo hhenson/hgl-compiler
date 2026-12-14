@@ -1716,7 +1716,6 @@ pub(super) fn check_instances(
             program,
             (initial.declaration, at),
             (&initial.generics, &initial.type_packs),
-            initial.test_candidates,
             diagnostics,
         ) {
             continue;
