@@ -683,8 +683,12 @@ impl<'a> Typer<'a> {
         };
         // A construction that writes its generic arguments,
         // `Sized<str>(value: "x")`, writes a type, of which the same
-        // has been reported ([`applications`]).
+        // has been reported ([`applications`]). A second application
+        // written at the same place is rejected all the same (GEN-3).
         if unmet_reported(self.results.diagnostics, at) {
+            if held == Some(false) {
+                self.record_rejected(at, callee, generics, &[]);
+            }
             return true;
         }
         // GEN-16: a cycle found under the test of this `requires` is
@@ -777,7 +781,11 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(at, &fault);
             return true;
         }
+        // A repeat is not reported, but is rejected all the same (GEN-3).
         if unmet_reported(self.results.diagnostics, at) {
+            if held == Some(false) {
+                self.record_rejected(at, callee, generics, type_packs);
+            }
             return true;
         }
         // GEN-16: a cycle found under the test of this `requires` is
@@ -831,8 +839,24 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         type_packs: &[hir::TypePackArgument],
     ) {
+        self.record_rejected(report.primary, callee, generics, type_packs);
+        self.results.diagnostics.emit(report);
+    }
+
+    /// Records that the call or application of `callee` at `at`, given
+    /// `generics` and `type_packs`, is rejected (GEN-3), whether or not
+    /// it is reported: a second application written at a location where
+    /// a `requires.unmet` is reported already is rejected too, though its
+    /// report is left out as a repeat (ERR-9).
+    fn record_rejected(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        generics: &[Argument],
+        type_packs: &[hir::TypePackArgument],
+    ) {
         let rejected = crate::program::RejectedInstance {
-            at: report.primary,
+            at,
             callee,
             generics: generics.to_vec(),
             type_packs: pack_types(type_packs),
@@ -841,8 +865,6 @@ impl<'a> Typer<'a> {
         if !recorded.contains(&rejected) {
             recorded.push(rejected);
         }
-        drop(recorded);
-        self.results.diagnostics.emit(report);
     }
 
     /// GEN-10, ERR-9: an existential known to be false rejects the call
@@ -887,7 +909,10 @@ impl<'a> Typer<'a> {
         if self.solver.cycles() > cycles_before {
             return false;
         }
-        if !unmet_reported(self.results.diagnostics, at) {
+        if unmet_reported(self.results.diagnostics, at) {
+            // A repeat is not reported, but is rejected all the same.
+            self.record_rejected(at, callee, &generics, type_packs);
+        } else {
             let report = unmet(self.env.program, callee, at, &condition);
             self.reject(report, callee, &generics, type_packs);
         }
@@ -2114,7 +2139,11 @@ impl<'a> Typer<'a> {
         else {
             return true;
         };
+        // A repeat is not reported, but is rejected all the same (GEN-3).
         if unmet_reported(self.results.diagnostics, at) {
+            if held == Some(false) {
+                self.record_rejected(at, callee, generics, packs);
+            }
             return true;
         }
         // GEN-16: a cycle found under the test of this `requires` is

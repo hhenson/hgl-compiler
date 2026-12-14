@@ -3751,6 +3751,24 @@ fn an_unmet_application_leaves_its_neighbour_checked() {
     );
 }
 
+/// GEN-3, ERR-9: two rejected applications written in one annotation
+/// share its location. The second's report is left out as a repeat, but
+/// it is rejected all the same and makes no instance: `delta<Type>?` is
+/// not read for `Gate<Type>` (#1688).
+#[test]
+fn two_rejected_applications_in_one_annotation_make_no_instance() {
+    let checked = module(concat!(
+        "struct Gate<T> requires T != i64 && T != Type { value: delta<T>? }\n",
+        "const fn check(value: tuple<Gate<i64>, Gate<Type>>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:23 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report,
+    );
+}
+
 /// GEN-3, GEN-18, ERR-9: a call rejected by the law its static function
 /// argument does not declare makes no instance. The rejection is the one
 /// made with the function given, so `delta<Type>?` in the body is not read
