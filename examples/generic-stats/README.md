@@ -304,6 +304,20 @@ test changed_fields_compares_each_field_by_name {
 }
 ```
 
+`reading_change` compares the latest reading with one chosen by a
+compile-time position. Its requirement states that the position is an
+`i64`, which satisfies the membership required by `reading_at`
+([GEN-7][generics], [GEN-13][generics]).
+
+```hgl
+const fn reading_at<const Position: i64>(values: list<f64, 2>) -> f64
+    requires type(Position) in {i64} => values[Position]
+
+/** Measure the change from a chosen reading to the latest one. */
+const fn reading_change<Position>(values: list<f64, 2>) -> f64
+    requires type(Position) == i64 => values[1] - reading_at<Position>(values)
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -316,8 +330,9 @@ passed   executable  examples.generic_stats::summary_runs_for_money
 passed   executable  examples.generic_stats::mean_of_fixed_size_lists
 passed   executable  examples.generic_stats::batch_totals_accept_missing_readings
 passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
+passed   executable  examples.generic_stats::movement_from_the_first_reading
 rejection cases: 0 passed, 0 failed
-executable cases: 6 passed, 0 failed, 0 not run
+executable cases: 7 passed, 0 failed, 0 not run
 ```
 
 An `eval` application returning `atomic<Summary<Money>>` is left out:
