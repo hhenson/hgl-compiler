@@ -27,7 +27,7 @@ fn empty_tuple_cases_run_on_the_sdk() {
     );
     assert!(stdout.contains("rejection cases: 0 passed, 0 failed\n"));
     assert!(
-        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

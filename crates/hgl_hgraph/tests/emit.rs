@@ -5020,7 +5020,9 @@ test applied_bundle_schemas {
 /// GEN-10, TYPE-3: a struct whose last generic parameter is a type pack is a
 /// C++ class template over a parameter pack, which a tuple field expands, and
 /// its concrete application names the pack's types in order (#1689). A pack
-/// that is not last, or a second one, is still reported.
+/// that is not last, a second one, one a parent or a layout query goes with,
+/// or one read other than as a tuple's position (`Ts[key]`) is still reported,
+/// and none is held as a temporal bundle.
 #[test]
 fn a_struct_with_a_type_pack_is_written() {
     let emitted = emit_with(
@@ -5080,13 +5082,37 @@ test concrete {
             "module m\n",
             "struct Front<...Ts, T> { cells: tuple<T, Ts> }\n",
             "struct Two<...Ts, ...Us> { cells: tuple<Ts> }\n",
+            "abstract struct Base { id: i64 }\n",
+            "struct Child<...Ts> : Base { cells: tuple<Ts> }\n",
+            "struct Pick<const key: i64, ...Ts> { value: Ts[key] }\n",
+            "struct Token<const K: Type> { n: i64 }\n",
+            "const fn empty<T>() -> list<T> => []\n",
+            "struct Queried<T, ...Ts> {\n",
+            "    element: T\n",
+            "    token: Token<type(empty<T>())>\n",
+            "    cells: tuple<Ts>\n",
+            "}\n",
+            "abstract struct Open<...Ts> { cells: tuple<Ts> }\n",
+            "struct Sub : Open<i64> { extra: i64 }\n",
+            "struct Tagged<...Ts> requires each T in types(Ts) { T == i64 } { value: i64 }\n",
+            "fn tagged(value: Tagged<i64>) -> i64 {\n",
+            "    when { return 1 }\n",
+            "}\n",
         ),
     )]);
+    let kind = "the hgraph target does not write a generic parameter of this kind of a struct yet";
     assert_eq!(
         refused.reported,
         [
-            "m.hgl:2:8 the hgraph target does not write a generic parameter of this kind of a struct yet",
-            "m.hgl:3:8 the hgraph target does not write a generic parameter of this kind of a struct yet",
+            format!("m.hgl:2:8 {kind}"),
+            format!("m.hgl:3:8 {kind}"),
+            format!("m.hgl:5:8 {kind}"),
+            format!("m.hgl:6:8 {kind}"),
+            format!("m.hgl:9:8 {kind}"),
+            format!("m.hgl:14:17 {kind}"),
+            "m.hgl:14:31 the hgraph target does not write the type `_` yet".to_string(),
+            "m.hgl:17:11 the hgraph target does not write a temporal value of `Tagged<i64>` yet"
+                .to_string(),
         ]
     );
 }

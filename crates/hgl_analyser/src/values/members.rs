@@ -20,7 +20,7 @@ use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, hook_payload_type, is_atomic_field, not_null, open, whole};
 use super::forms::received_type;
 use super::forwarded_packs::BoundPack;
-use super::inference::{fixed, placed, type_pack};
+use super::inference::{placed, type_pack};
 
 use super::results::{captured_output, proof_binding};
 use super::{Fact, Read, Typer};
@@ -28,9 +28,7 @@ use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program};
 
-use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type,
-};
+use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
 enum PackEntryKey {
@@ -546,21 +544,11 @@ impl<'a> Typer<'a> {
         };
         // The field's type, with the value's generic arguments in
         // place. A pack takes the arguments its neighbours leave
-        // (GEN-10), as a loop over the struct's fields reads them
-        // (`field_types`); where they are not known, neither is it.
-        let map: Vec<(Location, &Argument)> = fixed(&read.generics).zip(arguments).collect();
-        let ty = if read
-            .generics
-            .iter()
-            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-        {
-            super::requirements::field_types(program, whole)
-                .flatten()
-                .and_then(|types| types.into_iter().nth(member))
-                .unwrap_or(Type::Unknown)
-        } else {
-            program.specialize_type(&read.members[member].ty, &map)
-        };
+        // (GEN-10); where they are not known, neither is it.
+        let ty = program
+            .specialized_members(read, arguments)
+            .and_then(|types| types.into_iter().nth(member))
+            .unwrap_or(Type::Unknown);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let ty = placed(ty, &own);
         let ty = if atomic {
@@ -617,11 +605,15 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        let Some(member) = read.members.iter().find(|member| member.name == name) else {
+        let Some(position) = read.members.iter().position(|member| member.name == name) else {
             return false;
         };
-        let map: Vec<(Location, &Argument)> = fixed(&read.generics).zip(arguments).collect();
-        let specialized = self.env.program.specialize_type(&member.ty, &map);
+        let specialized = self
+            .env
+            .program
+            .specialized_members(read, arguments)
+            .and_then(|types| types.into_iter().nth(position))
+            .unwrap_or(Type::Unknown);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let placed_ty = placed(specialized, &own);
         is_atomic_field(&placed_ty) || placed_ty == Type::Unknown

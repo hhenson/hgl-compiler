@@ -682,3 +682,57 @@ fn a_field_of_a_struct_with_a_pack_is_read_with_the_pack_in_place() {
         rejected.report
     );
 }
+
+/// GEN-10, TYPE-5, TYPE-16: a construction that writes a pack struct's
+/// arguments fits each field against the pack's types, a field left out is
+/// the nullable it is, and the delta's property has the pack in place
+/// (#1689).
+#[test]
+fn a_pack_struct_construction_and_delta_have_the_pack_in_place() {
+    let source = |body: &str| {
+        format!(
+            "module m\n\
+             struct Row<...Ts> {{ cells: tuple<str, Ts> }}\n\
+             struct OptionalRow<...Ts> {{ cells: tuple<Ts>? }}\n\
+             test concrete {{\n{body}\n}}\n"
+        )
+    };
+    let wrong = check(&[(
+        "m.hgl",
+        &source("    let r = Row<str, i64>(cells: (\"a\", \"b\", \"wrong\"))"),
+    )]);
+    assert!(
+        wrong
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        wrong.report
+    );
+    let accepted = check(&[(
+        "m.hgl",
+        &source(concat!(
+            "    let o = OptionalRow<i64>()\n",
+            "    let n: tuple<i64>? = o.cells\n",
+            "    let d = delta<Row<str, i64>>(cells: (\"a\", \"b\", 3))\n",
+            "    let c: tuple<str?, str?, i64?>? = d.cells\n",
+            "    let e = delta<Row<str, i64>>()",
+        )),
+    )]);
+    assert!(!accepted.rejected, "{}", accepted.report);
+    let mismatch = check(&[(
+        "m.hgl",
+        &source(concat!(
+            "    let d = delta<Row<str, i64>>(cells: (\"a\", \"b\", 3))\n",
+            "    let c: tuple<str?, str?, str?>? = d.cells",
+        )),
+    )]);
+    assert!(
+        mismatch
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        mismatch.report
+    );
+}

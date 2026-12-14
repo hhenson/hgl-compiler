@@ -9,11 +9,11 @@ use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
 use super::fit::{nullable, open};
-use super::inference::{fixed, placed};
+use super::inference::placed;
 use crate::hir::{self, Expr, ExprKind};
 use crate::program::Program;
 
-use crate::types::{Argument, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type};
+use crate::types::{ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
 impl Program {
@@ -98,14 +98,16 @@ impl Program {
                 };
                 // Each field's type, with the struct's generic
                 // arguments in place, as a field read has it.
-                let map: Vec<(Location, &Argument)> =
-                    fixed(&read.generics).zip(arguments).collect();
                 let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
+                let types = self
+                    .specialized_members(read, arguments)
+                    .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]);
                 Some(
                     read.members
                         .iter()
-                        .map(|member| {
-                            let ty = placed(self.specialize_type(&member.ty, &map), &own);
+                        .zip(types)
+                        .map(|(member, ty)| {
+                            let ty = placed(ty, &own);
                             // A field whose type is not known has a
                             // delta that is not known either.
                             let delta = if open(&ty) {

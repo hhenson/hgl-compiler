@@ -122,7 +122,7 @@ fn template_arguments(
     if read.generics.is_empty() {
         return Some(String::new());
     }
-    let shape = pack_shape(read);
+    let shape = pack_shape(program, struct_of, read);
     let fixed = read.generics.len() - usize::from(shape == PackShape::Last);
     if shape == PackShape::Unsupported
         || (shape == PackShape::Last && arguments.len() < fixed)
@@ -700,8 +700,8 @@ enum PackShape {
     Unsupported,
 }
 
-/// The [`PackShape`] of the struct `read`.
-fn pack_shape(read: &hgl_analyser::StructType) -> PackShape {
+/// The [`PackShape`] of the struct `read`, the struct `of` of the program.
+fn pack_shape(program: &Program, of: (usize, usize), read: &hgl_analyser::StructType) -> PackShape {
     let packs: Vec<_> = read
         .generics
         .iter()
@@ -712,13 +712,13 @@ fn pack_shape(read: &hgl_analyser::StructType) -> PackShape {
         return PackShape::Plain;
     };
     // A C++ parameter pack ends a class template's parameters, and a
-    // parent's arguments are written from the struct's own.
+    // struct with a pack has no parent, and none inherits from it: the
+    // parent mapping and an abstract struct's class are written for
+    // plain parameters alone.
     if packs.len() > 1
         || position + 1 != read.generics.len()
-        || read
-            .parents
-            .iter()
-            .any(|parent| names_parameter(parent, pack.at))
+        || !read.parents.is_empty()
+        || inherited(program, of.0, of.1)
         || !read
             .members
             .iter()
@@ -734,7 +734,12 @@ fn pack_shape(read: &hgl_analyser::StructType) -> PackShape {
 fn names_parameter(ty: &Type, at: Location) -> bool {
     let mut found = false;
     walk_types(ty, &mut |part| {
-        found |= matches!(part, Type::Parameter { at: own, .. } if *own == at);
+        found |= match part {
+            Type::Parameter { at: own, .. } => *own == at,
+            // GEN-17: `Ts[key]` names the pack too.
+            Type::PackMember { pack, .. } => *pack == at,
+            _ => false,
+        };
     });
     found
 }
@@ -763,9 +768,19 @@ fn pack_only_in_tuples(ty: &Type, at: Location) -> bool {
             value: key,
             error: value,
         } => pack_only_in_tuples(key, at) && pack_only_in_tuples(value, at),
-        // A window, a function or any other type is not one a pack
-        // is written in.
-        other => !names_parameter(other, at),
+        Type::RollingWindow { value, .. } => pack_only_in_tuples(value, at),
+        // `Ts[key]` (GEN-17) reads one of the pack's types, which a
+        // C++ parameter pack has no spelling for.
+        Type::PackMember { pack, .. } => *pack != at,
+        Type::Scalar(_)
+        | Type::TypeValue
+        | Type::Signal
+        | Type::Error
+        | Type::ErrorContext
+        | Type::Unknown => true,
+        // A function, an endpoint or a trace is not one a pack is
+        // written in.
+        _ => false,
     }
 }
 
@@ -885,7 +900,7 @@ impl Emitter<'_> {
         }
         let queries = layout_queries(program, (self.module, index));
         let Some((template, parameters)) = template_head(program, &read.generics, &queries)
-            .filter(|_| pack_shape(read) != PackShape::Unsupported)
+            .filter(|_| pack_shape(program, (self.module, index), read) != PackShape::Unsupported)
         else {
             self.refuse(at, &reasons::STRUCT_GENERIC_PARAMETER);
             return;

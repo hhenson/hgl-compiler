@@ -5,6 +5,7 @@ struct Holder {
 }
 
 struct Row<...Ts> { cells: tuple<str, Ts> }
+struct OptionalRow<...Ts> { cells: tuple<Ts>? }
 
 const fn none() -> tuple<> => ()
 const fn one(x: tuple<>) -> tuple<> => x
@@ -63,4 +64,15 @@ test pack_struct_fields {
     assert row.cells == ("minor;", "GBP", 250)
     let moved = row
     assert moved == row
+}
+
+test pack_struct_omitted_and_delta_properties {
+    let omitted = OptionalRow<i64>()
+    assert omitted.cells == null
+    let given = OptionalRow<i64, str>(cells: (1, "x"))
+    assert given.cells != null
+    let empty = delta<Row<str, i64>>()
+    assert empty.cells == null
+    let populated = delta<Row<str, i64>>(cells: ("a", "b", 3))
+    assert populated.cells != null
 }

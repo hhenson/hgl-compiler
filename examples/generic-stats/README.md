@@ -41,7 +41,8 @@ function compares two values of any struct field by field.
   reads the same field of a second value with `getattr_(after, name)`
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
   over `field_types(S)` ([GEN-10][generics], [GEN-3][generics]).
-- A type pack in an audit row, `tuple<str, ...Ts>` ([GEN-10][generics]).
+- A type pack in an audit row, `tuple<str, ...Ts>`, and a struct that holds
+  it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]).
 - Explicit generic arguments on a call, `summary<Money>(...)`
   ([GEN-8][generics]), and compile-time rejection of an unmet
   requirement (`requires.unmet`, [GEN-3][generics]).
@@ -304,6 +305,26 @@ stores the whole `Money` value.
 export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 ```
 
+`AuditRow` holds the same cells in a struct. Its pack takes the types a
+use writes, `AuditRow<str, i64>`, so `row.cells` is a
+`tuple<str, str, i64>`.
+
+```hgl
+export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
+```
+
+```hgl
+test an_audit_row_is_held_in_a_struct {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    let row = AuditRow<str, i64>(
+        cells: (changed_fields(before, after), after.currency, after.minor),
+    )
+    assert audit_names(row.cells) == "minor;"
+    assert row.cells[2] == 250
+}
+```
+
 ```hgl
 test changed_fields_compares_each_field_by_name {
     let before = Money(currency: "GBP", minor: 150)
@@ -342,9 +363,10 @@ passed   executable  examples.generic_stats::summary_runs_for_money
 passed   executable  examples.generic_stats::mean_of_fixed_size_lists
 passed   executable  examples.generic_stats::batch_totals_accept_missing_readings
 passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
+passed   executable  examples.generic_stats::an_audit_row_is_held_in_a_struct
 passed   executable  examples.generic_stats::movement_from_the_first_reading
 rejection cases: 0 passed, 0 failed
-executable cases: 7 passed, 0 failed, 0 not run
+executable cases: 8 passed, 0 failed, 0 not run
 ```
 
 An `eval` application returning `atomic<Summary<Money>>` is left out:
