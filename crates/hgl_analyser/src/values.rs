@@ -80,7 +80,8 @@ pub(crate) use candidate_contracts::check_candidate_contracts;
 mod candidates;
 // Capabilities, and the uses of one that reject (TIME-8).
 mod capabilities;
-// The read of a collection's child, and the endpoint a child is (TIME-1).
+// The read of a child of a type with children, and the endpoint a child is
+// (TIME-1).
 mod children;
 // The values a body reads as compile-time constants (UNIT-8, UNIT-13, GEN-8).
 mod collection_constants;
@@ -1466,11 +1467,11 @@ enum Fact {
     Success(LocalId),
     /// It is a failure: a result whose `.error` may be read (ERR-3).
     Failure(LocalId),
-    /// Every child of this collection is valid, one level deep:
+    /// Every child of this type with children is valid, one level deep:
     /// `all_valid(parts)`, which "admits every child" (TIME-1).
     AllValid(children::ChildPath),
-    /// This child of a collection is valid: `valid(parts[1])`, which
-    /// admits "that one" (TIME-1).
+    /// This child of a type with children is valid: `valid(parts[1])`,
+    /// which admits "that one" (TIME-1).
     ChildValid(children::ChildPath),
     /// A guard selects an entry, but its key needs the instance (GEN-7).
     DeferredPackGuard { pack: LocalId, all_valid: bool },

@@ -2049,11 +2049,11 @@ impl Resolver<'_> {
         self.frames.pop();
     }
 
-    /// GEN-10: `field_types(S)` takes one type, written as its name.
-    /// Anything else rejects where the view is written: no argument,
-    /// more than one, or one that is no name (local
-    /// `field_types.form`); a name that binds no type
-    /// (`type.not_a_type`).
+    /// GEN-10: `field_types(S)` takes one type, positional and written as
+    /// its name. Anything else rejects where the view is written: no
+    /// argument, more than one, a labelled one, or one that is no name,
+    /// parentheses included (`field_types.form`); a name that binds no
+    /// type (`type.not_a_type`).
     fn field_view_form(&mut self, call: Use) {
         let store = self.store;
         let body = store.owner(self.owner());
@@ -2082,13 +2082,13 @@ impl Resolver<'_> {
             .filter(|input| body.origin(input.at).form != WrittenForm::ConfigArg)
             .collect();
         let subject = match arguments.as_slice() {
-            [argument] if body.origin(argument.at).form == WrittenForm::Arg => {
+            [argument]
+                if body.origin(argument.at).form == WrittenForm::Arg
+                    && argument.role == InputRole::Positional
+                    && self.form(argument.value) == WrittenForm::Name =>
+            {
                 match body.term(argument.value.term) {
-                    Term::Ref(NameKey::Lexical(path))
-                        if self.term_form(argument.value.term) == WrittenForm::Name =>
-                    {
-                        Some((argument.value, path))
-                    }
+                    Term::Ref(NameKey::Lexical(path)) => Some((argument.value, path)),
                     _ => None,
                 }
             }

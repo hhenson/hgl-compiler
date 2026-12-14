@@ -377,12 +377,13 @@ fn the_spelling_is_active_alone_does_not_make_an_endpoint_query() {
 }
 
 /// TIME-9: "`all_valid` is true where every one is, by its own `valid`,
-/// one level deep ... `all_valid` takes only a collection; another
-/// endpoint is rejected (`endpoint.argument`)." A collection is "a
-/// list, a tuple, a struct and a dictionary". A test of it, as one of
-/// `valid`, guards the payload it reads (TIME-4).
+/// one level deep ... `all_valid` takes only a type with children or a
+/// window; another endpoint, a set's among them, is rejected
+/// (`endpoint.argument`)." A type with children is "a list, a tuple, a
+/// struct and a dictionary". A test of it, as one of `valid`, guards the
+/// payload it reads (TIME-4).
 #[test]
-fn all_valid_takes_a_collection_and_guards_it() {
+fn all_valid_takes_a_type_with_children_and_guards_it() {
     let checked = module(concat!(
         "struct Quote {\n    bid: f64\n    ask: f64\n}\n",
         "fn spread(quote: Quote) -> f64 {\n",
@@ -403,6 +404,34 @@ fn all_valid_takes_a_collection_and_guards_it() {
         checked.summary(),
         ["m.hgl:17:39 phase/endpoint.argument TIME-9"]
     );
+}
+
+/// TIME-9: "`all_valid` takes only a type with children or a window;
+/// another endpoint, a set's among them, is rejected
+/// (`endpoint.argument`)". The message names what it takes, a set is no
+/// type with children, and neither is a set that is a child.
+#[test]
+fn all_valid_of_a_set_says_what_it_takes() {
+    let checked = module(concat!(
+        "fn members(values: set<i64>) -> bool {\n",
+        "    when valid([]) { return all_valid(values) }\n",
+        "}\n",
+        "fn nested(rows: list<set<i64>>) -> bool {\n",
+        "    when valid([]) { return all_valid(rows[0]) }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:39 phase/endpoint.argument TIME-9",
+            "m.hgl:6:39 phase/endpoint.argument TIME-9",
+        ]
+    );
+    let expected = "`all_valid` takes a type with children (a list, a tuple, a struct or a \
+                    dictionary) or a window, and `set<i64>` is neither";
+    for finding in &checked.findings {
+        assert_eq!(finding.message, expected, "{}", checked.report);
+    }
 }
 
 /// FN-8, FN-19, TIME-9: a borrowed pack reflects the input payloads;
