@@ -3702,8 +3702,114 @@ fn a_call_can_use_the_stated_type_of_a_value_parameter() {
             "m.hgl:18:77 constraint/requires.unmet GEN-7",
             "m.hgl:19:75 constraint/requires.unmet GEN-7",
             "m.hgl:25:36 constraint/requires.unmet GEN-3",
-            "m.hgl:25:36 constraint/requires.unmet GEN-3",
         ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-3, ERR-9: a call whose `requires` names `type(N)` and does not hold
+/// is reported once. Its callee's body, which calls another declaration
+/// with the same `requires`, is not read for the rejected call (#1688).
+#[test]
+fn a_rejected_call_reports_its_unmet_requires_once() {
+    let checked = module(concat!(
+        "const fn configuration<N>() -> bool requires type(N) in {i64, str} => true\n",
+        "const fn stated<N>() -> bool requires type(N) in {i64, str} => configuration<N>()\n",
+        "const fn bad_instance() -> bool => stated<1.5>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:36 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-3, TYPE-16: two struct applications written in one annotation are
+/// admitted each by its own arguments. The unmet `requires` of
+/// `OnlyInt<str>` does not drop the instance `Holder<Type>`, whose field
+/// type is still judged, and so is an admitted application of the struct
+/// rejected beside it (#1688).
+#[test]
+fn an_unmet_application_leaves_its_neighbour_checked() {
+    let checked = module(concat!(
+        "struct OnlyInt<T> requires T == i64 { value: T }\n",
+        "struct Holder<T> { value: delta<T>? }\n",
+        "const fn check(value: tuple<OnlyInt<str>, Holder<Type>>) {}\n",
+        // One struct twice: the rejected `Gate<i64>` leaves `Gate<Type>`.
+        "struct Gate<T> requires T != i64 { value: delta<T>? }\n",
+        "const fn gates(value: tuple<Gate<i64>, Gate<Type>>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:23 constraint/requires.unmet GEN-3",
+            "m.hgl:4:23 shape/delta.unsupported_shape TYPE-16",
+            "m.hgl:6:23 constraint/requires.unmet GEN-3",
+            "m.hgl:6:23 shape/delta.unsupported_shape TYPE-16",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-3, ERR-9: two rejected applications written in one annotation
+/// share its location. The second's report is left out as a repeat, but
+/// it is rejected all the same and makes no instance: `delta<Type>?` is
+/// not read for `Gate<Type>` (#1688).
+#[test]
+fn two_rejected_applications_in_one_annotation_make_no_instance() {
+    let checked = module(concat!(
+        "struct Gate<T> requires T != i64 && T != Type { value: delta<T>? }\n",
+        "const fn check(value: tuple<Gate<i64>, Gate<Type>>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:23 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-3, GEN-18, ERR-9: a call rejected by the law its static function
+/// argument does not declare makes no instance. The rejection is the one
+/// made with the function given, so `delta<Type>?` in the body is not read
+/// for it (#1688).
+#[test]
+fn a_call_rejected_by_a_function_law_reads_no_instance() {
+    let checked = module(concat!(
+        "const fn ordinary(a: i64, b: i64) -> i64 => a + b\n",
+        "const fn gate<T>(f: const fn(i64, i64) -> i64) -> i64\n",
+        "    requires associative(f) {\n",
+        "    let d: delta<T>? = null\n",
+        "    return 1\n",
+        "}\n",
+        "const fn bad() -> i64 => gate<Type>(ordinary)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:26 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-3, ERR-9: a call of a pack-forwarding body rejected by its own
+/// `requires` makes no forwarding instance, so the branch it would select
+/// is not read for it (#1688).
+#[test]
+fn a_rejected_pack_call_reads_no_forwarding_instance() {
+    let checked = module(concat!(
+        "const First: i64 = 0\n",
+        "const fn pick<...Ps>(items: ...Ps) -> i64\n",
+        "    requires each T in types(Ps) { T == i64 } =>\n",
+        "        if First in arg_keys(Ps) { \"wrong\" } else { 0 }\n",
+        "const fn bad() -> i64 => pick(\"s\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:26 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report,
     );

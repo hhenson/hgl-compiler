@@ -1606,7 +1606,7 @@ pub(super) fn check_instances(
 ) {
     use super::requirements::{
         MakingCall, MakingPath, bounded_instance_key, emit_instance_report, past_pack_growth_limit,
-        past_the_limit,
+        past_the_limit, rejected_instance,
     };
     use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -1710,6 +1710,16 @@ pub(super) fn check_instances(
         .map(|report| report.primary)
         .collect();
     for (initial, at) in roots {
+        // GEN-3, ERR-9: a call rejected by its own `requires` makes no
+        // forwarding instance, and its body is not read for it.
+        if rejected_instance(
+            program,
+            (initial.declaration, at),
+            (&initial.generics, &initial.type_packs),
+            diagnostics,
+        ) {
+            continue;
+        }
         let mut waiting = VecDeque::from([(initial, at, None::<usize>)]);
         let mut parents = Vec::<ForwardingParent>::new();
         let mut seen = Vec::new();
