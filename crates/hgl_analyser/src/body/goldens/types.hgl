@@ -7,3 +7,5 @@ fn typed<T, ...Ps>(
     o: atomic<Quote>, p: result<f64, error>, q: delta<list<f64>>, r: f64?,
     s: fn(i64, price: f64) -> bool, t: tuple<>,
 ) -> ref i64 => a
+
+fn expanded<...Ts>(row: Row<...Ts>) -> tuple<str, ...Ts> => row.cells

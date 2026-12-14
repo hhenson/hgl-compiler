@@ -13,7 +13,7 @@ use super::super::origin::{TokenRole, TokenSite};
 use super::super::owner::{
     FileHeader, ImportDescriptor, ModuleHeader, OwnerRole, PropertyClause, Slot,
 };
-use super::super::terms::{Binder, Literal, Policy, Use};
+use super::super::terms::{Binder, Literal, Passing, Policy, Use};
 use super::{Kids, Lower, tokens};
 
 /// The role of an owner node.
@@ -404,6 +404,7 @@ impl Lower<'_> {
                 name,
                 at: site,
                 policy,
+                passing: passing(&modifiers),
                 modifiers,
                 annotation,
                 default,
@@ -439,11 +440,8 @@ impl Lower<'_> {
             let binder = Binder {
                 name,
                 at: site,
-                policy: if pack && !configuration {
-                    Policy::Pack
-                } else {
-                    policy
-                },
+                policy: if pack { Policy::Pack } else { policy },
+                passing: passing(&modifiers),
                 modifiers,
                 annotation,
                 default,
@@ -476,6 +474,7 @@ impl Lower<'_> {
                     name,
                     at: site,
                     policy: Policy::Lambda,
+                    passing: passing(&modifiers),
                     modifiers,
                     annotation,
                     default: None,
@@ -571,6 +570,7 @@ impl Lower<'_> {
             name: name.as_ref().map(TokenSite::of),
             at: site,
             policy,
+            passing: Default::default(),
             modifiers: Vec::new(),
             annotation,
             default,
@@ -636,4 +636,15 @@ fn is_word(token: &SyntaxToken) -> bool {
             .text()
             .chars()
             .all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// FN-5, FN-15, FN-16: only a word preceding the name is a modifier.
+/// In particular, the name in `const: i64` has ordinary passing mode.
+fn passing(modifiers: &[TokenSite]) -> Passing {
+    match modifiers.first() {
+        Some(token) if token.is_var() => Passing::Var,
+        Some(token) if token.is_ref() => Passing::Ref,
+        Some(token) if &*token.text == "const" => Passing::Const,
+        _ => Passing::Ordinary,
+    }
 }

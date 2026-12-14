@@ -255,6 +255,26 @@ impl OwnerBody {
         &self.origins[id.index()]
     }
 
+    /// GEN-14: a selected comparison may reuse an origin in a new
+    /// position. Nested owners also leave gaps in source order.
+    pub(super) fn written_position(&self, id: OriginId) -> usize {
+        if self.order.is_empty() {
+            return id.index();
+        }
+        let order = self.origin(id).source_order;
+        self.order
+            .partition_point(|&id| self.origin(id).source_order < order)
+    }
+
+    /// The origin at a position in this owner's selected preorder.
+    pub(super) fn written_id(&self, position: usize) -> OriginId {
+        if self.order.is_empty() {
+            OriginId(position as u32)
+        } else {
+            self.order[position]
+        }
+    }
+
     /// Written origins in this owner's part of the subtree, root first.
     /// The preorder counts include nested owners, whose origins are in
     /// separate tables. Stop at the preorder limit even on equal spans.
@@ -266,25 +286,14 @@ impl OwnerBody {
         let end = origin
             .source_order
             .saturating_add(origin.written_node_count);
-        let selected = !self.order.is_empty();
-        let offset = if selected {
-            self.order
-                .partition_point(|&id| self.origin(id).source_order < origin.source_order)
-        } else {
-            root.index()
-        };
-        let limit = if selected {
-            self.order.len()
-        } else {
+        let limit = if self.order.is_empty() {
             self.primary
+        } else {
+            self.order.len()
         };
-        (offset..limit)
+        (self.written_position(root)..limit)
             .map(move |index| {
-                let id = if selected {
-                    self.order[index]
-                } else {
-                    OriginId(index as u32)
-                };
+                let id = self.written_id(index);
                 (id, self.origin(id))
             })
             .take_while(move |(_, item)| item.source_order < end)

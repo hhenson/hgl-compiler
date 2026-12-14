@@ -95,9 +95,9 @@ inline hgraph::WiringPortRef projected_child(const hgraph::WiringPortRef& whole,
 ///   - for a collection or a window, a static `all_valid(view)` (END-7,
 ///     END-9), for `all_valid`; and,
 ///   - for a form whose endpoint may tick with no delta, a static
-///     `has_delta(view)`, whether it has one in the cycle. ERR-14: "Only a
-///     window of a duration has a tick with no delta, one in which a value
-///     only leaves it". A form without it has a delta wherever the endpoint
+///     `has_delta(view)`, whether it has one in the cycle. A window has
+///     none at branch entry or on expiry alone (CTRL-2, TYPE-11, ERR-14).
+///     A form without it has a delta wherever the endpoint
 ///     is modified.
 ///
 /// A window's specialization may hold more that its own natives read, what
@@ -493,7 +493,7 @@ endpoint_delta_t<E> fn_delta_value(const E& endpoint,
 /// `delta_value<T>(input: endpoint<T>)` where its place expects
 /// `result<delta<T>, error>` (ERR-14): "`ok` of the delta, or `err` coded
 /// `value.unset_read` where the endpoint has no delta in the cycle". For
-/// every form but a window of a duration it is `ok` wherever the endpoint
+/// every form but a window it is `ok` wherever the endpoint
 /// is modified, so core's `record` reads every delta so.
 template <class E>
     requires requires(const E& endpoint) { endpoint_read<schema_of<E>>::delta(endpoint); }

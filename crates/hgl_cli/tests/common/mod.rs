@@ -78,6 +78,16 @@ pub fn write(directory: &Path, name: &str, text: &str) -> String {
     path.display().to_string()
 }
 
+/// The emit summary counts every file, including the units of the
+/// bundled core, whose number can change with its parts (UNIT-1).
+pub fn emit_summary(out: &Path) -> String {
+    let files: usize = ["modules", "tests"]
+        .iter()
+        .map(|dir| fs::read_dir(out.join(dir)).unwrap().count())
+        .sum();
+    format!("wrote {files} files for hgraph to {}\n", argument(out))
+}
+
 /// A path as an argument.
 pub fn argument(path: &Path) -> String {
     path.display().to_string()

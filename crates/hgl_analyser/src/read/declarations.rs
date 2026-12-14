@@ -6,7 +6,9 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_integer;
 use hgl_source::FileId;
 
-use crate::body::terms::{Binder, Operand, Role, Term};
+use crate::body::terms::{
+    Binder, Head, Operand, Passing, Phase, Policy, Primitive, Role, Term, TypeConstructor,
+};
 use crate::body::walk;
 use crate::body::{
     BodyStore, OriginId, OwnerBody, OwnerId, OwnerRole, Slot, TokenSite, Use, WrittenForm,
@@ -22,8 +24,8 @@ use crate::types::{
 use crate::{codes, error};
 
 use super::{
-    Id, Position, Reader, binder_has, binder_tokens, default_of, is_const, is_empty_collection,
-    is_null, missing, names_before_colon, type_input, written_type,
+    Id, Position, Reader, default_of, is_empty_collection, is_null, missing, type_input,
+    written_type,
 };
 
 /// What a generic parameter is, as far as is known (GEN-13).
@@ -161,14 +163,12 @@ pub(super) enum Form {
 
 /// The name and form of a generic parameter: its last name before its
 /// `:`, and its `...` or its `:`.
-fn generic_form<'b>(body: &'b OwnerBody, parameter: &Binder) -> Option<(&'b TokenSite, Form)> {
-    let name = names_before_colon(binder_tokens(body, parameter))
-        .last()
-        .copied()?;
-    let form = if binder_has(body, parameter, TokenSite::is_ellipsis) {
+fn generic_form<'b>(body: &'b OwnerBody, parameter: &'b Binder) -> Option<(&'b TokenSite, Form)> {
+    let name = parameter.parameter_name()?;
+    let form = if parameter.policy == Policy::GenericPack {
         let (minimum, maximum) = cardinality(body, parameter.cardinality);
         Form::Pack(minimum, maximum)
-    } else if binder_has(body, parameter, TokenSite::is_colon) {
+    } else if parameter.policy == Policy::GenericValue {
         Form::Value
     } else {
         Form::Plain
@@ -233,9 +233,9 @@ pub(super) fn parameters(body: &OwnerBody) -> impl Iterator<Item = (&Binder, boo
 /// The pack a parameter's type is written in, `...{T}`: its annotation,
 /// where that is a pack type.
 fn named_pack(body: &OwnerBody, parameter: &Binder) -> Option<Use> {
-    parameter
-        .annotation
-        .filter(|annotation| walk::form(body, *annotation) == WrittenForm::PackType)
+    parameter.annotation.filter(|annotation| {
+        super::constructor_of(body, *annotation) == Some(TypeConstructor::Pack)
+    })
 }
 
 /// The `for f without key` clause of the pack type `pack`: its
@@ -416,7 +416,7 @@ impl Reader<'_> {
         let mut parameters = Vec::new();
         let mut dependent = Vec::new();
         for (parameter, configuration) in super::declarations::parameters(body) {
-            let Some(name) = names_before_colon(binder_tokens(body, parameter)).pop() else {
+            let Some(name) = parameter.parameter_name() else {
                 continue;
             };
             let named_pack = named_pack(body, parameter);
@@ -426,15 +426,18 @@ impl Reader<'_> {
             }
             let pack = if named_pack.is_some() {
                 Some(Pack::Named)
-            } else if binder_has(body, parameter, TokenSite::is_ellipsis) {
+            } else if parameter.policy == Policy::Pack {
                 Some(Pack::Positional)
             } else {
                 None
             };
             // `...{T}` holds its type inside the braces.
-            let template = parameter
-                .annotation
-                .filter(|annotation| walk::form(body, *annotation) == WrittenForm::FunctionType);
+            let template = parameter.annotation.filter(|annotation| {
+                matches!(
+                    super::constructor_of(body, *annotation),
+                    Some(TypeConstructor::Function(_))
+                )
+            });
             let ty = match template {
                 Some(template) => self.function_type(template),
                 None => match named_pack {
@@ -443,8 +446,8 @@ impl Reader<'_> {
                 }
                 .map_or(Type::Unknown, |written| self.outermost(written)),
             };
-            let constant = is_const(body, parameter);
-            let has_default = binder_has(body, parameter, TokenSite::is_equals);
+            let constant = parameter.passing == Passing::Const;
+            let has_default = parameter.default.is_some();
             if let Some(default) = default_of(body, parameter) {
                 self.note_values_in(default);
             }
@@ -454,9 +457,9 @@ impl Reader<'_> {
                 at,
                 configuration,
                 constant,
-                var: binder_has(body, parameter, TokenSite::is_var),
+                var: parameter.passing == Passing::Var,
                 // FN-16: "`ref low: f64` ... The mark is a mode".
-                reference: binder_has(body, parameter, TokenSite::is_ref),
+                reference: parameter.passing == Passing::Ref,
                 ty,
                 pack,
                 pack_bounds: cardinality(body, parameter.cardinality),
@@ -562,9 +565,8 @@ impl Reader<'_> {
     /// The input and result types a callable argument must have (FN-17).
     fn function_type(&mut self, template: Use) -> Type {
         let body = self.body();
-        let value = walk::tokens(body, template)
-            .next()
-            .is_some_and(|token| &*token.text == "const");
+        let value =
+            super::constructor_of(body, template) == Some(TypeConstructor::Function(Phase::Value));
         let position = if value {
             Position::value("an input of a value function type", "FN-1")
         } else {
@@ -579,18 +581,19 @@ impl Reader<'_> {
         };
         let mut result_input = None;
         for input in inputs {
-            match &input.role {
-                Role::Param(_) => {}
+            let label = match &input.role {
+                Role::Param(label) => label,
                 Role::Operand(Operand::Result) => {
                     result_input = Some(input);
                     continue;
                 }
                 _ => continue,
-            }
+            };
             // The input's own node: `T`, `name: T` or `...{T}`.
             let at = body.origin(input.at);
             let written = Some(input.value).filter(|value| !missing(body, *value));
-            let pack = written.filter(|value| walk::form(body, *value) == WrittenForm::PackType);
+            let pack = written
+                .filter(|value| super::constructor_of(body, *value) == Some(TypeConstructor::Pack));
             if pack.is_none()
                 && let Some((_, ellipsis)) = at.tokens.iter().find(|(_, token)| token.is_ellipsis())
             {
@@ -612,9 +615,7 @@ impl Reader<'_> {
                 }
                 continue;
             }
-            let name = names_before_colon(&at.tokens)
-                .pop()
-                .map(|name| name.text.to_string());
+            let name = label.as_ref().map(|name| name.text.to_string());
             let ty = written_type(body, written).map_or(Type::Unknown, |written| {
                 let ty = self.type_(written, position);
                 self.record(written, self.span(written), ty)
@@ -670,16 +671,16 @@ impl Reader<'_> {
             .declaration
             .members
             .iter()
-            .filter(|member| body.origin(member.at).form == WrittenForm::StructMember)
+            .filter(|member| matches!(member.policy, Policy::Field | Policy::Override))
         {
             // A member's name is its first token. It may be a reserved
             // word (LEX-9).
-            let Some((_, name)) = binder_tokens(body, member).first() else {
+            let Some(name) = member.name.as_ref() else {
                 continue;
             };
             // `name = value` has no `:` and no type: it overrides the
             // default of a field a parent declares (TYPE-4).
-            let ty = if binder_has(body, member, TokenSite::is_colon) {
+            let ty = if member.policy == Policy::Field {
                 Some(
                     written_type(body, member.annotation)
                         .map_or(Type::Unknown, |written| self.outermost(written)),
@@ -696,14 +697,14 @@ impl Reader<'_> {
                 .into_iter()
                 .flatten()
                 .filter(|part| !missing(body, *part))
-                .find(|part| !super::is_type_form(walk::form(body, *part)));
+                .find(|part| !super::type_position(body, *part));
             let null_default = written.is_some_and(|written| is_null(body, written));
             let empty_default = written.is_some_and(|written| is_empty_collection(body, written));
             fields.push(Field {
                 name: name.text.to_string(),
                 at: self.at(name.span),
                 ty,
-                has_default: binder_has(body, member, TokenSite::is_equals),
+                has_default: member.default.is_some(),
                 null_default,
                 empty_default,
                 default_at: default.map(|default| self.location(default)),
@@ -823,12 +824,16 @@ impl Reader<'_> {
         // This also follows a named type's argument kinds in Box<T>.
         let before = std::mem::replace(&mut self.in_signature, true);
         for relation in written.iter().filter(|written| {
-            body.origin(written.site).form == WrittenForm::ConstraintRelation
-                && super::has_category(body, written.term)
+            matches!(
+                body.term(written.term),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Predicate(_)),
+                    ..
+                }
+            ) && super::has_category(body, written.term)
         }) {
             if let Some(left) = super::first_operand(body, relation.term)
-                && (super::is_type_form(walk::form(body, left))
-                    || walk::form(body, left) == WrittenForm::Index && self.indexed_pack(left))
+                && (super::type_position(body, left) || self.indexed_pack(left))
             {
                 self.outermost(left);
             }
@@ -836,12 +841,18 @@ impl Reader<'_> {
         // GEN-13: "`type(N) in {i64, f64}` constrains the ordinary type
         // of a value parameter N": `N` is a value, whatever else the
         // signature says of it.
-        for query in written
-            .iter()
-            .filter(|written| body.origin(written.site).form == WrittenForm::TypeOf)
-        {
+        for query in written.iter().filter(|written| {
+            matches!(
+                body.term(written.term),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::TypeQuery),
+                    ..
+                }
+            )
+        }) {
             if let Some(subject) =
                 super::first_operand(body, query.term).map(|subject| walk::ungrouped(body, subject))
+                // GEN-13: a single written name identifies the value parameter.
                 && body.origin(subject.at).form == WrittenForm::Name
                 && let Some(name) = walk::name(body, subject)
                 && let Some(Binding::Local {
@@ -864,7 +875,7 @@ impl Reader<'_> {
 
     /// The generic parameters named by uses inside the node `used` was
     /// made at.
-    fn named_generics(&self, used: Use) -> impl Iterator<Item = Location> + '_ {
+    pub(super) fn named_generics(&self, used: Use) -> impl Iterator<Item = Location> + '_ {
         walk::references(self.body(), used).filter_map(move |reference| {
             match self.binding(reference) {
                 Some(Binding::Local {

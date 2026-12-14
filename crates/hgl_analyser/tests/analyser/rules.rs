@@ -1055,7 +1055,7 @@ fn a_native_candidate_names_its_operator_and_is_completed_by_a_part() {
         checked.summary(),
         [
             "interface.hgl:7:16 operator/impl.unknown_operator GEN-4",
-            "provider.hgl:5:22 name/native.missing_declaration NATIVE-2",
+            "provider.hgl:5:22 name/native.signature NATIVE-2",
             "provider.hgl:5:57 phase/native.const_hook NATIVE-3",
             "provider.hgl:6:16 name/native.missing_declaration NATIVE-2",
         ]
@@ -1154,11 +1154,11 @@ fn native_parts_reject_a_different_public_signature() {
     assert_eq!(
         checked.summary(),
         [
-            "provider.hgl:2:17 name/native.missing_declaration NATIVE-2",
-            "provider.hgl:3:17 name/native.missing_declaration NATIVE-2",
-            "provider.hgl:4:11 name/native.missing_declaration NATIVE-2",
-            "provider.hgl:5:17 name/native.missing_declaration NATIVE-2",
-            "provider.hgl:6:22 name/native.missing_declaration NATIVE-2",
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:3:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:11 name/native.signature NATIVE-2",
+            "provider.hgl:5:17 name/native.signature NATIVE-2",
+            "provider.hgl:6:22 name/native.signature NATIVE-2",
         ]
     );
 }
@@ -1225,10 +1225,10 @@ fn native_parts_match_finite_type_constraints() {
     assert_eq!(
         checked.summary(),
         [
-            "provider.hgl:2:17 name/native.missing_declaration NATIVE-2",
-            "provider.hgl:3:17 name/native.missing_declaration NATIVE-2",
-            "provider.hgl:4:17 name/native.missing_declaration NATIVE-2",
-            "provider.hgl:6:22 name/native.missing_declaration NATIVE-2",
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:3:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:17 name/native.signature NATIVE-2",
+            "provider.hgl:6:22 name/native.signature NATIVE-2",
         ]
     );
 }
@@ -1264,12 +1264,38 @@ fn native_parts_match_whether_a_finite_constraint_is_present() {
     assert_eq!(
         checked.summary(),
         [
-            "provider.hgl:2:17 name/native.missing_declaration NATIVE-2",
-            "provider.hgl:3:17 name/native.missing_declaration NATIVE-2",
-            "provider.hgl:4:22 name/native.missing_declaration NATIVE-2",
-            "provider.hgl:5:22 name/native.missing_declaration NATIVE-2",
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:3:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:22 name/native.signature NATIVE-2",
+            "provider.hgl:5:22 name/native.signature NATIVE-2",
         ]
     );
+}
+
+/// NATIVE-2 (#517): grouped bounds on either side stay outside the
+/// direct finite membership check until general equivalence is implemented.
+#[test]
+fn native_parts_defer_grouped_memberships() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "native const fn member<T>(value: T) -> T requires (T in {i64})\n",
+                "operator pick<T>(value: T) -> T\n",
+                "native impl const fn pick<T>(value: T) -> T\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn member<U>(value: U) -> U {}\n",
+                "native impl const fn pick<U>(value: U) -> U requires ((U in {i64})) {}\n",
+            ),
+        ),
+    ]);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
 /// NATIVE-2 compares known callback types. A symbolic size belongs to
@@ -1296,7 +1322,7 @@ fn native_parts_defer_symbolic_callback_sizes() {
     ]);
     assert_eq!(
         checked.summary(),
-        ["provider.hgl:3:17 name/native.missing_declaration NATIVE-2"]
+        ["provider.hgl:3:17 name/native.signature NATIVE-2"]
     );
 }
 
@@ -1327,8 +1353,8 @@ fn native_parts_match_the_complete_result_type() {
     assert_eq!(
         checked.summary(),
         [
-            "provider.hgl:3:17 name/native.missing_declaration NATIVE-2",
-            "provider.hgl:4:11 name/native.missing_declaration NATIVE-2",
+            "provider.hgl:3:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:11 name/native.signature NATIVE-2",
         ]
     );
 }
@@ -1371,6 +1397,118 @@ fn native_duplicates_and_stray_implementations_are_rejected() {
             "provider.hgl:6:11 name/native.missing_declaration NATIVE-2",
             "provider.hgl:7:17 name/native.missing_declaration NATIVE-2",
         ]
+    );
+}
+
+/// NATIVE-2, NATIVE-3 (#1313): the native chapter's deliberate
+/// rejections each have the code the text gives. Only a native
+/// declaration of the name and role makes a mismatch
+/// `native.signature`; a name taken in the role is `name.duplicate`;
+/// an `inject` in a native const implementation is
+/// `native.const_inject`, and a hook there `native.const_hook`.
+#[test]
+fn the_native_chapters_deliberate_rejections_have_their_codes() {
+    let interface = (
+        "interface.hgl",
+        concat!(
+            "module examples.native\n",
+            "export native type Handle {\n",
+            "    size: i64\n",
+            "}\n",
+            "export native const fn describe(value: i64) -> str\n",
+            "native const fn f() -> i64\n",
+            "const fn larger(handle: Handle, limit: i64) -> bool => handle.size > limit\n",
+        ),
+    );
+    let part = |name: &'static str, body: &'static str| check(&[interface, (name, body)]);
+    // NATIVE-2: no native declaration of the signature.
+    let mismatch = part(
+        "provider.hgl",
+        concat!(
+            "module examples.native part provider\n",
+            "native const fn describe(value: str) -> str {}\n",
+        ),
+    );
+    assert_eq!(
+        mismatch.summary(),
+        ["provider.hgl:2:17 name/native.signature NATIVE-2"],
+        "{}",
+        mismatch.report
+    );
+    // NATIVE-2: no declaration of the name.
+    let absent = part(
+        "provider.hgl",
+        concat!(
+            "module examples.native part provider\n",
+            "native const fn absent() -> i64 {}\n",
+        ),
+    );
+    assert_eq!(
+        absent.summary(),
+        ["provider.hgl:2:17 name/native.missing_declaration NATIVE-2"],
+        "{}",
+        absent.report
+    );
+    // NATIVE-2, UNIT-5: the name is taken by a value function's HGL body.
+    let taken = part(
+        "provider.hgl",
+        concat!(
+            "module examples.native part provider\n",
+            "native const fn larger(handle: Handle, limit: i64) -> bool {}\n",
+        ),
+    );
+    assert_eq!(
+        taken.summary(),
+        ["provider.hgl:2:17 name/name.duplicate NATIVE-2"],
+        "{}",
+        taken.report
+    );
+    // NATIVE-3: a native const implementation admits no `inject`.
+    let injected = part(
+        "provider.hgl",
+        concat!(
+            "module examples.native part provider\n",
+            "native const fn describe(value: i64) -> str { inject out }\n",
+        ),
+    );
+    assert_eq!(
+        injected.summary(),
+        ["provider.hgl:2:47 phase/native.const_inject NATIVE-3"],
+        "{}",
+        injected.report
+    );
+    // NATIVE-3: nor a temporal lifecycle hook.
+    let hooked = part(
+        "provider.hgl",
+        concat!(
+            "module examples.native part provider\n",
+            "native const fn describe(value: i64) -> str { start; }\n",
+        ),
+    );
+    assert_eq!(
+        hooked.summary(),
+        ["provider.hgl:2:47 phase/native.const_hook NATIVE-3"],
+        "{}",
+        hooked.report
+    );
+    // NATIVE-3, RUN-6: a native const implementation's contract is
+    // judged whatever it injects, so a lone `run_config` keeps both
+    // codes: RUN-6 at the name and NATIVE-3 at the keyword.
+    let runtime = part(
+        "provider.hgl",
+        concat!(
+            "module examples.native part provider\n",
+            "native const fn f() -> i64 { inject run_config }\n",
+        ),
+    );
+    assert_eq!(
+        runtime.summary(),
+        [
+            "provider.hgl:2:30 phase/native.const_inject NATIVE-3",
+            "provider.hgl:2:37 injectable/inject.position RUN-6",
+        ],
+        "{}",
+        runtime.report
     );
 }
 

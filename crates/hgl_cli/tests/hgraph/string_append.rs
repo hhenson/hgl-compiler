@@ -96,7 +96,8 @@ const fn render(a: list<i64>, b: list<i64, 2>, c: list<i64?>, d: list<i64?, 2>,
         &[],
     );
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    let written = fs::read_to_string(out.join("modules/mod-core.cpp")).unwrap();
+    let written =
+        fs::read_to_string(out.join("modules/mod-core.part-collection_text.cpp")).unwrap();
 
     let mut conversions = 0;
     for candidate in written.split("// convert<").skip(1) {

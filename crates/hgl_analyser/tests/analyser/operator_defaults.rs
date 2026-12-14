@@ -466,6 +466,41 @@ const fn bad() -> bool => pick(false)",
 }
 
 #[test]
+fn an_inherited_default_keeps_the_planned_module_pattern_text() {
+    // GEN-6, UNIT-7, FMT-3 (#1709): the operator's default is typed
+    // before a parameterised helper's body exists, so its `format` call
+    // is planned only by the later module-pattern retry. The candidate
+    // inherits the planned default, not the retried expression's unread
+    // copy.
+    let checked = module(concat!(
+        "const fn pattern(s: str) -> str => s\n",
+        "const P: str = pattern(\"{:.1f}\")\n",
+        "operator show{text: str = format(P, 1.5)}(value: i64) -> str\n",
+        "impl const fn show{text: str}(value: i64) -> str => text\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let module = checked.program.module("m").expect("module m exists");
+    let implementation = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.kind.candidate().is_some())
+        .expect("the candidate is declared");
+    let default = module.defaults[implementation][0]
+        .as_ref()
+        .expect("the candidate inherits the operator's default");
+    let ExprKind::Call {
+        text: Some(text), ..
+    } = &default.value.kind
+    else {
+        panic!(
+            "the inherited default keeps its planned text: {:#?}",
+            default.value
+        );
+    };
+    assert_eq!(text.pattern, "{:.1f}");
+}
+
+#[test]
 fn an_inherited_default_keeps_its_operator_scope_and_generics() {
     // UNIT-7, UNIT-8: the value comes from the operator's enclosing
     // module, even for a candidate and caller in other modules.

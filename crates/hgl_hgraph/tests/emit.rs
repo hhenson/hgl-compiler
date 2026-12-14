@@ -202,6 +202,213 @@ fn goldens(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// UNIT-1, GEN-2, TST-15. Part names affect only the artifact paths.
+/// An instance stays with its generic declaration across a file boundary.
+#[test]
+fn parts_share_a_header_and_link_without_shadowing_a_sibling_module() {
+    let emitted = emit_named(
+        &[
+            (
+                "right.hgl",
+                "module desk part right\ntest passes { assert keep(true) }\n",
+            ),
+            (
+                "sibling.hgl",
+                "module desk.right\nconst fn sibling() -> bool => false\n",
+            ),
+            (
+                "left.hgl",
+                "module desk part left\nconst fn keep<T>(value: T) -> T => value\n",
+            ),
+        ],
+        &provides,
+        true,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let output = &emitted.output;
+    let linked: Vec<_> = output.executables[0]
+        .units
+        .iter()
+        .map(|&index| &output.units[index])
+        .filter(|unit| unit.module == "desk")
+        .collect();
+    assert_eq!(linked.len(), 2);
+    assert!(
+        linked
+            .iter()
+            .all(|unit| unit.header == "modules/mod-desk.h")
+    );
+    let text = |path: &str| {
+        &output
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap()
+            .text
+    };
+    assert_eq!(linked[0].source, "modules/mod-desk.part-left.cpp");
+    assert_eq!(linked[1].source, "modules/mod-desk.part-right.cpp");
+    let left = text(&linked[0].source);
+    assert!(left.contains("// keep<"));
+    assert!(left.contains("\"modules/mod-desk.part-left.cpp\""));
+    assert!(text(&linked[1].source).contains("void passes_hgl()"));
+    assert!(text("modules/mod-desk-right.cpp").contains("// sibling("));
+    assert_eq!(output.tests[0].identity(), "desk::passes");
+}
+
+/// UNIT-1, UNIT-6. A part declaring only types contributes to the
+/// shared header without adding an object to the test executable.
+#[test]
+fn header_only_parts_need_no_translation_unit() {
+    let emitted = emit(&[
+        (
+            "desk.hgl",
+            "module desk\ntest price { assert Quote(cents: 1).cents == 1 }\n",
+        ),
+        (
+            "types.hgl",
+            "module desk part types\nstruct Quote { cents: i64 }\nenum Side { buy, sell }\n",
+        ),
+    ]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let output = &emitted.output;
+    let header = output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-desk.h")
+        .unwrap();
+    assert!(header.text.contains("struct Quote_hgl"));
+    assert!(header.text.contains("enum class Side_hgl"));
+    assert!(
+        !output
+            .files
+            .iter()
+            .any(|file| file.path == "modules/mod-desk.part-types.cpp")
+    );
+    let units: Vec<_> = output
+        .units
+        .iter()
+        .filter(|unit| unit.module == "desk")
+        .collect();
+    assert_eq!(units.len(), 1);
+    assert_eq!(units[0].source, "modules/mod-desk.cpp");
+}
+
+/// UNIT-1, UNIT-6. Header declarations cannot split a single large
+/// definition into an empty first unit and a numbered second unit.
+#[test]
+fn header_only_declarations_do_not_count_towards_a_split() {
+    let source = format!(
+        "module desk\nstruct Quote {{ cents: i64 }}\nenum Side {{ buy, sell }}\nconst fn label() -> str => \"{}\"\n",
+        "x".repeat(140_000)
+    );
+    let emitted = emit(&[("desk.hgl", &source)]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let files: Vec<_> = own_files(&emitted.output)
+        .into_iter()
+        .filter(|file| file.path.ends_with(".cpp"))
+        .collect();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "modules/mod-desk.cpp");
+    assert!(files[0].text.len() > 128 * 1024);
+    assert!(files[0].text.contains("label_hgl("));
+}
+
+/// UNIT-1, TST-15. Cut only between pieces and restart statement lines
+/// at the beginning of each generated file.
+#[test]
+fn an_oversized_part_splits_between_tests() {
+    let mut part = String::from("module desk part large\n");
+    for name in ["first", "second"] {
+        writeln!(
+            part,
+            "test {name} {{ let text = \"{}\"\n assert true }}",
+            "x".repeat(70_000)
+        )
+        .unwrap();
+    }
+    let emitted = emit(&[
+        ("desk.hgl", "module desk\nconst fn kept() -> bool => true\n"),
+        ("large.hgl", &part),
+    ]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let output = &emitted.output;
+    let linked: Vec<_> = output.executables[0]
+        .units
+        .iter()
+        .map(|&index| &output.units[index])
+        .filter(|unit| unit.module == "desk")
+        .map(|unit| unit.source.as_str())
+        .collect();
+    assert_eq!(
+        linked,
+        [
+            "modules/mod-desk.cpp",
+            "modules/mod-desk.part-large.cpp",
+            "modules/mod-desk.part-large.2.cpp"
+        ]
+    );
+    assert_eq!(output.tests.len(), 2);
+    for (test, path) in output.tests.iter().zip(&linked[1..]) {
+        let file = output.files.iter().find(|file| file.path == *path).unwrap();
+        assert!(file.text.len() <= 128 * 1024);
+        assert!(file.text.contains(&format!("void {}_hgl()", test.name)));
+        assert_eq!(file.text.matches("void ").count(), 1);
+        assert_eq!(test.statements().len(), 2);
+        for &(line, at) in test.statements() {
+            assert!(
+                file.text
+                    .lines()
+                    .nth(line - 1)
+                    .unwrap()
+                    .contains("testing::statement()")
+            );
+            assert!(emitted.place(at).starts_with("large.hgl:"));
+        }
+    }
+}
+
+/// TST-2, UNIT-1, UNIT-14. An application links every production part,
+/// and only the test executable takes the test definitions of both files.
+#[test]
+fn mixed_builds_keep_each_parts_tests_out_of_the_application() {
+    let emitted = emit_with(
+        &[
+            ("apps.hgl", include_str!("fixtures/demo.apps.hgl")),
+            (
+                "other.hgl",
+                "module demo.apps part other\nconst fn yes() -> bool => true\ntest other_case { assert yes() }\n",
+            ),
+            (
+                "backtest.hgl",
+                include_str!("fixtures/demo.apps.backtest.hgl"),
+            ),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let output = &emitted.output;
+    let sources = |indices: &[usize]| {
+        indices
+            .iter()
+            .map(|&index| &output.units[index])
+            .filter(|unit| unit.module == "demo.apps")
+            .map(|unit| (unit.source.as_str(), unit.test_only))
+            .collect::<Vec<_>>()
+    };
+    let production = [
+        ("modules/mod-demo-apps.cpp", false),
+        ("modules/mod-demo-apps.part-other.cpp", false),
+    ];
+    assert_eq!(sources(&output.applications[0].units), production);
+    let mut both = production.to_vec();
+    both.extend([
+        ("modules/test-mod-demo-apps.cpp", true),
+        ("modules/test-mod-demo-apps.part-other.cpp", true),
+    ]);
+    assert_eq!(sources(&output.executables[0].units), both);
+}
+
 /// The files of `output` that are the program's own: core's module,
 /// which every program has, is left out, so that a golden does not
 /// change with core.
@@ -212,11 +419,11 @@ fn own_files(output: &Output) -> Vec<&hgl_hgraph::File> {
         .filter(|file| {
             !matches!(
                 file.path.as_str(),
-                "modules/mod-core.h"
-                    | "modules/mod-core.cpp"
-                    | "modules/test-mod-core.cpp"
-                    | "modules/type-core.h"
-            )
+                "modules/mod-core.h" | "modules/type-core.h"
+            ) && !output
+                .units
+                .iter()
+                .any(|unit| unit.module == "core" && unit.source == file.path)
         })
         .collect()
 }
@@ -2875,10 +3082,12 @@ fn timing_is_written() {
         .find(|file| file.path == "modules/mod-demo-timing.cpp")
         .unwrap()
         .text;
-    // TIME-9: what woke a node is read once, as it is entered: the
-    // scheduler's due wake, or for an alarm that no input ticked.
+    // TIME-9, TIME-11: a due alarm also requires the absence of an input wake.
     assert!(unit.contains("const bool timer_woke_ = scheduler_hgl.is_scheduled_now();"));
-    assert!(unit.contains("const bool timer_woke_ = !(::hglrt::ticked(value_hgl));"));
+    assert!(unit.contains(
+        "const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));"
+    ));
+    assert!(unit.contains("const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;"));
     // SOURCE-1, TIME-8: a source's body is lent each capability it reads
     // for one resumption.
     assert!(unit.contains("::hglrt::Lending<::hglrt::Clock>"));
@@ -3642,7 +3851,7 @@ test renders { assert eval describe(value: [7]) == ["EXPECTED"] }"#
             .output
             .files
             .iter()
-            .find(|file| file.path == "modules/mod-core.cpp")
+            .find(|file| file.path == "modules/mod-core.part-graph_formatting.cpp")
             .expect("the graph format node");
         let render = unit
             .text
@@ -4794,6 +5003,26 @@ fn generic_field_defaults_write_both_lambda_types() {
     for ty in ["Int", "Float"] {
         let local = format!("::std::optional<::hgraph::{ty}> item_hgl = ::std::nullopt;");
         assert!(module.text.contains(&local), "Missing lambda local {local}");
+    }
+}
+
+/// UNIT-9, TYPE-5, CTRL-12/15: the default a field takes is the last one
+/// its parents in list order and its own body give, and the layout keeps
+/// the first path's slot. Each case is written and runs.
+#[test]
+fn inherited_defaults_resolve_in_parent_order() {
+    let emitted = emit(&[(
+        "demo.inherited_defaults.hgl",
+        include_str!("fixtures/demo.inherited_defaults.hgl"),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for name in [
+        "a_declaration_without_a_default_removes_none",
+        "a_field_reached_by_two_paths_takes_the_last_parents_default",
+        "a_default_survives_a_defaultless_path",
+        "a_shared_fields_place_is_the_first_paths",
+    ] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
     }
 }
 

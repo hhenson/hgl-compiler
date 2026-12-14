@@ -3662,6 +3662,156 @@ fn a_call_of_another_generic_function_is_judged_by_what_the_body_states() {
     }
 }
 
+/// GEN-7c: every stated type of a forwarded value parameter must satisfy
+/// the callee. Type evidence supplies no value, and GEN-14 still checks
+/// the argument kind when the caller leaves the parameter unmarked.
+#[test]
+fn a_call_can_use_the_stated_type_of_a_value_parameter() {
+    let checked = module(concat!(
+        "const fn configuration<N>() -> bool requires type(N) in {i64, str} => true\n",
+        "const fn one_type<M>() -> bool requires type(M) == i64 => true\n",
+        "const fn stated<N>() -> bool requires type(N) in {i64, str} => configuration<N>()\n",
+        "const fn renamed<K>() -> bool requires type(K) in {i64, str} => configuration<K>()\n",
+        "const fn subset<N>() -> bool requires type(N) in {i64} => configuration<N>()\n",
+        "const fn narrow<N>() -> bool requires type(N) == i64 => configuration<N>()\n",
+        "const fn equal<N>() -> bool requires type(N) == i64 => one_type<N>()\n",
+        "const fn marked<const N: i64>() -> bool requires type(N) in {i64, str} => configuration<N>()\n",
+        "const fn of_type<T>() -> bool requires T in {i64, str} => true\n",
+        "const fn stated_type<U>() -> bool requires U in {i64, str} => of_type<U>()\n",
+        "const fn one_only<const X: f64>() -> bool requires X == 1.0 => true\n",
+        "const fn outer<const Y: f64>() -> bool requires Y == 1.0 => one_only<Y>()\n",
+        "const fn wider<N>() -> bool requires type(N) in {i64, f64} => configuration<N>()\n",
+        "const fn bare<N>() -> bool => configuration<N>()\n",
+        "const fn type_only<const Y: f64>() -> bool requires type(Y) == f64 => one_only<Y>()\n",
+        "const fn overlap<N>() -> bool requires type(N) in {i64, str} && type(N) in {i64, f64} => one_type<N>()\n",
+        "const fn disjoint<N>() -> bool requires type(N) == i64 && type(N) == str => one_type<N>()\n",
+        "const fn either<N>() -> bool requires type(N) == i64 || type(N) == f64 => one_type<N>()\n",
+        "test concrete_types {\n",
+        "    assert stated<1>() && stated<\"a\">() && renamed<1>()\n",
+        "    assert subset<1>() && narrow<1>() && equal<1>() && marked<1>()\n",
+        "    assert stated_type<i64>() && stated_type<str>() && outer<1.0>()\n",
+        "}\n",
+        "const fn bad_instance() -> bool => stated<1.5>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:63 constraint/requires.unmet GEN-7",
+            "m.hgl:15:45 type/generic.argument_kind GEN-14",
+            "m.hgl:16:71 constraint/requires.unmet GEN-7",
+            "m.hgl:18:77 constraint/requires.unmet GEN-7",
+            "m.hgl:19:75 constraint/requires.unmet GEN-7",
+            "m.hgl:25:36 constraint/requires.unmet GEN-3",
+            "m.hgl:25:36 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-7c: trials use the same type for two callee slots supplied by one
+/// source parameter, and independently try each distinct parameter.
+#[test]
+fn type_trials_follow_the_forwarded_value_parameter_identity() {
+    let checked = module(concat!(
+        "const fn matched<A, B>() -> bool requires type(A) in {i64, str} && type(B) in {i64, str} && type(A) == type(B) => true\n",
+        "const fn same<N>() -> bool requires type(N) in {i64, str} => matched<N, N>()\n",
+        "const fn different<N, M>() -> bool requires type(N) in {i64, str} && type(M) in {i64, str} => matched<N, M>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:95 constraint/requires.unmet GEN-7"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-7c and GEN-13: a newly proved call uses only plain scalar and
+/// enum types. A marked receiver must take exactly the stated type.
+#[test]
+fn type_trials_require_plain_types_and_exact_marked_slots() {
+    let checked = module(concat!(
+        "enum Mode { slow, fast }\n",
+        "const fn enum_slot<const M: Mode>() -> bool requires type(M) == Mode => true\n",
+        "const fn good_enum<const N: Mode>() -> bool requires type(N) == Mode => enum_slot<N>()\n",
+        "const fn float_slot<M>() -> bool requires type(M) == f64 => true\n",
+        "const fn good_float<const N: f64>() -> bool requires type(N) == f64 => float_slot<N>()\n",
+        "const fn int_slot<const M: i64>() -> bool requires type(M) == i64 => true\n",
+        "const fn narrowed<const N: i64>() -> bool requires type(N) in {i64, str} => int_slot<N>()\n",
+        "const fn nullable_slot<const M: i64?>() -> bool requires type(M) != i64? => true\n",
+        "const fn widened<const N: i64>() -> bool requires type(N) == i64 => nullable_slot<N>()\n",
+        "const fn mixed<N>() -> bool requires type(N) in {i64, str} => int_slot<N>()\n",
+        "const fn list_slot<M>() -> bool requires type(M) == list<i64> => true\n",
+        "const fn list_value<const N: list<i64>>() -> bool requires type(N) == list<i64> => list_slot<N>()\n",
+        "const fn ignores<const M: i64, Q>() -> bool requires type(Q) == i64 => true\n",
+        "const fn missing<N, Q>() -> bool requires type(Q) == i64 && (type(N) == i64 || type(N) == str) => ignores<N, Q>()\n",
+        "const fn no_condition<const M: i64>() -> bool => true\n",
+        "const fn main_accepts<N>() -> bool requires type(N) in {i64, str} => no_condition<N>()\n",
+        "test plain { assert good_enum<.fast>() && good_float<1>() && narrowed<1>() }\n",
+    ));
+    let findings = checked.summary();
+    assert_eq!(findings.len(), 4, "{}", checked.report);
+    for (finding, line) in findings.iter().zip([10, 11, 13, 15]) {
+        assert!(
+            finding.starts_with(&format!("m.hgl:{line}:")),
+            "{}",
+            checked.report
+        );
+        assert!(
+            finding.ends_with("constraint/requires.unmet GEN-7"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-3d and GEN-7c: only written plain alternatives supply a domain.
+/// A type function contributes no equality or finite membership.
+#[test]
+fn type_trials_require_written_plain_alternatives() {
+    let checked = module(concat!(
+        "const fn only_str<M>() -> bool requires type(M) == str => true\n",
+        "const fn equal<N>() -> bool requires type(N) == strip_null(str?) => only_str<N>()\n",
+        "const fn member<N>() -> bool requires type(N) in {str, strip_null(str?)} => only_str<N>()\n",
+        "const fn narrows<N>() -> bool requires type(N) == strip_null(str?) && type(N) in {i64, str} => only_str<N>()\n",
+        "const fn reversed<N>() -> bool requires str == type(N) => only_str<N>()\n",
+        "const fn direct<N>() -> bool requires type(N) == str && type(N) in {strip_null(i64?), str} => only_str<N>()\n",
+        "test written_types { assert direct<\"a\">() }\n",
+    ));
+    let findings = checked.summary();
+    assert_eq!(findings.len(), 4, "{}", checked.report);
+    for (finding, line) in findings.iter().zip([3, 4, 5, 6]) {
+        assert!(
+            finding.starts_with(&format!("m.hgl:{line}:")),
+            "{}",
+            checked.report
+        );
+        assert!(
+            finding.ends_with("constraint/requires.unmet GEN-7"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-3d and GEN-7c: joining a value query to an ordinary parameter
+/// cannot discard i64 from a direct domain that also admits str.
+#[test]
+fn type_trials_do_not_join_ordinary_and_value_types() {
+    let checked = module(concat!(
+        "const fn only_str<M>() -> bool requires type(M) == str => true\n",
+        "const fn bad<T, N>(x: T) -> bool\n",
+        "    requires T in {strip_null(i64?), str} && type(N) == T && type(N) in {i64, str}\n",
+        "    => only_str<N>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:8 constraint/requires.unmet GEN-7"],
+        "{}",
+        checked.report,
+    );
+}
+
 /// GEN-2 and GEN-7: a graph instance fills the missing type argument
 /// without changing explicit and defaulted arguments. GEN-3 checks the
 /// newly concrete call's requirement.
@@ -3983,6 +4133,35 @@ fn graph_instances_check_dependent_function_defaults() {
         }
     });
     assert!(found);
+}
+
+/// GEN-13, TYPE-18: the default depends on the inferred parameter only
+/// through a descriptor inside a constant argument of its element type.
+#[test]
+fn graph_instances_check_descriptor_dependent_defaults() {
+    let checked = module(
+        r#"operator live_helper<T>(value: T) -> i64
+impl const fn live_helper<T>(value: T) -> i64 => 5
+impl fn live_helper(value: i64) -> i64 { when { return value } }
+struct Tag<const K: Type> { x: i64 }
+const fn rows<T>() -> list<T> => []
+const fn deferred<T, const Z: list<Tag<type(rows<T>())>> = []>(input: T) -> T => input
+fn through<T>(const value: T) -> f64 {
+    let chosen = if live_helper(value) > 0 { 2.5 }
+    let copied = deferred(chosen)
+    return copied
+}
+fn run_it() -> f64 => through(1)
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    let [Argument::Type(ty), Argument::Constant(default)] = arguments.as_slice() else {
+        panic!("expected the settled call, got {arguments:?}");
+    };
+    assert_eq!(ty.to_string(), "f64");
+    assert!(matches!(&default.value, ConstantValue::List(items) if items.is_empty()));
 }
 
 /// GEN-3 and GEN-13: a call completed in a graph instance must follow

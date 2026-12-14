@@ -260,6 +260,8 @@ transpiler: partial
 - Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
   with their analysed maximum and minimum, and emits their arrivals, reads and
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
+  A sampled window has no delta at branch entry (CTRL-2), including when
+  that cycle also removes an old value. `removed_value` still reads the exit.
   A window of a `timezone` or a `zoned_time` records and replays its arrivals
   through TYPE-2's scalar connection representation (#957).
   A dictionary entry, struct field, tuple position or fixed or growing list
@@ -384,8 +386,7 @@ analyser: partial
 - A delta that is another type the language has, a scalar's, a tuple's, a non-nullable atomic's or a non-nullable window's, has no constructor: each property its constructor names, or the constructor where it names none, is `delta.argument_name`
 - A `delta<V>` is a value where a `delta<V?>` is expected, and W where a `delta<atomic<W?>>` is expected, and null is neither (naming `delta<V?>()` or `delta<atomic<W?>>()` in the note)
 - A set's, a dictionary's or a list's delta that names one constant entry both as added or updated and as removed is `delta.overlap`, constants read by the one reader (`constant`) as values of the key's type: `-1`, an enum's member however written, `60s` and `1m`, an integer literal as an `f64` key. Two are compared by the language's `==` (`ConstantValue::equals`), as TYPE-16 has it, "and not by their sameness as constants (UNIT-13)": `0.0` and `-0.0` are one key, and two NaNs two
-- A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`; a negative `size_modified` is a count to reduce by
-- Left (#1310): reject a constant `updated` position at or past a nonnegative `size_modified` in the same delta.
+- A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`, and so is a constant `updated` position at or past the size a constant nonnegative `size_modified` of the same delta gives (TYPE-16f); a negative `size_modified` is a count to reduce by, whose new size the compiler does not see. A bound that names a generic value parameter is held in each instance, which reads the body with the parameter's argument in place (GEN-7)
 - A tuple's delta is written as a tuple of nullable entries. Even an empty
   constructor for that delta rejects with `delta.argument_name`.
 

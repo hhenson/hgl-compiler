@@ -1,7 +1,7 @@
-//! The analyser against the rules on a collection's child (TIME-1,
-//! TIME-4, TIME-9, END-8, ERR-14), trace cells written whole or as a
-//! delta (TST-5), and the list's delta (TYPE-16). Each test cites its
-//! rule.
+//! The analyser against the rules on a child of a type with children
+//! (TIME-1, TIME-4, TIME-9, END-8, ERR-14), trace cells written whole or
+//! as a delta (TST-5), and the list's delta (TYPE-16). Each test cites
+//! its rule.
 //!
 //! A finding is written `file:line:column category/code rule`.
 
@@ -156,9 +156,9 @@ fn child_index_keeps_the_grouped_endpoint_argument() {
 /// TIME-1: "Elsewhere, `parts[i]`, it is checked when it runs". ERR-14:
 /// "Where the place expects `result<T, error>`, T the child's type, it
 /// gives `ok` of the child's value, or, for a child that is not valid,
-/// `err`". EXPR-5: the place contextualizes "a collection's child read
-/// where that is checked when it runs". The language's `at` and
-/// `checked_at`.
+/// `err`". EXPR-5: the place contextualizes "a child of a type with
+/// children read where that is checked when it runs". The language's `at`
+/// and `checked_at`.
 #[test]
 fn a_child_known_when_it_runs_is_checked_then() {
     let checked = module(concat!(
@@ -488,9 +488,9 @@ fn mutable(parts: list<i64, 2>) -> i64 {
     );
 }
 
-/// TIME-1: "A child of a collection (TIME-9), an element, a field or an
-/// entry, is an endpoint whether or not it is valid". END-8: "`valid`,
-/// `modified`, `delta_value` and `last_modified` take it, and
+/// TIME-1: "A child of a type with children (TIME-9), an element, a field
+/// or an entry, is an endpoint whether or not it is valid". END-8:
+/// "`valid`, `modified`, `delta_value` and `last_modified` take it, and
 /// `all_valid` where it is a collection". TIME-9: `is_active` operates
 /// "on direct temporal inputs"; an `atomic<V>`'s field is computed from
 /// the whole value and is no child; `start` gives no input to an
@@ -596,8 +596,10 @@ fn a_trace_cell_is_written_whole_or_as_a_delta() {
 }
 
 /// TYPE-16: "A `list<V, N>` keeps its bounds: a constant entry past
-/// them rejects (`delta.index_bounds`)"; the catalogue's row is
-/// "Negative/out-of-fixed-range index". A negative `size_modified`
+/// them rejects (`delta.index_bounds`)"; the catalogue's row is "A
+/// position below zero, in `updated` or `removed`, or one outside a
+/// fixed list, or an `updated` index at or past the size a
+/// `size_modified` of the same delta gives". A negative `size_modified`
 /// "reduces the list by that count", and an entry past a growing list's
 /// end extends it: neither rejects.
 #[test]

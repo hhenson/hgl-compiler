@@ -312,12 +312,9 @@ fn a_repeated_generic_value_parameter_is_one_constant() {
     );
 }
 
-/// UNIT-9: "how a literal is written do[es] not [matter] (UNIT-13): `= 1`
-/// and `= 1.0` of an `f64` field are one default." A field two parents
-/// give with those defaults is accepted, and left out of a construction.
-/// The comparison of two inherited defaults that are not one, which
-/// "require an explicit child override", is not built (UNIT-9 is
-/// planned in `docs/rules/units-and-names.md`).
+/// UNIT-9: inherited defaults are not compared, so a field two parents
+/// give with different literals is accepted, and left out of a
+/// construction (owner ruling q-cedb9211).
 #[test]
 fn one_default_written_two_ways_is_one_default() {
     expect(

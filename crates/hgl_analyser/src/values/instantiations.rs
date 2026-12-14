@@ -169,7 +169,7 @@ fn resolve_arguments(
                 };
                 Argument::Constant(Constant {
                     text: text.clone(),
-                    value: typer.resolve_deferred_constant(*expr_at, expected.as_ref(), None),
+                    value: typer.resolve_deferred_constant(*expr_at, None, expected.as_ref(), None),
                 })
             }
             Argument::Constant(_) | Argument::NoResult => argument.clone(),

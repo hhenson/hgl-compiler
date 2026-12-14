@@ -143,11 +143,11 @@ n1 Ref lexical(T) NamedType@562..563/1
   #8 NamedType@562..563/1 order=74 scope=#0 name="T"@562..563
 owner o9 shapes.geometry.pick operator file=0 OperatorDecl@565..827/47 name="pick"@581..585 modifier="export"@565..571 ref_result
   generic[0] "Ts"@589..591 generic_pack cardinality=Cardinality@591..594/1
-  generic[1] "N"@602..603 generic_value modifier="const"@596..601 type=n0 default=n1
-  config[0] "zero"@620..624 modifier="const"@614..619 type=n2 default=n3
+  generic[1] "N"@602..603 generic_value passing=Const modifier="const"@596..601 type=n0 default=n1
+  config[0] "zero"@620..624 passing=Const modifier="const"@614..619 type=n2 default=n3
   param[0] "values"@645..651 pack type=n4
   param[1] "f"@691..692 type=n9
-  param[2] "count"@722..727 modifier="var"@718..721 type=n13
+  param[2] "count"@722..727 passing=Var modifier="var"@718..721 type=n13
   result=n14 requires=n15
 n0 Ref builtin(i64) ScalarType@605..608/1
 n1 Atom integer("4") Integer@611..612/1
@@ -240,7 +240,7 @@ n31 Ref builtin(bool) ScalarType@823..827/1
   #46 ScalarType@823..827/1 order=121 scope=#0 keyword="bool"@823..827
 owner o10 shapes.geometry.classify operator file=0 OperatorDecl@829..968/30 name="classify"@838..846
   generic[0] "T"@847..848 generic
-  generic[1] "B"@856..857 generic_value modifier="const"@850..855 type=n0
+  generic[1] "B"@856..857 generic_value passing=Const modifier="const"@850..855 type=n0
   param[0] "value"@865..870 type=n1
   result=n2 requires=n3
 n0 Ref builtin(bool) ScalarType@859..863/1

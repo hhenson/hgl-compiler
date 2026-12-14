@@ -447,10 +447,7 @@ fn emit_writes_a_unit_a_header_and_an_entry() {
         &[],
     );
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(
-        text(&output.stdout),
-        format!("wrote 6 files for hgraph to {}\n", argument(&out))
-    );
+    assert_eq!(text(&output.stdout), common::emit_summary(&out));
     for file in [
         "modules/type-core.h",
         "modules/mod-core.h",
@@ -513,10 +510,7 @@ fn emit_writes_a_nullable_recursive_struct_indirectly() {
         &[],
     );
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(
-        text(&output.stdout),
-        format!("wrote 7 files for hgraph to {}\n", argument(&out))
-    );
+    assert_eq!(text(&output.stdout), common::emit_summary(&out));
     let types = text(&std::fs::read(out.join("modules/type-demo-recursive.h")).unwrap());
     assert!(
         types.contains("::hglrt::recursive<::hgl::demo_hgl::recursive_hgl::m_::Link_hgl>"),
@@ -1170,6 +1164,36 @@ fn field_defaults_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// UNIT-9, TYPE-5, CTRL-12/15: a field's default is the last one its
+/// parents in list order and its own body give, a declaration that writes
+/// none gives none and removes none, and the layout keeps the first
+/// path's slot. Every row of hgl-compiler#1702 constructs its value.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn inherited_defaults_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("inherited-defaults");
+    let file = write(
+        &root,
+        "demo.inherited_defaults.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.inherited_defaults.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -2062,7 +2086,14 @@ fn timing_runs_on_the_sdk() {
         "src/demo.timing.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.timing.hgl"),
     );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    // CTRL-2, TYPE-11, ERR-14 and TIME-11: sample window inputs and
+    // distinguish alarm wakes from active and passive input events.
+    let wakes = write(
+        &root,
+        "src/demo.wake_sources.hgl",
+        include_str!("fixtures/demo.wake_sources.hgl"),
+    );
+    let output = hgl_in(&["test", &file, &wakes, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert_eq!(
         output.status.code(),
@@ -2071,7 +2102,7 @@ fn timing_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 17 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 32 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -2692,9 +2723,15 @@ eval present(values: [via(7)])
             .to_owned()
     };
     let production = argument(&root.join("production"));
-    let production_units = serde_json::json!(["core", "p21.a", "p21.app"]);
     let built = build(&production, &[]);
-    assert_eq!(built["units"], production_units);
+    let production_units = built["units"].as_array().unwrap();
+    // UNIT-1: the inventory lists core once for each of its units.
+    let core = production_units
+        .iter()
+        .take_while(|name| *name == "core")
+        .count();
+    assert!(core > 1);
+    assert_eq!(production_units[core..], ["p21.a", "p21.app"]);
     assert_eq!(built["tests"], serde_json::json!([]));
     let production_manifest = manifest(&production);
     assert!(
@@ -2798,7 +2835,7 @@ eval present(values: [via(7)])
     }
 
     let rebuilt = build(&workspace, &[]);
-    assert_eq!(rebuilt["units"], production_units);
+    assert_eq!(rebuilt["units"], built["units"]);
     assert_eq!(rebuilt["tests"], serde_json::json!([]));
     let rebuilt_manifest = manifest(&workspace);
     assert!(

@@ -2684,3 +2684,41 @@ fn angle_reading_qualified_cold_name_has_no_constant_cycle() {
         );
     }
 }
+
+/// TYPE-18, GEN-8: the query in a generic default has the declaration's
+/// source, even when two calls select different overloads for it.
+#[test]
+fn calls_reuse_the_written_query_in_an_instance_dependent_default() {
+    use hgl_analyser::hir::{Callee, walk_statements};
+
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+operator sample<T, R>(x: T) -> R
+impl const fn sample<T>(x: T) -> i64 => 1
+impl const fn sample(x: list<str>) -> bool => true
+const fn rows<T>() -> list<T> => []
+const fn kind<T, const K: Type = type(sample(rows<T>()))>(x: T) -> Type => K
+const fn one() -> Type => kind(1)
+const fn two() -> Type => kind("")
+"#,
+    )]);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, expected) in [("one", Scalar::I64), ("two", Scalar::Bool)] {
+        let mut default = None;
+        walk_statements(&common::body(&checked, caller).statements, &mut |value| {
+            if let ExprKind::Call {
+                callee: Callee::Function { generics, .. },
+                ..
+            } = &value.kind
+                && let Some(Argument::Constant(Constant {
+                    value: ConstantValue::Type(ty),
+                    ..
+                })) = generics.get(1)
+            {
+                default = Some((**ty).clone());
+            }
+        });
+        assert_eq!(default, Some(Type::Scalar(expected)), "{caller}");
+    }
+}

@@ -108,8 +108,8 @@ analyser: partial
 - Exact parameter matches are compared before structural specificity (GEN-12). A candidate that widens fewer arguments in this comparison beats one that widens those same arguments and another. Opposite widenings leave the call ambiguous. Widenings include `T?`, `delta<V?>` (TYPE-16), an inherited parent struct, and `any`.
 - A tuple or collection written in the call participates in exact matching (GEN-5l, EXPR-8, EXPR-9). Both sized and unsized list patterns take a sequence without widening, so an exact match on another argument can decide the call before size breaks a tie (GEN-12).
 - For structural specificity, a `delta<atomic<W?>>` candidate beside a collection or other concrete pattern is compared as its twin `W` (TYPE-16), as `T?` is compared as `T` (#1165).
-- Keeping the value of an anonymous callback body with no written result counts as an exact match (FN-17). Proposed: the same comparison applies to a callback input shared with another argument, so the inferred input type beats its nullable widening. [Specification #257](https://github.com/hhenson/hgl_spec/pull/257)
-- Left: when both candidates take an ordinary argument as `R?`, a plain `R` can leave their inferred callback inputs tied (#879).
+- Keeping the value of an anonymous callback body with no written result counts as an exact match (GEN-5m, FN-17). An inferred callback input `R` beats its nullable widening `R?`, including when both candidates take the supplying argument as `R?` (#879, `values.rs`).
+- For a reflected callback, compare each written argument using the key it binds in each candidate's own pack. Omitted options contribute nothing. Different exact readings tie for that argument and preserve preferences at other arguments (GEN-5e, GEN-5m, GEN-6f, GEN-17, #1695, `candidates.rs`, `category_packs.rs`).
 - Operand forms are tried at integer precision before widening literals. A literal taken as `f64` is compared as `f64` for exact matching (EXPR-5). A nullable candidate result can meet a place for its payload under ERR-12. [Specification decision #182](https://github.com/hhenson/hgl_spec/pull/182)
 - Under OPS-12, a mixed candidate whose `compare_` or `eq_` requirement fails does not fix integer-literal precision; widening still reaches same-type container and concrete comparison candidates. A failed generic-value option guard continues to fix precision before conditions select. The mixed `ne_` candidate keeps unlike parent/child argument types where that avoids widening (GEN-2, EXPR-5).
 - In a graph a call selects among temporal and value candidates. With the same parameter types, a temporal candidate is preferred for a call with a connection and a value candidate is preferred for an all-scalar call (FN-4, FN-6).
@@ -168,6 +168,7 @@ analyser: partial
 - Under a finite membership of a type parameter, an argument written as a sequence, `score([value])`, is read as each alternative's candidate parameter, with the parameter's locals and name reads seeing the alternative. An alternative without a candidate rejects the declaration (GEN-3, GEN-7, `a_membership_authorises_a_dependent_inline_list_argument`).
 - A nullable's delta retains the identity of an inner collection delta in reflected membership bounds. A list and `delta<delta<list<i64>>?>` are disjoint (TYPE-16).
 - The same finite evidence proves a callee's `requires` at a generic function call, including membership stated with `each` over a reflected pack's keys. Positive bounds on the same reflected key intersect regardless of conjunction order. A reflected member and all type parameters equated to that key must satisfy their finite memberships, including when the callee uses only one of the parameters. Each common type must admit the call. Empty overlap supplies no proof. An existential, an inequality, an equality between unknown members, or evidence that holds on only one side of `||` does not by itself prove the member type. An unproved callee requirement reports `requires.unmet` at the declaration (GEN-7, GEN-10, GEN-17).
+- GEN-7c function calls can prove a callee's requirement from a direct `type(N) == V` or `type(N) in {...}` bound on a forwarded value at the top level of the caller's conjunction. Every alternative in a bound must be a written non-nullable scalar or enum with a single ordinary type. A list containing a parameter or type function supplies no bound. Multiple direct bounds intersect, and a plain source mark can exclude alternatives. A marked receiving slot must match each remaining type exactly. Concrete calls and struct applications use their existing type rules (GEN-13). Declared-type-only proof awaits the pin containing hhenson/hgl_spec#491.
 - A named operator checks written arguments in their function slots beside a computed spread. Pack cardinality and candidate selection, including a braced selecting option, use the completed entries in each instance (FN-17, FN-19, GEN-6).
 - Repeated positive memberships and concrete equalities on an ordinary parameter intersect. Positive equality chains between parameters and specific reflected keys share one finite set of types. A trial gives the same choice to all equated slots used by the call. An empty domain supplies no evidence for a call using that parameter or member. Other calls can use their own finite domains.
 - A positive `key in arg_keys(Ps)` supplies a member to which the declaration’s universal bounds for `Ps` apply. Those bounds can narrow an equated ordinary parameter. A universal alone also admits an empty pack.
@@ -219,10 +220,12 @@ optimiser: planned
 
 parser: partial
 
+- `type_expansion` accepts a type after `...` in tuples and generic argument lists, including calls and callable references. The parser keeps the pattern and its ellipsis together.
 - A cardinality after a pack parameter or a generic pack parameter; `each` and `any` quantifiers. `any` remains a scalar type outside the quantifier form.
 
 analyser: partial
 
+- A declared type pack written as `...Ts` in a tuple or generic argument list uses the same binding as `Ts`, including beside fixed arguments. The bare spelling remains for pinned Core until #1353. Other patterns receive the local `pack.pattern` diagnostic pending #1349. Mixed-list inference, keys and checking the caller's bounds remain in #1350–#1352.
 - `tuple<Ts>` captures and expands a type pack in element order, including nested types, explicit arguments, cardinalities and repeated captures. Ordinary type parameters remain one element even when their type is itself a tuple. Tuple captures share the existing specialization path with ordinary calls and independently typed callbacks. Forwarded sequences retain their splice position among fixed tuple elements, and must prove the callee's category requirements under the wrapper's stated bounds. Every independent source pack survives specialization. A decisive existential witness or false conjunction needs a guaranteed element: declared bounds and a written cardinality can supply that minimum; an exact `tuple<Us>` parameter admits the empty pack (EXPR-8) and supplies none, and a pack beside fixed tuple elements cannot. Ordinary value-pack forwarding remains checked in the concrete instance (GEN-7). Tuple indices select a guaranteed member by its pack key, never a sequence marker; positions whose member cannot be determined for every admitted length reject at the declaration. The same effective minimum proves call cardinality. Tuple partition equations reuse settled argument types to a fixed point, tuple operands expand in requirements, and a pack cannot stand beneath an element's `?`. When the pack is empty `tuple<Ts>` is `tuple<>`, and passing `()` to a parameter of that type binds `Ts` to the empty pack.
 - A cardinality bounds the arguments a generic type's pack takes, and has its upper bound at least its lower
 - Function and operator calls check the cardinality of captured arguments against the value parameter and its generic type pack. Explicit positional type sequences also constrain the argument count. The HIR records the resolved sequence of types for each captured type pack.
@@ -237,7 +240,7 @@ analyser: partial
 - Left: positive existential constraints do not yet prove a nonempty pack for tuple indexing (#724).
 - A named operator requirement under `each` or `any` checks the value candidates for the current concrete type or key, including nested written types (GEN-16). The candidate's return value does not determine the verdict.
 - The borrowed runtime view `schemas(pack)` requires one pack operand even when discarded. A malformed call reports the local `schemas.form` diagnostic. Ordinary value contexts reject the borrowed view.
-- `each` and `any` over `field_types(S)` in the `requires` of a function, a candidate and a struct. The view is each field's declared type, a parent's first, with the struct's arguments in place (TYPE-4). Over a type that is no struct neither holds. It is tested in candidate selection (GEN-5) and for a named operator requirement (GEN-16); no body is read. A requirement that comes through the view to itself with no `!` on the cycle holds there. One that comes back to itself outside the view does not hold that way (GEN-16, #1073), and a generic call's requirement is answered with the same steps it was tested with, so it takes the candidate a direct call selects. Where a requirement tested on the way to such a repeat holds with the repeat left out and does not hold with it counted, the program rejects as under a negation, at the call or the requirement that began the whole test (`requires.cycle`, whose catalogue row is proposed; GEN-16 checks a repeat through no view alike). `field_types(Row)` and `field_types(alias::Row)` name a struct that takes no generic argument or whose only parameter is a pack that admits none (the empty pack), or an enum or native type, over which neither quantifier holds; no argument, more than one, or one that is no name reports `field_types.form`, and a name that binds no type, a generic value parameter or a type pack included, `type.not_a_type`; a struct's type pack is expanded in its fields, and `Ts[key]` takes the member at the struct's key; a candidate's options keep their call values beside the view (GEN-6). A positive `each` says `S` is a struct and makes its requirements known for the field value of a value-code loop over a value of `S` (GEN-7, CTRL-12); each instance rereads the loop with its own fields. Across `||`, in the condition or inside the `each` body, only the requirements both alternatives resolve to alike are known, and an `each` speaks for the parameter its subject is bound to, not one of the same name. `field_types` elsewhere is `name.unknown`.
+- `each` and `any` over `field_types(S)` in the `requires` of a function, a candidate and a struct. The view is each field's declared type, a parent's first, with the struct's arguments in place (TYPE-4). Over a type that is no struct neither holds. It is tested in candidate selection (GEN-5) and for a named operator requirement (GEN-16); no body is read. A requirement that comes through the view to itself with no `!` on the cycle holds there. One that comes back to itself outside the view does not hold that way (GEN-16, #1073), and a generic call's requirement is answered with the same steps it was tested with, so it takes the candidate a direct call selects. Where a requirement tested on the way to such a repeat holds with the repeat left out and does not hold with it counted, the program rejects as under a negation, at the call or the requirement that began the whole test (`requires.cycle`, whose catalogue row is proposed; GEN-16 checks a repeat through no view alike). `field_types(Row)` and `field_types(alias::Row)` name a struct that takes no generic argument or whose only parameter is a pack that admits none (the empty pack), or an enum or native type, over which neither quantifier holds; no argument, more than one, a labelled one, or one that is no name, parentheses included, reports `field_types.form`, and a name that binds no type, a generic value parameter or a type pack included, `type.not_a_type`; a struct's type pack is expanded in its fields, and `Ts[key]` takes the member at the struct's key; a candidate's options keep their call values beside the view (GEN-6). A positive `each` says `S` is a struct and makes its requirements known for the field value of a value-code loop over a value of `S` (GEN-7, CTRL-12); each instance rereads the loop with its own fields. Across `||`, in the condition or inside the `each` body, only the requirements both alternatives resolve to alike are known, and an `each` speaks for the parameter its subject is bound to, not one of the same name. `field_types` elsewhere is `name.unknown`.
 - Left: the view over a value of an abstract `S` in a loop (hgl_spec#298); a cycle through `!` is not told (hgl_spec#292); graph field loops (#373).
 
 transpiler: partial
@@ -441,15 +444,19 @@ analyser: planned
 
 ## GEN-29
 
-parser: planned
+parser: done
 
-- An expansion among type arguments, GEN-10 slice 1 #1336.
+- Calls and callable references accept expansions among generic arguments.
 
 analyser: planned
 
 - Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
 
 ## GEN-30
+
+parser: done
+
+- The operand of an expansion is a type, including a pattern such as `list<Ts>`.
 
 analyser: planned
 
@@ -463,9 +470,9 @@ analyser: planned
 
 ## GEN-32
 
-parser: planned
+parser: done
 
-- An expansion among type arguments, GEN-10 slice 1 #1336.
+- The parser rejects `tuple<...{Ks}>` at the opening brace with `syntax.expected_token`.
 
 analyser: planned
 

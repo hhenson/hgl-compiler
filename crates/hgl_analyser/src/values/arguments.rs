@@ -812,6 +812,18 @@ impl<'a> Typer<'a> {
         slots: &[Slot],
         takes: Takes,
     ) -> Vec<hir::Argument> {
+        self.bind_checked(callee, list, slots, takes, &mut Default::default())
+    }
+
+    /// Keep the written argument beside its fitted value for Core checks.
+    pub(super) fn bind_checked(
+        &mut self,
+        callee: &TokenSite,
+        list: &SourceUse,
+        slots: &[Slot],
+        takes: Takes,
+        checked: &mut super::call_checks::CheckedArguments,
+    ) -> Vec<hir::Argument> {
         self.assign(callee, list, slots, takes, &[])
             .into_iter()
             .map(
@@ -828,6 +840,7 @@ impl<'a> Typer<'a> {
                         let slot = &slots[index];
                         (slot, matches!(slot.ty, Type::Trace { .. }))
                     });
+                    checked.push(Some(&value));
                     if let Some((_, read)) = forwarded {
                         let value = match expected {
                             Some((slot, traced)) => self.fit_forwarded(read, slot, traced, takes),
@@ -876,7 +889,7 @@ impl<'a> Typer<'a> {
                     ty: Type::Unknown, ..
                 },
                 _,
-            )) if self.function_name(node).is_some() => self.unknown_operand(node),
+            )) if self.deferred_function(node) => self.unknown_operand(node),
             None => self.unknown_operand(node),
             Some((slot, traced)) => {
                 let value = if takes == Takes::Fields && is_atomic_field(&slot.ty) {

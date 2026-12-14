@@ -103,6 +103,24 @@ impl BodyStore {
             .find(|site| (scope.source_order..end).contains(&self.origin(*site).source_order))
     }
 
+    /// EXPR-2, CTRL-10: equal-span wrappers precede their operand in
+    /// written order. Keep the outer occurrence within this read (#1617).
+    pub(crate) fn outer_site(&self, root: Site, mut site: Site) -> Site {
+        let body = self.owner(site.owner);
+        for position in (0..body.written_position(site.origin)).rev() {
+            if site == root {
+                break;
+            }
+            let previous = body.written_id(position);
+            let outer = body.origin(previous);
+            if outer.span != body.origin(site.origin).span || !outer.is_written() {
+                break;
+            }
+            site.origin = previous;
+        }
+        site
+    }
+
     /// Migration check for #1645. Converted readers carry their own site
     /// and compare it with the old index only in debug builds.
     pub(crate) fn assert_read_site(&self, root: Site, at: Location, site: Option<Site>) {

@@ -196,7 +196,9 @@ test value_entry_steps {
     assert!(fs::read_to_string(&core_path).unwrap() == core_source);
     let core_module = fs::read_to_string(workspace.join("modules/mod-core.cpp")).unwrap();
     assert!(!core_module.contains("\"<core>/"));
-    assert!(core_module.contains("\"debug-sources/calendar.hgl.source\""));
+    let calendar =
+        fs::read_to_string(workspace.join("modules/mod-core.part-calendar.cpp")).unwrap();
+    assert!(!calendar.contains("\"<core>/"));
     for (source_name, wiring) in [
         (
             "fn replay<",
@@ -226,7 +228,7 @@ test value_entry_steps {
     let calendar_source = bundled("<core>/core/calendar.hgl");
     assert!(fs::read_to_string(&calendar_path).unwrap() == calendar_source);
     assert!(has_stamped_value_opening(
-        &core_module,
+        &calendar,
         " of_1core_1_1Weekdays_1hgl(",
         source_line(calendar_source, "const fn moved_on<"),
         "debug-sources/calendar.hgl.source"

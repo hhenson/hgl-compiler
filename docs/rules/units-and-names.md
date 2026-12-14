@@ -14,7 +14,7 @@ analyser: done
 
 transpiler: done
 
-- One module's headers, unit and test artifacts use role-prefixed stems that preserve case distinctions on a case-insensitive filesystem.
+- A module shares headers across its files. Part and chunk suffixes distinguish translation units without changing declaration or test identity. Role-prefixed stems preserve case distinctions on a case-insensitive filesystem.
 
 ## UNIT-2
 
@@ -89,11 +89,12 @@ transpiler: partial
 
 ## UNIT-9
 
-analyser: planned
+analyser: done
 
-- Inherited defaults compared; a conflict needs an override
-- Compared by bound expression and canonical type, a literal by its value however it is written (UNIT-13): `= 1` and `= 1.0` of an `f64` field are one default
-- Not built: two parents' defaults of one field are not compared, so a struct that has the field from both is accepted whatever they are, `= 1` beside `= 1.0` as one default and `= 1` beside `= 2` too
+- Inherited defaults are not compared (owner ruling q-cedb9211, whose text hgl_spec#496 pins). The declarations must agree on the field's name and type, which TYPE-4 checks as `field.conflict`; differing defaults are accepted.
+- The default a construction that omits the field takes is the last one given, reading the struct's parents in the order of its list and then its own body. A parent gives the default it itself constructs with, with the arguments the struct gives it (GEN-2); the struct's own `x: T = v` or `x = v` gives one.
+- A parent with no default for the field, and a declaration that writes none, give none and remove none (TYPE-5). A field reached by two paths is one field, keeps the first path's slot for layout and checks (CTRL-12/15, TYPE-4), and takes the later parent's default.
+- Tested in `crates/hgl_analyser/tests/analyser/declared.rs`, both parent orders among them, including the applied value of a generic parent's default. The cases run on hgraph in `crates/hgl_hgraph/tests/fixtures/demo.inherited_defaults.hgl`.
 
 ## UNIT-10
 
