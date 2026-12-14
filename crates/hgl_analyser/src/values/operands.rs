@@ -37,6 +37,14 @@ pub(super) enum Read {
     Branch,
     /// TIME-8, FMT-3: a call checked again after graph inference.
     Checked,
+    /// GEN-7: an operand of a graph symbol awaiting its candidate.
+    Symbol,
+    /// EXPR-10: an option of a graph symbol awaiting its candidate.
+    Option,
+    /// GEN-7, EXPR-6: a Boolean operation awaiting its operands.
+    Logic,
+    /// GEN-7, EXPR-2: the argument list of a deferred named operator call.
+    Operator,
 }
 
 /// These HIR roles lack a separate identity after cloning.
@@ -64,8 +72,13 @@ impl<'a> Typer<'a> {
     /// Retain the occurrence as the typed operand is made.
     pub(super) fn retain_read(&mut self, role: Read, at: Location, node: Written<'_>) {
         debug_assert_eq!(node.at(), at);
-        let key = (node.owner, role, at);
-        let site = node.site();
+        self.retain_site(role, at, node.site());
+    }
+
+    /// Retain a written occurrence that has no term of its own, such as
+    /// an argument list (EXPR-2).
+    pub(super) fn retain_site(&mut self, role: Read, at: Location, site: Site) {
+        let key = (site.owner, role, at);
         let records = self.sources.records.get_or_insert_default();
         let saved = Arc::make_mut(records).entry(key).or_insert(site);
         debug_assert_eq!(*saved, site);
@@ -85,6 +98,13 @@ impl<'a> Typer<'a> {
             // ERR-7, TIME-1: an equal-span argument or statement has no
             // operation of its own. Preserve that distinction until #1617.
             Read::Pack | Read::Capture => self.operation(site),
+            // EXPR-6: Boolean settlement keeps its operation-only lookup.
+            Read::Logic => self.operation(site),
+            // EXPR-2: the list leads back to the application it belongs to.
+            Read::Operator => {
+                let origin = self.env.tree().origin(site).application?;
+                self.env.program.at_site(Site { origin, ..site })
+            }
             _ => self.env.program.at_site(site),
         }
     }
