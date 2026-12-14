@@ -11,7 +11,7 @@ use hgl_source::{FileId, Span};
 
 use crate::body::{OwnerId, ParseHandle, Site, TermKey};
 use crate::declared::names_one_of;
-use crate::hir::{Body, DefaultExpr, Run};
+use crate::hir::{Answer, Body, DefaultExpr, Run};
 use crate::types::{
     Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck,
     InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
@@ -109,6 +109,24 @@ pub struct Program {
     /// do not judge it again (ERR-9). A `RefCell` lets the typer, which
     /// holds the program by shared reference, record one.
     pub(crate) rejected_instances: std::cell::RefCell<Vec<RejectedInstance>>,
+    /// What `==` selects for each part a structural `==` compares (OPS-2),
+    /// recorded by the typer as the structural candidate is answered
+    /// ([`Program::equality`]). A `RefCell` lets the typer, which holds the
+    /// program by shared reference, record one.
+    pub(crate) equalities: std::cell::RefCell<Vec<Equality>>,
+}
+
+/// What `==` selects for two values of one type, with the test candidates
+/// in view (OPS-2, OPS-12, TST-1): see [`Program::equality`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Equality {
+    /// The type compared.
+    pub(crate) ty: Type,
+    /// The test module whose candidates were in view.
+    pub(crate) test_candidates: Option<crate::TestCandidateScope>,
+    /// The candidate selected, as a requirement `eq_(T, T) -> bool` is
+    /// answered (GEN-16); [`Answer::Unread`] where none is one.
+    pub(crate) answer: Answer,
 }
 
 /// One call or struct application rejected because its callee's
@@ -129,6 +147,42 @@ pub(crate) struct RejectedInstance {
 impl Program {
     /// The path of core's mandatory module (UNIT-11).
     pub const CORE: &'static str = "core";
+
+    /// OPS-2: what `==` selects for two values of `ty`, where `ty` is the
+    /// type of a part ([`Program::equality_parts`]) of a value that core's
+    /// structural `eq_<T>` ([`Program::structural_equality`]) compares,
+    /// with the candidates of `test_candidates` in view (TST-1). It is
+    /// the candidate a requirement `eq_(T, T) -> bool` is answered with
+    /// (GEN-16). `None` where the program compares no value with such a
+    /// part; a record for another view is taken where none is for this
+    /// one.
+    pub fn equality(
+        &self,
+        ty: &Type,
+        test_candidates: Option<crate::TestCandidateScope>,
+    ) -> Option<Answer> {
+        let recorded = self.equalities.borrow();
+        let of_type = || recorded.iter().filter(|equality| equality.ty == *ty);
+        of_type()
+            .find(|equality| equality.test_candidates == test_candidates)
+            .or_else(|| of_type().next())
+            .map(|equality| equality.answer.clone())
+    }
+
+    /// OPS-2: the types of the parts of a value of `ty` that core's
+    /// structural `==` compares, each by its own type's `==`: a tuple's
+    /// positions, a nullable's payload, a list's element, a dictionary's
+    /// value and a concrete struct's fields, in that order. None for any
+    /// other type.
+    pub fn equality_parts(&self, ty: &Type) -> Vec<Type> {
+        crate::values::part_equalities::parts(self, ty)
+    }
+
+    /// Core's native `eq_<T>(lhs: T, rhs: T) requires !compare_(T, T)`,
+    /// OPS-2's structural `==`, as its module and declaration.
+    pub fn structural_equality(&self) -> Option<(usize, usize)> {
+        crate::values::part_equalities::structural_equality(self)
+    }
 
     /// The position of core's mandatory module in [`Program::modules`],
     /// when the program has it. Its public declarations are the prelude

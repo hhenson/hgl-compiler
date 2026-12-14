@@ -193,13 +193,20 @@ analyser: partial
 - Selects Core's unsigned-octet ordering candidates when both operands are `bytes`.
 - An operand that is a generic parameter is compared as its declaration's requirements state (GEN-7)
 - Two zoned datetimes, in a value function, a hook and a graph: `==` and `!=` select core's candidates for them. The ordinary `utc` parameter can be a lifted input (EXPR-14). A zoned type has no ordering.
-- Left: a comparison with a nullable operand; other types in temporal bodies
+- `==` or `!=` with a nullable operand is recorded as written. A `T?` beside a value of an unrelated type, a tuple of another length or a nullable of another payload is `operator.no_candidate` (#1749). Numbers pair with numbers, and tuples whose positions pair are left to the target.
+- Where core's structural `eq_<T>` is answered, and where a `T?` is compared with a `T`, records what `==` selects for each part's type, a tuple's positions, a nullable's payload, a list's element, a dictionary's value and a concrete struct's fields, at every depth (`Program::equality`, #1748).
+- Left: other types in temporal bodies
 
-transpiler: done
+transpiler: partial
 
 - Writes core's ordered comparison and value equality, including zoned equality and the
   `utc` option.
 - Compares `bytes` lexicographically as unsigned octets (TYPE-1).
+- A tuple, list, dictionary, struct or nullable whose part has a program's `eq_`, or core's
+  default `==` over a program's `compare_`, compares that part by it at every depth, `==`
+  and `!=` alike (#1748).
+- Left: a generic part candidate, one with options, and a type that holds itself, each
+  declined with a reason.
 
 ## OPS-3
 

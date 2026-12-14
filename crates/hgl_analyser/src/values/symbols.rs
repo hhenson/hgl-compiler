@@ -841,6 +841,9 @@ impl<'a> Typer<'a> {
         let Some(identity) = identity.filter(|_| !blocked) else {
             let (left_node, right_node) = (left.source().clone(), right.source().clone());
             let (left, right) = self.operands_as_written(left, right);
+            if equality && !faulty && !is_null(&left_node) && !is_null(&right_node) {
+                self.nullable_pairing(&symbol, &left.ty, &right.ty);
+            }
             // ERR-15: a result "compared with `null`, where T is not
             // nullable, ... expects the `T?`", and where T is nullable
             // the T; beside any other operand that is no result, the T.
@@ -978,6 +981,72 @@ impl<'a> Typer<'a> {
                 })
             })
             .collect()
+    }
+
+    /// OPS-2: "`==` and `!=` compare two values of one type ... Every
+    /// other pairing is a source rejection" (OPS-1). A `T?` beside a
+    /// value that is no `T`, no `T?` and no value of either (TYPE-14) is
+    /// that rejection, `operator.no_candidate`. Two tuples pair where
+    /// they are of one length and each position pairs, so that a tuple
+    /// written out beside a `tuple<...>?` is judged by its positions.
+    /// Recorded as it is written, the comparison is judged here; an
+    /// operand of no whole type, or a result (ERR-15), is left alone.
+    /// Where it pairs, what `==` selects for a nullable operand's
+    /// payload is recorded for the target ([`Typer::note_equality`]).
+    fn nullable_pairing(&mut self, symbol: &Symbol, left: &Type, right: &Type) {
+        let nullable = |ty: &Type| matches!(ty, Type::Nullable(_));
+        let judged = |ty: &Type| whole(ty) && !matches!(ty, Type::Result { .. });
+        if !(nullable(left) || nullable(right))
+            || !judged(left)
+            || !judged(right)
+            || self.equal_pair(left, right)
+        {
+            // OPS-2: a `T?` beside a `T` or a `T?` is equal where both
+            // are null or both hold equal values, the payloads compared
+            // by what `==` selects for their type.
+            for ty in [left, right] {
+                if let Type::Nullable(payload) = ty {
+                    self.note_equality((**payload).clone());
+                }
+            }
+            return;
+        }
+        self.results.diagnostics.emit(error(
+            Category::Operator,
+            codes::OPERATOR_NO_CANDIDATE,
+            symbol.at,
+            format!("`{}` takes no `{left}` and `{right}`", symbol.text),
+            "OPS-2",
+        ));
+    }
+
+    /// True where a value of `left` and one of `right` are values of one
+    /// type for `==` (OPS-2, TYPE-14): either is a value of the other;
+    /// both are numbers, which compare as the numeric contract says, an
+    /// `i64` with an `f64` included (OPS-2); or both are tuples, or
+    /// nullables of tuples, of one length whose positions pair.
+    fn equal_pair(&self, left: &Type, right: &Type) -> bool {
+        if self.admits(left, right) || self.admits(right, left) {
+            return true;
+        }
+        let payload = |ty: &Type| match ty {
+            Type::Nullable(inner) => inner.as_ref().clone(),
+            other => other.clone(),
+        };
+        match (payload(left), payload(right)) {
+            (Type::Tuple(left), Type::Tuple(right)) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(&right)
+                        .all(|(left, right)| self.equal_pair(left, right))
+            }
+            (Type::Scalar(left), Type::Scalar(right)) => {
+                let number = |scalar| matches!(scalar, Scalar::I64 | Scalar::F64);
+                number(left) && number(right)
+            }
+            _ => false,
+        }
     }
 
     /// An operand `value` of `==` or another symbol recorded as it is

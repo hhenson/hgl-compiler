@@ -53,6 +53,7 @@ mod configuration;
 mod control;
 mod each;
 mod endpoints;
+mod equality;
 mod expressions;
 mod formatting;
 mod forms;

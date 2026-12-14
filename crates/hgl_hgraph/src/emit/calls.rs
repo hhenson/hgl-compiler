@@ -58,6 +58,7 @@ use hgl_lower::types::{fixed_list_size, inherited};
 
 use super::Emitter;
 use super::anonymous::{anonymous_arguments, anonymous_signature};
+use super::equality::Written;
 use super::expressions::{integer_literal, reads_an_element};
 use super::names;
 use super::reasons;
@@ -205,6 +206,22 @@ impl Emitter<'_> {
         else {
             return self.missing_reason(at, &reasons::VALUE_CALL);
         };
+        // OPS-2: core's structural `==` of a value a part of which has an
+        // equality the program declares compares that part by it
+        // (`equality`): a lambda is called in the native's place.
+        let structural = match (declared.kind, generics.as_slice()) {
+            (
+                DeclarationKind::NativeCandidate(Role::Value, _),
+                [GenericArgument::Type(compared)],
+            ) if program.structural_equality() == Some((module, declaration)) => {
+                match self.structural_equality(compared, callee.test_candidates(), at) {
+                    Written::Same => None,
+                    Written::Lambda(lambda) => Some(lambda),
+                    Written::Refused => return "0".to_string(),
+                }
+            }
+            _ => None,
+        };
         // What is called, and the signature its parameters are of: an
         // instance's has the call's generic arguments in place.
         let mut concrete = None;
@@ -236,6 +253,9 @@ impl Emitter<'_> {
                             &instance.signature,
                         )
                     }
+                }
+                DeclarationKind::NativeCandidate(..) if structural.is_some() => {
+                    (structural.unwrap_or_default(), declared_signature)
                 }
                 DeclarationKind::NativeCandidate(Role::Value, operator) => {
                     let Some(name) = self.native_candidate(
