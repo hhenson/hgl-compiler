@@ -91,9 +91,8 @@ transpiler: partial
 
 analyser: partial
 
-- For a field the child does not write, every direct parent with that field must agree on `i64`, `f64`, `bool` or `str` without substitution. The analyser compares checked literals and a single unary minus before a numeric literal. It keeps the minus and compares values in the field's type, so `1` and `1.0` agree for `f64` (LEX-7, EXPR-5, UNIT-13).
-- Two differing literals give one compiler-local `field.default_conflict` per field at the child name (proposed UNIT-16). A default-only override or a typed declaration in the child resolves the choice. Incompatible field types keep `field.conflict` (TYPE-4).
-- Only defaults retained by the direct parents' member tables participate (hgl-compiler#1702). Named constants, enum members and temporal literals remain unchecked (hgl-compiler#1704), as do other field types, substitutions and expression comparisons (hgl-compiler#1705).
+- Inherited defaults are not compared (owner ruling q-cedb9211, whose text hgl_spec#496 pins). The declarations must agree on the field's name and type, which TYPE-4 checks as `field.conflict`; differing defaults are accepted.
+- The default a struct without an override takes from two parents that each write one is the last parent's. What is not built is hgl-compiler#1702: a declaration that writes no default removes a parent's default, and a field reached by two paths keeps the first path's default.
 
 ## UNIT-10
 

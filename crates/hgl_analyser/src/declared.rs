@@ -8,7 +8,6 @@
 //! * the fields a struct has from its parents and its own agree in
 //!   type, `name = value` overrides a field a parent declares, and only
 //!   an optional field's default is null (TYPE-4);
-//! * competing scalar literal defaults need an explicit child field (UNIT-9);
 //! * a struct that refers back to itself does so through an optional
 //!   field, `T?` or `atomic<T?>` (TYPE-6);
 //! * an enum's members are numbered, each number an `i64` no other
@@ -27,7 +26,6 @@ use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
 use crate::constant::{Constants, Scope};
-use crate::hir::{ExprKind, Value};
 use crate::program::{Declaration, DeclarationKind, Program};
 use crate::read::written_type;
 use crate::types::{
@@ -2646,114 +2644,4 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
                     && (open_result_form(left) || open_result_form(right)))
         }
     }
-}
-
-/// UNIT-9: compare the checked defaults supplied by the direct parents.
-/// A child that writes the field itself has already resolved the choice.
-pub(crate) fn check_default_conflicts(program: &Program, diagnostics: &mut Diagnostics) {
-    for module in &program.modules {
-        for (declaration, detail) in module.declarations.iter().zip(&module.details) {
-            let Detail::Struct(read) = detail else {
-                continue;
-            };
-            if read.parents.len() < 2 {
-                continue;
-            }
-            let parents: Vec<_> = read
-                .parents
-                .iter()
-                .filter_map(|ty| {
-                    let Type::Named {
-                        module,
-                        declaration,
-                        ..
-                    } = ty
-                    else {
-                        return None;
-                    };
-                    match program.modules[*module].details.get(*declaration)? {
-                        Detail::Struct(parent) => Some(parent),
-                        _ => None,
-                    }
-                })
-                .collect();
-            for member in &read.members {
-                let Type::Scalar(scalar @ (Scalar::I64 | Scalar::F64 | Scalar::Bool | Scalar::Str)) =
-                    member.ty
-                else {
-                    continue;
-                };
-                if read.fields.iter().any(|field| field.name == member.name) {
-                    continue;
-                }
-                // TYPE-4: even a parent without a default must agree on
-                // the type. A type that needs substitution is outside
-                // this check (#1705).
-                let inherited: Vec<_> = parents
-                    .iter()
-                    .filter_map(|parent| {
-                        parent
-                            .members
-                            .iter()
-                            .find(|field| field.name == member.name)
-                    })
-                    .collect();
-                if inherited.iter().any(|field| field.ty != member.ty) {
-                    continue;
-                }
-                // One declaration reached twice gives the same literal.
-                // Comparing each literal with the first finds any conflict
-                // and produces just one report per field (UNIT-9).
-                let mut literals = inherited
-                    .iter()
-                    .filter_map(|field| default_literal(program, field.default?, scalar));
-                if let Some(first) = literals.next()
-                    && literals.any(|other| other != first)
-                {
-                    diagnostics.emit(crate::local_error(
-                        Category::Type,
-                        codes::local::FIELD_DEFAULT_CONFLICT,
-                        declaration.at,
-                        format!(
-                            "`{}` inherits `{}` with different defaults and writes no override",
-                            declaration.name, member.name
-                        ),
-                        "UNIT-9",
-                    ));
-                }
-            }
-        }
-    }
-}
-
-/// UNIT-9, LEX-7: retain one unary minus as part of the comparison.
-/// Only a literal (possibly widened by EXPR-5) may be its operand.
-fn default_literal(program: &Program, field: FieldRef, scalar: Scalar) -> Option<(bool, Value)> {
-    let expr = &crate::call_inputs::field_default(program, field)?.value;
-    if expr.ty != Type::Scalar(scalar) {
-        return None;
-    }
-    let expr = match &expr.kind {
-        ExprKind::Widen(inner) => inner.as_ref(),
-        _ => expr,
-    };
-    let operand = crate::values::negated(expr);
-    let ExprKind::Literal(value) = &operand.unwrap_or(expr).kind else {
-        return None;
-    };
-    let literal = match (scalar, value) {
-        // LEX-7: the least i64 absorbs its minus because 2^63 does
-        // not fit in i64. Restore that one minus for EXPR-5 widening.
-        (Scalar::F64, Value::Int(i64::MIN)) => {
-            let magnitude = i64::MIN.unsigned_abs() as f64;
-            return operand.is_none().then_some((true, Value::Float(magnitude)));
-        }
-        (Scalar::F64, Value::Int(n)) => Value::Float(*n as f64),
-        (Scalar::F64, Value::Float(_)) | (Scalar::I64, Value::Int(_)) => value.clone(),
-        (Scalar::Bool, Value::Bool(_)) | (Scalar::Str, Value::Str(_)) if operand.is_none() => {
-            value.clone()
-        }
-        _ => return None,
-    };
-    Some((operand.is_some(), literal))
 }
