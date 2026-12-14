@@ -1782,10 +1782,19 @@ fn a_loop_form_binds_its_names_as_a_for_statement_does() {
 #[test]
 fn a_loop_form_over_a_dictionary_literal_has_its_extent() {
     let checked = module(concat!(
+        "const low: i64 = 0\n",
         "const fn fixed() -> list<i64, 2> => [for k, v in {0: 10, 1: 20}: v]\n",
+        "const fn named() -> list<i64, 2> => [for k, v in {low: 10, 1: 20}: v]\n",
         "const fn wrong() -> list<i64, 3> => [for k, v in {0: 10, 1: 20}: v]\n",
+        "const fn named_wrong() -> list<i64, 3> => [for k, v in {low: 10, 1: 20}: v]\n",
     ));
-    assert_eq!(checked.summary(), ["m.hgl:3:37 type/type.mismatch EXPR-5"]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:37 type/type.mismatch EXPR-5",
+            "m.hgl:6:43 type/type.mismatch EXPR-5"
+        ]
+    );
 }
 
 // ---- Calls of generic functions ----

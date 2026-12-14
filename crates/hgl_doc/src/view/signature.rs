@@ -67,6 +67,9 @@ pub(super) fn read(node: &SyntaxNode, binding: Span) -> WrittenSignature {
     };
     let mut anonymous = anonymous_bindings(nodes());
     anonymous.extend(comprehension_bindings(nodes()));
+    // EXPR-17: the colon after a loop form's iterable separates it from
+    // the entry; it labels no name.
+    let separators = loop_separators(nodes());
     let locals = local_bindings(nodes());
     // Follow the existing lossless tokens up to the end of the header.
     let tokens: Vec<_> = std::iter::successors(node.first_token(), |token| token.next_token())
@@ -105,9 +108,9 @@ pub(super) fn read(node: &SyntaxNode, binding: Span) -> WrittenSignature {
                     && scope.start <= first.span().start
                     && first.span().end <= scope.end
             })
-            || tokens
-                .get(after)
-                .is_some_and(|token| token.kind() == SyntaxKind::Colon)
+            || tokens.get(after).is_some_and(|token| {
+                token.kind() == SyntaxKind::Colon && !separators.contains(&token.span().start)
+            })
             || index
                 .checked_sub(1)
                 .is_some_and(|before| tokens[before].kind() == SyntaxKind::Dot);
@@ -244,4 +247,18 @@ fn comprehension_bindings(nodes: impl Iterator<Item = SyntaxNode>) -> Vec<(Strin
         }
     }
     bindings
+}
+
+/// The start of the colon each list's loop form puts between its iterable
+/// and its entry.
+fn loop_separators(nodes: impl Iterator<Item = SyntaxNode>) -> Vec<u32> {
+    nodes
+        .filter(|node| node.kind() == SyntaxKind::ListComprehension)
+        .filter_map(|node| {
+            node.children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .find(|token| token.kind() == SyntaxKind::Colon)
+        })
+        .map(|colon| colon.span().start)
+        .collect()
 }

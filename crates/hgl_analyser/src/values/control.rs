@@ -1445,15 +1445,13 @@ impl<'a> Typer<'a> {
         {
             i64::try_from(entries.len()).ok().map(ConstantValue::Int)
         } else if !self.modes.graph
-            && let ExprKind::Pairs(entries) = &sequence.kind
-            && matches!(sequence.ty, Type::Dict { .. })
-            // EXPR-9 rejects a repeated literal key, so written literal
-            // keys make exactly as many entries, and passes, as are written.
-            && entries
-                .iter()
-                .all(|(key, _)| matches!(key.kind, ExprKind::Literal(_)))
+            && matches!(sequence.kind, ExprKind::Pairs(_))
+            && let Type::Dict { key, .. } = &sequence.ty
+            && let Some(count) = self.written_entry_count(node, key)
         {
-            i64::try_from(entries.len()).ok().map(ConstantValue::Int)
+            // EXPR-9 rejects a repeated constant key, so written constant
+            // keys make as many passes as there are entries.
+            i64::try_from(count).ok().map(ConstantValue::Int)
         } else {
             None
         };

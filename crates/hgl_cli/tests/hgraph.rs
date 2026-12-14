@@ -2888,6 +2888,58 @@ fn ranges_and_list_comprehensions_run_on_the_sdk() {
     );
 }
 
+/// EXPR-17, CTRL-12, CTRL-17: a loop form over a dictionary runs over
+/// what the dictionary held when it began, as a `for` does. An entry
+/// that assigns the dictionary leaves the pass reading the old entries
+/// (a read of the new ones was a crash), and one that does not reads the
+/// dictionary where it is.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_loop_form_over_a_dictionary_survives_its_entry_assigning_it_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("dictionary-loop-form-assigned");
+    let file = write(
+        &root,
+        "demo.dictionary_loops.hgl",
+        concat!(
+            "module demo.dictionary_loops\n",
+            "const fn replaced() -> i64 {\n",
+            "    var book: dict<i64, i64> = [0: 10, 1: 20]\n",
+            "    let seen = [for k, v in book: {\n",
+            "        book = [2: 30]\n",
+            "        v\n",
+            "    }]\n",
+            "    var total = 0\n",
+            "    for x in seen { total += x }\n",
+            "    return total\n",
+            "}\n",
+            "const fn read_only(book: dict<i64, i64>) -> i64 {\n",
+            "    var total = 0\n",
+            "    for x in [for k, v in book: v] { total += x }\n",
+            "    return total\n",
+            "}\n",
+            "test snapshot_and_in_place {\n",
+            "    assert replaced() == 30\n",
+            "    assert read_only([0: 10, 1: 20]) == 30\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// FN-19 and CTRL-16: let-bound entries keep their keys and values when
 /// read or spread. UNIT-8 supplies a default for an omitted graph input.
 #[test]

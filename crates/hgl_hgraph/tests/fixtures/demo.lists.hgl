@@ -34,6 +34,16 @@ const fn doubled_prices(prices: dict<str, f64>) -> list<f64> =>
 # A dictionary literal's written keys give the form its extent.
 const fn fixed_values() -> list<i64, 2> => [for key, value in {0: 10, 1: 20}: value]
 
+# An entry that assigns the dictionary runs over a snapshot of it (CTRL-17).
+const fn replaced_while_read() -> i64 {
+    var book: dict<i64, i64> = [0: 10, 1: 20]
+    let seen = [for key, value in book: {
+        book = [2: 30]
+        value
+    }]
+    return seen[0]
+}
+
 const fn price_keys(prices: dict<str, f64>) -> list<str> =>
     [for key, price in prices: key]
 
