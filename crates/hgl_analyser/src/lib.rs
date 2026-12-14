@@ -680,22 +680,11 @@ pub mod codes {
         /// Only a declared pack name can be expanded until #1349 (GEN-10).
         pub const PACK_PATTERN: &str = "pack.pattern";
 
-        /// A struct inherits one field from two parents with different
-        /// defaults and writes no override (UNIT-9). UNIT-16, proposed,
-        /// names the code and the child struct's name (#1642).
-        pub const FIELD_DEFAULT_CONFLICT: &str = "field.default_conflict";
-
         /// GEN-14 alternatives exceed the compiler's lowering allowance.
         pub const CHOICE_LIMIT: &str = "generic.choice_limit";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 5] = [
-            LOOP_CARRIED,
-            SCHEMAS_FORM,
-            PACK_PATTERN,
-            FIELD_DEFAULT_CONFLICT,
-            CHOICE_LIMIT,
-        ];
+        pub const ALL: [&str; 4] = [LOOP_CARRIED, SCHEMAS_FORM, PACK_PATTERN, CHOICE_LIMIT];
     }
 }
 
@@ -728,8 +717,6 @@ fn analyse_store(
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics);
-    // UNIT-9: compare literals after checking all defaults where declared.
-    declared::check_default_conflicts(&program, diagnostics);
     key_types::check_instantiations(&program, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
     resolve::warn_hidden_callables(&program, store, diagnostics);
