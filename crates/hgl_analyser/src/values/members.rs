@@ -879,7 +879,7 @@ impl<'a> Typer<'a> {
     fn pack_entry_key(&mut self, index: Written<'_>) -> PackEntryKey {
         let at = index.at();
         let text = index.text().trim().to_owned();
-        let source = match self.typed_value(index, None) {
+        let source = match self.typed_written_value(index, None) {
             Ok(read)
                 if read.ty().is_none_or(|ty| {
                     !whole(ty) || matches!(ty, Type::Scalar(Scalar::Str | Scalar::I64))

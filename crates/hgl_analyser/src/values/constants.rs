@@ -355,36 +355,55 @@ impl<'a> Typer<'a> {
     /// What the compile-time constant `node`, written in `file`, reads
     /// as, with nothing yet held to its place's type
     /// (`crate::constant`). A generic value parameter of the declaration
-    /// being read is held as that parameter, of its declared type.
+    /// being read is held as that parameter, of its declared type, or as
+    /// the argument the instance being read gives it (GEN-7).
     pub(super) fn typed_value(
         &self,
         node: Written<'_>,
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
-        let parameter = |at: Location| {
-            self.env
-                .signature
-                .generics
-                .iter()
-                .find(|generic| generic.at == at)
-                .and_then(|generic| match &generic.kind {
-                    GenericKind::Value(ty) => Some(ty.clone()),
-                    _ => None,
-                })
-        };
-        let instance = if self.flow.field_passes.is_empty() {
-            &[][..]
-        } else {
-            self.env.instance()
-        };
+        // GEN-7: an instance read gives each generic value parameter its
+        // argument, as a field pass gives the field it is given; a
+        // lexical read has neither.
         let arguments: Vec<_> = self
             .flow
             .field_passes
             .iter()
-            .chain(instance)
+            .chain(self.env.instance())
             .map(|(at, value)| (*at, value))
             .collect();
-        self.typed_in_scope(node, expected, &parameter, &arguments)
+        self.typed_in_scope(node, expected, &|at| self.value_parameter(at), &arguments)
+    }
+
+    /// [`Self::typed_value`] as the declaration writes it: a generic
+    /// value parameter stays itself, and the caller substitutes what its
+    /// instance gives it.
+    pub(super) fn typed_written_value(
+        &self,
+        node: Written<'_>,
+        expected: Option<&Type>,
+    ) -> Result<Typed, Fault> {
+        let arguments: Vec<_> = self
+            .flow
+            .field_passes
+            .iter()
+            .map(|(at, value)| (*at, value))
+            .collect();
+        self.typed_in_scope(node, expected, &|at| self.value_parameter(at), &arguments)
+    }
+
+    /// The declared type of a generic value parameter of the declaration
+    /// being read, by where it is declared.
+    fn value_parameter(&self, at: Location) -> Option<Type> {
+        self.env
+            .signature
+            .generics
+            .iter()
+            .find(|generic| generic.at == at)
+            .and_then(|generic| match &generic.kind {
+                GenericKind::Value(ty) => Some(ty.clone()),
+                _ => None,
+            })
     }
 
     fn typed_in_scope(
