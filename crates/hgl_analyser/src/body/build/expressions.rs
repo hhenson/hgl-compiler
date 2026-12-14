@@ -37,7 +37,6 @@ pub(super) fn is_type(kind: SyntaxKind) -> bool {
             | K::DeltaType
             | K::NullableType
             | K::FunctionType
-            | K::UnboundedSize
     )
 }
 
@@ -131,6 +130,7 @@ impl Lower<'_> {
             | K::ConstraintCategory
             | K::PackType
             | K::PackFor
+            | K::UnboundedSize
             | K::Instantiation => self.type_term(node),
             _ => self.gap(node),
         }

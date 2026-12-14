@@ -875,6 +875,35 @@ fn graph_instances_check_while_conditions_after_selection() {
     );
 }
 
+/// GEN-7, FN-3 and EXPR-7: a tuple's index whose category awaits the
+/// instance's selection is checked there, with its base already known: a
+/// connection is `connection.as_constant`, an ordinary value that is no
+/// constant `tuple.index` (#1611).
+#[test]
+fn graph_instances_check_tuple_indices_after_selection() {
+    let checked = module(concat!(
+        "operator position<T>(value: T) -> i64\n",
+        "impl const fn position<T>(value: T) -> i64 => 0\n",
+        "impl fn position(value: i64) -> i64 { when { return value } }\n",
+        "fn pick<T>(const input: T, pair: tuple<i64, i64>) -> i64 {\n",
+        "    let i: i64 = position(input)\n",
+        "    return pair[i]\n",
+        "}\n",
+        "fn temporal_index(pair: tuple<i64, i64>) -> i64 => pick(1, pair)\n",
+        "fn ordinary_index(pair: tuple<i64, i64>) -> i64 => pick(\"s\", pair)\n",
+        "fn unused<T>(const input: T, pair: tuple<i64, i64>) -> i64 => pair[position(input)]\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:52 phase/connection.as_constant FN-3",
+            "m.hgl:10:52 type/tuple.index EXPR-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7 and CTRL-13: an inferred local follows the no-else expression's
 /// type once its selected condition is an ordinary value or connection.
 #[test]
@@ -3125,6 +3154,55 @@ fn ordinary() -> Side => through(1, a: 1, b: 2)"#
             "{field}"
         );
     }
+}
+
+/// GEN-20: a place whose base is deferred is checked when it settles:
+/// `.value` of a chosen result is `binding.immutable` and no guard
+/// report; a place already reported as source is reported once (#1282).
+#[test]
+fn graph_instances_reject_a_settled_read_only_place() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "const fn sample() -> result<i64, error> => ok(1)\n",
+        "fn deferred_write<T>(const input: T, failure: error) -> i64 {\n",
+        "    var chosen = if predicate(input) { sample() }\n",
+        "    chosen.value = 1\n",
+        "    var held = failure\n",
+        "    held.message = \"x\"\n",
+        "    return 0\n",
+        "}\n",
+        "fn deferred_let<T>(const input: T) -> i64 {\n",
+        "    let chosen = if predicate(input) { sample() }\n",
+        "    chosen.value = 1\n",
+        "    return 0\n",
+        "}\n",
+        "const fn sample_error() -> result<error, error> => ok(error(message: \"e\"))\n",
+        "fn deferred_error<T>(const input: T) -> i64 {\n",
+        "    var chosen = if predicate(input) { sample_error() }\n",
+        "    chosen.message = \"x\"\n",
+        "    return 0\n",
+        "}\n",
+        "fn use_it(failure: error) -> i64 => deferred_write(1, failure)\n",
+        "fn use_let() -> i64 => deferred_let(1)\n",
+        "fn use_error() -> i64 => deferred_error(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:5 name/binding.immutable ERR-4",
+            // A `let` root is rejected once, where the place is read.
+            "m.hgl:15:5 name/binding.immutable EXPR-3",
+            // The settled place is reported where the instance is called.
+            "m.hgl:24:37 name/binding.immutable GEN-20",
+            // The root is still a `var` through the implicit read of
+            // the settled result (ERR-15).
+            "m.hgl:26:26 name/binding.immutable ERR-4",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-2 and ERR-2: a result constructed in an inferred field keeps

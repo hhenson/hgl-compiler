@@ -67,6 +67,7 @@ analyser: partial
 
 - A native type's properties are read: each an ordinary value type, no two of one name (`field.duplicate`); `value.property` has the property's type, and a name the type does not declare is `member.unknown`
 - The type of a property read in HIR includes the resolved arguments of its declared type, including cold `type(...)` queries (TYPE-18, GEN-13).
+- A property stops after its type: a glued `>=` closing it (LEX-17) makes no default, and its binder holds neither a default nor an assignment (#1736).
 - Assigning a native property is `binding.immutable`, including through a struct field or list index. A call of a native type's name is `call.not_callable`.
 - Left: provider identity and capabilities as a payload or key
 

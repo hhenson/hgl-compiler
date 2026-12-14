@@ -5,9 +5,9 @@
 
 use crate::common;
 
-use common::{body, check, module};
-use hgl_analyser::Argument;
+use common::{body, check, check_broken, module};
 use hgl_analyser::hir::{Callee, ExprKind, PackKey, walk_statements};
+use hgl_analyser::{Argument, Detail, Scalar, Type};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -102,6 +102,210 @@ fn configuration_declarations_reject_forbidden_modes_and_names() {
         "{}",
         checked.report
     );
+}
+
+/// FN-18, ERR-9: a configuration entry the parser could not place keeps its
+/// written origin, so a pack the list recovered still reports at its
+/// ellipsis after the parser's report (#1526). A valid braced configuration
+/// is unchanged.
+#[test]
+fn a_recovered_configuration_entry_keeps_its_fn18_report() {
+    let checked = check_broken(&[("m.hgl", "module m\nconst fn f{...}() -> i64 => 0\n")]);
+    assert_eq!(checked.front_end_findings.len(), 1, "{}", checked.report);
+    assert_eq!(
+        checked.front_end_findings[0].code,
+        "parse/syntax.expected_token"
+    );
+    assert_eq!(checked.front_end_findings[0].at, "m.hgl:2:12");
+    assert_eq!(checked.front_end_findings[0].primary, "...");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:12 function-kind/parameter.configuration FN-18"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[0].primary, "...");
+
+    let valid = check(&[(
+        "m.hgl",
+        "module m\nconst fn g{offset: i64 = 1}() -> i64 => offset\n",
+    )]);
+    assert_eq!(valid.summary(), NONE, "{}", valid.report);
+}
+
+/// TYPE-9, ERR-9: a missing key or payload leaves the written one in its
+/// own slot, so the surviving type is not read as the missing one (#1490).
+/// A float is no dictionary key; as the value it is fine.
+#[test]
+fn a_missing_type_operand_does_not_shift_the_surviving_one() {
+    let checked = check_broken(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn dict_value(x: dict<, f64>) -> i64 => 0\n",
+            "const fn result_error(x: result<f64, >) -> i64 => 0\n",
+            "const fn result_value(x: result<, f64>) -> i64 => 0\n",
+        ),
+    )]);
+    assert_eq!(checked.front_end_errors, 3, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // TYPE-13: with the value missing, `f64` stays the error payload.
+    let module = checked.program.module("m").expect("the module");
+    let parameter = |index: usize| {
+        let Detail::Callable(signature) = &module.details[index] else {
+            panic!("expected a callable");
+        };
+        signature.parameters[0].ty.clone()
+    };
+    let f64 = Type::Scalar(Scalar::F64);
+    assert_eq!(
+        parameter(2),
+        Type::Result {
+            value: Box::new(Type::Unknown),
+            error: Box::new(f64.clone()),
+        }
+    );
+    assert_eq!(
+        parameter(1),
+        Type::Result {
+            value: Box::new(f64),
+            error: Box::new(Type::Unknown),
+        }
+    );
+}
+
+/// TYPE-11, ERR-9: a missing maximum leaves the minimum in its own slot, so
+/// it is not read as the maximum and bounded by it (#1490).
+#[test]
+fn a_missing_window_maximum_does_not_make_the_minimum_the_maximum() {
+    let broken = check_broken(&[("m.hgl", "module m\nfn f(w: rolling_window<f64, , 0s>) {}\n")]);
+    assert_eq!(broken.front_end_errors, 1, "{}", broken.report);
+    assert_eq!(broken.summary(), NONE, "{}", broken.report);
+    // The first comma missing: the minimum is still the minimum.
+    let unseparated = check_broken(&[(
+        "m.hgl",
+        "module m\nfn f(w: rolling_window<f64 5s, 0s>) {}\n",
+    )]);
+    assert_eq!(unseparated.front_end_errors, 1, "{}", unseparated.report);
+    assert_eq!(unseparated.summary(), NONE, "{}", unseparated.report);
+    // A surviving minimum is judged by itself.
+    let bad = check_broken(&[(
+        "m.hgl",
+        "module m\nfn f(w: rolling_window<f64, , \"bad\">) {}\n",
+    )]);
+    assert_eq!(
+        bad.summary(),
+        ["m.hgl:2:31 type/rolling_window.size_kind TYPE-11"],
+        "{}",
+        bad.report
+    );
+    let accepted = check(&[(
+        "m.hgl",
+        "module m\nfn f(w: rolling_window<f64, 5s, 0s>) {}\n",
+    )]);
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+}
+
+/// TYPE-11, ERR-9: each size of a window is judged in its own slot, whether
+/// the maximum is written, missing or an `Error` node, and whether the first
+/// comma is written or missing (#1490). `KIND` and `BOUNDS` are the
+/// catalogued codes; a case lists the findings with the text each is at.
+#[test]
+fn a_windows_sizes_are_judged_each_in_their_own_slot() {
+    const KIND: &str = "type/rolling_window.size_kind";
+    const BOUNDS: &str = "type/rolling_window.size_bounds";
+    let bad = "\"bad\"";
+    let cases: [(&str, &[(&str, &str)]); 19] = [
+        // The maximum written, the comma written.
+        ("f64, 5s, 0s", &[]),
+        ("f64, 5s, \"bad\"", &[(KIND, bad)]),
+        ("f64, 5s, -1s", &[(BOUNDS, "-1s")]),
+        // The maximum missing.
+        ("f64, , 0s", &[]),
+        ("f64, , \"bad\"", &[(KIND, bad)]),
+        ("f64, , -1s", &[(BOUNDS, "-1s")]),
+        ("f64, , 0", &[(BOUNDS, "0")]),
+        // The first comma missing: the parser reads the maximum all the same.
+        ("f64 5s, 0s", &[]),
+        ("f64 5s, \"bad\"", &[(KIND, bad)]),
+        ("f64 5s, -1s", &[(BOUNDS, "-1s")]),
+        // The maximum an `Error` node, the comma missing.
+        ("f64 1 ..< 2, 0s", &[]),
+        ("f64 1 ..< 2, \"bad\"", &[(KIND, bad)]),
+        ("f64 1 ..< 2, -1s", &[(BOUNDS, "-1s")]),
+        ("f64 1 ..< 2, 0", &[(BOUNDS, "0")]),
+        // The type missing before the maximum, which keeps its slot.
+        ("5s, 0s", &[]),
+        ("5s, -1s", &[(BOUNDS, "-1s")]),
+        // The first comma missing and the minimum begun but not written.
+        ("f64 5s, ", &[]),
+        // Ticks: a positive maximum and a minimum of one.
+        ("f64, 5, 0", &[(BOUNDS, "0")]),
+        ("f64, 5, 1", &[]),
+    ];
+    for (arguments, expected) in cases {
+        let checked = check_broken(&[(
+            "m.hgl",
+            &format!("module m\nfn f(w: rolling_window<{arguments}>) {{}}\n"),
+        )]);
+        let found: Vec<(&str, &str)> = checked
+            .findings
+            .iter()
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(found, expected, "{arguments}\n{}", checked.report);
+    }
+}
+
+/// TYPE-11, ERR-9: a recovered window is read once, whether it stands in a
+/// list, a callback's input or a callback's result (#1490).
+#[test]
+fn a_recovered_window_in_another_type_is_reported_once() {
+    let window = "rolling_window<f64, 1 ..< 2, \"bad\">";
+    for source in [
+        format!("fn f(w: list<{window}>) {{}}\n"),
+        format!("fn f(cb: fn({window}) -> i64) {{}}\n"),
+        format!("fn f(cb: fn() -> {window}) {{}}\n"),
+        format!("fn f(w: {window}) {{}}\n"),
+    ] {
+        let checked = check_broken(&[("m.hgl", &format!("module m\n{source}"))]);
+        let found: Vec<(&str, &str)> = checked
+            .findings
+            .iter()
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [("type/rolling_window.size_kind", "\"bad\"")],
+            "{source}{}",
+            checked.report
+        );
+    }
+}
+
+/// FN-1, ERR-9: a recovered type is judged where its slot puts it, so a
+/// window with a malformed size is still no ordinary value type in a
+/// `const` parameter or a value function's result, and is reported once.
+#[test]
+fn a_recovered_signature_type_keeps_its_slots_value_rules() {
+    for source in [
+        "fn f(const w: rolling_window<f64, 1 ..< 2, 0s>) {}\n",
+        "const fn g() -> rolling_window<f64, 1 ..< 2, 0s> => 0\n",
+    ] {
+        let checked = check_broken(&[("m.hgl", &format!("module m\n{source}"))]);
+        let ordinary: Vec<_> = checked
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "FN-1")
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            ordinary,
+            ["type/type.not_ordinary"],
+            "{source}{}",
+            checked.report
+        );
+    }
 }
 
 /// FN-8: "`...T` captures the positional ones ... `...{Fields}` captures

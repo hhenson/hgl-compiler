@@ -1202,7 +1202,12 @@ impl<'a> Typer<'a> {
         let dependent = callable.and_then(|(module, _, signature)| {
             dependent_slot(&self.env.program.modules[module], signature)
         });
+        let assigning = self.results.diagnostics.len();
         let mut assigned = self.assign_dependent(name, list, slots, takes, aside, dependent);
+        // FN-8: an argument the assignment rejected, given twice for
+        // one, is not in the pack declared for the callback either.
+        let mut rejected_dependent =
+            dependent.is_some() && self.results.diagnostics.len() != assigning;
         let mut values: Vec<Option<Expr>> = assigned
             .iter()
             .map(|argument| argument.forwarded.as_ref().map(|(_, value)| value.clone()))
@@ -1659,12 +1664,14 @@ impl<'a> Typer<'a> {
                 .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
                 .map(|(generic, argument)| (generic.at, argument.as_ref().unwrap_or(&unresolved)))
                 .collect();
-            self.read_dependent_call(
+            let (packs, rejected) = self.read_dependent_call(
                 (name, list),
                 (callable, dependent),
                 (slots, &map, &defaulted),
                 (&mut assigned, &mut values),
-            )
+            );
+            rejected_dependent |= rejected;
+            packs
         });
         for (entry, value) in assigned.iter().zip(&values) {
             if let (Some(index), Some(value)) = (entry.slot, value)
@@ -1976,6 +1983,7 @@ impl<'a> Typer<'a> {
             contextual,
             missing_pack_context,
             type_packs,
+            rejected_dependent,
         }
     }
     /// GEN-10: every length the enclosing tuple admits must fit the
@@ -2148,6 +2156,10 @@ pub(super) struct Inferred {
     pub(super) missing_pack_context: Vec<usize>,
     /// Packs determined by static callback reflection (GEN-17).
     pub(super) type_packs: Vec<hir::TypePackArgument>,
+    /// True when a pack declared for a callback rejected its arguments
+    /// at the call (FN-8). Its keys are then not known, so no instance
+    /// of the callee is made.
+    pub(super) rejected_dependent: bool,
 }
 
 /// The positions of a call's arguments in the order their places are

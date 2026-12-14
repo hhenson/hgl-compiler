@@ -816,8 +816,10 @@ impl<'a> Typer<'a> {
             .filter(|guard| guard.site() != node.site() && !guard.block());
         let condition = match condition {
             Some(condition) => Some(self.condition(&condition)),
-            // CTRL-15: "the form with no condition is a source's".
-            None if self.modes.generating => None,
+            // CTRL-12: "the form with no condition is a source's". An
+            // anonymous function has its own body (FN-14), even in a
+            // source, so the form rejects there.
+            None if self.modes.generating && self.env.anonymous.is_none() => None,
             None => {
                 let keyword = node
                     .tokens()

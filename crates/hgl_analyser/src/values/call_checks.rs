@@ -483,7 +483,10 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let at = argument.value.at;
-            if self.category(&argument.value) == ValueCategory::Connection {
+            // GEN-20: a place that is read-only is `binding.immutable`
+            // before it is a connection: a capture's `.value` is one.
+            let read_only = parameter.var && Self::read_only_inside(&argument.value).is_some();
+            if !read_only && self.category(&argument.value) == ValueCategory::Connection {
                 reports.push(error(
                     Category::Phase,
                     codes::CONNECTION_AS_CONSTANT,
@@ -499,7 +502,24 @@ impl<'a> Typer<'a> {
                 continue;
             }
             // The root of the place: `book` of `book.orders[0]`.
-            let root = argument.value.place_root();
+            // An error's part, a result's payload and a nullable read
+            // are read through, as a field is (ERR-4, GEN-20).
+            let root = if read_only {
+                Self::root_through_parts(&argument.value)
+            } else {
+                argument.value.place_root()
+            };
+            if read_only
+                && matches!(
+                    root.kind,
+                    ExprKind::Local(_)
+                        | ExprKind::DeferredPresent(_)
+                        | ExprKind::Constant { .. }
+                        | ExprKind::PackEntry { .. }
+                )
+            {
+                self.retract_unproven_reads(&argument.value);
+            }
             let takes = format!("the `var` parameter `{}` of `{callee}`", parameter.name);
             // "that holds an ordinary value of the parameter's type":
             // the call gives the place what the parameter holds, so
@@ -507,13 +527,16 @@ impl<'a> Typer<'a> {
             // back, though an `i64` is a value of `i64?`.
             let taken = placed(substitute_within(&parameter.ty, &map), &own);
             let held = &argument.value.ty;
-            let assignable = matches!(
-                &root.kind,
-                ExprKind::Local(local) if matches!(
-                    self.flow.locals[*local].kind,
-                    LocalKind::Var | LocalKind::State | LocalKind::Cache
-                )
-            );
+            // GEN-20: what is read-only is `binding.immutable`, whatever
+            // type the place holds.
+            let assignable = !read_only
+                && matches!(
+                    &root.kind,
+                    ExprKind::Local(local) if matches!(
+                        self.flow.locals[*local].kind,
+                        LocalKind::Var | LocalKind::State | LocalKind::Cache
+                    )
+                );
             if assignable && whole(&taken) && whole(held) && *held != taken {
                 reports.push(error(
                     Category::Type,

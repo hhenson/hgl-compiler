@@ -196,10 +196,15 @@ impl Reader<'_> {
     }
 
     /// True when the type `used` stands inside another type, or in a
-    /// generic argument list, where it is read with what holds it.
+    /// generic argument list, where it is read with what holds it. A type
+    /// the parser recovered stands where its recovery gap does: the gap's
+    /// primary edge leads to the input the gap fills.
     fn inside_type(&self, used: Use) -> bool {
         let body = self.body();
         match self.around(used) {
+            Around::Edge { parent, .. } if walk::own(body, parent).term == used.term => {
+                self.inside_type(parent)
+            }
             Around::Input { parent, input } if super::direct_input(input) => {
                 match body.term(parent.term) {
                     Term::Apply {
