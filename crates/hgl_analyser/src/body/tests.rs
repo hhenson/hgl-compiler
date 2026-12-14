@@ -2437,6 +2437,12 @@ fn a_glued_close_makes_a_default_only_where_one_is_read() {
     let members = &tree.owners[0].declaration.members;
     assert_eq!(members.len(), 2);
     assert!(members[1].default.is_some() && members[1].assign.is_some());
+    // NATIVE-6: a native property stops after its type; the glued `>=`
+    // creates neither a default nor an assignment (#1736).
+    let tree = store("module m\nnative type Handle {\n    xs: list<i64>=\n}\n");
+    let members = &tree.owners[0].declaration.members;
+    assert_eq!(members.len(), 1);
+    assert!(members[0].default.is_none() && members[0].assign.is_none());
 }
 
 #[test]

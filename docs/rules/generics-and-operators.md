@@ -392,7 +392,7 @@ analyser: partial
 
 analyser: partial
 
-- An assignment to a place that is never assigned rejects with `binding.immutable`: a module `const`, a field of an `error`, a part of `out` of a `ref` result, and a compound assignment to that `out`. A compound assignment to `out` outside a `when` reports `out.lifecycle` once.
+- An assignment to a place that is never assigned rejects with `binding.immutable`: a module `const`, a field of an `error`, a part of `out` of a `ref` result, and a compound assignment to that `out`. An assignment to `.value` or `.error` of a result, or the place given to a `var` parameter, is one `binding.immutable`, and not the guard's `result.required_variant` (#1282). A compound assignment to `out` outside a `when` reports `out.lifecycle` once.
 - Left: assignments bind `setitem_` and `setattr_` and select their candidates; a list write's option, a program candidate's read and write-back, and the places in composition.
 
 ## GEN-21

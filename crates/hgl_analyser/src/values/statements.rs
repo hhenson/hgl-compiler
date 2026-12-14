@@ -933,6 +933,7 @@ impl<'a> Typer<'a> {
         // read-only wherever the value is reached from:
         // `items[0].size`.
         if let Some((what, rule)) = Self::read_only_inside(&target) {
+            self.retract_unproven_reads(&target);
             self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::BINDING_IMMUTABLE,
@@ -1034,13 +1035,21 @@ impl<'a> Typer<'a> {
     /// record": an error's context and its parts are read-only too.
     /// IDX-5: an `error`'s fields are read-only (GEN-20).
     pub(super) fn read_only_inside(place: &Expr) -> Option<(String, &'static str)> {
+        // GEN-20: `.value` and `.error` of a result or a capture are
+        // read-only whatever holds the result.
+        if matches!(
+            place.kind,
+            ExprKind::Payload { .. } | ExprKind::Captured { .. }
+        ) {
+            return Some(("a `result` or a capture".to_string(), "GEN-20"));
+        }
         if let ExprKind::ErrorPart { part, .. } = &place.kind {
             return match part {
                 ErrorPart::Context => Some(("`error`".to_string(), "ERR-4")),
                 ErrorPart::Node | ErrorPart::Phase | ErrorPart::EvaluationTime => {
                     Some(("an error's context".to_string(), "ERR-4"))
                 }
-                ErrorPart::Message | ErrorPart::Code => Some(("an `error`".to_string(), "GEN-20")),
+                ErrorPart::Message | ErrorPart::Code => Some(("an `error`".to_string(), "ERR-4")),
             };
         }
         let (ExprKind::Field { base, .. } | ExprKind::Index { base, .. }) = &place.kind else {
@@ -1053,6 +1062,62 @@ impl<'a> Typer<'a> {
             } => Some((format!("`{}`, a native type", base.ty), "NATIVE-6")),
             Type::Delta(_) => Some((format!("`{}`, a delta", base.ty), "TYPE-16")),
             _ => Self::read_only_inside(base),
+        }
+    }
+
+    /// The root of a place, read through the parts of an error and the
+    /// payload of a result or a capture as well as fields and indices:
+    /// `f` of `f.message`, `s` of `s.error.message` (ERR-4, GEN-20). A
+    /// call is its own root: what it gives is no place.
+    pub(super) fn root_through_parts(place: &Expr) -> &Expr {
+        let mut root = place;
+        while let ExprKind::Field { base, .. }
+        | ExprKind::Index { base, .. }
+        | ExprKind::ErrorPart { base, .. }
+        | ExprKind::Payload { result: base, .. }
+        | ExprKind::Captured { capture: base, .. } = &root.kind
+        {
+            root = base;
+        }
+        root
+    }
+
+    /// GEN-20: a place through `.value` or `.error` of a result is
+    /// read-only and reads nothing, so it is reported once, as
+    /// `binding.immutable`, and the guard's report
+    /// (`result.required_variant`) for the read inside it is taken back.
+    pub(super) fn retract_unproven_reads(&mut self, place: &Expr) {
+        let mut inside = place;
+        let mut through = false;
+        loop {
+            match &inside.kind {
+                ExprKind::Payload { result: base, .. } => {
+                    through = true;
+                    inside = base;
+                }
+                ExprKind::Field { base, .. }
+                | ExprKind::Index { base, .. }
+                | ExprKind::ErrorPart { base, .. }
+                | ExprKind::Captured { capture: base, .. } => inside = base,
+                _ => break,
+            }
+        }
+        if !through {
+            return;
+        }
+        let whole = place.at;
+        let diagnostics = &mut self.results.diagnostics;
+        let mut index = diagnostics.len();
+        while index > 0 {
+            index -= 1;
+            let report = &diagnostics.as_slice()[index];
+            if report.code == hgl_diagnostics::Code::Catalogued(codes::RESULT_REQUIRED_VARIANT)
+                && report.primary.file == whole.file
+                && report.primary.span.start >= whole.span.start
+                && report.primary.span.end <= whole.span.end
+            {
+                diagnostics.remove(index);
+            }
         }
     }
 

@@ -500,7 +500,12 @@ impl<'a> Typer<'a> {
                 continue;
             }
             // The root of the place: `book` of `book.orders[0]`.
-            let root = argument.value.place_root();
+            // An error's part and a result's payload are read through,
+            // as a field is (ERR-4, GEN-20).
+            let root = Self::root_through_parts(&argument.value);
+            if matches!(root.kind, ExprKind::Local(_) | ExprKind::DeferredPresent(_)) {
+                self.retract_unproven_reads(&argument.value);
+            }
             let takes = format!("the `var` parameter `{}` of `{callee}`", parameter.name);
             // "that holds an ordinary value of the parameter's type":
             // the call gives the place what the parameter holds, so
