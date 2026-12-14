@@ -84,11 +84,6 @@ const UNPARSED: &[(&str, &str, &str)] = &[
         "SVC-11, SVC-20: `bind` statement syntax",
     ),
     (
-        "hgl_spec/spec/language/functions-and-phases.md",
-        "module examples.loop_forms",
-        "EXPR-17: `loop_entries` with `iteration_pattern` (#1636)",
-    ),
-    (
         "hgl_spec/spec/language/services-and-adaptors.md",
         "export feed ticks() -> Tick",
         "SVC-1 to SVC-31: services and adaptors declaration syntax",

@@ -1286,6 +1286,22 @@ impl<'a> Typer<'a> {
         self.fit(value, pattern_type.as_ref().unwrap_or(expected), place)
     }
 
+    /// EXPR-9, EXPR-17: how many entries the dictionary literal `node`
+    /// has, where every key is a known constant of `key`. The repeat of a
+    /// constant key rejects, so the keys are distinct and each makes one
+    /// entry. `None` where a key is no known constant, or an entry no
+    /// pair.
+    pub(super) fn written_entry_count(&self, node: &SourceUse, key: &Type) -> Option<usize> {
+        let items = node.ungrouped().entries();
+        let keys: Vec<_> = items.iter().filter_map(SourceUse::pair_key).collect();
+        (keys.len() == items.len()
+            && keys.into_iter().all(|written| {
+                self.read_value(written, Some(key))
+                    .is_ok_and(|value| value.key().is_some())
+            }))
+        .then_some(items.len())
+    }
+
     /// Read and fit the two columns of a dictionary in written order.
     fn pairs(
         &mut self,

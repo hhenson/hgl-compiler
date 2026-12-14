@@ -414,9 +414,9 @@ impl Expansion<'_> {
             }
             Node::Statement(Stmt::For { names, .. }) => declared.extend(names),
             Node::Expression(Expr {
-                kind: ExprKind::ListComprehension { binding, .. },
+                kind: ExprKind::ListComprehension { names, .. },
                 ..
-            }) => declared.push(*binding),
+            }) => declared.extend(names),
             _ => {}
         });
         let expanded = self.loops.len();

@@ -1118,8 +1118,9 @@ pub enum ExprKind {
     ListComprehension {
         /// Whether the iteration takes place while a graph is built.
         composition: bool,
-        /// The iteration variable, scoped to the entry.
-        binding: LocalId,
+        /// The iteration names, scoped to the entry: one, or the key and
+        /// the value over a dictionary (CTRL-12).
+        names: Vec<LocalId>,
         /// The iterable is evaluated before the first pass.
         sequence: Box<Expr>,
         /// The expression evaluated or composed for each entry.
@@ -2361,7 +2362,7 @@ pub fn remap_locals(statements: &mut [Stmt], slots: &[LocalId]) {
                 change(local)
             }
             ExprKind::PackEntry { pack, .. } => change(pack),
-            ExprKind::ListComprehension { binding, .. } => change(binding),
+            ExprKind::ListComprehension { names, .. } => names.iter_mut().for_each(change),
             ExprKind::Endpoint {
                 inputs: Some(locals),
                 ..

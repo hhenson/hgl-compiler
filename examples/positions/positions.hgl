@@ -187,3 +187,29 @@ test a_snapshot_arrives_whole {
         instrument: "AAPL",
     ) == [60, 0]
 }
+
+/** One reporting row of a snapshot: an instrument and its quantity. */
+export struct PositionRow {
+    instrument: str
+    quantity: i64
+}
+
+/** A row for each entry of a snapshot's dictionary. The order is not promised. */
+const fn position_rows(snapshot: PositionSnapshot) -> list<PositionRow> =>
+    [for instrument, quantity in snapshot.quantities: PositionRow(instrument: instrument, quantity: quantity)]
+
+/** The quantity the rows give one instrument; an absent one has none. */
+const fn row_quantity(snapshot: PositionSnapshot, instrument: str) -> i64 {
+    var found = 0
+    for row in position_rows(snapshot) {
+        if row.instrument == instrument { found += row.quantity }
+    }
+    return found
+}
+
+test a_snapshot_projects_to_reporting_rows {
+    let snapshot = PositionSnapshot(quantities: ["AAPL": 60, "MSFT": 50])
+    assert row_quantity(snapshot, "AAPL") == 60
+    assert row_quantity(snapshot, "MSFT") == 50
+    assert row_quantity(snapshot, "GOOG") == 0
+}

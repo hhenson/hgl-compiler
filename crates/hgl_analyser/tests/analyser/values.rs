@@ -1736,6 +1736,67 @@ fn a_value_function_loops_and_switches() {
     );
 }
 
+/// EXPR-17: "One name over a list, a set or a range, two names over a
+/// dictionary (CTRL-12); the wrong number of names rejects with
+/// `type.mismatch`." A loop form binds its names as a `for` statement
+/// does, and rejects at the same place with the same message.
+#[test]
+fn a_loop_form_binds_its_names_as_a_for_statement_does() {
+    let checked = module(concat!(
+        "const fn forms(prices: dict<str, f64>, xs: list<i64>, tags: set<str>, n: i64) {\n",
+        "    let doubled = [for key, price in prices: price * 2.0]\n",
+        "    let keys = [for key, price in prices: key]\n",
+        "    let wrong_list = [for i, x in xs: x]\n",
+        "    let wrong_set = [for i, tag in tags: tag]\n",
+        "    let wrong_range = [for i, j in 0..<3: i]\n",
+        "    let one_name = [for price in prices: price]\n",
+        "    let scalar = [for i in n: i]\n",
+        "    let from_list = [for x in xs: x + 1]\n",
+        "    let from_set = [for tag in tags: tag]\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:35 type/type.mismatch CTRL-12",
+            "m.hgl:6:36 type/type.mismatch CTRL-12",
+            "m.hgl:7:36 type/type.mismatch CTRL-12",
+            "m.hgl:8:34 type/type.mismatch CTRL-12",
+            "m.hgl:9:28 type/type.mismatch CTRL-12",
+        ]
+    );
+    assert_eq!(
+        messages(&checked),
+        [
+            "this is `list<i64>`, and `for` with two names loops over a dictionary",
+            "this is `set<str>`, and `for` with two names loops over a dictionary",
+            "a range gives one iteration binding",
+            "this is `dict<str, f64>`, and `for` with one name loops over a list or a set",
+            "this is `i64`, and `for` with one name loops over a list or a set",
+        ]
+    );
+}
+
+/// EXPR-17: a loop form over a dictionary literal with written keys makes
+/// as many passes as it has entries, so it takes a fixed list type.
+#[test]
+fn a_loop_form_over_a_dictionary_literal_has_its_extent() {
+    let checked = module(concat!(
+        "const low: i64 = 0\n",
+        "const fn fixed() -> list<i64, 2> => [for k, v in {0: 10, 1: 20}: v]\n",
+        "const fn named() -> list<i64, 2> => [for k, v in {low: 10, 1: 20}: v]\n",
+        "const fn wrong() -> list<i64, 3> => [for k, v in {0: 10, 1: 20}: v]\n",
+        "const fn named_wrong() -> list<i64, 3> => [for k, v in {low: 10, 1: 20}: v]\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:37 type/type.mismatch EXPR-5",
+            "m.hgl:6:43 type/type.mismatch EXPR-5"
+        ]
+    );
+}
+
 // ---- Calls of generic functions ----
 
 /// GEN-2: "Resolve every needed generic from actual inputs, requested

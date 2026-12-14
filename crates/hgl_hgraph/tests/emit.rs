@@ -4955,7 +4955,6 @@ fn temporal_structs_not_written_yet_are_reported() {
     assert_eq!(
         emitted.reported,
         [
-            "m.hgl:5:8 the hgraph target does not write a generic parameter of this kind of a struct yet",
             "m.hgl:8:11 the hgraph target does not write a temporal value of `Listed` yet",
             "m.hgl:11:12 the hgraph target does not write a temporal value of `Labeled<\"a\">` yet",
             "m.hgl:17:11 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>` yet",
@@ -5830,6 +5829,56 @@ test tag {
     // alongside their canonical spelling for display (TYPE-18, FMT-5).
     assert!(body.contains("::hglrt::type_tag{\"declaration("), "{body}");
     assert!(body.contains(", \"Quote\"}"), "{body}");
+}
+
+/// TYPE-18, FMT-5, GEN-13 (#1638, #1676): a `str` or `duration` generic
+/// struct argument crosses a real value parameter and return as a structural
+/// `hglrt::type_tag`: its key (`ConstantValue::key`) tells values apart, and
+/// its text is the one FMT-5 writes. Equal durations written differently
+/// give one tag; `str` arguments with quotes and commas stay distinct.
+#[test]
+fn str_and_duration_struct_arguments_emit_a_key_and_a_display_text() {
+    let emitted = emit(&[(
+        "m.hgl",
+        r#"
+module m
+
+struct Timed<const span: duration> { value: i64 }
+struct Two<const first: str, const second: str> { value: i64 }
+
+const fn same(a: Timed<5m>) -> Timed<300s> => a
+const fn negative(a: Timed<-250ms>) -> Timed<-250ms> => a
+const fn sub_second(a: Timed<1500ms>) -> Timed<1s500ms> => a
+const fn zero(a: Timed<0s>) -> Timed<0us> => a
+const fn micro(a: Timed<1us>) -> Timed<1us> => a
+const fn plain(a: Two<"x, y", "z">) -> Two<"x, y", "z"> => a
+const fn shifted(a: Two<"x", "y, z">) -> Two<"x", "y, z"> => a
+const fn quoted(a: Two<"a\"b", "c">) -> Two<"a\"b", "c"> => a
+"#,
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let text: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| file.path.starts_with("modules/"))
+        .map(|file| file.text.as_str())
+        .collect();
+    let tag = |key: &str, spelling: &str| format!("::hglrt::type_tag{{{key:?}, {spelling:?}}}");
+    // Equal durations, written two ways, are one key and one text.
+    assert!(text.contains(&tag("300000000us", "5m")), "{text}");
+    assert!(!text.contains("300s"), "{text}");
+    assert!(text.contains(&tag("-250000us", "-250ms")), "{text}");
+    assert!(text.contains(&tag("1500000us", "1s500ms")), "{text}");
+    assert!(text.contains(&tag("0us", "0s")), "{text}");
+    assert!(text.contains(&tag("1us", "1us")), "{text}");
+    // A `str`'s key and text are its literal; a comma does not join or
+    // split two arguments, and a quote is escaped.
+    assert!(text.contains(&tag("\"x, y\"", "\"x, y\"")), "{text}");
+    assert!(text.contains(&tag("\"y, z\"", "\"y, z\"")), "{text}");
+    assert!(text.contains(&tag("\"a\\\"b\"", "\"a\\\"b\"")), "{text}");
+    // The key differs from the text where a value has two spellings only.
+    assert!(!text.contains(&tag("5m", "5m")), "{text}");
 }
 
 /// TYPE-18, Proposed: source connection checking awaits its diagnostic,

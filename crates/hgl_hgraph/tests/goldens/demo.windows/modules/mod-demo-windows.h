@@ -29,7 +29,7 @@ namespace w_
 
 namespace w_
 {
-// collect_any(reading: i64) -> rolling_window<i64, 3us, 0us> (node), module demo.windows, line 43
+// collect_any(reading: i64) -> rolling_window<i64, 3us, 0s> (node), module demo.windows, line 43
 ::hgraph::Port<::hgraph::TSWDuration<::hgraph::Int, 3, 0>> collect_any_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
 }  // namespace w_
 
@@ -191,7 +191,7 @@ namespace w_
 
 namespace w_
 {
-// total_at_tick(readings: rolling_window<i64, 3us, 0us>) -> i64 (node), module demo.windows, line 189
+// total_at_tick(readings: rolling_window<i64, 3us, 0s>) -> i64 (node), module demo.windows, line 189
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> total_at_tick_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSWDuration<::hgraph::Int, 3, 0>> readings_hgl);
 }  // namespace w_
 

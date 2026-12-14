@@ -239,10 +239,48 @@ fn a_message_names_a_constant_argument_by_its_value() {
     );
 }
 
+/// FMT-5, TYPE-18 (#1638): a duration argument in a type's text is
+/// written as FMT-5 writes a duration: whole numbers of each unit that
+/// is not zero, the largest units first, `0s` for none and a `-` before
+/// one below zero. Two durations that differ differ in text.
+#[test]
+fn a_duration_argument_is_written_in_its_largest_units() {
+    let checked = module(concat!(
+        "struct W<const N: duration> { value: f64 }\n",
+        "const fn a(x: W<90m>) -> W<1s500ms> => x\n",
+        "const fn b(x: W<-250ms>) -> W<0s> => x\n",
+        "const fn c(x: W<1us>) -> W<25h> => x\n",
+        "const fn d(x: W<5m>) -> W<6m> => x\n",
+    ));
+    assert_eq!(
+        found(&checked),
+        [
+            "3 type.mismatch",
+            "4 type.mismatch",
+            "5 type.mismatch",
+            "6 type.mismatch"
+        ]
+    );
+    let messages: Vec<&str> = checked
+        .findings
+        .iter()
+        .map(|f| f.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "this is `W<1h30m>`, and the function's result is `W<1s500ms>`",
+            "this is `W<-250ms>`, and the function's result is `W<0s>`",
+            "this is `W<1us>`, and the function's result is `W<1d1h>`",
+            "this is `W<5m>`, and the function's result is `W<6m>`",
+        ]
+    );
+}
+
 /// FMT-5, TYPE-18 (#909): a generic-type diagnostic writes a constant
 /// argument by its canonical value, the spelling a `Type`'s conversion
-/// gives, not by the expression that supplied it: `W<5m>` is
-/// `W<300000000us>`, and `Scaled<1>` of a `const k: f64` is
+/// gives, not by the expression that supplied it: `W<300s>` is
+/// `W<5m>`, and `Scaled<1>` of a `const k: f64` is
 /// `Scaled<1.0>`. Same-value spellings stay one type (GEN-13), with the
 /// unchanged identity keys, and report nothing.
 #[test]
@@ -251,7 +289,7 @@ fn generic_type_diagnostics_write_constant_arguments_canonically() {
         "struct W<const N: duration> { value: f64 }\n",
         "struct Scaled<const k: f64> { value: f64 }\n",
         // One value, however written: one type, no finding.
-        "const fn same_w(x: W<5m>) -> W<300000000us> => x\n",
+        "const fn same_w(x: W<5m>) -> W<300s> => x\n",
         "const fn same_scaled(x: Scaled<1>) -> Scaled<1.0> => x\n",
         // Two values: each message names the canonical text.
         "const fn a(x: W<5m>) -> W<6m> => x\n",
@@ -260,7 +298,7 @@ fn generic_type_diagnostics_write_constant_arguments_canonically() {
     assert_eq!(found(&checked), ["6 type.mismatch", "7 type.mismatch"]);
     assert_eq!(
         checked.findings[0].message,
-        "this is `W<300000000us>`, and the function's result is `W<360000000us>`"
+        "this is `W<5m>`, and the function's result is `W<6m>`"
     );
     assert_eq!(
         checked.findings[1].message,
