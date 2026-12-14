@@ -1329,9 +1329,9 @@ impl<'a> Typer<'a> {
             self.check_collection_constants(
                 items
                     .iter()
-                    // EXPR-9: during recovery a non-pair contributes
-                    // its first written child, which can be a callee.
-                    .filter_map(SourceUse::first_entry_child)
+                    // EXPR-9: only an entry with a key is checked; a
+                    // non-pair kept by recovery has none.
+                    .filter_map(SourceUse::pair_key)
                     .collect::<Vec<_>>()
                     .into_iter(),
                 ty,
@@ -1951,17 +1951,15 @@ impl SourceUse {
     fn entries(&self) -> Vec<Self> {
         self.view().entries().map(Written::retain).collect()
     }
-    /// EXPR-9: preserve the first written child on a malformed dictionary entry.
-    fn first_entry_child(&self) -> Option<Written<'_>> {
+    /// EXPR-9: the key of a pair entry. A non-pair, which recovery keeps
+    /// after the parser rejects a mixed sequence, has no key (#1618).
+    fn pair_key(&self) -> Option<Written<'_>> {
         let view = self.view();
-        if view.pair() {
-            return view.entries().next();
+        if self.direct() && view.pair() {
+            view.entries().next()
+        } else {
+            None
         }
-        // The first child immediately follows its parent in preorder.
-        // A non-pair can start with a callee, group or configuration.
-        let body = self.body();
-        let (first, _) = body.written_subtree(view.site().origin).nth(1)?;
-        view.child_use(body.use_at(first)?)
     }
     /// GEN-14, LEX-27: a rejected generic application suppresses a second
     /// bare-name diagnostic. A function's opening angle must touch its name.

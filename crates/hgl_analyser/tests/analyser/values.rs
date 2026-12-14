@@ -7,7 +7,7 @@
 
 use crate::common;
 
-use common::{Checked, body, check, locals, module};
+use common::{Checked, body, check, check_broken, locals, module};
 use hgl_analyser::hir::{BinaryOperator, Callee, Expr, ExprKind, Form, Stmt, UnaryOperator};
 use hgl_analyser::{Argument, ConstantValue, Detail, Scalar, Type};
 
@@ -4423,6 +4423,33 @@ const fn collect(k: str, n: i64) {
             "type/set.duplicate_member",
             "type/dict.duplicate_key"
         ],
+    );
+}
+
+/// EXPR-9: a mixed sequence is a syntax error, kept as a dictionary by
+/// recovery. Only entries with a key are checked for a repeated key: a
+/// grouped non-pair is not read as one (#1618), where a repeated key
+/// still rejects.
+#[test]
+fn recovered_non_pair_is_no_dictionary_key() {
+    let checked = check_broken(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn f(x: str) -> str => x\n",
+            "const fn grouped() -> dict<str, i64> => [\"a\": 1, (\"a\")]\n",
+            "const fn called() -> dict<str, i64> => [\"a\": 1, f(\"a\")]\n",
+            "const fn repeated() -> dict<str, i64> => [\"a\": 1, \"a\": 2, (\"a\")]\n",
+        ),
+    )]);
+    // The parser keeps its error for each mixed sequence.
+    assert_eq!(checked.front_end_errors, 3, "{}", checked.report);
+    // Only the repeated key of a pair is reported.
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:51 type/dict.duplicate_key EXPR-9"],
+        "{}",
+        checked.report
     );
 }
 
