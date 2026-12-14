@@ -2419,6 +2419,26 @@ fn a_local_with_glued_type_close_keeps_its_initializer_on_the_binder() {
     assert!(binder.default.is_none());
 }
 
+/// LEX-17, UNIT-8: a glued `>=` closes the type of a `var` or a
+/// function-typed parameter and no more, since the parser reads no default
+/// there; a field named `var` (LEX-9) still keeps its default (#1655).
+#[test]
+fn a_glued_close_makes_a_default_only_where_one_is_read() {
+    let parameter = |text: &str| {
+        let tree = store(&format!("module m\nconst fn f({text}) {{}}\n"));
+        let parameters = tree.owners[0].declaration.parameters.clone();
+        let first = parameters.first().expect("a parameter").clone();
+        (first.default.is_some(), first.assign.is_some())
+    };
+    assert_eq!(parameter("var v: list<i64>=v"), (false, false));
+    assert_eq!(parameter("cb: fn(i64) -> list<i64>=cb"), (false, false));
+    assert_eq!(parameter("p: list<i64>=p"), (true, true));
+    let tree = store("module m\nstruct S {\n    xs: list<i64>\n    var: list<i64>=xs\n}\n");
+    let members = &tree.owners[0].declaration.members;
+    assert_eq!(members.len(), 2);
+    assert!(members[1].default.is_some() && members[1].assign.is_some());
+}
+
 #[test]
 fn binder_passing_distinguishes_const_as_a_name() {
     // FN-5, FN-15, FN-16: only a modifier before the name sets the mode.

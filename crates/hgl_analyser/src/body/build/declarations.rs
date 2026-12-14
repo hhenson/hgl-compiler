@@ -14,7 +14,7 @@ use super::super::owner::{
     FileHeader, ImportDescriptor, ModuleHeader, OwnerRole, PropertyClause, Slot,
 };
 use super::super::terms::{Binder, Literal, Passing, Policy, Use};
-use super::{Kids, Lower, tokens};
+use super::{Kids, Lower, glued_assign, tokens};
 
 /// The role of an owner node.
 pub(super) fn role(node: &SyntaxNode) -> OwnerRole {
@@ -395,7 +395,7 @@ impl Lower<'_> {
                 (false, false) => Policy::GenericType,
             };
             let (name, modifiers) = self.binder_words(&param);
-            let (annotation, default, cardinality) = self.binder_children(
+            let (annotation, default, assign, cardinality) = self.binder_children(
                 &param,
                 Slot::GenericType(index),
                 Slot::GenericDefault(index),
@@ -408,6 +408,7 @@ impl Lower<'_> {
                 modifiers,
                 annotation,
                 default,
+                assign,
                 cardinality,
             });
         }
@@ -436,7 +437,8 @@ impl Lower<'_> {
             } else {
                 (Slot::ParamType(index), Slot::ParamDefault(index))
             };
-            let (annotation, default, cardinality) = self.binder_children(&param, ty, default);
+            let (annotation, default, assign, cardinality) =
+                self.binder_children(&param, ty, default);
             let binder = Binder {
                 name,
                 at: site,
@@ -445,6 +447,7 @@ impl Lower<'_> {
                 modifiers,
                 annotation,
                 default,
+                assign,
                 cardinality,
             };
             if configuration {
@@ -478,6 +481,7 @@ impl Lower<'_> {
                     modifiers,
                     annotation,
                     default: None,
+                    assign: None,
                     cardinality: None,
                 }
             })
@@ -518,6 +522,7 @@ impl Lower<'_> {
     ) -> (
         Option<Use>,
         Option<Use>,
+        Option<TokenSite>,
         Option<super::super::origin::OriginId>,
     ) {
         use SyntaxKind as K;
@@ -527,15 +532,32 @@ impl Lower<'_> {
         let cardinality = kids
             .kind(K::Cardinality)
             .map(|cardinality| self.origin(&cardinality));
-        let annotation = kids.take(|kid| kid.span().end <= split).map(|annotation| {
+        let annotation_node = kids.take(|kid| kid.span().end <= split);
+        // LEX-17: a glued `>=` closing the type stands for `> =`, so the
+        // default starts after it as it does after a direct `=`.
+        // The parser reads no default after a `var` parameter or a
+        // function-typed one, so a glued `>=` there closes the type and
+        // nothing more.
+        let default_barred = (node.kind() == K::Param
+            && tokens(node).any(|token| token.kind() == K::KwVar))
+            || annotation_node
+                .as_ref()
+                .is_some_and(|annotation| annotation.kind() == K::FunctionType);
+        let assign = equals.or_else(|| {
+            annotation_node
+                .as_ref()
+                .filter(|_| !default_barred)
+                .and_then(glued_assign)
+        });
+        let annotation = annotation_node.map(|annotation| {
             let annotation = self.lower(&annotation);
             self.root(ty, annotation);
             annotation
         });
-        let value = equals.map(|equals| {
-            let value = match kids.after(equals.span().end, |_| true) {
+        let value = assign.as_ref().map(|assign| {
+            let value = match kids.after(assign.span().end, |_| true) {
                 Some(value) => self.lower(&value),
-                None => self.missing(node, equals.span().end),
+                None => self.missing(node, assign.span().end),
             };
             self.root(default, value);
             value
@@ -545,7 +567,12 @@ impl Lower<'_> {
             let gap = self.recovered(node, None, &rest);
             self.root(Slot::Recovered, gap);
         }
-        (annotation, value, cardinality)
+        (
+            annotation,
+            value,
+            assign.as_ref().map(TokenSite::of),
+            cardinality,
+        )
     }
 
     /// A struct field, an enum member or a native property: a member
@@ -564,7 +591,7 @@ impl Lower<'_> {
         } else {
             policy
         };
-        let (annotation, default, _) =
+        let (annotation, default, assign, _) =
             self.binder_children(node, Slot::MemberType(index), Slot::MemberValue(index));
         self.body.declaration.members.push(Binder {
             name: name.as_ref().map(TokenSite::of),
@@ -574,6 +601,7 @@ impl Lower<'_> {
             modifiers: Vec::new(),
             annotation,
             default,
+            assign,
             cardinality: None,
         });
     }
