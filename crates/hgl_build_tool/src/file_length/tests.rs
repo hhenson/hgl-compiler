@@ -179,7 +179,8 @@ fn a_workspace_header_with_a_trailing_comment_is_a_workspace() -> Result<()> {
         scratch.path().join("Cargo.toml"),
         "[workspace] # compiler crates\nmembers = []\n",
     )?;
-    let root = scratch.path().join("crates/hgl_cli/tests");
+    // The scan root is `fixture`: only the workspace path supplies the `tests` component.
+    let root = scratch.path().join("crates/hgl_cli/tests/fixture");
     fs::create_dir_all(&root)?;
     fs::write(root.join("probe.rs"), "line\n".repeat(8))?;
 
@@ -191,6 +192,27 @@ fn a_workspace_header_with_a_trailing_comment_is_a_workspace() -> Result<()> {
         },
     )?;
     assert!(report.violations.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_string_valued_workspace_key_is_not_a_workspace_root() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let project = scratch.path().join("project");
+    fs::create_dir_all(project.join("tests"))?;
+    // A top-level `workspace` key that is a string is valid TOML but not a `[workspace]` table.
+    fs::write(
+        project.join("tests/Cargo.toml"),
+        "workspace = \"fixture\"\n",
+    )?;
+    fs::write(project.join("tests/probe.rs"), "line\n".repeat(8))?;
+    let limits = Limits {
+        source: 5,
+        test: 100,
+    };
+
+    assert!(scan(&project, limits)?.violations.is_empty());
+    assert!(scan(&project.join("tests"), limits)?.violations.is_empty());
     Ok(())
 }
 

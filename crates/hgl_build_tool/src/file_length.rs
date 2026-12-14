@@ -119,12 +119,13 @@ impl ScanReport {
     }
 }
 
-/// Whether `dir` holds a `Cargo.toml` with a `[workspace]` table.
+/// Whether `dir` holds a `Cargo.toml` with a `[workspace]` table (a `workspace` key
+/// that is a string names a package's workspace root and does not count).
 fn is_workspace_root(dir: &Path) -> bool {
     fs::read_to_string(dir.join("Cargo.toml"))
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
-        .is_some_and(|manifest| manifest.contains_key("workspace"))
+        .is_some_and(|manifest| manifest.get("workspace").is_some_and(toml::Value::is_table))
 }
 
 /// The directory names above `root` that count for classification. `root` must be
