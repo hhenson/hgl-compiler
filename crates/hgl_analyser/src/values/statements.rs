@@ -845,6 +845,7 @@ impl<'a> Typer<'a> {
             // constant, which is no `var` either.
             if let Some((declaration, _)) = self.module_constant(&root) {
                 let target = self.expression(place, None);
+                self.retract_unproven_reads(&target);
                 self.results.diagnostics.emit(
                     error(
                         Category::Name,
@@ -1035,48 +1036,69 @@ impl<'a> Typer<'a> {
     /// record": an error's context and its parts are read-only too.
     /// IDX-5: an `error`'s fields are read-only (GEN-20).
     pub(super) fn read_only_inside(place: &Expr) -> Option<(String, &'static str)> {
-        // GEN-20: `.value` and `.error` of a result or a capture are
-        // read-only whatever holds the result.
-        if matches!(
-            place.kind,
-            ExprKind::Payload { .. } | ExprKind::Captured { .. }
-        ) {
-            return Some(("a `result` or a capture".to_string(), "GEN-20"));
-        }
-        if let ExprKind::ErrorPart { part, .. } = &place.kind {
-            return match part {
-                ErrorPart::Context => Some(("`error`".to_string(), "ERR-4")),
-                ErrorPart::Node | ErrorPart::Phase | ErrorPart::EvaluationTime => {
-                    Some(("an error's context".to_string(), "ERR-4"))
+        let mut at = place;
+        loop {
+            match &at.kind {
+                // GEN-20: `.value` and `.error` of a result or a capture
+                // are read-only whatever holds the result.
+                ExprKind::Payload { .. } | ExprKind::Captured { .. } => {
+                    return Some(("a `result` or a capture".to_string(), "GEN-20"));
                 }
-                ErrorPart::Message | ErrorPart::Code => Some(("an `error`".to_string(), "ERR-4")),
-            };
-        }
-        let (ExprKind::Field { base, .. } | ExprKind::Index { base, .. }) = &place.kind else {
-            return None;
-        };
-        match &base.ty {
-            Type::Named {
-                kind: NamedKind::Native,
-                ..
-            } => Some((format!("`{}`, a native type", base.ty), "NATIVE-6")),
-            Type::Delta(_) => Some((format!("`{}`, a delta", base.ty), "TYPE-16")),
-            _ => Self::read_only_inside(base),
+                ExprKind::ErrorPart { part, .. } => {
+                    return match part {
+                        ErrorPart::Context => Some(("`error`".to_string(), "ERR-4")),
+                        ErrorPart::Node | ErrorPart::Phase | ErrorPart::EvaluationTime => {
+                            Some(("an error's context".to_string(), "ERR-4"))
+                        }
+                        ErrorPart::Message | ErrorPart::Code => {
+                            Some(("an `error`".to_string(), "ERR-4"))
+                        }
+                    };
+                }
+                ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => {
+                    match &base.ty {
+                        Type::Named {
+                            kind: NamedKind::Native,
+                            ..
+                        } => return Some((format!("`{}`, a native type", base.ty), "NATIVE-6")),
+                        Type::Delta(_) => {
+                            return Some((format!("`{}`, a delta", base.ty), "TYPE-16"));
+                        }
+                        _ => {}
+                    }
+                    at = base;
+                }
+                // The implicit read of a nullable base is no new place.
+                ExprKind::NullRead { value, .. } => at = value,
+                _ => return None,
+            }
         }
     }
 
-    /// The root of a place, read through the parts of an error and the
-    /// payload of a result or a capture as well as fields and indices:
-    /// `f` of `f.message`, `s` of `s.error.message` (ERR-4, GEN-20). A
-    /// call is its own root: what it gives is no place.
+    /// The expression a place is a part of, one step toward its root:
+    /// the base of a field, an index or a part of an error, the result
+    /// or capture a payload is read of, or what a nullable read reads.
+    /// `None` at the root.
+    fn place_base(place: &Expr) -> Option<&Expr> {
+        match &place.kind {
+            ExprKind::Field { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::ErrorPart { base, .. }
+            | ExprKind::Payload { result: base, .. }
+            | ExprKind::Captured { capture: base, .. } => Some(base),
+            ExprKind::NullRead { value, .. } => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The root of a place, read through the parts of an error, the
+    /// payload of a result or a capture and a nullable read as well as
+    /// fields and indices: `f` of `f.message`, `s` of `s.error.message`
+    /// (ERR-4, GEN-20). A call is its own root: what it gives is no
+    /// place.
     pub(super) fn root_through_parts(place: &Expr) -> &Expr {
         let mut root = place;
-        while let ExprKind::Field { base, .. }
-        | ExprKind::Index { base, .. }
-        | ExprKind::ErrorPart { base, .. }
-        | ExprKind::Payload { result: base, .. }
-        | ExprKind::Captured { capture: base, .. } = &root.kind
-        {
+        while let Some(base) = Self::place_base(root) {
             root = base;
         }
         root
@@ -1085,36 +1107,33 @@ impl<'a> Typer<'a> {
     /// GEN-20: a place through `.value` or `.error` of a result is
     /// read-only and reads nothing, so it is reported once, as
     /// `binding.immutable`, and the guard's report
-    /// (`result.required_variant`) for the read inside it is taken back.
+    /// (`result.required_variant`) for each such payload along the place
+    /// is taken back. A read in an index expression of the place is not
+    /// along it and keeps its report.
     pub(super) fn retract_unproven_reads(&mut self, place: &Expr) {
-        let mut inside = place;
-        let mut through = false;
+        let mut payloads = Vec::new();
+        let mut along = place;
         loop {
-            match &inside.kind {
-                ExprKind::Payload { result: base, .. } => {
-                    through = true;
-                    inside = base;
-                }
-                ExprKind::Field { base, .. }
-                | ExprKind::Index { base, .. }
-                | ExprKind::ErrorPart { base, .. }
-                | ExprKind::Captured { capture: base, .. } => inside = base,
-                _ => break,
+            if matches!(along.kind, ExprKind::Payload { .. }) {
+                payloads.push(along.at);
+            }
+            match Self::place_base(along) {
+                Some(base) => along = base,
+                None => break,
             }
         }
-        if !through {
-            return;
-        }
-        let whole = place.at;
         let diagnostics = &mut self.results.diagnostics;
         let mut index = diagnostics.len();
         while index > 0 {
             index -= 1;
             let report = &diagnostics.as_slice()[index];
-            if report.code == hgl_diagnostics::Code::Catalogued(codes::RESULT_REQUIRED_VARIANT)
-                && report.primary.file == whole.file
-                && report.primary.span.start >= whole.span.start
-                && report.primary.span.end <= whole.span.end
+            let along_the_place = payloads.iter().any(|payload| {
+                report.primary.file == payload.file
+                    && report.primary.span.start >= payload.span.start
+                    && report.primary.span.end == payload.span.end
+            });
+            if along_the_place
+                && report.code == hgl_diagnostics::Code::Catalogued(codes::RESULT_REQUIRED_VARIANT)
             {
                 diagnostics.remove(index);
             }

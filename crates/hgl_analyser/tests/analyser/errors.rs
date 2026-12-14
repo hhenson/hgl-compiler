@@ -215,6 +215,65 @@ fn a_read_only_part_is_immutable_assigned_and_given_to_a_var_parameter() {
     );
 }
 
+/// GEN-20, ERR-3, FN-15: a read-only place is one `binding.immutable`
+/// however it is reached (#1282). A read in the place's own index
+/// keeps the guard's report; a nullable read, a module constant and a
+/// place whose type is not the parameter's do not hide the rule.
+#[test]
+fn a_read_only_place_is_reported_once_however_it_is_reached() {
+    let checked = module(concat!(
+        "const HELD: result<i64, error> = ok(1)\n",
+        "const fn bump(var n: i64) { n += 1 }\n",
+        "const fn rename(var text: str) { text = \"x\" }\n",
+        "const fn clear(var n: i64?) { n = null }\n",
+        "const fn fill(var xs: list<i64>) { xs[0] = 1 }\n",
+        "const fn keyed(rows: result<list<i64>, error>, key: result<i64, error>) -> i64 {\n",
+        "    var held = rows\n",
+        "    if is_ok(held) {\n",
+        "        held.value[key.value] = 1\n",
+        "        fill(held.value)\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+        "const fn nullable(failure: error, rows: result<list<i64>?, error>) -> str {\n",
+        "    var held = failure\n",
+        "    rename(held.context.node)\n",
+        "    var kept = rows\n",
+        "    if is_ok(kept) {\n",
+        "        kept.value[0] = 2\n",
+        "    }\n",
+        "    return \"\"\n",
+        "}\n",
+        "const fn constant() -> i64 {\n",
+        "    HELD.value = 1\n",
+        "    bump(HELD.value)\n",
+        "    return 0\n",
+        "}\n",
+        "const fn written(outcome: result<i64, error>) -> i64 {\n",
+        "    var held = outcome\n",
+        "    if is_ok(held) {\n",
+        "        clear(held.value)\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:9 name/binding.immutable GEN-20",
+            "m.hgl:10:24 type/result.required_variant ERR-3",
+            "m.hgl:11:14 name/binding.immutable GEN-20",
+            "m.hgl:17:12 name/binding.immutable ERR-4",
+            "m.hgl:20:9 name/binding.immutable GEN-20",
+            "m.hgl:25:5 name/binding.immutable EXPR-3",
+            "m.hgl:26:10 name/binding.immutable FN-15",
+            "m.hgl:32:15 name/binding.immutable GEN-20",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-13: "Result and error envelopes are ordinary atomic values;
 /// their tag/refinement rules govern payload access. Silence,
 /// invalidity, null absence, and an error outcome are distinct." Each

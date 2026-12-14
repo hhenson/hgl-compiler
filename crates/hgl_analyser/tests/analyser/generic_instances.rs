@@ -3060,6 +3060,37 @@ fn graph_instances_resolve_members_of_deferred_bases() {
     }
 }
 
+/// GEN-20: a place whose base is deferred is checked when it settles:
+/// `.value` of a chosen result is `binding.immutable` and no guard
+/// report; a place already reported as source is reported once (#1282).
+#[test]
+fn graph_instances_reject_a_settled_read_only_place() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "const fn sample() -> result<i64, error> => ok(1)\n",
+        "fn deferred_write<T>(const input: T, failure: error) -> i64 {\n",
+        "    var chosen = if predicate(input) { sample() }\n",
+        "    chosen.value = 1\n",
+        "    var held = failure\n",
+        "    held.message = \"x\"\n",
+        "    return 0\n",
+        "}\n",
+        "fn use_it(failure: error) -> i64 => deferred_write(1, failure)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:5 name/binding.immutable ERR-4",
+            // The settled place is reported where the instance is called.
+            "m.hgl:13:37 name/binding.immutable GEN-20",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-2 and ERR-2: a result constructed in an inferred field keeps
 /// the payload's lexical bindings while the result type settles.
 #[test]
