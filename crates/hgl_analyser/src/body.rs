@@ -35,7 +35,7 @@
 //! index for HIR source lookups (slice 5, #1441). Instances project lexical
 //! facts by owner and term (slice 6, #1442). `boundary` checks the
 //! whole crate outside the builder. Debug builds verify the store against
-//! the parser's tree on every analysis.
+//! the parser's tree once per build, before TST-13 item checks reuse it.
 //! `dump` prints the store for goldens.
 
 mod accessors;
@@ -156,7 +156,7 @@ fn build(files: &[ParsedFile]) -> Built {
 /// origin of its form, span and descendant count; every owner's site
 /// index answers as `Typer::node_at` does, equal spans and misses
 /// included; every term is reached. Panics on a difference. Debug builds
-/// run it on every analysis.
+/// run it on every new analysis tree.
 fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
     verify::verify(built, files)
 }
