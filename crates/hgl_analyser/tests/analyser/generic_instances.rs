@@ -3082,8 +3082,15 @@ fn graph_instances_reject_a_settled_read_only_place() {
         "    chosen.value = 1\n",
         "    return 0\n",
         "}\n",
+        "const fn sample_error() -> result<error, error> => ok(error(message: \"e\"))\n",
+        "fn deferred_error<T>(const input: T) -> i64 {\n",
+        "    var chosen = if predicate(input) { sample_error() }\n",
+        "    chosen.message = \"x\"\n",
+        "    return 0\n",
+        "}\n",
         "fn use_it(failure: error) -> i64 => deferred_write(1, failure)\n",
         "fn use_let() -> i64 => deferred_let(1)\n",
+        "fn use_error() -> i64 => deferred_error(1)\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -3092,7 +3099,10 @@ fn graph_instances_reject_a_settled_read_only_place() {
             // A `let` root is rejected once, where the place is read.
             "m.hgl:15:5 name/binding.immutable EXPR-3",
             // The settled place is reported where the instance is called.
-            "m.hgl:18:37 name/binding.immutable GEN-20",
+            "m.hgl:24:37 name/binding.immutable GEN-20",
+            // The root is still a `var` through the implicit read of
+            // the settled result (ERR-15).
+            "m.hgl:26:26 name/binding.immutable ERR-4",
         ],
         "{}",
         checked.report

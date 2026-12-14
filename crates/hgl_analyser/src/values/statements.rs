@@ -1077,7 +1077,7 @@ impl<'a> Typer<'a> {
 
     /// The expression a place is a part of, one step toward its root:
     /// the base of a field, an index or a part of an error, the result
-    /// or capture a payload is read of, or what a nullable read reads.
+    /// or capture a payload is read of, or what an implicit read reads.
     /// `None` at the root.
     fn place_base(place: &Expr) -> Option<&Expr> {
         match &place.kind {
@@ -1087,6 +1087,9 @@ impl<'a> Typer<'a> {
             | ExprKind::Payload { result: base, .. }
             | ExprKind::Captured { capture: base, .. } => Some(base),
             ExprKind::NullRead { value, .. } => Some(value),
+            // ERR-15: a result read where its T is expected is no new
+            // place either, whether it is raised or becomes a null.
+            ExprKind::Raised { result, .. } | ExprKind::OrNull { result, .. } => Some(result),
             _ => None,
         }
     }
