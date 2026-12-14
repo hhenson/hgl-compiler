@@ -351,7 +351,7 @@ fn rejection_checks_restore_only_the_requested_item() {
         concat!(
             "module cases\n",
             "use missing::{thing}\n",
-            "/**\nAn example.\n\nExamples:\n    ```hgl\n    assert documented()\n    ```\n*/\n",
+            "/**\nAn example.\n\nExamples:\n    ```hgl\n    assert 1\n    ```\n*/\n",
             "export const fn documented() -> bool => 1\n",
             "test {\n    const fn helper() -> i64 => true\n}\n",
             "test bad { assert true }\ntest bad { assert false }\n",
@@ -386,6 +386,13 @@ fn rejection_checks_restore_only_the_requested_item() {
                     .iter()
                     .any(|test| test.documentation_example)
             );
+            // TST-4: the fence itself must reject the non-bool assertion.
+            let fence = file.examples[0].test.span();
+            assert!(expected.as_slice().iter().any(|d| {
+                d.code.as_str() == codes::TYPE_MISMATCH
+                    && fence.start <= d.primary.span.start
+                    && d.primary.span.end <= fence.end
+            }));
         }
         let mut actual = Diagnostics::new();
         checks.check(Location::new(file.file, span), &mut actual);
