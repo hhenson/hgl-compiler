@@ -65,6 +65,14 @@ test nested {
     assert changed.cells == (("a", 3), 4)
 }
 
+# EXPR-5, EXPR-8: an entry that is typed alone, `[1]`, stays so, and the
+# `null` beside it takes its position's type.
+test a_collection_entry_leaves_its_sibling_fitted {
+    let t: tuple<list<i64>, i64?>? = ([1], null)
+    assert t == ([1], null)
+    assert t != ([1], 4)
+}
+
 test a_position_of_another_type_is_rejected {
     let changed = delta<Row>(cells: ("a", 3))
     # expect-error(type, "type.mismatch")

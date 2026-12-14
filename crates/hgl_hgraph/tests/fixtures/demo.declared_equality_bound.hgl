@@ -1,0 +1,38 @@
+module demo.declared_equality_bound
+
+# OPS-2, OPS-12, GEN-5: whether a candidate is the equality of a held type
+# is decided with its generic parameters bound. The `compare_<T>` below
+# takes two `Grade`s with `T` bound to `Grade`, so it is their equality
+# (#1748): a comparison of a nullable tuple that holds one is not written.
+# An equality declared for `Wrapper<str>` is none of a `Wrapper<i64>`, and
+# a tuple that holds one is written.
+struct Grade {
+    label: str
+    rank: i64
+}
+impl const fn compare_<T>(lhs: T, rhs: Grade) -> CmpResult => CmpResult.equivalent
+
+struct Wrapper<T> {
+    rank: T
+}
+impl const fn eq_(lhs: Wrapper<str>, rhs: Wrapper<str>) -> bool => true
+
+struct BoxedWrapper {
+    wrapper: Wrapper<i64>
+}
+
+test bound_equal {
+    let t: tuple<Grade, i64?>? = (Grade(label: "pass", rank: 1), 3)
+    assert t == (Grade(label: "merit", rank: 2), 3)
+}
+
+test bound_not_equal {
+    let t: tuple<Grade, i64?>? = (Grade(label: "pass", rank: 1), 3)
+    assert !(t != (Grade(label: "merit", rank: 2), 3))
+}
+
+test another_type_argument_is_written {
+    let t: tuple<BoxedWrapper, i64?>? = (BoxedWrapper(wrapper: Wrapper(rank: 1)), 3)
+    assert t == (BoxedWrapper(wrapper: Wrapper(rank: 1)), 3)
+    assert t != (BoxedWrapper(wrapper: Wrapper(rank: 2)), 3)
+}

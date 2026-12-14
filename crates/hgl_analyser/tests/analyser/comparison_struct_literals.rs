@@ -97,6 +97,10 @@ test fitted {
     assert (("a", 3), 4) != changed.cells
     assert changed.cells != (null, 4)
 }
+test collection_entry {
+    let t: tuple<list<i64>, i64?>? = ([1], null)
+    assert t == ([1], null)
+}
 "#,
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);

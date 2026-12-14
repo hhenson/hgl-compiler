@@ -25,7 +25,7 @@
 //! parameters, or used other than as a tuple's position, are not written yet.
 
 use hgl_analyser::hir::Expr;
-use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Type};
+use hgl_analyser::{Argument, ConstantValue, Detail, NamedKind, Program, Type};
 
 use super::Emitter;
 use super::calls::changes;
@@ -249,35 +249,27 @@ impl Emitter<'_> {
 
     /// True where `ty` holds, at any depth, through tuples, collections and
     /// the fields of structs, a struct, an enum or a native type for which
-    /// a program declares a candidate of `eq_`, `ne_` or `compare_` of two
-    /// values of it (OPS-2, OPS-12). C++'s equality of what holds it does
-    /// not call that candidate (#1748).
+    /// a program declares a candidate of `eq_`, `ne_` or `compare_` that
+    /// applies to two values of it (OPS-2, OPS-12, GEN-5): its two
+    /// parameters, with their generic parameters bound to the type's own
+    /// arguments, name that type. C++'s equality of what holds it does not
+    /// call the candidate (#1748).
     pub(super) fn declares_equality(&self, ty: &Type) -> bool {
         let program = self.program;
-        // The declarations `ty` reaches, found once each. A `RefCell`
-        // lets the visiting closure, which `any_part` takes by `&dyn Fn`,
-        // add to them.
-        let reached: std::cell::RefCell<Vec<(usize, usize)>> = Default::default();
+        // The named types `ty` reaches, each once, with the arguments it
+        // is given. A `RefCell` lets the visiting closure, which
+        // `any_part` takes by `&dyn Fn`, add to them.
+        let reached: std::cell::RefCell<Vec<Type>> = Default::default();
         let mut pending = vec![ty.clone()];
         while let Some(next) = pending.pop() {
             let found: std::cell::RefCell<Vec<Type>> = Default::default();
             next.any_part(
                 &|part| {
-                    if let Type::Named {
-                        module,
-                        declaration,
-                        ..
-                    } = part
-                        && !reached.borrow().contains(&(*module, *declaration))
-                    {
-                        reached.borrow_mut().push((*module, *declaration));
-                        if let Detail::Struct(fields) =
-                            &program.modules[*module].details[*declaration]
-                        {
-                            found
-                                .borrow_mut()
-                                .extend(fields.members.iter().map(|member| member.ty.clone()));
-                        }
+                    if matches!(part, Type::Named { .. }) && !reached.borrow().contains(part) {
+                        reached.borrow_mut().push(part.clone());
+                        found
+                            .borrow_mut()
+                            .extend(program.field_types(part).into_iter().flatten());
                     }
                     false
                 },
@@ -286,35 +278,27 @@ impl Emitter<'_> {
             pending.extend(found.into_inner());
         }
         let reached = reached.into_inner();
-        if reached.is_empty() {
-            return false;
-        }
-        let names_reached = |candidate: &Type| {
-            candidate.any_part(
-                &|part| {
-                    matches!(part, Type::Named { module, declaration, .. }
-                        if reached.contains(&(*module, *declaration)))
-                },
-                &|_| false,
-            )
+        let has_named = |candidate: &Type| {
+            candidate.any_part(&|part| matches!(part, Type::Named { .. }), &|_| false)
         };
         program.modules.iter().any(|module| {
-            module
-                .declarations
-                .iter()
-                .enumerate()
-                .any(|(at, declaration)| {
-                    matches!(declaration.name.as_str(), "eq_" | "ne_" | "compare_")
-                        && matches!(
-                            &module.details[at],
-                            // Two values of one type: a candidate of two
-                            // types is no equality of either.
-                            Detail::Callable(signature)
-                                if signature.parameters.len() >= 2
-                                    && signature.parameters[0].ty == signature.parameters[1].ty
-                                    && names_reached(&signature.parameters[0].ty)
-                        )
-                })
+            module.declarations.iter().enumerate().any(|(at, declaration)| {
+                matches!(declaration.name.as_str(), "eq_" | "ne_" | "compare_")
+                    && matches!(
+                        &module.details[at],
+                        // Two values of one type, at least one of the two
+                        // named: core's `eq_<T>(T, T)` is for any.
+                        Detail::Callable(signature)
+                            if signature.parameters.len() >= 2
+                                && (has_named(&signature.parameters[0].ty)
+                                    || has_named(&signature.parameters[1].ty))
+                                && reached.iter().any(|held| {
+                                    let mut bound = Vec::new();
+                                    applies(&signature.parameters[0].ty, held, &mut bound)
+                                        && applies(&signature.parameters[1].ty, held, &mut bound)
+                                })
+                    )
+            })
         })
     }
 
@@ -357,6 +341,57 @@ impl Emitter<'_> {
         Some(format!(
             "[&] {{ const {left_type} {first} = {left_text}; const {right_type} {second} = {right_text}; return {first} {symbol} {second}; }}()"
         ))
+    }
+}
+
+/// True where a candidate's parameter type `declared` takes a value of
+/// type `held`, with each generic parameter bound once to a type, as the
+/// two parameters of one candidate share them (GEN-5): the `T` of
+/// `compare_<T>(lhs: T, rhs: Grade)` is `Grade` for two `Grade`s, and a
+/// `Grade<str>` is not a `Grade<i64>`.
+fn applies(
+    declared: &Type,
+    held: &Type,
+    bound: &mut Vec<(hgl_diagnostics::Location, Type)>,
+) -> bool {
+    match (declared, held) {
+        (Type::Parameter { at, .. }, _) => match bound.iter().find(|(place, _)| place == at) {
+            Some((_, earlier)) => earlier == held,
+            None => {
+                bound.push((*at, held.clone()));
+                true
+            }
+        },
+        (
+            Type::Named {
+                module: a,
+                declaration: b,
+                arguments: given,
+                ..
+            },
+            Type::Named {
+                module: c,
+                declaration: d,
+                arguments: have,
+                ..
+            },
+        ) => {
+            (a, b) == (c, d)
+                && given.len() == have.len()
+                && given.iter().zip(have).all(|pair| match pair {
+                    (Argument::Type(given), Argument::Type(have)) => applies(given, have, bound),
+                    (given, have) => given == have,
+                })
+        }
+        (Type::Tuple(given), Type::Tuple(have)) => {
+            given.len() == have.len()
+                && given
+                    .iter()
+                    .zip(have)
+                    .all(|(given, have)| applies(given, have, bound))
+        }
+        (Type::Nullable(given), Type::Nullable(have)) => applies(given, have, bound),
+        (declared, held) => declared == held,
     }
 }
 

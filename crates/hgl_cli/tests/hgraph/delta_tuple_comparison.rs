@@ -27,7 +27,7 @@ fn a_nullable_tuple_compares_with_a_tuple_literal_on_the_sdk() {
     );
     assert!(stdout.contains("rejection cases: 1 passed, 0 failed\n"));
     assert!(
-        stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 12 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -77,6 +77,44 @@ fn a_declared_equality_is_not_bypassed_on_the_sdk() {
     }
     assert!(
         stdout.ends_with("executable cases: 2 passed, 0 failed, 4 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// OPS-2, OPS-12, GEN-5: a candidate is an equality of a held type once its
+/// generic parameters are bound to what it is compared with, and not where
+/// another type argument is (#1742, #1748).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_declared_equality_is_judged_with_its_parameters_bound_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("declared-equality-bound");
+    let file = write(
+        &root,
+        "demo.declared_equality_bound.hgl",
+        include_str!("../../../hgl_hgraph/tests/fixtures/demo.declared_equality_bound.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    for case in ["bound_equal", "bound_not_equal"] {
+        assert!(
+            stdout.contains(&format!(
+                "not run  executable  demo.declared_equality_bound::{case}\n"
+            )),
+            "{stdout}"
+        );
+    }
+    assert!(
+        stdout.contains(
+            "passed   executable  demo.declared_equality_bound::another_type_argument_is_written\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 2 not run\n"),
         "{stdout}"
     );
 }

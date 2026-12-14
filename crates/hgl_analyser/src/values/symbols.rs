@@ -1032,7 +1032,7 @@ impl<'a> Typer<'a> {
                 && operand.by_place
                 && whole(payload)
                 && !open(payload)
-                && takes_shape(operand.source(), payload)
+                && this.takes_shape(operand.source(), payload)
             {
                 // TYPE-14, EXPR-5, EXPR-8: "A `T` is a value where a `T?`
                 // is expected", and `==` compares two values of one
@@ -1071,6 +1071,55 @@ impl<'a> Typer<'a> {
                 (left, right)
             }
         }
+    }
+
+    /// True where `node`, a tuple written out, can take the shape of `ty`:
+    /// `ty` is a tuple of as many positions, and each entry that is
+    /// itself written out takes its position's shape in turn. A `null` or
+    /// any other entry takes the position's type. A sequence or braces
+    /// entry stays as it is read alone, and counts only where that is its
+    /// position's type (`reads_as`); another does not fit the tuple, which
+    /// is then read as written and keeps its own rejection:
+    /// `(null, 3, 4)` beside a two-position payload, or `([null], 4)`
+    /// beside a dictionary position (TYPE-14, EXPR-8, EXPR-9).
+    fn takes_shape(&mut self, node: &SourceUse, ty: &Type) -> bool {
+        let node = node.ungrouped();
+        let view = node.view();
+        if view.aggregate() != Some(Aggregate::Product) || view.pair() {
+            return false;
+        }
+        let Type::Tuple(positions) = ty else {
+            return false;
+        };
+        let entries: Vec<_> = view.entries().map(Written::retain).collect();
+        if entries.len() != positions.len() {
+            return false;
+        }
+        for (entry, position) in entries.iter().zip(positions) {
+            let position = match position {
+                Type::Nullable(inner) => inner,
+                position => position,
+            };
+            let fits = match entry.ungrouped().view().aggregate() {
+                None => true,
+                Some(Aggregate::Product) => self.takes_shape(entry, position),
+                Some(_) => self.reads_as(entry, position),
+            };
+            if !fits {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// True where `node` read with nothing expected of it reports nothing
+    /// and is of type `ty`. The reading is taken back.
+    fn reads_as(&mut self, node: &SourceUse, ty: &Type) -> bool {
+        let mark = self.mark();
+        let value = self.read_source(node, Some(&Type::Unknown));
+        let alone = self.results.diagnostics.len() == mark.results.diagnostics && value.ty == *ty;
+        self.take_back(mark, true);
+        alone
     }
 
     /// An operand of a symbol, read as an argument is: with nothing
@@ -1570,39 +1619,6 @@ fn beside(node: &SourceUse, other: &Type) -> Type {
     } else {
         Type::Unknown
     }
-}
-
-/// True where `node`, a tuple written out, can take the shape of `ty`: `ty`
-/// is a tuple of as many positions, and each entry that is itself written
-/// out takes its position's shape in turn. A `null` or any other entry
-/// takes the position's type. An entry that is a sequence or braces is
-/// read as it was: this fits tuples alone. Where the shape is not there, the literal is
-/// read as written and its own rejection stands: `(null, 3, 4)` beside a
-/// two-position payload, or `[]` beside an `i64?` (TYPE-14, EXPR-8, EXPR-9).
-fn takes_shape(node: &SourceUse, ty: &Type) -> bool {
-    let node = node.ungrouped();
-    let view = node.view();
-    if view.aggregate() != Some(Aggregate::Product) || view.pair() {
-        return false;
-    }
-    let Type::Tuple(positions) = ty else {
-        return false;
-    };
-    let entries: Vec<_> = view.entries().map(Written::retain).collect();
-    entries.len() == positions.len()
-        && entries.iter().zip(positions).all(|(entry, position)| {
-            let ungrouped = entry.ungrouped();
-            let position = match position {
-                Type::Nullable(inner) => inner,
-                position => position,
-            };
-            match ungrouped.view().aggregate() {
-                None => true,
-                Some(Aggregate::Product) => takes_shape(entry, position),
-                // A sequence or braces entry is read as it was (EXPR-9).
-                Some(_) => false,
-            }
-        })
 }
 
 /// True when an expression is the literal `null`, in parentheses or not.
