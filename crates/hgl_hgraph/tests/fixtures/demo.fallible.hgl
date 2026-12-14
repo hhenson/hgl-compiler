@@ -1,10 +1,10 @@
 module demo.fallible
 
 # ERR-5, ERR-12 and ERR-15: reading a failure runs where the expression
-# stands. Custom error types return from the enclosing function. Core's
-# pack holds the rest of the fixture; this module keeps the exported
-# source whose failed build the compiler's test reports (rule 3 of
-# hgl_core#244, comment 39592).
+# stands. Core's pack holds the rest of the fixture; this module keeps
+# `local_checked` and the exported `from_source` the compiler's
+# application test imports. The failure that test reports is the
+# application's own `bad()` at line 6 (rule 3 of hgl_core#244, comment 39592).
 const fn local_checked(input: i64) -> result<i64, error> {
     if input < 0 { return err(error(message: "invalid input", code: "convert.invalid")) }
     return ok(input)

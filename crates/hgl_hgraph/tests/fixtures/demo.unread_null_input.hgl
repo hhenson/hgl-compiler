@@ -1,0 +1,19 @@
+module demo.unread_null_input
+
+# ERR-12 and CONF-4: even a passive input fails its consumer when it
+# publishes null. Core asserts only the code `value.null`; the message is
+# this compiler runtime's wording, so one case keeps that wording here
+# (hgl_core#511 ruling, comment 59448).
+
+fn unread(main: i64, other: i64) -> i64 {
+    when modified(main) { return main }
+}
+
+fn node_error(main: i64, other: i64?) -> error =>
+    capture(unread, main, other).error
+
+test unpublished_and_retained {
+    let failure = error(message: "a null value was read", code: "value.null")
+    assert eval node_error(main: [_, _, 3, 4, 5], other: [1, null, _, null, 2]) ==
+        [_, failure, _, failure, _]
+}

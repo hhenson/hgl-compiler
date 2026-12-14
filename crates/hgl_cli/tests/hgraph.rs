@@ -1354,9 +1354,10 @@ fn list_code_runs_on_the_sdk() {
     );
 }
 
-/// CTRL-15: a graph `for` over a growing list connection runs its child for
-/// each member. The compiler does not reject the loop yet (#1290), so this
-/// test stays until hgl_core#515 holds the rejection case.
+/// CTRL-15: the compiler currently accepts a graph `for` over a growing
+/// list connection, and this test observes only the relay output of the
+/// surrounding function. CTRL-15 rejects the loop and the compiler does not
+/// yet (#1290), so the case stays until hgl_core#515 holds the rejection.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn explicit_unbounded_lists_run_on_the_sdk() {
@@ -1417,8 +1418,8 @@ fn nested_forms_run_on_the_sdk() {
     );
 }
 
-/// END-8 and ERR-14: hold the selected key, read a partial composite in
-/// each form, and report the HGL place of a failing value read.
+/// END-8 and ERR-14: report the HGL place and wording of four failing
+/// child reads, and the wording of the generic nullable failure.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn endpoint_read_forms_run_on_the_sdk() {
@@ -1490,6 +1491,7 @@ fn endpoint_read_forms_run_on_the_sdk() {
             "{case}: {stdout}"
         );
     }
+    // The generic nullable failure checks its wording only.
     assert!(
         stdout
             .split_once(
@@ -4242,8 +4244,9 @@ fn configuration_parameters_run_on_the_sdk() {
     );
 }
 
-/// ERR-5 and ERR-12: an application's failed build names the source place
-/// of a `from_source` it imports.
+/// ERR-5 and ERR-12: an application's failed build reports the failure at
+/// the application's own `bad()` statement (line 6), not at the imported
+/// `from_source`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn contextual_result_reads_run_on_the_sdk() {
@@ -4318,6 +4321,36 @@ fn fallible_read_in_selected_child_runs_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// ERR-12 and CONF-4: a passive input publishing null fails its consumer
+/// with the runtime's wording `a null value was read`; Core asserts only
+/// the code `value.null`, so one compiler case keeps the wording
+/// (hgl_core#511 ruling, comment 59448).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn unread_null_inputs_fail_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("unread_null_input");
+    let file = write(
+        &root,
+        "demo.unread_null_input.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.unread_null_input.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

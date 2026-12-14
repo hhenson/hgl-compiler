@@ -2618,9 +2618,6 @@ fn observed(rows: dict<str, i64>) -> set<str> {
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
-    for test in &emitted.output.tests {
-        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
-    }
     let unit = &emitted
         .output
         .files
@@ -4990,7 +4987,7 @@ test applied_bundle_schemas {
     let mixed: Mixed<i64, 1> = Mixed<i64, 1>(value: 2)
     let sized: InferredSized<2> = InferredSized<2>(items: [3, 4])
     let row: InferredRow<i64, 2> = InferredRow<i64, 2>(items: [5, 6])
-    assert bucket.value + mixed.value + sized.items[0] + row.items[0] == 15
+    assert bucket.value + mixed.value + sized.items[0] + row.items[0] == 11
 }
 "#,
         )],

@@ -1,8 +1,9 @@
 module demo.endpoint_read_forms
 
-# The compiler's own report of a failing child read: the place and the
-# words. Core's pack asserts the code only (hgl_core#427, comment 55953),
-# so these cases stay here (rule 3 of hgl_core#244, comment 39592).
+# The compiler's own report of failing child reads: the place and the
+# words of four, and the wording of the generic nullable failure. Core's
+# pack asserts the code only (hgl_core#427, comment 55953), so these cases
+# stay here (rule 3 of hgl_core#244, comment 39592).
 
 fn partial_pairs(step: i64) -> list<tuple<i64, i64>, 2> {
     when {

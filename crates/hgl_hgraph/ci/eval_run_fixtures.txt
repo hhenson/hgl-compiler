@@ -96,6 +96,7 @@ crates/hgl_hgraph/tests/fixtures/demo.temporal.hgl	8	golden	Temporal emission, i
 crates/hgl_hgraph/tests/fixtures/demo.timing.hgl	17	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.type_argument_kinds.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.type_values.hgl	27	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.unread_null_input.hgl	1	compiler	CONF-4 wording case from hgl_core#511 ruling, comment 59448
 crates/hgl_hgraph/tests/fixtures/demo.var_places.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.windows.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.written_pack_types.hgl	12	compiler	baseline 2026-12-06

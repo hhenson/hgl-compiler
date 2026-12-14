@@ -1,8 +1,9 @@
 module demo.explicit_unbounded
 
-# TYPE-10 and CTRL-15: a graph `for` over a growing list connection runs
-# its child for each member. The compiler does not reject the loop yet
-# (#1290), so this case stays until hgl_core#515 holds the rejection case.
+# TYPE-10 and CTRL-15: the compiler currently accepts a graph `for` over a
+# growing list connection, and this case observes only the relay output of
+# the surrounding function. CTRL-15 rejects the loop and the compiler does
+# not yet (#1290), so the case stays until hgl_core#515 holds the rejection.
 
 const fn ordinary(values: list<i64, unbounded>) -> list<i64, unbounded> => values
 
