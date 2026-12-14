@@ -195,10 +195,10 @@ fn a_duration_known_only_as_the_program_runs_is_accepted() {
     assert!(local.summary().is_empty(), "{}", local.report);
 }
 
-/// TIME-8: preserve the qualified-name lookup during #1441. Change
-/// this expectation when #1623 starts checking the exported constant.
+/// TIME-8, UNIT-13: a negative duration through a qualified module
+/// constant rejects as the unqualified one does, grouped too (#1623).
 #[test]
-fn qualified_wake_duration_keeps_the_existing_lookup() {
+fn qualified_wake_duration_constant_is_checked() {
     let checked = check(&[
         (
             "d.hgl",
@@ -218,5 +218,13 @@ fn qualified_wake_duration_keeps_the_existing_lookup() {
             ),
         ),
     ]);
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:29 type/schedule.duration_bounds TIME-8",
+            "m.hgl:7:30 type/schedule.duration_bounds TIME-8",
+        ],
+        "{}",
+        checked.report
+    );
 }
