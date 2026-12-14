@@ -2348,6 +2348,58 @@ fn a_local_with_glued_type_close_keeps_its_initializer_on_the_binder() {
     assert!(binder.default.is_none());
 }
 
+#[test]
+fn binder_passing_distinguishes_const_as_a_name() {
+    // FN-5, FN-15, FN-16: only a modifier before the name sets the mode.
+    use super::terms::Passing;
+    let tree = store("module m\nfn f(const: i64, const n: i64, var v: i64, ref r: i64) {}\n");
+    let params = &tree.owners[0].declaration.parameters;
+    let modes: Vec<_> = params
+        .iter()
+        .map(|parameter| {
+            (
+                &*parameter.parameter_name().unwrap().text,
+                parameter.passing,
+            )
+        })
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            ("const", Passing::Ordinary),
+            ("n", Passing::Const),
+            ("v", Passing::Var),
+            ("r", Passing::Ref)
+        ]
+    );
+}
+
+#[test]
+fn types_in_slots_inputs_and_quantifier_domains() {
+    // GEN-10, TYPE-10: the pack domain is a type, the list size is
+    // a value. The callable has its own reader (FN-17).
+    let tree = store(concat!(
+        "module m\n",
+        "const fn f<T, ...Ts>(x: list<T, unbounded>, cb: const fn(T) -> T) -> T ",
+        "requires each U in Ts { U == T } => cb(x[0])\n"
+    ));
+    let body = &tree.owners[0];
+    let positions: Vec<_> = super::walk::written(body, super::walk::roots(body))
+        .into_iter()
+        .filter_map(|node| {
+            let used = super::Use {
+                term: node.term,
+                at: node.site,
+            };
+            crate::read::type_position(body, used).then(|| super::walk::text(body, used))
+        })
+        .collect();
+    assert_eq!(
+        positions,
+        ["list<T, unbounded>", "T", "T", "T", "T", "Ts", "U", "T"]
+    );
+}
+
 /// GEN-14: a 24-way overlap must not allocate all 2^24 subtrees.
 /// Count actual retained nodes rather than measuring elapsed time.
 #[test]
