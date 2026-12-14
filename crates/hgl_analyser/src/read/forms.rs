@@ -19,15 +19,16 @@ impl Reader<'_> {
     /// Reads a type that stands in no other type, once.
     pub(super) fn outermost(&mut self, used: Use) -> Type {
         // A type the parser recovered is one type, read once, whether it is
-        // reached by its recovery gap or by its own node.
-        let used = walk::own(self.body(), used);
-        let span = self.span(used);
-        if let Some(ty) = self.read.get(&used.term) {
+        // reached by its recovery gap or by its own node. The place it is
+        // written in is told by the use that occupies the slot.
+        let inner = walk::own(self.body(), used);
+        let span = self.span(inner);
+        if let Some(ty) = self.read.get(&inner.term) {
             return ty.clone();
         }
         let position = self.position(used);
         let ty = self.type_(used, position);
-        self.record(used, span, ty)
+        self.record(inner, span, ty)
     }
 
     pub(super) fn record(&mut self, used: Use, span: Span, ty: Type) -> Type {

@@ -228,6 +228,31 @@ fn a_windows_sizes_are_judged_each_in_their_own_slot() {
     }
 }
 
+/// FN-1, ERR-9: a recovered type is judged where its slot puts it, so a
+/// window with a malformed size is still no ordinary value type in a
+/// `const` parameter or a value function's result, and is reported once.
+#[test]
+fn a_recovered_signature_type_keeps_its_slots_value_rules() {
+    for source in [
+        "fn f(const w: rolling_window<f64, 1 ..< 2, 0s>) {}\n",
+        "const fn g() -> rolling_window<f64, 1 ..< 2, 0s> => 0\n",
+    ] {
+        let checked = check_broken(&[("m.hgl", &format!("module m\n{source}"))]);
+        let ordinary: Vec<_> = checked
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "FN-1")
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            ordinary,
+            ["type/type.not_ordinary"],
+            "{source}{}",
+            checked.report
+        );
+    }
+}
+
 /// FN-8: "`...T` captures the positional ones ... `...{Fields}` captures
 /// the named ones, each under its source name, where `Fields` is a
 /// declared type pack."
