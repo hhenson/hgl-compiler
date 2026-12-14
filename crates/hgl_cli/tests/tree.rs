@@ -62,6 +62,7 @@ fn accepted_source_prints_its_tree_and_exits_zero() {
     assert!(!stdout.contains("Error@"), "{stdout}");
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn rejected_source_prints_a_tree_and_exits_one() {
     // CTRL-9's rejection: the first block is the body, so the second is
@@ -94,6 +95,7 @@ fn rejected_source_prints_a_tree_and_exits_one() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_documentation_rejection_has_its_catalogued_code() {
     // SDOC-1 rejects a repeated documentation comment, under the
@@ -110,6 +112,7 @@ fn a_documentation_rejection_has_its_catalogued_code() {
     assert!(!stderr.contains("compiler-local"), "{stderr}");
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_fragment_needs_no_module_line() {
     // EXPR-10's illustration, as the chapter writes it: an expression on
@@ -138,6 +141,7 @@ fn a_fragment_needs_no_module_line() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn every_line_break_form_gives_the_same_tree() {
     // LEX-15, LEX-5: LF, CRLF and CR separate statements alike.
@@ -161,6 +165,7 @@ fn every_line_break_form_gives_the_same_tree() {
     assert_eq!(run("cr.hgl", "\r"), expected);
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_missing_file_exits_two() {
     let output = hgl(&["tree", &fixture("no_such_file.hgl")]);
@@ -169,6 +174,7 @@ fn a_missing_file_exits_two() {
     assert!(text(&output.stderr).starts_with("hgl: cannot read "));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_unknown_fragment_kind_is_a_usage_error() {
     let output = hgl(&[
@@ -180,6 +186,7 @@ fn an_unknown_fragment_kind_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(2));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_limit_is_reported_and_can_be_raised() {
     // 150 levels of parentheses: past the default limit of 100.

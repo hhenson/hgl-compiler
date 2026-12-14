@@ -79,6 +79,7 @@ fn argument_keys(checked: &Checked, name: &str) -> Vec<Option<String>> {
 /// `Scaled<-0.0>` where a `Scaled<0.0>` is expected (`type.mismatch`)."
 /// TYPE-3: "Generic applications are invariant by origin and complete
 /// canonical arguments, a value argument by its value (UNIT-13)".
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn scaled_of_one_however_written_is_one_type_and_of_minus_zero_another() {
     let accepted = format!(
@@ -119,6 +120,7 @@ fn scaled_of_one_however_written_is_one_type_and_of_minus_zero_another() {
 /// With `requires k == 0.0` added, `reciprocal` admits both of those
 /// calls (GEN-3)." GEN-3: "An equality of two constants there is the
 /// `==` a program evaluates, and not their sameness (UNIT-13)".
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn requires_k_equal_to_zero_admits_both_zeros() {
     let guarded = concat!(
@@ -329,6 +331,7 @@ fn one_default_written_two_ways_is_one_default() {
 /// CTRL-6: "Switch labels are typed source constants (UNIT-13), compared
 /// by resolved value. Duplicate values reject, including differently
 /// spelled equal enum members, and `case 1:` beside `case 0x1:`."
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn case_one_beside_case_hexadecimal_one_is_a_duplicate() {
     let switch = |first: &str, second: &str| {

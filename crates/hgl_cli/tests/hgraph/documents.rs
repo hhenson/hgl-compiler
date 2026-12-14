@@ -71,7 +71,20 @@ fn every_checked_document_has_an_ignored_test() {
         .args(["--list", "--ignored", "--format", "terse"])
         .output()
         .expect("the test program lists its tests");
+    assert!(listed.status.success());
     let ignored = String::from_utf8_lossy(&listed.stdout);
+    // An exact libtest filter with no match succeeds. Check the plain
+    // SDK gate's list here so a rename cannot silently narrow coverage.
+    let gate = include_str!("gate.txt");
+    assert!(!gate.is_empty());
+    for test in gate.lines() {
+        assert!(
+            ignored
+                .lines()
+                .any(|line| line.strip_suffix(": test") == Some(test)),
+            "missing SDK gate test {test}"
+        );
+    }
     let problems = unregistered(&checked_documents(), REGISTERED, &ignored);
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }

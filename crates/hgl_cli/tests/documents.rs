@@ -84,6 +84,7 @@ fn architecture_index_links_every_stage_document() {
     ));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn hgl_test_accepts_the_sources_of_every_document() {
     assert_none(
@@ -211,6 +212,7 @@ fn a_command_prints_what_is_shown() {
     assert_none(run_commands(&document, &scratch("listed-run")));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_wrong_output_line_fails() {
     let document = case("wrong-output", &LISTED.replace("1 not run", "2 not run"));
@@ -220,6 +222,7 @@ fn a_wrong_output_line_fails() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_wrong_status_fails() {
     let document = case("wrong-status", &LISTED.replace("? 2\n", ""));
@@ -230,6 +233,7 @@ fn a_wrong_status_fails() {
 }
 
 /// The copy the commands run in is written; the sources are not.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn commands_run_in_a_copy() {
     let root = scratch("copy");

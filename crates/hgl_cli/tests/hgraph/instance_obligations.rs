@@ -8,6 +8,7 @@ const SOURCE: &str =
 
 /// GEN-7: the declarations admit the uses their instances decide, and
 /// the program checks.
+#[cfg(feature = "nightly")]
 #[test]
 fn selected_result_uses_check() {
     let root = scratch("instance-obligations-check");

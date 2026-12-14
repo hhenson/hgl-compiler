@@ -20,6 +20,7 @@ const DECLARATIONS: &str = concat!(
 /// of each type as a function's `signal` parameter does. GEN-6: "a
 /// candidate whose option has none is admitted only when the call gives
 /// it", so the option selects the temporal candidate.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_signal_option_takes_a_connection_of_any_type() {
     for ty in ["bool", "i64", "str", "list<i64>", "dict<str, f64>"] {

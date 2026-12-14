@@ -355,6 +355,7 @@ fn check_expected_warnings(files: &[(&str, &str)], findings: &[&common::Finding]
 /// An example is analysed on its own, as a program of one file. Where a
 /// document shows a module as several files, as the native chapter shows
 /// an interface and the part that implements it, they are one program.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn every_example_module_is_accepted_but_for_its_stated_rejections() {
     let samples = example_modules();
@@ -566,6 +567,7 @@ fn under(sample: &common::Sample, root: &str) -> bool {
 /// parts in its own directory, and assembles alone with no name declared
 /// twice. The language pack's rejections are a module of their own,
 /// `conformance.language.rejected`.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn each_conformance_pack_module_assembles_from_its_parts() {
     on_analyser_stack(|| {
@@ -627,6 +629,7 @@ fn each_conformance_pack_module_assembles_from_its_parts() {
 /// names, on the line it applies to, and with nothing else.
 /// The mapping cases include a call without a split argument (MAP-3)
 /// and a dictionary reduction whose callback lacks the laws (RED-4).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn the_conformance_rejections_are_rejected_as_annotated() {
     on_analyser_stack(|| {
