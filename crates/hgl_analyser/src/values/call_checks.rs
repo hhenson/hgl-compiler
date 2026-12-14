@@ -366,11 +366,8 @@ impl<'a> Typer<'a> {
         let Some((index, given)) = given else {
             return;
         };
-        // TIME-8: preserve the innermost exact-span reading. A qualified
-        // path supplied no expression at that site (tracked in #1623).
-        let written = self
-            .checked_operand(sites, index, given.value.at)
-            .filter(|node| !matches!(node.term(), crate::body::Term::Ref(_)) || !node.qualified());
+        // TIME-8: the innermost exact-span reading, a qualified constant included.
+        let written = self.checked_operand(sites, index, given.value.at);
         let Some(ConstantValue::Duration(micros)) =
             written.and_then(|node| self.source_constant(&node, Some(&duration)).ok())
         else {

@@ -740,11 +740,11 @@ fn a_comprehension_compares_its_entry_and_leaves_the_iterable_alone() {
     );
 }
 
-/// EXPR-9 recovery: a non-pair still supplies its first written child
-/// to duplicate-key checking, even if its core operation takes inputs.
+/// EXPR-9 recovery: a non-pair has no key, so it supplies none to
+/// duplicate-key checking, grouped or called (#1618).
 #[test]
-fn recovered_dictionary_check_uses_the_first_written_child() {
-    for (item, duplicates) in [(r#"f("a")"#, 0), (r#"("a")"#, 1)] {
+fn recovered_dictionary_check_ignores_a_non_pair() {
+    for (item, duplicates) in [(r#"f("a")"#, 0), (r#"("a")"#, 0)] {
         let source = format!(
             "module m\nconst fn f(x: str) -> str => x\n\
              const fn bad() -> dict<str, i64> => [\"a\": 1, {item}]\n"
