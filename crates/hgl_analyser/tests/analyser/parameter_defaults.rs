@@ -383,6 +383,7 @@ fn a_pack_guarded_default_keeps_its_written_dependencies() {
 }
 
 /// UNIT-7 excludes formals from every written default arm.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_pack_guarded_default_excludes_its_own_formals() {
     let defaults = concat!(

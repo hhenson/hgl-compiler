@@ -8,7 +8,7 @@
 //! analyser dispatches (pinned Core declares no `setattr_`, `setitem_` or
 //! `iadd_`).
 
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
+use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
 use super::super::origin::{TokenRole, TokenSite};
 use super::super::terms::{
@@ -16,7 +16,7 @@ use super::super::terms::{
     Primitive, ReadMode, Role, Term, Use,
 };
 use super::expressions::{binary_identity, operand};
-use super::{Kids, Lower, tokens};
+use super::{Kids, Lower, glued_assign, tokens};
 
 impl Lower<'_> {
     /// Every statement kind's lowering, and a block's.
@@ -125,9 +125,11 @@ impl Lower<'_> {
             name: name.as_ref().map(TokenSite::of),
             at: site,
             policy,
+            passing: Default::default(),
             modifiers: Vec::new(),
             annotation,
             default: init,
+            assign: equals.as_ref().or(glued.as_ref()).map(TokenSite::of),
             cardinality: None,
         };
         self.set(
@@ -249,9 +251,11 @@ impl Lower<'_> {
                 name: Some(TokenSite::of(name)),
                 at: site,
                 policy: Policy::Inject,
+                passing: Default::default(),
                 modifiers: Vec::new(),
                 annotation: None,
                 default: None,
+                assign: None,
                 cardinality: None,
             };
             let value = self.leaf(
@@ -545,39 +549,4 @@ fn last_block(node: &SyntaxNode) -> Option<SyntaxNode> {
     node.children()
         .filter(|kid| kid.kind() == SyntaxKind::Block)
         .last()
-}
-
-/// The `>=` token that closed an angle-bracketed type and stood in for
-/// `> =` under LEX-17 recovery, when `annotation` ends with one.
-fn glued_assign(annotation: &SyntaxNode) -> Option<SyntaxToken> {
-    use SyntaxKind as K;
-    let first = annotation.first_token()?;
-    let mut token = annotation.last_token()?;
-    let last = loop {
-        if !token.kind().is_trivia() {
-            break token;
-        }
-        if token == first {
-            return None;
-        }
-        token = token.prev_token()?;
-    };
-    if last.kind() != K::GtEq {
-        return None;
-    }
-    let owner = last.parent()?;
-    matches!(
-        owner.kind(),
-        K::GenericArgs
-            | K::TupleType
-            | K::ListType
-            | K::SetType
-            | K::DictType
-            | K::RollingWindowType
-            | K::EndpointType
-            | K::AtomicType
-            | K::ResultType
-            | K::DeltaType
-    )
-    .then_some(last)
 }

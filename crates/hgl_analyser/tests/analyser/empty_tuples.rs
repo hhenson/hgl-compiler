@@ -20,6 +20,7 @@ fn rejects(source: &str, code: &str) {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn empty_tuple_expression_and_type() {
     // EXPR-8: `()` is the empty tuple of type `tuple<>`, inferred and

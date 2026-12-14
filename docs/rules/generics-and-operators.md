@@ -108,8 +108,8 @@ analyser: partial
 - Exact parameter matches are compared before structural specificity (GEN-12). A candidate that widens fewer arguments in this comparison beats one that widens those same arguments and another. Opposite widenings leave the call ambiguous. Widenings include `T?`, `delta<V?>` (TYPE-16), an inherited parent struct, and `any`.
 - A tuple or collection written in the call participates in exact matching (GEN-5l, EXPR-8, EXPR-9). Both sized and unsized list patterns take a sequence without widening, so an exact match on another argument can decide the call before size breaks a tie (GEN-12).
 - For structural specificity, a `delta<atomic<W?>>` candidate beside a collection or other concrete pattern is compared as its twin `W` (TYPE-16), as `T?` is compared as `T` (#1165).
-- Keeping the value of an anonymous callback body with no written result counts as an exact match (FN-17). Proposed: the same comparison applies to a callback input shared with another argument, so the inferred input type beats its nullable widening. [Specification #257](https://github.com/hhenson/hgl_spec/pull/257)
-- Left: when both candidates take an ordinary argument as `R?`, a plain `R` can leave their inferred callback inputs tied (#879).
+- Keeping the value of an anonymous callback body with no written result counts as an exact match (GEN-5m, FN-17). An inferred callback input `R` beats its nullable widening `R?`, including when both candidates take the supplying argument as `R?` (#879, `values.rs`).
+- For a reflected callback, compare each written argument using the key it binds in each candidate's own pack. Omitted options contribute nothing. Different exact readings tie for that argument and preserve preferences at other arguments (GEN-5e, GEN-5m, GEN-6f, GEN-17, #1695, `candidates.rs`, `category_packs.rs`).
 - Operand forms are tried at integer precision before widening literals. A literal taken as `f64` is compared as `f64` for exact matching (EXPR-5). A nullable candidate result can meet a place for its payload under ERR-12. [Specification decision #182](https://github.com/hhenson/hgl_spec/pull/182)
 - Under OPS-12, a mixed candidate whose `compare_` or `eq_` requirement fails does not fix integer-literal precision; widening still reaches same-type container and concrete comparison candidates. A failed generic-value option guard continues to fix precision before conditions select. The mixed `ne_` candidate keeps unlike parent/child argument types where that avoids widening (GEN-2, EXPR-5).
 - In a graph a call selects among temporal and value candidates. With the same parameter types, a temporal candidate is preferred for a call with a connection and a value candidate is preferred for an all-scalar call (FN-4, FN-6).
@@ -161,13 +161,14 @@ analyser: partial
 - Under OPS-12, a generic `a == b` states `eq_(T, T) -> bool`: Core's native fallback requires no `compare_`, its default requires `compare_`, and neither condition is known for an otherwise unconstrained `T`. The declaration records the required call and each concrete instance selects its candidate.
 - The call records the position of the requirement it is (`Callee::Required`), so that a call of the declaration says which candidate it calls
 - "It is judged once, where it is declared, by what its `requires` states, and never again for the generic arguments a call of it gives": a call of an operator in it is admitted where a candidate takes every generic argument the requirements admit, where a named operator requirement states it, or under a membership where each listed type has one (GEN-3), and otherwise the declaration rejects (`operator.no_candidate`, with a note), by name and by symbol, in a value function and a graph: the fragments `less` and `wrap` with no `requires`
-- Each instance selects again for an operator call whose operand types use the enclosing declaration's generic parameters, including when a generic candidate admitted the body. The new selection uses the instance's operands and the operator binding at the call (GEN-5), including private operators, symbols, and calls in nodes and graphs.
+- Each instance selects again for an operator call whose operand types use the enclosing declaration's generic parameters, including when a generic candidate admitted the body. The new selection uses the instance's operands and the operator binding at the call (GEN-5), including private operators, symbols, and calls in nodes and graphs. In an undecided run (a call whose argument types settle only after an earlier operator selects), an unqualified named call whose constructor arm supplies its name is selected, and its result typed, once its arguments settle; one with no constructor arm stays deferred (partial, tested: `undecided_operator_is_selected_after_its_argument_settles`).
 - An instance with no result reads an arrow body as a statement. An explicit `return` with a value reports `type.mismatch` at the call and names the instance (FN-7).
 - The instance projects reflected pack-member types in operator operands and written generic arguments before checking and emitting the selected candidate (GEN-8, GEN-17).
 - A positive equality or finite membership for a reflected member can prove an operator call at the declaration (GEN-3, GEN-7, GEN-17). An equality can use the finite types stated for the member or the type parameter it names. Explicitly equated keys take the same trial type. Independent keys take independent trial types. Each instance selects using the actual reflected member.
 - Under a finite membership of a type parameter, an argument written as a sequence, `score([value])`, is read as each alternative's candidate parameter, with the parameter's locals and name reads seeing the alternative. An alternative without a candidate rejects the declaration (GEN-3, GEN-7, `a_membership_authorises_a_dependent_inline_list_argument`).
 - A nullable's delta retains the identity of an inner collection delta in reflected membership bounds. A list and `delta<delta<list<i64>>?>` are disjoint (TYPE-16).
 - The same finite evidence proves a callee's `requires` at a generic function call, including membership stated with `each` over a reflected pack's keys. Positive bounds on the same reflected key intersect regardless of conjunction order. A reflected member and all type parameters equated to that key must satisfy their finite memberships, including when the callee uses only one of the parameters. Each common type must admit the call. Empty overlap supplies no proof. An existential, an inequality, an equality between unknown members, or evidence that holds on only one side of `||` does not by itself prove the member type. An unproved callee requirement reports `requires.unmet` at the declaration (GEN-7, GEN-10, GEN-17).
+- GEN-7c function calls can prove a callee's requirement from a direct `type(N) == V` or `type(N) in {...}` bound on a forwarded value at the top level of the caller's conjunction, or from a plain non-nullable scalar or enum type declared for that value parameter (`const N: i64`) without a written `requires` clause. Every alternative in a bound must be a written non-nullable scalar or enum with a single ordinary type. A list containing a parameter or type function supplies no bound. Multiple direct bounds intersect, and a plain source mark can exclude alternatives. A marked receiving slot must match each remaining type exactly. Concrete calls and struct applications use their existing type rules (GEN-13). Non-scalar and `any` declared bounds stay open (#1700).
 - A named operator checks written arguments in their function slots beside a computed spread. Pack cardinality and candidate selection, including a braced selecting option, use the completed entries in each instance (FN-17, FN-19, GEN-6).
 - Repeated positive memberships and concrete equalities on an ordinary parameter intersect. Positive equality chains between parameters and specific reflected keys share one finite set of types. A trial gives the same choice to all equated slots used by the call. An empty domain supplies no evidence for a call using that parameter or member. Other calls can use their own finite domains.
 - A positive `key in arg_keys(Ps)` supplies a member to which the declaration’s universal bounds for `Ps` apply. Those bounds can narrow an equated ordinary parameter. A universal alone also admits an empty pack.
@@ -219,10 +220,12 @@ optimiser: planned
 
 parser: partial
 
+- `type_expansion` accepts a type after `...` in tuples and generic argument lists, including calls and callable references. The parser keeps the pattern and its ellipsis together.
 - A cardinality after a pack parameter or a generic pack parameter; `each` and `any` quantifiers. `any` remains a scalar type outside the quantifier form.
 
 analyser: partial
 
+- A declared type pack written as `...Ts` in a tuple or generic argument list uses the same binding as `Ts`, including beside fixed arguments. The bare spelling remains for pinned Core until #1353. Other patterns receive the local `pack.pattern` diagnostic pending #1349. Mixed-list inference, keys and checking the caller's bounds remain in #1350–#1352.
 - `tuple<Ts>` captures and expands a type pack in element order, including nested types, explicit arguments, cardinalities and repeated captures. Ordinary type parameters remain one element even when their type is itself a tuple. Tuple captures share the existing specialization path with ordinary calls and independently typed callbacks. Forwarded sequences retain their splice position among fixed tuple elements, and must prove the callee's category requirements under the wrapper's stated bounds. Every independent source pack survives specialization. A decisive existential witness or false conjunction needs a guaranteed element: declared bounds and a written cardinality can supply that minimum; an exact `tuple<Us>` parameter admits the empty pack (EXPR-8) and supplies none, and a pack beside fixed tuple elements cannot. Ordinary value-pack forwarding remains checked in the concrete instance (GEN-7). Tuple indices select a guaranteed member by its pack key, never a sequence marker; positions whose member cannot be determined for every admitted length reject at the declaration. The same effective minimum proves call cardinality. Tuple partition equations reuse settled argument types to a fixed point, tuple operands expand in requirements, and a pack cannot stand beneath an element's `?`. When the pack is empty `tuple<Ts>` is `tuple<>`, and passing `()` to a parameter of that type binds `Ts` to the empty pack.
 - A cardinality bounds the arguments a generic type's pack takes, and has its upper bound at least its lower
 - Function and operator calls check the cardinality of captured arguments against the value parameter and its generic type pack. Explicit positional type sequences also constrain the argument count. The HIR records the resolved sequence of types for each captured type pack.
@@ -285,7 +288,7 @@ analyser: partial
 - One operator's requirement is under test no more than 128 times at once (`REQUIRING`), each a candidate's answer requiring another: the instances of one declaration. A chain through distinct operators is not bounded, and the analyser takes more stack where it runs low (`stacker`). A list's text formats at every depth the parser reads (FMT-5, #711). Where that bound leaves a call untold, `text<T>(T)` requiring `text(list<T>)`, it is `generic.instance_limit` at the call: a call that selects by it, a function's or a struct's `requires` at a call, a construction, a written type or an instance, and an FMT-5 conversion in place of `operator.no_candidate`. A condition another conjunct settles is judged by that. A struct applied with a declaration's own parameters, `Only<T>?` in `Outer<T>`, is judged for each instance, and a member a body's `requires` admits reports the bound as a call that gives it does (GEN-7). A type written in a test, and an application of a reflected pack member, `Only<Ps[key]>?`, are judged for the instance a call makes (GEN-17). A discarded candidate reading restores its charge against this bound; the reading that stands charges its own tests.
 - The forwarding walk uses the same argument size and nesting limits. It also reports `generic.instance_limit` at the initiating call after more than 64 increases in the pack width of one declaration along a path.
 - A const input that grows through a forwarded call, `grow(p + "x", ...args)`, makes a new forwarding instance at each call, and the walk reports `generic.instance_limit` at the initiating call past the same instance bound, or where its text passes the argument size (#706). A walk that has followed an instance for a call does not follow it again for that call, and a call where any walk meets the bound is reported once.
-- `type(N) in {i64, f64}` and `type(N) == i64` in a `requires` read `type(N)` as the query of TYPE-18 and make a plain `N` a value; at a call the ordinary type of the value `N` is given is held to the set (`requires.unmet`), and it gives `N` no value (`generic.unresolved`, GEN-8); on a type parameter it is a kind conflict. A value whose ordinary type its form does not say (a list, a tuple, a constant not worked out) leaves the condition untold.
+- `type(N) in {i64, f64}` and `type(N) == i64` in a `requires` read `type(N)` as the query of TYPE-18 and make a plain `N` a value; at a call the ordinary type of the value `N` is given is held to the set (`requires.unmet`), and it gives `N` no value (`generic.unresolved`, GEN-8); on a type parameter it is a kind conflict. A value whose ordinary type its form does not say (a list, a tuple, a constant not worked out) leaves the condition untold. Grouping the query changes no verdict: `(type(N)) in {i64}` is judged as `type(N)` is, for a resolved pack call, accepting `7` and reporting `requires.unmet` for `7.5` (partial, tested: `a_grouped_query_decides_pack_membership`; other groupings and other query forms are not checked).
 - Left: a default that names anything else; the kind any other constraint gives; a call that supplies no type for a function's parameter its signature does not settle
 
 ## GEN-14
@@ -295,16 +298,17 @@ parser: done
 - `<` after a name read as generic arguments or comparison. When both parse, retain both subtrees through the enclosing operators and comma list (EXPR-1, EXPR-2). A nested comma can end an arrow (FN-10) or distinguish a set from a block (EXPR-9, CTRL-10). Delta labels and additive-only operands constrain the trial (TYPE-16, EXPR-16, GEN-3).
 - A spaced `<` after a name can compare inside a generic argument (LEX-27). A bare `>` closes the current list, and parentheses admit a greater-than comparison (GEN-14c). Each angle list isolates its runs from restrictions outside the list. Comparison trials distinguish a comma list from a single expression at the same source range.
 
-analyser: done
+analyser: partial
 
 - A compiler limit on overlapping alternatives reports local `generic.choice_limit` at the enclosing expression.
-- The original name decides which subtree to check. Comparisons use ordinary operator typing, including when a comma supplies another argument to the enclosing call. A generic binding checks each argument against its parameter’s kind without fallback. Rejects an invalid application when `<` touches a generic function or operator name. A generic type name used in a comparison also rejects.
+- The original name decides which subtree to check. Comparisons use ordinary operator typing, including when a comma supplies another argument to the enclosing call. A generic binding checks each argument against its parameter’s kind without fallback. Rejects an invalid application when `<` touches a generic function or operator name. A generic type name used in a comparison also rejects. A deferred unqualified operator call replays through its constructor arm in an undecided run; a run with no constructor arm has no unqualified name to replay and stays deferred (partial, GEN-7).
 - A contextual `Type` argument supplies the descriptor in a known type slot and uses ordinary value lookup in a value slot. Callable signatures and constraints settle their declared slots before call arguments are read, including operator and pack slots. Where the call supplies the kind, module/imported constants and local value bindings take precedence over the descriptor fallback. Value-only lookup diagnostics are retained only on the value path; GEN-8 still requires a constant.
 - With no value named `Type`, a known value slot rejects the descriptor as the wrong argument kind, including struct annotations and constructors.
 - Function pairs defer the contextual spelling until the existing FN-4/6 role selection supplies the receiving signature. Declaration order cannot choose a type or value interpretation.
 - A named constant or generic value parameter supplied to a type slot reports `generic.argument_kind` in a written named type, constructor, call or `instantiate` request (#1393). The first operand of built-in `list` is a written type and keeps the UNIT-10 name check.
 - After a pack argument whose length is a range, the next argument reports `generic.argument_kind` if every permitted length puts it in a slot of the other kind. If some length fits, the application is left for the pass that resolves the pack (GEN-10).
 - Checks the generic arguments of an `instantiate` request against the target callable (or pair) parameter kinds, arity, pack bounds, and dependent value-parameter types (#1018).
+- Left: a parameter or local binding name written as a generic type argument in a call or constructor is not yet rejected with `generic.argument_kind` (#1622).
 
 ## GEN-15
 
@@ -381,7 +385,7 @@ analyser: done
 
 analyser: partial
 
-- `getattr_(x, name)` with a constant `str` name is the read `x.name`: a literal, a constant, a named argument, and the name of a field loop's pass (CTRL-15), in an ordinary body and in each instance of a generic one. It types and rejects as `x.name` does (`member.unknown`, EXPR-7). A value whose type has no member the language reads, an enum among them, keeps the operator's candidates; a name that is not constant leaves the call to them, which core has none of (`operator.no_candidate`, GEN-5). In a generic body the read of a value of the loop's own type has that pass's field type, so an `each` over `field_types(S)` covers it; a value of another type is checked in each instance (GEN-7). Outside a loop, a parameter its requirement states is a struct is read in each instance, where a missing field is `member.unknown`; one with no such requirement keeps the operator's candidates, those a requirement states. Tested in `value_code.rs` and `demo.struct_iteration.hgl`; `examples.generic_stats` uses it.
+- `getattr_(x, name)` with a constant `str` name is the read `x.name`: a literal, a constant, a named argument, and the name of a field loop's pass (CTRL-15), in an ordinary body and in each instance of a generic one. It types and rejects as `x.name` does (`member.unknown`, EXPR-7). A value whose type has no member the language reads, an enum among them, keeps the operator's candidates; a name that is not constant leaves the call to them, which core has none of (`operator.no_candidate`, GEN-5). In a generic body the read of a value of the loop's own type has that pass's field type, so an `each` over `field_types(S)` covers it; a value of another type is checked in each instance (GEN-7). Outside a loop, a parameter its requirement states is a struct is read in each instance, where a missing field is `member.unknown`; one with no such requirement keeps the operator's candidates, those a requirement states. Tested in `value_code.rs` and core's `tests/conformance/runtime/struct_iteration.hgl`; `examples.generic_stats` uses it.
 - Left: index and member syntax binding a program's `getitem_` and `getattr_` candidates (#1283).
 
 ## GEN-20
@@ -399,39 +403,40 @@ analyser: planned
 
 ## GEN-22
 
-analyser: planned
+analyser: done
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Proposed rule (#1356): rejects a candidate that declares a fixed parameter where its operator declares a pack (`impl.pack`, GEN-6a), reported in `signatures.rs` and tested in `forms.rs`.
 
 ## GEN-23
 
-analyser: planned
+analyser: partial
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Proposed rule (#1356): rejects a candidate that omits `const` or `var` on a parameter or callback type (`impl.parameter`, GEN-6c), reported in `values/candidate_contracts.rs` and tested in `forms.rs`.
+- Left: rejecting a candidate whose parameter writes a type other than its operator's (`GEN-6b`, #812, #1052).
 
 ## GEN-24
 
-analyser: planned
+analyser: done
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Proposed rule (#1356): rejects requirement-evaluation cycles through a negation (`GEN-16e`), through a candidate admission flip (`GEN-16f`), or through `field_types` (`GEN-10g`) with `constraint/requires.cycle`, reported in `values/requirements.rs` and tested in `requirements.rs` and `field_types.rs`.
 
 ## GEN-25
 
 analyser: planned
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Proposed: allows a `var` or `const` modifier before a type argument of an operator requirement (`GEN-16g`) and rejects it before a constraint predicate argument or non-type (#1051).
 
 ## GEN-26
 
 analyser: planned
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Proposed (#1356): `setitem_` list `outside` option (`GEN-20c`: kind and `.fail`/`.skip` values settled by Core's declarations).
 
 ## GEN-27
 
 analyser: planned
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Proposed (#1356): parameter names of `setitem_` and `setattr_` written in GEN-20 and GEN-21 illustrations, settled by Core's declarations.
 
 ## GEN-28
 
@@ -441,15 +446,19 @@ analyser: planned
 
 ## GEN-29
 
-parser: planned
+parser: done
 
-- An expansion among type arguments, GEN-10 slice 1 #1336.
+- Calls and callable references accept expansions among generic arguments.
 
 analyser: planned
 
 - Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
 
 ## GEN-30
+
+parser: done
+
+- The operand of an expansion is a type, including a pattern such as `list<Ts>`.
 
 analyser: planned
 
@@ -463,9 +472,9 @@ analyser: planned
 
 ## GEN-32
 
-parser: planned
+parser: done
 
-- An expansion among type arguments, GEN-10 slice 1 #1336.
+- The parser rejects `tuple<...{Ks}>` at the opening brace with `syntax.expected_token`.
 
 analyser: planned
 
@@ -494,3 +503,15 @@ analyser: planned
 analyser: planned
 
 - Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+
+## GEN-37
+
+analyser: planned
+
+- Proposed: rejects a `getattr_` or `setattr_` candidate outside core declared for a struct, `error`, native type, or their `T?`/`result` with `impl.member` (#1620).
+
+## GEN-38
+
+analyser: planned
+
+- Proposed: rejects a `getitem_` or `setitem_` candidate outside core declared for a list, dictionary, tuple, or their `T?`/`result` with `impl.index` (#1610, #1620).

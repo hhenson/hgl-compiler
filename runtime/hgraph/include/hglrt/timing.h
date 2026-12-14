@@ -17,14 +17,9 @@ namespace hglrt {
 
 // ---- What woke a node (TIME-3, TIME-9) --------------------------------------
 
-/// Whether the temporal input `input` ticked in the current evaluation: it
-/// published, or it lost its value (END-4: "The transition to invalid
-/// notifies active subscribers"), as hgraph's view says, whose `modified` is
-/// of a publication alone. An evaluation of a node with an alarm in which no
-/// input ticked is the alarm's (TIME-9: `scheduled()` "holds where the node
-/// is evaluated and no temporal input has ticked"); in a node with a
-/// scheduler or an alarm, a handler that a tick wakes runs only where one did
-/// (TIME-3: "Such a wake alone runs no other handler").
+/// TIME-3, TIME-11, END-4: an active input wakes the node on a
+/// publication or a transition to invalid. The caller checks activity
+/// separately since passive inputs can also report either event.
 template <class E>
 bool ticked(const E& input) {
     return input.modified() || input.invalidated();

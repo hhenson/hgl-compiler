@@ -332,6 +332,7 @@ fn one_value_written_two_ways_is_one_value() {
 /// EXPR-5: "An integer literal is an `f64` where one is expected", so
 /// `FBox<1>` is `FBox<1.0>`; an `i64` constant is not converted by its
 /// place, and is no `f64`.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_integer_literal_where_a_float_is_expected_is_the_float() {
     expect(
@@ -423,6 +424,7 @@ fn a_datetime_is_its_instant_and_a_zoned_one_its_zone_too() {
 /// CTRL-6: "Switch labels are typed source constants, compared by
 /// resolved value. Duplicate values reject, including differently
 /// spelled equal enum members."
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn labels_are_compared_by_value_however_written() {
     let switch = |labels: [&str; 2], selector: &str| {
@@ -458,6 +460,7 @@ fn labels_are_compared_by_value_however_written() {
 /// constant: `Box<first>` is `Box<second>` for each two (GEN-8, EXPR-5,
 /// LEX-2, LEX-7, LEX-22, LEX-23, TYPE-2, TYPE-7, TYPE-17, NUM-1). A
 /// spelling of another value is another type.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn every_spelling_of_one_value_is_one_constant() {
     let spellings: [(&str, &[&str], &str); 9] = [
@@ -706,7 +709,7 @@ fn a_string_set_is_identified_by_its_members() {
     assert_eq!(found(&checked), ["4 type.mismatch"], "{}", checked.report);
 }
 
-/// EXPR-9: repeated constant strings reject at the later member,
+/// EXPR-9, EXPR-22: repeated constant strings reject at the later member,
 /// including in a default or an explicit operator configuration.
 #[test]
 fn a_string_set_rejects_repeated_constant_members() {
@@ -804,6 +807,7 @@ fn a_constructed_member_and_a_sized_list_are_held_to_their_types() {
 /// quotient is rounded once. NUM-2: "Mixed numeric comparison must not
 /// first round an i64 operand to f64". A constant has the value its
 /// expression has when the program runs.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn integer_division_and_mixed_comparison_are_exact() {
     let shared = concat!(
@@ -1017,6 +1021,7 @@ fn a_local_list_size_checks_immediately_invoked_supplied_callbacks() {
 
 /// CTRL-13, CTRL-15 and TYPE-10: a live selection can choose the result
 /// of an immediate call even where each return gives an ordinary value.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_local_list_size_checks_the_reached_return_of_an_immediate_call() {
     let inline = |body| {
@@ -1079,6 +1084,7 @@ fn a_local_list_size_checks_the_reached_return_of_an_immediate_call() {
 
 /// EXPR-16 and TYPE-10: fixed range bindings decide which returns are
 /// reached, including nested bounds and the first return in range order.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_local_list_size_uses_reached_fixed_range_values() {
     let program = |body: &str| {
@@ -1148,6 +1154,7 @@ fn a_local_list_size_uses_reached_fixed_range_values() {
 
 /// EXPR-16, GEN-5, OPS-12 and TYPE-10: a program-supplied comparison candidate
 /// overrides Core's ordering, so the range proof does not assume built-in bounds.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_local_list_size_respects_user_comparison_candidates() {
     let program = |candidate: &str, body: &str| {
@@ -1193,6 +1200,7 @@ fn a_local_list_size_respects_user_comparison_candidates() {
 /// UNIT-1, EXPR-16, OPS-12 and TYPE-10: a program-supplied named part of
 /// module `core` can declare its own comparison implementation, so membership
 /// in `core` alone does not establish OPS-12 semantics.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_local_list_size_rejects_non_ops12_core_part_comparisons() {
     for (part_decl, body) in [
@@ -1314,6 +1322,7 @@ fn a_local_list_size_checks_omitted_inner_comparison_defaults() {
 
 /// EXPR-16 and TYPE-10: an immediate call inside a fixed iteration reads
 /// the enclosing bindings from the pass in which it is reached.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_local_list_size_checks_nested_calls_with_reached_range_bindings() {
     let program = |body: &str| {
@@ -1352,6 +1361,7 @@ fn a_local_list_size_checks_nested_calls_with_reached_range_bindings() {
 
 /// CTRL-13, CTRL-15 and TYPE-10: an initializer's reached category is
 /// what a later capture or loop binding reads at a fixed range step.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_local_list_size_uses_the_reached_category_of_an_initializer() {
     let program = |body: &str, step: u32| {
@@ -1385,6 +1395,7 @@ fn a_local_list_size_uses_the_reached_category_of_an_initializer() {
 
 /// EXPR-3, CTRL-14 and TYPE-10: a reached write can supply a later
 /// return, including across passes of a loop or via a live case.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_local_list_size_checks_reached_writes_to_the_returned_binding() {
     let inline = |body| {
@@ -1416,6 +1427,7 @@ fn a_local_list_size_checks_reached_writes_to_the_returned_binding() {
 
 /// CTRL-15 and UNIT-13: a module constant or checked arithmetic selects
 /// one switch case just as its literal does, including through a local.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_local_list_size_uses_the_resolved_value_of_a_switch_selector() {
     let program = |selector: &str, label: &str, argument: &str| {
@@ -1469,6 +1481,7 @@ fn a_local_list_size_uses_the_resolved_value_of_a_switch_selector() {
 
 /// CTRL-10, CTRL-15 and EXPR-7: an immutable block value or a known
 /// ordinary dictionary entry can select the reached case.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_local_list_size_resolves_ordinary_block_and_dictionary_selectors() {
     let selector = |before: &str, value: &str| {
@@ -1552,6 +1565,7 @@ fn a_local_list_size_rechecks_the_selected_operator_category() {
 /// the candidate declares (GEN-6, EXPR-5): `[1]` of a `list<f64>` is
 /// `[1.0]`. OPS-2: "`==` and `!=` compare two values of one type", so
 /// `1m == 60` is no constant this compiler works out.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_constant_in_a_type_an_option_and_an_equality_are_read_in_context() {
     let checked = module("const A: list<i64, A> = []\n");
@@ -1628,6 +1642,7 @@ fn a_nullable_constant_is_a_value_of_its_nullable_type() {
 /// GEN-6: "An option the call omits takes its candidate's default",
 /// read as a value of the option's type (EXPR-5): integer literals past
 /// 2^53 joined by `+` where an `f64` is expected are `f64` arithmetic.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_candidates_default_is_read_as_its_options_type() {
     expect(
@@ -1655,6 +1670,7 @@ fn a_candidates_default_is_read_as_its_options_type() {
 /// of its enum, kept with it where its place's type says nothing of the
 /// enum, `any`. There `.member` names none: "With no enum type
 /// expected, `.member` rejects".
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_member_keeps_its_enum() {
     let shared = concat!(
@@ -1840,6 +1856,7 @@ fn a_boolean_connective_short_circuits() {
 /// TYPE-7: a construction "takes one argument, by position, that is an
 /// `i64` or a `str`": one of another type, a `T?` among them (TYPE-14),
 /// constructs no member, and a member's number is no `T?` either.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_enum_construction_takes_an_integer_or_a_string() {
     let shared = concat!(
@@ -1894,6 +1911,7 @@ fn an_enum_construction_takes_an_integer_or_a_string() {
 /// member the callee does not admit, it rejects where it is declared.
 /// "Not told" is never "holds": a constant this compiler does not work
 /// out is rejected.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_requires_is_told_where_a_passed_on_parameter_is_given() {
     let shared = concat!(
@@ -1985,6 +2003,7 @@ fn a_requires_is_told_where_a_passed_on_parameter_is_given() {
 /// the body is declared, by what the body states (GEN-7;
 /// hhenson/hgl_spec#144): `grow` states nothing of `N` that makes `need`'s
 /// `requires` hold, and is rejected there.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn the_instances_a_call_makes_are_followed_within_a_bound() {
     let shared = concat!(
@@ -2096,6 +2115,7 @@ fn a_requires_compares_two_options_and_a_type_in_three_answers() {
 /// `const k: f64`, `requires k == 0.0` holds where `k` is `-0.0`".
 /// NUM-3's true division "defaults to the `ieee` zero policy ... zero
 /// divided by zero produces NaN", which is a constant.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_constant_is_its_value_and_a_comparison_the_languages() {
     let shared = concat!(
@@ -2174,6 +2194,7 @@ fn an_implied_member_default_is_held_to_the_type_given() {
 /// value argument needs it (GEN-8), as the same expression written in
 /// place is not. A sum of any length the parser builds a tree for is
 /// worked out.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_constant_that_fails_is_rejected_where_it_is_declared() {
     let shared = concat!(

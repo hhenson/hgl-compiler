@@ -419,7 +419,71 @@ fn recovery_keeps_missing_children_and_readable_siblings() {
     assert_eq!(missing.written_node_count, 0);
 }
 
+/// CTRL-1: in a recovered `if flag else { value }` the block follows `else`,
+/// so it is the default arm; the true arm is the missing one (#1489).
+#[test]
+fn a_recovered_conditional_keeps_its_block_in_the_else_arm() {
+    let text = "module demo\nconst fn f(flag: bool) -> i64 => if flag else { 1 }\n";
+    let (_, built) = built(text);
+    let body = &built.store.owners[0];
+    let arms = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Select {
+                subject: None,
+                arms,
+            } if matches!(arms[0].test, Match::Boolean(_)) => Some(arms),
+            _ => None,
+        })
+        .expect("the conditional");
+    assert_eq!(arms.len(), 2);
+    assert_eq!(arms[1].test, Match::Default);
+    assert_eq!(body.origin(arms[0].body.at).form, WrittenForm::Missing);
+    assert_ne!(body.origin(arms[1].body.at).form, WrittenForm::Missing);
+    let else_word = text.find("else").expect("else") as u32;
+    assert_eq!(body.origin(arms[0].body.at).span, Span::empty(else_word));
+    assert!(body.origin(arms[1].body.at).span.start > else_word);
+}
+
+/// CTRL-1: in a recovered `if else if flag { 1 } else { 2 }` the nested
+/// selection follows the outer `else`, so it is the default arm; the outer
+/// condition and true arm are missing (#1489).
+#[test]
+fn a_recovered_else_if_keeps_its_selection_in_the_else_arm() {
+    let text = "module demo\nconst fn f(flag: bool) -> i64 => if else if flag { 1 } else { 2 }\n";
+    let (_, built) = built(text);
+    let body = &built.store.owners[0];
+    let outer_else = text.find("else").expect("else") as u32;
+    let arms = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Select {
+                subject: None,
+                arms,
+            } if matches!(arms[0].test, Match::Boolean(use_)
+                if body.origin(use_.at).form == WrittenForm::Missing) =>
+            {
+                Some(arms)
+            }
+            _ => None,
+        })
+        .expect("the outer conditional");
+    assert_eq!(arms.len(), 2);
+    assert_eq!(arms[1].test, Match::Default);
+    assert_eq!(body.origin(arms[0].body.at).form, WrittenForm::Missing);
+    assert_eq!(body.origin(arms[0].body.at).span, Span::empty(outer_else));
+    let Term::Select { arms: inner, .. } = body.term(arms[1].body.term) else {
+        panic!("the default arm is the nested selection")
+    };
+    assert_eq!(inner.len(), 2);
+    assert!(matches!(inner[0].test, Match::Boolean(_)));
+    assert!(body.origin(arms[1].body.at).span.start > outer_else);
+}
+
 /// EXPR-17: the surviving entry of a list comprehension is in the iterator's scope.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn a_missing_comprehension_domain_keeps_the_entry_bound() {
     let text = "module demo\nconst fn f() -> list<i64> => [for item in : item]\n";
@@ -1205,6 +1269,7 @@ fn constant_reads_use_the_retained_application() {
 /// second statement's written nodes are found, in its own index, where
 /// a read under the first statement's owner finds none. A `type(...)`
 /// query in an `instantiate` item is read under the item's owner.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn node_at_reads_the_index_under_the_owner_of_what_it_reads() {
     let module = concat!(
@@ -1276,6 +1341,7 @@ fn node_at_reads_the_index_under_the_owner_of_what_it_reads() {
 /// layout queries and monomorphisation type bodies on the program
 /// analysis returned, and their location lookups use the same index. A cold `type(...)` query, as a layout
 /// query reads one, is such a read.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn node_at_reads_the_index_after_analysis() {
     let text = concat!(
@@ -1715,6 +1781,7 @@ fn sequence_warning_in_cold_test_query() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn sequence_warning_in_example_uses_mapped_text() {
     // SDOC-9, GEN-5: the span covers the Markdown, the binding spells HGL.
@@ -1736,6 +1803,7 @@ fn sequence_warning_in_example_uses_mapped_text() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn result_label_in_runnable_example() {
     // SDOC-9, ERR-2: quote the argument label and mark it in the comment.
@@ -1757,6 +1825,7 @@ fn result_label_in_runnable_example() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn sequence_warning_in_grouped_block_tail() {
     // CTRL-10, EXPR-1, GEN-5: warn at the literal inside both wrappers.
@@ -1770,6 +1839,7 @@ fn sequence_warning_in_grouped_block_tail() {
     assert!(warning.notes[0].contains("let members: set<i64> = [1,2]"));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn cold_sizes_in_reverse_sibling_order() {
     // TYPE-10, TYPE-18: the size stack pops the arm before its condition.
@@ -1791,6 +1861,7 @@ fn cold_sizes_in_reverse_sibling_order() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn cold_sizes_in_compound_place_checked_once() {
     // TYPE-10, TYPE-18, EXPR-15: both uses of the LHS share a single size.
@@ -2346,6 +2417,78 @@ fn a_local_with_glued_type_close_keeps_its_initializer_on_the_binder() {
     };
     assert!(binder.annotation.is_some());
     assert!(binder.default.is_none());
+}
+
+/// LEX-17, UNIT-8: a glued `>=` closes the type of a `var` or a
+/// function-typed parameter and no more, since the parser reads no default
+/// there; a field named `var` (LEX-9) still keeps its default (#1655).
+#[test]
+fn a_glued_close_makes_a_default_only_where_one_is_read() {
+    let parameter = |text: &str| {
+        let tree = store(&format!("module m\nconst fn f({text}) {{}}\n"));
+        let parameters = tree.owners[0].declaration.parameters.clone();
+        let first = parameters.first().expect("a parameter").clone();
+        (first.default.is_some(), first.assign.is_some())
+    };
+    assert_eq!(parameter("var v: list<i64>=v"), (false, false));
+    assert_eq!(parameter("cb: fn(i64) -> list<i64>=cb"), (false, false));
+    assert_eq!(parameter("p: list<i64>=p"), (true, true));
+    let tree = store("module m\nstruct S {\n    xs: list<i64>\n    var: list<i64>=xs\n}\n");
+    let members = &tree.owners[0].declaration.members;
+    assert_eq!(members.len(), 2);
+    assert!(members[1].default.is_some() && members[1].assign.is_some());
+}
+
+#[test]
+fn binder_passing_distinguishes_const_as_a_name() {
+    // FN-5, FN-15, FN-16: only a modifier before the name sets the mode.
+    use super::terms::Passing;
+    let tree = store("module m\nfn f(const: i64, const n: i64, var v: i64, ref r: i64) {}\n");
+    let params = &tree.owners[0].declaration.parameters;
+    let modes: Vec<_> = params
+        .iter()
+        .map(|parameter| {
+            (
+                &*parameter.parameter_name().unwrap().text,
+                parameter.passing,
+            )
+        })
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            ("const", Passing::Ordinary),
+            ("n", Passing::Const),
+            ("v", Passing::Var),
+            ("r", Passing::Ref)
+        ]
+    );
+}
+
+#[test]
+fn types_in_slots_inputs_and_quantifier_domains() {
+    // GEN-10, TYPE-10: the pack domain is a type, the list size is
+    // a value. The callable has its own reader (FN-17).
+    let tree = store(concat!(
+        "module m\n",
+        "const fn f<T, ...Ts>(x: list<T, unbounded>, cb: const fn(T) -> T) -> T ",
+        "requires each U in Ts { U == T } => cb(x[0])\n"
+    ));
+    let body = &tree.owners[0];
+    let positions: Vec<_> = super::walk::written(body, super::walk::roots(body))
+        .into_iter()
+        .filter_map(|node| {
+            let used = super::Use {
+                term: node.term,
+                at: node.site,
+            };
+            crate::read::type_position(body, used).then(|| super::walk::text(body, used))
+        })
+        .collect();
+    assert_eq!(
+        positions,
+        ["list<T, unbounded>", "T", "T", "T", "T", "Ts", "U", "T"]
+    );
 }
 
 /// GEN-14: a 24-way overlap must not allocate all 2^24 subtrees.

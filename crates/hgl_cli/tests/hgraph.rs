@@ -3,7 +3,9 @@
 //!
 //! The tests that build and run C++ need hgraph's C++ SDK, which the
 //! environment variables `HGL_HGRAPH_SDK` and `HGL_HGRAPH_DEPS` name.
-//! Run these ignored tests as CI does with `cargo test -p hgl_cli --test hgraph -- --ignored`.
+//! Run all SDK tests with `cargo test -p hgl_cli --test hgraph -- --ignored`.
+//! The plain SDK gate selects the names in `hgraph/gate.txt`. Other
+//! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
 #[path = "hgraph/atomic_collection_fields.rs"]
@@ -12,13 +14,9 @@ mod atomic_collection_fields;
 mod atomic_field_constructors;
 #[path = "hgraph/atomic_struct_dict.rs"]
 mod atomic_struct_dict;
-#[path = "hgraph/bool_keys.rs"]
-mod bool_keys;
 #[cfg(unix)]
 #[path = "hgraph/build_reuse.rs"]
 mod build_reuse;
-#[path = "hgraph/capture_keys.rs"]
-mod capture_keys;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;
@@ -47,8 +45,6 @@ mod list_indices;
 mod nullable_default;
 #[path = "hgraph/nullable_dict.rs"]
 mod nullable_dict;
-#[path = "hgraph/nullable_equality.rs"]
-mod nullable_equality;
 #[path = "hgraph/nullable_struct_fields.rs"]
 mod nullable_struct_fields;
 #[path = "hgraph/parent_order.rs"]
@@ -367,6 +363,7 @@ fn with_no_sdk_named_the_tests_are_not_run_and_it_is_said() {
 /// A bundled SDK and its dependencies are found through a symlink to
 /// the binary. An explicit prefix overrides the matching bundle path.
 #[cfg(unix)]
+#[cfg(feature = "nightly")]
 #[test]
 fn release_prefixes_follow_the_real_executable() {
     let root = scratch("release_prefixes");
@@ -479,6 +476,7 @@ fn emit_writes_a_unit_a_header_and_an_entry() {
 /// TYPE-6: a nullable recursive field with a null default is written
 /// through `hgl emit`: the module's types header holds the field's
 /// payload indirectly (`hglrt::recursive`), and nothing is reported.
+#[cfg(feature = "nightly")]
 #[test]
 fn emit_writes_a_nullable_recursive_struct_indirectly() {
     let root = scratch("recursive-emit");
@@ -556,6 +554,7 @@ fn run_says_what_an_application_lacks() {
 
 /// With no SDK named, `hgl run --target hgraph` of an application the
 /// target writes says so, and runs nothing: status 2.
+#[cfg(feature = "nightly")]
 #[test]
 fn run_with_no_sdk_named_says_so() {
     let root = scratch("run_no_sdk");
@@ -1163,6 +1162,36 @@ fn field_defaults_run_on_the_sdk() {
     );
 }
 
+/// UNIT-9, TYPE-5, CTRL-12/15: a field's default is the last one its
+/// parents in list order and its own body give, a declaration that writes
+/// none gives none and removes none, and the layout keeps the first
+/// path's slot. Every row of hgl-compiler#1702 constructs its value.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn inherited_defaults_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("inherited-defaults");
+    let file = write(
+        &root,
+        "demo.inherited_defaults.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.inherited_defaults.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// EXPR-5, TYPE-14, UNIT-8: generic null and aggregate literal defaults
 /// use the selected parameter's concrete context. An omitted temporal
 /// input supplies a connection with no publication.
@@ -1260,38 +1289,6 @@ fn direct_operator_literal_options_run_on_the_sdk() {
     );
 }
 
-/// TIME-5, END-3 and END-4: hook mutations reject at source checking,
-/// and admitted checked deltas handle publication and silence.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn endpoint_hook_checks_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("endpoint_hook_checks");
-    let file = write(
-        &root,
-        "demo.endpoint_hook_checks.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.endpoint_hook_checks.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.contains("rejection cases: 5 passed, 0 failed\n"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
 /// Value code over the scalars and the plain composites, the emitter's
 /// own test program: constants, an enum, `if`, `switch`, `while` and
 /// `for`, places, defaults, a generic function by instance, tuples,
@@ -1334,33 +1331,6 @@ fn value_code_runs_on_the_sdk() {
     );
 }
 
-/// TYPE-14 and TYPE-15: graph comparisons with null observe published values.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn graph_null_comparisons_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("graph-null-comparison");
-    let file = write(
-        &root,
-        "demo.graph_null_comparison.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.graph_null_comparison.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
 /// The temporal forms of a list and of a tuple on the SDK (`demo.lists`):
 /// each test passes, a failing child read among them.
 #[test]
@@ -1389,8 +1359,10 @@ fn list_code_runs_on_the_sdk() {
     );
 }
 
-/// TYPE-10: both growing-list spellings share representation and identity
-/// in value code, node and graph connections, bundles and instances.
+/// CTRL-15: the compiler currently accepts a graph `for` over a growing
+/// list connection, and this test observes only the relay output of the
+/// surrounding function. CTRL-15 rejects the loop and the compiler does not
+/// yet (#1290), so the case stays until hgl_core#515 holds the rejection.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn explicit_unbounded_lists_run_on_the_sdk() {
@@ -1412,7 +1384,7 @@ fn explicit_unbounded_lists_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 10 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -1451,110 +1423,8 @@ fn nested_forms_run_on_the_sdk() {
     );
 }
 
-/// CTRL-12/15/16, SOURCE-4: traverse fields in order and complete empty
-/// sources; GEN-3: a value typed as an abstract parent is in `abstract
-/// struct` alone, and its loop visits the parent's fields. GEN-19: a
-/// constant `getattr_` name reads the same field of another value.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn ordinary_struct_fields_iterate_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("struct-iteration");
-    let file = write(
-        &root,
-        "demo.struct_iteration.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.struct_iteration.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
-    assert!(
-        stdout.ends_with(
-            "rejection cases: 4 passed, 0 failed\nexecutable cases: 5 passed, 0 failed, 0 not run\n"
-        ),
-        "{stdout}"
-    );
-}
-
-/// TIME-1: a guarded child of a fixed-list field reads its own endpoint
-/// through nested fields or positions, including a fitted struct input.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn fixed_list_fields_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("fixed-list-field");
-    let file = write(
-        &root,
-        "demo.fixed_list_field.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.fixed_list_field.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
-    assert!(
-        stdout.ends_with("executable cases: 6 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// TYPE-9: an atomic struct's whole value carries a list field across
-/// hgraph's value layer: a fixed list, a growing one, a list of structs, a
-/// nested one, a nullable element, a bool list and a zero-size list, each
-/// read at a position (#825).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn atomic_struct_list_fields_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("atomic-list-fields");
-    let file = write(
-        &root,
-        "demo.atomic_list_fields.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.atomic_list_fields.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
-    assert!(
-        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// A dictionary's tuple entry reads into a result even if it is not all valid (ERR-14, TIME-1).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn a_partial_dictionary_tuple_entry_reads_as_err_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("dictionary-entry-result");
-    let file = write(
-        &root,
-        "src/demo.dictionary_entry_result.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.dictionary_entry_result.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// END-8 and ERR-14: hold the selected key, read a partial composite in
-/// each form, and report the HGL place of a failing value read.
+/// END-8 and ERR-14: report the HGL place and wording of four failing
+/// child reads, and the wording of the generic nullable failure.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn endpoint_read_forms_run_on_the_sdk() {
@@ -1573,7 +1443,7 @@ fn endpoint_read_forms_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 10 passed, 5 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 0 passed, 5 failed, 0 not run\n"),
         "{stdout}"
     );
     let line = fixture
@@ -1581,10 +1451,15 @@ fn endpoint_read_forms_run_on_the_sdk() {
         .position(|line| line.contains("# consuming read"))
         .expect("the read to which the error points")
         + 1;
+    let failure = stdout
+        .split_once(
+            "FAILED   executable  demo.endpoint_read_forms::a_plain_child_failure_points_to_the_read\n",
+        )
+        .and_then(|(_, tail)| tail.lines().next());
     assert!(
-        stdout.contains("FAILED   executable  demo.endpoint_read_forms::a_plain_child_failure_points_to_the_read\n")
-            && stdout.contains("value.unset_read")
-            && stdout.contains(&format!("raised at {file}:{line}")),
+        failure.is_some_and(|report| report.contains(&format!(
+            "value.unset_read: the child read has no complete value, raised at {file}:{line}"
+        ))),
         "{stdout}"
     );
     let child_line = fixture
@@ -1626,6 +1501,7 @@ fn endpoint_read_forms_run_on_the_sdk() {
             "{case}: {stdout}"
         );
     }
+    // The generic nullable failure checks its wording only.
     assert!(
         stdout
             .split_once(
@@ -1650,91 +1526,6 @@ fn finite_forwarded_callback_contexts_run_on_the_sdk() {
         &root,
         "demo.forwarded_callback_contexts.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.forwarded_callback_contexts.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// EXPR-6 and ERR-12: nested scalar guards in a graph short-circuit
-/// in order, and a guard still admits the nullable read it protects.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn nested_scalar_guards_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("nested-scalar-guards");
-    let file = write(
-        &root,
-        "demo.nested_scalar_guards.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.nested_scalar_guards.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 9 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// ERR-3 and ERR-14: observe validity separately from the tag of a bound
-/// result child, and use the matching success or error payload. ERR-12:
-/// a present nullable child refines only the alias named in the guard.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn bound_result_children_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("bound-result-children");
-    let file = write(
-        &root,
-        "demo.bound_result_children.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.bound_result_children.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// ERR-14 and GEN-7: a generic node's whole read takes the nullable form
-/// of the actual dictionary or unsized list.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn generic_endpoint_read_forms_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("generic-endpoint-read-forms");
-    let file = write(
-        &root,
-        "demo.generic_endpoint_read_forms.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.generic_endpoint_read_forms.hgl"),
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
@@ -1775,33 +1566,6 @@ fn temporal_code_runs_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// TST-3, TST-5, CEVAL-1: an eval can replay a stored trace on the SDK.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn recorded_eval_traces_are_replayed_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("recorded-replay");
-    let file = write(
-        &root,
-        "src/demo.recorded_replay.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.recorded_replay.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -1945,91 +1709,6 @@ fn references_run_on_the_sdk() {
     );
 }
 
-/// A node designates a dictionary key across membership changes and can
-/// designate an ordinary input on a timer wake (FN-16, END-10, TIME-9).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn reference_designations_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("reference-designations");
-    let file = write(
-        &root,
-        "src/demo.reference_designations.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.reference_designations.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// A `ref` result designates a tuple position, a growing list's position and
-/// a child of a `ref` input, and the reader follows it (FN-16, TIME-10).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn reference_children_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("reference-children");
-    let file = write(
-        &root,
-        "src/demo.reference_children.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.reference_children.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// A reference reader sees one invalid, unmodified wake and recovery for
-/// a selector, growing-list position, dictionary key and nested key
-/// (TIME-10, END-4).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn reference_invalid_targets_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("reference-invalid");
-    let file = write(
-        &root,
-        "src/demo.reference_invalid.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.reference_invalid.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
 /// The timing of nodes and sources on the SDK (`demo.timing`): nodes woken
 /// by a scheduler or an alarm, alone or with an input's tick, `scheduled()`
 /// and `modified([])` read as values, a wake dropped and one that fails,
@@ -2051,35 +1730,14 @@ fn timing_runs_on_the_sdk() {
         "src/demo.timing.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.timing.hgl"),
     );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 17 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// TYPE-12, FN-19 and UNIT-8: parameters, configuration and pack
-/// connections observe signal ticks. An omitted signal stays silent.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn signal_inputs_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("signals");
-    let file = write(
+    // CTRL-2, TYPE-11, ERR-14 and TIME-11: sample window inputs and
+    // distinguish alarm wakes from active and passive input events.
+    let wakes = write(
         &root,
-        "src/demo.signals.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.signals.hgl"),
+        "src/demo.wake_sources.hgl",
+        include_str!("fixtures/demo.wake_sources.hgl"),
     );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let output = hgl_in(&["test", &file, &wakes, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert_eq!(
         output.status.code(),
@@ -2088,7 +1746,7 @@ fn signal_inputs_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 32 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -2143,34 +1801,6 @@ fn dropped_wake_counts_reach_the_run_log_on_the_sdk() {
         stderr.matches("Additional dropped wakes totaled 1").count(),
         1,
         "{stderr}"
-    );
-}
-
-/// SOURCE-2, GEN-7. A generic yield time uses its instance's duration
-/// or datetime, including when the source is wired from another graph.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn generic_yield_times_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("generic-yield-time");
-    let file = write(
-        &root,
-        "src/demo.generic_yield_time.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.generic_yield_time.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
     );
 }
 
@@ -2283,8 +1913,8 @@ const CONFIGURED: &str = concat!(
     "}\n",
 );
 
-/// TST-1 and FN-4: a named test runs its own temporal and value
-/// helpers, including a role pair and names reused in another test.
+/// TST-1 and FN-4: an integration test runs its own test-local helper.
+/// CONF-1 and CONF-3 leave it out of Core's packs, so it stays here.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn named_test_helpers_run_on_the_sdk() {
@@ -2310,7 +1940,7 @@ fn named_test_helpers_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -2484,6 +2114,7 @@ test keeps_production_candidate {
 
 /// TST-1: withholding candidates from the application does not skip
 /// validation of either a candidate body or another test's assertion.
+#[cfg(feature = "nightly")]
 #[test]
 fn production_commands_report_test_errors_in_modules_with_test_candidates() {
     let root = scratch("test-candidate-production-diagnostics");
@@ -2526,6 +2157,7 @@ eval present(values: [via(7)])
 
 /// ERR-9 and TST-1: a report from a declaration survives a test-view
 /// reread once, even when two tests in another module call its body.
+#[cfg(feature = "nightly")]
 #[test]
 fn a_test_view_does_not_repeat_an_existing_declaration_error() {
     let root = scratch("test-candidate-diagnostic-reread");
@@ -3136,6 +2768,7 @@ fn dependent_pack_program(root: &Path) -> (String, String) {
 
 /// FN-8 and GEN-17: the C++ instance accounts for both the static function
 /// and the supplied argument shape, even where the body reads neither.
+#[cfg(feature = "nightly")]
 #[test]
 fn dependent_pack_instances_distinguish_callable_and_shape() {
     let root = scratch("dependent-pack-instances");
@@ -3195,33 +2828,6 @@ fn dependent_call_packs_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 12 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// EXPR-9: a fixed list literal composes one connection for each entry.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn graph_list_literals_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("graph-list-literals");
-    let file = write(
-        &root,
-        "demo.graph_list_literals.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.graph_list_literals.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -3315,6 +2921,7 @@ fn let_bound_packs_run_on_the_sdk() {
 /// MAP-1, RED-1, RED-4 and RED-5: C++ reports the remaining native forms.
 /// C++ writes joined keyed maps and growing ordered folds with
 /// and without callback captures.
+#[cfg(feature = "nightly")]
 #[test]
 fn native_mapping_forms_decline_cpp_emission() {
     let root = scratch("native-mapping-forms");
@@ -3382,6 +2989,7 @@ export fn dictionary_tree(values: dict<str, i64>) -> i64 => reduce(add_, values,
 }
 
 /// MAP-1 and MAP-2: report the checked keyed forms the target declines.
+#[cfg(feature = "nightly")]
 #[test]
 fn keyed_map_declines_name_the_unsupported_form() {
     let root = scratch("keyed-map-declines");
@@ -3445,43 +3053,21 @@ export fn fixed_local(items: list<i64, 3>) -> list<i64, 3> {
     );
 }
 
-/// MAP-5, MAP-7 and TIME-10: keep joins current through sparse edits,
-/// invalidation and sampled rebinding.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn keyed_map_membership_changes_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("keyed-map-key-changes");
-    let file = write(
-        &root,
-        "demo.keyed_map_key_changes.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.keyed_map_key_changes.hgl"),
-    );
-    let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&tested.stdout);
-    assert_eq!(
-        tested.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&tested.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
 /// MAP-1, MAP-6: the map over one split growing list is written with no key
 /// set and no dictionary publisher.
+#[cfg(feature = "nightly")]
 #[test]
 fn growing_list_map_emits_without_a_key_set() {
     let root = scratch("growing-list-map-emit");
     let file = write(
         &root,
         "demo.growing_map.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.growing_map.hgl"),
+        r#"module demo.growing_map
+
+fn twice(x: i64) -> i64 => x * 2
+
+fn doubled(values: list<i64>) -> list<i64> => map(twice, values)
+"#,
     );
     let out = root.join("out");
     let emitted = hgl_in(
@@ -3506,46 +3092,36 @@ fn growing_list_map_emits_without_a_key_set() {
     assert!(!cpp.contains("published_map_entries"), "{cpp}");
 }
 
-/// MAP-1, MAP-6, MAP-7, MAP-9, MAP-10: the map over one split growing list
-/// gives each position a child, and its result's validity, ticks and values
-/// follow the list through an unpublished input, empty publications, growth,
-/// shrinkage and a child that gives a growing list. Run plain and under the
-/// sanitizers by the C++ jobs.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn growing_list_map_runs_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("growing-list-map");
-    let file = write(
-        &root,
-        "demo.growing_map.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.growing_map.hgl"),
-    );
-    let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&tested.stdout);
-    assert_eq!(
-        tested.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&tested.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
 /// MAP-2, EXPR-9: an inline dictionary is wired as its typed binding is,
 /// a dictionary constant given whole, or split for a member parameter.
+#[cfg(feature = "nightly")]
 #[test]
 fn keyed_map_literals_emit_as_their_typed_bindings() {
     let root = scratch("keyed-map-literals-emit");
     let file = write(
         &root,
         "demo.keyed_map_literals.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.keyed_map_literals.hgl"),
+        r#"module demo.keyed_map_literals
+
+fn add_bonus(member: i64, catalog: dict<str, i64>) -> i64 {
+    when {
+        if valid(catalog["bonus"]) { return member + catalog["bonus"] }
+    }
+}
+
+fn add_two(member: i64, bonus: i64) -> i64 => member + bonus
+
+export fn inline_catalog(items: dict<str, i64>) -> dict<str, i64> =>
+    map(add_bonus, items, ["bonus": 5])
+
+export fn typed_catalog(items: dict<str, i64>) -> dict<str, i64> {
+    let catalog: dict<str, i64> = ["bonus": 5]
+    return map(add_bonus, items, catalog)
+}
+
+export fn split_literal(bonus: i64) -> dict<str, i64> =>
+    map(add_two, ["a": 1, "b": 2], bonus)
+"#,
     );
     let out = root.join("out");
     let emitted = hgl_in(
@@ -3573,33 +3149,6 @@ fn keyed_map_literals_emit_as_their_typed_bindings() {
             .count(),
         3,
         "{cpp}"
-    );
-}
-
-/// MAP-2, EXPR-9: the inline dictionaries publish what the typed binding does.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn keyed_map_literals_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("keyed-map-literals");
-    let file = write(
-        &root,
-        "demo.keyed_map_literals.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.keyed_map_literals.hgl"),
-    );
-    let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&tested.stdout);
-    assert_eq!(
-        tested.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&tested.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
     );
 }
 
@@ -3640,57 +3189,6 @@ test nullable_accumulator_takes_a_plain_seed {
     );
     assert!(
         stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// RED-5 and FN-14: ordered folds retain captured values and observe live
-/// captures, including when a member's callback stops and starts again.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn ordered_reduction_captures_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("ordered-reduction-captures");
-    let file = write(
-        &root,
-        "demo.ordered_reduce_captures.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.ordered_reduce_captures.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
-    assert!(
-        stdout.ends_with("executable cases: 6 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// GEN-7, GEN-13 and TYPE-10: an inferred list size is an integer
-/// constant in value code, a node handler and graph composition.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn inferred_list_sizes_are_values_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("list-size-values");
-    let file = write(
-        &root,
-        "demo.list_size_values.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.list_size_values.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -3885,6 +3383,7 @@ fn packed_input_guards_run_on_the_sdk() {
 /// FN-19: a range pass supplies a constant key (CTRL-16), and UNIT-13
 /// lets a module constant be computed by a call. Both checks succeed
 /// even when C++ cannot yet write the lookup.
+#[cfg(feature = "nightly")]
 #[test]
 fn pack_entries_with_unread_constant_keys_decline_cpp_emission() {
     let root = scratch("unread-pack-keys");
@@ -4307,6 +3806,7 @@ fn written_pack_member_types_run_on_the_sdk() {
 
 /// GEN-7, GEN-10 and GEN-17: evidence that leaves a member's type unknown
 /// does not prove the callee's requirement at the declaration.
+#[cfg(feature = "nightly")]
 #[test]
 fn an_unproved_reflected_type_rejects_at_the_declaration() {
     let root = scratch("unproved-reflected-type");
@@ -4373,6 +3873,7 @@ fn an_unproved_reflected_type_rejects_at_the_declaration() {
 
 /// GEN-3 and GEN-7: a finite membership that admits a failing type
 /// rejects the call before the caller's concrete instance is checked.
+#[cfg(feature = "nightly")]
 #[test]
 fn an_insufficient_reflected_membership_rejects_at_the_declaration() {
     let root = scratch("unread-reflected-membership");
@@ -4404,6 +3905,7 @@ fn an_insufficient_reflected_membership_rejects_at_the_declaration() {
 /// so a call whose requirement a candidate meets only by an implicit
 /// result or nullable read rejects at the call (`requires.unmet`),
 /// instead of emitting an instance with no read (hgl_spec#306).
+#[cfg(feature = "nightly")]
 #[test]
 fn a_requirement_s_result_arrow_is_taken_as_written() {
     let root = scratch("requirement-result-arrow");
@@ -4438,6 +3940,7 @@ fn a_requirement_s_result_arrow_is_taken_as_written() {
 
 /// FN-19 and GEN-17: a computed spread emits its selected entries.
 /// A function inside an entry can capture its iteration key (FN-14).
+#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_emits_selected_key_captures() {
     let root = scratch("computed-pack-spread");
@@ -4478,6 +3981,7 @@ fn a_computed_pack_spread_emits_selected_key_captures() {
 }
 
 /// GEN-17 and FN-19: the keys in a computed spread are those of a type pack.
+#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_reports_a_value_pack_used_as_a_type_pack() {
     let root = scratch("computed-spread-value-pack");
@@ -4503,6 +4007,7 @@ fn a_computed_pack_spread_reports_a_value_pack_used_as_a_type_pack() {
 
 /// GEN-17 and FN-19: a written member type in a deferred entry keeps its
 /// type reading in calls, nested types and binding or parameter annotations.
+#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_preserves_written_pack_member_types() {
     let root = scratch("computed-pack-entry-types");
@@ -4530,6 +4035,7 @@ fn a_computed_pack_spread_preserves_written_pack_member_types() {
 
 /// CTRL-16 and FN-19: a constant range's pass gives the computed entry
 /// a compile-time name in both a graph statement and a list comprehension.
+#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_can_read_a_graph_range_binding_in_a_guard() {
     let root = scratch("computed-pack-graph-range-guard");
@@ -4564,6 +4070,7 @@ fn a_computed_pack_spread_can_read_a_graph_range_binding_in_a_guard() {
 
 /// FN-17, FN-19 and GEN-17: an entry recognizes the same direct
 /// callback operands and written member types as an ordinary expression.
+#[cfg(feature = "nightly")]
 #[test]
 fn computed_pack_entries_preserve_call_operands_and_type_places() {
     let cases = [
@@ -4643,6 +4150,7 @@ fn computed_pack_entries_preserve_call_operands_and_type_places() {
 
 /// FN-19, FN-17 and EXPR-3: invalid places, iterables and declaration-bound
 /// reads are diagnosed without unrolling the computed pack.
+#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_rejects_invalid_declaration_uses() {
     let cases = [
@@ -4763,9 +4271,9 @@ fn configuration_parameters_run_on_the_sdk() {
     );
 }
 
-/// ERR-5, ERR-6, ERR-12 and ERR-15 through generated value code and
-/// temporal nodes, including result guards (ERR-3), SOURCE-2 yield times
-/// and an application failure.
+/// ERR-5 and ERR-12: an application's failed build reports the failure at
+/// the application's own `bad()` statement (line 6), not at the imported
+/// `from_source`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn contextual_result_reads_run_on_the_sdk() {
@@ -4773,22 +4281,10 @@ fn contextual_result_reads_run_on_the_sdk() {
         return;
     }
     let root = scratch("fallible_forms");
-    let file = write(
+    write(
         &root,
         "demo.fallible.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.fallible.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
     );
 
     let app = write(
@@ -4856,8 +4352,10 @@ fn fallible_read_in_selected_child_runs_on_the_sdk() {
     );
 }
 
-/// ERR-12 and FN-11: a null publication fails a required input
-/// before handler or lifted-call admission, including captured pack slots.
+/// ERR-12 and CONF-4: a passive input publishing null fails its consumer
+/// with the runtime's wording `a null value was read`; Core asserts only
+/// the code `value.null`, so one compiler case keeps the wording
+/// (hgl_core#511 ruling, comment 59448).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn unread_null_inputs_fail_on_the_sdk() {
@@ -4879,7 +4377,7 @@ fn unread_null_inputs_fail_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -4910,28 +4408,6 @@ fn lifting_code_runs_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 10 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// ERR-7 gives graph and node operator candidates the same capture boundary.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn temporal_operator_captures_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("operator_capture");
-    let file = write(
-        &root,
-        "demo.capture.operators.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.capture.operators.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
-    assert!(
-        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -5114,34 +4590,6 @@ fn temporal_structs_run_on_the_sdk() {
     );
 }
 
-/// A concrete generic struct is replayed and recorded using its applied
-/// nominal schema (TYPE-3, TYPE-9, CEVAL-3, CEVAL-4).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn concrete_generic_struct_traces_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("generic-struct-traces");
-    let file = write(
-        &root,
-        "src/demo.generic-struct-traces.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.generic-struct-traces.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 9 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
 /// A failing trace comparison of concrete generic structs with inferred fixed
 /// list sizes (value-only and mixed) and Boolean value parameters compiles and
 /// renders their generic arguments accurately (GEN-13, TYPE-3, TYPE-9, CEVAL-4).
@@ -5265,34 +4713,7 @@ fn keyed_temporal_code_runs_on_the_sdk() {
         "src/demo.keyed.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.keyed.hgl"),
     );
-    let constants = write(
-        &root,
-        "src/demo.keyed_constants.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.keyed_constants.hgl"),
-    );
-    let cancellations = write(
-        &root,
-        "src/demo.keyed_cancellation.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.keyed_cancellation.hgl"),
-    );
-    let last_write = write(
-        &root,
-        "src/demo.keyed_last_write.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.keyed_last_write.hgl"),
-    );
-    let output = hgl_in(
-        &[
-            "test",
-            &file,
-            &constants,
-            &cancellations,
-            &last_write,
-            "--target",
-            "hgraph",
-        ],
-        &[],
-        &[],
-    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert_eq!(
         output.status.code(),
@@ -5301,12 +4722,13 @@ fn keyed_temporal_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 39 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
 
 /// TIME-7: output all_valid and delta_value observers keep staged keyed writes.
+#[cfg(feature = "nightly")]
 #[test]
 fn keyed_output_observers_use_staging() {
     let root = scratch("keyed-output-observers");
@@ -5357,6 +4779,7 @@ export fn observes_delta(step: i64) -> dict<i64, i64> {
 /// TIME-7, END-4: keyed paths that combine `invalidate(out)` with a write or
 /// multiple writes stay on the staged path while mutually exclusive single
 /// actions remain direct.
+#[cfg(feature = "nightly")]
 #[test]
 fn keyed_invalidation_keeps_staging_for_multiple_writes() {
     let root = scratch("keyed-invalidation-staging");
@@ -5438,6 +4861,7 @@ export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
 
 /// TIME-7: a keyed evaluation whose writes cancel stages wherever the path
 /// can write more than once: two handlers, a loop, or a sequence of writes.
+#[cfg(feature = "nightly")]
 #[test]
 fn keyed_cancelling_shapes_stage_their_writes() {
     let root = scratch("keyed-cancelling-shapes");
@@ -5499,6 +4923,7 @@ export fn sequenced(step: i64) -> set<i64> {
 }
 
 /// TIME-7: mutually exclusive writes still use the single-write path.
+#[cfg(feature = "nightly")]
 #[test]
 fn single_keyed_write_needs_no_staging() {
     let root = scratch("single-keyed-write");
@@ -5532,62 +4957,6 @@ export fn selected(step: i64) -> set<i64> {
     let cpp = fs::read_to_string(out.join("modules/mod-demo-single_keyed_write.cpp")).unwrap();
     assert!(cpp.contains("::hglrt::keyed_publish(out_"), "{cpp}");
     assert!(!cpp.contains("KeyedEvaluation"), "{cpp}");
-}
-
-/// A guard on the selected nested entry admits its payload without reading
-/// its parent dictionary whole (TIME-1, EXPR-7).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn guarded_nested_dictionary_entry_read_runs_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("guarded-nested-dictionary-read");
-    let file = write(
-        &root,
-        "src/demo.nested_dictionary_read.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.nested_dictionary_read.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// Nested dictionary entry observations retain the final child's validity,
-/// modification and delta, including where an intermediate key is absent (END-8).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn nested_dictionary_entry_observations_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("nested-dictionary-observations");
-    let file = write(
-        &root,
-        "src/demo.nested_dictionary_observations.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.nested_dictionary_observations.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
 }
 
 /// `demo.composites`, structs, sets, dictionaries and deltas as values
@@ -6709,6 +6078,7 @@ fn a_rejected_debug_application_has_no_launch_description() {
 
 /// A valid application that cannot be built because no SDK is named
 /// exits with status 2 and reports why it was not run.
+#[cfg(feature = "nightly")]
 #[test]
 fn an_application_is_not_run_without_an_sdk() {
     let root = scratch("application_no_sdk");

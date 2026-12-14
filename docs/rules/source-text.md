@@ -125,6 +125,7 @@ lexer: done
 parser: done
 
 - `>=` is not split to close generic arguments
+- A glued `>=` that closes a type still takes the default after it, as `> =` does: on the next line, or a `{` (#1655)
 
 ## LEX-18
 

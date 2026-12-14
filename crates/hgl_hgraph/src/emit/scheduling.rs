@@ -1,6 +1,6 @@
 //! Writes the timing of a node and of a source: what a scheduler and an
 //! alarm add to a node (core's CAP-4, CAP-5; the language's TIME-3,
-//! TIME-8, TIME-9), and what the declarations and hooks of a source add
+//! TIME-8, TIME-9, TIME-11), and what the declarations and hooks of a source add
 //! to its node (SOURCE-1 to SOURCE-4). Part of the transpiler, the last
 //! stage; a family of the dispatch point (`forms`) for `scheduled()` and
 //! `modified([])` read as values and for a capability read in a source's
@@ -9,9 +9,9 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | `inject scheduler`, `inject alarm` (TIME-8) | the hook's `::hgraph::NodeScheduler`, and the library's `::hglrt::Scheduler` or `::hglrt::Alarm` made from it at the top of the hook with the hook it is made in, `::hglrt::Hook::evaluation`; in `eval` always, whether or not the handlers name it |
-//! | What woke the node (TIME-9) | read once, as `eval` is entered: `timer_woke_`, the scheduler's `is_scheduled_now()`, or, for an alarm, that no input ticked (`::hglrt::ticked`); `input_woke_`, that an input ticked, and is active where the node passivates one |
+//! | What woke the node (TIME-9, TIME-11) | `input_woke_` records an active input wake on entry. `timer_woke_` records a due scheduler wake or a due alarm with no input wake |
 //! | A handler a wake by the timer runs: `scheduled()` in its header, or no input it subscribes to (TIME-3) | guarded by `timer_woke_` |
-//! | Another handler with no `modified` selector, in a node with a timer | guarded by `input_woke_`: "Such a wake alone runs no other handler" |
+//! | Any other handler in a node with a timer | guarded by `input_woke_`: "Such a wake alone runs no other handler" |
 //! | `scheduled()` read as a `bool` (TIME-9) | `timer_woke_` |
 //! | `modified([])` read as a `bool` (TIME-3) | `true` in the body of the handler whose header selects it, and elsewhere that no input published |
 //! | `schedule`, `un_schedule`, `reset` (CAP-4, CAP-5) | the library's natives, called as the value code calls any |
@@ -212,10 +212,8 @@ impl Family for Scheduling {
         value: &Expr,
     ) -> Option<String> {
         match &value.kind {
-            // TIME-9: "In a node that injects `scheduler` it is the
-            // scheduler's `is_scheduled_now` ... In a node that injects
-            // `alarm` it holds where the node is evaluated and no temporal
-            // input has ticked": what woke the node, read as it is entered.
+            // TIME-9, TIME-11: read the cause saved on entry, even
+            // after a handler changes an input's activity.
             ExprKind::Endpoint {
                 operation: EndpointOperation::Scheduled,
                 ..
@@ -315,47 +313,20 @@ pub(super) fn made_in(name: &str, hook: Hook, dated: bool, parameters: &mut Vec<
 /// with neither. It is read once: a handler before another may ask for a
 /// wake under the tag that is due or passivate the input that ticked,
 /// and neither changes what woke the evaluation.
-pub(super) fn woken(
-    context: &Context,
-    body: &Body,
-    inputs: &[usize],
-    follows_designations: bool,
-) -> String {
+pub(super) fn woken(context: &Context, body: &Body, inputs: &[usize]) -> String {
     let Some((timer, timer_local)) = context.timer else {
         return String::new();
     };
     let library = runtime::NAMESPACE;
-    let views: Vec<String> = inputs
+    // TIME-3, TIME-11: hgraph keeps an unsubscribed or passivated
+    // input readable. Only active inputs can wake this evaluation.
+    let woke: Vec<String> = inputs
         .iter()
-        .map(|&local| context.local_names.local(&body.locals, local))
+        .map(|&local| {
+            let view = context.local_names.local(&body.locals, local);
+            format!("(::{library}::fn_is_active({view}) && ::{library}::ticked({view}))")
+        })
         .collect();
-    // TIME-3: "Passivating an input removes it as a wake source": where
-    // the node passivates one, an input woke it where it ticked and is
-    // active.
-    let mut passivates = false;
-    hgl_analyser::hir::walk_statements(&body.statements, &mut |part| {
-        passivates |= matches!(
-            part.kind,
-            ExprKind::Endpoint {
-                operation: EndpointOperation::Passivate,
-                ..
-            }
-        );
-    });
-    let ticked: Vec<String> = views
-        .iter()
-        .map(|view| format!("::{library}::ticked({view})"))
-        .collect();
-    let woke: Vec<String> = if passivates {
-        views
-            .iter()
-            .map(|view| {
-                format!("(::{library}::ticked({view}) && ::{library}::fn_is_active({view}))")
-            })
-            .collect()
-    } else {
-        ticked.clone()
-    };
     let input_woke = match woke.as_slice() {
         [] => "false".to_string(),
         _ => woke.join(" || "),
@@ -367,48 +338,28 @@ pub(super) fn woken(
         // input has ticked in it". The library's scheduler, made above,
         // keeps that a wake was due.
         Timer::Scheduler => format!("{timer_name}.is_scheduled_now()"),
-        // TIME-9: "In a node that injects `alarm` it holds where the node
-        // is evaluated and no temporal input has ticked."
-        Timer::Alarm => {
-            let no_input = match ticked.as_slice() {
-                [] => "true".to_string(),
-                _ => format!("!({})", ticked.join(" || ")),
-            };
-            // FN-16: a hidden follower's wake only refreshes the result.
-            // Where one exists, a wake without an input tick could be
-            // the follower alone, so require a due alarm for the handler.
-            if follows_designations {
-                format!("{timer_name}.was_due() && {no_input}")
-            } else {
-                no_input
-            }
-        }
+        // Branch entry (CTRL-2), a designation follower (FN-16) or a
+        // failure watch (ERR-12, ERR-15) can evaluate the node without
+        // a wake. TIME-11: an input wake takes precedence over a due alarm.
+        Timer::Alarm => format!("{timer_name}.was_due() && !{INPUT_WOKE}"),
     };
     let indent = INDENT.repeat(2);
     format!(
         "{indent}// TIME-9: what woke the node, read as it is entered.\n\
-         {indent}[[maybe_unused]] const bool {TIMER_WOKE} = {timer_woke};\n\
-         {indent}[[maybe_unused]] const bool {INPUT_WOKE} = {input_woke};\n"
+         {indent}[[maybe_unused]] const bool {INPUT_WOKE} = {input_woke};\n\
+         {indent}[[maybe_unused]] const bool {TIMER_WOKE} = {timer_woke};\n"
     )
 }
 
-/// The guard of what woke the node that `handler` takes beside its own,
-/// in a node woken by `timer` beside its inputs (TIME-3): what a wake by
-/// the timer runs, "the handlers that subscribe to no input and those
-/// whose header has `scheduled()` ... alone or as a top-level conjunct",
-/// is guarded by the timer's wake; "Such a wake alone runs no other
-/// handler: one with no `modified` selector subscribes to every temporal
-/// input, and is run by an input's wake", so that one is guarded by an
-/// input's. One with a `modified` selector is guarded by its selector.
-/// None in a node with no timer.
+/// TIME-3: a timer alone runs only scheduled or unsubscribed handlers.
+/// Even a satisfied `modified(data)` on passive data needs an input wake
+/// unless this handler also selects the timer.
 pub(super) fn wake_guard(timer: Option<Timer>, handler: &Handler) -> Option<String> {
     timer?;
     if handler.scheduled || handler.subscribed.is_empty() {
         Some(TIMER_WOKE.to_string())
-    } else if !handler.selects {
-        Some(INPUT_WOKE.to_string())
     } else {
-        None
+        Some(INPUT_WOKE.to_string())
     }
 }
 

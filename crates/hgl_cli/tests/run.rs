@@ -51,6 +51,7 @@ const BROKEN: &str = concat!(
 /// `hgl run` runs the one application a program has, and one of
 /// several only when it is named: status 2 where it cannot tell which,
 /// where the name is of none, and where the program has none.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn the_application_to_run_is_the_only_one_or_the_one_named() {
     let root = scratch("which");
@@ -113,6 +114,7 @@ fn a_rejected_program_is_not_run() {
 /// entry or the configuration has is refused before anything is run:
 /// status 2. One of the wrong type is the program's error, reported
 /// where the application would have written it: status 1.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_replacement_is_checked_before_the_application_is_run() {
     let root = scratch("replacements_checked");
@@ -220,6 +222,7 @@ const ECHOED: &str = concat!(
 /// the entry's generic arguments written, so text given for `value`
 /// is checked against the `i64` it replaces, and is rejected: status
 /// 1, where it would otherwise have made the entry `echo<str>`.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_replacement_does_not_change_what_the_entry_is() {
     let root = scratch("replacements_generic");
@@ -251,6 +254,7 @@ fn a_replacement_does_not_change_what_the_entry_is() {
 /// other is of another type, though both are written `Side`: it is
 /// rejected. A member of the same enum is not, and the run then gets
 /// as far as its build, which here has no SDK: status 2.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_type_of_the_same_name_is_another_type() {
     let root = scratch("replacements_same_name");
@@ -302,6 +306,7 @@ fn a_type_of_the_same_name_is_another_type() {
 /// An application that needs a form the target does not write yet is
 /// not run, and says what it needs and where: status 2. The target is
 /// hgraph, the one there is, where none is named.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_application_the_target_cannot_write_is_not_run() {
     let root = scratch("blocked");

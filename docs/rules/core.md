@@ -35,6 +35,24 @@ docs: unscheduled
 
 docs: unscheduled
 
+## CORE-9
+
+docs: unscheduled
+
+- Scope of core's operations.
+
+## CORE-10
+
+analyser: planned
+
+- Authoring preference: a lifted `const fn` is preferred over a temporal candidate when an operation keeps no state, controls no activation, and needs no `start` or `stop` (dispatch itself follows GEN-5o).
+
+## CORE-11
+
+analyser: planned
+
+- Calls inside Core bodies stay closed to outside declarations in four ways (single function, private operator, concrete Core candidate matching the operands, or an exported operator requested by `requires`), plus built-in bracket/dot accesses and hook child reads.
+
 ## NUM-1
 
 analyser: done
@@ -304,8 +322,8 @@ transpiler: done
 
 transpiler: partial
 
-- Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. The pinned core does not declare the candidate yet (hgl_core#198), so the tests bring a core that does (#1433).
-- Left: a program's own `compare_` for a field's type is not consulted through the parent (#1436); the list, tuple, concrete struct, set and dictionary candidates wait for their core declarations (hgl_core#198).
+- Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
+- Left: a program's own `compare_` for a field's type is not consulted through the parent (#1436); the list, tuple, concrete struct, set and dictionary candidates await their core implementations.
 
 ## LIST-1
 
@@ -356,7 +374,7 @@ transpiler: unscheduled
 
 analyser: partial
 
-- Checks the exact fallback type and distinguishes a written `null` from a nullable expression (ERR-6).
+- Checks a supplied fallback against the dictionary's exact value type (`lookup.default_type`). The supplied form gives that type directly. A written `null` selects the plain two-argument read.
 - Left: Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283). Pinned Core lacks that candidate and still calls `get<T>(store, key)` in the fallback body until hgl_core#498 is pinned.
 
 transpiler: partial
@@ -378,6 +396,14 @@ transpiler: unscheduled
 analyser: unscheduled
 
 transpiler: unscheduled
+
+## IDX-7
+
+analyser: unscheduled
+
+transpiler: unscheduled
+
+- Structural dictionary/list writes, nested and atomic member writes, and the list-write option.
 
 ## TEN-1
 
@@ -1054,7 +1080,7 @@ transpiler: partial
 - Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
 - The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
 - Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
-- The positional map over one split growing list gives a list entry for each child. A child that gives its input is forwarded by a node, as hgraph's list map takes no pass-through result. The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element (hgraph 0.9.35). The tick, validity and value rules are checked plain and sanitized on `demo.growing_map`.
+- The positional map over one split growing list gives a list entry for each child. A child that gives its input is forwarded by a node, as hgraph's list map takes no pass-through result. The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element (hgraph 0.9.35). The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
 - Left: other native result shapes (#370).
 
 ## RED-1
@@ -1194,6 +1220,7 @@ analyser: partial
 
 - A user type uses its selected `convert<str>` and rejects if there is no candidate.
 - Core HGL candidates admit growing/fixed list, set, dictionary and tuple text, and list, set and dictionary delta text, when each written member has its FMT-5 text. A member without an infallible text conversion rejects at the call, including inside a nested tuple. Formatting and named requirements retain a selected tuple conversion's type pack.
+- The formatter rechecks a selected unsized list converter using the ordinary fixed-list argument fit (TYPE-10), including for a fixed list nested in another list or held in a nullable.
 - A nullable field checks the text conversion of its payload type. The target writes that text when present and `null` when absent.
 - Left: struct text candidates (#751).
 
@@ -1203,6 +1230,7 @@ transpiler: partial
 - Enum arguments display their declared enum name, independently of their qualified identity key.
 - Value defaults are written in Core's scalar forms. Ordinary Core HGL candidates assemble growing lists, fixed lists, sets, dictionaries and tuples in traversal order, select each member's conversion, quote and escape strings and render absent members as `null`. Tuple text preserves the singleton comma (EXPR-8).
 - The empty tuple's text is `()`, from Core's zero-member candidate (hgl_core#235).
+- The runtime's value text for a duration (`hglrt::text_of`) uses the shared default formatter, so a compound value writes every unit it needs, largest first (`1m30s`, `1s500ms`), zero is `0s`, and a negative value has one leading minus (`-1h30m5s`) (#1725).
 - Collection delta text is assembled by Core HGL bodies using the concrete Type-query constructor prefix (TYPE-16/18), omitting empty/null properties and preserving non-null sizes, iteration order, quoted strings and selected nested/member conversions. Ordinary HGL calls and loops lower these bodies.
 - Left: struct text candidates (#751).
 
@@ -1338,6 +1366,26 @@ transpiler: planned
 transpiler: planned
 
 - Lifted `len` and `has` in a graph, and `remove` rejected with a connection (#1337).
+
+## COLL-6
+
+analyser: planned
+
+- Binds `entry in values` to `in_(entry, values)` for lists, sets, dictionary keys and dictionary entries (#1339).
+
+transpiler: planned
+
+- Emits `in_` over lists, sets and dictionaries.
+
+## COLL-7
+
+analyser: planned
+
+- Evaluates `make_set_` and `make_dict_` in value code and lifts them for connection entries or keys (#1597).
+
+transpiler: planned
+
+- Emits `make_set_` and `make_dict_` whole publications and set deltas (#1597).
 
 ## LIFT-1
 
@@ -1494,3 +1542,265 @@ transpiler: planned
 transpiler: planned
 
 - OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+
+## CSVC-1
+
+transpiler: planned
+
+- Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
+
+## CSVC-2
+
+transpiler: planned
+
+- Native adaptor connector queue holds pending arrivals per instance bounded by `max_pending`.
+
+## CSVC-3
+
+transpiler: planned
+
+- Channel call takes pending arrivals as the cycle begins and publishes its result in that cycle.
+
+## CSVC-4
+
+analyser: planned
+
+- Exposes `channel_status` as a connection to the adaptor calling the channel.
+
+transpiler: planned
+
+- Publishes and maintains `channel_status` per channel instance.
+
+## CSVC-5
+
+transpiler: planned
+
+- Delivers a feedback publication one smallest step later and schedules that cycle.
+
+## CSVC-6
+
+analyser: planned
+
+- Provides core native types `requestor_id` and `request_id`.
+
+transpiler: planned
+
+- Generates unique `requestor_id` per client and `request_id` per request.
+
+## CSVC-7
+
+analyser: planned
+
+- Provides core struct `response<Req, Resp>`.
+
+transpiler: planned
+
+- Answers timed-out requests with an `err` and delivers at most one response per cycle to a call.
+
+## CSVC-8
+
+transpiler: planned
+
+- Runs channel-free adaptors and HGL-served channels identically in simulation and real time.
+
+## CSVC-9
+
+transpiler: planned
+
+- Instantiates a target native adaptor once per served channel instance with direction-specific entry and offer hooks.
+
+## CSVC-10
+
+transpiler: planned
+
+- A native adaptor without `max_pending` defaults to a bound of `10_000` pending arrivals.
+
+## CSVC-11
+
+transpiler: planned
+
+- A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
+
+## CSVC-12
+
+transpiler: planned
+
+- An HGL adaptor's arrival is pending from the end of the cycle it is made in without a `max_pending` bound.
+
+## CSVC-13
+
+transpiler: planned
+
+- Delivers each status setting in order, one per cycle, waking real-time runs on native adaptor settings.
+
+## CSVC-14
+
+transpiler: planned
+
+- Guarantees unique `requestor_id` across a run and unique `request_id` per client without reuse.
+
+## CSVC-15
+
+transpiler: planned
+
+- Removes an answered request from `requests` one smallest step after the cycle its response is taken.
+
+## CSVC-16
+
+transpiler: planned
+
+- Sets the `err` of a timed-out request to an `error` with code `request.timeout`.
+
+## CSVC-17
+
+transpiler: planned
+
+- Routes each response to its request, delivering at most one per cycle to a call.
+
+## CSVC-18
+
+transpiler: planned
+
+- Calls native adaptor `start` after graph start and `stop` before node stop on teardown.
+
+## CSVC-19
+
+transpiler: planned
+
+- A non-live channel call in an unselected branch takes and sends nothing in that cycle.
+
+## CSVC-20
+
+transpiler: planned
+
+- Sends and delivers channel values only when the connection is readable whole.
+
+## CSVC-21
+
+transpiler: planned
+
+- Leaves status management to the native adaptor without run-generated status changes.
+
+## CSVC-22
+
+transpiler: planned
+
+- Publishes `not_connected` at graph start for a native-served channel instance.
+
+## CSVC-23
+
+analyser: planned
+
+- Rejects ordering or arithmetic on `requestor_id` and `request_id` while allowing `convert<str>`.
+
+transpiler: planned
+
+- Formats `requestor_id` and `request_id` as strings consistently within a run.
+
+## CSVC-24
+
+transpiler: planned
+
+- Initializes `keys` and `requests` as valid empty collections at adaptor graph start.
+
+## CSVC-25
+
+transpiler: planned
+
+- Schedules and processes a request time-out at evaluation time plus `timeout`.
+
+## CSVC-26
+
+transpiler: planned
+
+- Resolves a response in the timeout cycle in favour of the response.
+
+## CSVC-27
+
+transpiler: planned
+
+- Proposed: specifies the cycles in which responses taken for a call are delivered.
+
+## CSVC-28
+
+transpiler: planned
+
+- Resolves a client removal in the timeout cycle in favour of the timeout.
+
+## CSVC-29
+
+transpiler: planned
+
+- Holds a subscriber key only while the client's argument is valid as an atomic value.
+
+## CSVC-30
+
+transpiler: planned
+
+- Propagates native adaptor `start`, input-entry and `stop` failures with adaptor and channel context.
+
+## CSVC-31
+
+transpiler: planned
+
+- Tracks native-served instance open/closed lifetime between `start` and `stop` or `start` failure.
+
+## CSVC-32
+
+transpiler: planned
+
+- Proposed: publishes each `requests` entry once on addition as `return` publishes to an endpoint.
+
+## CSVC-33
+
+transpiler: planned
+
+- Proposed: retains one connection per parameterized channel holding the last value sent.
+
+## CSVC-34
+
+transpiler: planned
+
+- Bounds pending status changes by `max_status_pending` (default 100) and stops on overflow.
+
+## CSVC-35
+
+transpiler: planned
+
+- Marks a request answered in the cycle its response is taken, regardless of delivery cycle, so it does not time out or schedule a timeout cycle.
+
+## CSVC-36
+
+transpiler: planned
+
+- Proposed: cancels outstanding non-due requests in the cycle their client is removed.
+
+## CSVC-37
+
+transpiler: planned
+
+- Proposed: defines delta offers, takes and `burst` elements for native adaptors.
+
+## CSVC-38
+
+transpiler: planned
+
+- Proposed: delivers an HGL adaptor's status setting one smallest step later, at most one per cycle.
+
+## CSVC-39
+
+transpiler: planned
+
+- Proposed: drops offers and HGL assignments to an instance named by no channel call.
+
+## CSVC-40
+
+transpiler: planned
+
+- A terminal `failed` discards queued settings, drops sends while closed, keeps prior arrivals pending, and starts a later reset with an empty status queue.
+
+## CSVC-42
+
+transpiler: planned
+
+- Proposed: specifies when `stop` and a reset's `start` run around a terminal `failed` and how cycle-of-reset sends and `CSVC-33` connections behave.

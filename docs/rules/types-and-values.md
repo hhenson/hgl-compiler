@@ -260,6 +260,8 @@ transpiler: partial
 - Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
   with their analysed maximum and minimum, and emits their arrivals, reads and
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
+  A sampled window has no delta at branch entry (CTRL-2), including when
+  that cycle also removes an old value. `removed_value` still reads the exit.
   A window of a `timezone` or a `zoned_time` records and replays its arrivals
   through TYPE-2's scalar connection representation (#957).
   A dictionary entry, struct field, tuple position or fixed or growing list
@@ -376,7 +378,7 @@ transpiler: partial
 analyser: partial
 
 - `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), a tuple of each position's delta under a `?`, and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary and a struct
-- Proposed: a `Type`, or a tuple, collection, nullable or struct that stores one, has no delta (`delta.unsupported_shape`, TYPE-18). Original delta operands are retained until fields resolve, including applications that atomic, result or window normalization erases. Generic function and struct instances project those operands through the existing bounded GEN-7 traversal and reject forbidden substituted payloads. Ordinary struct layouts omit their auxiliary delta layout.
+- Proposed: a `Type`, or a tuple, collection, nullable or struct that stores one, has no delta (`delta.unsupported_shape`, TYPE-19). Original delta operands are retained until fields resolve, including applications that atomic, result or window normalization erases. Generic function and struct instances project those operands through the existing bounded GEN-7 traversal and reject forbidden substituted payloads. Ordinary struct layouts omit their auxiliary delta layout.
 - A `signal` has none (`delta.unsupported_shape`); a `ref` parameter's `delta_value` is not read (`ref.read`, FN-16)
 - Each delta that is a type of its own has its properties: a set's `added` and `removed`, a list's `updated`, `removed` and `size_modified`, a dictionary's `updated` and `removed`, a nullable's `value` (`delta<V>?`), an `atomic<W?>`'s `value` (`W?`), a struct's one for each field; none is assigned (`binding.immutable`)
 - It is constructed by them, by name, each a value of the property's type; a name that is none and one given twice are rejected (`delta.argument_name`, `delta.duplicate_argument`)
@@ -384,8 +386,7 @@ analyser: partial
 - A delta that is another type the language has, a scalar's, a tuple's, a non-nullable atomic's or a non-nullable window's, has no constructor: each property its constructor names, or the constructor where it names none, is `delta.argument_name`
 - A `delta<V>` is a value where a `delta<V?>` is expected, and W where a `delta<atomic<W?>>` is expected, and null is neither (naming `delta<V?>()` or `delta<atomic<W?>>()` in the note)
 - A set's, a dictionary's or a list's delta that names one constant entry both as added or updated and as removed is `delta.overlap`, constants read by the one reader (`constant`) as values of the key's type: `-1`, an enum's member however written, `60s` and `1m`, an integer literal as an `f64` key. Two are compared by the language's `==` (`ConstantValue::equals`), as TYPE-16 has it, "and not by their sameness as constants (UNIT-13)": `0.0` and `-0.0` are one key, and two NaNs two
-- A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`; a negative `size_modified` is a count to reduce by
-- Left (#1310): reject a constant `updated` position at or past a nonnegative `size_modified` in the same delta.
+- A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`, and so is a constant `updated` position at or past the size a constant nonnegative `size_modified` of the same delta gives (TYPE-16f); a negative `size_modified` is a count to reduce by, whose new size the compiler does not see. A bound that names a generic value parameter is held in each instance, which reads the body with the parameter's argument in place (GEN-7)
 - A tuple's delta is written as a tuple of nullable entries. Even an empty
   constructor for that delta rejects with `delta.argument_name`.
 
@@ -431,7 +432,7 @@ analyser: partial
 - A generic-type diagnostic writes a constant argument by its canonical value, the spelling a Type's conversion gives (FMT-5): `W<300000000us>` for `W<5m>`, `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, and the source text where no value is known (#909).
 - `Type`-valued generic arguments (in calls, written struct applications, signatures, struct fields and parents, native properties, and defaults) defer `type(...)` evaluation past `read` so same-module calls, constructors, annotated or inferred locals, declared unassigned locals, and module `Type` constants derived from them resolve with full lexical context while preserving operand diagnostics (GEN-8, GEN-13). Delayed declaration dependencies resolve to a fixed point. In a generic body, the concrete instance determines an overload-dependent query used as an argument.
 - Cold `type(...)` queries of typed module constants (including self-referential `const SELF: Type = type(SELF)` and mutually queried constants) read the constant's declared type without evaluating its value or reporting `constant.cycle`, while expressions, sizes, and generic value arguments that read the constant's value still reject cycles (UNIT-13). A declared type that names a struct without generic arguments depends on the struct's omitted generic defaults (GEN-2), not its field types, the same as the spelled default (#1198).
-- Proposed: an explicit delta of Type or a value that stores one rejects with `shape/delta.unsupported_shape` (TYPE-16).
+- Proposed: an explicit delta of Type or a value that stores one rejects with `shape/delta.unsupported_shape` (TYPE-19).
 - A cold query that reads a member of a constant, `type(L.items)`, also depends on the constants written in the type of each field it selects, through nested members and a parent's fields (TYPE-4), so a cycle through that field type rejects with `constant.cycle`. A list, dictionary or literal tuple index on the way selects the element type, so `type(L.boxes[0].items)` reads the type of `items` too (#1424). `type(L)` reads no field type (UNIT-13, #1415).
 - Left: Type-containing connections lack the proposed source rejection (#907); nested forbidden-delta diagnostics may duplicate or cascade (#908).
 

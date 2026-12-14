@@ -114,6 +114,9 @@ pub(crate) enum Choice {
     Constructor,
     /// An argument that is a name with explicit generic arguments and no call (FN-17).
     FunctionReference,
+    /// A name with explicit generic arguments and no call, where no
+    /// operand follows the closing `>` for a comparison to take (FN-17d).
+    ReferenceOnly,
     /// A generic argument is a type, rather than an expression.
     GenericArgument,
     /// A constraint operand is a type, rather than an expression.
@@ -861,6 +864,13 @@ impl<'a> Parser<'a> {
     /// True at `=`, or where a `>=` was split into `>` and `=` (LEX-17).
     pub(crate) fn at_assign(&self) -> bool {
         self.at(SyntaxKind::Eq) || self.glued_assign == Some(self.position)
+    }
+
+    /// As [`Parser::at_assign`], for an `=` that must be on the line of what
+    /// it follows (LEX-5). A glued `>=` was taken on that line already, so
+    /// what follows it may begin on the next one, as after `> =`.
+    pub(crate) fn at_assign_on_line(&self) -> bool {
+        self.glued_assign == Some(self.position) || self.at(SyntaxKind::Eq) && !self.nl()
     }
 
     /// Takes the `=` that [`Parser::at_assign`] saw.

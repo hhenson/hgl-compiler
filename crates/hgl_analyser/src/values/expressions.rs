@@ -224,6 +224,15 @@ impl<'a> Typer<'a> {
                 )
             }
             Term::Ref(NameKey::Lexical(_)) => return (self.name(node), node.used),
+            // FN-17 condition 7: a name with generic arguments and no
+            // call is a function reference (`function_reference`,
+            // FN-17d), written only as the argument of a parameter that
+            // takes a function. Read anywhere else, it rejects as the
+            // name would.
+            Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                ..
+            } if node.reference() => return (self.function_reference_value(node), node.used),
             Term::Apply {
                 head: Head::Primitive(Primitive::Aggregate(Aggregate::Product)),
                 ..
@@ -765,12 +774,20 @@ impl<'a> Typer<'a> {
         );
     }
 
+    /// EXPR-1, FN-8, FN-17: grouping does not change whether an
+    /// argument needs a callable slot before it can be read.
+    pub(super) fn deferred_function(&self, node: &SourceUse) -> bool {
+        let inner = node.ungrouped();
+        inner.reference() || self.function_name(&inner).is_some()
+    }
+
     /// An operand whose place is not known, as in a call this pass does
     /// not read or for a parameter whose type was rejected. A function
     /// named there may be what a parameter takes (FN-17), so it is left
-    /// unread rather than reported as a value.
+    /// unread rather than reported as a value. A function reference is
+    /// left so too.
     pub(super) fn unknown_operand(&mut self, node: &SourceUse) -> Expr {
-        if self.function_name(node).is_some() {
+        if self.deferred_function(node) {
             return Expr {
                 kind: ExprKind::Unread,
                 ty: Type::Unknown,
@@ -830,6 +847,40 @@ impl<'a> Typer<'a> {
             )
             .with_related(declared, format!("{kind} declared here")),
         );
+    }
+
+    /// FN-17 condition 7: a function reference (`function_reference`,
+    /// FN-17d) read as an ordinary value. It is written only as the
+    /// argument of a parameter that takes a function, which the
+    /// argument reader takes before this one. A type's name is no
+    /// ordinary value either (GEN-13).
+    fn function_reference_value(&mut self, node: &SourceUse) -> Expr {
+        let unread = Expr {
+            kind: ExprKind::Unread,
+            ty: Type::Unknown,
+            at: node.at(),
+            category: ValueCategory::Unsettled,
+        };
+        let Some(callee) = node.operand(Operand::Callee) else {
+            return unread;
+        };
+        let Some(name) = callee.name() else {
+            return unread;
+        };
+        if let Some((module, first)) = self.function_name(&callee) {
+            let declared = &self.env.program.modules[module].declarations[first];
+            let operator = declared.kind == DeclarationKind::Operator;
+            self.reject_function_name_value(name.text.as_ref(), operator, callee.at(), declared.at);
+        } else if let Some((module, &[declaration])) = self.named_declarations(&callee) {
+            let declared = &self.env.program.modules[module].declarations[declaration];
+            if matches!(
+                declared.kind,
+                DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
+            ) {
+                self.reject_type_name_value(name.text.as_ref(), callee.at(), declared.at);
+            }
+        }
+        unread
     }
 
     /// A read of the local `local`, written at `node`. EXPR-3: "every
@@ -1278,9 +1329,9 @@ impl<'a> Typer<'a> {
             self.check_collection_constants(
                 items
                     .iter()
-                    // EXPR-9: during recovery a non-pair contributes
-                    // its first written child, which can be a callee.
-                    .filter_map(SourceUse::first_entry_child)
+                    // EXPR-9: only an entry with a key is checked; a
+                    // non-pair kept by recovery has none.
+                    .filter_map(SourceUse::pair_key)
                     .collect::<Vec<_>>()
                     .into_iter(),
                 ty,
@@ -1900,17 +1951,15 @@ impl SourceUse {
     fn entries(&self) -> Vec<Self> {
         self.view().entries().map(Written::retain).collect()
     }
-    /// EXPR-9: preserve the first written child on a malformed dictionary entry.
-    fn first_entry_child(&self) -> Option<Written<'_>> {
+    /// EXPR-9: the key of a pair entry. A non-pair, which recovery keeps
+    /// after the parser rejects a mixed sequence, has no key (#1618).
+    fn pair_key(&self) -> Option<Written<'_>> {
         let view = self.view();
-        if view.pair() {
-            return view.entries().next();
+        if self.direct() && view.pair() {
+            view.entries().next()
+        } else {
+            None
         }
-        // The first child immediately follows its parent in preorder.
-        // A non-pair can start with a callee, group or configuration.
-        let body = self.body();
-        let (first, _) = body.written_subtree(view.site().origin).nth(1)?;
-        view.child_use(body.use_at(first)?)
     }
     /// GEN-14, LEX-27: a rejected generic application suppresses a second
     /// bare-name diagnostic. A function's opening angle must touch its name.

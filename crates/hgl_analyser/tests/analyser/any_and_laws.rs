@@ -5,6 +5,7 @@ use crate::common;
 
 use common::{check, check_broken};
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn any_accepts_a_matching_member_and_rejects_empty_or_nonmatching_packs() {
     // GEN-10: an existential over none is false; a later match suffices.
@@ -30,6 +31,7 @@ fn any_accepts_a_matching_member_and_rejects_empty_or_nonmatching_packs() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn any_binds_the_first_matching_type_and_preserves_explicit_bindings() {
     // GEN-3, GEN-10: failed trials cannot bind U; the first success does.
@@ -54,6 +56,7 @@ fn any_binds_the_first_matching_type_and_preserves_explicit_bindings() {
     assert!(rejected.rejected, "the first split list fixes U as i64");
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_grouped_pack_view_preserves_existential_binding_inference() {
     // GEN-3, GEN-10, EXPR-1: inference and checking accept the same grouped view.
@@ -66,6 +69,7 @@ fn a_grouped_pack_view_preserves_existential_binding_inference() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn any_infers_a_generic_list_length_from_either_equality_operand() {
     // GEN-3, GEN-10: a const generic nested in a type is unresolved
@@ -94,6 +98,7 @@ fn any_infers_a_generic_list_length_from_either_equality_operand() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_unmatched_binding_any_rejects_before_reporting_an_unresolved_result() {
     // GEN-3, GEN-10: a known shape mismatch settles the existential,
@@ -173,6 +178,7 @@ fn the_keyed_example_reports_an_unmatched_existential_at_the_call() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_bool_generic_is_a_requirement_term_in_functions_and_candidates() {
     // GEN-3: bare values compose by !, && and ||, and false rejects a call.
@@ -258,6 +264,7 @@ fn property_identities_take_context_from_each_domain_at_declaration() {
     assert!(accepted.findings.is_empty(), "{}", accepted.report);
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_property_identity_must_fit_every_domain() {
     // GEN-9, EXPR-5: the identity is rejected at its value, even if
@@ -284,6 +291,7 @@ fn a_property_identity_must_fit_every_domain() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_later_property_clause_cannot_repeat_an_earlier_domain() {
     // GEN-9: the later clause rejects at its repeated domain, including
@@ -312,6 +320,7 @@ fn a_later_property_clause_cannot_repeat_an_earlier_domain() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_property_clause_cannot_repeat_a_domain_or_property() {
     // GEN-9: the diagnostic points at the later domain or property.
@@ -348,6 +357,7 @@ fn a_property_clause_cannot_repeat_a_domain_or_property() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_law_default_queries_the_public_operator_and_allows_a_caller_override() {
     // GEN-9, GEN-18: metadata belongs to the operator and concrete domain.
@@ -499,6 +509,7 @@ fn an_empty_configuration_keeps_a_law_named_call_in_the_default_scope() {
     assert_eq!(rejected.findings[0].primary, "f");
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_configured_call_with_a_law_name_checks_its_arguments_in_the_defining_scope() {
     // UNIT-7, GEN-18, EXPR-5: ordinary call typing checks the defining scope.
@@ -570,6 +581,7 @@ fn law_queries_and_defaults_follow_a_forwarded_function_identity() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn keyed_any_binds_the_first_split_key_and_each_checks_the_rest() {
     // GEN-10, GEN-17: the specification's keyed fragment resolves K
@@ -733,6 +745,7 @@ fn an_existential_can_test_an_inequality_without_binding() {
     assert!(!accepted.rejected, "{}", accepted.report);
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_inequality_requirement_reads_a_named_constant_as_a_value() {
     // GEN-3, GEN-17, UNIT-13: != uses the same constant operands as ==.
@@ -780,6 +793,7 @@ fn law_queries_and_bare_terms_reject_runtime_formal_values() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_law_requirement_rejects_a_non_function_operand_at_its_declaration() {
     // GEN-18: the operand is a formal parameter that takes a function,
@@ -809,6 +823,7 @@ fn a_user_operator_named_after_a_law_keeps_its_named_requirement() {
     assert!(!accepted.rejected, "{}", accepted.report);
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_imported_operator_named_after_a_law_keeps_callability_at_calls() {
     // GEN-16, UNIT-2, UNIT-10: a named requirement asks whether the
@@ -885,6 +900,7 @@ fn parentheses_inside_a_negated_law_preserve_the_guarantee() {
     assert!(!accepted.rejected, "{}", accepted.report);
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn parentheses_inside_a_negated_bool_preserve_the_forwarded_binding() {
     // GEN-3, GEN-7, GEN-15: grouping preserves the false bound of !enabled.

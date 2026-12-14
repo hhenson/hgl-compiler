@@ -64,6 +64,9 @@ export const fn changed_fields<S>(before: S, after: S) -> str
     return names
 }
 
+/** Read the changed field names from an audit row with any trailing values. */
+export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
+
 /** Total the readings, counting a missing batch as zero. */
 operator batch_total<T>(values: T) -> f64
 
@@ -130,7 +133,22 @@ test batch_totals_accept_missing_readings {
 
 test changed_fields_compares_each_field_by_name {
     let before = Money(currency: "GBP", minor: 150)
-    assert changed_fields(before, Money(currency: "GBP", minor: 250)) == "minor;"
-    assert changed_fields(before, Money(currency: "EUR", minor: 250)) == "currency;minor;"
+    let after = Money(currency: "GBP", minor: 250)
+    let row = (changed_fields(before, after), after.currency, after.minor)
+    assert audit_names(row) == "minor;"
+    let other = Money(currency: "EUR", minor: 250)
+    assert audit_names((changed_fields(before, other), other)) == "currency;minor;"
     assert changed_fields(before, before) == ""
+}
+
+/** Read one position in a two-reading window. */
+const fn reading_at<const Position: i64>(values: list<f64, 2>) -> f64
+    requires type(Position) in {i64} => values[Position]
+
+/** Measure the change from a chosen reading to the latest one. */
+const fn reading_change<Position>(values: list<f64, 2>) -> f64
+    requires type(Position) == i64 => values[1] - reading_at<Position>(values)
+
+test movement_from_the_first_reading {
+    assert reading_change<0>([3.0, 5.0]) == 2.0
 }

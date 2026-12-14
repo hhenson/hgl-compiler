@@ -720,10 +720,49 @@ impl Parser<'_> {
                 self.constructor(verdict);
                 return;
             }
+            // FN-17d: an adjacent `<...>` with no call after it is a
+            // function reference wherever an expression stands, where
+            // no operand follows the `>` for the comparison reading.
+            // `scale<i64>` at the end of an expression has none.
+            // GEN-14c: directly inside an angle list, its own closer
+            // can follow a comparison such as Gate<1 + limit<4>.
+            if !self.context.no_gt
+                && self.adjacent_at(after)
+                && self.choose(Choice::ReferenceOnly, Self::probe_reference_only) == Verdict::Yes
+            {
+                self.start(FunctionReference);
+                self.name();
+                self.generic_args();
+                self.finish();
+                return;
+            }
         }
         self.start(NameExpr);
         self.name();
         self.finish();
+    }
+
+    /// The probe behind `name_expr`'s function reference: `name<...>`
+    /// with no call and no operand after the closing `>` for a
+    /// comparison to take (`scale<i64>` at the end of an expression).
+    /// The constructor probe has already found no call.
+    fn probe_reference_only(&mut self) -> Verdict {
+        let errors = self.errors;
+        self.name();
+        let shape = self.generic_args_unchecked();
+        if !shape.closed || self.errors != errors {
+            return Verdict::No;
+        }
+        // LEX-27: leave calls to the constructor probe.
+        if self.at(LParen) && !self.nl() {
+            return Verdict::No;
+        }
+        // LEX-5: a comparison requires its right operand. Only a
+        // blank line can separate it from the closing angle.
+        if !self.cut() && can_start_expression(self.current()) {
+            return Verdict::No;
+        }
+        Verdict::Yes
     }
 
     /// Answers whether `name<...>(...)` starts at the cursor, and whether

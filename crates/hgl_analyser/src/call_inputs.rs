@@ -6,7 +6,7 @@
 //! ([`crate::monomorphise`]) finds the instances these ask for, and a
 //! transpiler writes each call with them (`hgl_lower::calls`).
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ops::Deref;
 
 use crate::hir::{
@@ -568,17 +568,18 @@ pub fn applied_field_default<'p>(
 }
 
 /// The arguments of the struct that writes this default, following only
-/// parents that supply it. A repeated path to the same application is one.
+/// parents that supply it. UNIT-9: the last parent read gives the
+/// default, so they are the arguments on that parent's path.
 fn field_arguments(
     program: &Program,
     field: FieldRef,
     structure: &Type,
 ) -> Option<Vec<crate::Argument>> {
-    let mut pending = vec![structure.clone()];
-    let mut visited: HashMap<_, Vec<Vec<_>>> = HashMap::new();
+    let mut current = structure.clone();
     let mut budget = crate::INSTANCES;
-    let mut found = None;
-    while let Some(current) = pending.pop() {
+    // A cycle of inheritance, which has been reported, ends here.
+    let mut seen = HashSet::new();
+    loop {
         let Type::Named {
             module,
             declaration,
@@ -586,32 +587,17 @@ fn field_arguments(
             ..
         } = current
         else {
-            continue;
+            return None;
         };
         if (module, declaration) == (field.module, field.declaration) {
-            if found
-                .as_ref()
-                .is_some_and(|previous| previous != &arguments)
-            {
-                return None;
-            }
-            found = Some(arguments);
-            continue;
+            return Some(arguments);
+        }
+        if !seen.insert((module, declaration)) {
+            return None;
         }
         let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
-            continue;
+            return None;
         };
-        if !read
-            .members
-            .iter()
-            .any(|member| member.default == Some(field))
-        {
-            continue;
-        }
-        let applications = visited.entry((module, declaration)).or_default();
-        if applications.contains(&arguments) {
-            continue;
-        }
         budget = budget.checked_sub(1)?;
         let bindings: Vec<_> = read
             .generics
@@ -620,14 +606,24 @@ fn field_arguments(
             .map(|generic| generic.at)
             .zip(&arguments)
             .collect();
-        pending.extend(
-            read.parents
-                .iter()
-                .map(|parent| program.checked_layout_type(parent, &bindings)),
-        );
-        applications.push(arguments);
+        // The last parent whose members take this default gives it. A
+        // parent that gives another default, or none, does not.
+        let supplier = read.parents.iter().rev().find(|parent| {
+            let Type::Named {
+                module, declaration, ..
+            } = program.checked_layout_type(parent, &bindings)
+            else {
+                return false;
+            };
+            program.modules[module]
+                .details
+                .get(declaration)
+                .is_some_and(|detail| {
+                    matches!(detail, Detail::Struct(read) if read.members.iter().any(|member| member.default == Some(field)))
+                })
+        })?;
+        current = program.checked_layout_type(supplier, &bindings);
     }
-    found
 }
 
 /// True where evaluating `value` may fail or do anything at all: any

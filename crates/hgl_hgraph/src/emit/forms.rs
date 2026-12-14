@@ -424,12 +424,18 @@ impl Emitter<'_> {
 
     /// `value`, a connection of a graph, as the port it gives
     /// ([`Family::wiring`]); one no family writes is reported.
-    pub(super) fn wiring_form(&mut self, scope: &mut Scope, value: &Expr) -> String {
+    pub(super) fn remaining_wiring(
+        &mut self,
+        scope: &mut Scope,
+        value: &Expr,
+        local: Option<usize>,
+    ) -> String {
         match FAMILIES
             .iter()
             .find_map(|family| family.wiring(self, scope, value))
         {
             Some(port) => port,
+            None if let Some(local) = local => scope.local(local),
             None => self.missing(value.at, unwired(value)),
         }
     }

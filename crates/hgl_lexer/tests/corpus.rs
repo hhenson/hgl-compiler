@@ -46,7 +46,10 @@ fn files_under(directory: &Path, found: &mut Vec<PathBuf>) {
     paths.sort();
     for path in paths {
         if path.is_dir() {
-            files_under(&path, found);
+            // `hgl_core` has its own nested `spec/hgl_spec` submodule; test only top-level `spec/`.
+            if !path.ends_with(Path::new("hgl_core").join("spec").join("hgl_spec")) {
+                files_under(&path, found);
+            }
         } else {
             found.push(path);
         }
@@ -108,6 +111,104 @@ fn corpus() -> Vec<Sample> {
     samples
 }
 
+/// Splits `text` into lines at LF, CRLF, or lone CR (LEX-15).
+fn split_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            lines.push(&text[start..i]);
+            if bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            start = i;
+        } else if bytes[i] == b'\n' {
+            lines.push(&text[start..i]);
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < text.len() || lines.is_empty() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+/// The 0-based line an annotation before `next` applies to (TST-12).
+fn annotated_line(lines: &[&str], next: usize) -> usize {
+    let Some(first) = lines.get(next) else {
+        return next;
+    };
+    let first = first.trim_start_matches([' ', '\t']);
+    if !first.starts_with("/**") || first.starts_with("/**/") {
+        return next;
+    }
+    let mut line = next;
+    let mut rest = &first[3..];
+    loop {
+        if let Some(end) = rest.find("*/") {
+            rest = &rest[end + 2..];
+            break;
+        }
+        line += 1;
+        let Some(text) = lines.get(line) else {
+            return next;
+        };
+        rest = text;
+    }
+    loop {
+        let code = rest.trim();
+        if !code.is_empty() {
+            let declaration = !code.starts_with('#') && !code.starts_with("/*");
+            return if declaration { line } else { next };
+        }
+        line += 1;
+        let Some(text) = lines.get(line) else {
+            return next;
+        };
+        rest = text;
+    }
+}
+
+/// 1-based `(line, code)` pairs from `# expect-error(parse, "<code>")` annotations.
+fn expected_parse_errors(text: &str) -> Vec<(usize, String)> {
+    let lines = split_lines(text);
+    let mut expected = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(inside) = line
+            .trim()
+            .strip_prefix("# expect-error(")
+            .and_then(|rest| rest.strip_suffix(')'))
+        else {
+            continue;
+        };
+        let Some((category, code)) = inside.split_once(',') else {
+            continue;
+        };
+        if category.trim() != "parse" {
+            continue;
+        }
+        let mut next = index + 1;
+        while lines
+            .get(next)
+            .is_some_and(|line| line.trim().starts_with("# expect-error("))
+        {
+            next += 1;
+        }
+        expected.push((
+            annotated_line(&lines, next) + 1,
+            code.trim().trim_matches('"').to_string(),
+        ));
+    }
+    expected
+}
+
 #[test]
 fn the_specification_corpus_lexes_cleanly() {
     let samples = corpus();
@@ -148,10 +249,48 @@ fn the_specification_corpus_lexes_cleanly() {
         }
         assert_eq!(
             position as usize,
-            sample.text.len(),
+            sources.file(file).text().len(),
             "text left over in {}",
             sample.origin
         );
+
+        let origin = sample.origin.replace('\\', "/");
+        if origin.starts_with("hgl_core/tests/conformance/language/rejected/") {
+            let mut remaining = expected_parse_errors(&sample.text);
+            let mut unexpected_char_lines = Vec::new();
+            let source = sources.file(file);
+            for diagnostic in diagnostics.as_slice() {
+                let line = source.line_col(diagnostic.primary.span.start).line as usize;
+                let code = diagnostic.code.as_str();
+                if diagnostic.category != hgl_diagnostics::Category::Parse {
+                    failures.push(render::to_string(&sources, &diagnostics));
+                    break;
+                }
+                if let Some(pos) = remaining.iter().position(|(l, c)| *l == line && c == code) {
+                    remaining.remove(pos);
+                    if code == "syntax.unexpected_character" {
+                        unexpected_char_lines.push(line);
+                    }
+                } else {
+                    failures.push(render::to_string(&sources, &diagnostics));
+                    break;
+                }
+            }
+            for token in tokens
+                .iter()
+                .filter(|token| token.kind == TokenKind::Unknown)
+            {
+                let line = source.line_col(token.span.start).line as usize;
+                if let Some(pos) = unexpected_char_lines.iter().position(|l| *l == line) {
+                    unexpected_char_lines.remove(pos);
+                } else {
+                    failures.push(format!(
+                        "{origin}:{line}: unexpected Unknown token without `syntax.unexpected_character`"
+                    ));
+                }
+            }
+            continue;
+        }
 
         let unknown = tokens.iter().any(|token| token.kind == TokenKind::Unknown);
         if unknown || !diagnostics.is_empty() {

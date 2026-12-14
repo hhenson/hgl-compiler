@@ -83,6 +83,7 @@ fn mixed(x: list<list<i64, 2>, 2>, y: list<i64, 2>) -> list<list<i64, 2>, 2> =>
     accepts(&format!("{source}    map(first<list<i64, 2>>, x, y)"));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn bare_callback_uses_compatible_sibling_choices_in_either_declaration_order() {
     // GEN-3 and FN-17: the receiver's result does not determine T.
@@ -134,6 +135,7 @@ fn work(x: list<i64, 2>, y: tuple<i64, list<i64, 2>>) -> i64 => call(first, x, y
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_positive_sibling_equality_can_require_a_whole_argument() {
     // GEN-3: the equality binds y to its whole list. Both callback
@@ -154,6 +156,7 @@ fn work(x: list<i64, 2>, y: list<i64, 2>) -> i64 => keep(first, {operands})
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_shared_key_can_require_a_whole_dictionary_in_either_argument_order() {
     // GEN-3: v's equality decides K = str. The other pack member can
@@ -176,6 +179,7 @@ fn receiver<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
     ));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn enclosing_key_equalities_can_require_a_whole_dictionary() {
     // GEN-3: a forces K = str and the positive equality makes J the
@@ -207,6 +211,7 @@ fn reverse(x: dict<str, i64>, y: dict<i64, i64>) -> i64 => choose(sample, b: y, 
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_reflected_argument_can_constrain_the_callback_result() {
     // GEN-3 and FN-17: the anchor fixes the callback's result from K,
@@ -321,6 +326,149 @@ fn ambiguous(items: dict<i64, str>) -> i64 => select(count, items)
     );
 }
 
+/// GEN-17: the selected callback's reflected inputs in declaration order.
+fn reflected_inputs(checked: &common::Checked, name: &str) -> Vec<String> {
+    use hgl_analyser::hir::{ExprKind, Stmt};
+
+    let [
+        Stmt::Return {
+            value: Some(value), ..
+        },
+    ] = common::body(checked, name).statements.as_slice()
+    else {
+        panic!("{name} returns a value");
+    };
+    let ExprKind::Call { callee, .. } = &value.kind else {
+        panic!("{name} returns a call");
+    };
+    callee
+        .type_packs()
+        .iter()
+        .find(|pack| pack.reflected.is_some())
+        .expect("Ps")
+        .types
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// GEN-5m, FN-17: both receivers can select an implementation of typed.
+/// Only one gives value the element type the list supplies. GEN-17
+/// orders the reflected inputs by declaration even for reversed arguments.
+#[test]
+fn exact_reflected_callback_input_beats_nullable_in_either_order() {
+    let plain = r#"impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 1"#;
+    let nullable = r#"impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>, list<strip_null(Ps[k]), 2>} }
+        && !each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 2"#;
+    for (first, second) in [(plain, nullable), (nullable, plain)] {
+        let source = format!(
+            r#"module m
+operator typed<O, T>(flag: bool, value: T) -> O
+impl const fn typed(flag: bool, value: i64?) -> i64 => 500
+impl const fn typed(flag: bool, value: i64) -> i64 => value
+operator visit<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+{first}
+{second}
+fn named(items: list<i64, 2>) -> i64 => visit(typed<i64>, value: items, flag: true)
+fn positional(items: list<i64, 2>) -> i64 => visit(typed<i64>, true, items)
+fn written(items: list<i64, 2>) -> i64 => visit(typed<i64, i64?>, true, items)
+"#,
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        assert!(!checked.rejected, "{}", checked.report);
+        for (name, expected) in [("named", "i64"), ("positional", "i64"), ("written", "i64?")] {
+            assert_eq!(reflected_inputs(&checked, name)[1], expected, "{name}");
+        }
+    }
+}
+
+/// GEN-5e, GEN-5m: compare each supplied argument where it binds in
+/// each callback. Candidate options can differ in number, order and name
+/// (GEN-6e, GEN-6f, UNIT-8), even for the same positional argument.
+#[test]
+fn reflected_callback_options_follow_each_written_argument() {
+    let checked = common::module(
+        r#"operator visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 1
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>, list<strip_null(Ps[k]), 2>} }
+        && !each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} } => 2
+
+operator typed<O, T>(value: T) -> O
+impl const fn typed(value: i64?, extra: bool = false) -> i64 => 500
+impl const fn typed(value: i64) -> i64 => value
+fn omitted(items: list<i64, 2>) -> i64 => visit(typed<i64>, items)
+
+operator ordered<O, F>(flag: F) -> O
+impl const fn ordered(flag: bool, extra: bool = false, value: i64? = null) -> i64 => 500
+impl const fn ordered(flag: bool, value: i64 = 0, extra: bool = false) -> i64 => value
+fn reordered(items: list<i64, 2>) -> i64 => visit(ordered<i64>, true, value: items)
+
+operator renamed<O, F>(flag: F) -> O
+impl const fn renamed(flag: bool, alt: i64 = 0) -> i64 => alt
+impl const fn renamed(flag: bool, opt: i64? = null) -> i64 => 500
+fn positional(items: list<i64, 2>) -> i64 => visit(renamed<i64>, true, items)
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(reflected_inputs(&checked, "omitted"), ["i64"]);
+    assert_eq!(
+        reflected_inputs(&checked, "reordered"),
+        ["bool", "i64", "bool"]
+    );
+    assert_eq!(reflected_inputs(&checked, "positional"), ["bool", "i64"]);
+}
+
+/// GEN-5m, GEN-5e: the dictionary supplies two different exact readings.
+/// The list still favors the receiver that takes its element as i64,
+/// whether that preference comes before or after the dictionary key.
+#[test]
+fn distinct_exact_readings_preserve_the_preference_at_another_key() {
+    let checked = common::module(
+        r#"operator typed<O, A, B>(x: A, y: B) -> O
+impl const fn typed(x: i64?, y: i64?) -> i64 => 500
+impl const fn typed(x: i64, y: i64) -> i64 => x
+operator visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] in {list<Ps[k], 2>, dict<Ps[k], i64?>} } => 1
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) {
+        As[k] in {list<Ps[k], 2>, list<strip_null(Ps[k]), 2>, dict<i64, Ps[k]>}
+    } => 2
+fn first(xs: list<i64, 2>, d: dict<i64, i64?>) -> i64 => visit(typed<i64>, xs, d)
+fn last(xs: list<i64, 2>, d: dict<i64, i64?>) -> i64 => visit(typed<i64>, d, xs)
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    for name in ["first", "last"] {
+        assert_eq!(reflected_inputs(&checked, name), ["i64", "i64"], "{name}");
+    }
+}
+
+/// GEN-5m: these receivers infer different types directly from the
+/// dictionary. Neither widens the type its reading supplies.
+#[test]
+fn distinct_exact_reflected_readings_stay_ambiguous() {
+    rejects(
+        r#"module m
+operator typed<O, T>(value: T) -> O
+impl const fn typed(value: i64?) -> i64 => 500
+impl const fn typed(value: i64) -> i64 => value
+operator visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] == dict<Ps[k], i64?> } => 1
+impl fn visit<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each k in arg_keys(As) { As[k] == dict<i64, Ps[k]> } => 2
+fn members(items: dict<i64, i64?>) -> i64 => visit(typed<i64>, items)
+"#,
+        "operator/operator.ambiguous",
+    );
+}
+
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn written_operator_arguments_complete_inputs_without_breaking_ties() {
     // FN-17 and GEN-5: complete T from the declared alternatives. One
@@ -328,7 +476,8 @@ fn written_operator_arguments_complete_inputs_without_breaking_ties() {
     let public = r#"module library
 export operator typed<O, T>(value: T) -> O
 impl const fn typed(value: f64) -> i64 => 0
-impl const fn typed(value: i64?) -> i64 => 1
+# Use an unrelated ordinary type here because Core's MAP-8 `map` candidate now admits `i64?` for `list<i64, 2>`.
+impl const fn typed(value: bool) -> i64 => 1
 "#;
     let caller = r#"module caller
 use library as lib
@@ -369,7 +518,7 @@ impl const fn typed(value: i64) -> i64 => 2
                 .collect::<Vec<_>>(),
             [
                 ("warning/operator.candidates_tie", "GEN-6"),
-                ("type/type.mismatch", "FN-17"),
+                ("operator/operator.no_candidate", "GEN-5"),
                 ("type/type.mismatch", "FN-17"),
                 ("warning/operator.candidates_tie", "GEN-6"),
             ],
@@ -486,6 +635,220 @@ fn invalid(items: list<i64, 2>) -> i64 => choose(true, identity, items)
     );
 }
 
+#[test]
+fn a_declared_pack_expands_in_tuples_structs_and_calls() {
+    // GEN-10: the same pack reference in each position, with the bare
+    // spelling still in Core (#1353). Include the empty pack and a
+    // fixed type beside the expansion.
+    for dots in ["...", ""] {
+        accepts(&format!(
+            r#"module m
+struct Pair<A, B> {{
+    first: A
+    second: B
+}}
+struct Tagged<...Ts> {{ cells: tuple<str, {dots}Ts> }}
+const fn echo<...Ts>(value: tuple<{dots}Ts>) -> tuple<{dots}Ts> => value
+const fn relay<...Us>(xs: tuple<{dots}Us>) -> tuple<{dots}Us> => echo<{dots}Us>(xs)
+const fn pairs<...Ts{{2}}>(value: tuple<{dots}Ts>) -> bool {{
+    let pair: Pair<{dots}Ts>? = null
+    return true
+}}
+test expansion {{
+    let same = relay((1, "a"))
+    let typed: tuple<i64, str> = same
+    let empty: tuple<> = echo(())
+    let tagged = Tagged<i64, bool>(cells: ("n", 1, true))
+    assert tagged.cells[2]
+    assert pairs(typed)
+}}"#
+        ));
+    }
+}
+
+#[test]
+fn expansion_operands_are_read_only_with_their_holder() {
+    // GEN-10, GEN-29, FN-17: tuples, named types, calls and references
+    // have the same outer annotations with either spelling.
+    for dots in ["...", ""] {
+        let checked = common::module(&format!(
+            r#"struct Pair<A, B> {{ first: A
+    second: B }}
+const fn echo<...Ts>(x: tuple<{dots}Ts>) -> tuple<{dots}Ts> => x
+const fn apply<T>(f: const fn(T) -> T, x: T) -> T => f(x)
+const fn relay<...Us>(xs: tuple<{dots}Us>) -> tuple<{dots}Us> {{
+    let pair: Pair<{dots}Us>? = null
+    let ys = echo<{dots}Us>(xs)
+    return apply(echo<{dots}Us>, ys)
+}}"#
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+        let module = checked.modules()[0];
+        let written: Vec<_> = module.written.iter().map(|w| w.ty.to_string()).collect();
+        assert_eq!(
+            written,
+            [
+                "A",
+                "B",
+                "tuple<Ts>",
+                "tuple<Ts>",
+                "T",
+                "T",
+                "T",
+                "T",
+                "tuple<Us>",
+                "tuple<Us>",
+                "Pair<Us>?"
+            ]
+        );
+        assert_eq!(module.call_arguments.len(), 2);
+    }
+}
+
+fn only_pack_pattern(checked: common::Checked) {
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "local:type/pack.pattern");
+    assert_eq!(checked.findings[0].primary, "...i64");
+}
+
+#[test]
+fn declined_expansions_stop_at_operator_callbacks() {
+    // GEN-10, FN-17, ERR-9: neither candidate selection nor the final
+    // callback check should require a type from a declined reference.
+    only_pack_pattern(common::module(
+        "const fn f<T>(x: T) -> T => x\ntest t { let xs = map([1], f<...i64>) }",
+    ));
+    for (generics, ty) in [("", "i64"), ("<T>", "T")] {
+        only_pack_pattern(common::module(&format!(
+            r#"const fn f<T>(x: T) -> T => x
+operator apply{generics}(g: const fn({ty}) -> {ty}, x: {ty}) -> {ty}
+impl const fn apply{generics}(g: const fn({ty}) -> {ty}, x: {ty}) -> {ty} => g(x)
+const fn bad() -> i64 => apply(f<...i64>, 1)"#
+        )));
+    }
+}
+
+#[test]
+fn declined_expansions_stop_at_eval_and_run_targets() {
+    // GEN-10, TST-5, RUN-1, ERR-9: retrying without the specialization
+    // would fail inference or check the argument against a wrong type.
+    let declarations = "module m
+export fn target<T>() -> i64 => 1
+export fn text(const x: str) -> str => x
+";
+    for call in ["target<...i64>()", "text<...i64>(1)"] {
+        only_pack_pattern(check(&[(
+            "m.hgl",
+            &format!("{declarations}test t {{ eval {call} }}"),
+        )]));
+        only_pack_pattern(check(&[
+            ("m.hgl", declarations),
+            (
+                "live.hgl",
+                &format!("application live\nuse m::{{target, text}}\nrun {call}\n"),
+            ),
+        ]));
+    }
+}
+
+#[test]
+fn an_expansion_must_name_a_pack_of_the_declaration() {
+    // GEN-10, GEN-29, FN-17: do not check a declined pattern as one
+    // type or one argument. GEN-30 pattern expansion follows in #1349.
+    let declarations = r#"struct Pair<A, B> { first: A
+    second: B }
+struct Box<T> { item: T }
+struct Sized<const N: i64> { items: list<i64, N> }
+const limit: i64 = 2
+const fn f<T>(x: T) -> T => x
+const fn text(x: str) -> str => x
+const fn apply(g: const fn(i64) -> i64, x: i64) -> i64 => g(x)
+"#;
+    for (source, pattern) in [
+        ("struct Row<T> { cells: tuple<...T> }", "...T"),
+        (
+            "struct Row<...Ts> { cells: tuple<...list<Ts>> }",
+            "...list<Ts>",
+        ),
+        (
+            "struct Row<...Ts> { cells: tuple<...tuple<...Ts>> }",
+            "...tuple<...Ts>",
+        ),
+        (
+            "struct Row { cells: tuple<...Box<i64, str>> }",
+            "...Box<i64, str>",
+        ),
+        ("struct Row { cells: Pair<...i64> }", "...i64"),
+        (
+            "struct Row<...Ts> { cells: Pair<...list<Ts>> }",
+            "...list<Ts>",
+        ),
+        ("struct Row { cells: Box<...limit> }", "...limit"),
+        ("struct Row { cells: Sized<...limit> }", "...limit"),
+        ("struct Row { cells: tuple<str, ...i64, bool> }", "...i64"),
+        (
+            "test t { let pair = Pair<...i64>(first: 1, second: 2) }",
+            "...i64",
+        ),
+        ("test t { let x: tuple<...i64> = () }", "...i64"),
+        ("const fn bad() -> i64 => f<...i64>(1)", "...i64"),
+        ("const fn bad() -> i64 => apply(f<...i64>, 1)", "...i64"),
+        // A retry as a bare reference would report a template mismatch.
+        ("const fn bad() -> i64 => apply(text<...i64>, 1)", "...i64"),
+    ] {
+        let checked = common::module(&format!("{declarations}{source}"));
+        let found: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|f| (f.code.as_str(), f.primary.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [("local:type/pack.pattern", pattern)],
+            "{source}\n{}",
+            checked.report
+        );
+        let module = checked.modules()[0];
+        assert!(module.call_arguments.is_empty());
+        assert_eq!(
+            module.written.last().unwrap().ty,
+            hgl_analyser::Type::Unknown,
+            "{source}"
+        );
+    }
+    // ERR-9: only the inner tuple has lost its type.
+    let nested = common::module(&format!(
+        "{declarations}struct Row<...Ts> {{ cells: Box<tuple<...list<Ts>>> }}"
+    ));
+    assert_eq!(nested.findings.len(), 1, "{}", nested.report);
+    assert_eq!(nested.findings[0].code, "local:type/pack.pattern");
+    assert_eq!(
+        nested.modules()[0].written.last().unwrap().ty.to_string(),
+        "Box<_>"
+    );
+}
+
+#[test]
+fn a_faulty_expansion_does_not_report_a_second_error() {
+    // ERR-9, GEN-32: syntax recovery has no operand to check.
+    for operand in ["", "{Ks}"] {
+        let source = format!("module m\ntest t {{ let x: tuple<...{operand}> = () }}");
+        let checked = check_broken(&[("m.hgl", &source)]);
+        assert!(checked.front_end_errors > 0);
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
+    // UNIT-10, ERR-9: the resolver has already reported the name.
+    for source in [
+        "struct Row { cells: tuple<...Missing> }",
+        "struct Row { cells: tuple<...list<Missing>> }",
+        "struct Row { cells: tuple<...Missing, i64> }",
+    ] {
+        let checked = common::module(source);
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "name/name.unknown");
+    }
+}
+
 const CATEGORIES: &str = "module m\n\
 struct Point { x: f64\n y: f64 }\n\
 struct Label { text: str }\n\
@@ -493,6 +856,39 @@ operator shown<T>(value: T) -> str\n\
 impl const fn shown<T>(value: T) -> str requires T in struct => \"a struct\"\n\
 impl const fn shown(value: Point) -> str => \"a point\"\n\
 impl const fn shown<...Ts>(value: tuple<Ts>) -> str => \"a tuple\"\n";
+
+#[test]
+fn expansion_preserves_category_and_tuple_specificity_selections() {
+    // GEN-3, GEN-5, GEN-10: inspect the actual choices in examples.categories
+    // and examples.tuple_specificity with each spelling.
+    let source = format!(
+        r#"{CATEGORIES}
+operator p<T>(value: T) -> str
+impl const fn p<...Ts>(value: tuple<Ts>) -> str => "pack"
+impl const fn p<A, B>(value: tuple<A, B>) -> str => "pair"
+const fn choices() -> str {{
+    let label = shown(Label(text: "a"))
+    let point = shown(Point(x: 1.0, y: 2.0))
+    let tuple_name = shown((1, "a"))
+    let pair = p((1, "a"))
+    return p((1, "a", true))
+}}"#
+    );
+    for text in [&source, &source.replace("tuple<Ts>", "tuple<...Ts>")] {
+        let checked = check(&[("m.hgl", text)]);
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            common::selected(&checked, "choices"),
+            [
+                "shown(T)",
+                "shown(Point)",
+                "shown(tuple<Ts>)",
+                "p(tuple<A, B>)",
+                "p(tuple<Ts>)"
+            ]
+        );
+    }
+}
 
 #[test]
 fn the_complete_categories_illustration_and_its_i64_rejection() {
@@ -506,6 +902,7 @@ fn the_complete_categories_illustration_and_its_i64_rejection() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn categories_hold_only_for_the_declared_nominal_kind() {
     // GEN-3: generic structs count, nullable types and tuples do not.
@@ -531,6 +928,7 @@ fn categories_hold_only_for_the_declared_nominal_kind() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn category_requirements_are_passed_on_only_when_stated() {
     // GEN-3 and GEN-7: an instance is not a proof for an unconstrained body.
@@ -547,6 +945,7 @@ fn category_requirements_are_passed_on_only_when_stated() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn category_facts_respect_negation_and_disjunction() {
     // GEN-3: not being an enum does not imply being a struct.
@@ -589,6 +988,7 @@ fn tuple_packs_infer_nested_elements_and_expand_results() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn tuple_packs_keep_written_types_bounds_and_repeated_bindings() {
     // GEN-8 and GEN-10: explicit types and cardinalities constrain captures.
@@ -628,6 +1028,7 @@ fn tuple_packs_specialize_independently_typed_callbacks() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn category_keywords_and_type_packs_are_not_standalone_types() {
     // GEN-3: category keywords are admitted only after membership's `in`.
@@ -692,6 +1093,7 @@ fn an_empty_forwarded_pack_contributes_no_category_test() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_category_alone_settles_an_otherwise_unused_generic_as_a_type() {
     // GEN-3 and GEN-13: the constraint determines T's kind without an input.
@@ -738,6 +1140,7 @@ fn existential_category_facts_need_a_guaranteed_element() {
     ));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn forwarded_value_pack_existence_is_checked_in_the_instance() {
     // GEN-7: a forwarded FN-19 pack is checked in its concrete instance.
@@ -779,6 +1182,7 @@ fn a_decisive_false_each_also_needs_an_element() {
     ));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn tuple_indices_select_members_not_pack_markers() {
     // GEN-7, GEN-10, EXPR-7: one indexed value is never an entire pack.
@@ -802,6 +1206,7 @@ fn tuple_indices_select_members_not_pack_markers() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_unbounded_tuple_pack_admits_no_witness_for_a_bounded_one() {
     // EXPR-8, GEN-10: outer's Us may be empty, so inner's {1:*} bound
@@ -892,6 +1297,7 @@ fn explicit_callback_pack_conflicts_report_the_two_function_types() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn callback_pack_commitments_cover_singletons_and_named_arguments() {
     // FN-17, GEN-8: fixed and reflected named arguments keep explicit packs.
@@ -919,6 +1325,7 @@ fn callback_pack_commitments_cover_singletons_and_named_arguments() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn guaranteed_tuple_members_inherit_only_universal_categories() {
     // GEN-7 and GEN-10: indexing keeps each source fact at an existing key.
@@ -965,6 +1372,7 @@ fn guaranteed_tuple_members_inherit_only_universal_categories() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_reflected_category_proves_only_the_named_pack_member() {
     // GEN-3, GEN-7, GEN-17: the fact has to identify the requested member.
@@ -985,6 +1393,7 @@ fn a_reflected_category_proves_only_the_named_pack_member() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn nested_tuple_evidence_is_revisited_inside_the_named_containers() {
     // GEN-3: retain equations, without rereading values or guessing partitions.
@@ -1025,6 +1434,7 @@ fn nested_tuple_evidence_is_revisited_inside_the_named_containers() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn nested_tuple_packs_need_a_written_bound_to_index() {
     // EXPR-8, GEN-10: tuple<Us> admits the empty pack even inside a

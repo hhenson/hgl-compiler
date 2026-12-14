@@ -1,0 +1,65 @@
+//! Guard the boundary between graph lowering and the hgraph printer (#1656).
+//! Count paths in code, including macro bodies, ignoring comments and literals.
+
+use proc_macro2::{Spacing, TokenStream, TokenTree};
+
+/// Exact counts on main 9b7672a6 and after each move. Lower the current
+/// count with the change that removes a read, even when it reaches zero.
+const GRAPH_FORMS: &[(&str, usize, usize)] = &[
+    ("graphs.rs", 16, 1),
+    ("lifting.rs", 53, 50),
+    ("references.rs", 9, 9),
+    ("mapping.rs", 4, 4),
+    ("reduction.rs", 4, 4),
+    ("lists.rs", 20, 20),
+    ("structs.rs", 24, 24),
+    ("nullables.rs", 8, 8),
+];
+
+fn reads(stream: TokenStream) -> usize {
+    let tokens: Vec<_> = stream.into_iter().collect();
+    let nested: usize = tokens
+        .iter()
+        .map(|tree| match tree {
+            TokenTree::Group(group) => reads(group.stream()),
+            _ => 0,
+        })
+        .sum();
+    nested
+        + tokens
+            .windows(3)
+            .filter(|path| {
+                matches!(path,
+                    [TokenTree::Ident(name), TokenTree::Punct(first), TokenTree::Punct(second)]
+                        if (name == "ExprKind" || name == "Callee")
+                            && first.as_char() == ':' && first.spacing() == Spacing::Joint
+                            && second.as_char() == ':'
+                )
+            })
+            .count()
+}
+
+#[test]
+fn graph_form_reads_match_the_table() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/emit");
+    for &(file, baseline, expected) in GRAPH_FORMS {
+        let source = std::fs::read_to_string(root.join(file)).unwrap();
+        assert_eq!(
+            reads(source.parse().unwrap()),
+            expected,
+            "{file} (started at {baseline})"
+        );
+    }
+}
+
+#[test]
+fn paths_in_groups_count_but_prose_and_single_colons_do_not() {
+    let source = r#"
+        // Callee::Function
+        fn test(x: ExprKind) {
+            matches!(x, ExprKind /* gap */ ::Call { callee: Callee::Anonymous(_), .. });
+            let message = "ExprKind::Local";
+        }
+    "#;
+    assert_eq!(reads(source.parse().unwrap()), 2);
+}

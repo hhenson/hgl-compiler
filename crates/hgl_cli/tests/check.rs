@@ -89,6 +89,7 @@ fn a_program_is_found_under_its_roots_and_listed() {
 
 /// UNIT-14: an application is a unit of its own. It is listed under
 /// its own word, and counted apart from the modules.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_application_is_listed_and_counted_as_one() {
     let root = scratch("application");
@@ -120,6 +121,7 @@ fn an_application_is_listed_and_counted_as_one() {
 
 /// A rejected program exits with status 1 and reports each error, from
 /// every stage, with the place it points at and the related one.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_rejected_program_reports_each_error_and_exits_one() {
     let root = scratch("rejected");
@@ -163,6 +165,7 @@ fn a_rejected_program_reports_each_error_and_exits_one() {
 /// ERR-1: "A warning does not reject valid source." A program with a
 /// warning and no error exits with status 0; the warning is printed by
 /// its code, which has no category, and counted after the errors.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_warning_is_reported_and_does_not_reject() {
     let root = scratch("warned");
@@ -195,6 +198,7 @@ fn a_warning_is_reported_and_does_not_reject() {
 /// a parameter's name spelled wrongly is no name. GEN-4: an `impl` of
 /// an operator nothing declares is `impl.unknown_operator`. The program
 /// is rejected: status 1.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_name_nothing_binds_is_rejected() {
     let root = scratch("unknown");
@@ -232,6 +236,7 @@ fn a_name_nothing_binds_is_rejected() {
 
 /// A root may be a file, and several roots make one program. A file
 /// reached through two roots is read once.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn roots_may_be_files_and_may_overlap() {
     let root = scratch("roots");
@@ -265,6 +270,7 @@ fn roots_may_be_files_and_may_overlap() {
 }
 
 /// A command that cannot run exits with status 2 and says why.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_root_with_no_source_is_an_error() {
     let root = scratch("empty");
@@ -292,6 +298,7 @@ fn a_root_with_no_source_is_an_error() {
 }
 
 /// The compiler's limits apply to every file of the program.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn the_limits_options_apply() {
     let root = scratch("limits");
@@ -329,6 +336,196 @@ fn unrejected() -> Vec<String> {
         .collect()
 }
 
+/// Expected warnings in Core's conformance packs (`#1572`), from the list
+/// shared with `hgl_analyser/tests/analyser/corpus.rs`.
+struct ExpectedWarning {
+    file: String,
+    declaration: String,
+    code: String,
+    count: usize,
+}
+
+fn expected_warnings() -> Vec<ExpectedWarning> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../hgl_analyser/tests/conformance_warnings.toml");
+    let text = fs::read_to_string(path).expect("the list of expected conformance warnings");
+    text.lines()
+        .filter_map(|line| {
+            let entry = line.trim().strip_prefix('"')?.strip_suffix("\",")?;
+            let mut parts = entry.split('|').map(str::trim);
+            let file = parts.next()?.to_string();
+            let declaration = parts.next()?.to_string();
+            let code = parts.next()?.to_string();
+            let count = parts.next()?.parse().expect("warning count");
+            assert!(parts.next().is_none(), "unexpected extra field in {entry}");
+            Some(ExpectedWarning {
+                file,
+                declaration,
+                code,
+                count,
+            })
+        })
+        .collect()
+}
+
+/// Splits `text` into lines at LF, CRLF, or lone CR (LEX-15).
+fn split_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            lines.push(&text[start..i]);
+            i += if bytes.get(i + 1) == Some(&b'\n') {
+                2
+            } else {
+                1
+            };
+            start = i;
+        } else if bytes[i] == b'\n' {
+            lines.push(&text[start..i]);
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < text.len() || lines.is_empty() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+/// Every 1-based line range of declarations or tests named `name` in `text`.
+fn declaration_ranges(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
+    let lines = split_lines(text);
+    let starts = |line: &str| {
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        [
+            "fn ",
+            "const fn ",
+            "impl ",
+            "struct ",
+            "abstract struct ",
+            "enum ",
+            "native ",
+            "operator ",
+            "test ",
+        ]
+        .iter()
+        .any(|word| line.starts_with(word))
+    };
+    let matches_name = |line: &str| {
+        let Some((_, rest)) = line.split_once(&format!(" {name}")) else {
+            return false;
+        };
+        rest.is_empty()
+            || rest.starts_with('(')
+            || rest.starts_with('<')
+            || rest.starts_with('{')
+            || rest.starts_with(':')
+            || rest.starts_with(char::is_whitespace)
+    };
+    let mut ranges = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if starts(lines[index]) && matches_name(lines[index]) {
+            let end = lines[index + 1..]
+                .iter()
+                .position(|line| starts(line) || line.starts_with("/**"))
+                .map_or(lines.len(), |after| index + 1 + after);
+            ranges.push(index + 1..end + 1);
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    assert!(!ranges.is_empty(), "no declaration `{name}`");
+    ranges
+}
+
+/// Parses `(file_name, 1-based line, code)` from `hgl check` stderr warnings
+/// and verifies they match `conformance_warnings.toml` for `files`.
+fn check_pack_warnings(
+    module: &str,
+    directory: &str,
+    files: &[(String, String)],
+    stderr: &str,
+) -> usize {
+    assert!(!stderr.contains("error["), "{module}:\n{stderr}");
+    let mut found: Vec<(String, usize, String)> = Vec::new();
+    let mut pending_code: Option<String> = None;
+    for line in stderr.lines() {
+        if let Some(rest) = line.strip_prefix("warning[") {
+            let code = rest
+                .split_once(']')
+                .unwrap_or_else(|| panic!("{module}: malformed warning line: {line}"))
+                .0
+                .to_string();
+            assert!(
+                pending_code.is_none(),
+                "{module}: missing location for warning\n{stderr}"
+            );
+            pending_code = Some(code);
+        } else if let Some(loc) = line.trim_start().strip_prefix("┌─ ")
+            && let Some(code) = pending_code.take()
+        {
+            let (path, _rest) = loc.rsplit_once(':').unwrap();
+            let (path, line_str) = path.rsplit_once(':').unwrap();
+            let file_name = Path::new(path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let line_num: usize = line_str.parse().unwrap();
+            found.push((file_name, line_num, code));
+        }
+    }
+    assert!(
+        pending_code.is_none(),
+        "{module}: trailing warning without location\n{stderr}"
+    );
+
+    let mut expected_total = 0usize;
+    for entry in expected_warnings() {
+        let Some(relative) = entry.file.strip_prefix(&format!("{directory}/")) else {
+            continue;
+        };
+        if relative.contains('/') {
+            continue;
+        }
+        let Some((_, text)) = files.iter().find(|(name, _)| name == relative) else {
+            // Listed file is not in this pinned pack: skip (#1572).
+            continue;
+        };
+        let ranges = declaration_ranges(text, &entry.declaration);
+        let mut matched = 0usize;
+        found.retain(|(file_name, line_num, code)| {
+            let hits = file_name == relative
+                && code == &entry.code
+                && ranges.iter().any(|range| range.contains(line_num));
+            if hits {
+                matched += 1;
+                false
+            } else {
+                true
+            }
+        });
+        assert_eq!(
+            matched, entry.count,
+            "{module}: expected {} `{}` warning(s) in `{}` of `{}`, found {matched}\n{stderr}",
+            entry.count, entry.code, entry.declaration, entry.file
+        );
+        expected_total += entry.count;
+    }
+    assert!(
+        found.is_empty(),
+        "{module}: unexpected warnings: {found:?}\n{stderr}"
+    );
+    expected_total
+}
+
 /// The modules of core's conformance packs other than the language pack's
 /// rejected root, each with its directory under `tests/conformance/`, one
 /// of its parts and one of its tests.
@@ -360,6 +557,7 @@ const PACK_MODULES: [(&str, &str, &str, &str); 3] = [
 /// their own, which `hgl test` passes, each case rejected as its
 /// annotation says (TST-12, TST-14), but for those listed as not yet
 /// rejected (`unrejected`), each of which fails as no other does.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn each_conformance_pack_is_its_own_module() {
     let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/tests/conformance");
@@ -383,7 +581,7 @@ fn each_conformance_pack_is_its_own_module() {
     assert!(
         stdout.contains(&format!(
             "rejection cases: {} passed, {} failed\n",
-            97 - listed.len(),
+            599 - listed.len(),
             listed.len()
         )),
         "{stdout}"
@@ -395,15 +593,18 @@ fn each_conformance_pack_is_its_own_module() {
             .split('/')
             .fold(core.clone(), |path, step| path.join(step));
         let cases = scratch(&module.replace('.', "_"));
+        let mut copied = Vec::new();
         for entry in fs::read_dir(&source).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|extension| extension == "hgl") {
                 let name = path.file_name().unwrap().to_str().unwrap().to_string();
-                write(&cases, &name, &fs::read_to_string(&path).unwrap());
+                let contents = fs::read_to_string(&path).unwrap();
+                write(&cases, &name, &contents);
+                copied.push((name, contents));
             }
         }
         let output = hgl(&["check", &argument(&cases), "--modules"]);
-        assert_eq!(text(&output.stderr), "", "{module}");
+        let warnings = check_pack_warnings(module, directory, &copied, &text(&output.stderr));
         assert_eq!(output.status.code(), Some(0), "{module}");
         let stdout = text(&output.stdout);
         assert!(
@@ -413,7 +614,12 @@ fn each_conformance_pack_is_its_own_module() {
         assert_eq!(stdout.matches("\nmodule ").count(), 0, "{stdout}");
         assert!(stdout.contains(&format!(" part {part}\n")), "{stdout}");
         assert!(stdout.contains(&format!("\n  test {test}\n")), "{stdout}");
-        assert!(stdout.contains(" in 1 module: no errors\n"), "{stdout}");
+        let summary = match warnings {
+            0 => " in 1 module: no errors\n".to_string(),
+            1 => " in 1 module: no errors, 1 warning\n".to_string(),
+            n => format!(" in 1 module: no errors, {n} warnings\n"),
+        };
+        assert!(stdout.contains(&summary), "{stdout}");
     }
 }
 
@@ -423,6 +629,7 @@ fn each_conformance_pack_is_its_own_module() {
 /// built with to a program whose source roots hold none. It is not
 /// counted or listed: the counts and the listing are of what the roots
 /// hold.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn core_is_supplied_when_the_roots_hold_none() {
     let directory = scratch("core_supplied");
@@ -467,6 +674,7 @@ fn core_is_supplied_when_the_roots_hold_none() {
 /// Core's module, which the compiler supplies, is read under the default
 /// ones: a limit too small for core's files reports nothing of them,
 /// and a program the limit cuts down to no module is still counted.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_limit_is_for_the_programs_source_and_not_for_the_core_supplied() {
     let directory = scratch("core_limits");
@@ -535,6 +743,7 @@ fn json_preserves_diagnostic_identity_and_editor_ranges() {
 }
 
 /// ERR-1: clean and warning-only sources both succeed. I/O failures are distinct.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_clean_warning_and_invocation_failure() {
     use serde_json::{Value, json};
@@ -572,6 +781,7 @@ fn json_clean_warning_and_invocation_failure() {
 /// rejects it (`rolling_window.size_kind`) at that minimum. The pinned
 /// issue's literal and duration controls are window tests in the
 /// analyser.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_rejects_a_runtime_local_as_a_duration_windows_minimum() {
     let root = scratch("json-window-runtime-minimum");
@@ -611,6 +821,7 @@ fn json_rejects_a_runtime_local_as_a_duration_windows_minimum() {
 /// (`rolling_window.size_kind`) at that operand, as the maximum and as
 /// the minimum. The pinned issue's tick-count and duration constant
 /// controls still check cleanly.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_rejects_a_live_str_connection_as_a_window_size() {
     let root = scratch("json-window-live-str");
@@ -675,6 +886,7 @@ fn json_rejects_a_live_str_connection_as_a_window_size() {
 /// order they are written in. The pinned issue's reproducer rejects the
 /// `str` at `"bid"` in both orders, and the matching `str` cases check
 /// cleanly.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_rejects_a_literal_against_a_later_generic_type() {
     let root = scratch("json-literal-later-type");
@@ -738,6 +950,7 @@ fn place(file: &str, start: (u32, u32), end: (u32, u32)) -> serde_json::Value {
 /// exits with status 1. Both of the file's errors are there: the `{`
 /// where a parameter is missing, and what is missing at the end of the
 /// file, which is after its last line break: line 2, character 0.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_reports_a_syntax_error_and_exits_one() {
     let root = scratch("json-syntax");
@@ -758,6 +971,7 @@ fn json_reports_a_syntax_error_and_exits_one() {
 /// LEX-16: "One U+FEFF at the start of a source is ignored." A column
 /// of the first line counts from after it: `1bad` is characters 7 to 11
 /// of line 0, as it is in the file without the mark.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_columns_of_the_first_line_count_after_a_byte_order_mark() {
     let root = scratch("json-bom");
@@ -775,6 +989,7 @@ fn json_columns_of_the_first_line_count_after_a_byte_order_mark() {
 /// followed by a line feed, or a carriage return alone." In a file whose
 /// lines end in a carriage return alone, the second `scale` (UNIT-5) is
 /// on line 2, and the first, the related place, on line 1.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_counts_lines_that_end_in_a_lone_carriage_return() {
     let root = scratch("json-cr");
@@ -794,6 +1009,7 @@ fn json_counts_lines_that_end_in_a_lone_carriage_return() {
 
 /// What is missing at the end of a file with no line break after its
 /// last line is at the end of that line: line 1, character 9.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_places_an_error_at_the_end_of_a_file_with_no_final_newline() {
     let root = scratch("json-eof");
@@ -809,6 +1025,7 @@ fn json_places_an_error_at_the_end_of_a_file_with_no_final_newline() {
 /// LEX-16: "Source that is not well-formed UTF-8 is a source error."
 /// The file is reported once, as `syntax.invalid_encoding`, with a range
 /// of no width at the first byte that is not UTF-8: line 1, character 0.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_reports_a_file_that_is_not_utf8_once() {
     let root = scratch("json-encoding");
@@ -830,6 +1047,7 @@ fn json_reports_a_file_that_is_not_utf8_once() {
 /// function core's module has is rejected, and core's declaration is
 /// the related place. That is in the core the compiler supplies, which
 /// was read from no path: its file is the compiler's display name for it.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_names_a_file_of_the_supplied_core_by_its_display_name() {
     let root = scratch("json-core");
@@ -856,6 +1074,7 @@ fn json_names_a_file_of_the_supplied_core_by_its_display_name() {
 /// program, with one report: the second `scale` is in one root's file
 /// and the first, the related place, in the other's, each named by its
 /// path under the root it was found in.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn json_reports_two_source_roots_together() {
     let root = scratch("json-roots");

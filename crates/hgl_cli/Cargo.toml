@@ -12,6 +12,10 @@ repository.workspace = true
 name = "hgl"
 path = "src/main.rs"
 
+[features]
+# Include the extended test suite in cargo test.
+nightly = []
+
 [dependencies]
 serde_json.workspace = true
 hgl_source.workspace = true

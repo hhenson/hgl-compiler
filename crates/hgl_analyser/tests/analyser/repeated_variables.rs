@@ -91,6 +91,7 @@ fn a_variable_repeated_inside_a_structure_counts() {
 /// the other, in either orientation (Spec #393 controls). Whether a
 /// shared variable should instead tie with such a candidate is not
 /// ruled, and is not checked here.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_concrete_place_still_outranks_a_repeated_variable() {
     let calls = "const fn same() -> str => rel(1, 2)\n";

@@ -575,10 +575,13 @@ pub(crate) fn check(
         program.deferred_list_sizes.extend(deferred_list_sizes);
         program.extend_inferred_key_exprs(inferred_keys);
     }
+    // FMT-3, UNIT-13: plan a module-constant pattern now that the typed
+    // bodies it calls exist, before an operator's planned default is
+    // inherited by its candidates (GEN-6, UNIT-7, #1709).
+    format_calls::retry_module_patterns(program, diagnostics);
     // GEN-3: a `requires` not told where a call passes on a generic
     // parameter of its own is told where each call gives that one.
     operators::inherit_configuration_defaults(program);
-    format_calls::retry_module_patterns(program, diagnostics);
     let (const_demands, runtime_store_keys, generic_store_bodies, changing_store_slots) =
         crate::const_inputs::demands(program);
     program.const_demands = const_demands;
@@ -1181,6 +1184,7 @@ impl<'a> Typer<'a> {
     fn mark(&self) -> Mark {
         Mark {
             results: self.results.mark(),
+            patterns: self.env.program.pattern_mark(),
             flow: self.flow.clone(),
             type_queries: self.type_query_locations.len(),
             immediate_calls: self
@@ -1205,6 +1209,7 @@ impl<'a> Typer<'a> {
     /// one reading's worth of each.
     fn take_back(&mut self, mut mark: Mark, keep_flow: bool) -> bool {
         self.selection.restore_unsettled(mark.selection);
+        self.env.program.restore_patterns(mark.patterns);
         let clean = self.results.take_back(&mark.results);
         self.restore_type_queries(mark.type_queries);
         self.restore_read(&mut mark, keep_flow);
@@ -1355,6 +1360,8 @@ const BOOL: Type = Type::Scalar(Scalar::Bool);
 struct Mark {
     /// The reading's result and diagnostic checkpoint.
     results: ResultsMark,
+    /// Deferred module patterns before the reading (FMT-3).
+    patterns: usize,
     /// The flow state when the reading started.
     flow: Flow,
     /// How many `type(...)` cache insertions have been logged.

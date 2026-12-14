@@ -41,9 +41,15 @@ impl Law {
     }
 }
 
-/// The written form of the node term `term` of `body` was made at.
-fn term_form(body: &OwnerBody, term: TermId) -> WrittenForm {
-    body.origin(body.term_site(term)).form
+/// GEN-18: a law in a requirement has a predicate head.
+fn constraint_call(body: &OwnerBody, term: TermId) -> bool {
+    matches!(
+        body.term(term),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(Predicate::Call)),
+            ..
+        }
+    )
 }
 
 /// True for a path written with a qualifier: `pc::name`.
@@ -73,7 +79,7 @@ pub(crate) fn predicate_term(body: &OwnerBody, term: TermId) -> Option<(Law, Str
         Term::Apply {
             head: Head::Primitive(Primitive::Predicate(Predicate::Call)),
             inputs,
-        } if origin.form == WrittenForm::ConstraintCall => {
+        } => {
             if inputs
                 .iter()
                 .any(|input| input.role == Role::Operand(Operand::Result))
@@ -93,12 +99,12 @@ pub(crate) fn predicate_term(body: &OwnerBody, term: TermId) -> Option<(Law, Str
                 .collect();
             (path, operands)
         }
+        // GEN-18 requires a plain call, even when EXPR-10 left empty
+        // configuration braces without any input edges.
         Term::Apply {
             head: Head::Callable(callee),
             inputs,
         } if origin.form == WrittenForm::Call => {
-            // GEN-18 requires a plain call, even when EXPR-10 left empty
-            // configuration braces without any input edges.
             if origin.has_configuration || body.origin(callee.at).form != WrittenForm::Name {
                 return None;
             }
@@ -129,6 +135,7 @@ pub(crate) fn predicate_term(body: &OwnerBody, term: TermId) -> Option<(Law, Str
     let [operand] = operands.as_slice() else {
         return None;
     };
+    // GEN-18: a law needs a bare parameter name.
     if !matches!(
         body.origin(operand.at).form,
         WrittenForm::Name | WrittenForm::NamedType
@@ -153,7 +160,7 @@ pub(crate) fn requirement(
     at: Use,
 ) -> Option<(Law, String)> {
     let call = own(body, at);
-    if term_form(body, call.term) != WrittenForm::ConstraintCall {
+    if !constraint_call(body, call.term) {
         return None;
     }
     let Term::Apply { inputs, .. } = body.term(call.term) else {
@@ -175,7 +182,7 @@ pub(crate) fn query(
     (owner, body): (OwnerId, &OwnerBody),
     at: Use,
 ) -> Option<(Law, String)> {
-    if term_form(body, own(body, at).term) == WrittenForm::ConstraintCall {
+    if constraint_call(body, own(body, at).term) {
         requirement(module, (owner, body), at)
     } else {
         predicate(body, at)
@@ -190,7 +197,7 @@ fn constraint_calls(body: &OwnerBody) -> Vec<(Use, hgl_source::Span)> {
     };
     written(body, [requires])
         .into_iter()
-        .filter(|call| body.origin(call.site).form == WrittenForm::ConstraintCall)
+        .filter(|call| constraint_call(body, call.term))
         .map(|call| {
             let used = Use {
                 term: call.term,
@@ -371,24 +378,17 @@ pub(crate) fn stated(
 /// or a conjunct states its negation (GEN-15: grouping is transparent).
 fn conjunct(body: &OwnerBody, at: Use, states: &dyn Fn(Use) -> bool) -> Option<bool> {
     let node = own(body, at);
-    let site = body.origin(body.term_site(node.term));
     match body.term(node.term) {
         Term::Apply {
-            head: Head::Primitive(Primitive::Predicate(Predicate::And | Predicate::Or)),
+            head: Head::Primitive(Primitive::Predicate(Predicate::And)),
             inputs,
-        } if site.form == WrittenForm::ConstraintBinary
-            && site.tokens.iter().any(|(_, token)| token.is_and()) =>
-        {
-            inputs
-                .iter()
-                .find_map(|input| conjunct(body, input.value, states))
-        }
+        } => inputs
+            .iter()
+            .find_map(|input| conjunct(body, input.value, states)),
         Term::Apply {
             head: Head::Primitive(Primitive::Predicate(Predicate::Not)),
             inputs,
-        } if site.form == WrittenForm::ConstraintNot => {
-            states(inputs.first()?.value).then_some(false)
-        }
+        } => states(inputs.first()?.value).then_some(false),
         _ => states(node).then_some(true),
     }
 }

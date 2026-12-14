@@ -155,7 +155,7 @@ impl Parser<'_> {
         if typed {
             self.type_();
         }
-        if self.at_assign() && !self.nl() {
+        if self.at_assign_on_line() {
             self.eat_assign();
             self.expression();
         } else if !(variable && typed) {
@@ -175,7 +175,7 @@ impl Parser<'_> {
         if self.eat(Colon) {
             self.type_();
         }
-        if self.at_assign() && !self.nl() {
+        if self.at_assign_on_line() {
             self.eat_assign();
             self.expression();
         } else {

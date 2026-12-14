@@ -959,6 +959,7 @@ fn fixed_store_routes_admit_their_nonreserved_key() {
 
 /// TIME-8, CAP-6 and UNIT-13: two stable reads before a swapping cycle
 /// still supply one fixed key; a helper need not receive a bare local.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn stable_store_entry_expressions_share_their_key() {
     for (declarations, parameter, argument, key) in [
@@ -1020,6 +1021,7 @@ test source {{ eval node({argument}) }}
 
 /// TIME-8: different fields, indexes or expressions remain different ports;
 /// swapping them defers the reserved-key check to the reached operation.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn distinct_store_entry_expressions_keep_operation_checks() {
     for (declarations, parameter, argument, left, right) in [
@@ -1078,6 +1080,7 @@ test source {{ eval node({argument}) }}
 
 /// TIME-8, CAP-6, UNIT-13: a constant, its aliases and its known literal
 /// supply one key, while another incoming string still permits a change.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn named_store_entry_aliases_and_literals_share_their_value() {
     for right in [
@@ -1123,6 +1126,7 @@ test source {{ eval node() }}
 
 /// TIME-8, CAP-6, UNIT-13: entry equality is symmetric and independent of
 /// spelling. Exercise every ordered pair, plus benign and unequal values.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn source_known_store_entries_share_one_symmetric_partition() {
     let spellings = [
@@ -1224,6 +1228,7 @@ fn fixed_store_routes_leave_computed_keys_to_the_build() {
 
 /// TIME-8, CAP-6: an unrelated forwarding graph must not erase a fixed-key
 /// proof. Core's explicitly supplied documentation contains this map form.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn unrelated_forwarding_graph_does_not_hide_fixed_store_routes() {
     let unrelated = r#"

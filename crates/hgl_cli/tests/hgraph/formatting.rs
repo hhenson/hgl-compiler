@@ -1,5 +1,6 @@
 //! Run Core formatting and output through the ordinary C++ SDK driver.
 
+#[cfg(feature = "nightly")]
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
@@ -183,6 +184,7 @@ test selected_operator_patterns {
 "#;
 
 /// FMT-3, #695: the target needs the analyser's checked pattern text.
+#[cfg(feature = "nightly")]
 #[test]
 fn rejects_invalid_module_helper_patterns_before_emission() {
     let root = scratch("unresolved-format-constants");
@@ -214,6 +216,7 @@ fn rejects_invalid_module_helper_patterns_before_emission() {
 
 /// FMT-3 and UNIT-13: the helper extension does not preempt an older
 /// memoized source fold when the typed helper body is already available.
+#[cfg(feature = "nightly")]
 #[test]
 fn module_helper_fallback_preserves_legacy_cross_module_source_folds() {
     let root = scratch("legacy-module-helper-pattern");
@@ -254,6 +257,7 @@ fn module_helper_fallback_preserves_legacy_cross_module_source_folds() {
 
 /// FMT-3, UNIT-13: the older const-input reader's zero-argument
 /// sole-return helpers keep their accepted inputs and branch behavior.
+#[cfg(feature = "nightly")]
 #[test]
 fn module_helper_extension_preserves_legacy_const_input_reads() {
     let root = scratch("legacy-const-input-helper");
@@ -328,6 +332,7 @@ test lifted_pattern { assert eval lifted(value: [1.5]) == ["1.5"] }
 }
 
 /// FN-1 and FMT-3: equivalent option values share a compiled body.
+#[cfg(feature = "nightly")]
 #[test]
 fn format_options_key_instances_by_value() {
     let root = scratch("format-option-instance-keys");
@@ -414,6 +419,7 @@ fn keyed_dictionary_format_patterns_run_on_the_sdk() {
 
 /// FMT-2 and GEN-13: reader traversal limits do not make an unbounded set
 /// of instances. Keys count the decoded text.
+#[cfg(feature = "nightly")]
 #[test]
 fn bounds_const_format_pattern_reads() {
     let root = scratch("const-format-pattern-budget");
@@ -502,6 +508,7 @@ fn bounds_const_format_pattern_reads() {
 
 /// Each declaration doubles its predecessor's text without doubling the
 /// analyser's work. Programs beyond the reader's budget still check cleanly.
+#[cfg(feature = "nightly")]
 #[test]
 fn bounds_doubling_format_patterns() {
     let root = scratch("doubling-format-patterns");
@@ -539,6 +546,7 @@ fn bounds_doubling_format_patterns() {
 }
 
 /// Concatenated literals do not consume the declaration depth budget.
+#[cfg(feature = "nightly")]
 #[test]
 fn reads_long_format_pattern_expressions() {
     let root = scratch("long-format-pattern-expression");
@@ -592,6 +600,7 @@ fn emit_format_program(file: &str, output: &Path) -> std::process::Output {
     )
 }
 
+#[cfg(feature = "nightly")]
 fn assert_target_declines_pattern(file: &str, output: &Path) {
     let checked = hgl_in(&["check", file], &[], &[]);
     assert!(checked.status.success(), "{}", text(&checked.stderr));
@@ -715,7 +724,7 @@ fn value_debug_print_runs_on_the_sdk() {
     assert!(report.status.success(), "{stdout}{}", text(&report.stderr));
     assert_eq!(
         stdout.lines().last(),
-        Some("executable cases: 3 passed, 0 failed, 0 not run"),
+        Some("executable cases: 15 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 
@@ -805,6 +814,7 @@ test generic_second { assert generic_format("[{:.1f}]", 1.5) == "[1.0]|[1.5]" }
 /// instances only where the instance reads it at compile time: one
 /// pattern with one argument shape is one body, and a label read only
 /// at run time keys none.
+#[cfg(feature = "nightly")]
 #[test]
 fn forwarded_const_inputs_key_instances_by_demand() {
     let root = scratch("forwarded-const-input-keys");
@@ -977,6 +987,7 @@ fn engine_time_formatting_follows_the_lifted_nodes_ticks() {
 
 /// FMT-9 admits the graph call; FMT-6's graph-start trigger is left to
 /// the HGL graph candidate (#434), so emission must decline explicitly.
+#[cfg(feature = "nightly")]
 #[test]
 fn engine_time_without_a_temporal_input_declines_without_a_cycle_context() {
     let root = scratch("engine-time-without-cycle");

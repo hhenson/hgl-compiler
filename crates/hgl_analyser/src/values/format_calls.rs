@@ -10,7 +10,7 @@ use hgl_source::Span;
 use super::requirements::Unconverted;
 use super::{Tables, Typer, fit::not_null, tables};
 use crate::body::{
-    Slot, Term, TermKey,
+    Site, Slot, Term, TermKey,
     terms::{CoreName, Head, Operand},
 };
 use crate::declared::names_parameter;
@@ -20,7 +20,17 @@ use crate::formatting::{
 use crate::hir::{
     self, Argument, Body, Callee, Expr, ExprKind, Form, TextCall, Value, ValueCategory,
 };
+use crate::program::{PatternKey, PendingPattern};
 use crate::{ConstantValue, DeclarationKind, Detail, Role, Scalar, Signature, Type, codes, error};
+
+/// CTRL-15, CTRL-16: use the arguments that reached this call in this
+/// pass, in binding order. A different pass may select another branch.
+fn pattern_key(term: TermKey, arguments: &[Argument]) -> PatternKey {
+    (
+        term,
+        arguments.iter().map(|argument| argument.value.at).collect(),
+    )
+}
 
 /// FMT-3 and UNIT-13: retry only native module-constant patterns left
 /// unread while their ordinary helpers' typed bodies were unavailable.
@@ -49,11 +59,12 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
         // `owners` holds the stand-in a body is read under, or, for an
         // application's store, one for each statement (#1469).
         let mut retry = |body: &Body, owners: &[crate::Declaration], signature: &Signature| {
-            let mut ready = std::collections::HashSet::new();
-            let pattern_key = |at: Location| {
+            let mut ready = std::collections::HashMap::new();
+            let key_for = |at: Location, arguments: &[Argument]| {
                 owners
                     .iter()
                     .find_map(|owner| program.term_key_at(owner.typing_owner(), at))
+                    .map(|term| pattern_key(term, arguments))
             };
             super::walk_body_calls(body, &mut |call| {
                 let ExprKind::Call {
@@ -70,11 +81,11 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 };
                 if let Some(pattern) =
                     formatting::argument(renderer.signature, arguments, "fmt_str")
-                    && let Some(key) = pattern_key(pattern.value.at)
-                    && pending.contains_key(&key)
+                    && let Some(key) = key_for(pattern.value.at, arguments)
+                    && let Some(read) = pending.get(&key)
                     && formatting::constant_pattern_in(program, &pattern.value, &[]).is_ok()
                 {
-                    ready.insert(key);
+                    ready.insert(key, read);
                 }
             });
             if ready.is_empty() {
@@ -86,8 +97,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 value: &mut Expr,
                 typer: &mut Typer<'a>,
                 owners: &'a [crate::Declaration],
-                ready: &std::collections::HashSet<TermKey>,
-                pending: &std::collections::HashMap<TermKey, (bool, bool)>,
+                ready: &std::collections::HashMap<PatternKey, &PendingPattern>,
             ) {
                 if let ExprKind::Call {
                     callee,
@@ -98,20 +108,19 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                     && let Some(renderer) = formatting::renderer(typer.env.program, callee)
                     && let Some(pattern) =
                         formatting::argument(renderer.signature, arguments, "fmt_str")
-                    && let Some(key) = owners.iter().find_map(|owner| {
+                    && let Some(term) = owners.iter().find_map(|owner| {
                         typer
                             .env
                             .program
                             .term_key_at(owner.typing_owner(), pattern.value.at)
                     })
-                    && ready.contains(&key)
-                    && let Some(&(graph, value_code)) = pending.get(&key)
+                    && let Some(read) = ready.get(&pattern_key(term, arguments))
                 {
                     // Eval targets and nested value operands may have different
                     // phases from their enclosing declaration (FMT-9, TST-3).
-                    typer.modes.graph = graph;
-                    typer.modes.value_code = value_code;
-                    let id = key.owner();
+                    typer.modes.graph = read.graph;
+                    typer.modes.value_code = read.value_code;
+                    let id = term.owner();
                     let owner = owners
                         .iter()
                         .find(|owner| owner.owner == Some(id))
@@ -120,7 +129,9 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                         declaration: owner,
                         ..super::env::Env::clone(&typer.env)
                     };
-                    typer.with_env(env, |typer| typer.format_arguments(&mut value.kind));
+                    typer.with_env(env, |typer| {
+                        typer.format_arguments(&mut value.kind, &read.sites)
+                    });
                 }
                 let callee = match &mut value.kind {
                     ExprKind::Call { callee, .. } => callee,
@@ -129,12 +140,12 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 };
                 if let Callee::Anonymous(function) = callee {
                     hir::walk_statements_mut(&mut function.body.statements, &mut |value| {
-                        visit(value, typer, owners, ready, pending)
+                        visit(value, typer, owners, ready)
                     });
                 }
             }
             hir::walk_statements_mut(&mut body.statements, &mut |value| {
-                visit(value, &mut typer, owners, &ready, &pending)
+                visit(value, &mut typer, owners, &ready)
             });
             Some(body)
         };
@@ -239,7 +250,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
 
 impl Typer<'_> {
     /// Check the argument slots and each type's specifier (FMT-3).
-    pub(super) fn format_arguments(&mut self, kind: &mut ExprKind) {
+    pub(super) fn format_arguments(&mut self, kind: &mut ExprKind, sites: &[Option<Site>]) {
         let ExprKind::Call {
             callee,
             arguments,
@@ -253,27 +264,33 @@ impl Typer<'_> {
         let Some(renderer) = formatting::renderer(self.env.program, callee) else {
             return;
         };
-        let Some(pattern) = formatting::argument(renderer.signature, arguments, "fmt_str") else {
+        let Some((index, pattern)) =
+            formatting::indexed_argument(renderer.signature, arguments, "fmt_str")
+        else {
             return;
         };
         if pattern.value.ty == Type::Unknown || matches!(pattern.value.kind, ExprKind::Unread) {
             return;
         }
+        let source = self.checked_operand(sites, index, pattern.value.at);
+        let written_pattern = (&pattern.value, source.as_ref());
         let text = match formatting::structural_pattern_in(
             self.env.program,
             &pattern.value,
             self.env.instance(),
         ) {
-            Err(PatternFault::Unread) => self
-                .source_at(pattern.value.at)
-                .ok_or(PatternFault::Unread)
-                .and_then(|source| {
-                    self.fold_source_pattern(
-                        &source,
-                        PATTERN_DECLARATIONS,
-                        &mut PatternMemo::default(),
-                    )
-                }),
+            Err(PatternFault::Unread) => {
+                source
+                    .as_ref()
+                    .ok_or(PatternFault::Unread)
+                    .and_then(|source| {
+                        self.fold_source_pattern(
+                            source,
+                            PATTERN_DECLARATIONS,
+                            &mut PatternMemo::default(),
+                        )
+                    })
+            }
             known => known,
         };
         // Preserve every established source fold and its limits before
@@ -301,11 +318,14 @@ impl Typer<'_> {
                         .program
                         .term_key_at(self.env.read_root().owner, pattern.value.at)
                 {
-                    self.env.program.record_unplanned_module_pattern(
-                        key,
-                        self.modes.graph,
-                        self.modes.value_code,
-                    );
+                    let read = PendingPattern {
+                        graph: self.modes.graph,
+                        value_code: self.modes.value_code,
+                        sites: sites.into(),
+                    };
+                    self.env
+                        .program
+                        .record_patterns([(pattern_key(key, arguments), read)]);
                 }
                 if (self.modes.graph || self.modes.value_code)
                     && !self.is_fixed(&pattern.value, &[])
@@ -322,7 +342,7 @@ impl Typer<'_> {
             }
         };
         let before = self.results.diagnostics.len();
-        let Some(parts) = self.checked_places(&pattern.value, &text) else {
+        let Some(parts) = self.checked_places(written_pattern, &text) else {
             return;
         };
         let clock = renderer.clock_argument(arguments);
@@ -342,7 +362,7 @@ impl Typer<'_> {
             {
                 missing = true;
                 self.format_fault(
-                    &pattern.value,
+                    written_pattern,
                     place.range,
                     codes::FORMAT_ARGUMENT,
                     "an evaluation time is unavailable in value code".to_string(),
@@ -367,7 +387,7 @@ impl Typer<'_> {
                         format!("this place has no argument named `{}`", place.name)
                     };
                     self.format_fault(
-                        &pattern.value,
+                        written_pattern,
                         place.range,
                         codes::FORMAT_ARGUMENT,
                         message,
@@ -390,7 +410,7 @@ impl Typer<'_> {
             if place.marked && payload.is_none() {
                 let at = place.range.start + 1;
                 self.format_fault(
-                    &pattern.value,
+                    written_pattern,
                     at..at + 1,
                     codes::FORMAT_SPECIFIER,
                     "a mark in value code takes a Marked argument".to_string(),
@@ -400,7 +420,7 @@ impl Typer<'_> {
             }
             if !admits_specifier(effective, place.specifier) {
                 self.format_fault(
-                    &pattern.value,
+                    written_pattern,
                     place.specifier_start..place.range.end - 1,
                     codes::FORMAT_SPECIFIER,
                     format!(
@@ -416,8 +436,9 @@ impl Typer<'_> {
                 let at = arguments[index].value.at;
                 let past_requiring = self.solver.past_requiring();
                 let cycles_before = self.solver.cycles();
-                let conversion =
-                    self.with_requirement_root(at, |typer| typer.text_conversion(text_type, at));
+                let conversion = self.with_requirement_root(at, |typer| {
+                    typer.text_conversion(text_type, at, typer.checked_operand(sites, index, at))
+                });
                 // GEN-13: where which conversion applies is not told for a
                 // requirement tested past the bound, the bound is reported,
                 // and not that no candidate exists (#711). One no candidate
@@ -621,8 +642,13 @@ impl Typer<'_> {
 
     /// Record the selected ordinary call, with an input supplied by
     /// the formatter when it uses the call.
-    fn text_conversion(&mut self, ty: &Type, at: Location) -> Result<Expr, Unconverted> {
-        let written = self.source_at(at).ok_or(Unconverted::NoCandidate)?;
+    fn text_conversion(
+        &mut self,
+        ty: &Type,
+        at: Location,
+        written: Option<SourceUse>,
+    ) -> Result<Expr, Unconverted> {
+        let written = written.ok_or(Unconverted::NoCandidate)?;
         let callee = self.text_converter(written, ty)?;
         let (module, declaration) = callee.declaration().ok_or(Unconverted::NoCandidate)?;
         let Detail::Callable(signature) = &self.env.program.modules[module].details[declaration]
@@ -658,7 +684,11 @@ impl Typer<'_> {
         })
     }
 
-    fn checked_places<'s>(&mut self, pattern: &Expr, text: &'s str) -> Option<Vec<Piece<'s>>> {
+    fn checked_places<'s>(
+        &mut self,
+        pattern: (&Expr, Option<&SourceUse>),
+        text: &'s str,
+    ) -> Option<Vec<Piece<'s>>> {
         match formatting::places(text) {
             Ok(parts) => Some(parts),
             Err(brace) => {
@@ -676,14 +706,13 @@ impl Typer<'_> {
 
     fn format_fault(
         &mut self,
-        pattern: &Expr,
+        (pattern, source): (&Expr, Option<&SourceUse>),
         decoded: std::ops::Range<usize>,
         code: &'static str,
         message: String,
         rule: &'static str,
     ) {
-        let at = self
-            .source_at(pattern.at)
+        let at = source
             .filter(|_| matches!(pattern.kind, ExprKind::Literal(Value::Str(_))))
             .and_then(|node| node.ungrouped().tokens().next().cloned())
             .and_then(|token| {
@@ -711,4 +740,64 @@ fn admits_specifier(ty: &Type, specifier: &str) -> bool {
         ) => formatting::chrono_specifier(*scalar, specifier).is_some(),
         _ => specifier.is_empty(),
     }
+}
+
+/// FMT-3, GEN-5: a trial leaves no deferred call behind. Committing a
+/// cached reading must still publish that call for the late helper pass.
+#[test]
+fn pending_pattern_follows_a_rolled_back_and_reused_read() {
+    let mut program = crate::body::tests::analyse_callback(
+        r#"module core
+operator format<...As, ...Ks>(const fmt_str: str, args: ...As, kwargs: ...{Ks}) -> str
+native impl const fn format<...As, ...Ks>(const fmt_str: str, args: ...As, kwargs: ...{Ks}) -> str
+const fn pattern(text: str) -> str => text
+const P: str = pattern("{}")
+const fn show() -> str => format(P, 1)
+"#,
+    );
+    // Recreate the first pass, before the helper's typed body is available.
+    let module = &mut program.modules[0];
+    let index = |name: &str| {
+        module
+            .declarations
+            .iter()
+            .position(|d| d.name == name)
+            .unwrap()
+    };
+    module.bodies[index("pattern")] = None;
+    let show = index("show");
+    let module = &program.modules[0];
+    let declaration = &module.declarations[show];
+    let Detail::Callable(signature) = &module.details[show] else {
+        unreachable!()
+    };
+    let call = declaration
+        .source_root(&program, Slot::Body)
+        .unwrap()
+        .tail()
+        .unwrap();
+    let (written, calls) = tables(module);
+    let selecting = RefCell::new(Vec::new());
+    let mut diagnostics = Diagnostics::new();
+    let mut typer = Typer::new(
+        &program,
+        module,
+        declaration,
+        signature,
+        Tables {
+            annotations: &written,
+            applications: &calls,
+            selecting: &selecting,
+        },
+        &mut diagnostics,
+    );
+    let expected = Type::Scalar(Scalar::Str);
+    let mark = typer.mark();
+    let (_, clean) = typer.trial_expression(&call, &expected).unwrap();
+    assert!(clean);
+    assert_eq!(program.pattern_mark(), 1);
+    assert!(typer.take_back(mark, false));
+    assert_eq!(program.pattern_mark(), 0);
+    typer.committed_expression(&call, &expected);
+    assert_eq!(program.pattern_mark(), 1);
 }

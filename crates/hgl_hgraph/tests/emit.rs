@@ -2593,21 +2593,31 @@ fn a_capture_given_an_f64_configuration_is_written() {
 
 /// ERR-7, SET-1: a capture of the temporal key-set call is written, both
 /// of `keys` itself, a native candidate, and of an HGL graph that returns
-/// it (#897). Each child is a graph `try_except_` evaluates; the SDK test
-/// `capture_keys` runs both.
+/// it (#897). Core's `capture_keys.hgl` holds the behaviour; this keeps the
+/// emitted text (rule 3 of hgl_core#244, comment 39592).
 #[test]
 fn a_capture_of_the_key_set_call_is_written() {
     let emitted = emit_with(
         &[(
             "audit.capture_keys.hgl",
-            include_str!("fixtures/audit.capture_keys.hgl"),
+            r#"module audit.capture_keys
+
+fn direct(rows: dict<str, i64>) -> set<str> {
+    let caught = capture(keys, rows)
+    return caught.value
+}
+
+fn wrapped(rows: dict<str, i64>) -> set<str> => keys(rows)
+
+fn observed(rows: dict<str, i64>) -> set<str> {
+    let caught = capture(wrapped, rows)
+    return caught.value
+}
+"#,
         )],
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
-    for test in &emitted.output.tests {
-        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
-    }
     let unit = &emitted
         .output
         .files
@@ -3036,7 +3046,17 @@ fn growing_list_spellings_share_an_emitted_instance() {
     let emitted = emit_with(
         &[(
             "demo.explicit_unbounded.hgl",
-            include_str!("fixtures/demo.explicit_unbounded.hgl"),
+            r#"module demo.explicit_unbounded
+
+const fn retain_values<V>(value: V) -> V => value
+
+test generic_specializations_use_one_list_type {
+    let plain = retain_values<list<i64>>([1, 2])
+    let explicit = retain_values<list<i64, unbounded>>([3, 4])
+    assert plain == [1, 2]
+    assert explicit == [3, 4]
+}
+"#,
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -3082,10 +3102,12 @@ fn timing_is_written() {
         .find(|file| file.path == "modules/mod-demo-timing.cpp")
         .unwrap()
         .text;
-    // TIME-9: what woke a node is read once, as it is entered: the
-    // scheduler's due wake, or for an alarm that no input ticked.
+    // TIME-9, TIME-11: a due alarm also requires the absence of an input wake.
     assert!(unit.contains("const bool timer_woke_ = scheduler_hgl.is_scheduled_now();"));
-    assert!(unit.contains("const bool timer_woke_ = !(::hglrt::ticked(value_hgl));"));
+    assert!(unit.contains(
+        "const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));"
+    ));
+    assert!(unit.contains("const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;"));
     // SOURCE-1, TIME-8: a source's body is lent each capability it reads
     // for one resumption.
     assert!(unit.contains("::hglrt::Lending<::hglrt::Clock>"));
@@ -4220,7 +4242,37 @@ fn named_test_helpers_have_test_local_cpp_names() {
     let emitted = emit_with(
         &[(
             "core_conformance.named_test_helpers.hgl",
-            include_str!("fixtures/core_conformance.named_test_helpers.hgl"),
+            r#"module core_conformance part named_test_helpers
+
+test first_helpers {
+    const fn adjust(value: i64) -> i64 => value + 1
+    fn adjust(value: i64) -> i64 {
+        when { return value + 2 }
+    }
+    const fn keep<T>(value: T) -> T => value
+
+    assert keep(adjust(1)) == 2
+    assert eval adjust(value: [1, _, 3]) == [3, _, 5]
+}
+
+test second_helpers {
+    const fn adjust(value: i64) -> i64 => value + 10
+    fn adjust(value: i64) -> i64 {
+        when { return value + 20 }
+    }
+    const fn keep<T>(value: T) -> T => value
+
+    assert keep(adjust(1)) == 11
+    assert eval adjust(value: [1, _, 3]) == [21, _, 23]
+}
+
+@timeout(5s)
+integration_test live_helper {
+    const fn adjust(value: i64) -> i64 => value + 100
+
+    assert adjust(1) == 101
+}
+"#,
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -4913,12 +4965,31 @@ fn temporal_structs_not_written_yet_are_reported() {
 
 /// Schema identity includes the applied type and value arguments (TYPE-3), and
 /// the same schema is usable by both sides of a trace (TYPE-9, CEVAL-3, CEVAL-4).
+/// The behaviour is Core's; the source text is cut to the declarations and
+/// uses whose header names this test asserts.
 #[test]
 fn concrete_generic_structs_use_applied_bundle_schemas() {
     let emitted = emit_with(
         &[(
             "demo.generic-struct-traces.hgl",
-            include_str!("fixtures/demo.generic-struct-traces.hgl"),
+            r#"module demo.generic_struct_traces
+
+struct Bucket<const N: i64> { value: i64 }
+
+struct Mixed<T, const N: i64> { value: T }
+
+struct InferredSized<N> { items: list<i64, N> }
+
+struct InferredRow<T, N> { items: list<T, N> }
+
+test applied_bundle_schemas {
+    let bucket: Bucket<1> = Bucket<1>(value: 1)
+    let mixed: Mixed<i64, 1> = Mixed<i64, 1>(value: 2)
+    let sized: InferredSized<2> = InferredSized<2>(items: [3, 4])
+    let row: InferredRow<i64, 2> = InferredRow<i64, 2>(items: [5, 6])
+    assert bucket.value + mixed.value + sized.items[0] + row.items[0] == 11
+}
+"#,
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -5001,6 +5072,26 @@ fn generic_field_defaults_write_both_lambda_types() {
     for ty in ["Int", "Float"] {
         let local = format!("::std::optional<::hgraph::{ty}> item_hgl = ::std::nullopt;");
         assert!(module.text.contains(&local), "Missing lambda local {local}");
+    }
+}
+
+/// UNIT-9, TYPE-5, CTRL-12/15: the default a field takes is the last one
+/// its parents in list order and its own body give, and the layout keeps
+/// the first path's slot. Each case is written and runs.
+#[test]
+fn inherited_defaults_resolve_in_parent_order() {
+    let emitted = emit(&[(
+        "demo.inherited_defaults.hgl",
+        include_str!("fixtures/demo.inherited_defaults.hgl"),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for name in [
+        "a_declaration_without_a_default_removes_none",
+        "a_field_reached_by_two_paths_takes_the_last_parents_default",
+        "a_default_survives_a_defaultless_path",
+        "a_shared_fields_place_is_the_first_paths",
+    ] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
     }
 }
 
@@ -5451,6 +5542,7 @@ fn a_struct_of_another_module_is_named_through_its_types_header() {
 
 /// FN-17: the checker accepts the callable arguments. The target must
 /// finish when specializing a call keeps wrapping its current argument.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn growing_callable_specializations_are_reported_at_the_call() {
     let cases = [
@@ -5513,6 +5605,7 @@ fn emit_on_analysis_stack(source: &str) -> Emitted {
 
 /// FN-17: reusing `apply` across a chain allows 64 requests for deeper
 /// arguments and declines the next. A shorter chain checks key growth.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn callable_growth_limit_counts_requests_on_one_chain() {
     for (wrappers, expected) in [
@@ -5563,6 +5656,7 @@ fn callable_growth_limit_counts_requests_on_one_chain() {
 
 /// FN-17: every occurrence of the same named target costs space in a
 /// copied anonymous callback. One more block crosses the exact size limit.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn callable_size_limit_counts_repeated_targets() {
     for (returned, expected) in [
@@ -5602,6 +5696,7 @@ fn callable_size_limit_counts_repeated_targets() {
 
 /// FN-17: a static argument can be copied only if its insertion into the
 /// called body stays within the structural nesting limit.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
 fn callable_depth_limit_counts_the_specialized_body() {
     for (returned, expected) in [

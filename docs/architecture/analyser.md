@@ -309,7 +309,8 @@ else".
 | Any other statement of the body | `node.statement` | FN-2 |
 | `inject out` in a function that declares no result | `inject.out_without_result` | TIME-7 |
 | `state`, `cache`, `start`, `when` or `stop` in a `const fn` | `node.in_value_function` | FN-1 |
-| `inject` in a `const fn`, or in the contract of a native one | `node.in_value_function` | FN-9, NATIVE-3 |
+| `inject` in a `const fn` | `node.in_value_function` | FN-9 |
+| `inject` in the contract of a native const implementation | `native.const_inject` | NATIVE-3 |
 | `inject`, `state`, `cache` or a hook in an anonymous function written in a node | `node.in_value_function` | FN-9, FN-3 |
 | A temporal input read in a `cache`'s initialiser | `cache.input_read` | TIME-5, TIME-6 |
 | A connection in a graph given to a value candidate's option by a symbol's configuration, `a =={abs: tolerance} b` | `connection.as_constant` | EXPR-14 |

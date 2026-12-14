@@ -1,10 +1,10 @@
-//! Reads the declarations and types of dependent call packs (FN-8, GEN-17).
+//! Reads type expansions and dependent call packs in the analyser (GEN-10, FN-8, GEN-17).
 
 use hgl_diagnostics::{Category, Location};
 
 use super::declarations::cardinality;
 use super::{Holds, Reader, type_input};
-use crate::body::terms::{Input, NameKey, Operand, Role, Term};
+use crate::body::terms::{CoreName, Head, Input, NameKey, Operand, Role, Term, TypeConstructor};
 use crate::body::walk;
 use crate::body::{TokenSite, Use, WrittenForm};
 use crate::constant::{self, Fault};
@@ -13,19 +13,63 @@ use crate::types::{Constant, GenericKind, Parameter, ReflectedPack, Scalar, Type
 use crate::{codes, error};
 
 impl<'a> Reader<'a> {
+    /// GEN-10: only `...Ts` naming a type pack of this declaration can
+    /// use the existing bare-pack reading. Decline other patterns until
+    /// #1349, even when the operand alone would be a valid argument.
+    pub(super) fn check_expansions(&mut self, holder: Use) -> bool {
+        let body = self.body();
+        let Term::Apply { inputs, .. } = body.term(holder.term) else {
+            return true;
+        };
+        let mut accepted = true;
+        for input in inputs.iter().filter(|input| input.role == Role::Generic) {
+            // GEN-10: only an expansion has a generic input site
+            // distinct from the type it wraps.
+            if input.at == input.value.at {
+                continue;
+            }
+            let origin = body.origin(input.at);
+            let ty = input.value;
+            if self.named_type(ty) && self.bare_named_type(ty) && self.pack_binding(ty).is_some() {
+                continue;
+            }
+            accepted = false;
+            // ERR-9: a missing operand or a name the resolver already
+            // rejected has no pattern to diagnose.
+            if !body.origin(ty.at).is_written()
+                || self.diagnostics.as_slice().iter().any(|report| {
+                    report.severity == hgl_diagnostics::Severity::Error
+                        && report.primary.file == self.file
+                        && (origin.span.start..origin.span.end).contains(&report.primary.span.start)
+                })
+            {
+                continue;
+            }
+            self.diagnostics.emit(crate::local_error(
+                Category::Type,
+                codes::local::PACK_PATTERN,
+                self.at(origin.span),
+                "this compiler can expand only the name of a declared type pack".to_string(),
+                "GEN-10",
+            ));
+        }
+        if !accepted && self.in_signature {
+            // GEN-13: an unread argument cannot settle a parameter's kind.
+            let names: Vec<_> = self.named_generics(holder).collect();
+            for at in names {
+                self.note_open(at);
+            }
+        }
+        accepted
+    }
+
     /// GEN-17: the named pack in a function type names a generic type
     /// pack. `input` is the function type's input that writes it, and
     /// `pack` its pack type.
     pub(super) fn reflected_pack(&mut self, input: &Input, pack: Use) -> Option<ReflectedPack> {
         let body = self.body();
         let written = type_input(body, pack)?;
-        // A bare name: no qualification and no generic arguments.
-        let bare = match body.term(walk::own(body, written).term) {
-            Term::Ref(NameKey::Lexical(path)) => !path.iter().any(TokenSite::is_qualifier),
-            _ => false,
-        };
-        if self.form(written) == WrittenForm::NamedType
-            && bare
+        if self.bare_named_type(written)
             && let Some(name) = self.name_of(written)
             && let Some(at) = self.pack_binding(written)
         {
@@ -45,7 +89,7 @@ impl<'a> Reader<'a> {
         None
     }
 
-    /// The cardinality written after a function type's pack input,
+    /// GEN-10: the cardinality written after a function type's pack input,
     /// `...{Fields}{1:*}`: a child its input's grammar keeps after the
     /// pack, which the builder holds under the input's recovered gap.
     fn input_cardinality(&self, input: &Input) -> Option<crate::body::OriginId> {
@@ -53,6 +97,7 @@ impl<'a> Reader<'a> {
         let Term::Gap { surviving } = body.term(input.value.term) else {
             return None;
         };
+        // GEN-10: select the written bounds after the pack.
         surviving
             .iter()
             .skip(1)
@@ -149,14 +194,14 @@ impl<'a> Reader<'a> {
                 .map(|input| input.value)
         };
         let (base, key) = (operand(Operand::Base)?, operand(Operand::Key)?);
-        if self.form(used) == WrittenForm::PackMemberType {
+        if super::constructor_of(body, used) == Some(TypeConstructor::PackMember) {
             let name = |part: Use| match body.term(part.term) {
                 Term::Ref(NameKey::Lexical(path)) => path.first().map(|_| part),
                 _ => None,
             };
             return Some((name(base)?, name(key)?));
         }
-        // A lone name: no child of its own, a qualified name included.
+        // GEN-17: a lone name has no child of its own, a qualified name included.
         let bare_name = |operand: Use| {
             let bare = body.origin(operand.at).form == WrittenForm::Name
                 && match body.term(operand.term) {
@@ -171,7 +216,16 @@ impl<'a> Reader<'a> {
     /// The parser keeps the ordinary index tree for an ambiguous
     /// operand. It denotes a type here when its base names a type pack.
     pub(super) fn indexed_pack(&self, used: Use) -> bool {
-        self.form(used) == WrittenForm::Index
+        let body = self.body();
+        let direct = walk::own(body, used);
+        body.term_site(direct.term) == direct.at
+            && matches!(
+                body.term(direct.term),
+                Term::Apply {
+                    head: Head::Identity(CoreName::GetItem),
+                    ..
+                }
+            )
             && self
                 .pack_member_names(used)
                 .is_some_and(|(pack, _)| self.pack_binding(pack).is_some())
@@ -180,7 +234,7 @@ impl<'a> Reader<'a> {
     /// GEN-17: a key by itself in a constraint is a value, as in
     /// `key in arg_keys(As)`. The parser reads such a bare name as a type.
     pub(super) fn constraint_pack_key(&self, used: Use) -> bool {
-        self.form(used) == WrittenForm::NamedType
+        self.named_type(used)
             && self.bare_named_type(used)
             && matches!(self.holds(used), Holds::Relation | Holds::Set)
             && matches!(

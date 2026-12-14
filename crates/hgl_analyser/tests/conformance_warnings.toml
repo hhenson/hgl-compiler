@@ -1,0 +1,24 @@
+# Expected warnings in Core's conformance packs (#1572).
+# Each entry is `file | declaration | code | count`, naming the declaration or
+# test (not line numbers) that emits the warning in `spec/hgl_core/tests/conformance/`.
+#
+# When hgl_spec#369 gives source a way to state a warning, delete this list and
+# let the cases carry their warning annotations.
+
+warnings = [
+    "language/accepted/collection_literal_readings.hgl | contextual_collections | operator.sequence_reading | 5",
+    "language/accepted/collection_literal_readings.hgl | nested_collection_readings | operator.sequence_reading | 2",
+    "language/accepted/collection_literal_readings.hgl | tagged_collection_readings | operator.sequence_reading | 2",
+    "language/accepted/collection_literal_readings.hgl | shared_brackets_in_explicit_collections | operator.sequence_reading | 7",
+    "language/accepted/collection_literal_readings.hgl | generated_collection_readings | operator.sequence_reading | 1",
+    "language/accepted/collection_literal_readings.hgl | collection_reading_and_literal_precision | operator.sequence_reading | 2",
+    "language/accepted/selection_sequence_readings.hgl | a_list_reading_outranks_a_set_reading | operator.sequence_reading | 1",
+    "language/accepted/selection_sequence_readings.hgl | the_combination_that_reads_every_literal_as_a_list_outranks_the_crossed_ones | operator.sequence_reading | 2",
+    "language/accepted/selection_sequence_readings.hgl | a_list_reading_selects_the_candidate_that_takes_the_integer_as_an_f64 | operator.sequence_reading | 1",
+    "language/rejected/lamps.hgl | lamp | operator.candidates_tie | 2",
+    "language/rejected/selection_crossed.hgl | r6_amb | operator.candidates_tie | 2",
+    "runtime/graph_list_literals.hgl | inline_sum | operator.sequence_reading | 1",
+    # Waits on #1583 (TIME-3): scheduler used in an input-triggered handler.
+    "runtime/scheduled_wakes.hgl | moved_in_eval | node.no_activation | 1",
+    "runtime/scheduled_wakes.hgl | cancelled_in_eval | node.no_activation | 1",
+]

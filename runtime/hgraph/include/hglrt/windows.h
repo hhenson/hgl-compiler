@@ -8,9 +8,10 @@
 // in a cycle of its own, a value arriving then or not, where the window
 // ticks (hgraph's runtime wakes the window's owner's output for each exit);
 // `valid` holds once it has held a value, emptied by exits too; `all_valid`
-// holds at its minimum; its delta is the value that arrived, and none in a
-// cycle in which a value only left; it keeps the value that left in the
-// cycle, `removed_value`; and `last_modified` at an exit is the exit's time.
+// holds at its minimum; its delta is the value that arrived, except at
+// branch entry (CTRL-2), and none when a value only left. It keeps the
+// value that left in the cycle, `removed_value`. At an exit,
+// `last_modified` is the exit's time.
 //
 // One read differs, and is guarded here: TYPE-11 has "A read of [a window's
 // value] before the window is `all_valid` fails with `value.unset_read`, or
@@ -56,12 +57,19 @@ struct window_read {
         return viewed(window).delta_value().template checked_as<V>();
     }
 
-    /// END-9: "In a cycle in which a value only leaves a window of a
-    /// duration, the window ticks and has no delta": hgraph's delta of a
-    /// window holds nothing there.
+    /// CTRL-2, TYPE-11: the input link records a sampled rebind even if
+    /// the producer published at the same time. Its arrival is part of
+    /// the sampled value only. Output views have no input link.
     template <class E>
     static bool has_delta(const E& window) {
-        return viewed(window).delta_value().has_value();
+        const auto& view = viewed(window);
+        if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
+            if (view.base().delta_is_sampled_rebind()) {
+                return false;
+            }
+        }
+        // END-9: on an expiry alone hgraph supplies no arrival.
+        return view.delta_value().has_value();
     }
 
     /// END-9: "`all_valid(x)` where it holds at least its minimum: of a

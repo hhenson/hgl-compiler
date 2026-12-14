@@ -728,12 +728,8 @@ impl<'a> Typer<'a> {
                 else {
                     continue;
                 };
-                let source = if let Some(node) = explicit
-                    .specified
-                    .and_then(|arguments| arguments.arguments.get(index))
-                    .and_then(|(at, _)| self.source_at(*at))
-                {
-                    CallbackOptionSource::Written(node)
+                let source = if let Some(node) = explicit.sources.get(index).copied().flatten() {
+                    CallbackOptionSource::Written(node.retain())
                 } else if explicit.defaulted.contains(&index)
                     && let Some(node) = generic_default(self.env.program, declared, parameter)
                 {
@@ -858,7 +854,7 @@ impl<'a> Typer<'a> {
         }
         let among = self.result_among(operator, public, &map, &own);
         Some(OperatorReference {
-            specified: bindings.specified,
+            sources: bindings.explicit.sources.clone(),
             signature,
             generics,
             defaulted,
@@ -874,7 +870,12 @@ impl<'a> Typer<'a> {
         signature: &Signature,
     ) -> Option<ReferenceBindings<'a>> {
         let written = self.call_arguments_at(node.owner, node.used);
-        let explicit = self.explicit_generics(name, signature, written)?;
+        // FN-17, ERR-9: a rejected specialization has no arguments
+        // to bind. Do not retry it as a bare function reference.
+        if node.reference() && written.is_none() {
+            return None;
+        }
+        let explicit = self.explicit_generics(name, signature, node, written)?;
         (!explicit.faulty).then_some(ReferenceBindings {
             specified: written,
             explicit,
@@ -912,7 +913,11 @@ impl<'a> Typer<'a> {
         // GEN-13: fit dependent public options once their type arguments
         // are resolved. An option the read pass already rejected needs
         // no further diagnostic (ERR-9).
-        let public_options = self.dependent_written_values(bindings.specified, signature);
+        let public_options = self.dependent_written_values(
+            bindings.specified,
+            signature,
+            &bindings.explicit.sources,
+        );
         let reported = self.results.diagnostics.len();
         self.generic_values(
             name,
@@ -1063,7 +1068,8 @@ impl<'a> Typer<'a> {
         ));
     }
 
-    /// FN-17's proposed template rule does not admit marked fixed inputs.
+    /// FN-17 and FN-21: a parameter written by a function type is plain and
+    /// does not admit `var`, `const`, or `ref` arguments.
     fn marked_function(&mut self, node: &SourceUse, signature: &Signature) {
         self.results.diagnostics.emit(error(
             Category::Type,
@@ -1570,6 +1576,12 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let assigned = self.assign(name, list, &slots, Takes::Parameters, &[]);
+        let mut checked =
+            target
+                .declaration()
+                .map_or_else(Default::default, |(module, declaration)| {
+                    super::call_checks::CheckedArguments::new(self.env.program, module, declaration)
+                });
         let arguments = assigned
             .into_iter()
             .map(|argument| {
@@ -1614,6 +1626,7 @@ impl<'a> Typer<'a> {
                     ),
                 };
                 value.pack = argument.pack.map(|(_, key)| key);
+                checked.push(Some(&argument.value));
                 value
             })
             .collect();
@@ -1626,7 +1639,7 @@ impl<'a> Typer<'a> {
             braced: Vec::new(),
             lifted: false,
         };
-        self.finished_call(&mut kind, false);
+        self.finished_call(&mut kind, false, checked);
         (kind, result)
     }
 
@@ -1658,7 +1671,7 @@ impl<'a> Typer<'a> {
 
 /// The public operator signature and its resolved generic arguments (FN-17).
 struct OperatorReference<'a> {
-    specified: Option<&'a CallArguments>,
+    sources: Vec<Option<super::Written<'a>>>,
     signature: FunctionType,
     generics: Vec<Argument>,
     defaulted: Vec<usize>,
@@ -1668,7 +1681,7 @@ struct OperatorReference<'a> {
 /// The source and raw arguments shared across trials of a reference.
 struct ReferenceBindings<'a> {
     specified: Option<&'a CallArguments>,
-    explicit: ExplicitGenerics,
+    explicit: ExplicitGenerics<'a>,
 }
 
 /// Generic arguments from a function reference before candidate selection (FN-17).
@@ -1687,6 +1700,9 @@ pub(super) struct CallbackInputs<'a> {
     pub(super) excluded: &'a [&'a str],
     /// Positive memberships or equalities that constrain supplied argument types.
     pub(super) evidence: Option<&'a CallbackEvidence>,
+    /// GEN-5m: an enclosing candidate trial keeps the selected input
+    /// types before callback selection can widen them.
+    pub(super) inferred: Option<&'a std::cell::Cell<Vec<Option<Type>>>>,
     /// Known parts of the callback result required by other static arguments.
     pub(super) result_shapes: &'a [Type],
     /// Other static arguments already known to the receiver (GEN-18).
@@ -2144,6 +2160,10 @@ fn reflected_arguments<'a>(
             )
         },
     )?;
+    if let Some(inferred) = inputs.inferred {
+        // Keep the written order, including gaps where a reading binds nothing.
+        inferred.set(readings.iter().map(|reading| reading.ty.clone()).collect());
+    }
     let (given, projected) = reflected_operands(
         public,
         template,

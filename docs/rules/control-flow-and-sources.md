@@ -24,8 +24,10 @@ transpiler: partial
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
 - Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
-- Left: The proposed mapping-child lifetime is tracked in #370. A window
-  that receives an arrival in the branch's start cycle is tracked in #1307.
+- At branch entry a valid window counts as modified and has no delta,
+  even with a simultaneous arrival. The value includes that arrival,
+  and a later arrival supplies a delta again (TYPE-11, ERR-14).
+- Left: The proposed mapping-child lifetime is tracked in #370.
 
 ## CTRL-3
 
@@ -296,6 +298,16 @@ transpiler: partial
 - C++ emits the entries supplied by the selected branches of a computed pack.
 - C++ emits the selected branch of a resolved pack-key condition in a graph, node or value function.
 - C++ emits selected constant branches of each pass over an ordinary struct.
+
+## CTRL-17
+
+analyser: planned
+
+- `for` evaluates its iterable once before the first pass and iterates over the value it gave (#1453).
+
+transpiler: planned
+
+- Evaluates the iterable once before the first pass so mutations to the source place during the loop do not affect its iterations.
 
 ## SOURCE-1
 

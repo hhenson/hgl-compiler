@@ -57,6 +57,7 @@ analyser: done
 analyser: done
 
 - Generic value, parameter and field defaults resolve in the enclosing scope. A reference to a formal parameter of the callable or an instance field of the struct, written by it or inherited from a parent, reports `default.formal_argument` before outer lookup. Its own block bindings stay in scope during specialization.
+- A default after a type closed by a glued `>=` (LEX-17 recovery) keeps its boundary: it resolves, orders (UNIT-8) and counts as a default as after `> =`.
 - An imported default retains its defining module's private bindings, even where the caller binds the same name.
 - A plain GEN-18 law-predicate default may name its sole operand, a formal function parameter, to read its declared metadata. Calls with braced configuration use the ordinary default scope.
 
@@ -89,11 +90,12 @@ transpiler: partial
 
 ## UNIT-9
 
-analyser: planned
+analyser: done
 
-- Inherited defaults compared; a conflict needs an override
-- Compared by bound expression and canonical type, a literal by its value however it is written (UNIT-13): `= 1` and `= 1.0` of an `f64` field are one default
-- Not built: two parents' defaults of one field are not compared, so a struct that has the field from both is accepted whatever they are, `= 1` beside `= 1.0` as one default and `= 1` beside `= 2` too
+- Inherited defaults are not compared (owner ruling q-cedb9211, whose text hgl_spec#496 pins). The declarations must agree on the field's name and type, which TYPE-4 checks as `field.conflict`; differing defaults are accepted.
+- The default a construction that omits the field takes is the last one given, reading the struct's parents in the order of its list and then its own body. A parent gives the default it itself constructs with, with the arguments the struct gives it (GEN-2); the struct's own `x: T = v` or `x = v` gives one.
+- A parent with no default for the field, and a declaration that writes none, give none and remove none (TYPE-5). A field reached by two paths is one field, keeps the first path's slot for layout and checks (CTRL-12/15, TYPE-4), and takes the later parent's default.
+- Tested in `crates/hgl_analyser/tests/analyser/declared.rs`, both parent orders among them, including the applied value of a generic parent's default. The cases run on hgraph in `crates/hgl_hgraph/tests/fixtures/demo.inherited_defaults.hgl`.
 
 ## UNIT-10
 
@@ -103,7 +105,7 @@ analyser: partial
 - Clock properties resolve on the capability. Unbound `types` in an `each` or `any` view call and unbound `schemas` in a runtime call are checked as language forms (GEN-10). Bare uses of either name require a binding.
 - A bare `arg_keys` call in a statement loop domain uses ordinary lookup, including through parentheses around the domain. An import alias reports `alias.unqualified` (UNIT-2). An absent name selects the pack-key form (CTRL-12, GEN-17).
 - An unqualified `scheduled()` keeps its wake selector meaning (TIME-9).
-- A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed.
+- A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed (`UNIT-15`).
 
 ## UNIT-11
 

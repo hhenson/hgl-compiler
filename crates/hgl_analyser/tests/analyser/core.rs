@@ -422,6 +422,7 @@ fn cyclic_const_input_keeps_its_constant_cycle_diagnostic() {
 }
 
 /// GEN-13: a growing const input must stop making new instances.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn demanded_const_input_growth_reports_the_instance_limit() {
     let checked = with_core(concat!(
@@ -437,6 +438,7 @@ fn demanded_const_input_growth_reports_the_instance_limit() {
 }
 
 /// GEN-13: each instance reaches the next demanded pattern through a relay.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn demanded_const_input_growth_through_a_generic_relay() {
     let checked = with_core(concat!(
@@ -453,6 +455,7 @@ fn demanded_const_input_growth_through_a_generic_relay() {
 }
 
 /// GEN-13: following a possible const demand shares the instance walk's bounds.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn demanded_const_input_growth_bounds_conditional_selection() {
     for next in ["[w]", "(w, w)"] {
@@ -726,6 +729,7 @@ fn formatting_checks_each_forwarded_pattern_instance_on_its_own() {
 /// instances without end, whether it is appended to, doubled, or grown
 /// through a generic caller of the forwarding body. Each walk ends at the
 /// bound, reported once at the call that makes the first of them.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn forwarded_const_pattern_growth_reports_the_instance_limit() {
     for (body, call) in [
@@ -774,6 +778,7 @@ fn forwarded_const_pattern_growth_reports_the_instance_limit() {
 /// call: an entry and a const pattern, a literal pattern, `debug_print`'s
 /// own (a forwarding body, a generic relay of it, and a first entry), a
 /// named entry, a node's hook, and a mutual recursion that ends.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn forwarded_entries_given_to_a_generic_relay_check_where_declared() {
     let show = "const fn show<...As>(const p: str, args: ...As) -> str => format(p, ...args)\n";
@@ -946,6 +951,33 @@ fn formatting_checks_conversions_of_values_and_nullable_payloads() {
     );
 }
 
+/// FMT-5, TYPE-10: the formatter uses the ordinary unsized list converter
+/// for a fixed list, including a member of another list or a nullable payload.
+#[test]
+fn formatting_fixed_lists_uses_the_unsized_converter() {
+    let mut files = hgl_analyser::CORE_FILES.to_vec();
+    files.push((
+        "m.hgl",
+        r#"module m
+const fn converted(value: list<i64, 2>) -> str => convert<str>(value)
+const fn direct(value: list<i64, 2>) -> str => format("{}", value)
+const fn nested(value: list<list<i64, 2>>) -> str => format("{}", value)
+const fn nullable(value: list<i64, 2>?) -> str => format("{}", value)
+"#,
+    ));
+    // The pinned Core still has a sized overload that can mask the recheck.
+    let sized = "impl const fn convert<T, N>(value: list<T, N>) -> str";
+    let checked = common::check_with(&files, |name, text| {
+        if name == "<core>/core/collection_text.hgl" && text.contains(sized) {
+            vec![common::span_of(text, sized, "\n}")]
+        } else {
+            Vec::new()
+        }
+    });
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// UNIT-13, FMT-4: a pattern returned by a value function is checked
 /// when the module constant supplies it to a formatting call.
 #[test]
@@ -971,6 +1003,7 @@ fn formatting_checks_a_pattern_returned_to_a_module_constant() {
 
 /// FMT-3/4 and UNIT-13: ordinary module helpers keep lexical frames and
 /// actual inputs distinct, including when the pattern is forwarded.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn formatting_checks_module_helper_arguments_and_immutable_locals() {
     for helper in [
@@ -1000,6 +1033,7 @@ fn formatting_checks_module_helper_arguments_and_immutable_locals() {
 
 /// FMT-3/4/9: late module patterns use the original source phase and
 /// diagnostics, rather than treating an entire test as graph code.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn formatting_checks_late_module_patterns_in_their_original_context() {
     for (pattern, operand, code, rule) in [
@@ -1036,6 +1070,7 @@ fn formatting_checks_late_module_patterns_in_their_original_context() {
 
 /// UNIT-13 and ERR-9: written dead branches still take part in cycles.
 /// An unrelated failed constant must not hide an independent FMT-4 error.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn formatting_module_helpers_preserve_constant_dependency_failures() {
     for (helper, unrelated, expected) in [
@@ -1075,6 +1110,7 @@ fn formatting_module_helpers_preserve_constant_dependency_failures() {
 
 /// FMT-3 remains partial: opaque, effectful and recursive helper bodies
 /// are not evaluated by the bounded module-pattern reader.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn formatting_leaves_unsupported_module_helpers_unread() {
     for helper in [
@@ -1122,6 +1158,7 @@ fn formatting_helper_fallback_preserves_non_helper_source_failures() {
 
 /// UNIT-13, FN-1: evidence for one helper constant cannot validate a
 /// different written root, including in a non-selected conditional arm.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn formatting_helper_fallback_proves_every_written_module_root() {
     for cyclic in [false, true] {
@@ -1731,5 +1768,108 @@ fn configured_addition_keeps_option_text_out_of_the_pattern() {
         "const P: str = pattern()\n",
         "const fn display() -> str => format(P, 1)\n",
     ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// CTRL-16, FMT-5: the converter takes the list from the branch selected
+/// in this field pass, even through grouping around the argument.
+#[test]
+fn formatting_uses_the_selected_branch_of_a_grouped_argument() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+struct Pair {
+    a: i64 = 0
+    b: i64 = 1
+}
+fn render(input: i64) -> i64 {
+    when valid(input) {
+        let fields = Pair()
+        for name in fields {
+            let text = format("{}", ((if name == "a" { [1] } else { [2] })))
+        }
+        return input
+    }
+}
+"#,
+    )]);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// CTRL-15, CTRL-16, FMT-3 and FMT-5: retrying a helper's pattern
+/// uses the argument selected in each field pass for the conversion.
+#[test]
+fn formatting_retries_the_argument_of_each_field_pass() {
+    // The zero-argument helper folds immediately. Passing the pattern
+    // through a parameter makes the check wait for its typed body.
+    for helper in [
+        "const fn pattern() -> str => \"{}\"\nconst P: str = pattern()\n",
+        "const fn pattern(text: str) -> str => text\nconst P: str = pattern(\"{}\")\n",
+    ] {
+        let checked = with_core(
+            &[
+                helper,
+                r#"struct Pair {
+    a: i64 = 0
+    b: i64 = 1
+}
+fn render(input: i64) -> i64 {
+    when valid(input) {
+        let fields = Pair()
+        for name in fields {
+            let text = format(P, if name == "a" { [1] } else { [2] })
+        }
+        return input
+    }
+}
+"#,
+            ]
+            .concat(),
+        );
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        let mut converted = Vec::new();
+        let body = common::body(&checked, "render");
+        hgl_analyser::hir::walk_statements(&body.statements, &mut |expr| {
+            if let ExprKind::Call {
+                arguments,
+                text: Some(plan),
+                ..
+            } = &expr.kind
+            {
+                let conversion = plan.conversions[1].as_ref().expect("list conversion");
+                assert_eq!(conversion.at, arguments[1].value.at);
+                converted.push(conversion.at);
+            }
+        });
+        assert_eq!(converted.len(), 2);
+        assert_ne!(converted[0], converted[1]);
+    }
+}
+
+/// GEN-14, FMT-5: the comparison reading reuses the list literal under
+/// a new argument wrapper. Its conversion belongs to that reading.
+#[test]
+fn formatting_keeps_the_argument_exposed_by_a_comparison() {
+    let checked = with_core(
+        r#"const fn show(a: i64, b: i64, c: i64, d: i64) -> str => format("{} {} {}", a<b, [1], c>(d))"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-19, FN-1: a reread for the format pattern substitutes the
+/// struct, but the grouped base is still the enclosing const input.
+#[test]
+fn getattr_keeps_the_const_binding_of_a_grouped_base() {
+    let checked = with_core(
+        r#"struct Config { pattern: str }
+const fn take(const text: str) -> str => text
+const fn show(const cfg: Config) -> str {
+    let tag = take(getattr_((cfg), "pattern"))
+    return format(cfg.pattern, 1)
+}
+const CONFIG: Config = Config(pattern: "{}")
+const fn run_it() -> str => show(CONFIG)
+"#,
+    );
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }

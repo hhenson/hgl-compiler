@@ -76,6 +76,7 @@ fn standalone_instantiation_evaluates_the_deferred_constant() {
 
 /// FN-19: a computed entry has the pass's type. A written argument
 /// still takes its place's type (EXPR-5, TYPE-7, TYPE-14).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn computed_pack_entries_have_no_callee_type_context() {
     let definitions = r#"
@@ -126,6 +127,7 @@ fn duplicated_pack_pass_names_report_only_the_duplicate() {
 
 /// GEN-7, FN-15: each route to the same instance checks its candidate's
 /// `var` argument even when every candidate gives the same result type.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn selected_arguments_are_checked_through_functions_and_forwarded_packs() {
     let definitions = concat!(
@@ -180,6 +182,7 @@ fn selected_arguments_are_checked_through_functions_and_forwarded_packs() {
 
 /// FN-19, CTRL-16 and GEN-7: the selected pass has ordinary argument
 /// checking. An unselected branch is never checked.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn computed_pack_passes_check_selected_calls_at_the_making_call() {
     for (entry, codes) in [
@@ -336,6 +339,7 @@ fn a_rejected_instance_reports_each_making_call() {
 
 /// GEN-7, FN-1 and FN-3: the selected candidate can require a constant
 /// in value code or a fixed value in composition.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn selected_constants_are_checked_through_functions_and_forwarded_packs() {
     let candidates = concat!(
@@ -378,6 +382,7 @@ fn selected_constants_are_checked_through_functions_and_forwarded_packs() {
 
 /// GEN-7 and EXPR-14: a configuration can lose its fixed value when its
 /// deferred call selects a temporal candidate.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn selected_settings_are_checked_through_functions_and_forwarded_packs() {
     let definitions = concat!(
@@ -729,6 +734,7 @@ const PROVISIONAL_RESULTS: &str = concat!(
 
 /// GEN-7: a provisional result supplies a consumer only in the instance
 /// that selects it. Independent concrete calls still make instances.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_provisional_result_does_not_make_an_independent_instance() {
     let outer = concat!(
@@ -877,6 +883,7 @@ fn a_provisional_result_does_not_make_an_independent_instance() {
 
 /// GEN-7 and FN-19: the final body supplies types through captures,
 /// iteration bindings and a call that consumes a forwarded pack's result.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_reread_follows_the_types_it_gives_to_consumers() {
     for route in [
@@ -1394,6 +1401,7 @@ fn call(value: i64) { visit(fn(x) => x + 1, value) }
 }
 
 /// GEN-1: a call of an instance whose result is absent is a statement.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn resultless_calls_reject_in_value_positions() {
     let definitions = concat!(
@@ -1457,6 +1465,7 @@ fn resultless_calls_reject_in_value_positions() {
 }
 
 /// GEN-1 and GEN-7: a resultless binding does not supply a type in a body.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn written_types_in_a_body_cannot_use_a_resultless_binding() {
     let definitions = concat!(
@@ -1521,6 +1530,7 @@ fn returning_a_resultless_callback_rejects_at_the_call() {
 }
 
 /// GEN-1 and FN-17: an absence can only bind a complete result slot.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn resultless_callbacks_respect_all_uses_of_the_result_type() {
     let definitions = "fn record(value: i64) {}\n";
@@ -1599,6 +1609,7 @@ fn ordinary_parameters_are_not_pack_membership_keys() {
 }
 
 /// CTRL-16: only values can supply keys, even for an unused declaration.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn type_parameters_and_pack_objects_are_not_pack_membership_keys() {
     for (generics, key, call) in [
@@ -1654,6 +1665,7 @@ const fn bad() -> i64 => pick()",
 }
 
 /// A direct anonymous call checks its chosen pack arm at the making call (FN-7, CTRL-16).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn direct_anonymous_calls_recheck_the_chosen_pack_arm() {
     let branch = r#"if Key in arg_keys(Ps) { "wrong" } else { 0 }"#;

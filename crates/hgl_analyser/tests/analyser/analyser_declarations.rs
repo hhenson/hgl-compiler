@@ -1,0 +1,21 @@
+//! Integration tests for declarations in the analyser.
+
+mod common;
+
+mod assembly;
+mod body_tree;
+mod core;
+mod corpus;
+mod declared;
+mod error_codes;
+mod errors;
+mod field_types;
+mod forms;
+mod interfaces;
+mod name_comparisons;
+mod pass_order;
+mod resolution;
+mod rules;
+mod total;
+mod types;
+mod written_types;

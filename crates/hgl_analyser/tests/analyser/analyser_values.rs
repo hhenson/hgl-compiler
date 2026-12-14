@@ -1,0 +1,26 @@
+//! Integration tests for values in the analyser.
+
+mod common;
+
+mod atomic_field_constructors;
+mod comparison_struct_literals;
+mod constant_identity;
+mod constant_values;
+mod constants;
+mod empty_tuples;
+mod reference_results;
+mod references;
+mod reread_budget;
+mod result_places;
+mod results;
+mod sizes_given;
+mod strip_null;
+mod switch_labels;
+mod tenor;
+mod type_values;
+mod value_code;
+mod value_rules;
+mod values;
+mod var_parameters;
+mod whole_value_reads;
+mod zoned_comparisons;

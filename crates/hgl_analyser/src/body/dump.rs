@@ -277,6 +277,9 @@ fn binder_text(body: &OwnerBody, binder: &Binder, implied: Option<Policy>) -> St
     if Some(binder.policy) != implied {
         let _ = write!(text, " {}", binder.policy.name());
     }
+    if binder.passing != super::terms::Passing::Ordinary {
+        let _ = write!(text, " passing={:?}", binder.passing);
+    }
     for modifier in &binder.modifiers {
         let _ = write!(text, " modifier={}", site(modifier));
     }

@@ -619,6 +619,8 @@ pub(crate) struct Binder {
     pub(crate) at: OriginId,
     /// How the name stores or passes its value.
     pub(crate) policy: Policy,
+    /// The passing mode fixed by the builder (FN-5, FN-15, FN-16).
+    pub(crate) passing: Passing,
     /// The modifier words written before the name (`const`, `var`,
     /// `ref`), in order.
     pub(crate) modifiers: Vec<TokenSite>,
@@ -627,8 +629,32 @@ pub(crate) struct Binder {
     /// The written default, when one is; a `let`'s or a `state`'s
     /// initializer.
     pub(crate) default: Option<Use>,
+    /// The `=` that starts the default, or the glued `>=` standing for it
+    /// under LEX-17 recovery; `None` where there is no default.
+    pub(crate) assign: Option<TokenSite>,
     /// A pack's written cardinality, `{1:*}` (FN-19, GEN-17), by origin.
     pub(crate) cardinality: Option<OriginId>,
+}
+
+impl Binder {
+    /// ERR-9: a recovered modifier without an identifier is no parameter name.
+    pub(crate) fn parameter_name(&self) -> Option<&TokenSite> {
+        self.name.as_ref().filter(|name| name.is_identifier())
+    }
+}
+
+/// How a parameter is passed, independent of its pack or storage policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Passing {
+    /// No passing modifier.
+    #[default]
+    Ordinary,
+    /// Compile-time value (FN-5).
+    Const,
+    /// Mutable copy (FN-15).
+    Var,
+    /// Reference (FN-16).
+    Ref,
 }
 
 /// How a binder stores or passes its value.

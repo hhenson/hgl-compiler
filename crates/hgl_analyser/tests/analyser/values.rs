@@ -7,7 +7,7 @@
 
 use crate::common;
 
-use common::{Checked, body, check, locals, module};
+use common::{Checked, body, check, check_broken, locals, module};
 use hgl_analyser::hir::{BinaryOperator, Callee, Expr, ExprKind, Form, Stmt, UnaryOperator};
 use hgl_analyser::{Argument, ConstantValue, Detail, Scalar, Type};
 
@@ -3638,22 +3638,18 @@ fn an_abstract_parent_widens_what_an_earlier_argument_decided() {
             .map(|generic| generic.to_string())
             .collect::<Vec<_>>()
     };
-    // Equality widens its repeated `T` to `Shape`.
+    // Core supplies OPS-14's abstract `compare_<S>`, so OPS-12's mixed
+    // candidate fits and beats widening under GEN-5l.
     assert_eq!(
         call_of(&checked, value(0)).0,
-        "eq_<T>(lhs: T, rhs: T) -> bool"
+        "eq_<L, R>(lhs: L, rhs: R) -> bool"
     );
-    assert_eq!(generics_of(value(0)), ["Shape"]);
-    // Current Core's native `ne_<T>` widens to `Shape` too. OPS-12's mixed
-    // candidate instead keeps `Round, Shape`, an exact match under GEN-5,
-    // and requires equality of those same two types. Both are valid at the
-    // respective Core pins.
-    let (signature, expected) = match call_of(&checked, value(1)).0.as_str() {
-        "ne_<T>(lhs: T, rhs: T) -> bool" => ("same-type", &["Shape"][..]),
-        "ne_<L, R>(lhs: L, rhs: R) -> bool" => ("mixed", &["Round", "Shape"][..]),
-        other => panic!("the native or OPS-12 inequality candidate: {other}"),
-    };
-    assert_eq!(generics_of(value(1)), expected, "{signature}");
+    assert_eq!(generics_of(value(0)), ["Shape", "Round"]);
+    assert_eq!(
+        call_of(&checked, value(1)).0,
+        "ne_<L, R>(lhs: L, rhs: R) -> bool"
+    );
+    assert_eq!(generics_of(value(1)), ["Round", "Shape"]);
     assert_eq!(
         locals(&checked, "uses")[3..7],
         [
@@ -4080,6 +4076,7 @@ fn a_const_parameter_takes_what_is_fixed() {
 /// `Side(\"buy\")` the member of that exact name. Construction is
 /// checked: a constant that is no member's number or name rejects, and
 /// a value that is none fails where it is evaluated."
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_enum_is_constructed_from_a_number_or_a_name() {
     let checked = module(concat!(
@@ -4426,6 +4423,33 @@ const fn collect(k: str, n: i64) {
             "type/set.duplicate_member",
             "type/dict.duplicate_key"
         ],
+    );
+}
+
+/// EXPR-9: a mixed sequence is a syntax error, kept as a dictionary by
+/// recovery. Only entries with a key are checked for a repeated key: a
+/// grouped non-pair is not read as one (#1618), where a repeated key
+/// still rejects.
+#[test]
+fn recovered_non_pair_is_no_dictionary_key() {
+    let checked = check_broken(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn f(x: str) -> str => x\n",
+            "const fn grouped() -> dict<str, i64> => [\"a\": 1, (\"a\")]\n",
+            "const fn called() -> dict<str, i64> => [\"a\": 1, f(\"a\")]\n",
+            "const fn repeated() -> dict<str, i64> => [\"a\": 1, \"a\": 2, (\"a\")]\n",
+        ),
+    )]);
+    // The parser keeps its error for each mixed sequence.
+    assert_eq!(checked.front_end_errors, 3, "{}", checked.report);
+    // Only the repeated key of a pair is reported.
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:51 type/dict.duplicate_key EXPR-9"],
+        "{}",
+        checked.report
     );
 }
 
@@ -5547,6 +5571,7 @@ fn symbol_operands_skip_the_public_configuration_slots() {
 }
 
 /// FN-19, TIME-1 and TIME-4: validity facts name the selected entry.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn temporal_pack_guards_do_not_admit_unselected_payloads() {
     for (source, hint) in [
@@ -5670,6 +5695,7 @@ fn probe(input: i64) -> bool => selected(input)"#,
 
 /// GEN-7, TIME-4 and TIME-5: the declaration checks an unfitted entry's
 /// admission even when there are no calls to read its body again.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_uncalled_pack_declaration_checks_a_projected_entrys_admission() {
     for (source, rule) in [

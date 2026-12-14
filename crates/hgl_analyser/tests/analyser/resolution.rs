@@ -337,6 +337,7 @@ fn a_local_is_visible_after_its_declaration() {
 /// UNIT-6 and LEX-17: when a local's type closes with a glued `>=`,
 /// the initializer still resolves before the local is bound, matching
 /// the spaced `> =` spelling (#1481).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_local_with_glued_type_close_does_not_resolve_to_itself() {
     let source = |close_assign: &str| {
@@ -1220,6 +1221,7 @@ fn adjacent_less_than_starts_a_generic_callable_application() {
 
 /// GEN-14 and LEX-27: a spaced `<` compares within a generic argument.
 /// A bare `>` closes the list, while a parenthesized `>` compares.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn comparisons_inside_generic_value_arguments() {
     for argument in [
@@ -1995,6 +1997,7 @@ const fn guarded_type<...Ts, const K:Type=if first in arg_keys(Ts) {{ type(pick<
 
 /// UNIT-7 and UNIT-8 read names lexically in all four kinds of default.
 /// A GEN-10 guard can skip a value at execution but cannot hide its name.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn pack_guards_preserve_the_selected_role_in_every_default() {
     let value_helper = "const fn measure<const N:i64>(v:i64)->i64=>N";
@@ -2049,6 +2052,7 @@ struct Fields<...Ts> {{
 /// FN-19 can leave an entire expansion unopened. UNIT-7 still applies
 /// at each written use, and a function reference takes the receiving
 /// template's role (FN-17) even when there is no pack entry to run.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn excluded_names_in_an_unexpanded_pack_follow_the_lexical_call_site() {
     let prelude = r#"
@@ -2501,4 +2505,158 @@ fn angle_reading_in_a_generic_argument_survives_additive_restrictions() {
         decisions.iter().map(|d| d.constructor).collect::<Vec<_>>(),
         [Some(false), Some(false)]
     );
+}
+
+/// UNIT-7, UNIT-8, FN-8 and LEX-17: a parameter, field or generic default
+/// after a type closed by a glued `>=` is still a default, and reads and
+/// orders as it does after the spaced `> =` spelling (#1655). Each case
+/// lists the findings of the spaced and the glued spelling; the columns
+/// differ by the two characters the glued form saves.
+#[test]
+fn a_default_after_a_glued_type_close_keeps_its_boundary() {
+    let cases: [(&str, &str, &[&str], &[&str]); 16] = [
+        // UNIT-7: the default reads no parameter, so `xs` is not the
+        // parameter itself.
+        (
+            "parameter",
+            "const fn f(xs: list<i64{C}xs) -> i64 => 1\n",
+            &["m.hgl:2:28 name/default.formal_argument UNIT-7"],
+            &["m.hgl:2:26 name/default.formal_argument UNIT-7"],
+        ),
+        // UNIT-7: nor does a field default read an instance field.
+        (
+            "field",
+            "struct S2 { xs: list<i64{C}xs }\n",
+            &["m.hgl:2:29 name/default.formal_argument UNIT-7"],
+            &["m.hgl:2:27 name/default.formal_argument UNIT-7"],
+        ),
+        // UNIT-8: the glued default makes `a` omissible.
+        (
+            "order",
+            "const fn f(a: list<i64{C}[], b: i64) -> i64 => 1\n",
+            &["m.hgl:2:31 type/default.order UNIT-8"],
+            &["m.hgl:2:29 type/default.order UNIT-8"],
+        ),
+        // UNIT-8: a `var` parameter is always given, so it is no
+        // exception after a default.
+        (
+            "var after default",
+            "const fn f(a: list<i64{C}[], var b: i64) -> i64 => 1\n",
+            &["m.hgl:2:35 type/default.order UNIT-8"],
+            &["m.hgl:2:33 type/default.order UNIT-8"],
+        ),
+        // A `var` parameter takes no default, in either spelling
+        // (the parser rejects the `=`), so it reads no parameter list.
+        (
+            "var parameter",
+            "const fn f(var xs: list<i64{C}xs, b: i64) -> i64 => 1\n",
+            &[],
+            &[],
+        ),
+        // FN-8: a pack has no default, reported at the assignment.
+        (
+            "pack",
+            "const fn f(xs: ...list<i64{C}[]) -> i64 => 1\n",
+            &["m.hgl:2:29 type/pack.default FN-8"],
+            &["m.hgl:2:27 type/pack.default FN-8"],
+        ),
+        (
+            "const pack",
+            "const fn f(const xs: ...list<i64{C}[]) -> i64 => 1\n",
+            &[
+                "m.hgl:2:12 type/pack.const FN-8",
+                "m.hgl:2:35 type/pack.default FN-8",
+            ],
+            &[
+                "m.hgl:2:12 type/pack.const FN-8",
+                "m.hgl:2:33 type/pack.default FN-8",
+            ],
+        ),
+        // UNIT-7: a generic default reads no formal argument either; the
+        // finding shows the default is read at all.
+        (
+            "generic",
+            "const fn f<const N: list<i64{C}xs>(xs: list<i64>) -> i64 => 1\n",
+            &["m.hgl:2:33 name/default.formal_argument UNIT-7"],
+            &["m.hgl:2:31 name/default.formal_argument UNIT-7"],
+        ),
+        // LEX-9: a field named `var` takes its default; `var` is no
+        // parameter modifier there.
+        (
+            "field named var",
+            "struct S2 {\n    xs: list<i64>\n    var: list<i64{C}xs\n}\n",
+            &["m.hgl:4:22 name/default.formal_argument UNIT-7"],
+            &["m.hgl:4:20 name/default.formal_argument UNIT-7"],
+        ),
+        // The default may begin on the next line, as after `> =`.
+        (
+            "field on the next line",
+            "struct S2 {\n    xs: list<i64{C}\n        xs\n}\n",
+            &["m.hgl:4:9 name/default.formal_argument UNIT-7"],
+            &["m.hgl:4:9 name/default.formal_argument UNIT-7"],
+        ),
+        (
+            "local on the next line",
+            "const fn f() -> i64 {\n    let xs: list<i64{C}\n        xs\n    return 1\n}\n",
+            &["m.hgl:4:9 name/name.used_before_declaration UNIT-6"],
+            &["m.hgl:4:9 name/name.used_before_declaration UNIT-6"],
+        ),
+        // GEN-10: a `{` after the glued `>=` begins the default, not a
+        // cardinality.
+        (
+            "pack default in braces",
+            "const fn f(xs: ...list<i64{C}{1}) -> i64 => 1\n",
+            &[
+                "m.hgl:2:29 type/pack.default FN-8",
+                "m.hgl:2:32 type/type.mismatch EXPR-5",
+            ],
+            &[
+                "m.hgl:2:27 type/pack.default FN-8",
+                "m.hgl:2:30 type/type.mismatch EXPR-5",
+            ],
+        ),
+        // The parser reads no default after a function-typed parameter,
+        // so it stays required and follows the omissible one.
+        (
+            "callback",
+            "const fn f(a: i64 = 1, cb: fn(i64) -> list<i64{C}[]) -> i64 => 1\n",
+            &["m.hgl:2:24 type/default.order UNIT-8"],
+            &["m.hgl:2:24 type/default.order UNIT-8"],
+        ),
+        // A parameter with a glued default may be omitted, as may a
+        // field.
+        (
+            "omitted argument",
+            "const fn f(xs: list<i64{C}[]) -> i64 => 1\nconst fn g() -> i64 => f()\n",
+            &[],
+            &[],
+        ),
+        (
+            "omitted field",
+            "struct S2 { xs: list<i64{C}[] }\nconst fn h() -> S2 => S2()\n",
+            &[],
+            &[],
+        ),
+        // Without a default the same omission is rejected.
+        (
+            "no default",
+            "const fn f(xs: list<i64>) -> i64 => 1\nconst fn g() -> i64 => f()\n",
+            &["m.hgl:3:24 type/argument.missing EXPR-2"],
+            &["m.hgl:3:24 type/argument.missing EXPR-2"],
+        ),
+    ];
+    for (name, source, spaced, glued) in cases {
+        let run = |close: &str, expected: &[&str], errors: usize| {
+            let text = format!("module m\n{}", source.replace("{C}", close));
+            let checked = common::check_broken(&[("m.hgl", &text)]);
+            assert_eq!(checked.front_end_errors, errors, "{name} `{close}`");
+            assert_eq!(checked.summary(), expected, "{name} `{close}`");
+        };
+        // The glued spelling is a front-end error (LEX-17); the spaced
+        // one is not, but for the rejected default of a `var` or callback parameter.
+        let spaced_errors = usize::from(matches!(name, "var parameter" | "callback"));
+        let glued_errors = spaced_errors + usize::from(source.contains("{C}"));
+        run("> = ", spaced, spaced_errors);
+        run(">=", glued, glued_errors);
+    }
 }

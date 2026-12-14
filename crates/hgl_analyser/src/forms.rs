@@ -19,7 +19,9 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::{MAX_INTEGER_MAGNITUDE, decode_integer};
 use hgl_source::FileId;
 
-use crate::body::terms::{Head, Literal, Operand, Primitive, Role, TypeConstructor};
+use crate::body::terms::{
+    Head, Hook, Literal, Operand, Passing, Policy, Primitive, Role, TypeConstructor,
+};
 use crate::body::walk::{extras, own, reached, roots, written};
 use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, TokenSite, Use, WrittenForm};
 use crate::program::{DeclarationKind, Program, Role as CallableRole};
@@ -83,10 +85,10 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
     }
 }
 
-/// The keyword of each hook of a native implementation's contract body,
+/// The kind and keyword of each hook of a native implementation's contract body,
 /// `start`, `when` or `stop`, in written order (NATIVE-3). None for a
 /// declaration with no contract body.
-pub(crate) fn native_hooks(body: &OwnerBody) -> Vec<&TokenSite> {
+pub(crate) fn native_hooks(body: &OwnerBody) -> Vec<(Hook, &TokenSite)> {
     let Some(contract) = body.root(Slot::Contract) else {
         return Vec::new();
     };
@@ -98,38 +100,44 @@ pub(crate) fn native_hooks(body: &OwnerBody) -> Vec<&TokenSite> {
         .chain(tail)
         .map(|step| own(body, *step))
         // A hook registered in a contract is its marker (`when;`).
-        .filter(|step| {
-            matches!(
-                body.term(step.term),
-                Term::Apply {
-                    head: Head::Primitive(Primitive::Hook(_)),
-                    ..
-                }
-            )
+        .filter_map(|step| {
+            let Term::Apply {
+                head: Head::Primitive(Primitive::Hook(kind)),
+                ..
+            } = body.term(step.term)
+            else {
+                return None;
+            };
+            let (_, word) = body.origin(step.at).tokens.first()?;
+            Some((*kind, word))
         })
-        .filter_map(|step| body.origin(step.at).tokens.first().map(|(_, token)| token))
         .collect()
 }
 
 /// FN-18 permits ordinary and `const` configuration parameters.
 fn configuration_parameters(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
     for parameter in &body.declaration.configuration {
-        let forbidden = body
-            .origin(parameter.at)
-            .tokens
-            .iter()
-            .find_map(|(_, token)| {
-                let form = if token.is_ref() {
-                    "`ref`"
+        // FN-18, ERR-9: report the first forbidden marker even if a
+        // missing name kept the builder from assigning a passing mode.
+        let forbidden = match parameter.passing {
+            Passing::Ref => Some((parameter.modifiers[0].span, "`ref`")),
+            Passing::Var => Some((parameter.modifiers[0].span, "`var`")),
+            _ if parameter.policy == Policy::Pack => body
+                .origin(parameter.at)
+                .tokens
+                .iter()
+                .find(|(_, token)| token.is_ellipsis())
+                .map(|(_, token)| (token.span, "a pack")),
+            _ => parameter.name.as_ref().and_then(|token| {
+                if token.is_ref() {
+                    Some((token.span, "`ref`"))
                 } else if token.is_var() {
-                    "`var`"
-                } else if token.is_ellipsis() {
-                    "a pack"
+                    Some((token.span, "`var`"))
                 } else {
-                    return None;
-                };
-                Some((token.span, form))
-            });
+                    None
+                }
+            }),
+        };
         let function = || {
             parameter
                 .annotation
@@ -212,7 +220,6 @@ fn integer_range(
     let mut under_minus = Vec::new();
     for reached in reached(body, roots.iter().copied()) {
         let site = body.term_site(reached.term);
-        let origin = body.origin(site);
         let Term::Apply {
             head:
                 Head::Identity(crate::body::terms::CoreName::Unary(crate::hir::UnaryOperator::Negate)),
@@ -221,14 +228,6 @@ fn integer_range(
         else {
             continue;
         };
-        // `neg_` is the written minus, and no other unary symbol.
-        if !origin
-            .tokens
-            .first()
-            .is_some_and(|(_, token)| token.is_minus())
-        {
-            continue;
-        }
         under_minus.extend(
             inputs
                 .iter()
@@ -283,17 +282,8 @@ fn packs(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
         .declaration
         .generics
         .iter()
-        .filter_map(|generic| {
-            let tokens = &body.origin(generic.at).tokens;
-            if !tokens.iter().any(|(_, token)| token.is_ellipsis()) {
-                return None;
-            }
-            tokens
-                .iter()
-                .map(|(_, token)| token)
-                .find(|token| token.is_identifier())
-                .map(|name| &*name.text)
-        })
+        .filter(|generic| generic.policy == Policy::GenericPack)
+        .filter_map(|generic| generic.parameter_name().map(|name| &*name.text))
         .collect();
 
     // The `...` of the first pack met, once one has been.
@@ -304,17 +294,10 @@ fn packs(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
     for parameter in &body.declaration.parameters {
         let written = body.origin(parameter.at);
         let tokens = || written.tokens.iter().map(|(_, token)| token);
-        let ellipsis = tokens().find(|token| token.is_ellipsis());
-        // The identifiers before the `:`: the name, after `const` when
-        // the parameter has it (FN-5).
-        let before_colon: Vec<&TokenSite> = tokens()
-            .take_while(|token| !token.is_colon())
-            .filter(|token| token.is_identifier())
-            .collect();
-        let Some(name) = before_colon.last().copied() else {
+        let Some(name) = parameter.parameter_name() else {
             continue;
         };
-        let Some(ellipsis) = ellipsis else {
+        if parameter.policy != Policy::Pack {
             // A fixed parameter.
             if let Some(pack) = pack_seen {
                 diagnostics.emit(
@@ -334,9 +317,9 @@ fn packs(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
             // a default or its type is written `T?`. "A `var`
             // parameter is the exception: it is always given, whatever
             // its type".
-            let var = tokens().any(|token| token.is_var());
+            let var = parameter.passing == Passing::Var;
             let omissible = !var
-                && (tokens().any(|token| token.is_equals())
+                && (parameter.default.is_some()
                     || parameter.annotation.is_some_and(|ty| {
                         is_type(body, own(body, ty), |kind| {
                             kind == TypeConstructor::Nullable
@@ -361,17 +344,20 @@ fn packs(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
                 _ => {}
             }
             continue;
-        };
-        if before_colon.len() > 1 {
+        }
+        if parameter.passing == Passing::Const {
             diagnostics.emit(error(
                 Category::Type,
                 codes::PACK_CONST,
-                at(before_colon[0]),
+                at(&parameter.modifiers[0]),
                 format!("pack `{}` cannot be const", name.text),
                 "FN-8",
             ));
         }
-        if let Some(assign) = tokens().find(|token| token.is_equals()) {
+        // LEX-17: the glued `>=` of `...T>=x` is the assignment as well.
+        if parameter.default.is_some()
+            && let Some(assign) = &parameter.assign
+        {
             diagnostics.emit(error(
                 Category::Type,
                 codes::PACK_DEFAULT,
@@ -415,7 +401,10 @@ fn packs(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
                 );
             }
         }
-        pack_seen.get_or_insert(ellipsis);
+        // FN-8: keep the first ellipsis for the related report.
+        if pack_seen.is_none() {
+            pack_seen = tokens().find(|token| token.is_ellipsis());
+        }
     }
 }
 
@@ -474,7 +463,7 @@ fn hooks(body: &OwnerBody, file: FileId, role: CallableRole, diagnostics: &mut D
     let at = |token: &TokenSite| Location::new(file, token.span);
 
     if role == CallableRole::Value {
-        for hook in &hooks {
+        for (_, hook) in &hooks {
             diagnostics.emit(error(
                 Category::Phase,
                 codes::NATIVE_CONST_HOOK,
@@ -486,11 +475,11 @@ fn hooks(body: &OwnerBody, file: FileId, role: CallableRole, diagnostics: &mut D
         return;
     }
 
-    let has_when = hooks.iter().any(|hook| hook.is_when());
-    let is_start: fn(&TokenSite) -> bool = TokenSite::is_start;
-    let is_stop: fn(&TokenSite) -> bool = TokenSite::is_stop;
-    for kind in [is_start, is_stop] {
-        let mut of_kind = hooks.iter().filter(|hook| kind(hook));
+    let has_when = hooks.iter().any(|(kind, _)| *kind == Hook::When);
+    for kind in [Hook::Start, Hook::Stop] {
+        let mut of_kind = hooks
+            .iter()
+            .filter_map(|(hook, word)| (*hook == kind).then_some(*word));
         let Some(first) = of_kind.next() else {
             continue;
         };

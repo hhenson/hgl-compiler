@@ -19,7 +19,9 @@
 mod common;
 
 use common::{corpus, entry_for, hgl_blocks, run};
-use hgl_parser::Entry;
+use hgl_parser::documentation::documented_lines;
+use hgl_parser::{Entry, SyntaxNode};
+use hgl_source::SourceMap;
 
 /// A sample that awaits specific grammar work or a documentation correction.
 struct Pending {
@@ -31,15 +33,23 @@ struct Pending {
     reason: &'static str,
 }
 
+const COLLECTION_OPS: &str = "hgl_core/spec/collection-operations.md";
+
 const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
 
 const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
+
+const MAPPING: &str = "hgl_core/spec/mapping.md";
+
+const EXPLANATIONS_SERVICES: &str = "hgl_spec/explanations/services-and-adaptors.md";
 
 const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
 const FUNCTIONS: &str = "hgl_spec/spec/language/functions-and-phases.md";
+
+const SERVICES: &str = "hgl_spec/spec/language/services-and-adaptors.md";
 
 const PENDING: &[Pending] = &[
     Pending {
@@ -83,46 +93,110 @@ const PENDING: &[Pending] = &[
         reason: "FN-20: a declaration's `expect` lines (#1331)",
     },
     Pending {
-        file: GENERICS,
-        opening: "struct Pair<A, B> { fields: tuple<A, B> }",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+        file: COLLECTION_OPS,
+        opening: "export operator len<C>(values: C) -> i64",
+        reason: "EXPR-21, COLL-7: illustrative reference declaration block (`impl const fn make_set_` without body)",
     },
     Pending {
-        file: GENERICS,
-        opening: "struct Pair<A, B> {",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+        file: COLLECTION_OPS,
+        opening: "module examples.collections",
+        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
     },
     Pending {
-        file: GENERICS,
-        opening: "const fn echo<...Ts>(value: tuple<...Ts>) -> tuple<...Ts> => value",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+        file: MAPPING,
+        opening: "export enum Join { inner, outer, left }",
+        reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
     },
     Pending {
-        file: GENERICS,
-        opening: "module examples.categories",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+        file: FUNCTIONS,
+        opening: "module examples.loop_forms",
+        reason: "EXPR-17: `loop_entries` with `iteration_pattern` (`for key, price in prices`) (#1636)",
     },
     Pending {
-        file: GENERICS,
-        opening: "module examples.tuple_specificity",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+        file: EXPLANATIONS_SERVICES,
+        opening: "module market",
+        reason: "SVC-1 to SVC-31: services and adaptors syntax",
     },
     Pending {
-        file: GENERICS,
-        opening: "const fn pick<const K: i64>(v: i64) -> str {",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+        file: EXPLANATIONS_SERVICES,
+        opening: "application desk.live",
+        reason: "SVC-11, SVC-20: `bind` statement syntax",
     },
     Pending {
-        file: GENERICS,
-        opening: "module examples.pack_expansion",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+        file: SERVICES,
+        opening: "export feed ticks() -> Tick",
+        reason: "SVC-1 to SVC-31: services and adaptors declaration syntax",
     },
     Pending {
-        file: GENERICS,
-        opening: "module examples.pack_patterns",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
+        file: SERVICES,
+        opening: "application examples.market.live",
+        reason: "SVC-11: `bind` statement syntax",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "export subscribe latest<T>(key: str) -> T",
+        reason: "SVC-2, SVC-10: `subscribe` and `adaptor` syntax",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "module examples.services.desk",
+        reason: "SVC-1 to SVC-31: services and adaptors syntax",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "module examples.services.wire",
+        reason: "SVC-1 to SVC-31: services and adaptors syntax",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "module examples.services.wire part provider",
+        reason: "SVC-30: `native adaptor` syntax",
     },
 ];
+
+/// 1-based `(line, code)` pairs from front-end `# expect-error(parse, "<code>")` annotations.
+fn expected_parse_errors(text: &str, root: &SyntaxNode) -> Vec<(usize, String)> {
+    let mut sources = SourceMap::new();
+    let file = sources.add("rejected.hgl", text).unwrap();
+    let source = sources.file(file);
+    let documented = documented_lines(source, root);
+    let mut annotated = Vec::new();
+    let mut found = Vec::new();
+    for line in 0..source.line_count() as usize {
+        let Some(range) = source.line_range(line) else {
+            continue;
+        };
+        let Some(inside) = source.text()[range]
+            .trim()
+            .strip_prefix("# expect-error(")
+            .and_then(|rest| rest.strip_suffix(')'))
+        else {
+            continue;
+        };
+        annotated.push(line);
+        let Some((category, code)) = inside.split_once(',') else {
+            continue;
+        };
+        let code = code.trim().trim_matches('"');
+        if category.trim() == "parse" {
+            found.push((line, code.to_string()));
+        }
+    }
+    found
+        .into_iter()
+        .map(|(line, code)| {
+            let mut target = line + 1;
+            while annotated.contains(&target) {
+                target += 1;
+            }
+            let target = documented
+                .iter()
+                .find(|(comment, _)| *comment == target)
+                .map_or(target, |(_, declaration)| *declaration);
+            (target + 1, code)
+        })
+        .collect()
+}
 
 #[test]
 fn the_specification_corpus_parses_cleanly() {
@@ -142,6 +216,36 @@ fn the_specification_corpus_parses_cleanly() {
             .rsplit_once(':')
             .map_or(sample.origin.as_str(), |(path, _)| path);
         let opening = sample.text.trim_start().lines().next().unwrap_or("");
+        let mut expected_parse =
+            if path.starts_with("hgl_core/tests/conformance/language/rejected/") {
+                expected_parse_errors(&sample.text, &outcome.tree)
+            } else {
+                Vec::new()
+            };
+        // LEX-23: standalone `0x8000_0000_0000_0000` without unary `-` is
+        // checked semantically by `hgl_analyser`, not `hgl_parser`.
+        if path == "hgl_core/tests/conformance/language/rejected/lexical_literals.hgl" {
+            expected_parse.retain(|(line, code)| !(*line == 585 && code == "number.integer_range"));
+        }
+        let actual: Option<Vec<(usize, String)>> = outcome
+            .findings
+            .iter()
+            .map(|finding| {
+                let line = finding
+                    .at
+                    .split_once(':')
+                    .and_then(|(l, _)| l.parse::<usize>().ok())?;
+                Some((line, finding.code.clone()))
+            })
+            .collect();
+        let parse_expected = match actual {
+            Some(mut actual) => {
+                actual.sort();
+                expected_parse.sort();
+                actual == expected_parse
+            }
+            None => false,
+        };
         if let Some((index, pending)) = PENDING
             .iter()
             .enumerate()
@@ -153,11 +257,13 @@ fn the_specification_corpus_parses_cleanly() {
                 "{} now parses: remove its pending entry ({})",
                 sample.origin, pending.reason
             );
-        } else if !accepted {
-            failures.push(format!(
-                "{} ({entry:?}):\n{}",
-                sample.origin, outcome.report
-            ));
+        } else if !parse_expected || (expected_parse.is_empty() && !accepted) {
+            let detail = if outcome.findings.is_empty() && !expected_parse.is_empty() {
+                format!("clean parse missed expected parse errors {expected_parse:?}")
+            } else {
+                outcome.report.clone()
+            };
+            failures.push(format!("{} ({entry:?}):\n{detail}", sample.origin));
         }
     }
     // Shown by `cargo test -- --nocapture`.

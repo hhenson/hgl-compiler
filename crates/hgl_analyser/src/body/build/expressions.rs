@@ -120,7 +120,7 @@ impl Lower<'_> {
             | K::NativeContractBody
             | K::NativeHook => self.statement(node),
             kind if is_type(kind) => self.type_term(node),
-            K::ReturnType | K::RequiresClause => self.annotation(node),
+            K::ReturnType | K::RequiresClause | K::TypeExpansion => self.annotation(node),
             K::ConstraintBinary
             | K::ConstraintNot
             | K::ConstraintRelation
@@ -353,9 +353,11 @@ impl Lower<'_> {
                 name: Some(TokenSite::of(token)),
                 at: site,
                 policy: Policy::Iteration,
+                passing: Default::default(),
                 modifiers: Vec::new(),
                 annotation: None,
                 default: None,
+                assign: None,
                 cardinality: None,
             })
             .collect()
@@ -586,20 +588,25 @@ impl Lower<'_> {
         let site = self.origin(node);
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
-        let condition = match kids.take(|kid| kid.kind() != SyntaxKind::Block) {
+        // CTRL-1: `else` bounds the arms. The condition and the true block
+        // end before it, so a node that only follows `else` is the default
+        // arm's: a block, or the nested selection of `else if` (#1489).
+        let else_word = tokens(node).find(|token| token.kind() == SyntaxKind::KwElse);
+        let then_limit = else_word.as_ref().map(|word| word.span().start);
+        let before_else = |kid: &SyntaxNode| then_limit.is_none_or(|limit| kid.span().end <= limit);
+        let condition = match kids.take(|kid| kid.kind() != SyntaxKind::Block && before_else(kid)) {
             Some(condition) => self.lower(&condition),
             None => self.missing(node, self.insertion(node, &[SyntaxKind::KwIf])),
         };
-        let then = match kids.kind(SyntaxKind::Block) {
+        let then = match kids.take(|kid| kid.kind() == SyntaxKind::Block && before_else(kid)) {
             Some(then) => self.lower(&then),
-            None => self.missing(node, node.span().end),
+            None => self.missing(node, then_limit.unwrap_or(node.span().end)),
         };
         let mut arms = vec![Arm {
             test: Match::Boolean(condition),
             body: then,
             at: then.at,
         }];
-        let else_word = tokens(node).find(|token| token.kind() == SyntaxKind::KwElse);
         if let Some(word) = else_word {
             let otherwise = match kids.after(word.span().end, |_| true) {
                 Some(otherwise) => self.lower(&otherwise),
@@ -753,6 +760,8 @@ impl Lower<'_> {
 
     /// The generic arguments `<i64, 3>`, each a generic input: a type is
     /// read as a type operand, anything else as a value (GEN-8, GEN-13).
+    /// GEN-10: keep the expansion on the input and the type it wraps on
+    /// the value, so `...Ts` and `Ts` share the same pack reference.
     pub(super) fn generic_arguments(&mut self, list: &SyntaxNode) -> Vec<Input> {
         let entries: Vec<SyntaxNode> = list.children().collect();
         entries
@@ -763,7 +772,11 @@ impl Lower<'_> {
                     role: Role::Generic,
                     mode: mode_of(entry),
                     value,
-                    at: value.at,
+                    at: if entry.kind() == SyntaxKind::TypeExpansion {
+                        self.origin(entry)
+                    } else {
+                        value.at
+                    },
                 }
             })
             .collect()
@@ -927,7 +940,7 @@ pub(super) fn positional(value: Use) -> Input {
 
 /// The read mode of a written operand: a type node is a type operand.
 pub(super) fn mode_of(node: &SyntaxNode) -> ReadMode {
-    if is_type(node.kind()) {
+    if is_type(node.kind()) || node.kind() == SyntaxKind::TypeExpansion {
         ReadMode::Type
     } else {
         ReadMode::Value

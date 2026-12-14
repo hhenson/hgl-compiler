@@ -208,3 +208,26 @@ fn an_exported_at_position_is_no_selection() {
         checked.report,
     );
 }
+
+/// MAP-2, FN-1: selecting from a const list in a format reread keeps
+/// the binding of the list, just as a written index does.
+#[test]
+fn at_position_keeps_the_const_binding_of_a_grouped_base() {
+    let checked = check(&[(
+        "core.hgl",
+        r#"module core
+operator at_position<P, A>(arg: A, const at: i64) -> P
+impl const fn at_position<P, N>(arg: list<P, N>, const at: i64) -> P => arg[at]
+impl const fn at_position<P>(arg: P, const at: i64) -> P => arg
+operator format<...As, ...Ks>(const fmt_str: str, args: ...As, kwargs: ...{Ks}) -> str
+native impl const fn format<...As, ...Ks>(const fmt_str: str, args: ...As, kwargs: ...{Ks}) -> str
+const fn take(const text: str) -> str => text
+const fn show(const patterns: list<str, 2>) -> str {
+    let tag = take(at_position<str>((patterns), 0))
+    return format(patterns[0], 1)
+}
+const fn run_it() -> str => show(["{}", "b"])
+"#,
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
