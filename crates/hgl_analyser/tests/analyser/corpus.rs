@@ -139,11 +139,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "CEVAL-2, TST-5: a `signal` input's `bool` replay in an eval (#1286)",
     ),
     (
-        "hgl_spec/spec/language/types-and-values.md",
-        "examples.inherited_defaults",
-        "TYPE-4, TYPE-5: inherited field defaults from another declaration (hgl-compiler#1702)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.pack_expansion",
         "GEN-10: a pack in a generic struct result (#1334)",
