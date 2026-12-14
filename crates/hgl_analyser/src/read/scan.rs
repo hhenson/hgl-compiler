@@ -25,6 +25,14 @@ pub(crate) fn call_entries(
     entries.filter(|&entry| walk::form(body, entry) != WrittenForm::Error)
 }
 
+/// GEN-8: the written entries of `used`'s generic list in the order of its
+/// CallArguments, for a reader that checks each argument where it is written.
+pub(crate) fn generic_entries(body: &OwnerBody, used: Use) -> Vec<Use> {
+    generic_list(body, used).map_or_else(Vec::new, |list| {
+        call_entries(body, list.entries.into_iter()).collect()
+    })
+}
+
 /// The generic arguments written in the list of the application `used`:
 /// each `<…>` entry, in written order, the tokens the parser could not
 /// place included.

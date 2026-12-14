@@ -203,7 +203,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/type_queries.rs", 0),
     ("values/instantiations.rs", 0),
     ("values/call_checks.rs", 0),
-    ("values/operands.rs", 1),
+    ("values/operands.rs", 3),
     // Slice 5 (#1441), C3: operators.
     ("values/symbols.rs", 0),
     ("values/operators.rs", 0),
@@ -226,7 +226,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/node.rs", 0),
     ("values/capabilities.rs", 0),
     ("values/endpoints.rs", 1),
-    ("values/lifting.rs", 2),
+    ("values/lifting.rs", 0),
     // Slice 5 (#1441), C4: tests and run.
     ("values/evals.rs", 1),
     // Slice 5 (#1441), C4: dispatch and remaining helpers.
@@ -278,12 +278,12 @@ const SPAN_READS: &[(&str, [usize; 5])] = &[
     ("values/type_queries.rs", [0, 0, 0, 0, 2]),
     ("values/symbols.rs", [0, 0, 0, 0, 2]),
     ("values/operators.rs", [0, 0, 0, 0, 2]),
-    ("values/provisional_types.rs", [0, 2, 0, 0, 0]),
-    ("values/graph_instance.rs", [1, 1, 0, 0, 0]),
-    ("values/expressions.rs", [0, 0, 0, 1, 0]),
-    ("values/lifting.rs", [0, 0, 0, 1, 0]),
-    ("values/endpoints.rs", [1, 0, 0, 0, 0]),
-    ("values.rs", [0, 0, 0, 2, 0]),
+    ("values/provisional_types.rs", [0, 0, 0, 0, 2]),
+    ("values/graph_instance.rs", [0, 1, 0, 0, 2]),
+    ("values/expressions.rs", [0, 0, 0, 0, 0]),
+    ("values/lifting.rs", [0, 0, 0, 0, 1]),
+    ("values/endpoints.rs", [0, 0, 0, 0, 1]),
+    ("values.rs", [0, 0, 0, 1, 0]),
     ("values/written.rs", [0, 0, 0, 1, 0]),
     ("values/operands.rs", [0, 1, 0, 0, 0]),
 ];

@@ -45,6 +45,35 @@ pub(super) enum Read {
     Logic,
     /// GEN-7, EXPR-2: the argument list of a deferred named operator call.
     Operator,
+    /// TYPE-7, TYPE-14, EXPR-9: a leaf that can take its type from its
+    /// place later: an implied member, an empty collection or `null`.
+    Leaf,
+    /// CTRL-10, EXPR-2: such a leaf as a tail, below the statement or
+    /// argument wrapper that shares its span. Read from the leaf's record.
+    Tail,
+    /// FN-19, TIME-9: a pack selection an endpoint reads, wrapper included.
+    /// Read from the pack read's record.
+    Selection,
+    /// EXPR-15: an assignment whose place a later check reports.
+    Assignment,
+    /// GEN-8: a call written with explicit generic arguments.
+    Generics,
+}
+
+impl Read {
+    /// The record this role reads: two roles share their reader's record.
+    fn stored(self) -> Self {
+        match self {
+            Self::Tail => Self::Leaf,
+            Self::Selection => Self::Pack,
+            role => role,
+        }
+    }
+
+    /// A sparse role records only some reads. Its absence is an answer.
+    fn sparse(self) -> bool {
+        matches!(self, Self::Leaf | Self::Tail | Self::Generics)
+    }
 }
 
 /// These HIR roles lack a separate identity after cloning.
@@ -92,7 +121,12 @@ impl<'a> Typer<'a> {
             .sources
             .records
             .as_ref()
-            .and_then(|records| records.get(&(root.owner, role, at)).copied());
+            .and_then(|records| records.get(&(root.owner, role.stored(), at)).copied());
+        if site.is_none() && role.sparse() {
+            #[cfg(debug_assertions)]
+            self.assert_unrecorded(role, at);
+            return None;
+        }
         let site = self.carried_site(site, at)?;
         match role {
             // ERR-7, TIME-1: an equal-span argument or statement has no
@@ -105,9 +139,70 @@ impl<'a> Typer<'a> {
                 let origin = self.env.tree().origin(site).application?;
                 self.env.program.at_site(Site { origin, ..site })
             }
+            Read::Tail => self
+                .env
+                .program
+                .at_site(unwrapped_tail(self.env.tree(), site)?),
             _ => self.env.program.at_site(site),
         }
     }
+
+    /// Migration check for #1645: a sparse role leaves unrecorded only
+    /// what its readers would not act on.
+    #[cfg(debug_assertions)]
+    fn assert_unrecorded(&self, role: Read, at: Location) {
+        let found = self.operand_at(at);
+        let found = match role {
+            Read::Tail => found.and_then(|node| {
+                let site = Site {
+                    owner: node.owner,
+                    origin: node.used.at,
+                };
+                let site = unwrapped_tail(self.env.tree(), site)?;
+                self.env.program.at_site(site)
+            }),
+            _ => found,
+        };
+        let Some(node) = found else {
+            return;
+        };
+        match role {
+            Read::Leaf | Read::Tail => {
+                debug_assert!(
+                    !contextual_leaf(&node.retain()),
+                    "unrecorded leaf at {at:?}"
+                );
+            }
+            Read::Generics => debug_assert!(
+                self.env
+                    .call_of(node.owner, node.used)
+                    .is_none_or(|call| call.arguments.is_empty()),
+                "unrecorded generics at {at:?}"
+            ),
+            _ => {}
+        }
+    }
+}
+
+/// TYPE-7, TYPE-14, EXPR-9: a written leaf whose place can give its type.
+pub(super) fn contextual_leaf(node: &SourceUse) -> bool {
+    let leaf = node.clone().ungrouped();
+    (leaf.direct() && leaf.implied()) || leaf.empty_collection() || leaf.view().null()
+}
+
+/// CTRL-10, EXPR-2: a tail or positional payload can share its wrapper's span.
+fn unwrapped_tail(store: &BodyStore, site: Site) -> Option<Site> {
+    let origin = store.origin(site);
+    if matches!(
+        origin.form,
+        crate::body::WrittenForm::Expr | crate::body::WrittenForm::Arg
+    ) {
+        return Some(Site {
+            origin: origin.wrapped?,
+            ..site
+        });
+    }
+    Some(site)
 }
 
 /// An operand whose lifetime can outlast the typer that first read it.
@@ -535,11 +630,6 @@ impl SourceUse {
 }
 
 impl<'a> Typer<'a> {
-    /// A retained use for a HIR expression in the current read.
-    pub(super) fn source_at(&self, at: Location) -> Option<SourceUse> {
-        self.operand_at(at).map(Written::retain)
-    }
-
     /// UNIT-10: resolve a name in its original owner.
     pub(super) fn binding(&self, node: &SourceUse) -> Option<&'a Binding> {
         self.env.program.binding_of(node.owner, node.used)

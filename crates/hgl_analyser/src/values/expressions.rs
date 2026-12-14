@@ -6,7 +6,7 @@
 
 use super::{SourceUse, Written};
 use crate::body::{
-    Term, Use,
+    Site, Term, Use,
     terms::{
         Aggregate, CollectionMode, CoreName, Head, Literal, NameKey, Operand, Predicate, Primitive,
     },
@@ -19,7 +19,7 @@ use super::fit::{
     open, whole,
 };
 use super::node::RefRead;
-use super::operands::{takes_its_type, written_null};
+use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
 use super::results::proof_binding;
 use super::{Fact, Typer, children};
 use crate::hir::{
@@ -139,8 +139,21 @@ impl<'a> Typer<'a> {
             ));
         }
         self.expressing -= 1;
+        let read = node.view().to(source);
+        // TYPE-7, TYPE-14, EXPR-9: a later walk of the HIR can give this
+        // leaf the type of its place.
+        if read.at() == value.at
+            && (contextual_leaf(&read.retain())
+                || matches!(value.kind, ExprKind::Literal(Value::Null)))
+        {
+            self.retain_read(Read::Leaf, value.at, read);
+        }
         if self.env.inputs.unsettled_results.is_some_and(|calls| {
-            self.site_at(value.at)
+            let site = Site {
+                owner: read.owner,
+                origin: source.at,
+            };
+            self.carried_site(Some(site), value.at)
                 .is_some_and(|site| calls.contains(&site))
         }) {
             value.ty = Type::Unknown;

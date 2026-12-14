@@ -687,7 +687,9 @@ impl GraphDestinations {
                 && case.value.is_none()
                 && case.label.ty == Type::Unknown
                 && matches!(case.label.kind, ExprKind::Unread)
-                && let Some(node) = typer.source_at(case.label.at).map(ungrouped)
+                && let Some(node) = typer
+                    .retained_operand(super::Read::Leaf, case.label.at)
+                    .map(|label| ungrouped(label.retain()))
                 && node.direct()
                 && node.implied()
             {
@@ -958,7 +960,17 @@ fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) ->
             category: tail.category,
         });
     }
-    let node = ungrouped(contextual_tail_use(typer, tail)?);
+    let node = contextual_tail_use(typer, tail);
+    // Migration check for #1645: a null read always records its leaf.
+    #[cfg(debug_assertions)]
+    if node.is_none() && matches!(tail.kind, ExprKind::Literal(Value::Null)) {
+        debug_assert!(
+            typer.operand_at(tail.at).is_none(),
+            "unrecorded null at {:?}",
+            tail.at
+        );
+    }
+    let node = ungrouped(node?);
     // TYPE-7, TYPE-14 and EXPR-9: the leaves themselves are contextual.
     let contextual = match () {
         _ if node.direct() && node.implied() => matches!(tail.kind, ExprKind::Unread),
@@ -1082,7 +1094,7 @@ fn check_control(
                 // EXPR-15: report the original place, including in a
                 // runnable example whose positions refer to its comment.
                 let written = typer
-                    .operand_at(*at)
+                    .retained_operand(super::Read::Assignment, *at)
                     .and_then(|assignment| assignment.operand(Operand::Place))
                     .map_or(*at, super::Written::at);
                 scopes.check_write(

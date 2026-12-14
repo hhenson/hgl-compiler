@@ -157,7 +157,7 @@ impl Typer<'_> {
             }
             let mut found = vec![None; public.generics.len()];
             if let Some(written) = self
-                .operand_at(value.at)
+                .retained_operand(super::Read::Generics, value.at)
                 .and_then(|call| self.env.call_of(call.owner, call.used))
             {
                 for (slot, (_, arg)) in found.iter_mut().zip(&written.arguments) {
@@ -293,7 +293,7 @@ impl Typer<'_> {
                 // Explicit function type arguments take precedence over inference.
                 if matches!(callee, hir::Callee::Function { .. })
                     && let Some(written) = self
-                        .operand_at(value.at)
+                        .retained_operand(super::Read::Generics, value.at)
                         .and_then(|call| self.env.call_of(call.owner, call.used))
                 {
                     for (slot, binding) in projected
