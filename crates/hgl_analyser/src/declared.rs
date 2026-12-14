@@ -819,8 +819,12 @@ struct PackBinding {
     at: Location,
     /// The types it takes, in order.
     types: Vec<Type>,
-    /// The weight of the heaviest of them (the type-size bound).
+    /// The weight of the heaviest of them (the type-size bound for one
+    /// member looked up by key).
     heaviest: usize,
+    /// Their combined weight: each tuple that names the pack holds all of
+    /// them.
+    sequence: usize,
 }
 
 impl<'a> MemberBinding<'a> {
@@ -862,13 +866,20 @@ impl<'a> MemberBinding<'a> {
                     .zip(&arguments[pack + taken..]),
             )
             .collect();
+        // An argument the struct's construction has not settled stands
+        // for a pack whose arity is not known: it is no one type.
+        if types.contains(&Type::Unknown) {
+            return None;
+        }
         let heaviest = types.iter().map(weight).max().unwrap_or(1);
+        let sequence = types.iter().map(weight).sum();
         Some(Self {
             map,
             pack: Some(PackBinding {
                 at: generics[pack].at,
                 types,
                 heaviest,
+                sequence,
             }),
         })
     }
@@ -923,12 +934,27 @@ impl Program {
                 .and_then(|position| pack.types.get(position).cloned()),
             _ => None,
         };
+        // Only a tuple expansion spends the sequence's combined weight;
+        // a lookup of one member by key keeps the single-element bound
+        // (as `dependent_packs` charges them).
+        let expands = ty.any_part(
+            &|part| {
+                matches!(part, Type::Tuple(elements) if elements.iter()
+                    .any(|element| matches!(element, Type::Parameter { at, .. } if *at == pack.at)))
+            },
+            &|_| false,
+        );
+        let bound = if expands {
+            pack.heaviest.max(pack.sequence)
+        } else {
+            pack.heaviest
+        };
         self.resolve_instance_type(substitute_with_packs(
             ty,
             &binding.map,
             &indexed,
             &|parameter| (parameter == pack.at).then(|| pack.types.clone()),
-            pack.heaviest,
+            bound,
         ))
     }
 

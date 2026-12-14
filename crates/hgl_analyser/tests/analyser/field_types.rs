@@ -736,3 +736,57 @@ fn a_pack_struct_construction_and_delta_have_the_pack_in_place() {
         mismatch.report
     );
 }
+
+/// GEN-10, EXPR-7: a pack the construction has not settled (arguments left
+/// out, `Row(cells: ...)`) has no known arity, so a later position of its
+/// field is not a `tuple.index` finding (#1689).
+#[test]
+fn an_unsettled_pack_keeps_its_arity_unknown() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Row<...Ts> { cells: tuple<str, ...Ts> }\n",
+            "test inferred {\n",
+            "    assert Row(cells: (\"minor;\", \"GBP\", 250)).cells[2] == 250\n",
+            "    let row = Row(cells: (\"minor;\", \"GBP\", 250))\n",
+            "    assert row.cells[1] == \"GBP\"\n",
+            "}\n",
+        ),
+    )]);
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// GEN-13, GEN-10: each occurrence of `...Ts` in a field expands the whole
+/// sequence, so the type-size bound charges the sequence's combined weight:
+/// 50 occurrences over 100 types are built (and a mismatch is found), 101
+/// are over the bound and stay unknown (#1689).
+#[test]
+fn a_pack_expansion_is_charged_its_combined_weight() {
+    let source = |occurrences: usize| {
+        let cells = vec!["...Ts"; occurrences].join(", ");
+        let types = vec!["i64"; 100].join(", ");
+        format!(
+            "module m\n\
+             struct Row<...Ts> {{ cells: tuple<{cells}> }}\n\
+             const fn first(row: Row<{types}>) -> str => row.cells[0]\n"
+        )
+    };
+    let built = check(&[("m.hgl", &source(50))]);
+    assert!(
+        built
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        built.report
+    );
+    let over = check(&[("m.hgl", &source(101))]);
+    assert!(
+        over.findings
+            .iter()
+            .all(|finding| finding.code != "type/type.mismatch"),
+        "{}",
+        over.report
+    );
+}

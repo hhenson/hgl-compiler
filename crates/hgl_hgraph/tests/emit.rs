@@ -5020,7 +5020,7 @@ test applied_bundle_schemas {
 /// C++ class template over a parameter pack, which a tuple field expands, and
 /// its concrete application names the pack's types in order (#1689). A pack
 /// that is not last, a second one, one a parent or a layout query goes with,
-/// or one read other than as a tuple's position (`Ts[key]`) is still reported,
+/// or one read other than as a direct tuple position (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
 /// and none is held as a temporal bundle.
 #[test]
 fn a_struct_with_a_type_pack_is_written() {
@@ -5094,6 +5094,8 @@ test concrete {
             "abstract struct Open<...Ts> { cells: tuple<...Ts> }\n",
             "struct Sub : Open<i64> { extra: i64 }\n",
             "struct Forwarding<...Ts> : Open<...Ts> { extra: i64 }\n",
+            "struct Box<T> { value: T }\n",
+            "struct Wrapped<...Ts> { inner: Box<tuple<...Ts>> }\n",
             "struct Tagged<...Ts> requires each T in types(Ts) { T == i64 } { value: i64 }\n",
             "fn tagged(value: Tagged<i64>) -> i64 {\n",
             "    when { return 1 }\n",
@@ -5112,7 +5114,8 @@ test concrete {
             format!("m.hgl:14:17 {kind}"),
             "m.hgl:14:31 the hgraph target does not write the type `_` yet".to_string(),
             format!("m.hgl:16:8 {kind}"),
-            "m.hgl:18:11 the hgraph target does not write a temporal value of `Tagged<i64>` yet"
+            format!("m.hgl:18:8 {kind}"),
+            "m.hgl:20:11 the hgraph target does not write a temporal value of `Tagged<i64>` yet"
                 .to_string(),
         ]
     );
