@@ -482,6 +482,9 @@ pub mod codes {
     /// A field's type, and so its optionality, differs between two
     /// parents, or between a struct and a parent (TYPE-4).
     pub const FIELD_CONFLICT: &str = "field.conflict";
+    /// A struct inherits one field from two parents with different
+    /// defaults and writes no override (UNIT-9, proposed UNIT-16).
+    pub const FIELD_DEFAULT_CONFLICT: &str = "field.default_conflict";
     /// `name = value` names no field a parent declares (TYPE-4).
     pub const FIELD_NOT_INHERITED: &str = "field.not_inherited";
     /// Two members of a struct have one name (TYPE-4).
@@ -677,21 +680,11 @@ pub mod codes {
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
-        /// A struct inherits one field from two parents with different
-        /// defaults and writes no override (UNIT-9). UNIT-16, proposed,
-        /// names the code and the child struct's name (#1642).
-        pub const FIELD_DEFAULT_CONFLICT: &str = "field.default_conflict";
-
         /// GEN-14 alternatives exceed the compiler's lowering allowance.
         pub const CHOICE_LIMIT: &str = "generic.choice_limit";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 4] = [
-            LOOP_CARRIED,
-            SCHEMAS_FORM,
-            FIELD_DEFAULT_CONFLICT,
-            CHOICE_LIMIT,
-        ];
+        pub const ALL: [&str; 3] = [LOOP_CARRIED, SCHEMAS_FORM, CHOICE_LIMIT];
     }
 }
 

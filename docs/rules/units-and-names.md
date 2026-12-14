@@ -92,7 +92,7 @@ transpiler: partial
 analyser: partial
 
 - For a field the child does not write, every direct parent with that field must agree on `i64`, `f64`, `bool` or `str` without substitution. The analyser compares checked literals and a single unary minus before a numeric literal. It keeps the minus and compares values in the field's type, so `1` and `1.0` agree for `f64` (LEX-7, EXPR-5, UNIT-13).
-- Two differing literals give one compiler-local `field.default_conflict` per field at the child name (proposed UNIT-16). A default-only override or a typed declaration in the child resolves the choice. Incompatible field types keep `field.conflict` (TYPE-4).
+- Two differing literals give one catalogued `field.default_conflict` per field at the child name (proposed UNIT-16). A default-only override or a typed declaration in the child resolves the choice. Incompatible field types keep `field.conflict` (TYPE-4).
 - Only defaults retained by the direct parents' member tables participate (hgl-compiler#1702). Named constants, enum members and temporal literals remain unchecked (hgl-compiler#1704), as do other field types, substitutions and expression comparisons (hgl-compiler#1705).
 
 ## UNIT-10
@@ -181,6 +181,7 @@ analyser: unscheduled
 
 ## UNIT-16
 
-analyser: planned
+analyser: partial
 
-- Proposed: rejects a struct that inherits conflicting defaults for a field whose type and optionality agree without an explicit child override (`field.default_conflict`; #1642).
+- Proposed: rejects a struct that inherits conflicting literal scalar defaults (`i64`, `f64`, `bool` or `str`) without an explicit child override using catalogued `field.default_conflict` at the child struct name (`declared::conflicting_inherited_defaults_need_an_override`; #1642).
+- Left: non-scalar, named-constant, enum, temporal, substituted and expression defaults (`#1702`, `#1704`, `#1705`).

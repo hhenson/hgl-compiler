@@ -1485,7 +1485,7 @@ fn conflicting_inherited_defaults_need_an_override() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:4:8 local:type/field.default_conflict UNIT-9"]
+        ["m.hgl:4:8 type/field.default_conflict UNIT-9"]
     );
     assert_eq!(
         messages(&checked),
@@ -1537,9 +1537,9 @@ fn scalar_defaults_compare_values_in_their_field_type() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:13:8 local:type/field.default_conflict UNIT-9",
-            "m.hgl:13:8 local:type/field.default_conflict UNIT-9",
-            "m.hgl:15:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:13:8 type/field.default_conflict UNIT-9",
+            "m.hgl:13:8 type/field.default_conflict UNIT-9",
+            "m.hgl:15:8 type/field.default_conflict UNIT-9",
         ],
         "{}",
         checked.report
@@ -1571,10 +1571,10 @@ fn competing_literal_defaults_are_reported_per_field() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:8:17 local:type/field.default_conflict UNIT-9",
-            "m.hgl:8:17 local:type/field.default_conflict UNIT-9",
-            "m.hgl:8:17 local:type/field.default_conflict UNIT-9",
-            "m.hgl:10:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:8:17 type/field.default_conflict UNIT-9",
+            "m.hgl:8:17 type/field.default_conflict UNIT-9",
+            "m.hgl:8:17 type/field.default_conflict UNIT-9",
+            "m.hgl:10:8 type/field.default_conflict UNIT-9",
         ],
         "{}",
         checked.report
@@ -1599,9 +1599,9 @@ fn inherited_literals_use_direct_parent_members() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:5:8 local:type/field.default_conflict UNIT-9",
-            "m.hgl:11:8 local:type/field.default_conflict UNIT-9",
-            "m.hgl:12:8 local:type/field.default_conflict UNIT-9",
+            "m.hgl:5:8 type/field.default_conflict UNIT-9",
+            "m.hgl:11:8 type/field.default_conflict UNIT-9",
+            "m.hgl:12:8 type/field.default_conflict UNIT-9",
         ],
         "{}",
         checked.report

@@ -2710,9 +2710,9 @@ pub(crate) fn check_default_conflicts(program: &Program, diagnostics: &mut Diagn
                 if let Some(first) = literals.next()
                     && literals.any(|other| other != first)
                 {
-                    diagnostics.emit(crate::local_error(
+                    diagnostics.emit(crate::error(
                         Category::Type,
-                        codes::local::FIELD_DEFAULT_CONFLICT,
+                        codes::FIELD_DEFAULT_CONFLICT,
                         declaration.at,
                         format!(
                             "`{}` inherits `{}` with different defaults and writes no override",

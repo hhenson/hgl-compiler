@@ -1238,76 +1238,93 @@ impl<'a> Typer<'a> {
         if forwarded.is_empty() {
             return None;
         }
-        let condition = self.env.declaration.written_condition(program)?;
-        let mut relations = Vec::new();
-        conjoined_relations(&condition, &mut relations);
-        let read_type = |node: &SourceUse| {
-            // Only a type name supplies evidence. A type function
-            // cannot narrow the domain even if it resolves to a scalar.
-            let name = ungrouped(node.clone());
-            if !matches!(name.term(), Term::Ref(_))
-                || matches!(
-                    program.binding_of(name.owner, name.used),
-                    Some(Binding::Local {
-                        kind: LocalKind::GenericParameter,
-                        ..
-                    })
-                )
-            {
-                return None;
-            }
-            let ty = self.env.written_of(node.owner, node.used)?;
-            plain_value_type(ty).then(|| ty.clone())
-        };
-        let subject = |node: &SourceUse| {
-            queried_parameter(program, node)
-                .filter(|at| forwarded.iter().any(|(_, source)| source == at))
-        };
         let mut bounds: Vec<(Location, Vec<Type>)> = Vec::new();
-        for relation in relations {
-            let Some((left, right)) = relation.predicate_pair() else {
-                continue;
-            };
-            let bound = match relation.predicate() {
-                Some(Predicate::Membership) if right.constraint_set() => {
-                    subject(&left).zip(right.parts().map(|part| read_type(&part)).collect())
+        if let Some(condition) = self.env.declaration.written_condition(program) {
+            let mut relations = Vec::new();
+            conjoined_relations(&condition, &mut relations);
+            let read_type = |node: &SourceUse| {
+                // Only a type name supplies evidence. A type function
+                // cannot narrow the domain even if it resolves to a scalar.
+                let name = ungrouped(node.clone());
+                if !matches!(name.term(), Term::Ref(_))
+                    || matches!(
+                        program.binding_of(name.owner, name.used),
+                        Some(Binding::Local {
+                            kind: LocalKind::GenericParameter,
+                            ..
+                        })
+                    )
+                {
+                    return None;
                 }
-                Some(Predicate::Equal) => subject(&left)
-                    .zip(read_type(&right))
-                    .map(|(at, ty)| (at, vec![ty])),
-                _ => None,
+                let ty = self.env.written_of(node.owner, node.used)?;
+                plain_value_type(ty).then(|| ty.clone())
             };
-            let Some((at, types)) = bound else { continue };
+            let subject = |node: &SourceUse| {
+                queried_parameter(program, node)
+                    .filter(|at| forwarded.iter().any(|(_, source)| source == at))
+            };
+            for relation in relations {
+                let Some((left, right)) = relation.predicate_pair() else {
+                    continue;
+                };
+                let bound = match relation.predicate() {
+                    Some(Predicate::Membership) if right.constraint_set() => {
+                        subject(&left).zip(right.parts().map(|part| read_type(&part)).collect())
+                    }
+                    Some(Predicate::Equal) => subject(&left)
+                        .zip(read_type(&right))
+                        .map(|(at, ty)| (at, vec![ty])),
+                    _ => None,
+                };
+                let Some((at, types)) = bound else { continue };
+                let parameter = self
+                    .env
+                    .signature
+                    .generics
+                    .iter()
+                    .find(|parameter| parameter.at == at)?;
+                let GenericKind::Value(mark) = &parameter.kind else {
+                    return None;
+                };
+                let types: Vec<_> = if *mark == Type::Unknown {
+                    types
+                } else if plain_value_type(mark) {
+                    types
+                        .into_iter()
+                        .filter(|ty| same_type(ty, mark) == Some(true))
+                        .collect()
+                } else {
+                    return None;
+                };
+                if let Some((_, current)) = bounds.iter_mut().find(|(slot, _)| *slot == at) {
+                    current
+                        .retain(|ty| types.iter().any(|other| same_type(ty, other) == Some(true)));
+                } else {
+                    bounds.push((at, types));
+                }
+            }
+        }
+        // GEN-7c item 2: a plain scalar or enum type declared on a
+        // forwarded value parameter supplies its own single-type domain
+        // when the caller's `requires` states no bound for it.
+        for (_, at) in &forwarded {
+            if bounds.iter().any(|(source, _)| source == at) {
+                continue;
+            }
             let parameter = self
                 .env
                 .signature
                 .generics
                 .iter()
-                .find(|parameter| parameter.at == at)?;
+                .find(|parameter| parameter.at == *at)?;
             let GenericKind::Value(mark) = &parameter.kind else {
                 return None;
             };
-            let types: Vec<_> = if *mark == Type::Unknown {
-                types
-            } else if plain_value_type(mark) {
-                types
-                    .into_iter()
-                    .filter(|ty| same_type(ty, mark) == Some(true))
-                    .collect()
-            } else {
+            if !plain_value_type(mark) {
                 return None;
-            };
-            if let Some((_, current)) = bounds.iter_mut().find(|(slot, _)| *slot == at) {
-                current.retain(|ty| types.iter().any(|other| same_type(ty, other) == Some(true)));
-            } else {
-                bounds.push((at, types));
             }
-        }
-        if forwarded
-            .iter()
-            .any(|(_, at)| !bounds.iter().any(|(source, _)| source == at))
-        {
-            return None;
+            bounds.push((*at, vec![mark.clone()]));
         }
         let trials = super::candidates::combinations(&bounds);
         if trials.is_empty() || trials.len() > crate::INSTANCES {
