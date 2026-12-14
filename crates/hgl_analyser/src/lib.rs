@@ -216,6 +216,9 @@ pub mod codes {
     pub const IMPL_REQUIRES: &str = "impl.requires";
     /// A native implementation completes no declaration (NATIVE-2).
     pub const NATIVE_MISSING_DECLARATION: &str = "native.missing_declaration";
+    /// A native implementation's signature matches no native declaration
+    /// of its name and role (NATIVE-2).
+    pub const NATIVE_SIGNATURE: &str = "native.signature";
     /// A local is used before the statement that declares it (UNIT-6).
     pub const NAME_USED_BEFORE_DECLARATION: &str = "name.used_before_declaration";
     /// A declaration outside the tests uses one declared for them
@@ -252,6 +255,8 @@ pub mod codes {
     pub const PACK_DUPLICATE: &str = "pack.duplicate";
     /// A native const implementation has a lifecycle hook (NATIVE-3).
     pub const NATIVE_CONST_HOOK: &str = "native.const_hook";
+    /// A native const implementation has an `inject` (NATIVE-3).
+    pub const NATIVE_CONST_INJECT: &str = "native.const_inject";
     /// A native implementation has `start;` or `stop;` and no `when;`
     /// (NATIVE-3).
     pub const NATIVE_HOOK_WITHOUT_WHEN: &str = "native.hook_without_when";
@@ -446,8 +451,10 @@ pub mod codes {
     /// A constant delta that names one member, key or position both as
     /// added or updated and as removed (TYPE-16).
     pub const DELTA_OVERLAP: &str = "delta.overlap";
-    /// A constant position of a list's delta that is negative, or past
-    /// a fixed list's bounds (TYPE-16).
+    /// A constant position of a list's delta that is negative, past a
+    /// fixed list's bounds, or in `updated` at or past the size a
+    /// constant nonnegative `size_modified` of the same delta gives
+    /// (TYPE-16).
     pub const DELTA_INDEX_BOUNDS: &str = "delta.index_bounds";
     /// `signal` somewhere other than the whole type of an input
     /// (TYPE-12).
@@ -524,7 +531,7 @@ pub mod codes {
     /// A value's type is not the type its place requires (EXPR-5),
     /// or `null` stands where the type is not nullable (TYPE-14).
     pub const TYPE_MISMATCH: &str = "type.mismatch";
-    /// A dictionary's fallback is not its exact value type (ERR-6).
+    /// A dictionary's fallback is not its exact value type (IDX-4).
     pub const LOOKUP_DEFAULT_TYPE: &str = "lookup.default_type";
     /// `ok` or `err` where no complete `result<T, E>` is expected
     /// (ERR-2).
