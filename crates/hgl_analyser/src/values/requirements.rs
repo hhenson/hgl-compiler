@@ -3440,7 +3440,16 @@ pub(super) fn instances_hold(
         // so its body is not read for it. A second report from that body
         // would cascade from the first (ERR-9: "Do not demand cascaded
         // diagnostics").
-        .filter(|made| !unmet_reported(diagnostics, made.at))
+        .filter(|made| {
+            made.required.is_some()
+                || !rejected_instance(
+                    program,
+                    (made.callee, made.at),
+                    (&made.generics, &made.type_packs),
+                    made.test_candidates,
+                    diagnostics,
+                )
+        })
     {
         // A root whose input could not be read can still check the inputs
         // already known. Only exhaustion while following instances is a limit.
@@ -4560,6 +4569,51 @@ fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
             && earlier.primary.file == at.file
             && earlier.primary.span.start == at.span.start
     })
+}
+
+/// True where the call or struct application of `callee` at `at` was
+/// rejected because its `requires` does not hold with `generics` and
+/// `type_packs` (GEN-3). A rejected one makes no instance, so no body is
+/// read for it: a report from that body would cascade (ERR-9).
+///
+/// Several applications written in one annotation share one location,
+/// `tuple<OnlyInt<str>, Holder<T>>`, so a report there does not say which
+/// was rejected. Each is judged again by its own arguments, with nothing
+/// reported; only where a `requires.unmet` is reported at `at` already.
+pub(super) fn rejected_instance(
+    program: &Program,
+    (callee, at): ((usize, usize), Location),
+    (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    test_candidates: Option<crate::TestCandidateScope>,
+    diagnostics: &Diagnostics,
+) -> bool {
+    if !unmet_reported(diagnostics, at) || required(program, callee).is_none() {
+        return false;
+    }
+    let unit = &program.modules[callee.0];
+    let (written, arguments) = super::tables(unit);
+    let sink = RefCell::new(Vec::new());
+    let found = super::Tables {
+        annotations: &written,
+        applications: &arguments,
+        selecting: &sink,
+    };
+    let empty = Signature {
+        generics: Vec::new(),
+        parameters: Vec::new(),
+        result: None,
+        reference: false,
+    };
+    // TST-1: the requirement sees the making call's test candidates.
+    let env = super::Env::new(program, unit, &unit.declarations[callee.1], &empty, found)
+        .with_test_candidates(test_candidates);
+    // The judgement is reported already: this reading reports nothing.
+    let mut unreported = Diagnostics::new();
+    let mut typer = Typer::from_env(env, found.selecting, &mut unreported);
+    matches!(
+        typer.requires_told_with_packs(callee, generics, type_packs, None),
+        Some((_, Some(false), _))
+    )
 }
 
 /// The output an arrowless requirement asks of a fixed-result

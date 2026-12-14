@@ -3723,6 +3723,54 @@ fn a_rejected_call_reports_its_unmet_requires_once() {
     );
 }
 
+/// GEN-3, TYPE-16: two struct applications written in one annotation are
+/// admitted each by its own arguments. The unmet `requires` of
+/// `OnlyInt<str>` does not drop the instance `Holder<Type>`, whose field
+/// type is still judged, and so is an admitted application of the struct
+/// rejected beside it (#1688).
+#[test]
+fn an_unmet_application_leaves_its_neighbour_checked() {
+    let checked = module(concat!(
+        "struct OnlyInt<T> requires T == i64 { value: T }\n",
+        "struct Holder<T> { value: delta<T>? }\n",
+        "const fn check(value: tuple<OnlyInt<str>, Holder<Type>>) {}\n",
+        // One struct twice: the rejected `Gate<i64>` leaves `Gate<Type>`.
+        "struct Gate<T> requires T != i64 { value: delta<T>? }\n",
+        "const fn gates(value: tuple<Gate<i64>, Gate<Type>>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:23 constraint/requires.unmet GEN-3",
+            "m.hgl:4:23 shape/delta.unsupported_shape TYPE-16",
+            "m.hgl:6:23 constraint/requires.unmet GEN-3",
+            "m.hgl:6:23 shape/delta.unsupported_shape TYPE-16",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-3, ERR-9: a call of a pack-forwarding body rejected by its own
+/// `requires` makes no forwarding instance, so the branch it would select
+/// is not read for it (#1688).
+#[test]
+fn a_rejected_pack_call_reads_no_forwarding_instance() {
+    let checked = module(concat!(
+        "const First: i64 = 0\n",
+        "const fn pick<...Ps>(items: ...Ps) -> i64\n",
+        "    requires each T in types(Ps) { T == i64 } =>\n",
+        "        if First in arg_keys(Ps) { \"wrong\" } else { 0 }\n",
+        "const fn bad() -> i64 => pick(\"s\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:26 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report,
+    );
+}
+
 /// GEN-7c: trials use the same type for two callee slots supplied by one
 /// source parameter, and independently try each distinct parameter.
 #[test]
