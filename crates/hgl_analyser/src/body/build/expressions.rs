@@ -587,20 +587,25 @@ impl Lower<'_> {
         let site = self.origin(node);
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
-        let condition = match kids.take(|kid| kid.kind() != SyntaxKind::Block) {
+        // CTRL-1: `else` bounds the arms. The condition and the true block
+        // end before it, so a node that only follows `else` is the default
+        // arm's: a block, or the nested selection of `else if` (#1489).
+        let else_word = tokens(node).find(|token| token.kind() == SyntaxKind::KwElse);
+        let then_limit = else_word.as_ref().map(|word| word.span().start);
+        let before_else = |kid: &SyntaxNode| then_limit.is_none_or(|limit| kid.span().end <= limit);
+        let condition = match kids.take(|kid| kid.kind() != SyntaxKind::Block && before_else(kid)) {
             Some(condition) => self.lower(&condition),
             None => self.missing(node, self.insertion(node, &[SyntaxKind::KwIf])),
         };
-        let then = match kids.kind(SyntaxKind::Block) {
+        let then = match kids.take(|kid| kid.kind() == SyntaxKind::Block && before_else(kid)) {
             Some(then) => self.lower(&then),
-            None => self.missing(node, node.span().end),
+            None => self.missing(node, then_limit.unwrap_or(node.span().end)),
         };
         let mut arms = vec![Arm {
             test: Match::Boolean(condition),
             body: then,
             at: then.at,
         }];
-        let else_word = tokens(node).find(|token| token.kind() == SyntaxKind::KwElse);
         if let Some(word) = else_word {
             let otherwise = match kids.after(word.span().end, |_| true) {
                 Some(otherwise) => self.lower(&otherwise),
