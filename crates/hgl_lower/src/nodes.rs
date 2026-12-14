@@ -18,8 +18,8 @@ pub enum Timer {
     /// `inject scheduler`: `scheduled()` is due where a wake it was
     /// asked for is due.
     Scheduler,
-    /// `inject alarm`: `scheduled()` "holds where the node is evaluated
-    /// and no temporal input has ticked".
+    /// `inject alarm`: `scheduled()` holds at an alarm wake when no
+    /// active input woke the node (TIME-9, TIME-11).
     Alarm,
 }
 
@@ -48,9 +48,6 @@ pub struct Handler<'a> {
     /// conjunct: a wake by the node's scheduler or alarm runs it
     /// (TIME-3).
     pub scheduled: bool,
-    /// True where its header writes a `modified` selector. One that
-    /// writes none "subscribes to every temporal input".
-    pub selects: bool,
     /// Where its header has `modified([])` beside a `modified` selector
     /// that names inputs, each a top-level conjunct: the specification
     /// does not say what the two ask together, and a target reports it.
@@ -102,7 +99,6 @@ impl<'a> Handler<'a> {
                 .filter_map(|&position| conjuncts.get(position).copied())
                 .collect(),
             scheduled: header.scheduled,
-            selects: header.selects,
             beside: header.beside,
             empty,
             asks_valid,
