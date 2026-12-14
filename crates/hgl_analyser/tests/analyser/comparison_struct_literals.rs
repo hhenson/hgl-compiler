@@ -133,6 +133,10 @@ fn a_literal_that_cannot_take_the_payloads_shape_keeps_its_rejection() {
             "type/null.context_type",
         ),
         (
+            "let t: tuple<dict<str, i64>, i64>? = ([\"a\": 1], 4)\n    assert t == ([null], 4)",
+            "type/sequence.context_type",
+        ),
+        (
             "let x: i64? = 3\n    assert x == []",
             "type/sequence.context_type",
         ),

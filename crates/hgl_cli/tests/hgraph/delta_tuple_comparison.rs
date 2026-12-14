@@ -50,7 +50,12 @@ fn a_declared_equality_is_not_bypassed_on_the_sdk() {
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(2), "{stdout}");
-    for case in ["declined_equal", "declined_not_equal"] {
+    for case in [
+        "declined_equal",
+        "declined_not_equal",
+        "declined_through_a_field_equal",
+        "declined_through_a_field_not_equal",
+    ] {
         assert!(
             stdout.contains(&format!(
                 "not run  executable  demo.declared_equality::{case}\n"
@@ -62,9 +67,16 @@ fn a_declared_equality_is_not_bypassed_on_the_sdk() {
         stdout.contains("a declared `eq_` or `compare_` yet\n"),
         "{stdout}"
     );
-    assert!(stdout.contains("passed   executable  demo.declared_equality::written\n"));
+    for case in ["written", "written_beside_an_eq_of_two_types"] {
+        assert!(
+            stdout.contains(&format!(
+                "passed   executable  demo.declared_equality::{case}\n"
+            )),
+            "{stdout}"
+        );
+    }
     assert!(
-        stdout.ends_with("executable cases: 1 passed, 0 failed, 2 not run\n"),
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 4 not run\n"),
         "{stdout}"
     );
 }

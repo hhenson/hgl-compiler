@@ -1575,7 +1575,8 @@ fn beside(node: &SourceUse, other: &Type) -> Type {
 /// True where `node`, a tuple written out, can take the shape of `ty`: `ty`
 /// is a tuple of as many positions, and each entry that is itself written
 /// out takes its position's shape in turn. A `null` or any other entry
-/// takes the position's type. Where the shape is not there, the literal is
+/// takes the position's type. An entry that is a sequence or braces is
+/// read as it was: this fits tuples alone. Where the shape is not there, the literal is
 /// read as written and its own rejection stands: `(null, 3, 4)` beside a
 /// two-position payload, or `[]` beside an `i64?` (TYPE-14, EXPR-8, EXPR-9).
 fn takes_shape(node: &SourceUse, ty: &Type) -> bool {
@@ -1598,7 +1599,8 @@ fn takes_shape(node: &SourceUse, ty: &Type) -> bool {
             match ungrouped.view().aggregate() {
                 None => true,
                 Some(Aggregate::Product) => takes_shape(entry, position),
-                Some(_) => !matches!(position, Type::Scalar(_)),
+                // A sequence or braces entry is read as it was (EXPR-9).
+                Some(_) => false,
             }
         })
 }

@@ -245,44 +245,74 @@ impl Emitter<'_> {
         )
     }
 
-    /// True where `ty` is, or holds at any depth, a struct, an enum or a
-    /// native type that a program declares a candidate of `eq_`, `ne_` or
-    /// `compare_` for (OPS-2). C++'s equality of what holds it does not call
-    /// that candidate (#1748).
+    /// True where `ty` holds, at any depth, through tuples, collections and
+    /// the fields of structs, a struct, an enum or a native type for which
+    /// a program declares a candidate of `eq_`, `ne_` or `compare_` of two
+    /// values of it (OPS-2, OPS-12). C++'s equality of what holds it does
+    /// not call that candidate (#1748).
     pub(super) fn declares_equality(&self, ty: &Type) -> bool {
         let program = self.program;
-        let named = |ty: &Type| matches!(ty, Type::Named { .. });
-        if !ty.any_part(&named, &|_| false) {
+        // The declarations `ty` reaches, found once each. A `RefCell`
+        // lets the visiting closure, which `any_part` takes by `&dyn Fn`,
+        // add to them.
+        let reached: std::cell::RefCell<Vec<(usize, usize)>> = Default::default();
+        let mut pending = vec![ty.clone()];
+        while let Some(next) = pending.pop() {
+            let found: std::cell::RefCell<Vec<Type>> = Default::default();
+            next.any_part(
+                &|part| {
+                    if let Type::Named {
+                        module,
+                        declaration,
+                        ..
+                    } = part
+                        && !reached.borrow().contains(&(*module, *declaration))
+                    {
+                        reached.borrow_mut().push((*module, *declaration));
+                        if let Detail::Struct(fields) =
+                            &program.modules[*module].details[*declaration]
+                        {
+                            found
+                                .borrow_mut()
+                                .extend(fields.members.iter().map(|member| member.ty.clone()));
+                        }
+                    }
+                    false
+                },
+                &|_| false,
+            );
+            pending.extend(found.into_inner());
+        }
+        let reached = reached.into_inner();
+        if reached.is_empty() {
             return false;
         }
-        let same = |wanted: &Type, found: &Type| match (wanted, found) {
-            (
-                Type::Named {
-                    module: a,
-                    declaration: b,
-                    ..
+        let names_reached = |candidate: &Type| {
+            candidate.any_part(
+                &|part| {
+                    matches!(part, Type::Named { module, declaration, .. }
+                        if reached.contains(&(*module, *declaration)))
                 },
-                Type::Named {
-                    module: c,
-                    declaration: d,
-                    ..
-                },
-            ) => (a, b) == (c, d),
-            _ => false,
+                &|_| false,
+            )
         };
-        program.modules.iter().enumerate().any(|(index, module)| {
-            module.declarations.iter().enumerate().any(|(at, declaration)| {
-                matches!(declaration.name.as_str(), "eq_" | "ne_" | "compare_")
-                    && matches!(
-                        &program.modules[index].details[at],
-                        Detail::Callable(signature) if signature.parameters.iter().any(|parameter| {
-                            parameter.ty.any_part(
-                                &|found| ty.any_part(&|held| same(held, found), &|_| false),
-                                &|_| false,
-                            )
-                        })
-                    )
-            })
+        program.modules.iter().any(|module| {
+            module
+                .declarations
+                .iter()
+                .enumerate()
+                .any(|(at, declaration)| {
+                    matches!(declaration.name.as_str(), "eq_" | "ne_" | "compare_")
+                        && matches!(
+                            &module.details[at],
+                            // Two values of one type: a candidate of two
+                            // types is no equality of either.
+                            Detail::Callable(signature)
+                                if signature.parameters.len() >= 2
+                                    && signature.parameters[0].ty == signature.parameters[1].ty
+                                    && names_reached(&signature.parameters[0].ty)
+                        )
+                })
         })
     }
 
