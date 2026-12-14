@@ -24,8 +24,10 @@ transpiler: partial
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
 - Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
-- Left: The proposed mapping-child lifetime is tracked in #370. A window
-  that receives an arrival in the branch's start cycle is tracked in #1307.
+- At branch entry a valid window counts as modified and has no delta,
+  even with a simultaneous arrival. The value includes that arrival,
+  and a later arrival supplies a delta again (TYPE-11, ERR-14).
+- Left: The proposed mapping-child lifetime is tracked in #370.
 
 ## CTRL-3
 
