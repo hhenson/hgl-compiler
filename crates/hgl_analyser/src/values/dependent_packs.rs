@@ -624,7 +624,10 @@ impl Typer<'_> {
                 if let Type::Function(actual) = &callback.ty {
                     reflected.forwarded_from = actual.named_pack.as_ref().map(|pack| pack.at);
                 }
-                if reflected.forwarded_from.is_none() {
+                // GEN-17, FN-8d, ERR-9: the reflection resolves only once its
+                // exclusion is known; until then the pack reads as empty, and
+                // its cardinality is not checked against that.
+                if reflected.forwarded_from.is_none() && !unknown {
                     self.check_pack_count(
                         list,
                         &reflects.name,
