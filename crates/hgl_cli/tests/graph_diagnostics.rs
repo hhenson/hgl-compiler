@@ -260,3 +260,10 @@ fn unsupported_projections_identify_the_result_read() {
         ],
     );
 }
+
+/// TYPE-14, NATIVE-7: only the local needs a schema once its producer fails.
+#[test]
+fn a_refused_native_call_stops_the_nullable_view() {
+    check_input("39:28", &["this call of connections"]);
+    check_input("39:9", &["a temporal value of `list<i64>?`"]);
+}

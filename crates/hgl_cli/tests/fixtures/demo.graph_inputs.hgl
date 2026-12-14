@@ -31,3 +31,11 @@ fn raised(x: i64) -> i64 {
     let items: list<set<i64>> = other(x)
     return x
 }
+
+# TYPE-14, NATIVE-7. The unavailable call supplies no port to widen.
+operator gather<T>(value: T) -> T
+native impl fn gather(value: list<i64>) -> list<i64>
+fn use_it(xs: list<i64>) -> i64 {
+    let seen: list<i64>? = gather(xs)
+    return 0
+}

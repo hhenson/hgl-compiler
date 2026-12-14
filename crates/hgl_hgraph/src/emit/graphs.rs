@@ -480,7 +480,11 @@ impl<'a> Printer<'a> {
                 {
                     return None;
                 }
-                let port = self.supply(emitter, scope, of);
+                // TYPE-14, NATIVE-7: a refused producer leaves no port to widen.
+                let port = match of {
+                    Ok(from) => self.operand(emitter, scope, from, ResultForm::Whole)?,
+                    Err(error) => emitter.unwritten_wire(error),
+                };
                 let schema = emitter.temporal_schema(ty, at)?;
                 Some(format!("({port}).as<{schema}>()"))
             }
