@@ -253,9 +253,11 @@ transpiler: partial
 
 ## FN-17
 
-parser: done
+parser: partial
 
 - Function types in parameter positions parse fixed inputs and the pack syntax, a result type and the optional `const fn` phase. Explicit generic function references are read as arguments, including a braced configuration entry (EXPR-10).
+- Elsewhere a reference needs an attached `<`, a complete argument list and no following call or comparison operand (FN-17d, GEN-14). Directly inside an angle list, `>` closes the list (GEN-14c). A possible operand on the next line continues a comparison. A blank line separates it where line breaks count (LEX-5).
+- References followed by a possible operand, including `scale<i64> - 1` and a name on the next line, still use comparison diagnostics (hgl-compiler#1703).
 
 analyser: partial
 
@@ -272,7 +274,7 @@ analyser: partial
 - A written operator reference binds its supplied generic arguments first. For a partially written reference, the enclosing dependent call's input alternatives and requirements constrain the callback before its candidates are ranked (GEN-3, GEN-5). Requirement trials use the candidate result, the reflected packs, already bound generic arguments, and laws of static arguments resolved at the trial's types, including in defaults (GEN-18). Candidates whose requirements hold take precedence over those still needing evidence, including when their reflected input types are identical (GEN-7). The enclosing call keeps its actual argument types, including split inputs given to `map` (MAP-2).
 - A reflected anonymous parameter beyond the fixed template needs a written type. This also applies when only a candidate supplies the reflected template. Arguments of a homogeneous callback pack can determine its generic element type.
 - A call through a function parameter gives arguments by position or by a name written in its template (FN-17).
-- A function's or an operator's name read as an ordinary value, anywhere but as a callee or the argument of a parameter that takes a function, reports `function.value` where it is written. An operand of a call not read, or of a parameter whose type was rejected, is left unread (FN-17).
+- A function's or an operator's name read as an ordinary value, anywhere but as a callee or the argument of a parameter that takes a function, reports `function.value` where it is written. Explicit generic references follow the same rule, including in parentheses and through dependent packs (EXPR-1, FN-8). An operand of a call not read, or of a parameter whose type was rejected, is left unread (FN-17).
 - A function given in a pack declared for a callback goes to the callback parameter its key reaches (FN-8). If that parameter takes a function, the entry is checked against its function type and takes that type. If not, the entry reports `function.value`.
 - A pack selection passes a whole function argument on to its matched parameter (hgl_spec#406). Core's private `at_position<P>(arg, at)` is selected by the compiler, keyed to that declaration: an argument of type `P` is passed on whole (a function as the function the call fixed, checked at the parameter it reaches), and a `list<P, N>` is read at `at`. A program's own `at_position` is an ordinary operator; FN-17 still rejects its candidate returning a function. FN-17 pinned carries the sentence (hgl_spec#406).
 
