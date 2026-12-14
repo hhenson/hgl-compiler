@@ -89,10 +89,12 @@ transpiler: partial
 
 ## UNIT-9
 
-analyser: partial
+analyser: done
 
 - Inherited defaults are not compared (owner ruling q-cedb9211, whose text hgl_spec#496 pins). The declarations must agree on the field's name and type, which TYPE-4 checks as `field.conflict`; differing defaults are accepted.
-- The default a struct without an override takes from two parents that each write one is the last parent's. What is not built is hgl-compiler#1702: a declaration that writes no default removes a parent's default, and a field reached by two paths keeps the first path's default.
+- The default a construction that omits the field takes is the last one given, reading the struct's parents in the order of its list and then its own body. A parent gives the default it itself constructs with, with the arguments the struct gives it (GEN-2); the struct's own `x: T = v` or `x = v` gives one.
+- A parent with no default for the field, and a declaration that writes none, give none and remove none (TYPE-5). A field reached by two paths is one field, keeps the first path's slot for layout and checks (CTRL-12/15, TYPE-4), and takes the later parent's default.
+- Tested in `crates/hgl_analyser/tests/analyser/declared.rs`, both parent orders among them, including the applied value of a generic parent's default. The cases run on hgraph in `crates/hgl_hgraph/tests/fixtures/demo.inherited_defaults.hgl`.
 
 ## UNIT-10
 

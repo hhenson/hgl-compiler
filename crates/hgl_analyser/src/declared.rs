@@ -385,6 +385,21 @@ struct FieldEdge {
     named: Vec<Held>,
 }
 
+/// The default one field takes: the last one its parents in list order
+/// and its own body give (UNIT-9).
+#[derive(Debug, Clone, Copy)]
+struct SelectedDefault {
+    /// True when the chosen default is null (TYPE-4).
+    null_default: bool,
+    /// True when it is an empty collection literal (TYPE-6, EXPR-9).
+    empty_default: bool,
+    /// Where the construct that writes it is.
+    from: Location,
+    /// The struct that writes it, and its position among that struct's
+    /// own fields.
+    of: (Id, usize),
+}
+
 /// The fields one struct has.
 #[derive(Debug, Clone, Default)]
 struct Fields {
@@ -392,6 +407,8 @@ struct Fields {
     inherited: Vec<Introduced>,
     /// Those, then its own.
     all: Vec<Introduced>,
+    /// The default each field takes (UNIT-9), by name.
+    defaults: HashMap<String, SelectedDefault>,
 }
 
 struct Structs<'a> {
@@ -1217,12 +1234,26 @@ impl Structs<'_> {
     /// `known`.
     fn fields_of(&self, id: Id, known: &HashMap<Id, Fields>) -> Fields {
         let mut inherited: Vec<Introduced> = Vec::new();
+        // UNIT-9: a field's default is the last one given, reading the
+        // parents in the order of the struct's list and then its own
+        // body. A parent gives the default it itself constructs with,
+        // and one with no default for the field gives none and removes
+        // none (TYPE-5).
+        let mut defaults: HashMap<String, SelectedDefault> = HashMap::new();
         for (via, parent) in self.parents[&id].iter().enumerate() {
             // A parent with no fields is part of a cycle of
             // inheritance, which has been reported.
             let Some(fields) = known.get(&parent.id) else {
                 continue;
             };
+            // A parent read later takes the field's default from one
+            // read earlier; a parent with none leaves it.
+            defaults.extend(
+                fields
+                    .defaults
+                    .iter()
+                    .map(|(name, chosen)| (name.clone(), *chosen)),
+            );
             // The parent's generic parameters, each with the argument
             // this struct gives it. `zip` stops at the shorter, so a
             // wrong count, which has been reported, leaves the rest as
@@ -1251,21 +1282,6 @@ impl Structs<'_> {
             }
         }
         let mut all = inherited.clone();
-        // A default this struct gives a field a parent has, by
-        // `name = value` or by declaring the field again, is the one a
-        // construction takes, for this struct and those below it.
-        if let Some(read) = self.struct_type(id) {
-            let written = read.fields.iter().enumerate();
-            for (index, field) in written.filter(|(_, field)| field.has_default) {
-                for inherited in all.iter_mut().filter(|parent| parent.name == field.name) {
-                    inherited.has_default = true;
-                    inherited.null_default = field.null_default;
-                    inherited.empty_default = field.empty_default;
-                    inherited.default_from = Some(field.at);
-                    inherited.default_of = Some((id, index));
-                }
-            }
-        }
         if let Some(read) = self.struct_type(id) {
             for (index, field) in read.fields.iter().enumerate() {
                 // `name = value` introduces no field.
@@ -1285,8 +1301,39 @@ impl Structs<'_> {
                     });
                 }
             }
+            // The struct's own body is read after its parents: the last
+            // default it writes is the field's, and a declaration that
+            // writes none gives none and removes none.
+            for (index, field) in read.fields.iter().enumerate() {
+                if field.has_default && all.iter().any(|known| known.name == field.name) {
+                    defaults.insert(
+                        field.name.clone(),
+                        SelectedDefault {
+                            null_default: field.null_default,
+                            empty_default: field.empty_default,
+                            from: field.at,
+                            of: (id, index),
+                        },
+                    );
+                }
+            }
         }
-        Fields { inherited, all }
+        // The default is chosen independently of the declaration that
+        // gives the field its slot and its type, so the first slot and
+        // its provenance stay as they are (CTRL-12/15, TYPE-4).
+        for field in &mut all {
+            let chosen = defaults.get(&field.name);
+            field.has_default = chosen.is_some();
+            field.null_default = chosen.is_some_and(|chosen| chosen.null_default);
+            field.empty_default = chosen.is_some_and(|chosen| chosen.empty_default);
+            field.default_from = chosen.map(|chosen| chosen.from);
+            field.default_of = chosen.map(|chosen| chosen.of);
+        }
+        Fields {
+            inherited,
+            all,
+            defaults,
+        }
     }
 
     /// A field's type `ty`, of the generic struct `id`, with `arguments`

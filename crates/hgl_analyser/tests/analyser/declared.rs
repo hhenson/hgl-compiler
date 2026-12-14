@@ -7,9 +7,10 @@
 
 use crate::common;
 
-use common::{Checked, check, module};
-use hgl_analyser::Detail;
-use hgl_analyser::hir::ExprKind;
+use common::{Checked, body, check, module};
+use hgl_analyser::call_inputs::applied_field_default;
+use hgl_analyser::hir::{Expr, ExprKind, Stmt, Value};
+use hgl_analyser::{Detail, NamedKind, Scalar, Type};
 
 /// No findings.
 const NONE: [&str; 0] = [];
@@ -1461,6 +1462,106 @@ fn empty_braced_default_ends_recursive_collection_fields() {
 
 // ---- Inherited defaults (UNIT-9) ----
 
+/// The struct that writes the default the member `name` of `structure`
+/// takes, and the literal written there.
+fn member_default(checked: &Checked, structure: &str, name: &str) -> (String, String) {
+    let module = checked.program.module("m").expect("module m exists");
+    let index = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == structure)
+        .expect("the struct is declared");
+    let Some(Detail::Struct(read)) = module.details.get(index) else {
+        panic!("`{structure}` is a struct");
+    };
+    let member = read
+        .members
+        .iter()
+        .find(|member| member.name == name)
+        .expect("the member exists");
+    let default = member.default.expect("the member has a default");
+    let writer = module.declarations[default.declaration].name.clone();
+    let expr = hgl_analyser::call_inputs::field_default(&checked.program, default)
+        .expect("the default is checked");
+    (writer, literal(&expr.value))
+}
+
+/// The value the default the member `name` of the generic struct
+/// `structure` takes is specialized to, when the struct is constructed
+/// with no arguments of its own.
+fn applied_default(checked: &Checked, structure: &str, name: &str) -> String {
+    let here = checked
+        .program
+        .modules
+        .iter()
+        .position(|module| module.path == "m")
+        .expect("module m exists");
+    let module = &checked.program.modules[here];
+    let index = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == structure)
+        .expect("the struct is declared");
+    let Some(Detail::Struct(read)) = module.details.get(index) else {
+        panic!("`{structure}` is a struct");
+    };
+    let member = read
+        .members
+        .iter()
+        .find(|member| member.name == name)
+        .expect("the member exists");
+    let default = member.default.expect("the member has a default");
+    let ty = Type::Named {
+        name: structure.to_string(),
+        module: here,
+        declaration: index,
+        arguments: Vec::new(),
+        kind: NamedKind::Struct,
+    };
+    let applied = applied_field_default(&checked.program, default, &ty, &Type::Scalar(Scalar::I64))
+        .expect("the default applies");
+    literal(&applied)
+}
+
+/// The literal `expr` writes, through the widening a literal may have.
+fn literal(expr: &Expr) -> String {
+    match &expr.kind {
+        ExprKind::Widen(inner) => literal(inner),
+        ExprKind::Literal(Value::Int(value)) => value.to_string(),
+        ExprKind::Literal(Value::Float(value)) => value.to_string(),
+        other => panic!("not a literal: {other:?}"),
+    }
+}
+
+/// The field names the field loop in `function` visits, in order.
+fn loop_order(checked: &Checked, function: &str) -> Vec<String> {
+    fn passes(statements: &[Stmt]) -> Vec<String> {
+        let mut names = Vec::new();
+        for statement in statements {
+            let Stmt::Expr(Expr {
+                kind: ExprKind::Block { statements, .. },
+                ..
+            }) = statement
+            else {
+                continue;
+            };
+            match statements.first() {
+                Some(Stmt::Declare {
+                    value:
+                        Some(Expr {
+                            kind: ExprKind::Literal(Value::Str(name)),
+                            ..
+                        }),
+                    ..
+                }) => names.push(name.clone()),
+                _ => names.extend(passes(statements)),
+            }
+        }
+        names
+    }
+    passes(&body(checked, function).statements)
+}
+
 /// UNIT-9: inherited defaults are not compared. "The validation on
 /// signature is that the name and type is the same, the default can be
 /// set differently each time ... the default selected is that from B
@@ -1482,6 +1583,31 @@ fn inherited_defaults_are_not_compared() {
         "struct Both : Low, High { y: i64 }\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // The last parent read gives the default.
+    assert_eq!(
+        member_default(&checked, "Cruise", "speed"),
+        ("Slow".to_string(), "1".to_string())
+    );
+    assert_eq!(
+        member_default(&checked, "Esiurc", "speed"),
+        ("Fast".to_string(), "2".to_string())
+    );
+    // The child's own body is read after its parents: its `speed = 2`
+    // is the last default.
+    assert_eq!(
+        member_default(&checked, "Overridden", "speed"),
+        ("Overridden".to_string(), "2".to_string())
+    );
+    // A typed declaration that writes no default removes none, so
+    // `Slow`'s default still stands.
+    assert_eq!(
+        member_default(&checked, "Redeclared", "speed"),
+        ("Slow".to_string(), "1".to_string())
+    );
+    assert_eq!(
+        member_default(&checked, "Both", "x"),
+        ("High".to_string(), "1".to_string())
+    );
 }
 
 /// TYPE-4: a field whose type or optionality differs across the parents
@@ -1573,4 +1699,154 @@ fn inherited_literals_use_direct_parent_members() {
         "struct Repeated : Right, One<i64>, Two<str> {}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // `Right` is read last and gives `Base`'s default, not `Left`'s
+    // override; `Two` is read last of `Three` and `Repeated`.
+    assert_eq!(
+        member_default(&checked, "Diamond", "x"),
+        ("Base".to_string(), "1".to_string())
+    );
+    let two = ("Two".to_string(), "2".to_string());
+    assert_eq!(member_default(&checked, "Three", "x"), two);
+    assert_eq!(member_default(&checked, "Repeated", "x"), two);
+}
+
+/// TYPE-5, UNIT-9: a declaration that writes no default gives none and
+/// removes none, whatever the parent order.
+#[test]
+fn a_declaration_without_a_default_removes_none() {
+    let checked = module(concat!(
+        "abstract struct A { x: i64 = 1 }\n",
+        "abstract struct B { x: i64 }\n",
+        "abstract struct Two { x: i64 = 2 }\n",
+        "struct M : A, B {}\n",
+        "struct N : B, A {}\n",
+        "struct M2 : A { x: i64 }\n",
+        "struct ATwoB : A, Two, B {}\n",
+        "struct Re : A, Two { x: i64 }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let one = ("A".to_string(), "1".to_string());
+    assert_eq!(member_default(&checked, "M", "x"), one);
+    assert_eq!(member_default(&checked, "N", "x"), one);
+    assert_eq!(member_default(&checked, "M2", "x"), one);
+    let two = ("Two".to_string(), "2".to_string());
+    assert_eq!(member_default(&checked, "ATwoB", "x"), two);
+    assert_eq!(member_default(&checked, "Re", "x"), two);
+}
+
+/// TYPE-5, UNIT-9: a path with no default removes none, so a default
+/// written on another path stands in both parent orders.
+#[test]
+fn a_default_survives_a_defaultless_path_in_both_orders() {
+    let checked = module(concat!(
+        "abstract struct Root { x: i64 }\n",
+        "abstract struct L : Root { x = 7 }\n",
+        "abstract struct R : Root {}\n",
+        "struct C : L, R {}\n",
+        "struct C2 : R, L {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let seven = ("L".to_string(), "7".to_string());
+    assert_eq!(member_default(&checked, "C", "x"), seven);
+    assert_eq!(member_default(&checked, "C2", "x"), seven);
+}
+
+/// UNIT-9, TYPE-4: a parent is read whole, so it gives the default it
+/// constructs with, however it came by it; the last parent read gives
+/// the field's default.
+#[test]
+fn a_field_reached_by_two_paths_takes_the_last_parents_default() {
+    let checked = module(concat!(
+        "abstract struct Root { d: i64 = 0 }\n",
+        "abstract struct Left : Root { d = 1 }\n",
+        "abstract struct Right : Root {}\n",
+        "abstract struct Right3 : Root { d = 3 }\n",
+        "abstract struct Left2 : Root { d: i64 = 1 }\n",
+        "abstract struct Mid : Left {}\n",
+        "struct LeftRight : Left, Right {}\n",
+        "struct RightLeft : Right, Left {}\n",
+        "struct LeftRight3 : Left, Right3 {}\n",
+        "struct Right3Left : Right3, Left {}\n",
+        "struct Left2Right : Left2, Right {}\n",
+        "struct RightLeft2 : Right, Left2 {}\n",
+        "struct MidRight : Mid, Right {}\n",
+        "struct RightMid : Right, Mid {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let cases = [
+        ("LeftRight", "Root", "0"),
+        ("RightLeft", "Left", "1"),
+        ("LeftRight3", "Right3", "3"),
+        ("Right3Left", "Left", "1"),
+        ("Left2Right", "Root", "0"),
+        ("RightLeft2", "Left2", "1"),
+        ("MidRight", "Root", "0"),
+        ("RightMid", "Left", "1"),
+    ];
+    for (structure, writer, value) in cases {
+        assert_eq!(
+            member_default(&checked, structure, "d"),
+            (writer.to_string(), value.to_string()),
+            "{structure}"
+        );
+    }
+}
+
+/// UNIT-9, GEN-2: the default a parent gives is specialized with the
+/// arguments the struct gives that parent; the last parent read gives
+/// it.
+#[test]
+fn a_generic_parents_default_takes_the_last_parents_arguments() {
+    let checked = module(concat!(
+        "abstract struct Base<const N: i64> { n: i64 = N }\n",
+        "abstract struct L : Base<1> {}\n",
+        "abstract struct R : Base<2> {}\n",
+        "struct LR : L, R {}\n",
+        "struct RL : R, L {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(applied_default(&checked, "LR", "n"), "2");
+    assert_eq!(applied_default(&checked, "RL", "n"), "1");
+}
+
+/// CTRL-12/15, UNIT-9: resolving a field's default does not move its
+/// slot or provenance. A field reached by two paths keeps the first
+/// path's place, before the struct's own fields, and the parents'
+/// fields come first in a value loop.
+#[test]
+fn a_shared_fields_place_is_the_first_paths() {
+    let checked = module(concat!(
+        "abstract struct Root { x: i64 = 1 }\n",
+        "abstract struct L : Root { y: i64 = 2 }\n",
+        "abstract struct R : Root {}\n",
+        "struct C : L, R {}\n",
+        "const fn order(c: C) {\n",
+        "    for name in c { let seen = name }\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(loop_order(&checked, "order"), ["x", "y"]);
+    let module = checked.program.module("m").expect("module m exists");
+    let position = |name: &str| {
+        module
+            .declarations
+            .iter()
+            .position(|declaration| declaration.name == name)
+            .expect("the struct is declared")
+    };
+    let Some(Detail::Struct(root)) = module.details.get(position("Root")) else {
+        panic!("`Root` is a struct");
+    };
+    let Some(Detail::Struct(read)) = module.details.get(position("C")) else {
+        panic!("`C` is a struct");
+    };
+    // `x` keeps the place and the declaration it is first reached by.
+    assert_eq!(
+        read.members
+            .iter()
+            .map(|member| member.name.as_str())
+            .collect::<Vec<_>>(),
+        ["x", "y"]
+    );
+    assert_eq!(read.members[0].at, root.fields[0].at);
 }

@@ -1163,6 +1163,36 @@ fn field_defaults_run_on_the_sdk() {
     );
 }
 
+/// UNIT-9, TYPE-5, CTRL-12/15: a field's default is the last one its
+/// parents in list order and its own body give, a declaration that writes
+/// none gives none and removes none, and the layout keeps the first
+/// path's slot. Every row of hgl-compiler#1702 constructs its value.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn inherited_defaults_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("inherited-defaults");
+    let file = write(
+        &root,
+        "demo.inherited_defaults.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.inherited_defaults.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// EXPR-5, TYPE-14, UNIT-8: generic null and aggregate literal defaults
 /// use the selected parameter's concrete context. An omitted temporal
 /// input supplies a connection with no publication.
