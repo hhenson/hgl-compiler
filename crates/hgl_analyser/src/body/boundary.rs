@@ -371,6 +371,31 @@ const FORBIDDEN_TOKENS: &[&str] = &[
     "declaration_operand",
 ];
 
+/// Calls to the typer's sparse HIR reader and to the readers that still go
+/// from typed HIR to the store by location after typing (#1645, #1744).
+/// An unlisted file has zero calls. Only HIR without a use needs
+/// `retained_operand`; the other three columns fall with #1744.
+const SOURCE_READS: &[(&str, [usize; 4])] = &[
+    // retained_operand, term_key_at, local_binding, store_binding
+    ("const_inputs.rs", [0, 3, 2, 1]),
+    ("key_types.rs", [0, 1, 0, 0]),
+    ("lookup.rs", [0, 2, 0, 0]),
+    ("store_keys.rs", [0, 0, 0, 1]),
+    ("values/call_checks.rs", [3, 0, 0, 0]),
+    ("values/calls.rs", [3, 0, 0, 0]),
+    ("values/children.rs", [3, 0, 0, 0]),
+    ("values/endpoints.rs", [1, 0, 0, 0]),
+    ("values/format_calls.rs", [0, 3, 0, 0]),
+    ("values/graph_instance.rs", [2, 0, 0, 0]),
+    ("values/lifting.rs", [1, 0, 0, 0]),
+    ("values/members.rs", [1, 0, 0, 0]),
+    ("values/operators.rs", [2, 0, 0, 0]),
+    ("values/provisional_types.rs", [2, 0, 0, 0]),
+    ("values/results.rs", [1, 0, 0, 0]),
+    ("values/symbols.rs", [2, 0, 0, 0]),
+    ("values/type_queries.rs", [2, 0, 0, 0]),
+];
+
 /// Names forbidden as a call or a definition only (#1645). The typed HIR
 /// keeps a field `operand_at` (`ExprKind::DeferredNegation`), which is
 /// no lookup.
@@ -1112,6 +1137,51 @@ mod tests {
             }
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
+    }
+
+    /// #1645: include qualified calls and macro bodies. A definition is
+    /// not a call.
+    fn source_reads(text: &str) -> [usize; 4] {
+        let mut counts = [0; 4];
+        let names = [
+            "retained_operand",
+            "term_key_at",
+            "local_binding",
+            "store_binding",
+        ];
+        let code = tokens(text);
+        for (i, pair) in code.windows(2).enumerate() {
+            if pair[1].text != "(" || (i > 0 && code[i - 1].text == "fn") {
+                continue;
+            }
+            let word = pair[0].text.trim_start_matches("r#");
+            if let Some(index) = names.iter().position(|&name| name == word) {
+                counts[index] += 1;
+            }
+        }
+        counts
+    }
+
+    #[test]
+    fn source_reads_match_their_rows() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut rows = std::collections::BTreeMap::from_iter(SOURCE_READS.iter().copied());
+        assert_eq!(rows.len(), SOURCE_READS.len());
+        for file in outside_builder(root) {
+            let path = file.strip_prefix("src/").unwrap_or(&file);
+            let expected = rows.remove(path).unwrap_or_default();
+            let text = std::fs::read_to_string(root.join(&file)).unwrap();
+            assert_eq!(source_reads(&text), expected, "{file}");
+        }
+        assert!(rows.is_empty(), "missing readers {rows:?}");
+    }
+
+    #[test]
+    fn source_reads_count_calls_only() {
+        let code = r#"fn term_key_at() { use_it!(x.r#term_key_at ()); }
+            Program::local_binding(x, at); x.retained_operand(role, at); // x.store_binding()
+            let store_binding = "local_binding()";"#;
+        assert_eq!(source_reads(code), [1, 1, 1, 0]);
     }
 
     /// #1645: the exact-span helpers stay gone. `operand_at` is forbidden
