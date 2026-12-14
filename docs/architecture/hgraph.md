@@ -563,17 +563,21 @@ that `demo.values`, `demo.composites`, `demo.temporal`, `demo.windows`, `demo.re
 reported, applications run with their output, the store and a failure,
 and a run in real time stopped by an interrupt of `hgl` alone. Run the SDK
 suite with `scripts/check-hgraph-sdk.sh 16 8` to share up to 16 native build
-jobs among eight concurrent cases. The Linux and macOS C++ jobs run the
-SDK suite and the Core conformance gate below, and both again with
-`HGL_CPP_FLAGS` naming the address and undefined-behaviour sanitizers:
-on macOS one after another, on Linux side by side on separate runners.
+jobs among eight concurrent cases. Pass `--gate` after the two counts
+to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt` or
+`--full` to run all SDK tests. By default the script selects the gate
+for plain builds and the full suite for sanitizer builds.
+The Linux and macOS C++ jobs run the SDK suite and the Core conformance
+gate below. Both platforms also run the SDK with `HGL_CPP_FLAGS` naming
+the address and undefined-behaviour sanitizers. macOS runs Core with
+those sanitizers too.
 The generated code compiles with `-Wall -Wextra -Werror`.
 
 The target's progress is counted in cases: core's runtime cases, and
 later the fixture programs' tests. Each case the target does not run is
 listed with its reason in
 [`crates/hgl_hgraph/ci/unsupported_cases.toml`](../../crates/hgl_hgraph/ci/unsupported_cases.toml).
-The list covers the remaining nullable store put case. Build `hgl` and use
+Build `hgl` and use
 `hgl_build_tool check-core`, which runs each suite root of the pinned core
 alone on the target: the language pack's `tests/conformance/language/rejected`
 and `tests/conformance/language/accepted`, the runtime pack's
@@ -587,7 +591,12 @@ cargo build --locked --bin hgl
 cargo run --locked --quiet -p hgl_build_tool -- check-core target/debug/hgl spec/hgl_core
 ```
 
-It compares the runner's full discovery and execution lists and prints
+For the rejected language root, discovery and execution both analyse
+every rejection. With `CMAKE_BUILD_PARALLEL_LEVEL` set to at least two,
+one job runs discovery while the remaining jobs run the target. All other
+roots use the full budget after discovery.
+
+`check-core` compares the runner's full discovery and execution lists and prints
 the outcomes and counts for each root under its pack, never added together. A case can be reported as not
 run only for its source-located diagnostic of the target, `the hgraph
 target does not write ... yet`, under the form the list gives it. A

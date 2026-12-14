@@ -73,7 +73,7 @@ fn every_checked_document_has_an_ignored_test() {
         .expect("the test program lists its tests");
     assert!(listed.status.success());
     let ignored = String::from_utf8_lossy(&listed.stdout);
-    // An exact libtest filter with no match succeeds. Check the plain
+    // An exact libtest filter with no match succeeds. Check the
     // SDK gate's list here so a rename cannot silently narrow coverage.
     let gate = include_str!("gate.txt");
     assert!(!gate.is_empty());
