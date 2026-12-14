@@ -305,9 +305,11 @@ analyser: planned
 
 - `for` evaluates its iterable once before the first pass and iterates over the value it gave (#1453).
 
-transpiler: planned
+transpiler: partial
 
 - Evaluates the iterable once before the first pass so mutations to the source place during the loop do not affect its iterations.
+- A value function's `for` holds a copy of the place it iterates where its body changes the place. A value loop form (EXPR-17) does the same where its entry changes the place; otherwise both visit the place where it is.
+- Left: a composed loop form over an ordinary list, set or dictionary (`#1634`, `#1637`).
 
 ## SOURCE-1
 
