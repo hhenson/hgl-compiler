@@ -711,6 +711,7 @@ fn a_range_pack_checks_the_argument_after_it() {
 
 /// GEN-14: a named constant is the same kind of argument as a literal.
 /// UNIT-10: the first operand of built-in `list` is a written type.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_named_constant_in_a_generic_type_slot_is_the_wrong_kind() {
     let declarations = concat!(

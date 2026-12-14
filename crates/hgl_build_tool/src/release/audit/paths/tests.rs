@@ -94,6 +94,7 @@ fn shipped_sources_are_audited_without_treating_compile_flags_as_metadata() -> R
 }
 
 #[cfg(target_os = "linux")]
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: cc and objcopy")]
 #[test]
 fn a_forbidden_path_in_legacy_gnu_compressed_debug_is_detected() -> Result<()> {
     let available = |name| {

@@ -36,6 +36,7 @@ fn document(arguments: &[&str]) -> Vec<u8> {
 }
 
 /// TYPE-10: both spellings present the same analysed type in the API model.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn growing_list_spellings_have_one_api_type() {
     let root = scratch("documentation-list-identity");
@@ -63,6 +64,7 @@ fn growing_list_spellings_have_one_api_type() {
 
 /// SDOC-1, SDOC-3 and SDOC-9: a native property's summary, sections and
 /// runnable example belong to the property, including a LEX-9 keyword name.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn native_property_documentation_preserves_sections_and_identity() {
     let root = scratch("documentation-native-property");
@@ -127,6 +129,7 @@ export native type Thing {
 
 /// SDOC-9 with LEX-9: an example on a struct field or enum member named by a
 /// reserved word keeps its owner-qualified selector, as an ordinary name does.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn reserved_struct_field_and_enum_member_examples_keep_their_selectors() {
     let root = scratch("documentation-reserved-members");
@@ -315,6 +318,7 @@ fn declaration_fixture_preserves_interfaces_and_comment_structure() {
 
 /// SDOC-2 and SDOC-3. The JSON layout isolates the first paragraph and
 /// preserves author-supplied headings without making their content keyed.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn first_paragraph_and_authored_headings_keep_their_own_sections() {
     let root = scratch("documentation-sections");
@@ -411,6 +415,7 @@ export const one: i64 = 1
 
 /// SDOC-2, SDOC-3 and SDOC-7: entry continuations use their own common
 /// margin, and headings keep their place and declared status after blank lines.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn documentation_extracts_entry_markdown_and_section_headings() {
     let root = scratch("documentation-entry-markdown");
@@ -448,6 +453,7 @@ fn documentation_extracts_entry_markdown_and_section_headings() {
 
 /// SDOC-2, SDOC-3 and SDOC-7. Markdown fences preserve literal headings
 /// and apparent keys while ordinary headings retain their meaning.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn fenced_markdown_preserves_literal_headings_and_keys() {
     let root = scratch("documentation-fences");
@@ -520,6 +526,7 @@ export const fn show(value: i64) -> i64 => value
 /// SDOC-4. Candidates follow their operator, including native candidates
 /// and a candidate implemented in another module. The interface and each
 /// candidate retain their own text, signature and source part.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn operator_candidates_keep_their_own_documentation() {
     let model: Value = serde_json::from_slice(&document(&[&fixture("doc")])).unwrap();
@@ -563,6 +570,7 @@ fn operator_candidates_keep_their_own_documentation() {
 /// SDOC-2 and LEX-15. Identical logical source, with roots reordered and
 /// written elsewhere using CR and CRLF, gives the exact same UTF-8 bytes.
 /// `--out` writes those bytes without also printing them.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn roots_location_newlines_and_destination_preserve_model_bytes() {
     let original = fixture("doc");
@@ -624,6 +632,7 @@ fn roots_location_newlines_and_destination_preserve_model_bytes() {
 
 /// SDOC-4. Core is read from its own source root and exposes the interfaces,
 /// modes and native candidates from that program.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn pinned_core_has_a_model_of_its_own_source_parts() {
     let core_root =
@@ -662,6 +671,7 @@ fn pinned_core_has_a_model_of_its_own_source_parts() {
 
 /// SDOC-3. Analysis still rejects invalid documentation keys, with no
 /// partially written model and with diagnostics on standard error.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_rejected_program_writes_diagnostics_instead_of_a_model() {
     let root = scratch("rejected");
@@ -683,6 +693,7 @@ fn a_rejected_program_writes_diagnostics_instead_of_a_model() {
 /// GEN-8 and UNIT-3 (Spec #390 P1): an `instantiate` declaration exports
 /// nothing. The module's public model has no declaration; its private
 /// model has only the written ones, without the request.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn instantiate_exports_no_declaration() {
     let root = scratch("documentation-instantiate");
@@ -720,6 +731,7 @@ fn instantiate_exports_no_declaration() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn test_local_declarations_are_not_part_of_an_operators_public_interface() {
     let file = fixture("test_local_declarations.hgl");
@@ -762,6 +774,7 @@ fn test_local_declarations_are_not_part_of_an_operators_public_interface() {
 /// `--private` along with their source part, attached comments and runnable
 /// examples. Selectors with embedded `::` match bare and qualified forms while
 /// rejecting trailing suffixes (TST-14).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn error_codes_preserve_comments_parts_and_examples() {
     let root = scratch("documentation-error-codes");
@@ -931,6 +944,7 @@ run entry()
 /// SDOC-2, SDOC-3 and SDOC-9: colon-ended text beside the opening `/**`
 /// delimiter stays in `summary`, while headings on their own lines form
 /// sections and opening-line `Examples:` fences stay non-runnable.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn colon_ended_opening_line_stays_in_summary_and_later_headings_keep_sections() {
     let extraction_source = include_str!("fixtures/doc_extraction.hgl");

@@ -1,9 +1,12 @@
 //! Compiler integration for the hgraph bundle schema of a generic struct's
 //! window field (hgl-compiler#1504).
 
+#[cfg(feature = "nightly")]
 use std::fs;
 
-use super::{argument, hgl_in, scratch, sdk_named, text, write};
+#[cfg(feature = "nightly")]
+use super::argument;
+use super::{hgl_in, scratch, sdk_named, text, write};
 
 const PROGRAM: &str = include_str!("../fixtures/demo.generic_window_fields.hgl");
 
@@ -11,6 +14,7 @@ const PROGRAM: &str = include_str!("../fixtures/demo.generic_window_fields.hgl")
 /// type and tick count from the struct's parameters, or its value type
 /// with a duration maximum, writes its nominal bundle's schema, so the
 /// concrete struct that holds an instance names an existing one.
+#[cfg(feature = "nightly")]
 #[test]
 fn generic_window_fields_write_their_bundle_schema() {
     let root = scratch("generic-window-fields-emit");

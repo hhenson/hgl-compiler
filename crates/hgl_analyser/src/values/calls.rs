@@ -2836,6 +2836,7 @@ pub(crate) mod tests {
     /// the leaf, top-down capture cascades, unread `let`/`var` bindings
     /// from formals, runtime `if`/`switch` branches, and nullable guards)
     /// keep bounded probe and body-read counts at depths 16 and 32.
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
     #[test]
     fn nested_pair_callbacks_across_lexical_environments_keep_bounded_reads() {
         let pair_header = concat!(
@@ -2931,6 +2932,7 @@ pub(crate) mod tests {
 
     /// FN-4 and FN-17: generic pair and non-pair callbacks with inferred
     /// parameter or result types keep bounded reads at depths 16 and 32.
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
     #[test]
     fn nested_generic_callbacks_keep_bounded_reads() {
         let pair_r = concat!(
@@ -3000,6 +3002,7 @@ pub(crate) mod tests {
     /// each level. The same holds through a plain generic function. A
     /// callback with no result is read at most twice for each level: to
     /// learn that it has none, and then as a function with none.
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
     #[test]
     fn nested_operator_callbacks_read_each_body_once() {
         let operator = concat!(

@@ -49,6 +49,7 @@ fn a_rejection_only_run_that_passes_exits_zero() {
 /// rejection case to pass." A test is run on a target, so a run that
 /// selects one and names no target does not succeed: status 2, the
 /// command could not run.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_test_that_cannot_be_run_is_not_a_success() {
     let root = scratch("not_run");
@@ -88,6 +89,7 @@ fn a_test_that_cannot_be_run_is_not_a_success() {
 }
 
 /// GEN-7 and TST-13: the making call owns its instance rejection.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_instance_rejection_matches_its_making_call_annotation() {
     let root = scratch("instance_rejection");
@@ -123,6 +125,7 @@ test rejection {
 /// TST-13: a case fails when its errors and annotations do not match one
 /// to one, and the output says which. TST-14: "A rejection mismatch fails
 /// that case while other valid cases continue."
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_failed_case_says_what_did_not_match_and_exits_one() {
     let root = scratch("failing");
@@ -172,6 +175,7 @@ fn a_failed_case_says_what_did_not_match_and_exits_one() {
 
 /// TST-14: "Invalid metadata, ambiguous boundaries, or surviving-source
 /// errors prevent execution."
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn invalid_metadata_and_surviving_errors_stop_the_run() {
     let root = scratch("stopped");
@@ -214,6 +218,7 @@ fn invalid_metadata_and_surviving_errors_stop_the_run() {
 }
 
 /// TST-14: "Unknown selectors reject."
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_unknown_selector_stops_the_run() {
     let root = scratch("selector");
@@ -228,6 +233,7 @@ fn an_unknown_selector_stops_the_run() {
 }
 
 /// TST-15: "A run with no cases supplies no conformance evidence."
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_run_with_no_cases_says_so() {
     let root = scratch("none");
@@ -320,6 +326,7 @@ fn test_paths_select_files_and_recursive_directories() {
 /// supplied the same file through a different path. Only search permission
 /// is needed on a directory above both roots (TST-13, hgl-ai#696).
 #[cfg(unix)]
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_test_path_matches_an_alternate_discovered_path() {
     use std::os::unix::fs::PermissionsExt;
@@ -353,6 +360,7 @@ fn a_test_path_matches_an_alternate_discovered_path() {
 /// Following a link out of a source tree and a second link back to a
 /// directory on the active path must report the loop.
 #[cfg(unix)]
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn linked_source_directories_report_a_loop() {
     let root = scratch("linked_source_loop");
@@ -460,6 +468,7 @@ fn integration_only_filters_owners_and_combines_with_test_path() {
 
 /// TST-15: a valid path with no selected cases succeeds. Invalid paths
 /// are usage errors, even when the native target was requested.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn empty_and_invalid_test_paths_are_reported_before_building() {
     let root = scratch("test_paths_empty");
@@ -535,6 +544,7 @@ fn empty_and_invalid_test_paths_are_reported_before_building() {
 
 /// TST-14: "Other commands treat annotations as comments." `hgl check`
 /// reports the annotated error as any other and reads no annotation.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn other_commands_treat_an_annotation_as_a_comment() {
     let root = scratch("comments");
@@ -562,6 +572,7 @@ fn other_commands_treat_an_annotation_as_a_comment() {
 /// TYPE-11's mixed window sizes, expected as `rolling_window.size_kind`. The
 /// declaration is rejected with that code on that line, so the case
 /// passes; the test beside it cannot be run yet.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn the_specifications_rejection_illustration_passes() {
     let root = scratch("illustration");
@@ -667,6 +678,7 @@ fn the_specifications_rejection_illustration_passes() {
 /// before a declaration's documentation comment applies to the line the
 /// declaration begins on, so a documented one-line constant can be a
 /// rejection case.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_annotation_before_documentation_applies_to_the_declaration() {
     let root = scratch("documented");
@@ -701,6 +713,7 @@ fn an_annotation_before_documentation_applies_to_the_declaration() {
 /// documentation comments match at their opening or declaration line, and
 /// annotated `module`/`application` lines own their files regardless of
 /// file-name order.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn rejections_only_matches_blocks_comments_and_owned_files() {
     let root = scratch("rejections_runner_rules");
@@ -788,6 +801,7 @@ fn rejections_only_matches_blocks_comments_and_owned_files() {
 /// UNIT-11, TST-13 and TST-18: when the only explicit `module core`
 /// file owns a rejection case, `hgl test` still supplies mandatory Core
 /// for surviving files so `use core as c` is accepted.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_owned_core_file_does_not_remove_mandatory_core_from_survivors() {
     let root = scratch("owned_core_survivors");
@@ -829,6 +843,7 @@ fn an_owned_core_file_does_not_remove_mandatory_core_from_survivors() {
 
 /// The directory to keep is the target's, and means nothing without
 /// one.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_host_option_needs_a_target() {
     let root = scratch("no_target");
@@ -840,6 +855,7 @@ fn a_host_option_needs_a_target() {
 
 /// FN-8, GEN-10 and GEN-17: dependent call packs still enforce the callback's
 /// argument matching, the pack's cardinality and the instance's requirements.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn dependent_call_packs_reject_invalid_arguments() {
     let root = scratch("dependent-pack-rejections");
@@ -878,6 +894,7 @@ fn dependent_call_packs_reject_invalid_arguments() {
 
 /// EXPR-16 and EXPR-17: ranges are loop syntax and fixed comprehensions
 /// need a known extent. A connection cannot supply a range bound.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn ranges_and_list_comprehensions_reject_invalid_forms() {
     let root = scratch("range-rejections");
@@ -909,6 +926,7 @@ fn ranges_and_list_comprehensions_reject_invalid_forms() {
 
 /// FN-19: concrete pack keys use the ordinary call diagnostics and
 /// an operand must name a pack.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn forwarded_packs_reject_invalid_arguments() {
     let root = scratch("forwarded-pack-rejections");
@@ -933,6 +951,7 @@ fn forwarded_packs_reject_invalid_arguments() {
 
 /// FN-17, FN-18 and GEN-17: reflected callbacks reject unknown
 /// anonymous inputs, invalid options, and a false forwarded requirement.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn reflected_pack_followups_reject_invalid_calls() {
     let root = scratch("reflected-pack-followup-rejections");
@@ -957,6 +976,7 @@ fn reflected_pack_followups_reject_invalid_calls() {
 
 /// GEN-17: a member lookup of a name missing from the bound pack reports
 /// the catalogue code.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_missing_reflected_pack_member_is_reported() {
     let root = scratch("dependent-pack-member");
@@ -977,6 +997,7 @@ fn a_missing_reflected_pack_member_is_reported() {
 
 /// GEN-7, GEN-10 and GEN-18: missing existential matches and law
 /// guarantees reject at the specified declaration or call.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn any_and_operator_law_rejections_are_checked() {
     let root = scratch("any_laws_rejections");

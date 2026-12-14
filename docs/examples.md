@@ -85,15 +85,16 @@ where it runs no test, as with no target it runs none. A rejection case
 
 ## Where it is checked
 
-- `cargo test --workspace`, with no C++ SDK:
-  `crates/hgl_cli/tests/documents.rs` checks items 2 to 6 and that the
-  sources are accepted, for every checked document.
+- `cargo test --workspace` checks items 2 to 6 for every checked document
+  in `crates/hgl_cli/tests/documents.rs` without a C++ SDK.
   `every_checked_document_has_an_ignored_test`, in the `hgraph` test
   program but not ignored, checks that each document has a test there that
   the program lists as ignored.
-- The SDK's ignored tests, `crates/hgl_cli/tests/hgraph/documents.rs`, run
-  in CI's `hgraph` jobs: item 1, one test for each document, so that a
-  failure names it. Run them locally with
+- `cargo test --workspace --features nightly` also checks that the sources
+  of every document are accepted.
+- The plain SDK gate runs the pricing example. The full SDK suite runs
+  item 1 for every document in `crates/hgl_cli/tests/hgraph/documents.rs`,
+  one test per document. Run them locally with
   `cargo test -p hgl_cli --test hgraph documents -- --ignored`.
 
 Each item has a case of its own in `documents.rs` that fails: a wrong

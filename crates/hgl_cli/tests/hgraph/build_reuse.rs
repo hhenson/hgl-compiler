@@ -1639,6 +1639,7 @@ fn a_test_waits_for_its_workspaces_build() {
 
 /// A stop during preparation exits even when the workspace lock is held.
 #[cfg(target_os = "linux")]
+#[cfg(feature = "nightly")]
 #[test]
 fn a_stop_while_preparing_exits_without_waiting_for_the_workspace() {
     let root = scratch("stop-before-build");

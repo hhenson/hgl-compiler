@@ -1,0 +1,17 @@
+//! Integration tests for generics in the analyser.
+
+mod common;
+
+mod atomic_twin_candidates;
+mod bracket_bases;
+mod candidate_ties;
+mod categories;
+mod category_packs;
+mod fixed_list_candidates;
+mod function_specificity;
+mod generic_instances;
+mod generic_results;
+mod generics;
+mod instance_literals;
+mod instances;
+mod struct_categories;

@@ -76,6 +76,7 @@ fn a_compiler_not_of_the_platforms_family_is_named_and_refused() {
 /// `HGL_HGRAPH_ALLOW_TAG_MISMATCH`. With `HGL_HGRAPH_ALLOW_TAG_MISMATCH=1`,
 /// the command continues past the SDK check and prints one line saying
 /// the tags differ; with the pinned tag nothing is printed.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_sdk_tag_mismatch_stops_until_overridden() {
     let hgraph_tag = HGRAPH_TAG;

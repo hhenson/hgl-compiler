@@ -103,6 +103,7 @@ fn internal_link_targets_exist(directory: &Path, files: &BTreeMap<PathBuf, Vec<u
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn documentation_site_links_visible_declarations_and_web_destinations() {
     let root = tempdir().unwrap();
@@ -165,6 +166,7 @@ fn documentation_site_links_visible_declarations_and_web_destinations() {
 
 /// SDOC-4: separate table columns preserve modes (FN-1, FN-15 and FN-16)
 /// on names and keep both FN-8 pack marks with their types.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn documentation_site_shows_parameter_modes_and_packs() {
     let root = tempdir().unwrap();
@@ -200,6 +202,7 @@ fn documentation_site_shows_parameter_modes_and_packs() {
 
 /// SDOC-7: Markdown destinations are visible, and only HTTP(S) link
 /// labels carry external anchors.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn documentation_site_shows_markdown_destinations_as_text() {
     let root = tempdir().unwrap();
@@ -256,6 +259,7 @@ export const fn home() -> i64 => 1
 
 /// SDOC-4 and SDOC-7: initializer blocks stay in signatures, and the
 /// parameter table and section headings use the extracted Markdown.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn site_renders_initializer_headers_and_entry_markdown() {
     let root = tempdir().unwrap();
@@ -322,6 +326,7 @@ export const custom_opening: i64 = 2
 
 /// SDOC-3 and SDOC-7: generated titles and Markdown use the containing
 /// module, part, article, or section to set their heading levels.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn documentation_headings_follow_their_containing_outline() {
     let root = tempdir().unwrap();
@@ -425,6 +430,7 @@ export struct Packet {
     assert!(page.contains("data-example=\"runnable\""));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn site_bytes_do_not_depend_on_source_location_or_line_endings() {
     let lf = tempdir().unwrap();
@@ -462,6 +468,7 @@ fn documentation_site_matches_the_golden_pages() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn modules_that_differ_in_case_have_distinct_paths() {
     let root = tempdir().unwrap();
@@ -490,6 +497,7 @@ fn modules_that_differ_in_case_have_distinct_paths() {
 
 /// SDOC-8 and SDOC-10: private declarations and unrelated additions leave
 /// public links intact. Names repeated on a page still have separate anchors.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn declaration_anchors_survive_private_and_unrelated_declarations() {
     let root = tempdir().unwrap();
@@ -532,6 +540,7 @@ impl const fn choose(value: str) -> i64 => 0
 
 /// SDOC-8: paths for long module names stay distinct even on a
 /// case-insensitive filesystem and do not depend on the other modules.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn long_module_paths_survive_unrelated_modules() {
     let root = tempdir().unwrap();
@@ -582,6 +591,7 @@ fn long_module_paths_survive_unrelated_modules() {
     internal_link_targets_exist(&expanded, &snapshot(&expanded));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn the_offline_search_index_matches_the_pages_and_visibility() {
     let root = tempdir().unwrap();
@@ -613,6 +623,7 @@ fn the_offline_search_index_matches_the_pages_and_visibility() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn the_site_copies_the_renderer_bundles_and_their_licenses() {
     let root = tempdir().unwrap();
@@ -645,6 +656,7 @@ fn the_site_copies_the_renderer_bundles_and_their_licenses() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn renderer_assets_follow_the_pages_that_use_them() {
     let root = tempdir().unwrap();
@@ -703,6 +715,7 @@ fn renderer_assets_follow_the_pages_that_use_them() {
     }
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn rejected_source_does_not_create_the_site() {
     let root = tempdir().unwrap();
@@ -726,6 +739,7 @@ fn rejected_source_does_not_create_the_site() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_nonempty_unmarked_directory_is_left_alone() {
     let root = tempdir().unwrap();
@@ -745,6 +759,7 @@ fn a_nonempty_unmarked_directory_is_left_alone() {
 }
 
 #[cfg(unix)]
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_output_site_can_be_rebuilt_under_a_read_only_parent() {
     use std::os::unix::fs::PermissionsExt;
@@ -786,6 +801,7 @@ fn an_output_site_can_be_rebuilt_under_a_read_only_parent() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn rebuilding_an_owned_site_removes_private_pages_and_stale_assets() {
     let root = tempdir().unwrap();
@@ -837,6 +853,7 @@ fn rebuilding_an_owned_site_removes_private_pages_and_stale_assets() {
     );
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_unrelated_file_in_an_owned_site_cannot_be_overwritten() {
     let root = tempdir().unwrap();
@@ -869,6 +886,7 @@ fn an_unrelated_file_in_an_owned_site_cannot_be_overwritten() {
     assert!(page.contains("extra"));
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_site_manifest_cannot_claim_an_unrelated_file() {
     let root = tempdir().unwrap();
@@ -888,6 +906,7 @@ fn a_site_manifest_cannot_claim_an_unrelated_file() {
     assert_eq!(snapshot(&site), before);
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_legacy_site_reuses_its_marker() {
     let root = tempdir().unwrap();
@@ -904,6 +923,7 @@ fn a_legacy_site_reuses_its_marker() {
     assert_eq!(fs::read_to_string(marker).unwrap(), version);
 }
 
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn concurrent_first_writes_and_rebuilds_leave_one_complete_site() {
     let root = tempdir().unwrap();
@@ -950,6 +970,7 @@ fn concurrent_first_writes_and_rebuilds_leave_one_complete_site() {
 
 /// SDOC-8 follows UNIT-10 for qualified names. A formal can hide the
 /// import alias in the documentation for its own declaration (UNIT-12).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_hidden_qualifier_is_plain_code_in_its_declaration_documentation() {
     let root = tempdir().unwrap();
@@ -984,6 +1005,7 @@ export const fn shadowed(dep: i64) -> i64 => dep
 
 /// #484 item 8, SDOC-4 and SDOC-8: declarations remain associated with
 /// their owner while references use the source module's visible names.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn documentation_navigation_associates_external_candidates_and_signature_types() {
     let root = tempdir().unwrap();
@@ -1149,6 +1171,7 @@ fn documentation_navigation_associates_external_candidates_and_signature_types()
 /// and publish them with `--private` using visible, unambiguous string labels,
 /// safe anchors and resolved code-span links, including empty and whitespace
 /// codes and applications.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn documentation_site_publishes_module_error_codes() {
     let root = tempdir().unwrap();

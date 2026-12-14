@@ -1431,6 +1431,7 @@ fn an_unknown_type_is_reported_once_and_its_surroundings_are_checked() {
 /// type, or a struct with a field of such a type, the fields it has from
 /// its parents included, a generic one with its arguments in place ...
 /// reject (`key.unstable`)."
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn unstable_float_keys_and_set_elements_are_rejected() {
     let plain = module(concat!(
