@@ -64,14 +64,10 @@ impl<'a> Typer<'a> {
     pub(super) fn operand_at(&self, at: Location) -> Option<Written<'a>> {
         self.env.program.at_site(self.site_at(at)?)
     }
+    /// The operation at an exact written occurrence, without unwrapping it.
     /// ERR-7, TIME-1: only read children when the outermost occurrence
     /// is the operation itself. An argument or statement can have exactly
     /// the same span, but it has no argument list or base of its own.
-    pub(super) fn operation_at(&self, at: Location) -> Option<Written<'a>> {
-        self.operation(self.site_at(at)?)
-    }
-
-    /// The operation at an exact written occurrence, without unwrapping it.
     pub(super) fn operation(&self, site: Site) -> Option<Written<'a>> {
         let value = self.env.program.at_site(site)?.own();
         (value.body().term_site(value.used.term) == site.origin).then_some(value)

@@ -46,7 +46,7 @@ use super::requirements::{Condition, passes_value_on};
 use super::selection::{self, Specific};
 use super::{Candidate, Typer};
 use crate::body::{
-    Term,
+    Site, Term,
     terms::{
         Aggregate, CollectionMode, CoreName, Head, Literal, Operand, Primitive, TypeConstructor,
     },
@@ -1258,10 +1258,12 @@ impl<'a> Typer<'a> {
             [first, second] => (0..literals.len())
                 .find(|&index| first[index] != second[index])
                 .map(|index| {
-                    (
-                        given[literals[index].position].value.at,
-                        vec![first[index].clone(), second[index].clone()],
-                    )
+                    let given = &given[literals[index].position];
+                    AmbiguousLiteral {
+                        at: given.value.at,
+                        source: given.node.as_ref().map(SourceUse::site),
+                        types: vec![first[index].clone(), second[index].clone()],
+                    }
                 }),
             _ => None,
         };
@@ -3982,9 +3984,20 @@ pub(crate) fn select_in_instance(
 #[derive(Default)]
 struct PackLiteralFit {
     /// A literal and two admitted types, where the readings are ambiguous.
-    ambiguous: Option<(Location, Vec<Type>)>,
+    ambiguous: Option<AmbiguousLiteral>,
     /// A literal fits no admitted type at this precision.
     misfit: bool,
+}
+
+/// EXPR-9, GEN-3: a literal a candidate admits as two types. The
+/// written operand is kept for the report's suggestion.
+pub(super) struct AmbiguousLiteral {
+    /// The typed literal, where the report is placed.
+    pub(super) at: Location,
+    /// The literal as written, when the argument was read from source.
+    pub(super) source: Option<Site>,
+    /// The two admitted types, in reading order.
+    pub(super) types: Vec<Type>,
 }
 
 /// A literal a dependent pack captures, read by its candidate's sets
@@ -4834,7 +4847,7 @@ pub(super) struct Chosen<'s> {
     pub(super) ambiguous_reads: bool,
     /// A literal the candidate's `requires` admits as more than one
     /// type, and those types (EXPR-9, GEN-3).
-    pub(super) ambiguous_literal: Option<(Location, Vec<Type>)>,
+    pub(super) ambiguous_literal: Option<AmbiguousLiteral>,
     /// A nullable place supplied an unresolved bare success type for
     /// ranking. A named call cannot use that type to settle the result.
     pub(super) nullable_result_fallback: bool,

@@ -276,15 +276,15 @@ const SPAN_READS: &[(&str, [usize; 5])] = &[
     ("values/call_checks.rs", [0, 0, 0, 0, 3]),
     ("values/function_arguments.rs", [0, 0, 0, 0, 0]),
     ("values/type_queries.rs", [0, 0, 0, 0, 2]),
-    ("values/symbols.rs", [4, 0, 0, 0, 0]),
-    ("values/operators.rs", [1, 0, 1, 1, 0]),
+    ("values/symbols.rs", [0, 0, 0, 0, 2]),
+    ("values/operators.rs", [0, 0, 0, 0, 2]),
     ("values/provisional_types.rs", [0, 2, 0, 0, 0]),
     ("values/graph_instance.rs", [1, 1, 0, 0, 0]),
     ("values/expressions.rs", [0, 0, 0, 1, 0]),
     ("values/lifting.rs", [0, 0, 0, 1, 0]),
     ("values/endpoints.rs", [1, 0, 0, 0, 0]),
     ("values.rs", [0, 0, 0, 2, 0]),
-    ("values/written.rs", [0, 0, 0, 2, 0]),
+    ("values/written.rs", [0, 0, 0, 1, 0]),
     ("values/operands.rs", [0, 1, 0, 0, 0]),
 ];
 

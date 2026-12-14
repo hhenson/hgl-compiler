@@ -15,7 +15,7 @@ use hgl_source::Span;
 use super::candidates::{Given, Key, Settled, Wanted, typed_by_place};
 use super::control::joined;
 use super::fit::{open, whole};
-use super::operands::{takes_its_type, written_null};
+use super::operands::{Read, takes_its_type, written_null};
 use super::operators::{
     bare_result_parameter, from_place, has_generic_configuration_default, options_of, unreadable,
 };
@@ -146,6 +146,7 @@ impl<'a> Typer<'a> {
             && let Some(identity) = identity
             && matches!(only.value.ty, Type::Unknown)
         {
+            self.retain_read(Read::Symbol, only.source().at(), only.source().view());
             return (
                 ExprKind::DeferredNegation {
                     identity,
@@ -572,6 +573,7 @@ impl<'a> Typer<'a> {
                     value: given.value,
                 })
                 .collect::<Vec<_>>();
+            self.retain_read(Read::Logic, node.at(), node.view());
             let deferred = DeferredOperator {
                 identity,
                 list: node.at(),
@@ -818,6 +820,9 @@ impl<'a> Typer<'a> {
             })
         {
             let operands = [left.source().at(), right.source().at()];
+            for (operand, at) in [&left, &right].into_iter().zip(operands) {
+                self.retain_read(Read::Symbol, at, operand.source().view());
+            }
             let (left, right) = self.operands_as_written(left, right);
             return (
                 ExprKind::DeferredBinary {
@@ -876,7 +881,7 @@ impl<'a> Typer<'a> {
                 configuration,
                 operand,
             } if whole(&operand.ty) => {
-                let only = Given::read(0, self.source_at(*operand_at)?, (**operand).clone());
+                let only = Given::read(0, self.symbol_operand(*operand_at)?, (**operand).clone());
                 let entries = self.settle_configuration(*identity, configuration)?;
                 Some(self.negation(
                     Some(*identity),
@@ -896,8 +901,8 @@ impl<'a> Typer<'a> {
                 left,
                 right,
             } if whole(&left.ty) && whole(&right.ty) => {
-                let left = Given::read(0, self.source_at(operands[0])?, (**left).clone());
-                let right = Given::read(1, self.source_at(operands[1])?, (**right).clone());
+                let left = Given::read(0, self.symbol_operand(operands[0])?, (**left).clone());
+                let right = Given::read(1, self.symbol_operand(operands[1])?, (**right).clone());
                 let entries = self.settle_configuration(*identity, configuration)?;
                 Some(self.symbol(
                     (*operator, *at),
@@ -911,15 +916,24 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-7: the written operand a deferred symbol kept when it was read.
+    fn symbol_operand(&self, at: Location) -> Option<SourceUse> {
+        Some(self.retained_operand(Read::Symbol, at)?.retain())
+    }
+
     /// Keep the EXPR-10 options without retaining a tentative reading
-    /// whose locals and flow were already rolled back.
-    fn deferred_configuration(&self, entries: Vec<Given>) -> Vec<DeferredOption> {
+    /// whose locals and flow were already rolled back. Each option's
+    /// written source stays in the typer's records.
+    fn deferred_configuration(&mut self, entries: Vec<Given>) -> Vec<DeferredOption> {
         entries
             .into_iter()
             .filter_map(|given| {
+                let name = given.key.name()?.to_string();
+                let at = given.source().at();
+                self.retain_read(Read::Option, at, given.source().view());
                 Some(DeferredOption {
-                    name: given.key.name()?.to_string(),
-                    at: given.source().at(),
+                    name,
+                    at,
                     value: (!given.retried).then_some(given.value),
                 })
             })
@@ -946,7 +960,7 @@ impl<'a> Typer<'a> {
         configuration
             .iter()
             .map(|entry| {
-                let node = self.source_at(entry.at)?;
+                let node = self.retained_operand(Read::Option, entry.at)?.retain();
                 let key = options.name_key(&entry.name, true);
                 Some(match &entry.value {
                     Some(value) => Given {

@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 
 use super::SourceUse;
+use super::operands::Read;
 use crate::body::TokenSite;
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
@@ -673,9 +674,12 @@ impl<'a> Typer<'a> {
         {
             // GEN-7: the arguments can settle only after an earlier
             // operator in this graph has selected its instance candidate.
+            // EXPR-2: settlement finds the call again through its list.
+            let at = list.list_at();
+            self.retain_site(Read::Operator, at, list.list_site().unwrap_or(list.site()));
             let deferred = hir::DeferredOperator {
                 identity: operator,
-                list: list.list_at(),
+                list: at,
                 expected: expected.cloned(),
                 generics: generics.cloned(),
                 contextual: given
@@ -1344,16 +1348,12 @@ impl<'a> Typer<'a> {
             return None;
         }
         if *form != Form::Named {
-            let node = self.operation_at(deferred.list)?.retain();
+            let node = self.retained_operand(Read::Logic, deferred.list)?.retain();
             return self.settle_logic(*form, deferred.identity, &node, arguments);
         }
         // EXPR-2: a deferred named call records the list, even for ().
-        let site = self.site_at(deferred.list)?;
-        let origin = self.env.tree().origin(site).application?;
         let application = self
-            .env
-            .program
-            .at_site(crate::body::Site { origin, ..site })?
+            .retained_operand(Read::Operator, deferred.list)?
             .retain();
         // GEN-7, GEN-14: an undecided run has no separate unqualified
         // name for replay. Only its constructor arm supplies one (#1629).
@@ -1817,10 +1817,16 @@ impl<'a> Typer<'a> {
         let candidate = &self.env.program.modules[chosen.module].declarations[chosen.declaration];
         // EXPR-9, GEN-3: a literal its candidate admits as two types has
         // no one reading; nothing ranks the alternatives of one candidate.
-        if let Some((literal, types)) = &chosen.ambiguous_literal {
+        if let Some(super::candidates::AmbiguousLiteral {
+            at: literal,
+            source,
+            types,
+        }) = &chosen.ambiguous_literal
+        {
             let listed: Vec<_> = types.iter().map(|ty| format!("`{ty}`")).collect();
             let text = self
-                .source_at(*literal)
+                .carried_site(*source, *literal)
+                .and_then(|site| self.env.program.at_site(site))
                 .map(|node| node.text().to_string())
                 .unwrap_or_default();
             return Some(
