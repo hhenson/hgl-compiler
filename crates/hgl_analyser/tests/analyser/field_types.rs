@@ -663,7 +663,7 @@ fn a_field_of_a_struct_with_a_pack_is_read_with_the_pack_in_place() {
     let source = |read: &str| {
         format!(
             "module m\n\
-             struct Row<...Ts> {{ cells: tuple<str, Ts> }}\n\
+             struct Row<...Ts> {{ cells: tuple<str, ...Ts> }}\n\
              test concrete {{\n\
              \x20   let row = Row<str, i64>(cells: (\"minor;\", \"GBP\", 250))\n\
              \x20   {read}\n\
@@ -692,8 +692,8 @@ fn a_pack_struct_construction_and_delta_have_the_pack_in_place() {
     let source = |body: &str| {
         format!(
             "module m\n\
-             struct Row<...Ts> {{ cells: tuple<str, Ts> }}\n\
-             struct OptionalRow<...Ts> {{ cells: tuple<Ts>? }}\n\
+             struct Row<...Ts> {{ cells: tuple<str, ...Ts> }}\n\
+             struct OptionalRow<...Ts> {{ cells: tuple<...Ts>? }}\n\
              test concrete {{\n{body}\n}}\n"
         )
     };

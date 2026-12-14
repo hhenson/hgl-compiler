@@ -4,8 +4,8 @@ struct Holder {
     payload: tuple<>
 }
 
-struct Row<...Ts> { cells: tuple<str, Ts> }
-struct OptionalRow<...Ts> { cells: tuple<Ts>? }
+struct Row<...Ts> { cells: tuple<str, ...Ts> }
+struct OptionalRow<...Ts> { cells: tuple<...Ts>? }
 
 const fn none() -> tuple<> => ()
 const fn one(x: tuple<>) -> tuple<> => x

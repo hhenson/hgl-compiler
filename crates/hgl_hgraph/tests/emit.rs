@@ -4958,7 +4958,7 @@ fn temporal_structs_not_written_yet_are_reported() {
             "m.hgl:5:8 the hgraph target does not write a generic parameter of this kind of a struct yet",
             "m.hgl:8:11 the hgraph target does not write a temporal value of `Listed` yet",
             "m.hgl:11:12 the hgraph target does not write a temporal value of `Labeled<\"a\">` yet",
-            "m.hgl:17:11 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>` yet",
+            "m.hgl:18:11 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>` yet",
         ]
     );
 }
@@ -5030,11 +5030,11 @@ fn a_struct_with_a_type_pack_is_written() {
             "demo.pack-struct.hgl",
             r#"module demo.pack_struct
 
-struct Row<...Ts> { cells: tuple<str, Ts> }
+struct Row<...Ts> { cells: tuple<str, ...Ts> }
 
 struct Mixed<T, ...Ts> {
     head: T
-    cells: tuple<T, Ts>
+    cells: tuple<T, ...Ts>
 }
 
 test concrete {
@@ -5080,10 +5080,10 @@ test concrete {
         "m.hgl",
         concat!(
             "module m\n",
-            "struct Front<...Ts, T> { cells: tuple<T, Ts> }\n",
-            "struct Two<...Ts, ...Us> { cells: tuple<Ts> }\n",
+            "struct Front<...Ts, T> { cells: tuple<T, ...Ts> }\n",
+            "struct Two<...Ts, ...Us> { cells: tuple<...Ts> }\n",
             "abstract struct Base { id: i64 }\n",
-            "struct Child<...Ts> : Base { cells: tuple<Ts> }\n",
+            "struct Child<...Ts> : Base { cells: tuple<...Ts> }\n",
             "struct Pick<const key: i64, ...Ts> { value: Ts[key] }\n",
             "struct Token<const K: Type> { n: i64 }\n",
             "const fn empty<T>() -> list<T> => []\n",
@@ -5092,8 +5092,9 @@ test concrete {
             "    token: Token<type(empty<T>())>\n",
             "    cells: tuple<Ts>\n",
             "}\n",
-            "abstract struct Open<...Ts> { cells: tuple<Ts> }\n",
+            "abstract struct Open<...Ts> { cells: tuple<...Ts> }\n",
             "struct Sub : Open<i64> { extra: i64 }\n",
+            "struct Forwarding<...Ts> : Open<...Ts> { extra: i64 }\n",
             "struct Tagged<...Ts> requires each T in types(Ts) { T == i64 } { value: i64 }\n",
             "fn tagged(value: Tagged<i64>) -> i64 {\n",
             "    when { return 1 }\n",
@@ -5111,7 +5112,8 @@ test concrete {
             format!("m.hgl:9:8 {kind}"),
             format!("m.hgl:14:17 {kind}"),
             "m.hgl:14:31 the hgraph target does not write the type `_` yet".to_string(),
-            "m.hgl:17:11 the hgraph target does not write a temporal value of `Tagged<i64>` yet"
+            format!("m.hgl:16:8 {kind}"),
+            "m.hgl:18:11 the hgraph target does not write a temporal value of `Tagged<i64>` yet"
                 .to_string(),
         ]
     );
