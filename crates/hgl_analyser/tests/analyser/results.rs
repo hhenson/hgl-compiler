@@ -500,6 +500,35 @@ const CAPTURE: &str = concat!(
     "}\n",
 );
 
+/// GEN-20, FN-15: `.value` and `.error` of a capture are connections
+/// and read-only: given to a `var` parameter they are
+/// `binding.immutable`, not `connection.as_constant` (#1282).
+#[test]
+fn a_capture_payload_is_not_given_to_a_var_parameter() {
+    let checked = module(concat!(
+        "const fn bump(var n: i64) { n += 1 }\n",
+        "const fn replace(var failure: error) { failure = error(message: \"x\") }\n",
+        "fn required(value: i64) -> i64 {\n",
+        "    when { return value }\n",
+        "}\n",
+        "fn captured(value: i64) -> i64 {\n",
+        "    let seen = capture(required, value)\n",
+        "    bump(seen.value)\n",
+        "    replace(seen.error)\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:10 name/binding.immutable FN-15",
+            "m.hgl:10:13 name/binding.immutable FN-15",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// ERR-7: "In composition, `capture(callable, args...)` creates a
 /// temporal error boundary. It names a callable and gives it the
 /// arguments its own call takes, positional or named, read, checked,

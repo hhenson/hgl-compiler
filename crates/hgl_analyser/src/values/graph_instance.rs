@@ -4,9 +4,10 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use crate::body::terms::Operand;
+use crate::{LocalKind, codes, error};
 
 use super::arguments::Takes;
 use super::control::{
@@ -1097,6 +1098,36 @@ fn check_control(
             Node::Statement(Stmt::AssignPlace {
                 place, value, at, ..
             }) => {
+                // GEN-20, NATIVE-6, TYPE-16: a place that was deferred
+                // when it was read is checked for what it settled to.
+                // One whose root is no `var` was rejected on its root
+                // when it was read in source, and keeps that one report.
+                if let Some((what, rule)) = Typer::read_only_inside(place) {
+                    typer.retract_unproven_reads(place);
+                    let writable = matches!(
+                        Typer::root_through_parts(place).kind,
+                        ExprKind::Local(local) if Some(local) == typer.flow.out
+                            || matches!(
+                                typer.flow.locals[local].kind,
+                                LocalKind::Var | LocalKind::State | LocalKind::Cache
+                            )
+                    );
+                    let reported = typer.results.diagnostics.as_slice().iter().any(|report| {
+                        report.code == Code::Catalogued(codes::BINDING_IMMUTABLE)
+                            && report.primary == place.at
+                    });
+                    if writable && !reported {
+                        typer.results.diagnostics.emit(error(
+                            Category::Name,
+                            codes::BINDING_IMMUTABLE,
+                            place.at,
+                            format!(
+                                "this is a property of {what}, and a property is read and not assigned"
+                            ),
+                            rule,
+                        ));
+                    }
+                }
                 if let ExprKind::Local(local) = place.place_root().kind {
                     let given = place_assignment_category(place, value, |part| part.category);
                     scopes.check_write(typer, local, *at, given, true, place.at);

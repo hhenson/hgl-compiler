@@ -535,11 +535,12 @@ impl Lower<'_> {
         let annotation_node = kids.take(|kid| kid.span().end <= split);
         // LEX-17: a glued `>=` closing the type stands for `> =`, so the
         // default starts after it as it does after a direct `=`.
-        // The parser reads no default after a `var` parameter or a
-        // function-typed one, so a glued `>=` there closes the type and
-        // nothing more.
+        // The parser reads no default after a `var` parameter, a
+        // function-typed one or a native property (NATIVE-6), so a glued
+        // `>=` there closes the type and nothing more.
         let default_barred = (node.kind() == K::Param
             && tokens(node).any(|token| token.kind() == K::KwVar))
+            || node.kind() == K::NativeProperty
             || annotation_node
                 .as_ref()
                 .is_some_and(|annotation| annotation.kind() == K::FunctionType);

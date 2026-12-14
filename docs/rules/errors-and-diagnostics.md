@@ -61,6 +61,7 @@ analyser: done
 - `error(message: text, code: optional_code)`: each by its name, `message` a `str` and required, `code` a `str?`; `.message` is a `str` and `.code` a `str?`
 - A graph instance refits newly known `message` and `code` values, including any required read of the message (GEN-7, ERR-12).
 - `.context` is an `error context?`, a type of this compiler's, whose `.node` and `.phase` are a `str` and `.evaluation_time` a `datetime`, read under ERR-12 and never assigned (`binding.immutable`)
+- An assignment to `.message`, `.code` or `.context`, wherever the error is reached from, and the same place given to a `var` parameter, rejects with `binding.immutable` and not `argument.place`; a call's own `.message` stays `argument.place` (FN-15). Tested in `errors.rs` (#1282).
 
 transpiler: done
 

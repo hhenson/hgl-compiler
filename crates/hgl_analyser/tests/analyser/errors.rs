@@ -142,13 +142,135 @@ fn an_errors_fields_are_read_only() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:4:5 name/binding.immutable GEN-20",
-            "m.hgl:9:5 name/binding.immutable GEN-20",
+            "m.hgl:4:5 name/binding.immutable ERR-4",
+            "m.hgl:9:5 name/binding.immutable ERR-4",
         ]
     );
     assert_eq!(
         checked.findings[0].message,
         "this is a property of an `error`, and a property is read and not assigned"
+    );
+}
+
+/// ERR-4, GEN-20, FN-15: the same read-only places given to a `var`
+/// parameter are `binding.immutable` too, not `argument.place`; an
+/// assignment to, or a `var` argument of, `.value` or `.error` of a
+/// result is that one report and not the guard's
+/// `result.required_variant`. A call's own result stays no place (#1282).
+#[test]
+fn a_read_only_part_is_immutable_assigned_and_given_to_a_var_parameter() {
+    let checked = module(concat!(
+        "const fn rename(var text: str) { text = \"x\" }\n",
+        "const fn bump(var n: i64) { n += 1 }\n",
+        "const fn made() -> error => error(message: \"m\")\n",
+        "const fn assigned(failure: error) -> str {\n",
+        "    var held = failure\n",
+        "    held.message = \"x\"\n",
+        "    held.message += \"y\"\n",
+        "    held.code = \"c\"\n",
+        "    return held.message\n",
+        "}\n",
+        "const fn given(failure: error) -> str {\n",
+        "    var held = failure\n",
+        "    rename(held.message)\n",
+        "    return held.message\n",
+        "}\n",
+        "const fn parameter(failure: error) -> str {\n",
+        "    rename(failure.message)\n",
+        "    return failure.message\n",
+        "}\n",
+        "const fn called() -> str {\n",
+        "    rename(made().message)\n",
+        "    return \"\"\n",
+        "}\n",
+        "const fn payload(outcome: result<i64, error>) -> i64 {\n",
+        "    var held = outcome\n",
+        "    if is_ok(held) {\n",
+        "        held.value = 1\n",
+        "        bump(held.value)\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+        "const fn unproven(outcome: result<i64, error>) -> i64 {\n",
+        "    var held = outcome\n",
+        "    held.value = 1\n",
+        "    bump(held.value)\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:5 name/binding.immutable ERR-4",
+            "m.hgl:8:5 name/binding.immutable ERR-4",
+            "m.hgl:9:5 name/binding.immutable ERR-4",
+            "m.hgl:14:12 name/binding.immutable ERR-4",
+            "m.hgl:18:12 name/binding.immutable FN-15",
+            "m.hgl:22:12 type/argument.place FN-15",
+            "m.hgl:28:9 name/binding.immutable GEN-20",
+            "m.hgl:29:14 name/binding.immutable GEN-20",
+            "m.hgl:35:5 name/binding.immutable GEN-20",
+            "m.hgl:36:10 name/binding.immutable GEN-20",
+        ]
+    );
+}
+
+/// GEN-20, ERR-3, FN-15: a read-only place is one `binding.immutable`
+/// however it is reached (#1282). A read in the place's own index
+/// keeps the guard's report; a nullable read, a module constant and a
+/// place whose type is not the parameter's do not hide the rule.
+#[test]
+fn a_read_only_place_is_reported_once_however_it_is_reached() {
+    let checked = module(concat!(
+        "const HELD: result<i64, error> = ok(1)\n",
+        "const fn bump(var n: i64) { n += 1 }\n",
+        "const fn rename(var text: str) { text = \"x\" }\n",
+        "const fn clear(var n: i64?) { n = null }\n",
+        "const fn fill(var xs: list<i64>) { xs[0] = 1 }\n",
+        "const fn keyed(rows: result<list<i64>, error>, key: result<i64, error>) -> i64 {\n",
+        "    var held = rows\n",
+        "    if is_ok(held) {\n",
+        "        held.value[key.value] = 1\n",
+        "        fill(held.value)\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+        "const fn nullable(failure: error, rows: result<list<i64>?, error>) -> str {\n",
+        "    var held = failure\n",
+        "    rename(held.context.node)\n",
+        "    var kept = rows\n",
+        "    if is_ok(kept) {\n",
+        "        kept.value[0] = 2\n",
+        "    }\n",
+        "    return \"\"\n",
+        "}\n",
+        "const fn constant() -> i64 {\n",
+        "    HELD.value = 1\n",
+        "    bump(HELD.value)\n",
+        "    return 0\n",
+        "}\n",
+        "const fn written(outcome: result<i64, error>) -> i64 {\n",
+        "    var held = outcome\n",
+        "    if is_ok(held) {\n",
+        "        clear(held.value)\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:9 name/binding.immutable GEN-20",
+            "m.hgl:10:24 type/result.required_variant ERR-3",
+            "m.hgl:11:14 name/binding.immutable GEN-20",
+            "m.hgl:17:12 name/binding.immutable ERR-4",
+            "m.hgl:20:9 name/binding.immutable GEN-20",
+            "m.hgl:25:5 name/binding.immutable EXPR-3",
+            "m.hgl:26:10 name/binding.immutable FN-15",
+            "m.hgl:32:15 name/binding.immutable GEN-20",
+        ],
+        "{}",
+        checked.report
     );
 }
 
