@@ -154,7 +154,6 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "struct.duplicate_parent"),
     (Category::Type, "struct.inheritance_cycle"),
     (Category::Type, "field.conflict"),
-    (Category::Type, "field.default_conflict"),
     (Category::Type, "field.not_inherited"),
     (Category::Type, "field.duplicate"),
     (Category::Type, "field.recursive"),

@@ -482,9 +482,6 @@ pub mod codes {
     /// A field's type, and so its optionality, differs between two
     /// parents, or between a struct and a parent (TYPE-4).
     pub const FIELD_CONFLICT: &str = "field.conflict";
-    /// A struct inherits one field from two parents with different
-    /// defaults and writes no override (UNIT-9, proposed UNIT-16).
-    pub const FIELD_DEFAULT_CONFLICT: &str = "field.default_conflict";
     /// `name = value` names no field a parent declares (TYPE-4).
     pub const FIELD_NOT_INHERITED: &str = "field.not_inherited";
     /// Two members of a struct have one name (TYPE-4).
