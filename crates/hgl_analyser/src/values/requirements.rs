@@ -3436,6 +3436,11 @@ pub(super) fn instances_hold(
     for mut made in given
         .into_iter()
         .filter(|made| checks_instance(made.callee, &made.generics, made.test_candidates))
+        // GEN-3: a call whose `requires` does not hold makes no instance,
+        // so its body is not read for it. A second report from that body
+        // would cascade from the first (ERR-9: "Do not demand cascaded
+        // diagnostics").
+        .filter(|made| !unmet_reported(diagnostics, made.at))
     {
         // A root whose input could not be read can still check the inputs
         // already known. Only exhaustion while following instances is a limit.
@@ -4538,7 +4543,6 @@ fn selected_call_for_connection(
         .map(|call| call.name)
 }
 
-/// True where a `requires.unmet` has been reported at `at` already.
 /// True where the bound on a requirement's test has been reported at a
 /// span that starts where `at` does (GEN-13, ERR-9).
 fn limit_reported(diagnostics: &Diagnostics, at: Location) -> bool {
@@ -4549,6 +4553,7 @@ fn limit_reported(diagnostics: &Diagnostics, at: Location) -> bool {
     })
 }
 
+/// True where a `requires.unmet` has been reported at `at` already.
 fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
     diagnostics.as_slice().iter().any(|earlier| {
         earlier.code == Code::Catalogued(codes::REQUIRES_UNMET)

@@ -3699,8 +3699,25 @@ fn a_call_can_use_the_stated_type_of_a_value_parameter() {
             "m.hgl:18:77 constraint/requires.unmet GEN-7",
             "m.hgl:19:75 constraint/requires.unmet GEN-7",
             "m.hgl:25:36 constraint/requires.unmet GEN-3",
-            "m.hgl:25:36 constraint/requires.unmet GEN-3",
         ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-3, ERR-9: a call whose `requires` names `type(N)` and does not hold
+/// is reported once. Its callee's body, which calls another declaration
+/// with the same `requires`, is not read for the rejected call (#1688).
+#[test]
+fn a_rejected_call_reports_its_unmet_requires_once() {
+    let checked = module(concat!(
+        "const fn configuration<N>() -> bool requires type(N) in {i64, str} => true\n",
+        "const fn stated<N>() -> bool requires type(N) in {i64, str} => configuration<N>()\n",
+        "const fn bad_instance() -> bool => stated<1.5>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:36 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report,
     );
