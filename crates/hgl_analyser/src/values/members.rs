@@ -785,6 +785,11 @@ impl<'a> Typer<'a> {
             ValueUse::Required,
             ExpressionFit::Value,
         );
+        // ERR-12, ERR-15: the index is fitted first, so a nullable or
+        // result index is checked as the payload it reads (FN-3).
+        if let Some((expected, place)) = operand {
+            value = self.fit(value, expected, place);
+        }
         let ty = if matches!(base.ty, Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
@@ -792,9 +797,6 @@ impl<'a> Typer<'a> {
                 .cloned()
                 .unwrap_or(Type::Unknown)
         };
-        if let Some((expected, place)) = operand {
-            value = self.fit(value, expected, place);
-        }
         self.retain_read(Read::Key, value.at, index.to(source));
         let kind = ExprKind::Index {
             base: Box::new(base),
@@ -1044,8 +1046,17 @@ impl<'a> Typer<'a> {
         }
         // FN-3: a connection where a constant is required rejects as
         // `connection.as_constant`; the `tuple.index` row (EXPR-7)
-        // leaves that case to it.
-        if report && self.modes.graph && self.category(index) == ValueCategory::Connection {
+        // leaves that case to it. An index whose category awaits the
+        // instance's selection is checked there (GEN-7).
+        let category = if self.modes.graph {
+            self.category(index)
+        } else {
+            ValueCategory::Value
+        };
+        if category == ValueCategory::Unsettled {
+            return Type::Unknown;
+        }
+        if report && category == ValueCategory::Connection {
             self.results.diagnostics.emit(error(
                 Category::Phase,
                 codes::CONNECTION_AS_CONSTANT,

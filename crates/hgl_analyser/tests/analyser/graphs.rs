@@ -178,8 +178,11 @@ fn a_connection_is_no_constant() {
         "    let first = pair[count]\n",
         "    let next = pair[count + 1]\n",
         "    let past = pair[2]\n",
+        // ERR-12: the payload a nullable connection gives is still one.
+        "    let read = pair[maybe_position(count)]\n",
         "    return fixed\n",
         "}\n",
+        "fn maybe_position(i: i64) -> i64? => i\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -190,6 +193,7 @@ fn a_connection_is_no_constant() {
             "m.hgl:10:22 phase/connection.as_constant FN-3",
             "m.hgl:11:21 phase/connection.as_constant FN-3",
             "m.hgl:12:21 type/tuple.index EXPR-7",
+            "m.hgl:13:21 phase/connection.as_constant FN-3",
         ]
     );
 }

@@ -1744,6 +1744,10 @@ impl<'a> Typer<'a> {
         let braces_only = dependent_slot(&program.modules[module], signature).is_some();
         let mut values = self.named_generics(list, signature, &mut found, braces_only);
         values.extend(self.dependent_written_values(given, signature, &sources));
+        // FN-8d, EXPR-2: a generic value rejected in the braces of a call
+        // with a pack declared for its callback, a `without` exclusion
+        // given twice among them, leaves the pack's keys unknown (ERR-9).
+        let rejected_generics = braces_only && self.results.diagnostics.len() != reported;
 
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
@@ -1812,7 +1816,7 @@ impl<'a> Typer<'a> {
         // FN-8: an argument the callback's pack rejects is reported at
         // the call alone. Without the pack's keys the callee's body
         // would report what follows from that rejection (#1628).
-        if computed || rejected_dependent {
+        if computed || rejected_dependent || rejected_generics {
             return (unread_call_kind(arguments), Type::Unknown);
         }
         let mut type_packs = vec![None; generics.len()];

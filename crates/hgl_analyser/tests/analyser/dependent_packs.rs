@@ -312,3 +312,25 @@ fn a_rejected_argument_of_a_pack_without_reports_only_at_the_call() {
         checked.report
     );
 }
+
+/// FN-8d with EXPR-2: an exclusion given twice in the braces is reported
+/// once; the pack's keys are then not known, so the instance's body adds
+/// nothing (#1628).
+#[test]
+fn a_duplicated_exclusion_reports_only_at_the_call() {
+    let checked = module(concat!(
+        "const fn blast(face: str, depth: i64 = 1) -> i64 => depth\n",
+        "const fn depth_of<R, ...Ps, ...As, const hold: str>(\n",
+        "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
+        ") -> i64 => args[\"depth\"]\n",
+        "const fn twice() -> i64 {\n",
+        "    return depth_of{hold: \"depth\", hold: \"face\"}(blast, 9)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:36 name/argument.duplicate EXPR-2"],
+        "{}",
+        checked.report
+    );
+}
