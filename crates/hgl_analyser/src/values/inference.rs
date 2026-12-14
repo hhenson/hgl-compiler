@@ -15,7 +15,7 @@ use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
 use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
-use super::{Fact, Typer};
+use super::{Fact, Typer, Written};
 use crate::constant::Fault;
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
@@ -424,6 +424,7 @@ impl<'a> Typer<'a> {
         &self,
         written: Option<&CallArguments>,
         signature: &Signature,
+        sources: &[Option<Written<'_>>],
     ) -> Vec<(usize, SourceUse)> {
         let Some(written) = written else {
             return Vec::new();
@@ -433,7 +434,7 @@ impl<'a> Typer<'a> {
             .iter()
             .zip(&written.arguments)
             .enumerate()
-            .filter_map(|(index, (generic, (at, argument)))| {
+            .filter_map(|(index, (generic, (_, argument)))| {
                 let (GenericKind::Value(ty), Argument::Constant(value)) = (&generic.kind, argument)
                 else {
                     return None;
@@ -441,7 +442,7 @@ impl<'a> Typer<'a> {
                 if !names_parameter(ty) || matches!(value.value, ConstantValue::Unknown) {
                     return None;
                 }
-                self.source_at(*at).map(|node| (index, node))
+                sources[index].map(|node| (index, node.retain()))
             })
             .collect()
     }
@@ -457,7 +458,8 @@ impl<'a> Typer<'a> {
         place: &str,
     ) -> ConstantValue {
         let at = node.at();
-        let value = self.resolve_deferred_constant(at, Some(expected), Some(place));
+        let value =
+            self.resolve_deferred_constant(at, Some(node.view()), Some(expected), Some(place));
         if !names_parameter(expected) || matches!(value, ConstantValue::Unknown) {
             return value;
         }
@@ -683,11 +685,30 @@ impl<'a> Typer<'a> {
         &mut self,
         name: &TokenSite,
         signature: &Signature,
+        call: &SourceUse,
         given: Option<&CallArguments>,
-    ) -> Option<ExplicitGenerics> {
+    ) -> Option<ExplicitGenerics<'a>> {
+        // GEN-8, GEN-14: the constructor arm, reference or replay still
+        // holds the original inputs, even when the types were projected.
+        let entries = call
+            .view()
+            .inputs()
+            .iter()
+            .filter(|input| input.role == crate::body::terms::Role::Generic)
+            .map(|input| input.value);
+        let mut entries = crate::read::call_entries(call.body(), entries);
+        let sources: Vec<_> = given
+            .into_iter()
+            .flat_map(|given| &given.arguments)
+            .map(|(at, _)| {
+                let source = entries.next().map(|used| call.view().to(used).site());
+                self.env.program.at_site(self.carried_site(source, *at)?)
+            })
+            .collect();
         // FN-4/6: call_named has selected the role. Only that signature
         // determines whether a contextual Type argument denotes a type.
-        let contextual = given.and_then(|given| self.contextual_type_arguments(given, signature));
+        let contextual =
+            given.and_then(|given| self.contextual_type_arguments(given, signature, &sources));
         let given = contextual.as_ref().or(given);
         let generics = &signature.generics;
         let first_pack = generics
@@ -721,7 +742,7 @@ impl<'a> Typer<'a> {
             }
         });
         let (mut fixed, mut faulty) =
-            self.generic_arguments(name, &generics[..fixed_count], prefix)?;
+            self.generic_arguments(name, &generics[..fixed_count], prefix, &sources)?;
         fixed.resize(generics.len(), None);
         let mut pack = None;
         if let Some(index) = positional
@@ -761,6 +782,7 @@ impl<'a> Typer<'a> {
             pack = Some(hir::TypePackArgument::positional(index, types));
         }
         Some(ExplicitGenerics {
+            sources,
             fixed,
             faulty,
             pack,
@@ -773,6 +795,7 @@ impl<'a> Typer<'a> {
         &mut self,
         given: &CallArguments,
         signature: &Signature,
+        sources: &[Option<Written<'_>>],
     ) -> Option<CallArguments> {
         // Ordinary calls retain the borrowed records. Only a descriptor
         // at a value/undetermined slot can need another interpretation.
@@ -781,9 +804,9 @@ impl<'a> Typer<'a> {
             .arguments
             .iter()
             .enumerate()
-            .any(|(index, (at, argument))| {
+            .any(|(index, (_, argument))| {
                 (has_paired
-                    && self.operand_at(*at).is_some_and(|node| {
+                    && sources[index].is_some_and(|node| {
                         self.env
                             .program
                             .paired_default_name_of(node.owner, node.used)
@@ -806,7 +829,7 @@ impl<'a> Typer<'a> {
         let mut given = given.clone();
         for (index, (at, argument)) in given.arguments.iter_mut().enumerate() {
             if has_paired
-                && let Some(node) = self.operand_at(*at)
+                && let Some(node) = sources[index]
                 && let Some(readings) = self
                     .env
                     .program
@@ -851,7 +874,7 @@ impl<'a> Typer<'a> {
             if matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. }) {
                 continue;
             }
-            let Some(node) = self.source_at(*at).filter(|node| {
+            let Some(node) = sources[index].map(Written::retain).filter(|node| {
                 matches!(node.term(), crate::body::Term::Ref(_))
                     && !node.qualified()
                     && node.name().is_some_and(|name| name.text.as_ref() == "Type")
@@ -943,6 +966,7 @@ impl<'a> Typer<'a> {
         name: &TokenSite,
         generics: &[GenericParameter],
         given: Option<&[(Location, Argument)]>,
+        sources: &[Option<Written<'_>>],
     ) -> Option<(Vec<Option<Argument>>, bool)> {
         let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
         let Some(given) = given else {
@@ -995,7 +1019,7 @@ impl<'a> Typer<'a> {
                     // GEN-8, TYPE-18 and CTRL-12: the declaration reader
                     // cannot resolve a type query or the current field name.
                     let field_argument = self.env.module.has_field_name_arguments()
-                        && self.operand_at(*at).is_some_and(|node| {
+                        && sources[position].is_some_and(|node| {
                             self.env
                                 .program
                                 .is_field_name_argument(node.owner, node.used)
@@ -1019,11 +1043,24 @@ impl<'a> Typer<'a> {
                             }
                             _ => None,
                         };
-                        let value = if field_argument {
-                            let place = format!("`{}` of `{callee}`", generic.name);
-                            self.resolve_deferred_constant(*at, expected.as_ref(), Some(&place))
+                        let place = if field_argument {
+                            format!("`{}` of `{callee}`", generic.name)
                         } else {
-                            let place = format!("the generic parameter `{}`", generic.name);
+                            format!("the generic parameter `{}`", generic.name)
+                        };
+                        // TYPE-18: a deferred expression at this input has
+                        // its use here. A query inside a type or supplied
+                        // by a default has its own declaration's source.
+                        let value = if field_argument
+                            || matches!(constant.value, ConstantValue::DeferredTypeQuery(query) if query == *at)
+                        {
+                            self.resolve_deferred_constant(
+                                *at,
+                                sources[position],
+                                expected.as_ref(),
+                                Some(&place),
+                            )
+                        } else {
                             self.resolve_deferred_value(
                                 *at,
                                 &constant.value,
@@ -1045,7 +1082,7 @@ impl<'a> Typer<'a> {
                             value: ConstantValue::Unevaluated,
                             ..
                         }) = argument
-                            && let Some(node) = self.source_at(*at)
+                            && let Some(node) = sources[position].map(Written::retain)
                             && let Some(why) =
                                 Self::not_constant(&self.source_constant(&node, None))
                         {
@@ -1690,6 +1727,9 @@ impl<'a> Typer<'a> {
             .collect();
         let mut contextual = Vec::new();
         let mut missing_pack_context = Vec::new();
+        let mut checked = callable.map_or_else(Default::default, |(module, declaration, _)| {
+            super::call_checks::CheckedArguments::new(self.env.program, module, declaration)
+        });
         let arguments: Vec<hir::Argument> = assigned
             .iter()
             .enumerate()
@@ -1700,6 +1740,7 @@ impl<'a> Typer<'a> {
                     value: node,
                     ..
                 } = assigned;
+                checked.push(Some(node));
                 let Some(index) = *slot else {
                     return match values[position].take() {
                         Some(value) => hir::Argument {
@@ -1884,6 +1925,7 @@ impl<'a> Typer<'a> {
                     && !whole(&argument.value.ty)
                     && self.results.diagnostics.len() == reported
                 {
+                    self.retain_read(super::Read::Contextual, node.at(), node.view());
                     contextual.push(hir::ContextualArgument {
                         position,
                         at: node.at(),
@@ -1925,6 +1967,7 @@ impl<'a> Typer<'a> {
         });
         Inferred {
             arguments,
+            checked,
             found,
             unknown,
             defaulted,
@@ -1995,7 +2038,9 @@ fn field_needs_argument_place(node: &SourceUse) -> bool {
 
 /// Explicit arguments to ordinary generics and to the positional type
 /// pack, which has no single type (GEN-8, GEN-10).
-pub(super) struct ExplicitGenerics {
+pub(super) struct ExplicitGenerics<'a> {
+    /// The written inputs in the same order as CallArguments (GEN-8).
+    pub(super) sources: Vec<Option<Written<'a>>>,
     /// Types or constants aligned with the declared generic parameters.
     pub(super) fixed: Vec<Option<Argument>>,
     /// True when one of the arguments was already reported.
@@ -2079,6 +2124,8 @@ pub(super) struct Places<'s> {
 
 /// What [`Typer::infer_arguments`] read.
 pub(super) struct Inferred {
+    /// The written operands needed for Core checks.
+    pub(super) checked: super::call_checks::CheckedArguments,
     /// Every argument, each fitted to its place.
     pub(super) arguments: Vec<hir::Argument>,
     /// What is known of each generic parameter.

@@ -4,6 +4,7 @@
 //! The ordinary expression reader checks the operand; its HIR and effects
 //! are discarded, so no second expression semantics is maintained here.
 
+use crate::body::{OwnerId, Site, Use};
 use crate::values::SourceUse;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -938,7 +939,7 @@ fn evaluate_deferred_declared(
         .iter()
         .map(|(at, arg)| (*at, arg))
         .collect();
-    let Some((module, declaration, node)) = find_node(program, expr_at) else {
+    let Some((module, declaration, node)) = program.declared_query(expr_at) else {
         return if final_pass {
             ConstantValue::Unknown
         } else {
@@ -967,7 +968,7 @@ fn evaluate_deferred_declared(
         depends_on_instance |= matches!(result, QueryType::InstanceDependent(_));
         constants.remember_type(query_at, result);
     }
-    let generics = match declaration.and_then(|decl| module.details.get(decl)) {
+    let generics = match module.details.get(declaration) {
         Some(Detail::Callable(signature)) => signature.generics.as_slice(),
         Some(Detail::Struct(read)) => read.generics.as_slice(),
         _ => &[],
@@ -1039,20 +1040,63 @@ fn evaluate_deferred_declared(
     }
 }
 
-/// Locates the written use at `at` across all modules of `program`.
-pub(crate) fn find_node(
-    program: &Program,
-    at: Location,
-) -> Option<(&crate::Module, Option<usize>, SourceUse)> {
-    let module = program
-        .modules
-        .iter()
-        .find(|module| module.files.iter().any(|source| source.file == at.file))?;
-    let (index, node) = program.declaration_operand(module, at)?;
-    Some((module, Some(index), node.retain()))
-}
-
 impl Program {
+    /// TYPE-18: a deferred value retains only its location in the public
+    /// type. Keep the read that made it and any instance-dependent queries
+    /// in that expression. A default can belong to another module.
+    pub(crate) fn keep_query_source(&self, owner: OwnerId, used: Use) {
+        let node = self.operand_use(owner, used).own();
+        let mut sources = self.query_sources.borrow_mut();
+        let saved = sources.entry(node.at()).or_insert(node.site());
+        debug_assert_eq!(*saved, node.site());
+    }
+
+    fn retained_operand(&self, at: Location) -> Option<Site> {
+        self.query_sources.borrow().get(&at).copied()
+    }
+
+    /// The declaration of a deferred value, when it has one. A test
+    /// or an instantiate item is read only under its own owner.
+    fn declared_query(&self, at: Location) -> Option<(&crate::Module, usize, SourceUse)> {
+        let source = self.retained_operand(at).and_then(|site| {
+            let index = self
+                .module_of(site.owner)?
+                .declarations
+                .iter()
+                .position(|decl| decl.owner == Some(site.owner))?;
+            let root = Site {
+                owner: site.owner,
+                origin: self.body_tree.owner(site.owner).at,
+            };
+            Some((index, self.body_tree.outer_site(root, site)))
+        });
+        // #1645: compare with the old declaration search until D4.
+        #[cfg(debug_assertions)]
+        {
+            let old = self
+                .modules
+                .iter()
+                .find(|module| module.files.iter().any(|file| file.file == at.file))
+                .and_then(|module| {
+                    module
+                        .declarations
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, decl)| {
+                            let site = self.body_tree.owner(decl.typing_owner()).sites.at(at)?;
+                            self.at_site(site).map(|_| (index, site))
+                        })
+                });
+            debug_assert_eq!(source, old, "deferred query at {at:?}");
+        }
+        let (index, site) = source?;
+        Some((
+            self.module_of(site.owner)?,
+            index,
+            self.at_site(site)?.retain(),
+        ))
+    }
+
     pub(crate) fn instance_query_type(
         &self,
         at: Location,
@@ -1073,7 +1117,7 @@ impl Program {
             if reading.borrow().contains(&at) {
                 return None;
             }
-            let (_, _, query) = find_node(self, at)?;
+            let (_, _, query) = self.declared_query(at)?;
             reading.borrow_mut().push(at);
             let answer = query_type_with_bindings(self, at.file, &query, bindings, false, None);
             reading.borrow_mut().pop();
@@ -1087,11 +1131,21 @@ impl Program {
 
 impl<'a> Typer<'a> {
     /// Remember TYPE-18 queries before a deferred constant is evaluated.
-    pub(super) fn constant_queries(&mut self, expr_at: Location) -> Option<super::Written<'a>> {
-        let node = if let Some(node) = self.source_at(expr_at) {
+    pub(super) fn constant_queries(
+        &mut self,
+        expr_at: Location,
+        written: Option<super::Written<'_>>,
+    ) -> Option<super::Written<'a>> {
+        let root = self.env.read_root();
+        let source = written
+            .map(super::Written::site)
+            .or_else(|| self.env.program.retained_operand(expr_at))
+            .filter(|site| site.owner == root.owner);
+        let node = if let Some(site) = self.carried_site(source, expr_at) {
+            let node = self.env.program.at_site(site)?.retain();
             self.remember_type_queries_in(&node);
             node
-        } else if let Some((_, _, node)) = find_node(self.env.program, expr_at) {
+        } else if let Some((_, _, node)) = self.env.program.declared_query(expr_at) {
             let mut queries = Vec::new();
             outermost_type_queries(&node, &mut queries);
             for query in &queries {
@@ -1160,9 +1214,7 @@ fn member_queries_keep_their_declaration_level() {
             program.modules[0].files[0].file,
             hgl_source::Span::new(start, start + 7),
         );
-        let (_, node) = program
-            .declaration_operand(&program.modules[0], at)
-            .unwrap();
+        let (_, _, node) = program.declared_query(at).unwrap();
         let key = crate::body::TermKey::new(node.owner, node.used.term);
         assert_eq!(
             is_declaration_level(&program, 0, key),

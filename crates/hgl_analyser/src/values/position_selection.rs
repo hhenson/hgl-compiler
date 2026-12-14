@@ -17,10 +17,10 @@ use crate::hir::ExprKind;
 use crate::program::{DeclarationKind, OperatorRef, Program};
 use crate::types::{Argument, Detail, Scalar, Type};
 
-use super::Typer;
 use super::candidates::Given;
 use super::fit::whole;
 use super::function_arguments::matches_template;
+use super::{Read, SourceUse, Typer};
 
 /// The name core declares the selection under (`core/mapping.hgl`).
 const SELECTION: &str = "at_position";
@@ -106,9 +106,21 @@ impl Typer<'_> {
         };
         // The position is the call's `const at: i64`. A whole argument
         // does not read it, but it is held to its parameter all the same.
+        let key = position.node.as_ref().map(SourceUse::site);
         let index = self.argument_value(position, &Type::Scalar(Scalar::I64), "`at`");
         if !is_whole {
+            let source = argument.node.as_ref().map(SourceUse::site);
             let base = self.argument_value(argument, &ty, "`arg`");
+            // MAP-2: this index has the same FN-1 base and TIME-1 key
+            // checks as a projection written with brackets.
+            if !self.env.inputs.const_inputs.is_empty()
+                && let Some(node) = self.fitted_operand(source, base.at)
+            {
+                self.retain_read(Read::Projection, base.at, node);
+            }
+            if let Some(node) = self.fitted_operand(key, index.at) {
+                self.retain_read(Read::Key, index.at, node);
+            }
             let kind = ExprKind::Index {
                 base: Box::new(base),
                 index: Box::new(index),
