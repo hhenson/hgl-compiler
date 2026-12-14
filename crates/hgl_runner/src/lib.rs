@@ -42,7 +42,7 @@ mod owner;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use hgl_analyser::{ParsedFile, Program, analyse};
+use hgl_analyser::{ParsedFile, Program, analyse, analyse_for_rejections};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_parser::SyntaxNode;
 use hgl_source::{FileId, SourceFile, SourceMap};
@@ -487,7 +487,8 @@ fn prepare_cases(
             .collect()
     };
     let mut surviving = Diagnostics::new();
-    let program = analyse(&without(None), &mut surviving);
+    let surviving_files = without(None);
+    let (program, checks) = analyse_for_rejections(&surviving_files, &mut surviving);
     for diagnostic in errors(&surviving) {
         report.surviving.emit(diagnostic.clone());
     }
@@ -562,7 +563,13 @@ fn prepare_cases(
             continue;
         }
         let mut reported = Diagnostics::new();
-        analyse(&without(Some(owner)), &mut reported);
+        if candidate.whole_file {
+            // TST-18: this file was absent from the surviving source.
+            analyse(&without(Some(owner)), &mut reported);
+        } else {
+            // TST-13: restore one item in the same set of files.
+            checks.check(Location::new(candidate.file, candidate.span), &mut reported);
+        }
         let mut unexpected: Vec<Diagnostic> = front_end_of[owner].clone();
         unexpected.extend(errors(&reported).cloned());
         let mut missing: Vec<Expectation> = owned
