@@ -2514,7 +2514,7 @@ fn angle_reading_in_a_generic_argument_survives_additive_restrictions() {
 /// differ by the two characters the glued form saves.
 #[test]
 fn a_default_after_a_glued_type_close_keeps_its_boundary() {
-    let cases: [(&str, &str, &[&str], &[&str]); 11] = [
+    let cases: [(&str, &str, &[&str], &[&str]); 15] = [
         // UNIT-7: the default reads no parameter, so `xs` is not the
         // parameter itself.
         (
@@ -2572,12 +2572,48 @@ fn a_default_after_a_glued_type_close_keeps_its_boundary() {
                 "m.hgl:2:33 type/pack.default FN-8",
             ],
         ),
-        // A generic parameter default names its own parameters only.
+        // UNIT-7: a generic default reads no formal argument either; the
+        // finding shows the default is read at all.
         (
             "generic",
-            "const fn f<const N: list<i64{C}N>() -> i64 => 1\n",
-            &[],
-            &[],
+            "const fn f<const N: list<i64{C}xs>(xs: list<i64>) -> i64 => 1\n",
+            &["m.hgl:2:33 name/default.formal_argument UNIT-7"],
+            &["m.hgl:2:31 name/default.formal_argument UNIT-7"],
+        ),
+        // The default may begin on the next line, as after `> =`.
+        (
+            "field on the next line",
+            "struct S2 {\n    xs: list<i64{C}\n        xs\n}\n",
+            &["m.hgl:4:9 name/default.formal_argument UNIT-7"],
+            &["m.hgl:4:9 name/default.formal_argument UNIT-7"],
+        ),
+        (
+            "local on the next line",
+            "const fn f() -> i64 {\n    let xs: list<i64{C}\n        xs\n    return 1\n}\n",
+            &["m.hgl:4:9 name/name.used_before_declaration UNIT-6"],
+            &["m.hgl:4:9 name/name.used_before_declaration UNIT-6"],
+        ),
+        // GEN-10: a `{` after the glued `>=` begins the default, not a
+        // cardinality.
+        (
+            "pack default in braces",
+            "const fn f(xs: ...list<i64{C}{1}) -> i64 => 1\n",
+            &[
+                "m.hgl:2:29 type/pack.default FN-8",
+                "m.hgl:2:32 type/type.mismatch EXPR-5",
+            ],
+            &[
+                "m.hgl:2:27 type/pack.default FN-8",
+                "m.hgl:2:30 type/type.mismatch EXPR-5",
+            ],
+        ),
+        // The parser reads no default after a function-typed parameter,
+        // so it stays required and follows the omissible one.
+        (
+            "callback",
+            "const fn f(a: i64 = 1, cb: fn(i64) -> list<i64{C}[]) -> i64 => 1\n",
+            &["m.hgl:2:24 type/default.order UNIT-8"],
+            &["m.hgl:2:24 type/default.order UNIT-8"],
         ),
         // A parameter with a glued default may be omitted, as may a
         // field.
@@ -2609,8 +2645,8 @@ fn a_default_after_a_glued_type_close_keeps_its_boundary() {
             assert_eq!(checked.summary(), expected, "{name} `{close}`");
         };
         // The glued spelling is a front-end error (LEX-17); the spaced
-        // one is not, but for the `var` parameter's rejected default.
-        let spaced_errors = usize::from(name == "var parameter");
+        // one is not, but for the rejected default of a `var` or callback parameter.
+        let spaced_errors = usize::from(matches!(name, "var parameter" | "callback"));
         let glued_errors = spaced_errors + usize::from(source.contains("{C}"));
         run("> = ", spaced, spaced_errors);
         run(">=", glued, glued_errors);

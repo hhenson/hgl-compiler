@@ -306,7 +306,7 @@ impl Parser<'_> {
         }
         // The value is on the declaration's line, as a field's default
         // is: an `=` on a later line begins nothing (LEX-5).
-        if self.at_assign() && !self.nl() {
+        if self.at_assign_on_line() {
             self.eat_assign();
             self.expression();
         } else {
@@ -681,8 +681,9 @@ impl Parser<'_> {
         } else {
             self.type_();
         }
-        // GEN-10: a cardinality follows the pack it bounds.
-        if self.at(LBrace) {
+        // GEN-10: a cardinality follows the pack it bounds. A `{` after a
+        // glued `>=` begins the default (LEX-17), not a cardinality.
+        if self.at(LBrace) && !self.at_assign() {
             self.cardinality();
         }
     }
@@ -813,11 +814,11 @@ impl Parser<'_> {
         self.bump();
         if self.eat(Colon) {
             self.type_();
-            if self.at_assign() && !self.nl() {
+            if self.at_assign_on_line() {
                 self.eat_assign();
                 self.expression();
             }
-        } else if self.at_assign() && !self.nl() {
+        } else if self.at_assign_on_line() {
             self.eat_assign();
             self.expression();
         } else {
@@ -851,7 +852,7 @@ impl Parser<'_> {
                     }
                     parser.start(EnumMember);
                     parser.bump();
-                    if parser.at_assign() && !parser.nl() {
+                    if parser.at_assign_on_line() {
                         parser.eat_assign();
                         parser.expression();
                     }

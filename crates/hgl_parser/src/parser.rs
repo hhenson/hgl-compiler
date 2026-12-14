@@ -866,6 +866,13 @@ impl<'a> Parser<'a> {
         self.at(SyntaxKind::Eq) || self.glued_assign == Some(self.position)
     }
 
+    /// As [`Parser::at_assign`], for an `=` that must be on the line of what
+    /// it follows (LEX-5). A glued `>=` was taken on that line already, so
+    /// what follows it may begin on the next one, as after `> =`.
+    pub(crate) fn at_assign_on_line(&self) -> bool {
+        self.glued_assign == Some(self.position) || self.at(SyntaxKind::Eq) && !self.nl()
+    }
+
     /// Takes the `=` that [`Parser::at_assign`] saw.
     pub(crate) fn eat_assign(&mut self) {
         if self.glued_assign == Some(self.position) {
