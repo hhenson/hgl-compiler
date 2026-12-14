@@ -153,7 +153,7 @@ impl<'a> Typer<'a> {
                 owner: read.owner,
                 origin: source.at,
             };
-            self.carried_site(Some(site), value.at)
+            self.carried_site(Some(site))
                 .is_some_and(|site| calls.contains(&site))
         }) {
             value.ty = Type::Unknown;

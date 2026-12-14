@@ -786,14 +786,6 @@ struct Selected<'e> {
     arguments: &'e [hir::Argument],
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Index lookups made while a test records this thread: the owner, the location, and
-    /// whether a node was found (#1469). `None` records nothing.
-    pub(crate) static NODE_AT_CHECKS: RefCell<Option<Vec<(crate::body::OwnerId, Location, bool)>>> =
-        const { RefCell::new(None) };
-}
-
 /// A temporary declaration covers the full span of its owner.
 fn stand_in(
     tree: &BodyStore,
@@ -1087,10 +1079,10 @@ impl<'a> Typer<'a> {
         if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
             // GEN-8, ERR-9: the entries pair with the arguments in order.
             let mut entries = crate::read::generic_entries(written.body(), used).into_iter();
-            for (location, argument) in &call.arguments {
+            for (_, argument) in &call.arguments {
                 let source = entries.next().map(|entry| written.to(entry).site());
                 if matches!(argument, Argument::Type(_))
-                    && let Some(site) = self.carried_site(source, *location)
+                    && let Some(site) = self.carried_site(source)
                 {
                     self.check_type_size_at(site);
                 }
@@ -1130,19 +1122,6 @@ impl<'a> Typer<'a> {
             || self.env.signature.result.as_ref(),
             |scope| scope.result.as_ref(),
         )
-    }
-
-    /// The outermost written occurrence at exactly this location inside the current read.
-    fn site_at(&self, at: Location) -> Option<WrittenSite> {
-        let root = self.env.read_root();
-        let found = self.env.tree().site_at(root, at);
-        #[cfg(test)]
-        NODE_AT_CHECKS.with_borrow_mut(|checks| {
-            if let Some(checks) = checks {
-                checks.push((root.owner, at, found.is_some()));
-            }
-        });
-        found
     }
 
     /// Adds a local. `assigned` says whether it has a value from the

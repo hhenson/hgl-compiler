@@ -960,17 +960,7 @@ fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) ->
             category: tail.category,
         });
     }
-    let node = contextual_tail_use(typer, tail);
-    // Migration check for #1645: a null read always records its leaf.
-    #[cfg(debug_assertions)]
-    if node.is_none() && matches!(tail.kind, ExprKind::Literal(Value::Null)) {
-        debug_assert!(
-            typer.operand_at(tail.at).is_none(),
-            "unrecorded null at {:?}",
-            tail.at
-        );
-    }
-    let node = ungrouped(node?);
+    let node = ungrouped(contextual_tail_use(typer, tail)?);
     // TYPE-7, TYPE-14 and EXPR-9: the leaves themselves are contextual.
     let contextual = match () {
         _ if node.direct() && node.implied() => matches!(tail.kind, ExprKind::Unread),

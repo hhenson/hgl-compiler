@@ -194,9 +194,8 @@ impl<'a> Typer<'a> {
         &self,
         sites: &[Option<Site>],
         index: usize,
-        at: Location,
     ) -> Option<SourceUse> {
-        let site = self.carried_site(sites.get(index).copied().flatten(), at)?;
+        let site = self.carried_site(sites.get(index).copied().flatten())?;
         Some(self.env.program.at_site(site)?.retain())
     }
 
@@ -367,7 +366,7 @@ impl<'a> Typer<'a> {
             return;
         };
         // TIME-8: the innermost exact-span reading, a qualified constant included.
-        let written = self.checked_operand(sites, index, given.value.at);
+        let written = self.checked_operand(sites, index);
         let Some(ConstantValue::Duration(micros)) =
             written.and_then(|node| self.source_constant(&node, Some(&duration)).ok())
         else {

@@ -1141,7 +1141,7 @@ impl<'a> Typer<'a> {
             .map(super::Written::site)
             .or_else(|| self.env.program.retained_operand(expr_at))
             .filter(|site| site.owner == root.owner);
-        let node = if let Some(site) = self.carried_site(source, expr_at) {
+        let node = if let Some(site) = self.carried_site(source) {
             let node = self.env.program.at_site(site)?.retain();
             self.remember_type_queries_in(&node);
             node

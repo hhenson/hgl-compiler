@@ -53,16 +53,9 @@ impl<'a> Typer<'a> {
     /// Preserve equal-span wrappers (EXPR-2, CTRL-10) until the readers
     /// distinguish them from the nested operation (#1617). In preorder,
     /// a wrapper with the same extent immediately precedes its child.
-    pub(super) fn carried_site(&self, source: Option<Site>, at: Location) -> Option<Site> {
+    pub(super) fn carried_site(&self, source: Option<Site>) -> Option<Site> {
         let root = self.env.read_root();
-        let site = source.map(|site| self.env.tree().outer_site(root, site));
-        self.env.tree().assert_read_site(root, at, site);
-        site
-    }
-
-    /// The first written occurrence at this location in the current read.
-    pub(super) fn operand_at(&self, at: Location) -> Option<Written<'a>> {
-        self.env.program.at_site(self.site_at(at)?)
+        source.map(|site| self.env.tree().outer_site(root, site))
     }
     /// The operation at an exact written occurrence, without unwrapping it.
     /// ERR-7, TIME-1: only read children when the outermost occurrence

@@ -260,34 +260,6 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("layout_queries.rs", 0),
 ];
 
-/// Calls to the four exact-span helpers and the sparse HIR reader (#1645).
-/// An unlisted file has zero calls. Only HIR without a use needs the last
-/// column. D4 removes the first four columns and forbids their helpers.
-const SPAN_READS: &[(&str, [usize; 5])] = &[
-    // source_at, operand_at, operation_at, site_at, retained_operand
-    ("values/children.rs", [0, 0, 0, 0, 3]),
-    ("values/constants.rs", [0, 0, 0, 0, 0]),
-    ("values/results.rs", [0, 0, 0, 0, 1]),
-    ("values/members.rs", [0, 0, 0, 0, 1]),
-    ("values/candidates/sequence_readings.rs", [0, 0, 0, 0, 0]),
-    ("values/calls.rs", [0, 0, 0, 0, 3]),
-    ("values/inference.rs", [0, 0, 0, 0, 0]),
-    ("values/format_calls.rs", [0, 0, 0, 0, 0]),
-    ("values/call_checks.rs", [0, 0, 0, 0, 3]),
-    ("values/function_arguments.rs", [0, 0, 0, 0, 0]),
-    ("values/type_queries.rs", [0, 0, 0, 0, 2]),
-    ("values/symbols.rs", [0, 0, 0, 0, 2]),
-    ("values/operators.rs", [0, 0, 0, 0, 2]),
-    ("values/provisional_types.rs", [0, 0, 0, 0, 2]),
-    ("values/graph_instance.rs", [0, 1, 0, 0, 2]),
-    ("values/expressions.rs", [0, 0, 0, 0, 0]),
-    ("values/lifting.rs", [0, 0, 0, 0, 1]),
-    ("values/endpoints.rs", [0, 0, 0, 0, 1]),
-    ("values.rs", [0, 0, 0, 1, 0]),
-    ("values/written.rs", [0, 0, 0, 1, 0]),
-    ("values/operands.rs", [0, 1, 0, 0, 0]),
-];
-
 /// The type whose paths [`WRITTEN_FORMS`] counts.
 const WRITTEN_FORM: &str = "WrittenForm";
 
@@ -391,7 +363,18 @@ const FORBIDDEN_TOKENS: &[&str] = &[
     "binding_at",
     "written_key",
     "sites_in",
+    // Exact-span lookups from typed HIR back to the tree (#1645). A reader
+    // with HIR alone asks the typer's records (`retained_operand`).
+    "source_at",
+    "operation_at",
+    "site_at",
+    "declaration_operand",
 ];
+
+/// Names forbidden as a call or a definition only (#1645). The typed HIR
+/// keeps a field `operand_at` (`ExprKind::DeferredNegation`), which is
+/// no lookup.
+const FORBIDDEN_CALLS: &[&str] = &["operand_at"];
 
 /// Lexical tables a converted reader must ask about by owner and use
 /// (#1553, #1644). Their producers still populate them and roll back trials.
@@ -818,6 +801,11 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
         if let Some(&forbidden) = FORBIDDEN_TOKENS.iter().find(|&&item| item == word) {
             found.push((token.line, forbidden));
         }
+        if let Some(&forbidden) = FORBIDDEN_CALLS.iter().find(|&&item| item == word)
+            && name(index + 1) == "("
+        {
+            found.push((token.line, forbidden));
+        }
         if !lexical {
             continue;
         }
@@ -1126,50 +1114,28 @@ mod tests {
         assert!(report.is_empty(), "{}", report.join("\n"));
     }
 
-    /// #1645: include qualified calls and macro bodies. A declaration or
-    /// the HIR field named `operand_at` is not a call.
-    fn span_reads(text: &str) -> [usize; 5] {
-        let mut counts = [0; 5];
-        let names = [
-            "source_at",
-            "operand_at",
-            "operation_at",
-            "site_at",
-            "retained_operand",
-        ];
-        let code = tokens(text);
-        for (i, pair) in code.windows(2).enumerate() {
-            if pair[1].text != "(" || (i > 0 && code[i - 1].text == "fn") {
-                continue;
-            }
-            let word = pair[0].text.trim_start_matches("r#");
-            if let Some(index) = names.iter().position(|&name| name == word) {
-                counts[index] += 1;
-            }
-        }
-        counts
-    }
-
+    /// #1645: the exact-span helpers stay gone. `operand_at` is forbidden
+    /// as a call or a definition only, so the HIR field stays legal.
     #[test]
-    fn span_reads_match_their_rows() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut rows = std::collections::BTreeMap::from_iter(SPAN_READS.iter().copied());
-        assert_eq!(rows.len(), SPAN_READS.len());
-        for file in outside_builder(root) {
-            let path = file.strip_prefix("src/").unwrap_or(&file);
-            let expected = rows.remove(path).unwrap_or_default();
-            let text = std::fs::read_to_string(root.join(&file)).unwrap();
-            assert_eq!(span_reads(&text), expected, "{file}");
-        }
-        assert!(rows.is_empty(), "missing readers {rows:?}");
-    }
-
-    #[test]
-    fn span_reads_count_calls_only() {
-        let code = r#"fn operand_at() { use_it!(x.r#operand_at ()); }
-            Typer::site_at(x, at); x.retained_operand(role, at); // x.source_at()
-            let operand_at = "operation_at()";"#;
-        assert_eq!(span_reads(code), [0, 1, 0, 1, 1]);
+    fn exact_span_helpers_are_forbidden() {
+        let file = "src/values/expressions.rs";
+        assert_eq!(
+            violations_in(file, "let site = typer.site_at(at);"),
+            [(1, "site_at")]
+        );
+        assert_eq!(
+            violations_in(file, "self.source_at(at).map(ungrouped)"),
+            [(1, "source_at")]
+        );
+        assert_eq!(
+            violations_in(file, "fn operand_at(&self) {}\nx.operand_at (at);"),
+            [(1, "operand_at"), (2, "operand_at")]
+        );
+        assert!(violations_in(file, "DeferredNegation { operand_at, .. }").is_empty());
+        assert_eq!(
+            violations_in(file, "program.declaration_operand(at)"),
+            [(1, "declaration_operand")]
+        );
     }
 
     /// Every converted file reads the written form exactly as often as

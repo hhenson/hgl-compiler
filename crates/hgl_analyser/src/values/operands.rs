@@ -69,11 +69,6 @@ impl Read {
             role => role,
         }
     }
-
-    /// A sparse role records only some reads. Its absence is an answer.
-    fn sparse(self) -> bool {
-        matches!(self, Self::Leaf | Self::Tail | Self::Generics)
-    }
 }
 
 /// These HIR roles lack a separate identity after cloning.
@@ -115,6 +110,8 @@ impl<'a> Typer<'a> {
 
     /// Use only when the caller has HIR alone. The current owner distinguishes
     /// an instance's source from any operand supplied by another declaration.
+    /// A leaf, a tail and generic arguments are recorded only where a later
+    /// reader acts on them, so their absence is an answer.
     pub(super) fn retained_operand(&self, role: Read, at: Location) -> Option<Written<'a>> {
         let root = self.env.read_root();
         let site = self
@@ -122,12 +119,7 @@ impl<'a> Typer<'a> {
             .records
             .as_ref()
             .and_then(|records| records.get(&(root.owner, role.stored(), at)).copied());
-        if site.is_none() && role.sparse() {
-            #[cfg(debug_assertions)]
-            self.assert_unrecorded(role, at);
-            return None;
-        }
-        let site = self.carried_site(site, at)?;
+        let site = self.carried_site(site)?;
         match role {
             // ERR-7, TIME-1: an equal-span argument or statement has no
             // operation of its own. Preserve that distinction until #1617.
@@ -144,42 +136,6 @@ impl<'a> Typer<'a> {
                 .program
                 .at_site(unwrapped_tail(self.env.tree(), site)?),
             _ => self.env.program.at_site(site),
-        }
-    }
-
-    /// Migration check for #1645: a sparse role leaves unrecorded only
-    /// what its readers would not act on.
-    #[cfg(debug_assertions)]
-    fn assert_unrecorded(&self, role: Read, at: Location) {
-        let found = self.operand_at(at);
-        let found = match role {
-            Read::Tail => found.and_then(|node| {
-                let site = Site {
-                    owner: node.owner,
-                    origin: node.used.at,
-                };
-                let site = unwrapped_tail(self.env.tree(), site)?;
-                self.env.program.at_site(site)
-            }),
-            _ => found,
-        };
-        let Some(node) = found else {
-            return;
-        };
-        match role {
-            Read::Leaf | Read::Tail => {
-                debug_assert!(
-                    !contextual_leaf(&node.retain()),
-                    "unrecorded leaf at {at:?}"
-                );
-            }
-            Read::Generics => debug_assert!(
-                self.env
-                    .call_of(node.owner, node.used)
-                    .is_none_or(|call| call.arguments.is_empty()),
-                "unrecorded generics at {at:?}"
-            ),
-            _ => {}
         }
     }
 }
