@@ -2,6 +2,7 @@
 #include "instant_text.h"
 
 #include <hglrt/conversions.h>
+#include <hglrt/formatting.h>
 #include <hglrt/tenors.h>
 #include <hglrt/value_text.h>
 
@@ -78,20 +79,9 @@ std::string detail::scalar_text(datetime value) {
 }
 
 std::string detail::scalar_text(duration value) {
-    // In the largest unit that holds it whole (LEX-11: `d`, `h`, `m`, `s`,
-    // `ms`, `us`).
-    const std::int64_t count = value.count();
-    if (count == 0) {
-        return "0s";
-    }
-    constexpr std::pair<std::int64_t, std::string_view> units[] = {
-        {86'400'000'000, "d"}, {3'600'000'000, "h"}, {60'000'000, "m"}, {1'000'000, "s"}, {1'000, "ms"}};
-    for (const auto& [size, unit] : units) {
-        if (count % size == 0) {
-            return std::format("{}{}", count / size, unit);
-        }
-    }
-    return std::format("{}us", count);
+    // Every unit the value needs, largest first, with one leading sign
+    // (FMT-5: `1m30s`, `1s500ms`); the default formatter already writes it.
+    return std::string{hglrt::format_default(value)};
 }
 
 std::string detail::scalar_text(const civil_datetime& value) {

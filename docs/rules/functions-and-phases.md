@@ -112,7 +112,7 @@ parser: done
 
 analyser: partial
 
-- Packs have no defaults and are not const. A fixed parameter after either pack reports `pack.order`. A named pack names a type pack of its declaration.
+- Packs have no defaults, including one written after a glued `>=` (LEX-17), and are not const. A fixed parameter after either pack reports `pack.order`. A named pack names a type pack of its declaration.
 - Function and operator calls bind leftover positional and named arguments to their corresponding packs and check the known element type. The HIR keeps each argument's pack slot and position or source name.
 - A native value declaration can borrow a homogeneous positional pack or capture heterogeneous positional and named endpoint packs. Reflected keys and types describe the original payloads (TIME-9).
 - A second positional pack or a second named pack in one declaration reports `pack.duplicate` at its parameter name. A declaration may have one of each kind.

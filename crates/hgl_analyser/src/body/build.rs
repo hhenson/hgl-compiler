@@ -780,6 +780,41 @@ impl Lower<'_> {
     }
 }
 
+/// The `>=` token that closed an angle-bracketed type and stood in for
+/// `> =` under LEX-17 recovery, when `annotation` ends with one.
+pub(super) fn glued_assign(annotation: &SyntaxNode) -> Option<SyntaxToken> {
+    use SyntaxKind as K;
+    let first = annotation.first_token()?;
+    let mut token = annotation.last_token()?;
+    let last = loop {
+        if !token.kind().is_trivia() {
+            break token;
+        }
+        if token == first {
+            return None;
+        }
+        token = token.prev_token()?;
+    };
+    if last.kind() != K::GtEq {
+        return None;
+    }
+    let owner = last.parent()?;
+    matches!(
+        owner.kind(),
+        K::GenericArgs
+            | K::TupleType
+            | K::ListType
+            | K::SetType
+            | K::DictType
+            | K::RollingWindowType
+            | K::EndpointType
+            | K::AtomicType
+            | K::ResultType
+            | K::DeltaType
+    )
+    .then_some(last)
+}
+
 /// The child nodes of a node, each read at most once.
 pub(super) struct Kids {
     nodes: Vec<SyntaxNode>,

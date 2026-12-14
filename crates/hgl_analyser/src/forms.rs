@@ -373,8 +373,9 @@ fn packs(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
                 "FN-8",
             ));
         }
+        // LEX-17: the glued `>=` of `...T>=x` is the assignment as well.
         if parameter.default.is_some()
-            && let Some(assign) = tokens().find(|token| token.is_equals())
+            && let Some(assign) = &parameter.assign
         {
             diagnostics.emit(error(
                 Category::Type,

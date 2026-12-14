@@ -298,7 +298,7 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/constant.rs", 5),
     ("src/declare.rs", 3),
     ("src/error_codes.rs", 1),
-    ("src/forms.rs", 8),
+    ("src/forms.rs", 7),
     ("src/laws.rs", 4),
     ("src/phases.rs", 2),
     ("src/read/applications.rs", 1),
