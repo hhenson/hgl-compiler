@@ -31,6 +31,9 @@ const fn sum(values: list<i64>) -> i64 {
 const fn doubled_prices(prices: dict<str, f64>) -> list<f64> =>
     [for key, price in prices: price * 2.0]
 
+# A dictionary literal's written keys give the form its extent.
+const fn fixed_values() -> list<i64, 2> => [for key, value in {0: 10, 1: 20}: value]
+
 const fn price_keys(prices: dict<str, f64>) -> list<str> =>
     [for key, price in prices: key]
 

@@ -1777,6 +1777,17 @@ fn a_loop_form_binds_its_names_as_a_for_statement_does() {
     );
 }
 
+/// EXPR-17: a loop form over a dictionary literal with written keys makes
+/// as many passes as it has entries, so it takes a fixed list type.
+#[test]
+fn a_loop_form_over_a_dictionary_literal_has_its_extent() {
+    let checked = module(concat!(
+        "const fn fixed() -> list<i64, 2> => [for k, v in {0: 10, 1: 20}: v]\n",
+        "const fn wrong() -> list<i64, 3> => [for k, v in {0: 10, 1: 20}: v]\n",
+    ));
+    assert_eq!(checked.summary(), ["m.hgl:3:37 type/type.mismatch EXPR-5"]);
+}
+
 // ---- Calls of generic functions ----
 
 /// GEN-2: "Resolve every needed generic from actual inputs, requested

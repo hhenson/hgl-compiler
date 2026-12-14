@@ -288,7 +288,7 @@ analyser: partial
 - A range in a forwarded body uses its enclosing instance's fitted bounds when the body is read again (GEN-7).
 - In composition, ordinary entries over a range make an ordinary list that a `const` parameter can take. A connection in a range's entries or the use of a fixed-list connection as the iterable makes a fixed list connection.
 - Binds one name over a list, a set or a range, and two over a dictionary, as a `for` statement does. The wrong number of names is `type.mismatch` (CTRL-12) at the iterable.
-- Left: a loop form over an ordinary list, set or dictionary in composition, and fixed-size list extent checking there (`#1634`).
+- Left: a loop form over an ordinary list, set or dictionary in composition, and fixed-size list extent checking there (`#1634`, `#1637`).
 
 transpiler: partial
 

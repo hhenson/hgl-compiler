@@ -185,10 +185,20 @@ impl Emitter<'_> {
             self.range_header(scope, lower, upper, name)
         } else {
             let source = self.expression(scope, sequence);
-            let source_value = names::temporary("comprehension_source", self.temporary());
-            scope
-                .before
-                .push(format!("const auto {source_value} = {source};"));
+            // CTRL-12: a dictionary that is a place is visited where it
+            // is, as `for` visits it, not in a copy: copying a dictionary
+            // can change its order of traversal on some libraries. A
+            // snapshot is held only where a name could change it.
+            let in_place = matches!(sequence.ty, Type::Dict { .. })
+                && !bindings.iter().any(|&local| scope.copies.copied(local))
+                && self.refers(sequence);
+            let source_value = if in_place {
+                source
+            } else {
+                let held = names::temporary("comprehension_source", self.temporary());
+                scope.before.push(format!("const auto {held} = {source};"));
+                held
+            };
             // CTRL-12: a dictionary's key and value bind as a `for`
             // statement's do, by a structured binding.
             let bound = match names.as_slice() {

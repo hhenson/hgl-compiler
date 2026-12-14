@@ -1444,6 +1444,16 @@ impl<'a> Typer<'a> {
             && matches!(sequence.ty, Type::List { .. })
         {
             i64::try_from(entries.len()).ok().map(ConstantValue::Int)
+        } else if !self.modes.graph
+            && let ExprKind::Pairs(entries) = &sequence.kind
+            && matches!(sequence.ty, Type::Dict { .. })
+            // EXPR-9 rejects a repeated literal key, so written literal
+            // keys make exactly as many entries, and passes, as are written.
+            && entries
+                .iter()
+                .all(|(key, _)| matches!(key.kind, ExprKind::Literal(_)))
+        {
+            i64::try_from(entries.len()).ok().map(ConstantValue::Int)
         } else {
             None
         };

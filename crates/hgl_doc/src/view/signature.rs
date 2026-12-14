@@ -65,7 +65,8 @@ pub(super) fn read(node: &SyntaxNode, binding: Span) -> WrittenSignature {
             .filter_map(|element| element.as_node())
             .flat_map(SyntaxNode::descendants)
     };
-    let anonymous = anonymous_bindings(nodes());
+    let mut anonymous = anonymous_bindings(nodes());
+    anonymous.extend(comprehension_bindings(nodes()));
     let locals = local_bindings(nodes());
     // Follow the existing lossless tokens up to the end of the header.
     let tokens: Vec<_> = std::iter::successors(node.first_token(), |token| token.next_token())
@@ -142,7 +143,7 @@ pub(super) fn read(node: &SyntaxNode, binding: Span) -> WrittenSignature {
     parts
 }
 
-/// EXPR-3/17, CTRL-12 and FN-19: read each binding pattern from its
+/// EXPR-3, CTRL-12 and FN-19: read each binding pattern from its
 /// syntax node, including both dictionary iteration names. Conservatively
 /// leave these local spellings plain throughout the retained header.
 fn local_bindings(nodes: impl Iterator<Item = SyntaxNode>) -> HashSet<String> {
@@ -150,23 +151,17 @@ fn local_bindings(nodes: impl Iterator<Item = SyntaxNode>) -> HashSet<String> {
     for node in nodes.filter(|node| {
         matches!(
             node.kind(),
-            SyntaxKind::LocalDecl
-                | SyntaxKind::ForStmt
-                | SyntaxKind::ListComprehension
-                | SyntaxKind::PackComprehension
+            SyntaxKind::LocalDecl | SyntaxKind::ForStmt | SyntaxKind::PackComprehension
         )
     }) {
         let tokens: Vec<_> = node
             .children_with_tokens()
             .filter_map(|element| element.into_token())
             .collect();
-        // Only a `for` statement's or a list form's pattern has a direct
-        // comma; expressions of its iterable and body are child nodes,
-        // not tokens of the pattern.
-        let count = if matches!(
-            node.kind(),
-            SyntaxKind::ForStmt | SyntaxKind::ListComprehension
-        ) && tokens.iter().any(|token| token.kind() == SyntaxKind::Comma)
+        // Only a ForStmt's pattern has a direct comma; expressions of
+        // its iterable and body are child nodes, not tokens of the pattern.
+        let count = if node.kind() == SyntaxKind::ForStmt
+            && tokens.iter().any(|token| token.kind() == SyntaxKind::Comma)
         {
             2
         } else {
@@ -210,6 +205,42 @@ fn anonymous_bindings(nodes: impl Iterator<Item = SyntaxNode>) -> Vec<(String, S
             if let Some(body) = &body {
                 bindings.push((name.text().to_string(), body.span()));
             }
+        }
+    }
+    bindings
+}
+
+/// EXPR-17, CTRL-12: a list's loop form binds its one or two names in
+/// its entry only, not in its iterable: `[for key, table in (table): table]`
+/// still refers to a `table` of the module in the parentheses.
+fn comprehension_bindings(nodes: impl Iterator<Item = SyntaxNode>) -> Vec<(String, Span)> {
+    let mut bindings = Vec::new();
+    for node in nodes.filter(|node| node.kind() == SyntaxKind::ListComprehension) {
+        let tokens: Vec<_> = node
+            .children_with_tokens()
+            .filter_map(|element| element.into_token())
+            .collect();
+        // The pattern's names are the identifiers before `in`, and the
+        // entry is what follows the colon, to the node's end.
+        let Some(colon) = tokens
+            .iter()
+            .find(|token| token.kind() == SyntaxKind::Colon)
+        else {
+            continue;
+        };
+        let entry = Span::new(colon.span().end, node.span().end);
+        let count = if tokens.iter().any(|token| token.kind() == SyntaxKind::Comma) {
+            2
+        } else {
+            1
+        };
+        for name in tokens
+            .iter()
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+            .take(count)
+        {
+            bindings.push((name.text().to_string(), name.span()));
+            bindings.push((name.text().to_string(), entry));
         }
     }
     bindings

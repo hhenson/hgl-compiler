@@ -40,6 +40,7 @@ export const single_loop: i64 = {
     acc
 }
 export const list_loop: list<i64> = [for value in 0..<2: value]
+export const keyed_loop: list<i64> = [for key, entries in (entries): entries]
 const fn count_values<...Ps>(items: ...{Ps}) -> i64 => 1
 export const fn pack_loop<...Ps>(answer: i64 = count_values(...{for value in arg_keys(Ps): if value == value { 1 } else { 2 }}), items: ...{Ps}) -> i64 => answer
 export struct Totals {

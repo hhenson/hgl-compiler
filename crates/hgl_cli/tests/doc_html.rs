@@ -1132,6 +1132,21 @@ fn documentation_navigation_associates_external_candidates_and_signature_types()
             assert!(signature.contains("href=\"#decl-entries\""), "{signature}");
         }
     }
+    // EXPR-17: a list's loop form binds its names in its entry, so its
+    // iterable still links to the module's `entries`; the binder and the
+    // entry use stay plain.
+    let keyed = types
+        .split("<article id=\"decl-keyed_loop\">")
+        .nth(1)
+        .unwrap()
+        .split("</pre>")
+        .next()
+        .unwrap();
+    assert_eq!(
+        keyed.matches("href=\"#decl-entries\"").count(),
+        1,
+        "{keyed}"
+    );
     // SDOC-4: the binding site stays plain for both functions and constants.
     for name in ["with_default", "with_loop_default", "summed"] {
         let signature = types
