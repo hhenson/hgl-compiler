@@ -1,0 +1,45 @@
+module demo.delta_tuple_comparison
+
+# TYPE-14, TYPE-16, OPS-2: a delta's tuple property, or a nullable tuple,
+# compared with a tuple literal that fits the property's payload.
+struct Row { cells: tuple<str, i64> }
+struct Opt { cells: tuple<str, i64>? }
+struct Inner { cells: tuple<str?, i64?> }
+test populated {
+    let changed = delta<Row>(cells: ("a", 3))
+    assert changed.cells == ("a", 3)
+}
+test populated_ne {
+    let changed = delta<Row>(cells: ("a", 3))
+    assert changed.cells != ("b", 3)
+}
+test literal_left {
+    let changed = delta<Row>(cells: ("a", 3))
+    assert ("a", 3) == changed.cells
+}
+test typed_right {
+    let changed = delta<Row>(cells: ("a", 3))
+    let right: tuple<str?, i64?> = ("a", 3)
+    assert changed.cells == right
+}
+test presence {
+    let changed = delta<Row>(cells: ("a", 3))
+    assert changed.cells != null
+}
+test plain_nullable {
+    let o = Opt(cells: ("a", 3))
+    assert o.cells == ("a", 3)
+}
+test plain_inner_nullable {
+    let o = Inner(cells: ("a", 3))
+    let t: tuple<str?, i64?>? = o.cells
+    assert t == ("a", 3)
+}
+test null_field {
+    let changed = delta<Row>()
+    assert changed.cells == null
+}
+test absent_ne {
+    let changed = delta<Row>()
+    assert changed.cells != ("a", 3)
+}

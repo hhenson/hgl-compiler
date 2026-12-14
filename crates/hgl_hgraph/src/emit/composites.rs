@@ -22,7 +22,7 @@
 //!
 //! A struct that holds itself (TYPE-6) and a pack are not written yet.
 
-use hgl_analyser::hir::Expr;
+use hgl_analyser::hir::{Expr, ExprKind};
 use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Type};
 
 use super::Emitter;
@@ -260,6 +260,15 @@ impl Emitter<'_> {
         left: &Expr,
         right: &Expr,
     ) -> Option<String> {
+        // TYPE-14, OPS-2: a tuple literal is a value of the other
+        // operand's payload where each position fits its own, so it is
+        // written as that payload.
+        let fitted_left = fit_tuple_literal(left, right);
+        let fitted_right = fit_tuple_literal(right, left);
+        let (left, right) = (
+            fitted_left.as_ref().unwrap_or(left),
+            fitted_right.as_ref().unwrap_or(right),
+        );
         let nullable_of = |nullable: &Type, other: &Type| matches!(nullable, Type::Nullable(payload) if **payload == *other || *nullable == *other);
         if !nullable_of(&left.ty, &right.ty) && !nullable_of(&right.ty, &left.ty) {
             return None;
@@ -285,6 +294,40 @@ impl Emitter<'_> {
             "[&] {{ const {left_type} {first} = {left_text}; const {right_type} {second} = {right_text}; return {first} {symbol} {second}; }}()"
         ))
     }
+}
+
+/// `literal` as a value of the payload of `other`'s `T?` type, where it is
+/// a tuple literal whose positions each are, or widen to, the payload's
+/// (TYPE-14: "A `T` is a value where a `T?` is expected"). `None` where
+/// the literal is no tuple, `other` is no nullable tuple, or a position
+/// does not fit; the comparison is then written as it stands.
+fn fit_tuple_literal(literal: &Expr, other: &Expr) -> Option<Expr> {
+    let ExprKind::Tuple(entries) = &literal.kind else {
+        return None;
+    };
+    let Type::Nullable(payload) = &other.ty else {
+        return None;
+    };
+    let Type::Tuple(positions) = &**payload else {
+        return None;
+    };
+    if **payload == literal.ty || positions.len() != entries.len() {
+        return None;
+    }
+    let fits = |entry: &Expr, position: &Type| {
+        entry.ty == *position || matches!(position, Type::Nullable(of) if **of == entry.ty)
+    };
+    if !entries
+        .iter()
+        .zip(positions)
+        .all(|(entry, position)| fits(entry, position))
+    {
+        return None;
+    }
+    Some(Expr {
+        ty: (**payload).clone(),
+        ..literal.clone()
+    })
 }
 
 /// True where `ty` is a struct, or the delta of a set, a dictionary, a
