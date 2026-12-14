@@ -38,6 +38,14 @@ struct Called<'a> {
     generics: Option<&'a CallArguments>,
 }
 
+impl Called<'_> {
+    /// GEN-8, ERR-9: only a plain name can omit generic arguments.
+    /// A construction without a record lost its list in the type reader.
+    fn declined(&self) -> bool {
+        self.generics.is_none() && !self.reference.is_name()
+    }
+}
+
 /// TST-5: an eval gives the publications of its input. A type that
 /// still names a generic parameter stands for its cells during inference.
 pub(super) fn trace_input_type(ty: Type) -> Type {
@@ -569,6 +577,9 @@ impl<'a> Typer<'a> {
                 None => (ExprKind::Unread, Type::Unknown),
             };
         };
+        if called.declined() {
+            return self.unread_call(&called.arguments);
+        }
         // FN-15: a function that declares a `var` parameter "is no
         // target of an `eval`": an eval lifts a value function (TST-8),
         // and that one is not lifted.
@@ -872,6 +883,7 @@ impl<'a> Typer<'a> {
             temporal && !inputs
         });
         let (kind, ty) = match (&called, entry) {
+            (Some(called), Some(_)) if called.declined() => self.unread_call(&called.arguments),
             (Some(called), Some(entry)) => {
                 let read = self.call_function(
                     &called.name,

@@ -155,6 +155,11 @@ impl Reader<'_> {
     pub(super) fn type_(&mut self, used: Use, position: Position) -> Type {
         let body = self.body();
         let used = walk::own(body, used);
+        // GEN-10: check the complete list before reading its parts,
+        // including in a signature read before the body scan.
+        if !self.check_expansions(used) {
+            return Type::Unknown;
+        }
         // A type constructor is read by its head. A wrapper of the
         // term, `(T)`, is no constructor's own node.
         if body.term_site(used.term) == used.at

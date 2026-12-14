@@ -91,9 +91,8 @@ transpiler: partial
 
 analyser: partial
 
-- For a field the child does not write, every direct parent with that field must agree on `i64`, `f64`, `bool` or `str` without substitution. The analyser compares checked literals and a single unary minus before a numeric literal. It keeps the minus and compares values in the field's type, so `1` and `1.0` agree for `f64` (LEX-7, EXPR-5, UNIT-13).
-- Two differing literals give one catalogued `field.default_conflict` per field at the child name (proposed UNIT-16). A default-only override or a typed declaration in the child resolves the choice. Incompatible field types keep `field.conflict` (TYPE-4).
-- Only defaults retained by the direct parents' member tables participate (hgl-compiler#1702). Named constants, enum members and temporal literals remain unchecked (hgl-compiler#1704), as do other field types, substitutions and expression comparisons (hgl-compiler#1705).
+- Inherited defaults are not compared (owner ruling q-cedb9211, whose text hgl_spec#496 pins). The declarations must agree on the field's name and type, which TYPE-4 checks as `field.conflict`; differing defaults are accepted.
+- The default a struct without an override takes from two parents that each write one is the last parent's. What is not built is hgl-compiler#1702: a declaration that writes no default removes a parent's default, and a field reached by two paths keeps the first path's default.
 
 ## UNIT-10
 
@@ -103,7 +102,7 @@ analyser: partial
 - Clock properties resolve on the capability. Unbound `types` in an `each` or `any` view call and unbound `schemas` in a runtime call are checked as language forms (GEN-10). Bare uses of either name require a binding.
 - A bare `arg_keys` call in a statement loop domain uses ordinary lookup, including through parentheses around the domain. An import alias reports `alias.unqualified` (UNIT-2). An absent name selects the pack-key form (CTRL-12, GEN-17).
 - An unqualified `scheduled()` keeps its wake selector meaning (TIME-9).
-- A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed (`UNIT-15`).
+- A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed.
 
 ## UNIT-11
 
@@ -178,10 +177,3 @@ transpiler: done
 analyser: unscheduled
 
 - Added by the Spec pin raise (#1453). No stage cites or tests it yet.
-
-## UNIT-16
-
-analyser: partial
-
-- Proposed: rejects a struct that inherits conflicting literal scalar defaults (`i64`, `f64`, `bool` or `str`) without an explicit child override using catalogued `field.default_conflict` at the child struct name (`declared::conflicting_inherited_defaults_need_an_override`; #1642).
-- Left: non-scalar, named-constant, enum, temporal, substituted and expression defaults (`#1702`, `#1704`, `#1705`).

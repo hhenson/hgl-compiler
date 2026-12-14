@@ -93,46 +93,6 @@ const PENDING: &[Pending] = &[
         reason: "FN-20: a declaration's `expect` lines (#1331)",
     },
     Pending {
-        file: GENERICS,
-        opening: "struct Pair<A, B> { fields: tuple<A, B> }",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
-    },
-    Pending {
-        file: GENERICS,
-        opening: "struct Pair<A, B> {",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
-    },
-    Pending {
-        file: GENERICS,
-        opening: "const fn echo<...Ts>(value: tuple<...Ts>) -> tuple<...Ts> => value",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
-    },
-    Pending {
-        file: GENERICS,
-        opening: "module examples.categories",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
-    },
-    Pending {
-        file: GENERICS,
-        opening: "module examples.tuple_specificity",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
-    },
-    Pending {
-        file: GENERICS,
-        opening: "const fn pick<const K: i64>(v: i64) -> str {",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
-    },
-    Pending {
-        file: GENERICS,
-        opening: "module examples.pack_expansion",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
-    },
-    Pending {
-        file: GENERICS,
-        opening: "module examples.pack_patterns",
-        reason: "GEN-10, GEN-29: a type pack written as an expansion, `tuple<...Ts>` (#1336)",
-    },
-    Pending {
         file: COLLECTION_OPS,
         opening: "export operator len<C>(values: C) -> i64",
         reason: "EXPR-21, COLL-7: illustrative reference declaration block (`impl const fn make_set_` without body)",

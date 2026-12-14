@@ -1461,20 +1461,18 @@ fn empty_braced_default_ends_recursive_collection_fields() {
 
 // ---- Inherited defaults (UNIT-9) ----
 
-/// UNIT-9: "Compare inherited defaults by bound expression and canonical
-/// type after substitution, before folding. Declaration identity
-/// matters; source location, alias spelling, and how a literal is
-/// written do not (UNIT-13): `= 1` and `= 1.0` of an `f64` field are one
-/// default. Conflicting inherited defaults require an explicit child
-/// override." UNIT-16, proposed, names the rejection: one
-/// `field.default_conflict`, in the category `type`, at the child
-/// struct's name.
+/// UNIT-9: inherited defaults are not compared. "The validation on
+/// signature is that the name and type is the same, the default can be
+/// set differently each time ... the default selected is that from B
+/// since it is the last in the list" (owner ruling q-cedb9211). A child
+/// override is accepted.
 #[test]
-fn conflicting_inherited_defaults_need_an_override() {
+fn inherited_defaults_are_not_compared() {
     let checked = module(concat!(
         "abstract struct Fast { speed: i64 = 2 }\n",
         "abstract struct Slow { speed: i64 = 1 }\n",
         "struct Cruise : Fast, Slow {}\n",
+        "struct Esiurc : Slow, Fast {}\n",
         // The explicit child override is accepted.
         "struct Overridden : Fast, Slow { speed = 2 }\n",
         "struct Redeclared : Fast, Slow { speed: i64 }\n",
@@ -1483,21 +1481,14 @@ fn conflicting_inherited_defaults_need_an_override() {
         "abstract struct High { x: f64 = 1.0 }\n",
         "struct Both : Low, High { y: i64 }\n",
     ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:4:8 type/field.default_conflict UNIT-9"]
-    );
-    assert_eq!(
-        messages(&checked),
-        ["`Cruise` inherits `speed` with different defaults and writes no override"]
-    );
-    assert_eq!(checked.findings[0].rule, "UNIT-9");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// UNIT-16: a field whose type or optionality differs across the parents
-/// keeps `field.conflict` (TYPE-4) and gets no `field.default_conflict`.
+/// TYPE-4: a field whose type or optionality differs across the parents
+/// keeps `field.conflict`. UNIT-9 does not compare the defaults of a
+/// field whose declarations do not agree.
 #[test]
-fn a_type_conflict_gets_no_default_conflict() {
+fn a_type_conflict_keeps_field_conflict() {
     let checked = module(concat!(
         "abstract struct Fast { speed: i64 = 2 }\n",
         "abstract struct Odd { speed: f64 = 1 }\n",
@@ -1507,8 +1498,8 @@ fn a_type_conflict_gets_no_default_conflict() {
 }
 
 /// UNIT-9, TYPE-4: "One field reached by two paths is one field", and
-/// one default: if two parents inherit the same default, they conflict
-/// with nothing.
+/// one default: if two parents inherit the same default, they differ in
+/// nothing.
 #[test]
 fn a_field_reached_by_two_paths_is_one_default() {
     let checked = module(concat!(
@@ -1517,13 +1508,14 @@ fn a_field_reached_by_two_paths_is_one_default() {
         "abstract struct Right : Base {}\n",
         "struct Diamond : Left, Right {}\n",
     ));
-    assert_eq!(checked.summary(), NONE);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// UNIT-9, UNIT-13, LEX-7: use the field's numeric type and keep
-/// one leading minus, including the sign of zero.
+/// UNIT-9: "The defaults require no validation only the resolution
+/// rule" (q-cedb9211), so these differently written literals are
+/// accepted whatever order the parents are read in.
 #[test]
-fn scalar_defaults_compare_values_in_their_field_type() {
+fn scalar_defaults_are_not_compared() {
     let checked = module(concat!(
         "abstract struct A { x: f64 = -1\n y: i64 = 1_000\n z: str = \"A\" }\n",
         "abstract struct B { x: f64 = -1.0\n y: i64 = 1000\n z: str = \"\\u{41}\" }\n",
@@ -1534,21 +1526,13 @@ fn scalar_defaults_compare_values_in_their_field_type() {
         "abstract struct Other { n: i64 = -2 }\n",
         "struct Negative : Minus, Other {}\n",
     ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:13:8 type/field.default_conflict UNIT-9",
-            "m.hgl:13:8 type/field.default_conflict UNIT-9",
-            "m.hgl:15:8 type/field.default_conflict UNIT-9",
-        ],
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// UNIT-9, LEX-7, EXPR-5: widening the least i64 preserves its minus.
+/// UNIT-9: the least i64 and its float spelling are not compared, and
+/// the parent read last gives the default.
 #[test]
-fn the_least_i64_and_its_float_spelling_agree_as_f64_defaults() {
+fn the_least_i64_and_its_float_spelling_are_accepted() {
     let checked = module(concat!(
         "abstract struct A { x: f64 = -9223372036854775808 }\n",
         "abstract struct B { x: f64 = -9223372036854775808.0 }\n",
@@ -1557,10 +1541,11 @@ fn the_least_i64_and_its_float_spelling_agree_as_f64_defaults() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// UNIT-9, TYPE-4: diagnose once per field at the struct where defaults
-/// compete. Typed fields and default-only overrides both resolve the choice.
+/// UNIT-9, TYPE-4: defaults are not compared, and a typed field or a
+/// default-only override need not resolve a choice. The program is
+/// accepted.
 #[test]
-fn competing_literal_defaults_are_reported_per_field() {
+fn competing_literal_defaults_are_accepted() {
     let checked = module(concat!(
         "abstract struct A { v: f64 = 1\n s: str = \"a\"\n b: bool = true }\n",
         "abstract struct B { v: f64 = 1.5\n s: str = \"b\"\n b: bool = false }\n",
@@ -1568,21 +1553,12 @@ fn competing_literal_defaults_are_reported_per_field() {
         "struct Leaf : M {}\n",
         "struct Partial : B, A { v: f64\n s = \"c\" }\n",
     ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:8:17 type/field.default_conflict UNIT-9",
-            "m.hgl:8:17 type/field.default_conflict UNIT-9",
-            "m.hgl:8:17 type/field.default_conflict UNIT-9",
-            "m.hgl:10:8 type/field.default_conflict UNIT-9",
-        ],
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// UNIT-9, GEN-2: unrelated type parameters and a parent without a
-/// default do not hide competing literals. An override supplies its own.
+/// default do not hide the defaults written on the way down. The last
+/// parent that writes one gives it.
 #[test]
 fn inherited_literals_use_direct_parent_members() {
     let checked = module(concat!(
@@ -1596,14 +1572,5 @@ fn inherited_literals_use_direct_parent_members() {
         "struct Three : Packed<i64, str>, One<i64>, Two<str> {}\n",
         "struct Repeated : Right, One<i64>, Two<str> {}\n",
     ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:5:8 type/field.default_conflict UNIT-9",
-            "m.hgl:11:8 type/field.default_conflict UNIT-9",
-            "m.hgl:12:8 type/field.default_conflict UNIT-9",
-        ],
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

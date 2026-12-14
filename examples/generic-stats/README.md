@@ -41,6 +41,7 @@ function compares two values of any struct field by field.
   reads the same field of a second value with `getattr_(after, name)`
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
   over `field_types(S)` ([GEN-10][generics], [GEN-3][generics]).
+- A type pack in an audit row, `tuple<str, ...Ts>` ([GEN-10][generics]).
 - Explicit generic arguments on a call, `summary<Money>(...)`
   ([GEN-8][generics]), and compile-time rejection of an unmet
   requirement (`requires.unmet`, [GEN-3][generics]).
@@ -293,13 +294,24 @@ test batch_totals_accept_missing_readings {
 ```
 
 `changed_fields` is instantiated for `Money`, whose fields are compared
-in declaration order:
+in declaration order. Each audit row starts with the names of the
+changed fields. The pack `...Ts` supplies the types of the remaining
+cells ([GEN-10][generics]). The same `audit_names` function reads a
+row that stores the currency and amount separately and one that
+stores the whole `Money` value.
+
+```hgl
+export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
+```
 
 ```hgl
 test changed_fields_compares_each_field_by_name {
     let before = Money(currency: "GBP", minor: 150)
-    assert changed_fields(before, Money(currency: "GBP", minor: 250)) == "minor;"
-    assert changed_fields(before, Money(currency: "EUR", minor: 250)) == "currency;minor;"
+    let after = Money(currency: "GBP", minor: 250)
+    let row = (changed_fields(before, after), after.currency, after.minor)
+    assert audit_names(row) == "minor;"
+    let other = Money(currency: "EUR", minor: 250)
+    assert audit_names((changed_fields(before, other), other)) == "currency;minor;"
     assert changed_fields(before, before) == ""
 }
 ```
