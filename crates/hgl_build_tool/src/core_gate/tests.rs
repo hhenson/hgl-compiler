@@ -44,6 +44,21 @@ fn checked(
 }
 
 #[test]
+fn only_rejection_discovery_shares_an_explicit_multi_job_budget() {
+    // TST-13: both passes keep the full source root. No extra job is assumed.
+    for budget in [None, Some(""), Some("invalid"), Some("0"), Some("1")] {
+        assert_eq!(split_jobs(REJECTED, budget), None);
+    }
+    for jobs in [2, 3, 6, 9] {
+        let budget = jobs.to_string();
+        assert_eq!(split_jobs(REJECTED, Some(&budget)), Some(jobs - 1));
+        for suite in &SUITES[1..] {
+            assert_eq!(split_jobs(suite, Some(&budget)), None);
+        }
+    }
+}
+
+#[test]
 fn each_invocation_has_only_its_own_suite_root_and_no_integration_tier() {
     // Explicitly naming core would also select its examples (TST-14, SDOC-9),
     // and `--integration` would run the real-time tier in the normal check.

@@ -50,7 +50,7 @@ Before the passes, `body` builds the body tree of the
 [design](../design/body-tree.md) (#1254): a file header per file, and per
 source owner a descriptor, roots and immutable untyped core terms, with an
 origin for every syntax node. It is the analyser's one reader of `rowan`.
-Debug builds check on every analysis that each node has one origin of its
+Debug builds check each new body tree so each node has one origin of its
 span, form and descendant count, and that each owner's site index answers
 as `Typer::node_at` does. The hidden `hgl dump-body-tree ROOT...` prints
 it, and `hgl dump-typed-bodies ROOT...` prints the typed program for

@@ -28,7 +28,11 @@ const PASSING: &str = concat!(
 fn a_rejection_only_run_that_passes_exits_zero() {
     let root = scratch("passing");
     let file = write(&root, "cases.hgl", PASSING);
-    let output = hgl(&["test", &argument(&root), "--rejections-only"]);
+    let stats = root.join("body-stats");
+    let output = common::hgl_with(
+        &["test", &argument(&root), "--rejections-only"],
+        &[("HGL_BODY_TREE_STATS", &argument(&stats))],
+    );
     assert_eq!(text(&output.stderr), "");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
@@ -43,6 +47,10 @@ fn a_rejection_only_run_that_passes_exits_zero() {
             file = file
         )
     );
+    // TST-13: the two independent checks share one verified body tree.
+    if cfg!(debug_assertions) {
+        assert_eq!(std::fs::read_to_string(stats).unwrap().lines().count(), 1);
+    }
 }
 
 /// TST-15: "Success requires every selected executable and required
