@@ -10,7 +10,7 @@ mod lifting;
 pub mod readers;
 mod reads;
 
-pub use capture::{Capture, CaptureInput};
+pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use lifting::{Admits, Lifted, lifted};
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
@@ -80,6 +80,15 @@ pub enum Operand {
     },
 }
 
+/// What a graph declaration introduces (EXPR-15, ERR-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Declaration {
+    /// A local whose connection has the declared type.
+    Local(LocalKind),
+    /// A boundary declared directly by a capture initializer.
+    Capture,
+}
+
 /// A connection made or named in a graph.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -93,7 +102,7 @@ pub struct Wire {
     /// EXPR-2: hold the arguments in evaluation order before calling.
     pub sequenced: bool,
     /// EXPR-15, CTRL-14: a declaration introduces storage, an assignment reuses it.
-    pub declares: Option<LocalKind>,
+    pub declares: Option<Declaration>,
     /// FN-7: a call standing alone can give a result that is ignored.
     pub discarded: bool,
 }
@@ -160,8 +169,8 @@ pub enum Wired {
     /// The same publications seen as nullable or as a signal (TYPE-14, TYPE-12).
     #[non_exhaustive]
     View {
-        /// The producer.
-        of: Operand,
+        /// The producer or its refusal, checked after the view itself.
+        of: Result<Operand, Unwritten>,
         /// The type through which it is observed.
         ty: Type,
     },
@@ -312,7 +321,12 @@ pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Stat
                 return Ok(Some(Statement::Reserve(*local)));
             };
             let declared = &site.locals[*local];
-            declares = Some(declared.kind);
+            // ERR-7: decide before an empty block is stripped from its tail.
+            declares = Some(if matches!(value.kind, ExprKind::Capture(_)) {
+                Declaration::Capture
+            } else {
+                Declaration::Local(declared.kind)
+            });
             (
                 declared.at,
                 builder.connection(value, &declared.ty)?,
@@ -454,7 +468,8 @@ impl<'a, 'p> Builder<'a, 'p> {
 
     fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         if let Some(inner) = widened_from(&expr.ty, ty) {
-            let of = self.connection(expr, inner)?;
+            // TYPE-14: a target can refuse the view before taking its input.
+            let of = self.connection(expr, inner);
             return Ok(self.push(expr.at, Wired::View { of, ty: ty.clone() }, ty, false));
         }
         // CTRL-15: a child can take a loop key as a connection.

@@ -108,6 +108,9 @@ impl Builder<'_, '_> {
             (declared, arguments.as_slice())
         };
         let native_pack = NativePack::of(program, callee, arguments);
+        // GEN-2: name the selected instance even when admission uses the
+        // declared parameters. Only expanded or test signatures replace them.
+        let selected = self.site.instances.find_call(program, callee, arguments);
         let concrete = if callee.declaration().is_some()
             && native_pack.is_none()
             && (callee.test_candidates().is_some()
@@ -117,15 +120,10 @@ impl Builder<'_, '_> {
                     .iter()
                     .any(|p| p.pack.is_some() || matches!(p.ty, Type::Function(_))))
         {
-            Some(
-                self.site
-                    .instances
-                    .find_call(program, callee, arguments)
-                    .ok_or_else(|| Unwritten {
-                        instance: Some(Box::new((callee.clone(), arguments.to_vec()))),
-                        ..Unwritten::new(value.at, &reasons::LIFT_INSTANCE)
-                    })?,
-            )
+            Some(selected.ok_or_else(|| Unwritten {
+                instance: Some(Box::new((callee.clone(), arguments.to_vec()))),
+                ..Unwritten::new(value.at, &reasons::LIFT_INSTANCE)
+            })?)
         } else {
             None
         };
@@ -372,7 +370,7 @@ impl Builder<'_, '_> {
             callee: callee.clone(),
             inputs: inputs.into_iter().flatten().collect(),
             variant: None,
-            instance: concrete.map(|i| i.position),
+            instance: selected.map(|i| i.position),
             publishes,
         };
         let lifted = Box::new(Lifted {

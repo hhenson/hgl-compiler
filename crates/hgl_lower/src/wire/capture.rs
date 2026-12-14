@@ -34,8 +34,19 @@ pub struct CaptureInput {
     pub ty: Type,
     /// Where the argument is written.
     pub at: Location,
-    /// The parameter name for configuration, absent on a port.
-    pub configuration: Option<String>,
+    /// How the enclosing graph supplies the child.
+    pub source: CaptureSource,
+}
+
+/// What supplies a capture input (FN-3, ERR-7).
+#[derive(Debug, Clone)]
+pub enum CaptureSource {
+    /// A value held under the parameter name.
+    Configuration(String),
+    /// An ordinary value wired as a constant before entering the child.
+    Constant,
+    /// An existing connection.
+    Connection,
 }
 
 impl Builder<'_, '_> {
@@ -107,36 +118,40 @@ impl Builder<'_, '_> {
             let parameter = index
                 .and_then(|i| signature.parameters.get(i))
                 .ok_or_else(|| Unwritten::new(arg.at, &reasons::WIRE_PACK))?;
-            let (from, ty, at, configuration) =
-                if !arg.is_connection() && (lifted || parameter.constant) {
-                    captures.configured.push(inputs.len());
-                    given.push((position, None));
-                    (
-                        Ok(Operand::Value {
-                            value: Box::new(arg.clone()),
-                        }),
-                        arg.ty.clone(),
-                        arg.at,
-                        Some(parameter.name.clone()),
-                    )
+            let (from, ty, at, source) = if !arg.is_connection() && (lifted || parameter.constant) {
+                captures.configured.push(inputs.len());
+                given.push((position, None));
+                (
+                    Ok(Operand::Value {
+                        value: Box::new(arg.clone()),
+                    }),
+                    arg.ty.clone(),
+                    arg.at,
+                    CaptureSource::Configuration(parameter.name.clone()),
+                )
+            } else {
+                // FN-3, TYPE-14: form constants and widened connections
+                // outside the child. A reader, however, fails inside it.
+                let source = reader_operand(arg);
+                let ty = if reader_inner(arg).is_some() {
+                    raw.push(position);
+                    &source.ty
+                } else if !lifted
+                    && (!arg.is_connection() || widened_from(&arg.ty, &parameter.ty).is_some())
+                {
+                    &parameter.ty
                 } else {
-                    // FN-3, TYPE-14: form constants and widened connections
-                    // outside the child. A reader, however, fails inside it.
-                    let source = reader_operand(arg);
-                    let ty = if reader_inner(arg).is_some() {
-                        raw.push(position);
-                        &source.ty
-                    } else if !lifted
-                        && (!arg.is_connection() || widened_from(&arg.ty, &parameter.ty).is_some())
-                    {
-                        &parameter.ty
-                    } else {
-                        &arg.ty
-                    };
-                    captures.inputs.push(inputs.len());
-                    given.push((position, Some(ty.clone())));
-                    (self.connection(source, ty), ty.clone(), source.at, None)
+                    &arg.ty
                 };
+                captures.inputs.push(inputs.len());
+                given.push((position, Some(ty.clone())));
+                let kind = if arg.is_connection() {
+                    CaptureSource::Connection
+                } else {
+                    CaptureSource::Constant
+                };
+                (self.connection(source, ty), ty.clone(), source.at, kind)
+            };
             if changing && from.is_ok() {
                 bind_expression(&mut self.bound, arg);
             }
@@ -144,7 +159,7 @@ impl Builder<'_, '_> {
                 from,
                 ty,
                 at,
-                configuration,
+                source,
             });
         }
         let mut child = Builder::new(site);

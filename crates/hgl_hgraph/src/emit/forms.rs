@@ -109,10 +109,8 @@ pub(super) trait Family: Sync {
         false
     }
 
-    /// The HGL type that a read of the payload of a temporal value of
-    /// `ty` gives, in a hook and to a lifted helper, where it is not `ty`
-    /// itself: a window's is a `list<V>` (TYPE-11). A lifted call's node
-    /// gives its helper an argument of that type.
+    /// The trace writer checks whether a read gives a whole value of
+    /// `ty` (TST-5). A window reads as a `list<V>` (TYPE-11).
     fn read_type(&self, _emitter: &mut Emitter<'_>, _ty: &Type) -> Option<Type> {
         None
     }
@@ -451,7 +449,7 @@ fn unwired(value: &Expr) -> &'static str {
         // ERR-15, ERR-12: the forms a place in composition takes of a
         // connection.
         ExprKind::Raised { raise, .. } => super::expressions::raised_where(*raise),
-        ExprKind::OrNull { .. } => "a result connection taken as its `T?`",
+        ExprKind::OrNull { .. } => reasons::RESULT_NULLABLE.text,
         ExprKind::NullRead { .. } => "a `T?` connection read where a T is taken",
         ExprKind::Construct { .. } | ExprKind::Tuple(_) | ExprKind::Sequence(_) => {
             "a value made of connections"

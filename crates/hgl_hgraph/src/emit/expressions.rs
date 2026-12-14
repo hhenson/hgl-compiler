@@ -873,7 +873,7 @@ pub(super) fn raised_where(raise: Raise) -> &'static str {
         Raise::Build => "a result raised where a graph is built",
         Raise::Test => "a result raised among a test's statements",
         Raise::Application => "a result raised among an application's statements",
-        Raise::CallNode => "a call's result connection taken as its T",
+        Raise::CallNode => reasons::RESULT_VALUE.text,
         Raise::Reader => "a held result connection taken as its T",
     }
 }

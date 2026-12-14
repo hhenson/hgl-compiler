@@ -10,6 +10,8 @@ const SOURCE: &str = r#"module m
 fn echo(x: i64) -> i64 => x
 fn identity<T>(x: T) -> T => x
 fn generic(a: i64) -> i64 => identity<i64>(a)
+const fn keep<T>(x: T) -> T => x
+fn use_it(x: i64) -> i64 => keep<i64>(x)
 fn combine(x: i64, y: i64, z: i64 = 4, trigger: signal?, const option: i64?, const n: i64 = 7) -> i64 => x
 fn nested(a: i64, flag: bool) -> i64 =>
     combine(y: echo(1), x: if flag { a } else { a })
@@ -169,8 +171,13 @@ fn declarations_rebindings_and_return_use_the_same_local() {
     let at = At::new(&program, "rebound", 0);
     let x = at.local("x");
     for (index, source, target, declares) in [
-        (0, "a", x, Some(LocalKind::Var)),
-        (1, "x", at.local("y"), Some(LocalKind::Let)),
+        (0, "a", x, Some(wire::Declaration::Local(LocalKind::Var))),
+        (
+            1,
+            "x",
+            at.local("y"),
+            Some(wire::Declaration::Local(LocalKind::Let)),
+        ),
         (2, "b", x, None),
     ] {
         let wire = last(&at, index);
@@ -183,7 +190,7 @@ fn declarations_rebindings_and_return_use_the_same_local() {
     let wire = last(&at, 3);
     assert!(matches!(wire.gives, Some(Output::Returned(_))));
     assert!(
-        matches!(wire.what, Wired::View { of: Operand::Local { local }, ty: Type::Nullable(_) } if local == x)
+        matches!(wire.what, Wired::View { of: Ok(Operand::Local { local }), ty: Type::Nullable(_) } if local == x)
     );
 }
 
@@ -207,7 +214,7 @@ fn held_inputs_are_named_without_rewiring() {
         run.steps[1],
         Step::Wire(Wire {
             what: Wired::View {
-                of: Operand::Input { index: 0 },
+                of: Ok(Operand::Input { index: 0 }),
                 ty: Type::Signal
             },
             ..
@@ -249,22 +256,23 @@ fn sequencing_and_discard_are_decided_before_printing() {
 #[test]
 fn a_call_names_its_lowered_specialization() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let at = At::new(&program, "generic", 0);
-    let expr = returned(at.body);
-    let hgl_analyser::hir::ExprKind::Call {
-        callee, arguments, ..
-    } = &expr.kind
-    else {
-        panic!("generic call")
-    };
-    let expected = at.instances.find_call(&program, callee, arguments).unwrap();
-    let Wired::Call { call } = last(&at, 0).what else {
-        panic!("call")
-    };
-    assert!(std::ptr::eq(
-        at.instances.at(call.instance.unwrap()).unwrap(),
-        expected
-    ));
+    for name in ["generic", "use_it"] {
+        let at = At::new(&program, name, 0);
+        let expr = returned(at.body);
+        let hgl_analyser::hir::ExprKind::Call {
+            callee, arguments, ..
+        } = &expr.kind
+        else {
+            panic!("generic call")
+        };
+        let expected = at.instances.find_call(&program, callee, arguments).unwrap();
+        let instance = match last(&at, 0).what {
+            Wired::Call { call } if name == "generic" => call.instance,
+            Wired::Lifted { lifted } if name == "use_it" => lifted.call.instance,
+            _ => panic!("unexpected producer for {name}"),
+        };
+        assert_eq!(instance, Some(expected.position), "{name}");
+    }
 }
 
 const LIFTING: &str = r#"module m

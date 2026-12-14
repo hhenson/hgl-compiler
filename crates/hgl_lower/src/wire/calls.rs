@@ -159,7 +159,7 @@ impl Builder<'_, '_> {
                 from = Ok(self.push(
                     value.at,
                     Wired::View {
-                        of,
+                        of: Ok(of),
                         ty: Type::Signal,
                     },
                     &Type::Signal,

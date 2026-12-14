@@ -340,18 +340,18 @@ impl Emitter<'_> {
         match wire.gives {
             Some(Output::Var(local)) => {
                 let name = scope.local(local);
-                if matches!(wire.what, Wired::Capture { .. }) {
-                    text.push_str(&format!(
+                match wire.declares {
+                    Some(wire::Declaration::Capture) => text.push_str(&format!(
                         "{indent}[[maybe_unused]] const auto {name} = {port};\n"
-                    ));
-                } else if let Some(kind) = wire.declares {
-                    let declared = &scope.body.locals[local];
-                    let qualifier = if kind == LocalKind::Var { "" } else { "const " };
-                    if let Some(schema) = self.temporal_schema(&declared.ty, declared.at) {
-                        text.push_str(&format!("{indent}[[maybe_unused]] {qualifier}::hgraph::Port<{schema}> {name} = {port};\n"));
+                    )),
+                    Some(wire::Declaration::Local(kind)) => {
+                        let declared = &scope.body.locals[local];
+                        let qualifier = if kind == LocalKind::Var { "" } else { "const " };
+                        if let Some(schema) = self.temporal_schema(&declared.ty, declared.at) {
+                            text.push_str(&format!("{indent}[[maybe_unused]] {qualifier}::hgraph::Port<{schema}> {name} = {port};\n"));
+                        }
                     }
-                } else {
-                    text.push_str(&format!("{indent}{name} = {port};\n"));
+                    None => text.push_str(&format!("{indent}{name} = {port};\n")),
                 }
             }
             Some(Output::Returned(_)) => {
@@ -480,7 +480,7 @@ impl<'a> Printer<'a> {
                 {
                     return None;
                 }
-                let port = self.operand(emitter, scope, of, ResultForm::Whole)?;
+                let port = self.supply(emitter, scope, of);
                 let schema = emitter.temporal_schema(ty, at)?;
                 Some(format!("({port}).as<{schema}>()"))
             }
@@ -506,12 +506,15 @@ impl<'a> Printer<'a> {
             }
             Wired::Call { call, .. } => {
                 let form = if let Some(read) = call.publishes.first() {
-                    emitter.temporal_schema(&read.ty, read.at)?;
-                    match read.kind {
-                        wire::ReadKind::Raised(_) => ResultForm::Value,
-                        wire::ReadKind::OrNull => ResultForm::Nullable,
+                    let (form, reason) = match read.kind {
+                        wire::ReadKind::Raised(_) => (ResultForm::Value, &reasons::RESULT_VALUE),
+                        wire::ReadKind::OrNull => (ResultForm::Nullable, &reasons::RESULT_NULLABLE),
                         _ => unreachable!("ERR-15 specifies a result read"),
+                    };
+                    if emitter.temporal_schema(&read.ty, read.at).is_none() {
+                        return Some(emitter.missing_reason(read.at, reason));
                     }
+                    form
                 } else {
                     form
                 };

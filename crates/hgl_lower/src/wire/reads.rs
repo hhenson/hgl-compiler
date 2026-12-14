@@ -127,7 +127,7 @@ impl Builder<'_, '_> {
                     inner = operand;
                 }
                 reads.reverse();
-                return Some(self.read_step(value, inner, reads, None));
+                return Some(Ok(self.read_step(value, inner, reads, None)));
             }
             ExprKind::Binary {
                 operator: op @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
@@ -146,7 +146,7 @@ impl Builder<'_, '_> {
                 {
                     return None;
                 }
-                return Some(self.read_step(
+                return Some(Ok(self.read_step(
                     value,
                     input,
                     vec![Read::new(
@@ -155,7 +155,7 @@ impl Builder<'_, '_> {
                         ReadKind::Compare(*op == BinaryOperator::Equal),
                     )],
                     other,
-                ));
+                )));
             }
             _ => return None,
         };
@@ -195,7 +195,7 @@ impl Builder<'_, '_> {
                 }
             }
         }
-        Some(self.read_step(value, input, vec![read], None))
+        Some(Ok(self.read_step(value, input, vec![read], None)))
     }
 
     fn read_step(
@@ -204,14 +204,12 @@ impl Builder<'_, '_> {
         input: &Expr,
         reads: Vec<Read>,
         other: Option<&Expr>,
-    ) -> Result<Operand, Unwritten> {
-        // OPS-2, EXPR-2: keep both inputs even if lowering one refuses it.
-        // This lets the printer interleave target and lowering diagnostics.
-        let (of, other) = match other {
-            Some(right) => (self.port(input), Some(self.port(right))),
-            None => (Ok(self.port(input)?), None),
-        };
-        Ok(self.push(value.at, Wired::Read { of, reads, other }, &value.ty, false))
+    ) -> Operand {
+        // ERR-12, OPS-2: a refused operand still has a reader. Preserve
+        // each input so its diagnostic precedes the reader's own checks.
+        let of = self.port(input);
+        let other = other.map(|right| self.port(right));
+        self.push(value.at, Wired::Read { of, reads, other }, &value.ty, false)
     }
 }
 /// The operand compared with null and whether the test is for equality.

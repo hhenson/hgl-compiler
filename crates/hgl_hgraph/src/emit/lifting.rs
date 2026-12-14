@@ -81,7 +81,7 @@ impl Emitter<'_> {
         let last = reads.last()?;
         let library = runtime::NAMESPACE;
         if let ReadKind::Compare(equal) = first.kind {
-            let Some(schema) = super::nullables::Nullables.schema(self, &first.input) else {
+            let Some(schema) = self.temporal_schema_of(&first.input) else {
                 return Some(self.missing_reason(first.at, &reasons::NULLABLE_COMPARISON));
             };
             let port = printer.supply(self, scope, of);
@@ -103,7 +103,7 @@ impl Emitter<'_> {
             if super::nullables::nullable_struct(&first.input) {
                 return Some(port);
             }
-            let Some(input) = super::nullables::Nullables.schema(self, &first.input) else {
+            let Some(input) = self.temporal_schema_of(&first.input) else {
                 return Some(port);
             };
             let Some(output) = self.temporal_schema(&last.ty, last.at) else {
@@ -535,7 +535,7 @@ impl Emitter<'_> {
         for (index, input) in capture.inputs.iter().enumerate() {
             let name = names::temporary("input", self.temporary());
             let ty = &input.ty;
-            let written = if let Some(label) = &input.configuration {
+            let written = if let wire::CaptureSource::Configuration(label) = &input.source {
                 let cpp = self.written_type(ty, input.at)?;
                 let label = names::string(label);
                 let held = super::configuration::held(program, ty, &cpp);
@@ -551,9 +551,13 @@ impl Emitter<'_> {
                 ));
                 super::configuration::read(program, ty, &name)
             } else {
+                // FN-3: an ordinary argument forms its constant in the
+                // parent before the child asks for the port schema.
+                let constant = matches!(input.source, wire::CaptureSource::Constant)
+                    .then(|| printer.supply(self, scope, &input.from));
                 let schema = self.temporal_schema(ty, input.at)?;
                 parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}"));
-                outer.push(printer.supply(self, scope, &input.from));
+                outer.push(constant.unwrap_or_else(|| printer.supply(self, scope, &input.from)));
                 name
             };
             while let Some(&(name, of, reads)) = readers.peek() {

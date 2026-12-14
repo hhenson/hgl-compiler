@@ -166,3 +166,97 @@ fn nullable_comparison_reports_both_refused_inputs() {
     }
     assert!(messages.next().is_none(), "{errors}");
 }
+
+/// ERR-7, CTRL-14: preserve the distinction between a direct declaration,
+/// an assignment and a declaration initialized by a block.
+#[test]
+fn only_a_direct_capture_initializer_declares_the_boundary() {
+    let code = graph_calls("graph_rebind");
+    assert_eq!(code.matches("const auto seen_hgl =").count(), 1);
+    assert!(code.lines().any(|line| {
+        line.trim_start()
+            .starts_with("seen_hgl = ::hglrt::capture<")
+    }));
+    check_input("6:9", &["a temporal value of `_`"]);
+}
+
+fn check_input(place: &str, expected: &[&str]) {
+    // The checks share the diagnostics of one invocation, even when
+    // the test harness runs them on different threads.
+    static ERRORS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let errors = ERRORS.get_or_init(|| {
+        let out = scratch("graph_inputs").join("out");
+        let output = hgl(&[
+            "emit",
+            &fixture("demo.graph_inputs.hgl"),
+            "--out",
+            &argument(&out),
+        ]);
+        let errors = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{errors}");
+        errors
+    });
+    let location = format!("graph_inputs.hgl:{place}");
+    let messages: Vec<_> = errors
+        .split("error[build/target.unsupported]")
+        .skip(1)
+        .filter(|message| message.contains(&location))
+        .map(|message| message.lines().next().unwrap())
+        .collect();
+    assert_eq!(messages.len(), expected.len(), "{location}: {messages:?}");
+    for (message, reason) in messages.iter().zip(expected) {
+        assert!(message.contains(reason), "{location}: {messages:?}");
+    }
+}
+
+/// FN-3: report the constant before the schema of its child port.
+#[test]
+fn capture_wires_ordinary_inputs_before_checking_the_child_port() {
+    check_input(
+        "12:71",
+        &[
+            "a constant connection of `list<set<i64>>`",
+            "a temporal value of `list<set<i64>>`",
+        ],
+    );
+}
+
+/// TYPE-14: an unsupported struct view takes precedence over its operand.
+#[test]
+fn a_refused_capture_does_not_hide_struct_widening() {
+    check_input(
+        "17:31",
+        &["a connection of `Quote` where `Quote?` is expected"],
+    );
+}
+
+/// ERR-12: a refused operand does not suppress a separate reader's schema.
+#[test]
+fn a_nullable_reader_keeps_its_refused_input() {
+    check_input(
+        "21:33",
+        &[
+            "a `capture` of a call of this",
+            "a temporal value of `list<i64>?`",
+        ],
+    );
+}
+
+/// ERR-15: both result projections report the form after the schema.
+#[test]
+fn unsupported_projections_identify_the_result_read() {
+    check_input(
+        "26:27",
+        &[
+            "a temporal value of `list<i64>?`",
+            "a result connection taken as its `T?`",
+        ],
+    );
+    check_input(
+        "31:33",
+        &[
+            "a temporal value of `list<set<i64>>`",
+            "a call's result connection taken as its T",
+        ],
+    );
+}
