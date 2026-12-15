@@ -7,7 +7,7 @@
 set -euo pipefail
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/check-staged-copy.XXXXXX")
-trap 'chmod -R u+w -- "$scratch"; rm -rf -- "$scratch"' EXIT
+trap 'chmod -R -- u+w "$scratch"; rm -rf -- "$scratch"' EXIT
 # shellcheck source=hgraph-dependencies.sh
 source scripts/hgraph-dependencies.sh
 
