@@ -41,3 +41,11 @@ fn bind(flag: bool, a: i64, b: i64) -> list<i64, 2> {
         a } else { x = b
         b }, if flag { x } else { b }]
 }
+
+# GEN-21e.3, EXPR-18. Keep the original parents across a rebinding RHS.
+fn shift(pair: tuple<i64, Line>, other: tuple<i64, Line>, flag: bool, by: i64) -> tuple<i64, Line> {
+    var next = pair
+    next[1].start.y += if flag { next = other
+        by } else { by }
+    return next
+}

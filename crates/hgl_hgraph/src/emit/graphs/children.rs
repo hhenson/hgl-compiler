@@ -27,9 +27,13 @@ impl Printer<'_> {
         }
         let ns = runtime::NAMESPACE;
         let (key, node, label) = match by {
-            Selector::Member { index, ty } => {
+            Selector::Member {
+                index,
+                ty,
+                save_parent,
+            } => {
                 return emitter
-                    .member_port(scope, self, parent, of, *index, ty, at)
+                    .member_port(scope, self, parent, of, *index, ty, at, *save_parent)
                     .unwrap_or_else(|| {
                         let reason = if matches!(parent, Type::Tuple(_)) {
                             &WIRE_CHILD
@@ -111,7 +115,25 @@ impl Printer<'_> {
         ty: &Type,
         parts: &Parts,
     ) -> String {
+        let ns = runtime::NAMESPACE;
+        let replace = |parent: String, index, part: String| {
+            format!("::{ns}::replaced_field<{index}>({parent}, {part})")
+        };
         match parts {
+            Parts::Compound { parents, part } => {
+                let part = self.supply(emitter, scope, part);
+                std::mem::take(&mut self.saved)
+                    .write_back(parents.len(), part, replace)
+                    .unwrap_or_else(|| {
+                        // NATIVE-7: a refused call can skip all inputs. Only
+                        // report the write if a parent itself disallows it.
+                        if parents.iter().all(|ty| emitter.structural_parent(ty)) {
+                            "0".into()
+                        } else {
+                            emitter.missing_reason(at, &WIRE_PLACE)
+                        }
+                    })
+            }
             Parts::Entries(entries) => emitter.list_literal_port(scope, self, at, ty, entries),
             Parts::Replaced { place, part } => {
                 let part = self.supply(emitter, scope, part);
@@ -125,7 +147,6 @@ impl Printer<'_> {
                 let root = self
                     .operand(emitter, scope, &place.root, ResultForm::Whole)
                     .unwrap_or_else(|| "0".into());
-                let ns = runtime::NAMESPACE;
                 // Keep the nested C++ spelling until the ordered printer
                 // can give each saved parent a name (#1656).
                 place
@@ -137,9 +158,7 @@ impl Printer<'_> {
                                 .structural_parent(ty)
                                 .then(|| format!("::{ns}::field_port<{index}>({parent})"))
                         },
-                        |parent, index, part| {
-                            format!("::{ns}::replaced_field<{index}>({parent}, {part})")
-                        },
+                        replace,
                     )
                     .unwrap_or_else(|| emitter.missing_reason(at, &WIRE_PLACE))
             }

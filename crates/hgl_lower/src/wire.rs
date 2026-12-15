@@ -12,7 +12,7 @@ pub mod readers;
 mod reads;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
-pub use children::{Follow, Parts, Replacement, Selector};
+pub use children::{Follow, Parts, Replacement, SavedParents, Selector};
 pub use lifting::{Admits, Lifted, lifted};
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
@@ -361,7 +361,10 @@ pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Stat
             Some(Output::Var(*local)),
         ),
         Stmt::AssignPlace {
-            place, value, at, ..
+            place,
+            operator,
+            value,
+            at,
         } => {
             let ExprKind::Local(local) = place.place_root().kind else {
                 return Ok(None);
@@ -371,7 +374,7 @@ pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Stat
             }
             (
                 *at,
-                builder.rebound_place(place, value, *at),
+                builder.rebound_place(place, operator.is_some(), value, *at),
                 Some(Output::Var(local)),
             )
         }
@@ -470,6 +473,8 @@ struct Builder<'a, 'p> {
     // EXPR-2: a run can bind additional locals between arguments.
     bound: Cow<'p, [LocalId]>,
     steps: Vec<Step>,
+    // GEN-21e.3: the compound left operand's members, leaf to root.
+    save_parents: Vec<Location>,
 }
 
 impl<'a, 'p> Builder<'a, 'p> {
@@ -478,6 +483,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             site,
             bound: Cow::Borrowed(site.bound),
             steps: Vec::new(),
+            save_parents: Vec::new(),
         }
     }
 

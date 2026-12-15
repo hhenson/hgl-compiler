@@ -266,3 +266,89 @@ fn list_entries_share_definite_bindings() {
     assert!(second.captures.inputs.contains(&x));
     assert!(list.sequenced);
 }
+
+/// GEN-21e.3, EXPR-18, Core IDX-7: the leaf and the writeback use the
+/// same parents even when a temporal selection rebinds the tuple.
+#[test]
+fn compound_assignment_keeps_the_left_parents_across_a_rebinding() {
+    let program = program(&[("m.hgl", CHILDREN)]);
+    let at = At::new(&program, "shift", 1);
+    let statement = wire::statement(&at.site(false, true), &at.body.statements[1], false).unwrap();
+    let Some(Statement::Steps(run)) = statement else {
+        panic!("assignment")
+    };
+    let root = at.local("next");
+    let [
+        tuple,
+        line,
+        point,
+        Step::Selection(rhs),
+        Step::Wire(add),
+        Step::Wire(update),
+    ] = run.as_slice()
+    else {
+        panic!("only three reads in the entire compound assignment")
+    };
+    let mut saved = wire::SavedParents::default();
+    for (step, parent, index) in [
+        (tuple, "original", 1),
+        (line, "line", 0),
+        (point, "point", 1),
+    ] {
+        let (
+            of,
+            Selector::Member {
+                index: member,
+                save_parent: true,
+                ..
+            },
+        ) = child(step)
+        else {
+            panic!("each left-side read must save its parent")
+        };
+        match parent {
+            "original" => assert!(matches!(of, Operand::Local { local } if *local == root)),
+            "line" => assert!(matches!(of, Operand::Temp { name: Temp(0) })),
+            _ => assert!(matches!(of, Operand::Temp { name: Temp(1) })),
+        }
+        assert_eq!(*member, index);
+        saved.save(parent, *member);
+    }
+    assert!(rhs.gives.contains(&Output::Var(root)));
+    let Wired::Lifted { lifted } = &add.what else {
+        panic!("the binary operation")
+    };
+    assert!(matches!(
+        lifted.call.inputs[0].from,
+        Ok(Operand::Temp { name: Temp(2) })
+    ));
+    assert!(matches!(
+        lifted.call.inputs[1].from,
+        Ok(Operand::Temp { name: Temp(3) })
+    ));
+    let Wired::Made { parts, .. } = &update.what else {
+        panic!("writeback")
+    };
+    let Parts::Compound {
+        parents,
+        part: Ok(Operand::Temp { name: Temp(4) }),
+    } = &**parts
+    else {
+        panic!("only the binary result and saved parents supply the writeback")
+    };
+    let mut writes = Vec::new();
+    let result = saved.write_back(parents.len(), "sum", |parent, index, part| {
+        writes.push((parent, index, part));
+        parent
+    });
+    assert_eq!(
+        writes,
+        [
+            ("point", 1, "sum"),
+            ("line", 0, "point"),
+            ("original", 1, "line")
+        ]
+    );
+    assert_eq!(result, Some("original"));
+    assert_eq!(update.gives, Some(Output::Var(root)));
+}

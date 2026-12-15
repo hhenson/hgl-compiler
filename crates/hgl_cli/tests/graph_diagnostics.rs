@@ -41,6 +41,7 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
 /// CTRL-5: a refused selection keeps its place between sibling views.
 /// CTRL-5, TYPE-14: it also precedes a view of its own result.
 /// NATIVE-7: an unavailable candidate is diagnosed before its arguments.
+/// GEN-21e.3: skipping the left operand does not itself refuse writeback.
 #[test]
 fn graph_calls_report_each_refused_view_and_the_unwired_native() {
     let directory = scratch("calls");
@@ -65,6 +66,13 @@ native impl fn tripled(value: i64) -> i64
 fn chosen(flag: bool, n: i64) -> i64 {
     return tripled(if flag { return n } else { n })
 }
+struct Holding { price: Quote }
+native impl fn add_(lhs: Quote, rhs: i64) -> Quote
+fn change(first: Holding, by: i64) -> Holding {
+    var next = first
+    next.price += by
+    return next
+}
 ",
     );
     let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
@@ -82,6 +90,7 @@ fn chosen(flag: bool, n: i64) -> i64 {
         ("a `return` in an `if` over a connection", "m.hgl:12:19"),
         (view, "m.hgl:12:55"),
         ("this call of connections", "m.hgl:17:12"),
+        ("this call of connections", "m.hgl:23:5"),
     ] {
         let message = messages.next().expect(&errors);
         assert!(

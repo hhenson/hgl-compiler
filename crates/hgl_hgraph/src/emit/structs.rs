@@ -780,6 +780,7 @@ impl Emitter<'_> {
         index: usize,
         ty: &Type,
         at: Location,
+        save_parent: bool,
     ) -> Option<String> {
         let form = form(self, parent)?;
         let port = printer.supply(self, scope, of);
@@ -789,7 +790,13 @@ impl Emitter<'_> {
                 let schema = self.temporal_schema(ty, at)?;
                 format!("::{ns}::atomic_field<{index}, {schema}>({WIRING}, {port})")
             }
-            Form::Struct(_) | Form::Tuple(_) => format!("::{ns}::field_port<{index}>({port})"),
+            Form::Struct(_) | Form::Tuple(_) => {
+                let child = format!("::{ns}::field_port<{index}>({port})");
+                if save_parent {
+                    printer.saved.save(port, index);
+                }
+                child
+            }
         })
     }
 

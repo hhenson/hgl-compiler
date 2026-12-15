@@ -180,11 +180,14 @@ writes a node that tracks a dictionary entry or a growing list's end.
 A reader takes the resulting connection of T (FN-16, TIME-10). The
 node's own designation code stays in `references`.
 `Wired::Made` supplies the entries of a fixed list in order (EXPR-9)
-or rebuilds a field or tuple position (EXPR-15). For a replacement,
-lowering records one path from the root to the assigned member.
-After the right-hand side, `Replacement::rebuild` visits each parent
-once and writes back through the saved parents in reverse (GEN-21e.2,
-IDX-7). The printer still inlines the parent expressions. Ordering
+or rebuilds a field or tuple position (EXPR-15). For plain assignment,
+`Replacement::rebuild` visits each parent after the right-hand side
+(GEN-21e.2). For compound assignment, each `Child` on the left saves
+its parent and index as it reads the member. The binary operation takes
+the leaf. Even if the right operand rebinds the root, `Parts::Compound`
+uses the original parents (GEN-21e.3, EXPR-18). Both forms consume
+`SavedParents` innermost first (Core IDX-7). The printer still inlines
+the parent expressions. Ordering
 their C++ evaluation against the right-hand side remains part of #1656.
 
 **A lifted call** (FN-6) is a node of its own, a struct `lifted_00_` in

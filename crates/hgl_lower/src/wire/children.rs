@@ -18,6 +18,8 @@ pub enum Selector {
     /// TYPE-9: a struct field or tuple position. An atomic parent publishes
     /// the whole value, so the selected type determines the field's output.
     Member {
+        /// GEN-21e.3: save the parent and index for compound writeback.
+        save_parent: bool,
         /// Position in declaration order.
         index: usize,
         /// Type of the selected field or position.
@@ -53,6 +55,14 @@ pub enum Follow {
 pub enum Parts {
     /// EXPR-9: fixed list entries, including independent input refusals.
     Entries(Vec<Result<Operand, Unwritten>>),
+    /// GEN-21e.3: write through the parents saved by the left operand.
+    Compound {
+        /// Parent types, outermost first. A target can check write support
+        /// even when the operator is refused before visiting its inputs.
+        parents: Vec<Type>,
+        /// The binary operation applied to the leaf and right operand.
+        part: Result<Operand, Unwritten>,
+    },
     /// EXPR-15: keep every other member of the previous connection.
     Replaced {
         /// The old root and the saved path to the member being replaced.
@@ -74,6 +84,37 @@ pub struct Replacement {
     pub member: usize,
 }
 
+/// GEN-21e.2–3, Core IDX-7: a run saves each parent at the read that
+/// descends into it. Writing back consumes the path without another read.
+#[derive(Default)]
+pub struct SavedParents<T>(Vec<(T, usize)>);
+
+impl<T> SavedParents<T> {
+    /// Keep the connection and the position at which its child was read.
+    pub fn save(&mut self, parent: T, index: usize) {
+        self.0.push((parent, index));
+    }
+
+    /// Apply the changes innermost first. A refused read can leave a
+    /// partial path, which cannot produce a replacement.
+    pub fn write_back(
+        self,
+        depth: usize,
+        part: T,
+        mut replace: impl FnMut(T, usize, T) -> T,
+    ) -> Option<T> {
+        if self.0.len() != depth {
+            return None;
+        }
+        Some(
+            self.0
+                .into_iter()
+                .rev()
+                .fold(part, |part, (parent, index)| replace(parent, index, part)),
+        )
+    }
+}
+
 impl Replacement {
     /// GEN-21e.2: project each level once, then reuse those parents in
     /// reverse order. The caller supplies its representation of a connection.
@@ -82,19 +123,16 @@ impl Replacement {
         mut parent: T,
         part: T,
         mut read: impl FnMut(&T, usize, &Type) -> Option<T>,
-        mut replace: impl FnMut(T, usize, T) -> T,
+        replace: impl FnMut(T, usize, T) -> T,
     ) -> Option<T> {
-        let mut saved = Vec::with_capacity(self.path.len());
+        let mut saved = SavedParents(Vec::with_capacity(self.path.len() + 1));
         for (index, ty) in &self.path {
             let child = read(&parent, *index, ty)?;
-            saved.push((parent, *index));
+            saved.save(parent, *index);
             parent = child;
         }
-        let mut updated = replace(parent, self.member, part);
-        for (parent, index) in saved.into_iter().rev() {
-            updated = replace(parent, index, updated);
-        }
-        Some(updated)
+        saved.save(parent, self.member);
+        saved.write_back(self.path.len() + 1, part, replace)
     }
 }
 
@@ -141,11 +179,16 @@ impl Builder<'_, '_> {
     pub(super) fn child(&mut self, value: &Expr) -> Option<Operand> {
         let mut order = Order::default();
         let (base, of, by) = if let Some((base, index)) = member(value) {
+            let of = self.port(base);
+            // The binary call lowers the place first. Only its own reads
+            // save parents, even if the RHS mentions the same variable.
+            let save_parent = self.save_parents.pop_if(|at| *at == value.at).is_some();
             let by = Selector::Member {
+                save_parent,
                 index,
                 ty: value.ty.clone(),
             };
-            (base, self.port(base), by)
+            (base, of, by)
         } else {
             let ExprKind::Index { base, index } = &value.kind else {
                 return None;
@@ -220,10 +263,47 @@ impl Builder<'_, '_> {
         ))
     }
 
-    /// EXPR-15, GEN-21e.2: lower the RHS before reading the root. Keep
-    /// the intermediate parents in one path owned by the rebinding step.
-    pub(super) fn rebound_place(&mut self, place: &Expr, value: &Expr, at: Location) -> Operand {
+    /// EXPR-18, GEN-21e.3: the left operand reads the leaf from its
+    /// temporary. Write back through those same parents even when the
+    /// right operand rebinds the root.
+    pub(super) fn rebound_place(
+        &mut self,
+        place: &Expr,
+        compound: bool,
+        value: &Expr,
+        at: Location,
+    ) -> Operand {
+        let mut parents = Vec::new();
+        if compound {
+            let mut base = place;
+            while let Some((parent, _)) = member(base) {
+                self.save_parents.push(base.at);
+                parents.push(parent.ty.clone());
+                base = parent;
+            }
+            if !matches!(base.kind, ExprKind::Local(_)) {
+                // Writes through list or dictionary indices are unsupported.
+                self.save_parents.clear();
+                parents.clear();
+            }
+        }
         let mut part = self.connection(value, &place.ty);
+        if !parents.is_empty() && self.save_parents.is_empty() {
+            parents.reverse();
+            let ty = &place.place_root().ty;
+            return self.push(
+                at,
+                Wired::Made {
+                    ty: ty.clone(),
+                    parts: Box::new(Parts::Compound { parents, part }),
+                },
+                ty,
+                false,
+            );
+        }
+        // GEN-21e.2: plain assignment reads its parents after the RHS.
+        // Retain the usual refusal path if the call could not be lowered.
+        self.save_parents.clear();
         if let Some((mut parent, leaf)) = member(place) {
             let mut path = Vec::new();
             while let Some((base, index)) = member(parent) {

@@ -308,6 +308,13 @@ analyser: partial
 - A compound assignment to a place that is never written rejects: a module `const` (`binding.immutable`, EXPR-3) and `out` of a `ref` result (`binding.immutable`, FN-16); one outside a `when` reports what a write of `out` does (`out.lifecycle`, TIME-7).
 - Left: compound assignment operator identity binding, `var` endpoint calls, and evaluation order (`#1051`).
 
+transpiler: partial
+
+- For graph compound assignments to fields and tuple positions, lowering
+  saves the left operand's parents for writeback even when the right operand
+  rebinds the root (GEN-21e.3, Core IDX-7). Ordering the emitted C++
+  and supporting other graph places remain open (`#1656`).
+
 ## EXPR-19
 
 analyser: unscheduled

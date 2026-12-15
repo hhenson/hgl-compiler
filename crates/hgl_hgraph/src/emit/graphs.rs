@@ -385,6 +385,9 @@ pub(super) struct Printer<'a> {
     steps: Vec<Option<Step>>,
     // ERR-7: child ports printed while naming the capture's inputs.
     pub(super) prepared: Vec<Option<String>>,
+    // GEN-21e.3: the left operand of a compound assignment supplies
+    // both the leaf and the original parents for writeback in this run.
+    pub(super) saved: wire::SavedParents<String>,
     held: HeldInputs<'a>,
 }
 
@@ -393,6 +396,7 @@ impl<'a> Printer<'a> {
         Self {
             steps: steps.into_iter().map(Some).collect(),
             prepared: Vec::new(),
+            saved: wire::SavedParents::default(),
             held,
         }
     }
