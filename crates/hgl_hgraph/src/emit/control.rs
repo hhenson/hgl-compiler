@@ -31,8 +31,10 @@
 //! signature identifies that branch across activations. A deferred child
 //! gives multiple ports through a structural reference. Its single return goes through `hglrt::selected_child_result`, whose node
 //! owns the terminal even where the result passes a boundary input through
-//! or has forwarding topology. So does any branch's widened result (TYPE-14):
-//! hgraph checks a branch's terminal schema, not the widened view (hgraph#2189). What the result gives while a branch is
+//! or has forwarding topology. So does any branch whose result is a `T?`
+//! connection (TYPE-14): hgraph checks a branch's physical terminal, not a
+//! widened view, and a called graph may give such a view (hgraph#2189).
+//! What the result gives while a branch is
 //! selected is hgraph's.
 //!
 //! Lowering decides the child graphs, their boundaries, continuations and

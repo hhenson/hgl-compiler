@@ -46,7 +46,9 @@ test a_fold_captures_a_connection_and_a_value {
 /// TYPE-14 and CTRL-2: a temporal `if` whose branch gives a connection of
 /// `i64` where `i64?` is taken. hgraph 0.9.36 checks a switch branch's
 /// terminal schema against the switch's output and not the widened view
-/// (hgraph#2189), so the widened result gets a child-owned terminal.
+/// (hgraph#2189), so the widened result gets a child-owned terminal: one
+/// widened in the branch, one widened by a called graph whose result is a
+/// view of its `i64` producer, and one held by a local first.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_switch_branch_widens_its_result_on_the_sdk() {
@@ -63,8 +65,29 @@ fn plus_one(x: i64) -> i64 => x + 1
 
 fn pick(flag: bool, b: i64, a: i64?) -> i64? => if flag { a } else { plus_one(b) }
 
+fn widen(x: i64) -> i64? => plus_one(x)
+
+fn pick_widened(flag: bool, b: i64, a: i64?) -> i64? => if flag { a } else { widen(b) }
+
+fn pick_held(flag: bool, b: i64, a: i64?) -> i64? {
+    if flag { a } else {
+        let held: i64? = plus_one(b)
+        held
+    }
+}
+
 test a_branch_widens_its_result {
     assert eval pick(flag: [true, false, _], b: [1, _, 2], a: [delta<i64?>(), _, _]) ==
+        [delta<i64?>(), 2, 3]
+}
+
+test a_called_graph_widens_a_branch_result {
+    assert eval pick_widened(flag: [true, false, _], b: [1, _, 2], a: [delta<i64?>(), _, _]) ==
+        [delta<i64?>(), 2, 3]
+}
+
+test a_local_holds_a_widened_branch_result {
+    assert eval pick_held(flag: [true, false, _], b: [1, _, 2], a: [delta<i64?>(), _, _]) ==
         [delta<i64?>(), 2, 3]
 }
 "#,
@@ -78,7 +101,7 @@ test a_branch_widens_its_result {
         text(&tested.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
