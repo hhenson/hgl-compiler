@@ -1036,9 +1036,10 @@ impl<'a> Typer<'a> {
             {
                 // TYPE-14, EXPR-5, EXPR-8: "A `T` is a value where a `T?`
                 // is expected", and `==` compares two values of one
-                // type (OPS-2): a sequence or tuple written out beside a
-                // `T?` is read as its `T`, so its entries are fitted to
-                // the positions of `T` (a `null` among them included).
+                // type (OPS-2): a tuple written out beside a `T?` is read
+                // as its `T`, so its entries are fitted to the positions
+                // of `T` (a `null` among them included). A sequence
+                // written out beside a `T?` is #1756.
                 this.read_source(operand.source(), Some(payload))
             } else if operand.by_place && other.is_some_and(open) {
                 this.read_source(operand.source(), Some(&Type::Unknown))
@@ -1077,11 +1078,13 @@ impl<'a> Typer<'a> {
     /// `ty` is a tuple of as many positions, and each entry that is
     /// itself written out takes its position's shape in turn. A `null` or
     /// any other entry takes the position's type. A sequence or braces
-    /// entry stays as it is read alone, and counts only where that is its
-    /// position's type (`reads_as`); another does not fit the tuple, which
-    /// is then read as written and keeps its own rejection:
-    /// `(null, 3, 4)` beside a two-position payload, or `([null], 4)`
-    /// beside a dictionary position (TYPE-14, EXPR-8, EXPR-9).
+    /// entry counts where it reads, expecting the position's type, to
+    /// that type with nothing reported (`reads_as`): `[1]` at a `list<f64>` or a
+    /// `list<i64, 1>` position. One that does not fit leaves the tuple
+    /// read as written, with its own rejection: `(null, 3, 4)` beside a
+    /// two-position payload, or `([null], 4)` beside a dictionary
+    /// position (TYPE-14, EXPR-8, EXPR-9). Only a tuple's positions are
+    /// fitted so; a top-level sequence is #1756.
     fn takes_shape(&mut self, node: &SourceUse, ty: &Type) -> bool {
         let node = node.ungrouped();
         let view = node.view();
@@ -1112,14 +1115,14 @@ impl<'a> Typer<'a> {
         true
     }
 
-    /// True where `node` read with nothing expected of it reports nothing
-    /// and is of type `ty`. The reading is taken back.
+    /// True where `node` read as a value of `ty` reports nothing and
+    /// comes to `ty`. The reading is taken back.
     fn reads_as(&mut self, node: &SourceUse, ty: &Type) -> bool {
         let mark = self.mark();
-        let value = self.read_source(node, Some(&Type::Unknown));
-        let alone = self.results.diagnostics.len() == mark.results.diagnostics && value.ty == *ty;
+        let value = self.read_source(node, Some(ty));
+        let fits = self.results.diagnostics.len() == mark.results.diagnostics && value.ty == *ty;
         self.take_back(mark, true);
-        alone
+        fits
     }
 
     /// An operand of a symbol, read as an argument is: with nothing

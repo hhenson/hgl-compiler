@@ -101,6 +101,15 @@ test collection_entry {
     let t: tuple<list<i64>, i64?>? = ([1], null)
     assert t == ([1], null)
 }
+test fixed_collection_entry {
+    let t: tuple<list<i64, 1>, i64?>? = ([1], null)
+    assert t == ([1], null)
+}
+test widened_collection_entry {
+    let t: tuple<list<f64>, i64?>? = ([1], null)
+    assert t == ([1], null)
+    assert t != ([2.5], null)
+}
 "#,
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
