@@ -5,7 +5,7 @@
 //! selected for that type, a `compare_` or a more specific `eq_` where it
 //! has one".
 
-use super::{hgl_in, scratch, sdk_named, text, write};
+use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 /// OPS-2, OPS-12, TYPE-14: `Grade`'s `eq_` compares ranks alone, and
 /// `Money`'s `compare_` cents alone. Each comparison of a value that holds
@@ -518,5 +518,132 @@ fn a_part_is_compared_by_its_equality_in_each_shape_on_the_sdk() {
             ("results", &results),
             ("deep", &deep),
         ],
+    );
+}
+
+/// A module with a crossed pair of `eq_` candidates for `Grade` where
+/// `crossed`, and `Grade`'s `eq_` by rank otherwise, with `body` after
+/// it (#1773).
+fn callback_module(crossed: bool, body: &str) -> String {
+    let equality = if crossed {
+        concat!(
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+            "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n",
+        )
+    } else {
+        "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+    };
+    format!(
+        "module callback\n\
+         struct Grade {{\n    label: str\n    rank: i64\n}}\n\
+         {equality}\
+         const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+         const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, a: tuple<Grade, i64>, b: tuple<Grade, i64>) -> bool => f(a, b)\n\
+         const fn outer<V>(f: const fn(V, V) -> bool, a: V, b: V) -> bool => f(a, b)\n\
+         {body}"
+    )
+}
+
+/// OPS-2, GEN-5, GEN-16: a generic function or a bare equality operator
+/// given as a callback, specialized for `tuple<Grade, i64>` whose `Grade`
+/// has no one `==`, is rejected by `hgl emit` in analysis, where a call
+/// of it directly is, and not left to the target to decline. With one
+/// equality for `Grade` the same callbacks are written (#1773).
+#[test]
+fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
+    let root = scratch("part-equality-callback");
+    for (name, crossed, callback) in [
+        ("same", true, "apply(same, x, x)"),
+        ("operator", true, "apply(eq_, x, x)"),
+        ("complement", true, "apply(ne_, x, x)"),
+        ("generic", true, "outer(same, x, x)"),
+        (
+            "written",
+            false,
+            "apply(same, x, x) && apply(eq_, x, x) && outer(ne_, x, x)",
+        ),
+    ] {
+        let file = write(
+            &root,
+            &format!("{name}/callback.hgl"),
+            &callback_module(
+                crossed,
+                &format!("export const fn use_it(x: tuple<Grade, i64>) -> bool => {callback}\n"),
+            ),
+        );
+        let out = root.join(name).join("out");
+        let output = hgl_in(
+            &[
+                "emit",
+                &file,
+                "--target",
+                "hgraph",
+                "--out",
+                &argument(&out),
+            ],
+            &[],
+            &[],
+        );
+        let stderr = text(&output.stderr);
+        assert!(!stderr.contains("target.unsupported"), "{name}: {stderr}");
+        if crossed {
+            assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+            assert_eq!(
+                stderr
+                    .matches("error[operator/operator.no_candidate]")
+                    .count(),
+                1,
+                "{name}: {stderr}"
+            );
+        } else {
+            assert_eq!(output.status.code(), Some(0), "{name}: {stderr}");
+        }
+    }
+}
+
+/// OPS-2, GEN-16: a structural `==` reached through a callback, a
+/// generic function's requirement or a bare `eq_` or `ne_`, compares
+/// `Grade` by its declared `eq_`, ranks alone (#1773).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_callback_compares_a_part_by_its_declared_equality_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("part-equality-callback-sdk");
+    let file = write(
+        &root,
+        "callback.hgl",
+        &callback_module(
+            false,
+            concat!(
+                "test t {\n",
+                "    let pass = (Grade(label: \"pass\", rank: 1), 3)\n",
+                "    let merit = (Grade(label: \"merit\", rank: 1), 3)\n",
+                "    let fail = (Grade(label: \"fail\", rank: 0), 3)\n",
+                "    assert apply(same, pass, merit)\n",
+                "    assert !apply(same, pass, fail)\n",
+                "    assert apply(eq_, pass, merit)\n",
+                "    assert !apply(ne_, pass, merit)\n",
+                "    assert apply(ne_, pass, fail)\n",
+                "    assert outer(same, pass, merit)\n",
+                "    assert outer(eq_, [pass], [merit])\n",
+                "}\n",
+            ),
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  callback::t\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 1 passed, 0 failed, 0 not run\n"
     );
 }

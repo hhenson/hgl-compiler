@@ -604,3 +604,71 @@ fn a_whole_pair_with_options_is_selected_by_its_symbol() {
         }
     }
 }
+
+/// OPS-2, GEN-5, GEN-16: a function given as a callback is specialized
+/// where its types are known, and a structural `==` it reaches there has
+/// an equality for each part, as at a direct call. `same`, whose
+/// requirement the structural `==` of `tuple<Grade, i64>` answers, and
+/// the bare `eq_` and `!=`'s `ne_`, which select it or are answered by
+/// it, are rejected at the reference, whether the receiver's function
+/// type is written or generic: the crossed `Grade` has no one candidate
+/// (#1773).
+#[test]
+fn a_callback_reaching_a_part_with_no_equality_is_rejected() {
+    let checked = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n",
+        "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n",
+        "const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, a: tuple<Grade, i64>) -> bool => f(a, a)\n",
+        "const fn outer<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n",
+        "const fn by_same(x: tuple<Grade, i64>) -> bool => apply(same, x)\n",
+        "const fn by_eq(x: tuple<Grade, i64>) -> bool => apply(eq_, x)\n",
+        "const fn by_ne(x: tuple<Grade, i64>) -> bool => apply(ne_, x)\n",
+        "const fn generic_same(x: tuple<Grade, i64>) -> bool => outer(same, x)\n",
+        "const fn generic_eq(x: tuple<Grade, i64>) -> bool => outer(eq_, x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:10:57 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:11:55 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:12:55 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:13:62 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:14:60 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-2, GEN-16: the same callbacks are accepted where each part has
+/// one equality: core's alone, or `Grade`'s declared `eq_`, which a
+/// declared `Box` equality's requirement reaches as well (#1773).
+#[test]
+fn a_callback_reaching_parts_with_one_equality_is_accepted() {
+    let tail = concat!(
+        "struct Box<T> {\n",
+        "    value: T\n",
+        "}\n",
+        "impl const fn eq_<T>(lhs: Box<T>, rhs: Box<T>) -> bool requires eq_(T, T) -> bool => lhs.value == rhs.value\n",
+        "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n",
+        "const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, a: tuple<Grade, i64>) -> bool => f(a, a)\n",
+        "const fn outer<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n",
+        "const fn by_same(x: tuple<Grade, i64>) -> bool => apply(same, x)\n",
+        "const fn by_eq(x: tuple<Grade, i64>) -> bool => apply(eq_, x)\n",
+        "const fn by_ne(x: tuple<Grade, i64>) -> bool => apply(ne_, x)\n",
+        "const fn generic_same(x: tuple<Grade, i64>) -> bool => outer(same, x)\n",
+        "const fn boxed(x: Box<tuple<Grade, i64>>) -> bool => outer(eq_, x)\n",
+    );
+    let grade = "struct Grade {\n    rank: i64\n}\n";
+    let declared = "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n";
+    for source in [format!("{grade}{tail}"), format!("{grade}{declared}{tail}")] {
+        let checked = module(&source);
+        assert_eq!(checked.summary(), NONE, "{source}\n{}", checked.report);
+    }
+}

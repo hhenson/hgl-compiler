@@ -411,6 +411,10 @@ impl<'a> Typer<'a> {
         } else {
             Vec::new()
         };
+        // OPS-2, GEN-16: a structural `==` that answers a requirement of
+        // the specialized callback has an equality for each part, as at
+        // a direct call of it.
+        self.check_answers(&requirements, node.at());
         let callee = Callee::Function {
             module,
             declaration,
@@ -612,6 +616,10 @@ impl<'a> Typer<'a> {
                 == Some(Role::Value);
             let actual = operator_callback_type(public, taken, value);
             let requirements = self.answers(module, declaration, &chosen.generics);
+            // OPS-2, GEN-5: a callback that selects core's structural
+            // `==`, or a candidate whose requirement it answers, has an
+            // equality for each part, as a written `==` of the pair has.
+            self.check_structural((module, declaration), &chosen.generics, &requirements, at);
             let operator_generics = explicit.map_or_else(Vec::new, |reference| {
                 let mut found: Vec<_> = reference
                     .generics
