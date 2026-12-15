@@ -100,6 +100,9 @@ pub(super) struct Context {
     /// True where a deferred temporal child's result must terminate at a
     /// child-owned output rather than pass a boundary port through (FN-9).
     pub(super) owns_result: bool,
+    /// True in a branch of a `switch_`, whose result hgraph checks against
+    /// the switch's output schema at the branch's own terminal.
+    pub(super) selection_branch: bool,
 }
 
 impl Context {
@@ -119,6 +122,7 @@ impl Context {
             selected_empty: false,
             run_recorder: false,
             owns_result: false,
+            selection_branch: false,
         }
     }
 }

@@ -39,6 +39,8 @@ mod generic_equalities;
 mod generic_window_fields;
 #[path = "hgraph/graph_control.rs"]
 mod graph_control;
+#[path = "hgraph/hgraph_0_9_36.rs"]
+mod hgraph_0_9_36;
 #[path = "hgraph/instance_obligations.rs"]
 mod instance_obligations;
 #[path = "hgraph/list_indices.rs"]
@@ -3247,46 +3249,6 @@ fn fold(values: list<i64?>, seed: i64) -> i64? =>
 
 test nullable_accumulator_takes_a_plain_seed {
     assert eval fold(values: [[2]], seed: [1]) == [delta<i64?>(value: 3)]
-}
-"#,
-    );
-    let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&tested.stdout);
-    assert_eq!(
-        tested.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&tested.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// FN-14 and RED-5: an ordered fold's callback captures a connection and a
-/// value. hgraph 0.9.36 maps a `std::tuple` to its native tuple value
-/// (hgraph#2000), which a connection has none of, so the captures are held
-/// in the library's own `hglrt::captures`.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn ordered_reduction_captures_a_connection_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("ordered-captures");
-    let file = write(
-        &root,
-        "demo.ordered_captures.hgl",
-        r#"module demo.ordered_captures
-
-fn biased(values: list<i64>, scale: i64) -> i64 {
-    let bias = 1
-    return reduce(fn(acc: i64, member: i64) => acc + member * scale + bias, values, 0)
-}
-
-test a_fold_captures_a_connection_and_a_value {
-    assert eval biased(values: [[1, 2], _], scale: [2, 3]) == [8, 11]
 }
 "#,
     );

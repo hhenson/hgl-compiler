@@ -358,12 +358,14 @@ impl Emitter<'_> {
             }
             Some(Output::Returned(_)) => {
                 // FN-9: a deferred child must own its terminal, including
-                // when forwarding a boundary port.
-                let port = if self
-                    .temporal
-                    .as_ref()
-                    .is_some_and(|context| context.owns_result)
-                {
+                // when forwarding a boundary port. TYPE-14: a branch's
+                // widened result does too, as hgraph checks a switch
+                // branch's terminal schema against the switch's output, not
+                // the widened view (hgraph 0.9.36).
+                let widened = matches!(wire.what, Wired::View { .. });
+                let port = if self.temporal.as_ref().is_some_and(|context| {
+                    context.owns_result || (widened && context.selection_branch)
+                }) {
                     format!("::hglrt::selected_child_result({WIRING}, {port})")
                 } else {
                     port

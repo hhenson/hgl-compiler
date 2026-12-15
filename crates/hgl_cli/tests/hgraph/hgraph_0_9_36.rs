@@ -1,0 +1,84 @@
+//! Programs that hgraph 0.9.36 first refused to build or wire, run
+//! through the C++ emitter and native runtime (hgl-compiler#1775).
+
+use super::{hgl_in, scratch, sdk_named, text, write};
+
+/// FN-14 and RED-5: an ordered fold's callback captures a connection and a
+/// value. hgraph 0.9.36 maps a `std::tuple` to its native tuple value
+/// (hgraph#2000), which a connection has none of, so the captures are held
+/// in the library's own `hglrt::captures`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn ordered_reduction_captures_a_connection_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("ordered-captures");
+    let file = write(
+        &root,
+        "demo.ordered_captures.hgl",
+        r#"module demo.ordered_captures
+
+fn biased(values: list<i64>, scale: i64) -> i64 {
+    let bias = 1
+    return reduce(fn(acc: i64, member: i64) => acc + member * scale + bias, values, 0)
+}
+
+test a_fold_captures_a_connection_and_a_value {
+    assert eval biased(values: [[1, 2], _], scale: [2, 3]) == [8, 11]
+}
+"#,
+    );
+    let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert_eq!(
+        tested.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&tested.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// TYPE-14 and CTRL-2: a temporal `if` whose branch gives a connection of
+/// `i64` where `i64?` is taken. hgraph 0.9.36 checks a switch branch's
+/// terminal schema against the switch's output and not the widened view
+/// (hgraph#2189), so the widened result gets a child-owned terminal.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_switch_branch_widens_its_result_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("widened-branch");
+    let file = write(
+        &root,
+        "demo.widened_branch.hgl",
+        r#"module demo.widened_branch
+
+fn plus_one(x: i64) -> i64 => x + 1
+
+fn pick(flag: bool, b: i64, a: i64?) -> i64? => if flag { a } else { plus_one(b) }
+
+test a_branch_widens_its_result {
+    assert eval pick(flag: [true, false, _], b: [1, _, 2], a: [delta<i64?>(), _, _]) ==
+        [delta<i64?>(), 2, 3]
+}
+"#,
+    );
+    let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert_eq!(
+        tested.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&tested.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
