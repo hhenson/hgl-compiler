@@ -372,11 +372,15 @@ mod tests {
         pinned_stamp(&debug, "Debug", "the SDK").unwrap();
         assert!(pinned_stamp(&debug, "Release", "the SDK").is_err());
         assert!(pinned_stamp(&release, "Debug", "the SDK").is_err());
+        // A second build type, blank or not, leaves the build unknown.
+        assert!(pinned_stamp(&format!("{debug}build-type=\n"), "Debug", "the SDK").is_err());
+        assert!(pinned_stamp(&format!("{release}build-type=\n"), "Release", "the SDK").is_err());
     }
 
     /// A Debug stamp of the right commit, as a release reused from a cache
     /// could hold, with another tag or Arrow is refused, as is one of the
-    /// tag at another commit.
+    /// tag at another commit, one with a second line of a field, blank or
+    /// not, and one whose field is only inside another line.
     #[test]
     fn a_stamp_of_another_tag_commit_or_arrow_is_refused() {
         for stamp in [
@@ -393,6 +397,20 @@ mod tests {
             format!(
                 "tag={}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n",
                 HGRAPH_TAG.replace('.', "-")
+            ),
+            // A later blank line of a field is a second line all the same.
+            format!(
+                "tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\ncommit=\n"
+            ),
+            format!(
+                "tag={HGRAPH_TAG}\ntag=\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n"
+            ),
+            format!(
+                "tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\narrow=\n"
+            ),
+            // A field inside another line's value is no line of its own.
+            format!(
+                "comment=x;tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n"
             ),
         ] {
             let error = pinned_stamp(&stamp, "Debug", "the debug SDK").unwrap_err();

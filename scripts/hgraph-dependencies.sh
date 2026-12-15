@@ -39,13 +39,17 @@ copy_staged_tree() {
 }
 
 # Prints the value of the one FIELD ($2) line of the SDK stamp STAMP ($1),
-# `FIELD=VALUE`, and fails where it has none or more than one, or an empty one:
-# a field of a stamp has one value, compared as text.
+# `FIELD=VALUE`, and fails where it has none or more than one, a blank one
+# counted, or an empty one: a field of a stamp has one value, compared as
+# text. The lines are counted before any is read, as a command substitution
+# drops the blank values a trailing line would give.
 stamp_field() {
-    local values
-    values=$(sed -n "s/^$2=//p" "$1") || return
-    [[ -n $values && $values != *$'\n'* ]] || return 1
-    printf '%s\n' "$values"
+    local count value
+    count=$(grep -c -- "^$2=" "$1") || true
+    [[ $count == 1 ]] || return 1
+    value=$(sed -n "s/^$2=//p" "$1")
+    [[ -n $value ]] || return 1
+    printf '%s\n' "$value"
 }
 
 # Succeeds where the SDK stamp STAMP ($1), the hgl-sdk.txt
@@ -71,8 +75,13 @@ require_hgraph_stamp() {
             return 1
         fi
     done
-    value=$(sed -n 's/^build-type=//p' "$stamp")
-    if [[ $value == *$'\n'* || ${value:-Release} != "$build" ]]; then
+    # A Release build's stamp has no build-type line; any other has one.
+    if grep -q -- '^build-type=' "$stamp"; then
+        value=$(stamp_field "$stamp" build-type) || value=
+    else
+        value=Release
+    fi
+    if [[ $value != "$build" ]]; then
         echo "$stamp is not stamped as one $build build" >&2
         return 1
     fi

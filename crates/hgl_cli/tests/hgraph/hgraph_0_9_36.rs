@@ -234,8 +234,10 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
 /// Arrow, of a tag spelled otherwise, or with a second, conflicting line,
 /// before it looks for hgraph's package. The package is the checked SDK's:
 /// a build directory configured for another SDK, reconfigured for this one,
-/// and a fresh one given another package directory, find it there
-/// (hgl-compiler#1775).
+/// and a fresh one given another package directory, find it there, as one
+/// does an SDK and dependencies whose paths hold `=`. A second line of a
+/// field, blank or not, refuses, and a field only inside another line is
+/// missing (hgl-compiler#1775).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
@@ -255,20 +257,21 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         }
     };
     let root = scratch("runtime-sdk-identity");
-    let configure = |name: &str, sdk: &std::path::Path, extra: &[String]| {
-        std::process::Command::new(tool("cmake"))
-            .arg("-S")
-            .arg(crate::common::workspace().join("runtime/hgraph"))
-            .arg("-B")
-            .arg(root.join(format!("build-{name}")))
-            .args(["-G", "Ninja", "-DBUILD_TESTING=OFF"])
-            .arg(format!("-DCMAKE_MAKE_PROGRAM={}", tool("ninja").display()))
-            .arg(format!("-DHGL_HGRAPH_SDK={}", sdk.display()))
-            .arg(format!("-DHGL_HGRAPH_DEPS={}", deps.display()))
-            .args(extra)
-            .output()
-            .expect("CMake runs")
-    };
+    let configure =
+        |name: &str, sdk: &std::path::Path, deps: &std::path::Path, extra: &[String]| {
+            std::process::Command::new(tool("cmake"))
+                .arg("-S")
+                .arg(crate::common::workspace().join("runtime/hgraph"))
+                .arg("-B")
+                .arg(root.join(format!("build-{name}")))
+                .args(["-G", "Ninja", "-DBUILD_TESTING=OFF"])
+                .arg(format!("-DCMAKE_MAKE_PROGRAM={}", tool("ninja").display()))
+                .arg(format!("-DHGL_HGRAPH_SDK={}", sdk.display()))
+                .arg(format!("-DHGL_HGRAPH_DEPS={}", deps.display()))
+                .args(extra)
+                .output()
+                .expect("CMake runs")
+        };
     let tag = crate::common::HGRAPH_TAG;
     let commit = crate::common::HGRAPH_COMMIT;
     let other = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
@@ -291,11 +294,19 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
             format!("tag={tag}\ncommit={other}\ncommit={commit}\narrow=off\n"),
         ),
         ("conflicting-arrow", format!("{pinned}arrow=on\n")),
+        // A later blank line of a field is a second line all the same.
+        ("blank-commit", format!("{pinned}commit=\n")),
+        ("blank-tag", format!("{pinned}tag=\n")),
+        // A field inside another line's value is no line of its own.
+        (
+            "tag-in-comment",
+            format!("comment=x;tag={tag}\ncommit={commit}\narrow=off\n"),
+        ),
     ] {
         let stub = root.join(name);
         std::fs::create_dir_all(&stub).unwrap();
         std::fs::write(stub.join("hgl-sdk.txt"), stamp).unwrap();
-        let output = configure(name, &stub, &[]);
+        let output = configure(name, &stub, &deps, &[]);
         // CMake wraps a message's lines.
         let said = text(&output.stderr)
             .split_whitespace()
@@ -320,21 +331,23 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
          endforeach()\n",
     )
     .unwrap();
-    let found = |name: &str| {
+    let found_package = |name: &str, package: &str| {
         let cache =
             std::fs::read_to_string(root.join(format!("build-{name}/CMakeCache.txt"))).unwrap();
+        let entry = format!("{package}_DIR:PATH=");
         let line = cache
             .lines()
-            .find_map(|line| line.strip_prefix("hgraph_DIR:PATH="))
+            .find_map(|line| line.strip_prefix(entry.as_str()))
             .unwrap_or_default()
             .to_string();
         std::fs::canonicalize(&line).unwrap_or_else(|_| std::path::PathBuf::from(line))
     };
+    let found = |name: &str| found_package(name, "hgraph");
     let real_sdk = std::fs::canonicalize(&sdk).unwrap();
-    let output = configure("reconfigured", &stale, &[]);
+    let output = configure("reconfigured", &stale, &deps, &[]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(found("reconfigured").starts_with(std::fs::canonicalize(&stale).unwrap()));
-    let output = configure("reconfigured", &sdk, &[]);
+    let output = configure("reconfigured", &sdk, &deps, &[]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(
         found("reconfigured").starts_with(&real_sdk),
@@ -344,6 +357,7 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     let output = configure(
         "fresh-stale-package",
         &sdk,
+        &deps,
         &[format!("-Dhgraph_DIR={}", package.display())],
     );
     assert!(output.status.success(), "{}", text(&output.stderr));
@@ -353,6 +367,41 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         found("fresh-stale-package").display()
     );
 
-    let output = configure("pinned", &sdk, &[]);
+    let output = configure("pinned", &sdk, &deps, &[]);
     assert!(output.status.success(), "{}", text(&output.stderr));
+
+    // An SDK and dependencies under paths holding `=` are found there, whole,
+    // configured fresh and again.
+    let copy = |from: &std::path::Path, to: &std::path::Path| {
+        let status = std::process::Command::new("cp")
+            .arg("-a")
+            .arg(from)
+            .arg(to)
+            .status()
+            .expect("cp runs");
+        assert!(status.success(), "{} to {}", from.display(), to.display());
+    };
+    let equals_sdk = root.join("sdk=0.9.36");
+    copy(&sdk, &equals_sdk);
+    let equals_deps = root.join("deps=v1");
+    std::fs::create_dir_all(&equals_deps).unwrap();
+    for part in ["include", "lib"] {
+        copy(&deps.join(part), &equals_deps.join(part));
+    }
+    let (equals_sdk, equals_deps) = (
+        std::fs::canonicalize(&equals_sdk).unwrap(),
+        std::fs::canonicalize(&equals_deps).unwrap(),
+    );
+    for round in ["fresh", "again"] {
+        let output = configure("equals", &equals_sdk, &equals_deps, &[]);
+        assert!(output.status.success(), "{round}: {}", text(&output.stderr));
+        let hgraph = found_package("equals", "hgraph");
+        assert!(
+            hgraph.starts_with(&equals_sdk),
+            "{round}: {}",
+            hgraph.display()
+        );
+        let fmt = found_package("equals", "fmt");
+        assert!(fmt.starts_with(&equals_deps), "{round}: {}", fmt.display());
+    }
 }

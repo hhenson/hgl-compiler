@@ -145,6 +145,12 @@ fn a_stamp_of_another_tag_arrow_or_commit_is_refused() {
         format!("tag={tag}\ncommit={locked}\ncommit={OTHER}\narrow=off\nbuild-type=Debug\n"),
         format!("tag={tag}\ncommit={locked}\narrow=off\narrow=on\nbuild-type=Debug\n"),
         format!("tag={tag}\ntag=0.9.35\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
+        // A later line of a field with no value is a second line all the same.
+        format!("tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug\ncommit=\n"),
+        format!("tag={tag}\ntag=\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
+        format!("tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug\narrow=\n"),
+        // A field inside another line's value is no line of its own.
+        format!("comment=x;tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
     ] {
         let path = stamp(directory.path(), &text);
         let output = sourced("require_hgraph_stamp", &[&path, &tag, &locked, "Debug"]);
@@ -154,15 +160,23 @@ fn a_stamp_of_another_tag_arrow_or_commit_is_refused() {
             "{output:?}"
         );
     }
-    let path = stamp(
-        directory.path(),
-        &format!("tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug\nbuild-type=Release\n"),
-    );
-    assert!(
-        !sourced("require_hgraph_stamp", &[&path, &tag, &locked, "Debug"])
-            .status
-            .success()
-    );
+    // A second build type, blank or not, leaves the build unknown.
+    let identity = format!("tag={tag}\ncommit={locked}\narrow=off\n");
+    for (text, build) in [
+        (
+            format!("{identity}build-type=Debug\nbuild-type=Release\n"),
+            "Debug",
+        ),
+        (
+            format!("{identity}build-type=Debug\nbuild-type=\n"),
+            "Debug",
+        ),
+        (format!("{identity}build-type=\n"), "Release"),
+    ] {
+        let path = stamp(directory.path(), &text);
+        let output = sourced("require_hgraph_stamp", &[&path, &tag, &locked, build]);
+        assert!(!output.status.success(), "{text}");
+    }
 }
 
 /// A tree of files as an archive of a tag lays them out, with a submodule
@@ -321,7 +335,8 @@ fn a_cached_sdk_of_the_tag_at_another_commit_is_refused() {
     assert!(said.contains(OTHER) && said.contains(&locked), "{said}");
 
     // A second, conflicting commit line, either way round, a tag that
-    // differs only where a pattern would match any character, and Arrow
+    // differs only where a pattern would match any character, Arrow, a
+    // second blank line of a field and a field only inside another line
     // make no SDK of the locked tag and commit to keep.
     let tail = format!(
         "arrow=off\ncompiler=GCC 15.2.0\ndependencies={}\n",
@@ -332,6 +347,12 @@ fn a_cached_sdk_of_the_tag_at_another_commit_is_refused() {
         format!("tag={tag}\ncommit={locked}\ncommit={OTHER}\n{tail}"),
         format!("tag={}\ncommit={locked}\n{tail}", tag.replace('.', "-")),
         format!("tag={tag}\ncommit={locked}\narrow=on\n{tail}"),
+        // A later blank line of a field is a second line all the same.
+        format!("tag={tag}\ncommit={locked}\n{tail}commit=\n"),
+        format!("tag={tag}\ncommit={locked}\n{tail}tag=\n"),
+        format!("tag={tag}\ncommit={locked}\n{tail}arrow=\n"),
+        // A field inside another line's value is no line of its own.
+        format!("comment=x;tag={tag}\ncommit={locked}\n{tail}"),
     ] {
         std::fs::write(sdk.join("hgl-sdk.txt"), &text).unwrap();
         let output = provision(&scripts, &tag, root.path(), &sdk, &[]);
