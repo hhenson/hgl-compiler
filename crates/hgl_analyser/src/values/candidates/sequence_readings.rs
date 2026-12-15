@@ -318,7 +318,7 @@ impl<'a> Typer<'a> {
         });
         if crossed {
             let choices = viable.into_iter().map(|(chosen, _)| chosen).collect();
-            return Some(((choices, unknown), Vec::new()));
+            return Some(((choices, unknown), Default::default()));
         }
         // A declaration whose condition failed still settles numeric precision
         // when its parameter and result types fit the preferred reading.

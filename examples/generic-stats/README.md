@@ -49,7 +49,8 @@ function compares two values of any struct field by field.
   [TYPE-18][types], [FMT-5][core-formatting]).
 - A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
   list, a dictionary and a nullable ([OPS-2][core-scalar],
-  [GEN-4][generics], [TYPE-14][types]).
+  [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
+  generic function builds ([GEN-7][generics], [GEN-16][generics]).
 - Explicit generic arguments on a call, `summary<Money>(...)`
   ([GEN-8][generics]), and compile-time rejection of an unmet
   requirement (`requires.unmet`, [GEN-3][generics]).
@@ -422,6 +423,31 @@ test quotes_compare_by_their_own_equality_inside_values {
 }
 ```
 
+A lot is a quote and a quantity. `same_lot` wraps each quote in a tuple
+with its quantity and compares the tuples. Which `==` the quote part
+takes is selected in the instance, where `T` is `Quote`, so two lots
+match on price and quantity ([GEN-7][generics], [GEN-16][generics],
+[OPS-2][core-scalar]):
+
+```hgl
+/** Whether two values of any type that has `==` are equal. */
+const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
+
+/** Whether two lots match: an equal quote and the same quantity. */
+const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool
+    requires eq_(T, T) -> bool => same((a, held), (b, wanted))
+
+test wrapped_lots_compare_by_quote_and_quantity {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = Quote(venue: "north", price: price)
+    let second = Quote(venue: "south", price: price)
+    let dearer = Quote(venue: "north", price: Money(currency: "GBP", minor: 151))
+    assert same_lot(first, second, 10, 10)
+    assert !same_lot(first, second, 10, 20)
+    assert !same_lot(first, dearer, 10, 10)
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -439,8 +465,9 @@ passed   executable  examples.generic_stats::an_audit_row_is_held_in_a_struct
 passed   executable  examples.generic_stats::movement_from_the_first_reading
 passed   executable  examples.generic_stats::amounts_carry_their_currency
 passed   executable  examples.generic_stats::quotes_compare_by_their_own_equality_inside_values
+passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
 rejection cases: 1 passed, 0 failed
-executable cases: 10 passed, 0 failed, 0 not run
+executable cases: 11 passed, 0 failed, 0 not run
 ```
 
 An `eval` application returning `atomic<Summary<Money>>` is left out:

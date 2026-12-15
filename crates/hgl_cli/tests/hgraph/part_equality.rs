@@ -638,6 +638,298 @@ fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
     }
 }
 
+/// OPS-2, GEN-7, GEN-16: a generic wrapper that compares `tuple<T, i64>`
+/// structurally, through a callback `apply(same, (x, 1))` or a direct
+/// `same((x, 1), (x, 1))`, has the equality of its `T` part selected
+/// where `T` is `Grade`, in the instance. With one `eq_` for `Grade`,
+/// with or without the wrapper stating `requires eq_(T, T)`, `hgl emit`
+/// writes it; with a crossed pair it is rejected there, in analysis,
+/// `operator.no_candidate` once, and not left to the target (#1783).
+#[test]
+fn a_generic_wrapper_has_its_part_equality_selected_in_the_instance() {
+    let root = scratch("part-equality-wrapper");
+    let crossed = concat!(
+        "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n",
+    );
+    let sole = "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n";
+    for (name, equality, requires, wrapped) in [
+        ("callback", crossed, "", "apply(same, (x, 1))"),
+        ("direct", crossed, "", "same((x, 1), (x, 1))"),
+        ("callback-sole", sole, "", "apply(same, (x, 1))"),
+        ("direct-sole", sole, "", "same((x, 1), (x, 1))"),
+        (
+            "callback-stated",
+            sole,
+            " requires eq_(T, T) -> bool",
+            "apply(same, (x, 1))",
+        ),
+        (
+            "direct-stated",
+            sole,
+            " requires eq_(T, T) -> bool",
+            "same((x, 1), (x, 1))",
+        ),
+    ] {
+        let source = format!(
+            "module wrapper\n\
+             struct Grade {{\n    rank: i64\n}}\n\
+             {equality}\
+             const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+             const fn apply<T>(f: const fn(T, T) -> bool, x: T) -> bool => f(x, x)\n\
+             const fn inner<T>(x: T) -> bool{requires} => {wrapped}\n\
+             export const fn j(x: Grade) -> bool => inner(x)\n"
+        );
+        let file = write(&root, &format!("{name}/wrapper.hgl"), &source);
+        let out = root.join(name).join("out");
+        let output = hgl_in(
+            &[
+                "emit",
+                &file,
+                "--target",
+                "hgraph",
+                "--out",
+                &argument(&out),
+            ],
+            &[],
+            &[],
+        );
+        let stderr = text(&output.stderr);
+        assert!(!stderr.contains("target.unsupported"), "{name}: {stderr}");
+        if equality == crossed {
+            assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+            assert_eq!(
+                stderr
+                    .matches("error[operator/operator.no_candidate]")
+                    .count(),
+                1,
+                "{name}: {stderr}"
+            );
+        } else {
+            assert_eq!(output.status.code(), Some(0), "{name}: {stderr}");
+        }
+    }
+}
+
+/// OPS-2, GEN-7: a part of a generic wrapper's comparison that is
+/// concrete in the declaration, as the `Grade` of `tuple<T, Grade>`, is
+/// reported where the declaration is read and not again by each instance
+/// that reads it; a part its arguments make newly invalid, the `Other`
+/// of `inner(Other, ...)` whose `==` is crossed too, is reported once for
+/// that instance (#1783, Sol 10174). The declaration's report stands for
+/// its own comparison site only: a second comparison in the body, of
+/// `tuple<T, i64>`, makes the same `Grade` newly invalid where `T` is
+/// `Grade`, and is reported once for that instance (Sol 10179).
+#[test]
+fn an_instance_does_not_repeat_a_part_its_declaration_reported() {
+    let root = scratch("part-equality-wrapper-repeat");
+    let crossed = |name: &str| {
+        format!(
+            "impl const fn eq_<T>(lhs: T, rhs: {name}) -> bool => true\n\
+             impl const fn eq_<T>(lhs: {name}, rhs: T) -> bool => false\n"
+        )
+    };
+    // Each body with the `Grade` and `Other` reports expected: the
+    // declaration's `Grade`, once, and `k`'s `Other` for each site that
+    // holds `T`; and `j`'s `Grade` for a site that does not hold it.
+    for (name, wrapped, grades, others) in [
+        ("direct", "same((x, g), (x, g))", 1, 1),
+        ("callback", "apply(same, (x, g))", 1, 1),
+        (
+            "direct-two-sites",
+            "same((x, g), (x, g)) && same((x, 1), (x, 1))",
+            2,
+            2,
+        ),
+        (
+            "callback-two-sites",
+            "apply(same, (x, g)) && apply(same, (x, 1))",
+            2,
+            2,
+        ),
+    ] {
+        let source = format!(
+            "module repeat\n\
+             struct Grade {{\n    rank: i64\n}}\n\
+             struct Other {{\n    rank: i64\n}}\n\
+             {}{}\
+             const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+             const fn apply<T>(f: const fn(T, T) -> bool, x: T) -> bool => f(x, x)\n\
+             const fn inner<T>(x: T, g: Grade) -> bool => {wrapped}\n\
+             export const fn j(x: Grade, g: Grade) -> bool => inner(x, g)\n\
+             export const fn k(x: Other, g: Grade) -> bool => inner(x, g)\n",
+            crossed("Grade"),
+            crossed("Other"),
+        );
+        let file = write(&root, &format!("{name}/repeat.hgl"), &source);
+        let out = root.join(name).join("out");
+        let output = hgl_in(
+            &[
+                "emit",
+                &file,
+                "--target",
+                "hgraph",
+                "--out",
+                &argument(&out),
+            ],
+            &[],
+            &[],
+        );
+        let stderr = text(&output.stderr);
+        assert!(!stderr.contains("target.unsupported"), "{name}: {stderr}");
+        assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+        let reports: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with("error[operator/operator.no_candidate]"))
+            .collect();
+        let each = |part: &str| reports.iter().filter(|line| line.contains(part)).count();
+        assert_eq!(each("part of `Grade`"), grades, "{name}: {stderr}");
+        assert_eq!(each("part of `Other`"), others, "{name}: {stderr}");
+        assert_eq!(reports.len(), grades + others, "{name}: {stderr}");
+        assert!(
+            reports
+                .iter()
+                .all(|line| !line.contains("tuple<Grade, Grade>")),
+            "{name}: {stderr}"
+        );
+    }
+}
+
+/// OPS-2, GEN-7: a part reported by an overload's trial reading that is
+/// taken back is no report the declaration made, so the instance of the
+/// generic wrapper whose chosen overload reads the lambda reports its
+/// `Grade` once, in either order of the two overloads: the primary span
+/// is the call that makes the instance, the related one the `==` in its
+/// body (#1783, Astra 10190).
+#[test]
+fn a_taken_back_trial_leaves_no_reported_part_behind() {
+    let root = scratch("part-equality-trial");
+    let exact = "impl const fn choose(f: const fn(Grade) -> bool, x: i64) -> i64 => 1\n";
+    let generic = "impl const fn choose<V>(f: const fn(V) -> bool, x: V) -> i64 => 2\n";
+    for (name, first, second) in [
+        ("exact-first", exact, generic),
+        ("generic-first", generic, exact),
+    ] {
+        let source = format!(
+            "module trial\n\
+             struct Grade {{\n    rank: i64\n}}\n\
+             impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n\
+             operator choose<X, Y>(f: const fn(X) -> bool, x: Y) -> i64\n\
+             {first}{second}\
+             const fn inner<T>(x: T) -> bool => choose(fn(a) => (a, 1) == (a, 1), x) == 2\n\
+             export const fn j(x: Grade) -> bool => inner(x)\n"
+        );
+        let file = write(&root, &format!("{name}/trial.hgl"), &source);
+        let out = root.join(name).join("out");
+        let output = hgl_in(
+            &[
+                "emit",
+                &file,
+                "--target",
+                "hgraph",
+                "--out",
+                &argument(&out),
+            ],
+            &[],
+            &[],
+        );
+        let stderr = text(&output.stderr);
+        assert!(!stderr.contains("target.unsupported"), "{name}: {stderr}");
+        assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+        assert_eq!(
+            stderr
+                .matches("error[operator/operator.no_candidate]")
+                .count(),
+            1,
+            "{name}: {stderr}"
+        );
+        let report = &stderr[stderr
+            .find("error[operator/operator.no_candidate]")
+            .unwrap()..];
+        // The call that makes the instance is the primary span, on line
+        // 11 under the exact overload first or generic first alike.
+        assert!(report.contains("trial.hgl:11:40"), "{name}: {stderr}");
+        assert!(
+            report.contains("the instance's body rejects here"),
+            "{name}: {stderr}"
+        );
+        assert!(
+            report.contains("makes the instance `inner<Grade>`"),
+            "{name}: {stderr}"
+        );
+    }
+}
+
+/// OPS-2, GEN-7: where the one implementation of an operator is the
+/// failed trial of a callback, its errors stand with the call, and so do
+/// the parts they reported: the `Grade` of `tuple<T, Grade>` is reported
+/// at the declaration, direct or through `same`, and not again by the
+/// instance `inner<bool>`; a part the instance makes newly invalid, the
+/// `Grade` of `tuple<T, i64>` where `T` is `Grade`, is reported once
+/// (#1783, Astra 10199).
+#[test]
+fn a_sole_failed_trial_keeps_the_parts_it_reported() {
+    let root = scratch("part-equality-sole-trial");
+    for (name, body, argument_type, reports) in [
+        ("direct", "(a, g) == (a, g)", "bool", 1),
+        ("callback", "same((a, g), (a, g))", "bool", 1),
+        // Three callbacks, each at its own site: each is reported once.
+        (
+            "direct-sites",
+            "(a, g) == (a, g), x) == 2 && choose(fn(b) => (b, g) == (b, g), x) == 2 && choose(fn(c) => (c, g) == (c, g)",
+            "bool",
+            3,
+        ),
+        ("direct-new-part", "(a, 1) == (a, 1)", "Grade", 1),
+        ("callback-new-part", "same((a, 1), (a, 1))", "Grade", 1),
+    ] {
+        let source = format!(
+            "module sole\n\
+             struct Grade {{\n    rank: i64\n}}\n\
+             impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n\
+             const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+             operator choose<X, Y>(f: const fn(X) -> bool, x: Y) -> i64\n\
+             impl const fn choose<V>(f: const fn(V) -> bool, x: V) -> i64 => 2\n\
+             const fn inner<T>(x: T, g: Grade) -> bool => choose(fn(a) => {body}, x) == 2\n\
+             export const fn j(x: {argument_type}, g: Grade) -> bool => inner(x, g)\n"
+        );
+        let file = write(&root, &format!("{name}/sole.hgl"), &source);
+        let out = root.join(name).join("out");
+        let output = hgl_in(
+            &[
+                "emit",
+                &file,
+                "--target",
+                "hgraph",
+                "--out",
+                &argument(&out),
+            ],
+            &[],
+            &[],
+        );
+        let stderr = text(&output.stderr);
+        assert!(!stderr.contains("target.unsupported"), "{name}: {stderr}");
+        assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+        assert_eq!(
+            stderr
+                .matches("error[operator/operator.no_candidate]")
+                .count(),
+            reports,
+            "{name}: {stderr}"
+        );
+        // The declaration's report is at the `==` of its body, line 10;
+        // the instance's, the call that makes it, on line 11.
+        let line = if argument_type == "bool" {
+            "sole.hgl:10:"
+        } else {
+            "sole.hgl:11:"
+        };
+        assert!(stderr.contains(line), "{name}: {stderr}");
+    }
+}
+
 /// FN-10, GEN-16, OPS-2: with `Grade`'s `==` crossed, a lambda given to
 /// `scalar`, whose exact `fn(i64)` candidate is selected over a widening
 /// `fn(tuple<Grade, i64>)`, reads `twice(same, b)` for `i64` alone: the

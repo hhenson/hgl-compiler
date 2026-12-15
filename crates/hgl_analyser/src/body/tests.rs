@@ -2519,6 +2519,66 @@ fn deferred_reads_keep_their_uses_and_owners() {
     assert_eq!(program.deferred_in(second)[0].origin, (second, Some(other)));
 }
 
+/// OPS-2, GEN-7: a part reported at a site is recorded once, however
+/// many readings report it, so the record is bounded by the distinct
+/// parts, sites and declarations.
+#[test]
+fn a_reported_part_is_recorded_once() {
+    use crate::types::{Scalar, Type};
+
+    let program = analyse_callback("module m\nconst a: i64 = 1\nconst b: bool = true\n");
+    let declarations = &program.modules[0].declarations;
+    let (first, second) = (
+        declarations[0].typing_owner(),
+        declarations[1].typing_owner(),
+    );
+    let at = declarations[0].at;
+    let bool_type = Type::Scalar(Scalar::Bool);
+    let before = program.reported_parts.borrow().len();
+    for _ in 0..5 {
+        program.record_reported_part((first, at, bool_type.clone()));
+    }
+    assert_eq!(program.reported_parts.borrow().len(), before + 1);
+    program.record_reported_part((second, at, bool_type.clone()));
+    program.record_reported_part((first, declarations[1].at, bool_type));
+    program.record_reported_part((first, at, Type::Scalar(Scalar::I64)));
+    assert_eq!(program.reported_parts.borrow().len(), before + 4);
+}
+
+/// OPS-2, GEN-7: a part reported by nested failed callback trials, a
+/// callback whose body gives another its own, is one report of the
+/// declaration and one recorded key, restored once with the failure
+/// that reports it; the instance `inner<bool>` repeats neither.
+#[test]
+fn nested_failed_trials_restore_one_key_and_report_once() {
+    let source = concat!(
+        "module m\n",
+        "struct Grade {\n    rank: i64\n}\n",
+        "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n",
+        "operator choose<X, Y>(f: const fn(X) -> bool, x: Y) -> i64\n",
+        "impl const fn choose<V>(f: const fn(V) -> bool, x: V) -> i64 => 2\n",
+        "const fn inner<T>(x: T, g: Grade) -> bool =>\n",
+        "    choose(fn(a) => choose(fn(b) => (b, g) == (b, g), a) == 2, x) == 2\n",
+        "export const fn j(x: bool, g: Grade) -> bool => inner(x, g)\n",
+    );
+    let mut sources = SourceMap::new();
+    let mut files: Vec<ParsedFile> = crate::CORE_FILES
+        .iter()
+        .map(|(name, text)| parsed(&mut sources, name, text))
+        .collect();
+    files.push(parsed(&mut sources, "nested.hgl", source));
+    let mut diagnostics = Diagnostics::new();
+    let program = crate::analyse(&files, &mut diagnostics);
+    let errors: Vec<_> = diagnostics
+        .as_slice()
+        .iter()
+        .filter(|report| report.code == Code::Catalogued(codes::OPERATOR_NO_CANDIDATE))
+        .collect();
+    assert_eq!(errors.len(), 1, "{diagnostics:?}");
+    assert_eq!(program.reported_parts.borrow().len(), 1);
+}
+
 /// TYPE-18: published locations are for reports. Changing them cannot
 /// redirect a cold annotation lookup into a different declaration.
 #[test]
