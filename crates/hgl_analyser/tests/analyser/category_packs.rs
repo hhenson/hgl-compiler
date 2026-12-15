@@ -1498,3 +1498,33 @@ const fn domain<T, ...Ps>(value: T, xs: ...Ps) -> i64 requires T in {Ps[0], i64}
         checked.report
     );
 }
+
+#[test]
+fn a_tuple_of_a_pack_a_function_type_bound_is_checked_in_either_order() {
+    // GEN-17, GEN-10 and FN-17: `Ps` is the parameters of the function given, so
+    // `tuple<Ps>` is the tuple of those parameter types, whichever
+    // parameter comes first.
+    let functions = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\n";
+    for parameters in [
+        "f: const fn(...{Ps}) -> R, given: tuple<Ps>",
+        "given: tuple<Ps>, f: const fn(...{Ps}) -> R",
+    ] {
+        let call = |arguments: &str| {
+            let arguments = if parameters.starts_with("f:") {
+                format!("scaled, {arguments}")
+            } else {
+                format!("{arguments}, scaled")
+            };
+            format!(
+                "{functions}const fn sample<R, ...Ps>({parameters}) -> bool => true\nconst fn probe() -> bool => sample({arguments})\n"
+            )
+        };
+        accepts(&call("(2.0, 3)"));
+        // A `str` where `count`'s `i64` stands.
+        rejects(&call("(2.0, \"a\")"), "type/type.mismatch");
+        // A tuple of one where two are taken.
+        rejects(&call("(2.0,)"), "type/type.mismatch");
+        // A tuple of three where two are taken.
+        rejects(&call("(2.0, 3, 4)"), "type/type.mismatch");
+    }
+}

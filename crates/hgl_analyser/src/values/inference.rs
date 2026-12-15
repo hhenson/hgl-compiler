@@ -1689,6 +1689,18 @@ impl<'a> Typer<'a> {
             .collect::<Vec<_>>();
         settle_tuple_inputs(&tuple_inputs, generics, &mut found);
         for pack in tuple_pack_bindings(generics, &mut found, &self.env.signature.generics) {
+            // GEN-17 and GEN-10: a pack the function given bound is what
+            // `tuple<Ps>` stands for. The tuple's own capture does not
+            // replace it; the tuple is held to it where it is fitted.
+            if pack.forwarded_from.is_none()
+                && type_packs.iter().any(|bound| {
+                    bound.parameter == pack.parameter
+                        && bound.forwarded_from.is_none()
+                        && bound.types.iter().all(whole)
+                })
+            {
+                continue;
+            }
             self.check_tuple_pack(
                 Location::new(self.env.file, name.span),
                 &generics[pack.parameter],
