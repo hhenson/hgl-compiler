@@ -711,6 +711,74 @@ fn a_generic_wrapper_has_its_part_equality_selected_in_the_instance() {
     }
 }
 
+/// OPS-2, GEN-7: a part of a generic wrapper's comparison that is
+/// concrete in the declaration, as the `Grade` of `tuple<T, Grade>`, is
+/// reported where the declaration is read and not again by each instance
+/// that reads it; a part its arguments make newly invalid, the `Other`
+/// of `inner(Other, ...)` whose `==` is crossed too, is reported once for
+/// that instance (#1783, Sol 10174).
+#[test]
+fn an_instance_does_not_repeat_a_part_its_declaration_reported() {
+    let root = scratch("part-equality-wrapper-repeat");
+    let crossed = |name: &str| {
+        format!(
+            "impl const fn eq_<T>(lhs: T, rhs: {name}) -> bool => true\n\
+             impl const fn eq_<T>(lhs: {name}, rhs: T) -> bool => false\n"
+        )
+    };
+    for (name, wrapped) in [
+        ("direct", "same((x, g), (x, g))"),
+        ("callback", "apply(same, (x, g))"),
+    ] {
+        let source = format!(
+            "module repeat\n\
+             struct Grade {{\n    rank: i64\n}}\n\
+             struct Other {{\n    rank: i64\n}}\n\
+             {}{}\
+             const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+             const fn apply<T>(f: const fn(T, T) -> bool, x: T) -> bool => f(x, x)\n\
+             const fn inner<T>(x: T, g: Grade) -> bool => {wrapped}\n\
+             export const fn j(x: Grade, g: Grade) -> bool => inner(x, g)\n\
+             export const fn k(x: Other, g: Grade) -> bool => inner(x, g)\n",
+            crossed("Grade"),
+            crossed("Other"),
+        );
+        let file = write(&root, &format!("{name}/repeat.hgl"), &source);
+        let out = root.join(name).join("out");
+        let output = hgl_in(
+            &[
+                "emit",
+                &file,
+                "--target",
+                "hgraph",
+                "--out",
+                &argument(&out),
+            ],
+            &[],
+            &[],
+        );
+        let stderr = text(&output.stderr);
+        assert!(!stderr.contains("target.unsupported"), "{name}: {stderr}");
+        assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+        let reports: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with("error[operator/operator.no_candidate]"))
+            .collect();
+        // The declaration's `Grade`, once, and the `Other` of `k`'s
+        // instance, once.
+        let each = |part: &str| reports.iter().filter(|line| line.contains(part)).count();
+        assert_eq!(each("part of `Grade`"), 1, "{name}: {stderr}");
+        assert_eq!(each("part of `Other`"), 1, "{name}: {stderr}");
+        assert_eq!(reports.len(), 2, "{name}: {stderr}");
+        assert!(
+            reports
+                .iter()
+                .all(|line| !line.contains("tuple<Grade, Grade>")),
+            "{name}: {stderr}"
+        );
+    }
+}
+
 /// FN-10, GEN-16, OPS-2: with `Grade`'s `==` crossed, a lambda given to
 /// `scalar`, whose exact `fn(i64)` candidate is selected over a widening
 /// `fn(tuple<Grade, i64>)`, reads `twice(same, b)` for `i64` alone: the

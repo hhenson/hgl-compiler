@@ -136,6 +136,22 @@ impl Typer<'_> {
             let before = unselected.len();
             unselected_parts(program, compared, scope, &mut seen, &mut unselected);
             for part in &unselected[before..] {
+                // GEN-7: a part the declaration reported where it was
+                // read is not reported again by each instance.
+                let owner = self.env.declaration.typing_owner();
+                if self.env.instance().is_empty() {
+                    program
+                        .reported_parts
+                        .borrow_mut()
+                        .push((owner, part.clone()));
+                } else if program
+                    .reported_parts
+                    .borrow()
+                    .iter()
+                    .any(|(declared, ty)| *declared == owner && ty == part)
+                {
+                    continue;
+                }
                 self.results.diagnostics.emit(error(
                     Category::Operator,
                     codes::OPERATOR_NO_CANDIDATE,
