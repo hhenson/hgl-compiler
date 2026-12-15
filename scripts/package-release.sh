@@ -46,7 +46,10 @@ version=$("${build_tool[@]}" version)
     fail "tag $version_tag does not match workspace version $version"
 name=hgl-$version-$platform
 read -r hgraph_tag < HGRAPH_TAG
+read -r hgraph_expected_commit < HGRAPH_COMMIT
 source scripts/hgraph-dependencies.sh
+require_hgraph_commit "$hgraph_expected_commit" "$hgraph_expected_commit" HGRAPH_COMMIT ||
+    fail "HGRAPH_COMMIT does not lock hgraph $hgraph_tag"
 source scripts/gather-dsyms.sh
 
 # All build paths are disposable, including the compiler probe.
@@ -185,6 +188,8 @@ if [[ -n ${HGL_RELEASE_SOURCE_HGRAPH:-} ]]; then
     [[ $(basename -- "${HGL_RELEASE_SOURCE_HGRAPH}") =~ ^(.*-)?([0-9a-f]{40})$ ]] ||
         fail "HGL_RELEASE_SOURCE_HGRAPH must name hgraph's tree in a directory whose name ends with its commit, hgraph-COMMIT (an archive of a tag carries its commit ID): ${HGL_RELEASE_SOURCE_HGRAPH}"
     hgraph_commit=${BASH_REMATCH[2]}
+    require_hgraph_commit "$hgraph_expected_commit" "$hgraph_commit" "HGL_RELEASE_SOURCE_HGRAPH" ||
+        fail "the staged hgraph is not the commit the release locks"
     mkdir -- "$work/hgraph"
     cp -a -- "${HGL_RELEASE_SOURCE_HGRAPH}/." "$work/hgraph/"
     chmod -R u+w -- "$work/hgraph"
@@ -300,6 +305,8 @@ build_native() (
 if [[ -z ${HGL_RELEASE_SOURCE_HGRAPH:-} ]]; then
     clone hgraph https://github.com/hhenson/hgraph.git "$hgraph_tag"
     hgraph_commit=$(git -C "$work/hgraph" rev-parse HEAD)
+    require_hgraph_commit "$hgraph_expected_commit" "$hgraph_commit" "the clone of tag $hgraph_tag" ||
+        fail "the tag $hgraph_tag no longer names the commit the release locks"
 fi
 if [[ -n $native_cache && -d $native_cache/libexec && -d $native_cache/debug/libexec ]]; then
     "${build_tool[@]}" copy-native "$native_cache" "$bundle" --debug "$debug_tree"
@@ -311,9 +318,11 @@ else
     build_native
 fi
 
+# Fresh or cached, each SDK's stamp names the locked commit (HGRAPH_COMMIT),
+# not only the commit the source claims.
 for stamp in "$sdk/hgl-sdk.txt" "$debug/hgraph-sdk/hgl-sdk.txt"; do
-    grep -qxF "commit=$hgraph_commit" "$stamp" ||
-        fail "the SDK and bundled source must be from hgraph $hgraph_tag ($hgraph_commit)"
+    require_hgraph_commit "$hgraph_expected_commit" "$(sed -n 's/^commit=//p' "$stamp")" "$stamp" ||
+        fail "the SDK and bundled source must be from hgraph $hgraph_tag ($hgraph_expected_commit)"
 done
 hgraph_source=$debug/hgraph-source
 rm -rf -- "$hgraph_source"

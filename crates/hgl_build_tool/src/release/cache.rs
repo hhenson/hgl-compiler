@@ -29,6 +29,7 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
         "Cargo.lock",
         "Cargo.toml",
         "HGRAPH_TAG",
+        "HGRAPH_COMMIT",
         "rust-toolchain.toml",
         "scripts/hgraph-dependencies.sh",
         "scripts/gather-dsyms.sh",
