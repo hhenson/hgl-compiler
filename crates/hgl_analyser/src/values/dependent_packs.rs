@@ -134,20 +134,25 @@ impl<'p> PackTypes<'p> {
         ty: &Type,
         map: &[(Location, &GenericArgument)],
     ) -> Result<Type, MemberFault> {
-        let (ty, faults) = self.project_known(ty, map);
+        let (ty, faults) = self.project_known(ty, map, &[]);
         faults.into_iter().next().map_or(Ok(ty), Err)
     }
 
     /// Specialize a written type as [`PackTypes::project`] does, with
     /// each member its pack has not left unknown, and every such fault,
-    /// in written order (GEN-17).
+    /// in written order (GEN-17). A member of a pack in `unresolved` is
+    /// unknown too, and a type that spreads one is not known at all.
     pub(crate) fn project_known(
         &self,
         ty: &Type,
         map: &[(Location, &GenericArgument)],
+        unresolved: &[Location],
     ) -> (Type, Vec<MemberFault>) {
         let faults = RefCell::new(Vec::new());
         let member = |at, name: &str, key: &Constant| {
+            if unresolved.contains(&at) {
+                return Some(Type::Unknown);
+            }
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let fault_here = match &key.value {
                 ConstantValue::Str(_) | ConstantValue::Int(_) => {
@@ -176,6 +181,10 @@ impl<'p> PackTypes<'p> {
         };
         let untold_sequence = Cell::new(false);
         let sequence = |at| {
+            if unresolved.contains(&at) {
+                untold_sequence.set(true);
+                return Some(Vec::new());
+            }
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let types = pack.types.clone();
             if let Some(source) = pack.forwarded_from
@@ -436,6 +445,23 @@ pub(super) fn operator_packs(
     Ok(result)
 }
 
+/// The packs a written type names, by their generic parameters: each
+/// `Ps` and each `Ps[key]` in it (GEN-17).
+pub(super) fn named_packs(ty: &Type) -> Vec<Location> {
+    // `any_part` takes a shared closure: the cell lets it collect.
+    let named = std::cell::RefCell::new(Vec::new());
+    ty.any_part(
+        &|part| {
+            if let Type::Parameter { at, .. } | Type::PackMember { pack: at, .. } = part {
+                named.borrow_mut().push(*at);
+            }
+            false
+        },
+        &|_| false,
+    );
+    named.into_inner()
+}
+
 /// The bounds from both the declared generic and the reflecting function type.
 pub(super) fn reflected_bounds(
     reflects: &crate::ReflectedPack,
@@ -458,17 +484,20 @@ impl Typer<'_> {
     /// callback do not match it (FN-8), which is reported at the call.
     /// The positions of the callbacks read here whose part check waits
     /// for the call's shared packs (OPS-2, [`Typer::check_selected_callback`])
-    /// are the third.
+    /// are the third, with where each count fault of a callback's own
+    /// reflected pack is reported: that fault is the callback's, wherever
+    /// it is placed.
     pub(super) fn read_dependent_call(
         &mut self,
         (name, list): (&TokenSite, &SourceUse),
         (callable, dependent): (Candidate<'_>, Option<usize>),
         (slots, map, defaulted): (&[Slot<'_>], &[(Location, &GenericArgument)], &[usize]),
         (assigned, values): (&mut [Assigned], &mut [Option<Expr>]),
-    ) -> (Vec<TypePackArgument>, bool, Vec<usize>) {
+    ) -> (Vec<TypePackArgument>, bool, (Vec<usize>, Vec<Location>)) {
         let program = self.env.program;
         let (module, _, signature) = callable;
         let mut deferred = Vec::new();
+        let mut owned = Vec::new();
         let declared = &program.modules[module];
         // The computed entries can still fill this callback's inputs.
         // Its written reference can be read against its template.
@@ -664,7 +693,9 @@ impl Typer<'_> {
                         bounds,
                         &vec![callback.at; reflected.types.len()],
                     );
-                    defer &= self.results.diagnostics.len() == counted;
+                    let reports = &self.results.diagnostics.as_slice()[counted..];
+                    defer &= reports.is_empty();
+                    owned.extend(reports.iter().map(|report| report.primary));
                 }
                 packs.push(reflected);
             }
@@ -674,7 +705,7 @@ impl Typer<'_> {
             values[position] = Some(callback);
         }
         packs.sort_by_key(|pack| pack.parameter);
-        (packs, rejected, deferred)
+        (packs, rejected, (deferred, owned))
     }
 
     /// FN-8 and FN-17: read each function named in a pack declared for a

@@ -17,7 +17,7 @@ use super::candidates::{
     typed_by_place,
 };
 use super::dependent_packs::{
-    MemberFault, PackTypes, dependent_slot, operator_packs, pack_exclusions, reflects,
+    MemberFault, PackTypes, dependent_slot, named_packs, operator_packs, pack_exclusions, reflects,
     specialize_named_pack,
 };
 use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, whole};
@@ -1312,6 +1312,18 @@ impl<'a> Typer<'a> {
         // and a value pack whose entries are not of its types or not as
         // many, none included (FN-8, GEN-10).
         let mut failed: Vec<Location> = Vec::new();
+        // The packs no remaining callback bound, as one a rejected callback
+        // reflects: what their members are is not known here.
+        let discarded: Vec<Location> = public
+            .generics
+            .iter()
+            .enumerate()
+            .filter(|(index, generic)| {
+                matches!(generic.kind, GenericKind::Pack { .. })
+                    && !resolved.packs.iter().any(|pack| pack.parameter == *index)
+            })
+            .map(|(_, generic)| generic.at)
+            .collect();
         for ((argument, slot), place) in given.iter().zip(&slots).zip(places) {
             let Some(parameter) = slot.map(|slot| &public.parameters[slot]) else {
                 continue;
@@ -1337,7 +1349,7 @@ impl<'a> Typer<'a> {
             }
             // Each member a pack has not fails that pack; the members
             // known are still fitted, the missing ones left unknown.
-            let (ty, faults) = packs.project_known(&parameter.ty, &map);
+            let (ty, faults) = packs.project_known(&parameter.ty, &map, &discarded);
             let mut missing = 0;
             for fault in &faults {
                 let generic = match fault {
@@ -1354,7 +1366,9 @@ impl<'a> Typer<'a> {
                     None => failed.extend(named_packs(&parameter.ty)),
                 }
             }
-            let known = whole(&ty) || (missing > 0 && missing == faults.len() && !open(&ty));
+            // A position left unknown, by a missing member or a discarded
+            // pack, takes anything: the known ones are still fitted.
+            let known = missing == faults.len() && !open(&ty);
             if known && !self.input_fits(argument, &ty, &parameter.name) {
                 failed.extend(named_packs(&parameter.ty));
             }
@@ -2990,23 +3004,6 @@ impl Typer<'_> {
 struct ReflectedOperatorCall {
     projected: Option<Type>,
     packs: Vec<hir::TypePackArgument>,
-}
-
-/// The packs a written type names, by their generic parameters: each
-/// `Ps` and each `Ps[key]` in it (GEN-17).
-fn named_packs(ty: &Type) -> Vec<Location> {
-    // `any_part` takes a shared closure: the cell lets it collect.
-    let named = std::cell::RefCell::new(Vec::new());
-    ty.any_part(
-        &|part| {
-            if let Type::Parameter { at, .. } | Type::PackMember { pack: at, .. } = part {
-                named.borrow_mut().push(*at);
-            }
-            false
-        },
-        &|_| false,
-    );
-    named.into_inner()
 }
 
 /// GEN-6/17: public defaults keep the operator's resolved pack metadata,

@@ -326,13 +326,7 @@ impl<'a> Typer<'a> {
         inputs: &CallbackInputs<'_>,
     ) -> Option<(Callee, FunctionType)> {
         if node.lambda() {
-            // An anonymous body's own callbacks are not the candidate's
-            // being ranked: each is checked where it is read (OPS-2).
-            return self.with_position(
-                |modes| &mut modes.defer_parts,
-                false,
-                |typer| typer.memoised_callback(node, template),
-            );
+            return self.memoised_callback(node, template);
         }
         if (node.is_name() || node.reference())
             && let Some(name) = node.name()

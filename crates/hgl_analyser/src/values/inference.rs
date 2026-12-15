@@ -1677,6 +1677,7 @@ impl<'a> Typer<'a> {
         // Its part check waits for the shared packs (OPS-2).
         let before_packs = self.results.diagnostics.len();
         let mut deferred_parts = Vec::new();
+        let mut owned_faults = Vec::new();
         let mut type_packs = callable.map_or_else(Vec::new, |callable| {
             let unresolved = Argument::Type(Type::Unknown);
             let map: Vec<_> = generics
@@ -1692,7 +1693,7 @@ impl<'a> Typer<'a> {
                 (&mut assigned, &mut values),
             );
             rejected_dependent |= rejected;
-            deferred_parts = deferred;
+            (deferred_parts, owned_faults) = deferred;
             packs
         });
         for (entry, value) in assigned.iter().zip(&values) {
@@ -1769,29 +1770,17 @@ impl<'a> Typer<'a> {
             type_packs.retain(|other| other.parameter != pack.parameter);
             type_packs.push(pack);
         }
-        // OPS-2, GEN-16: a callback read against its reflected template
-        // is part checked now that the shared packs have settled. One
-        // with an error reported where it is written since it was read,
-        // as a shared pack it does not fit (GEN-17), is reported for that
-        // alone; a sibling that fits is still checked. Where the pack
-        // declared for a callback did not match its arguments (FN-8),
-        // the call reports that alone.
-        if !rejected_dependent {
-            for position in deferred_parts {
-                let Some(value) = values[position].clone() else {
-                    continue;
-                };
-                let rejected = self.results.diagnostics.as_slice()[before_packs..]
-                    .iter()
-                    .any(|diagnostic| {
-                        diagnostic.severity == Severity::Error
-                            && overlaps(diagnostic.primary, value.at)
-                    });
-                if !rejected {
-                    self.check_selected_callback(&value);
-                }
-            }
-        }
+        // The callbacks whose part check waits for the arguments to take
+        // their places, below. Where the pack declared for a callback did
+        // not match its arguments (FN-8), the call reports that alone.
+        let deferred_parts: Vec<(usize, Expr)> = if rejected_dependent {
+            Vec::new()
+        } else {
+            deferred_parts
+                .into_iter()
+                .filter_map(|position| Some((position, values[position].clone()?)))
+                .collect()
+        };
         let pack_types = PackTypes::new(generics, &type_packs);
         // Each argument now takes its place with the resolved parameters.
         let unresolved = Argument::Type(Type::Unknown);
@@ -2018,6 +2007,12 @@ impl<'a> Typer<'a> {
                 argument
             })
             .collect();
+        self.check_deferred_parts(
+            (deferred_parts, &owned_faults),
+            before_packs,
+            (&assigned, slots, patterns),
+            generics,
+        );
         let unknown = assigned.iter().zip(&arguments).any(|(assigned, argument)| {
             if whole(&argument.value.ty) || takes_its_type(&assigned.value) {
                 return false;
@@ -2062,6 +2057,70 @@ impl<'a> Typer<'a> {
             rejected_dependent,
         }
     }
+    /// OPS-2, GEN-16: a callback read against its reflected template is
+    /// part checked once the shared packs have settled and every argument
+    /// has taken its place. Each error reported since the packs were read
+    /// rejects what it is about: one in a callback, that callback (a
+    /// sibling that fits is still checked); one in another argument,
+    /// each callback reflecting a pack that argument's parameter names,
+    /// as `Ps[key]` or `...Ps` (GEN-10, GEN-17); one in no argument, as
+    /// a count held where the call closes, the call, so every callback.
+    /// A count fault of a callback's own reflected pack (`owned`) is that
+    /// callback's, which is not deferred, wherever it is placed.
+    fn check_deferred_parts(
+        &mut self,
+        (deferred, owned): (Vec<(usize, Expr)>, &[Location]),
+        before: usize,
+        (assigned, slots, patterns): (&[Assigned], &[Slot<'_>], &[&Type]),
+        generics: &[GenericParameter],
+    ) {
+        if deferred.is_empty() {
+            return;
+        }
+        let reflected = |position: usize| -> Option<Location> {
+            let slot = assigned[position].slot?;
+            match patterns[slot] {
+                Type::Function(template) => Some(template.named_pack.as_ref()?.at),
+                _ => None,
+            }
+        };
+        let mut call = false;
+        let mut callbacks = Vec::new();
+        let mut packs = Vec::new();
+        for diagnostic in &self.results.diagnostics.as_slice()[before..] {
+            if diagnostic.severity != Severity::Error || owned.contains(&diagnostic.primary) {
+                continue;
+            }
+            let Some(position) = assigned
+                .iter()
+                .position(|entry| overlaps(diagnostic.primary, entry.value.at()))
+            else {
+                call = true;
+                continue;
+            };
+            let Some(slot) = assigned[position].slot else {
+                continue;
+            };
+            if matches!(patterns[slot], Type::Function(_)) {
+                callbacks.push(position);
+                continue;
+            }
+            packs.extend(super::dependent_packs::named_packs(patterns[slot]));
+            if let Some(generic) = slots[slot].type_pack {
+                packs.push(generics[generic].at);
+            }
+        }
+        if call {
+            return;
+        }
+        for (position, value) in deferred {
+            let pack = reflected(position);
+            if !callbacks.contains(&position) && pack.is_none_or(|pack| !packs.contains(&pack)) {
+                self.check_selected_callback(&value);
+            }
+        }
+    }
+
     /// GEN-10: every length the enclosing tuple admits must fit the
     /// callee's pack, rather than counting one symbolic marker as one type.
     pub(super) fn check_tuple_pack(
