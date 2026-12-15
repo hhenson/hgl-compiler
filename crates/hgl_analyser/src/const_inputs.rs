@@ -2885,11 +2885,13 @@ fn same_store_entry(
                 operator: a,
                 left: al,
                 right: ar,
+                ..
             },
             ExprKind::Binary {
                 operator: b,
                 left: bl,
                 right: br,
+                ..
             },
         ) => a == b && same(al, bl) && same(ar, br),
         (
