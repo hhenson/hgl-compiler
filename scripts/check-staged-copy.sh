@@ -44,12 +44,34 @@ chmod 555 "$staged/tool.sh"
 chmod 444 "$staged/include/date/date.h"
 chmod 555 "$staged/include/date" "$staged/include" "$staged"
 
-# The old order, as the stand-in reads it, is the failure on macOS.
-if (PATH=$scratch/bsd:$PATH; mkdir -- "$scratch/old" && cp -a -- "$staged/." "$scratch/old/" &&
-    chmod -R u+w -- "$scratch/old") 2> /dev/null; then
+# The old order, as the stand-in reads it, is the failure on macOS. Its setup
+# must succeed first, or a failing setup would pass for the failing chmod.
+mkdir -- "$scratch/old" || fails "the old-order setup: mkdir failed"
+cp -a -- "$staged/." "$scratch/old/" || fails "the old-order setup: cp failed"
+if old_error=$(PATH=$scratch/bsd:$PATH; chmod -R u+w -- "$scratch/old" 2>&1); then
     fails "the stand-in accepts a -- after the mode: it does not read as BSD chmod"
 fi
+[[ $old_error == "chmod: --: No such file or directory" ]] || fails "the old order failed otherwise: $old_error"
 ok "the stand-in rejects a -- after the mode, as BSD chmod does"
+
+# A failing copy is the helper's failure, in an `||` list too, where bash
+# switches `set -e` off inside the function: once with nothing copied, and once
+# with every file copied and the status still an error (cp's 23), which a
+# chmod that then succeeds must not hide.
+mkdir -- "$scratch/cp"
+for failure in nothing everything; do
+    cat > "$scratch/cp/cp" <<STAND_IN
+#!/usr/bin/env bash
+[[ $failure == everything ]] && /bin/cp "\$@"
+exit 23
+STAND_IN
+    chmod +x "$scratch/cp/cp"
+    mkdir -p -- "$scratch/$failure-copy/build"
+    if (PATH=$scratch/cp:$PATH; copy_staged_tree "$staged" "$scratch/$failure-copy/build/date-src") 2> /dev/null; then
+        fails "a copy that fails with $failure copied was reported as done"
+    fi
+    ok "a copy that fails with $failure copied is the helper's failure"
+done
 
 for flavour in system bsd; do
     destination=$scratch/$flavour-copy/build/_deps/date-src

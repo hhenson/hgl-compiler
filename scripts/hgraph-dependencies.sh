@@ -16,6 +16,7 @@ DATE_VERSION=3.0.4
 copy_staged_tree() {
     local destination=$2
     [[ $destination == /* ]] || destination=./$destination
-    cp -a -- "$1/." "$destination/"
+    # An explicit return: a caller's `||` list switches `set -e` off in here.
+    cp -a -- "$1/." "$destination/" || return
     chmod -R -- u+w "$destination"
 }
