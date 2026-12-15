@@ -403,6 +403,18 @@ analyser: planned
 
 - Structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
 
+transpiler: partial
+
+- For graph assignments to fields and tuple positions, lowering saves each
+  parent once and writes back innermost first (GEN-21e.2–3, Core IDX-7).
+  Plain assignment reads the parents after the right operand. Compound
+  assignment reuses the parents saved while reading the left operand,
+  even if the right operand rebinds the root (EXPR-18).
+- The emitted C++ still needs explicit evaluation order (#1656). Writes
+  through list and dictionary indices or atomic fields, live indices into
+  growing lists and compile-time bounds checks for fixed lists (#1275)
+  remain open.
+
 ## GEN-22
 
 analyser: done

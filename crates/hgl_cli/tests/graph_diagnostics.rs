@@ -282,3 +282,35 @@ fn a_refused_native_call_stops_the_nullable_view() {
     check_input("39:28", &["this call of connections"]);
     check_input("39:9", &["a temporal value of `list<i64>?`"]);
 }
+
+/// GEN-21e.2, Core IDX-7, EXPR-7: an atomic intermediate parent stops
+/// writeback before the live index is needed. A structural one reaches it.
+#[test]
+fn a_plain_replacement_checks_its_parents_before_the_selected_root() {
+    let out = scratch("graph_replacements").join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.graph_replacements.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    let write = "an assignment to this part of a connection";
+    let mut messages = errors.split("error[build/target.unsupported]").skip(1);
+    for (place, reason) in [
+        ("graph_replacements.hgl:10:5", write),
+        ("graph_replacements.hgl:17:5", write),
+        (
+            "graph_replacements.hgl:17:9",
+            "a child of a connection at a connection",
+        ),
+    ] {
+        let message = messages.next().expect(&errors);
+        assert!(
+            message.contains(place) && message.contains(reason),
+            "{errors}"
+        );
+    }
+    assert!(messages.next().is_none(), "{errors}");
+}

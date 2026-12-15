@@ -141,7 +141,14 @@ impl Printer<'_> {
                     Ok(place) => place,
                     Err(error) => return emitter.unwritten_wire(error),
                 };
-                if !emitter.structural_parent(ty) {
+                // GEN-21e.2: an unsupported parent stops the replacement
+                // before we need the selected root or its index (EXPR-7).
+                if !emitter.structural_parent(ty)
+                    || place
+                        .path
+                        .iter()
+                        .any(|(_, parent)| !emitter.structural_parent(parent))
+                {
                     return emitter.missing_reason(at, &WIRE_PLACE);
                 }
                 let root = self
@@ -153,11 +160,7 @@ impl Printer<'_> {
                     .rebuild(
                         root,
                         part,
-                        |parent, index, ty| {
-                            emitter
-                                .structural_parent(ty)
-                                .then(|| format!("::{ns}::field_port<{index}>({parent})"))
-                        },
+                        |parent, index, _| Some(format!("::{ns}::field_port<{index}>({parent})")),
                         replace,
                     )
                     .unwrap_or_else(|| emitter.missing_reason(at, &WIRE_PLACE))

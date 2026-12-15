@@ -1,0 +1,19 @@
+module demo.graph_replacements
+
+struct Level { rank: i64 }
+struct AtomicRow { best: atomic<Level> }
+struct Row { best: Level }
+
+# GEN-21e.2, IDX-7. An atomic parent prevents the nested write.
+fn through_atomic(xs: list<AtomicRow>, by: i64) -> list<AtomicRow> {
+    var now = xs
+    now[by].best.rank = by
+    return now
+}
+
+# EXPR-7. A structural parent also reaches the live index.
+fn through_struct(xs: list<Row>, by: i64) -> list<Row> {
+    var now = xs
+    now[by].best.rank = by
+    return now
+}
