@@ -906,6 +906,15 @@ struct Typer<'a> {
     /// Log of `type(...)` cache insertions in `constants`, with their previous
     /// value, so speculative rollbacks (`take_back`) restore the cache cleanly.
     type_query_locations: Vec<(Location, Option<crate::constant::QueryType>)>,
+    /// OPS-2, FN-17: a journal of the checked bodies of direct anonymous
+    /// calls, by where each is called, one for each typed reading made
+    /// while part checks waited ([`Modes::defer_parts`]); `None` drops
+    /// those before it for that call. The call keeps no body of its own,
+    /// so a lambda kept against a reflected template finds its body's
+    /// callbacks here ([`Typer::check_selected_callback`]). Only added
+    /// to, so a reading taken back, as an overload's trial (GEN-5), is
+    /// cut from it ([`Typer::take_back`]).
+    deferred_bodies: Vec<(Location, Option<Vec<hir::Stmt>>)>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -1026,6 +1035,7 @@ impl<'a> Typer<'a> {
             results: Results::new(selecting, diagnostics),
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
+            deferred_bodies: Vec::new(),
             rereads,
             expressing: 0,
             construct: declaration.at,
@@ -1178,6 +1188,7 @@ impl<'a> Typer<'a> {
             patterns: self.env.program.pattern_mark(),
             flow: self.flow.clone(),
             type_queries: self.type_query_locations.len(),
+            deferred_bodies: self.deferred_bodies.len(),
             immediate_calls: self
                 .anonymous_flow
                 .as_ref()
@@ -1203,6 +1214,7 @@ impl<'a> Typer<'a> {
         self.env.program.restore_patterns(mark.patterns);
         let clean = self.results.take_back(&mark.results);
         self.restore_type_queries(mark.type_queries);
+        self.deferred_bodies.truncate(mark.deferred_bodies);
         self.restore_read(&mut mark, keep_flow);
         #[cfg(debug_assertions)]
         mark.rollback.check(self, keep_flow);
@@ -1357,6 +1369,8 @@ struct Mark {
     flow: Flow,
     /// How many `type(...)` cache insertions have been logged.
     type_queries: usize,
+    /// How long the journal of deferred direct-call bodies was.
+    deferred_bodies: usize,
     /// Number of direct-call bodies kept by the enclosing immediate read.
     immediate_calls: usize,
     /// Selection observations that a tentative read can change.

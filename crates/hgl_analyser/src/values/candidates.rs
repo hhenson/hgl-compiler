@@ -1926,6 +1926,10 @@ impl<'a> Typer<'a> {
                     .iter()
                     .find(|(index, _)| *index == position)
                 {
+                    // GEN-5, OPS-2: the callback was read on trial, to
+                    // rank, with no part check; the selected one's is
+                    // checked here, where it is kept.
+                    self.check_selected_callback(value);
                     value.clone()
                 } else if given.by_function
                     && let Type::Function(template) = ty
@@ -2765,22 +2769,19 @@ impl<'a> Typer<'a> {
                 }
                 // The trial records its single chosen reading through the shared inputs.
                 let inferred = std::cell::Cell::default();
-                let value = self.operator_function_argument(
-                    source,
-                    &template,
-                    &CallbackInputs {
-                        supplied: Some(&supplied),
-                        excluded: &excluded,
-                        evidence: Some(&evidence),
-                        inferred: Some(&inferred),
-                        result_shapes: &result_shapes,
-                        law_inputs: &law_inputs,
-                    },
-                );
+                let inputs = CallbackInputs {
+                    supplied: Some(&supplied),
+                    excluded: &excluded,
+                    evidence: Some(&evidence),
+                    inferred: Some(&inferred),
+                    result_shapes: &result_shapes,
+                    law_inputs: &law_inputs,
+                };
+                let value = self.ranking_callback(source, &template, &inputs);
                 checking[position].dependent_callback.as_mut()?.inferred = inferred.into_inner();
                 value
             } else {
-                self.operator_function_argument(source, &template, &CallbackInputs::default())
+                self.ranking_callback(source, &template, &CallbackInputs::default())
             };
             let mut errors = self.results.diagnostics.as_slice()[reported..].to_vec();
             if !self.take_back(mark, false) {

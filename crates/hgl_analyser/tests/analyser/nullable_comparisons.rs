@@ -604,3 +604,1580 @@ fn a_whole_pair_with_options_is_selected_by_its_symbol() {
         }
     }
 }
+
+/// OPS-2, GEN-5, GEN-16: a function given as a callback is specialized
+/// where its types are known, and a structural `==` it reaches there has
+/// an equality for each part, as at a direct call. `same`, whose
+/// requirement the structural `==` of `tuple<Grade, i64>` answers, and
+/// the bare `eq_` and `!=`'s `ne_`, which select it or are answered by
+/// it, are rejected at the reference, whether the receiver's function
+/// type is written or generic: the crossed `Grade` has no one candidate
+/// (#1773).
+#[test]
+fn a_callback_reaching_a_part_with_no_equality_is_rejected() {
+    let checked = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n",
+        "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n",
+        "const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, a: tuple<Grade, i64>) -> bool => f(a, a)\n",
+        "const fn outer<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n",
+        "const fn by_same(x: tuple<Grade, i64>) -> bool => apply(same, x)\n",
+        "const fn by_eq(x: tuple<Grade, i64>) -> bool => apply(eq_, x)\n",
+        "const fn by_ne(x: tuple<Grade, i64>) -> bool => apply(ne_, x)\n",
+        "const fn generic_same(x: tuple<Grade, i64>) -> bool => outer(same, x)\n",
+        "const fn generic_eq(x: tuple<Grade, i64>) -> bool => outer(eq_, x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:10:57 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:11:55 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:12:55 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:13:62 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:14:60 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-2, GEN-16: the same callbacks are accepted where each part has
+/// one equality: core's alone, or `Grade`'s declared `eq_`, which a
+/// declared `Box` equality's requirement reaches as well (#1773).
+#[test]
+fn a_callback_reaching_parts_with_one_equality_is_accepted() {
+    let tail = concat!(
+        "struct Box<T> {\n",
+        "    value: T\n",
+        "}\n",
+        "impl const fn eq_<T>(lhs: Box<T>, rhs: Box<T>) -> bool requires eq_(T, T) -> bool => lhs.value == rhs.value\n",
+        "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n",
+        "const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, a: tuple<Grade, i64>) -> bool => f(a, a)\n",
+        "const fn outer<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n",
+        "const fn by_same(x: tuple<Grade, i64>) -> bool => apply(same, x)\n",
+        "const fn by_eq(x: tuple<Grade, i64>) -> bool => apply(eq_, x)\n",
+        "const fn by_ne(x: tuple<Grade, i64>) -> bool => apply(ne_, x)\n",
+        "const fn generic_same(x: tuple<Grade, i64>) -> bool => outer(same, x)\n",
+        "const fn boxed(x: Box<tuple<Grade, i64>>) -> bool => outer(eq_, x)\n",
+    );
+    let grade = "struct Grade {\n    rank: i64\n}\n";
+    let declared = "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n";
+    for source in [format!("{grade}{tail}"), format!("{grade}{declared}{tail}")] {
+        let checked = module(&source);
+        assert_eq!(checked.summary(), NONE, "{source}\n{}", checked.report);
+    }
+}
+
+/// The `Grade` of the callback tests, with crossed `eq_` candidates
+/// where `crossed` and its own `eq_` by rank otherwise, and `same`.
+fn callback_grade(crossed: bool) -> &'static str {
+    if crossed {
+        concat!(
+            "struct Grade {\n",
+            "    rank: i64\n",
+            "}\n",
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+            "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n",
+            "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n",
+        )
+    } else {
+        concat!(
+            "struct Grade {\n",
+            "    rank: i64\n",
+            "}\n",
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n",
+            "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n",
+        )
+    }
+}
+
+/// GEN-5, OPS-2: candidates rank on their callbacks' types; a part the
+/// callback's structural `==` cannot compare does not drop a candidate.
+/// `pick`'s exact `i64` candidate, whose callback compares two
+/// `tuple<Grade, Grade>`, is selected over the `i64?` one, and with the
+/// crossed `Grade` the part is reported at its callback, for `same`,
+/// `eq_` and `ne_` alike (#1773, Sol r1).
+#[test]
+fn a_callback_part_does_not_rank_the_enclosing_candidates() {
+    let pick = concat!(
+        "operator pick<X, Y>(f: const fn(X, X) -> bool, x: Y) -> i64\n",
+        "impl const fn pick(f: const fn(tuple<Grade, Grade>, tuple<Grade, Grade>) -> bool, x: i64) -> i64 => 1\n",
+        "impl const fn pick(f: const fn(i64, i64) -> bool, x: i64?) -> i64 => 2\n",
+        "const fn by_eq(x: i64) -> i64 => pick(eq_, x)\n",
+        "const fn by_same(x: i64) -> i64 => pick(same, x)\n",
+        "const fn by_ne(x: i64) -> i64 => pick(ne_, x)\n",
+    );
+    let crossed = module(&format!("{}{pick}", callback_grade(true)));
+    assert_eq!(
+        crossed.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:11:39 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:12:41 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:13:39 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        crossed.report
+    );
+    let declared = module(&format!("{}{pick}", callback_grade(false)));
+    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+    for function in ["by_eq", "by_same", "by_ne"] {
+        assert_eq!(
+            common::selected(&declared, function),
+            ["pick(const fn(tuple<Grade, Grade>, tuple<Grade, Grade>) -> bool, i64)"],
+            "{function}"
+        );
+    }
+}
+
+/// GEN-10, GEN-16: a callback with a type pack still answers its
+/// requirement over a scalar generic, `eq_(U, U)`, and that structural
+/// `==`'s parts are checked; with one `Grade` equality it is accepted
+/// (#1773, Sol r1). A requirement over the pack's members is #1779.
+#[test]
+fn a_callback_with_a_type_pack_checks_its_scalar_requirement() {
+    let splat = concat!(
+        "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool => a == b\n",
+        "const fn apply(f: const fn(tuple<Grade, Grade>, tuple<Grade, Grade>, tuple<i64, i64>) -> bool, a: tuple<Grade, Grade>) -> bool => f(a, a, (1, 2))\n",
+        "const fn use_it(x: tuple<Grade, Grade>) -> bool => apply(splat, x)\n",
+    );
+    let crossed = module(&format!("{}{splat}", callback_grade(true)));
+    assert_eq!(
+        crossed.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:10:58 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        crossed.report
+    );
+    let declared = module(&format!("{}{splat}", callback_grade(false)));
+    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+}
+
+/// FN-17, GEN-3, FN-4: a callback whose type does not fit the template,
+/// a temporal one where a `const fn` is expected, or one whose
+/// `requires` does not hold, is reported for that alone: its parts are
+/// not checked beside it (#1773, Sol r1).
+#[test]
+fn a_rejected_callback_reports_no_part_beside_its_rejection() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const fn bad<U>(a: U, b: U) -> i64 requires eq_(U, U) -> bool => 1\n",
+            "const fn bounded<U>(a: U, b: U) -> bool requires U == i64 && eq_(U, U) -> bool => true\n",
+            "fn temporal<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => true\n",
+            "const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, a: tuple<Grade, i64>) -> bool => f(a, a)\n",
+            "const fn t1(x: tuple<Grade, i64>) -> bool => apply(bad, x)\n",
+            "const fn t2(x: tuple<Grade, i64>) -> bool => apply(bounded, x)\n",
+            "const fn t3(x: tuple<Grade, i64>) -> bool => apply(temporal, x)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:12:52 type/type.mismatch FN-17",
+            "m.hgl:13:52 constraint/requires.unmet GEN-3",
+            "m.hgl:14:52 type/type.mismatch FN-17",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-2, GEN-16: a part reached by two requirements, `eq_(U, U)` and a
+/// `judge(U, U)` whose candidate requires it again, is reported once at
+/// the callback, and once at a direct call (#1773, Sol r1).
+#[test]
+fn a_part_reached_by_two_requirements_is_reported_once() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "operator judge<T>(a: T, b: T) -> bool\n",
+            "impl const fn judge<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
+            "const fn both<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool && judge(U, U) -> bool => a == b\n",
+            "const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, a: tuple<Grade, i64>) -> bool => f(a, a)\n",
+            "const fn callback(x: tuple<Grade, i64>) -> bool => apply(both, x)\n",
+            "const fn direct(x: tuple<Grade, i64>) -> bool => both(x, x)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:12:58 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:13:50 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-17, GEN-5, OPS-2: a callback a candidate's reflected template
+/// infers on trial is kept for the selected candidate, and its parts are
+/// checked there: `same` and `eq_` given to `reflect` over two
+/// `tuple<Grade, i64>` report the crossed `Grade`; with one `Grade`
+/// equality they are accepted (#1773, Sol r2).
+#[test]
+fn a_kept_reflected_callback_is_checked_once_selected() {
+    let reflect = concat!(
+        "operator reflect<...Ps, ...As>(f: const fn(...{Ps}) -> bool, args: ...{As for f}) -> bool\n",
+        "impl const fn reflect<...Ps, ...As>(f: const fn(...{Ps}) -> bool, args: ...{As for f}) -> bool\n",
+        "    requires each k in arg_keys(As) { As[k] in {Ps[k]} } => true\n",
+        "const fn by_same(x: tuple<Grade, i64>) -> bool => reflect(same, x, x)\n",
+        "const fn by_eq(x: tuple<Grade, i64>) -> bool => reflect(eq_, x, x)\n",
+    );
+    let crossed = module(&format!("{}{reflect}", callback_grade(true)));
+    assert_eq!(
+        crossed.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:11:59 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:12:57 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        crossed.report
+    );
+    let declared = module(&format!("{}{reflect}", callback_grade(false)));
+    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+}
+
+/// OPS-2, GEN-16: two requirements that compare two types holding the
+/// same crossed `Grade`, `eq_(A, A)` with `tuple<Grade, i64>` and
+/// `eq_(B, B)` with `tuple<Grade, Grade>`, report it once at a callback
+/// and once at a direct call (#1773, Sol r2).
+#[test]
+fn a_part_two_compared_types_hold_is_reported_once() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const fn both<A, B>(a: A, b: B) -> bool requires eq_(A, A) -> bool && eq_(B, B) -> bool => true\n",
+            "const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, Grade>) -> bool, a: tuple<Grade, i64>, b: tuple<Grade, Grade>) -> bool => f(a, b)\n",
+            "const fn callback(a: tuple<Grade, i64>, b: tuple<Grade, Grade>) -> bool => apply(both, a, b)\n",
+            "const fn direct(a: tuple<Grade, i64>, b: tuple<Grade, Grade>) -> bool => both(a, b)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:10:82 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:11:74 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3, FN-17, OPS-2: a callback whose template leaves its result
+/// open, `R`, has its `requires` tested before its parts, kept by a
+/// reflected receiver's candidate or read by a plain function: `bounded`
+/// reports `requires.unmet` alone, as with a written `bool` result, and
+/// `same`, whose `requires` holds, its crossed `Grade` (#1773, Astra).
+#[test]
+fn an_open_result_callback_tests_its_requires_before_its_parts() {
+    let receivers = concat!(
+        "const fn bounded<U>(a: U, b: U) -> bool requires U == i64 && eq_(U, U) -> bool => true\n",
+        "operator reflect<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> bool\n",
+        "impl const fn reflect<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> bool\n",
+        "    requires each k in arg_keys(As) { As[k] in {Ps[k]} } => true\n",
+        "const fn plain<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> bool => true\n",
+    );
+    let checked = module(&format!(
+        "{}{receivers}{}",
+        callback_grade(true),
+        concat!(
+            "const fn kept(x: tuple<Grade, i64>) -> bool => reflect(bounded, x, x)\n",
+            "const fn read(x: tuple<Grade, i64>) -> bool => plain(bounded, x, x)\n",
+            "const fn kept_same(x: tuple<Grade, i64>) -> bool => reflect(same, x, x)\n",
+            "const fn read_same(x: tuple<Grade, i64>) -> bool => plain(same, x, x)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:13:56 constraint/requires.unmet GEN-3",
+            "m.hgl:14:54 constraint/requires.unmet GEN-3",
+            "m.hgl:15:61 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:16:59 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+    let declared = module(&format!(
+        "{}{receivers}{}",
+        callback_grade(false),
+        concat!(
+            "const fn kept_same(x: tuple<Grade, i64>) -> bool => reflect(same, x, x)\n",
+            "const fn read_same(x: tuple<Grade, i64>) -> bool => plain(same, x, x)\n",
+        ),
+    ));
+    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+}
+
+/// GEN-17, OPS-2: a callback read against a reflected template waits
+/// for the call's shared pack before its parts are checked: given
+/// `(1, 2)`, `same<tuple<Grade, i64>>` reports the pack's
+/// `type.mismatch` alone; given two `tuple<Grade, i64>`, its crossed
+/// `Grade` once (#1773, Astra).
+#[test]
+fn a_reflected_callback_waits_for_the_shared_pack() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn mismatched() -> bool => sample((1, 2), same<tuple<Grade, i64>>)\n",
+            "const fn matching(x: tuple<Grade, i64>) -> bool => sample((x, x), same<tuple<Grade, i64>>)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:9:49 type/type.mismatch GEN-17",
+            "m.hgl:10:67 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-17, OPS-2: a sibling callback the shared pack rejects leaves the
+/// one that fits to its part check: in `paired`, `scalar` reports the
+/// pack's `type.mismatch` and `same` its crossed `Grade`; in `alone`,
+/// `same` reports the mismatch alone and `scalar` fits (#1773, Sol).
+#[test]
+fn a_rejected_sibling_callback_leaves_the_fitting_one_checked() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const fn scalar(a: i64, b: i64) -> bool => true\n",
+            "const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn paired(x: tuple<Grade, i64>) -> bool => sample((x, x), same<tuple<Grade, i64>>, scalar)\n",
+            "const fn alone() -> bool => sample((1, 2), same<tuple<Grade, i64>>, scalar)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:10:65 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:10:90 type/type.mismatch GEN-17",
+            "m.hgl:11:44 type/type.mismatch GEN-17",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10, GEN-17, OPS-2: a callback its reflected pack's count rejects
+/// reports `pack.cardinality` alone, wherever that is placed: too few
+/// inputs, at the call's closing parenthesis, for a bound on the
+/// callback's pack or on `Ps` itself; too many, at the callback. A
+/// sibling that fits still reports its crossed `Grade` once (#1773, Sol).
+#[test]
+fn a_callback_its_pack_count_rejects_reports_that_alone() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const fn sibling<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}{3}) -> bool, g: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn few<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}{3}) -> bool) -> bool => true\n",
+            "const fn bound<...Ps{3}>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn many<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}{1}) -> bool) -> bool => true\n",
+            "const fn a(x: tuple<Grade, i64>) -> bool => sibling((x, x), same<tuple<Grade, i64>>, same<tuple<Grade, i64>>)\n",
+            "const fn b(x: tuple<Grade, i64>) -> bool => few((x, x), same<tuple<Grade, i64>>)\n",
+            "const fn c(x: tuple<Grade, i64>) -> bool => bound((x, x), same<tuple<Grade, i64>>)\n",
+            "const fn d(x: tuple<Grade, i64>) -> bool => many((x, x), same<tuple<Grade, i64>>)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:12:86 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:12:109 type/pack.cardinality GEN-10",
+            "m.hgl:13:80 type/pack.cardinality GEN-10",
+            "m.hgl:14:82 type/pack.cardinality GEN-10",
+            "m.hgl:15:58 type/pack.cardinality GEN-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10, FN-8, FN-17, OPS-2: a callback read against a public
+/// reflected template is part checked once the reflected pack holds: a
+/// bound of `{3}` or `{1}` on two inputs reports `pack.cardinality` alone
+/// for `same`, `eq_` and `ne_`; an explicit `same<tuple<Grade, i64>>`
+/// given one or three inputs reports `argument.missing` or
+/// `argument.unexpected` alone, with or without the candidate's
+/// `requires each`; given two, its crossed `Grade` once (#1773, Astra).
+#[test]
+fn a_public_reflected_callback_reports_its_pack_before_its_parts() {
+    let operator = |bound: &str, requires: &str| {
+        format!(
+            "operator reflect<...Ps, ...As>(f: const fn(...{{Ps}}{bound}) -> bool, args: ...{{As for f}}) -> bool\n\
+             impl const fn reflect<...Ps, ...As>(f: const fn(...{{Ps}}{bound}) -> bool, args: ...{{As for f}}) -> bool{requires} => true\n"
+        )
+    };
+    let calls = concat!(
+        "const fn by_same(x: tuple<Grade, i64>) -> bool => reflect(same, x, x)\n",
+        "const fn by_eq(x: tuple<Grade, i64>) -> bool => reflect(eq_, x, x)\n",
+        "const fn by_ne(x: tuple<Grade, i64>) -> bool => reflect(ne_, x, x)\n",
+    );
+    for (bound, places) in [
+        ("{3}", ["m.hgl:10:69", "m.hgl:11:66", "m.hgl:12:66"]),
+        ("{1}", ["m.hgl:10:69", "m.hgl:11:66", "m.hgl:12:66"]),
+    ] {
+        let checked = module(&format!(
+            "{}{}{calls}",
+            callback_grade(true),
+            operator(bound, "")
+        ));
+        let mut expected = vec![
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6".to_string(),
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6".to_string(),
+        ];
+        expected.extend(
+            places
+                .iter()
+                .map(|place| format!("{place} type/pack.cardinality GEN-10")),
+        );
+        assert_eq!(checked.summary(), expected, "{bound}\n{}", checked.report);
+    }
+    let explicit = concat!(
+        "const fn one(x: tuple<Grade, i64>) -> bool => reflect(same<tuple<Grade, i64>>, x)\n",
+        "const fn three(x: tuple<Grade, i64>) -> bool => reflect(same<tuple<Grade, i64>>, x, x, x)\n",
+        "const fn two(x: tuple<Grade, i64>) -> bool => reflect(same<tuple<Grade, i64>>, x, x)\n",
+    );
+    let checked = module(&format!(
+        "{}{}{explicit}",
+        callback_grade(true),
+        operator("", "")
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:10:47 type/argument.missing FN-8",
+            "m.hgl:11:88 type/argument.unexpected FN-8",
+            "m.hgl:12:55 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+    let required = module(&format!(
+        "{}{}{}",
+        callback_grade(true),
+        operator(
+            "",
+            "\n    requires each k in arg_keys(As) { As[k] in {Ps[k]} }"
+        ),
+        "const fn one(x: tuple<Grade, i64>) -> bool => reflect(same<tuple<Grade, i64>>, x)\n",
+    ));
+    assert_eq!(
+        required.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:11:47 type/argument.missing FN-8",
+        ],
+        "{}",
+        required.report
+    );
+}
+
+/// GEN-5, GEN-10, OPS-2: beside a sibling callback, each reflected
+/// callback keeps its own verdict (#1773, Sol 10046). Where the
+/// reflection waits for the candidate, a `same` that the `{3}` or `{1}`
+/// bound rejects reports `pack.cardinality` alone, and with no bound its
+/// crossed `Grade` once. Where the reflection runs at once, a fitting
+/// `same` reports its `Grade` once beside the `scalar` its `{3}` bound
+/// rejects, in either order; rejected both, the first pack fault alone.
+/// A callback whose call no candidate takes reports that alone; one
+/// taken reports its `Grade` once. Beside the `scalar` its bound
+/// rejects, a `same` whose pack a typed `tuple<i64, i64>` input does not
+/// share is rejected too, leaving `pack.cardinality` alone, and one a
+/// `tuple<Grade, i64>` shares reports its `Grade` once, in either order
+/// (GEN-17, Sol 10054). The input is fitted in context: the tuple
+/// literal `((x, 1), (x, 2))` shares a `tuple<Grade, f64>` pack, so its
+/// `Grade` is reported, where a pretyped `i64` tuple does not; and an
+/// input of `Ps[key]` holds its callback to the pack it names (EXPR-5,
+/// Sol 10059).
+#[test]
+fn a_reflected_sibling_callback_keeps_its_own_verdict() {
+    let deferred = |bound: &str| {
+        format!(
+            "operator reflect<...Ps, ...Qs, ...As>(f: const fn(...{{Ps}}) -> bool, g: const fn(...{{Qs}}{bound}) -> bool, args: ...{{As for f}}) -> bool\n\
+             impl const fn reflect<...Ps, ...Qs, ...As>(f: const fn(...{{Ps}}) -> bool, g: const fn(...{{Qs}}{bound}) -> bool, args: ...{{As for f}}) -> bool\n    \
+             requires each k in arg_keys(As) {{ As[k] in {{Ps[k]}} }} => true\n\
+             const fn probe() -> bool => reflect(eq_, same<tuple<Grade, i64>>, 1, 2)\n"
+        )
+    };
+    let immediate = |(first, second): (&str, &str), call: &str| {
+        format!(
+            "const fn scalar(a: i64, b: i64) -> bool => true\n\
+             operator sample<...Ps, ...Qs>(f: const fn(...{{Ps}}{first}) -> bool, g: const fn(...{{Qs}}{second}) -> bool) -> bool\n\
+             impl const fn sample<...Ps, ...Qs>(f: const fn(...{{Ps}}{first}) -> bool, g: const fn(...{{Qs}}{second}) -> bool) -> bool => true\n\
+             const fn probe() -> bool => sample({call})\n"
+        )
+    };
+    let shared = |first: bool, given: &str| {
+        let (parameters, call) = if first {
+            (
+                "given: tuple<Ps>, f: const fn(...{Ps}) -> bool, g: const fn(...{Qs}{3}) -> bool",
+                format!("{given}, same<tuple<Grade, i64>>, scalar"),
+            )
+        } else {
+            (
+                "g: const fn(...{Qs}{3}) -> bool, given: tuple<Ps>, f: const fn(...{Ps}) -> bool",
+                format!("scalar, {given}, same<tuple<Grade, i64>>"),
+            )
+        };
+        format!(
+            "const fn scalar(a: i64, b: i64) -> bool => true\n\
+             operator sample<...Ps, ...Qs>({parameters}) -> bool\n\
+             impl const fn sample<...Ps, ...Qs>({parameters}) -> bool => true\n\
+             const fn probe(x: tuple<Grade, i64>) -> bool => sample({call})\n"
+        )
+    };
+    // The callback `f`, the `given` input of type `input`, and `g`, in
+    // that order or with `g` first; `f` is `same<tuple<Grade, element>>`.
+    let fitted = |first: bool, (input, bound): (&str, &str), probe: (&str, &str, &str)| {
+        let (inputs, element, given) = probe;
+        let (parameters, call) = if first {
+            (
+                format!(
+                    "f: const fn(...{{Ps}}) -> bool, given: {input}, g: const fn(...{{Qs}}{bound}) -> bool"
+                ),
+                format!("same<tuple<Grade, {element}>>, {given}, scalar"),
+            )
+        } else {
+            (
+                format!(
+                    "g: const fn(...{{Qs}}{bound}) -> bool, given: {input}, f: const fn(...{{Ps}}) -> bool"
+                ),
+                format!("scalar, {given}, same<tuple<Grade, {element}>>"),
+            )
+        };
+        let key = if input.contains("[key]") {
+            "const key: str = \"a\"\n"
+        } else {
+            ""
+        };
+        format!(
+            "const fn scalar(a: i64, b: i64) -> bool => true\n{key}\
+             operator sample<...Ps, ...Qs>({parameters}) -> bool\n\
+             impl const fn sample<...Ps, ...Qs>({parameters}) -> bool => true\n\
+             const fn probe({inputs}) -> bool => sample({call})\n"
+        )
+    };
+    let literal = ("x: Grade", "f64", "((x, 1), (x, 2))");
+    let pretyped = ("y: tuple<tuple<Grade, i64>, tuple<Grade, i64>>", "f64", "y");
+    let scalar_member = ("x: i64", "i64", "x");
+    let grade_member = ("x: tuple<Grade, i64>", "i64", "x");
+    let mut cases = Vec::new();
+    for (first, same) in [(true, "44"), (false, "70")] {
+        let grade = format!("m.hgl:11:{same} operator/operator.no_candidate OPS-2, GEN-5");
+        cases.extend([
+            (
+                fitted(first, ("tuple<Ps>", "{3}"), literal),
+                vec![
+                    grade.clone(),
+                    "m.hgl:11:93 type/pack.cardinality GEN-10".into(),
+                ],
+            ),
+            (fitted(first, ("tuple<Ps>", ""), literal), vec![grade]),
+            (
+                fitted(first, ("tuple<Ps>", "{3}"), pretyped),
+                vec!["m.hgl:11:116 type/pack.cardinality GEN-10".into()],
+            ),
+            (
+                fitted(first, ("tuple<Ps>", ""), pretyped),
+                vec!["m.hgl:11:75 operator/operator.no_candidate GEN-5".into()],
+            ),
+            (
+                fitted(first, ("Ps[key]", "{3}"), scalar_member),
+                vec!["m.hgl:12:76 type/pack.cardinality GEN-10".into()],
+            ),
+            (
+                fitted(first, ("Ps[key]", ""), scalar_member),
+                vec!["m.hgl:12:35 operator/operator.no_candidate GEN-5".into()],
+            ),
+        ]);
+    }
+    for (first, same) in [(true, "56"), (false, "67")] {
+        cases.push((
+            fitted(first, ("Ps[key]", "{3}"), grade_member),
+            vec![
+                format!("m.hgl:12:{same} operator/operator.no_candidate OPS-2, GEN-5"),
+                "m.hgl:12:90 type/pack.cardinality GEN-10".into(),
+            ],
+        ));
+    }
+    for (body, expected) in cases {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(summary, expected, "{body}\n{}", checked.report);
+    }
+    let selected = concat!(
+        "operator sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool\n",
+        "impl const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+        "const fn bad() -> bool => sample((1, 2), same<tuple<Grade, i64>>)\n",
+        "const fn good(x: tuple<Grade, i64>) -> bool => sample((x, x), same<tuple<Grade, i64>>)\n",
+    );
+    for (body, expected) in [
+        (
+            deferred("{3}"),
+            vec!["m.hgl:11:71 type/pack.cardinality GEN-10"],
+        ),
+        (
+            deferred("{1}"),
+            vec!["m.hgl:11:71 type/pack.cardinality GEN-10"],
+        ),
+        (
+            deferred(""),
+            vec!["m.hgl:11:42 operator/operator.no_candidate OPS-2, GEN-5"],
+        ),
+        (
+            immediate(("", "{3}"), "same<tuple<Grade, i64>>, scalar"),
+            vec![
+                "m.hgl:11:36 operator/operator.no_candidate OPS-2, GEN-5",
+                "m.hgl:11:67 type/pack.cardinality GEN-10",
+            ],
+        ),
+        (
+            immediate(("{3}", ""), "scalar, same<tuple<Grade, i64>>"),
+            vec![
+                "m.hgl:11:44 operator/operator.no_candidate OPS-2, GEN-5",
+                "m.hgl:11:67 type/pack.cardinality GEN-10",
+            ],
+        ),
+        (
+            immediate(("{1}", "{3}"), "same<tuple<Grade, i64>>, scalar"),
+            vec!["m.hgl:11:67 type/pack.cardinality GEN-10"],
+        ),
+        (
+            shared(true, "(1, 2)"),
+            vec!["m.hgl:11:95 type/pack.cardinality GEN-10"],
+        ),
+        (
+            shared(false, "(1, 2)"),
+            vec!["m.hgl:11:95 type/pack.cardinality GEN-10"],
+        ),
+        (
+            shared(true, "(x, x)"),
+            vec![
+                "m.hgl:11:64 operator/operator.no_candidate OPS-2, GEN-5",
+                "m.hgl:11:95 type/pack.cardinality GEN-10",
+            ],
+        ),
+        (
+            shared(false, "(x, x)"),
+            vec![
+                "m.hgl:11:72 operator/operator.no_candidate OPS-2, GEN-5",
+                "m.hgl:11:95 type/pack.cardinality GEN-10",
+            ],
+        ),
+        (
+            selected.to_string(),
+            vec![
+                "m.hgl:10:27 operator/operator.no_candidate GEN-5",
+                "m.hgl:11:63 operator/operator.no_candidate OPS-2, GEN-5",
+            ],
+        ),
+    ] {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(summary, expected, "{body}\n{}", checked.report);
+    }
+}
+
+/// GEN-10, GEN-17, OPS-2: in recovery from a sibling's pack fault, a
+/// fitting callback is held to the members and entries of the pack it
+/// reflects (#1773, Astra 10065). A `Ps[key]` naming no member, written
+/// alone, in a tuple, or given by name, leaves the sibling's
+/// `pack.cardinality` alone, and with no bound `pack.name` alone; a member
+/// that is there keeps one `Grade`. Each entry of `values: ...Ps` is fitted
+/// to its own type: `x, y` or `y, x` leaves `pack.cardinality` alone,
+/// `x, x` keeps one `Grade`. Both callback orders, bounds `{1}` and `{3}`.
+#[test]
+fn a_recovered_sibling_is_held_to_its_pack_members_and_entries() {
+    let parameters = |first: bool, middle: &str, bound: &str| {
+        let (f, g) = (
+            "f: const fn(...{Ps}) -> bool".to_string(),
+            format!("g: const fn(...{{Qs}}{bound}) -> bool"),
+        );
+        if first {
+            format!("{f}, {middle}, {g}")
+        } else {
+            format!("{g}, {middle}, {f}")
+        }
+    };
+    let program = |key: &str, parameters: &str, probe: &str| {
+        let key = if key.is_empty() {
+            String::new()
+        } else {
+            format!("const key: str = \"{key}\"\n")
+        };
+        format!(
+            "const fn scalar(a: i64, b: i64) -> bool => true\n{key}\
+             operator sample<...Ps, ...Qs>({parameters}) -> bool\n\
+             impl const fn sample<...Ps, ...Qs>({parameters}) -> bool => true\n\
+             const fn probe({probe}) -> bool => sample({{call}})\n"
+        )
+    };
+    let same = "same<tuple<Grade, i64>>";
+    let grade = |at: &str| format!("{at} operator/operator.no_candidate OPS-2, GEN-5");
+    let count = |at: &str| format!("{at} type/pack.cardinality GEN-10");
+    let mut cases: Vec<(String, Vec<String>)> = Vec::new();
+    for first in [true, false] {
+        let positional = |given: &str| {
+            if first {
+                format!("{same}, {given}, scalar")
+            } else {
+                format!("scalar, {given}, {same}")
+            }
+        };
+        let named = |given: &str| format!("f: {same}, given: ({given}), g: scalar");
+        for bound in ["{1}", "{3}", ""] {
+            let bounded = !bound.is_empty();
+            let members = [
+                ("Ps[key]", "x: i64", positional("x"), "76", "35"),
+                (
+                    "tuple<Ps[key], i64>",
+                    "x: tuple<i64, i64>",
+                    positional("x"),
+                    "88",
+                    "47",
+                ),
+                ("Ps[key]", "x: i64", named("x"), "91", "35"),
+            ];
+            for (input, probe, call, at, name) in members {
+                let given = format!("given: {input}");
+                let body =
+                    program("z", &parameters(first, &given, bound), probe).replace("{call}", &call);
+                let expected = if bounded {
+                    vec![count(&format!("m.hgl:12:{at}"))]
+                } else {
+                    vec![format!("m.hgl:12:{name} type/pack.name GEN-17")]
+                };
+                cases.push((body, expected));
+            }
+            let body = program(
+                "a",
+                &parameters(first, "given: Ps[key]", bound),
+                "x: tuple<Grade, i64>",
+            )
+            .replace("{call}", &named("x"));
+            let mut expected = vec![grade("m.hgl:12:59")];
+            if bounded {
+                expected.push(count("m.hgl:12:105"));
+            }
+            cases.push((body, expected));
+            let entries = |values: &str| {
+                let call = if first {
+                    format!("{same}, scalar, {values}")
+                } else {
+                    format!("scalar, {same}, {values}")
+                };
+                let (f, g) = (
+                    "f: const fn(...{Ps}) -> bool".to_string(),
+                    format!("g: const fn(...{{Qs}}{bound}) -> bool"),
+                );
+                let parameters = if first {
+                    format!("{f}, {g}, values: ...Ps")
+                } else {
+                    format!("{g}, {f}, values: ...Ps")
+                };
+                program("", &parameters, "x: tuple<Grade, i64>, y: i64").replace("{call}", &call)
+            };
+            for values in ["x, y", "y, x"] {
+                let expected = if bounded {
+                    vec![count("m.hgl:11:101")]
+                } else {
+                    vec!["m.hgl:11:57 operator/operator.no_candidate GEN-5".to_string()]
+                };
+                cases.push((entries(values), expected));
+            }
+            let mut expected = vec![grade(if first { "m.hgl:11:64" } else { "m.hgl:11:72" })];
+            if bounded {
+                expected.push(count("m.hgl:11:101"));
+            }
+            cases.push((entries("x, x"), expected));
+        }
+    }
+    for (body, expected) in cases {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(summary, expected, "{body}\n{}", checked.report);
+    }
+}
+
+/// FN-8, GEN-10, GEN-17, OPS-2: recovery counts a value pack's entries
+/// even where it is given none, and a missing member fails only its own
+/// pack (#1773, Sol 10071). Beside the `scalar` its `{1}` or `{3}` bound
+/// rejects, `values: ...Ps` given no, one or three entries leaves
+/// `pack.cardinality` alone and two fitting ones keep one `Grade`. With
+/// `given: tuple<Ps[p], Rs[r]>`, an `Rs[r]` naming no member leaves the
+/// `Grade` of the callback reflecting `Ps`, as a member that is there
+/// does; with no bound it is `pack.name` alone. With both members
+/// missing, in either written order, `pack.cardinality` is alone; the
+/// known `Ps[p]` is still fitted, so `(1, 1)` leaves `pack.cardinality`
+/// alone and `(x, 1)` keeps one `Grade` (Sol 10075). Both callback orders.
+#[test]
+fn a_recovered_sibling_counts_an_empty_pack_and_its_own_member() {
+    let same = "same<tuple<Grade, i64>>";
+    let grade = |at: &str| format!("{at} operator/operator.no_candidate OPS-2, GEN-5");
+    let count = |at: &str| format!("{at} type/pack.cardinality GEN-10");
+    let mut cases: Vec<(String, Vec<String>)> = Vec::new();
+    for first in [true, false] {
+        let (f, h) = (
+            "f: const fn(...{Ps}) -> bool",
+            "h: const fn(...{Rs}) -> bool",
+        );
+        let (callbacks, at) = if first {
+            (format!("{same}, scalar"), "56")
+        } else {
+            (format!("scalar, {same}"), "64")
+        };
+        for bound in ["{1}", "{3}"] {
+            let g = format!("g: const fn(...{{Qs}}{bound}) -> bool");
+            let fg = if first {
+                format!("{f}, {g}")
+            } else {
+                format!("{g}, {f}")
+            };
+            for (values, close) in [
+                ("", "87"),
+                (", x", "90"),
+                (", x, x", "93"),
+                (", x, x, x", "96"),
+            ] {
+                let body = format!(
+                    "const fn scalar(a: i64, b: i64) -> bool => true\n\
+                     operator sample<...Ps, ...Qs>({fg}, values: ...Ps) -> bool\n\
+                     impl const fn sample<...Ps, ...Qs>({fg}, values: ...Ps) -> bool => true\n\
+                     const fn probe(x: tuple<Grade, i64>) -> bool => sample({callbacks}{values})\n"
+                );
+                let mut expected = Vec::new();
+                if values == ", x, x" {
+                    expected.push(grade(&format!("m.hgl:11:{at}")));
+                }
+                expected.push(count(&format!("m.hgl:11:{close}")));
+                cases.push((body, expected));
+            }
+        }
+        // GEN-17, Sol 10075: every member missing fails its own pack, in
+        // either written order, and the known members are still fitted.
+        let keyed = [
+            ("z", "z", "tuple<Ps[p], Rs[r]>", same, "(x, x)"),
+            ("z", "z", "tuple<Rs[r], Ps[p]>", same, "(x, x)"),
+            ("a", "z", "tuple<Ps[p], Rs[r]>", "scalar", "(1, 1)"),
+            ("a", "z", "tuple<Ps[p], Rs[r]>", "scalar", "(x, 1)"),
+            ("a", "a", "tuple<Ps[p], Rs[r]>", "scalar", "(1, 1)"),
+            ("a", "a", "tuple<Ps[p], Rs[r]>", "scalar", "(x, 1)"),
+        ];
+        for bound in ["{1}", "{3}", ""] {
+            let g = format!("g: const fn(...{{Qs}}{bound}) -> bool");
+            let fg = if first {
+                format!("{f}, {g}")
+            } else {
+                format!("{g}, {f}")
+            };
+            for (p, r, input, h_given, given) in keyed {
+                let parameters = format!("{fg}, {h}, given: {input}");
+                let body = format!(
+                    "const fn scalar(a: i64, b: i64) -> bool => true\n\
+                     const p: str = \"{p}\"\n\
+                     const r: str = \"{r}\"\n\
+                     operator sample<...Ps, ...Qs, ...Rs>({parameters}) -> bool\n\
+                     impl const fn sample<...Ps, ...Qs, ...Rs>({parameters}) -> bool => true\n\
+                     const fn probe(x: tuple<Grade, i64>) -> bool => sample({callbacks}, {h_given}, {given})\n"
+                );
+                let close = if h_given == same { "120" } else { "103" };
+                let fits = given == "(x, 1)";
+                let missing = p == "z" || r == "z";
+                let expected = match (bound.is_empty(), missing, fits) {
+                    (true, true, _) => vec!["m.hgl:13:49 type/pack.name GEN-17".to_string()],
+                    (true, false, true) => vec![grade(&format!("m.hgl:13:{at}"))],
+                    (true, false, false) => {
+                        vec!["m.hgl:13:49 operator/operator.no_candidate GEN-5".to_string()]
+                    }
+                    (false, _, true) => {
+                        vec![
+                            grade(&format!("m.hgl:13:{at}")),
+                            count(&format!("m.hgl:13:{close}")),
+                        ]
+                    }
+                    (false, _, false) => vec![count(&format!("m.hgl:13:{close}"))],
+                };
+                cases.push((body, expected));
+            }
+        }
+    }
+    for (body, expected) in cases {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(summary, expected, "{body}\n{}", checked.report);
+    }
+}
+
+/// GEN-5, FN-17, OPS-2: a callback read in a lambda's body while the
+/// enclosing candidates are ranked waits for the selected reading: the
+/// crossed `Grade` of `twice(same, a)` does not drop `chosen`'s exact
+/// candidate for the `i64?` one, and is reported once at `same` in the
+/// reading where `a` is a `tuple<Grade, i64>`. With one equality it is
+/// accepted (#1773, Sol 10080).
+#[test]
+fn a_lambda_callback_part_keeps_the_exact_candidate() {
+    let body = concat!(
+        "const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n",
+        "operator chosen<X, Y>(f: const fn(X) -> bool, x: Y) -> i64\n",
+        "impl const fn chosen(f: const fn(tuple<Grade, i64>) -> bool, x: i64) -> i64 => 1\n",
+        "impl const fn chosen(f: const fn(i64) -> bool, x: i64?) -> i64 => 2\n",
+        "const fn probe(x: i64) -> i64 => chosen(fn(a) => twice(same, a), x)\n",
+    );
+    for (crossed, expected) in [
+        (
+            true,
+            vec!["m.hgl:12:56 operator/operator.no_candidate OPS-2, GEN-5"],
+        ),
+        (false, vec![]),
+    ] {
+        let checked = module(&format!("{}{body}", callback_grade(crossed)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(summary, expected, "{}", checked.report);
+    }
+}
+
+/// FN-8, GEN-10, GEN-17, OPS-2: a callback a function's call reflects is
+/// part checked once every input has taken its place, and not where an
+/// input sharing its pack is rejected: `given: Ps[key]` naming no member
+/// reports `pack.name` alone, and a `1` that is not the member a
+/// `type.mismatch` alone; `values: ...Ps` given one entry of two reports
+/// `pack.cardinality` alone, and an entry not of its type a
+/// `type.mismatch` alone. A fitting input keeps one `Grade` (#1773,
+/// Sol 10080).
+#[test]
+fn a_reflected_call_checks_parts_once_its_inputs_fit() {
+    let keyed =
+        "const fn sample<...Ps>(f: const fn(...{Ps}) -> bool, given: Ps[key]) -> bool => true\n";
+    let valued = "const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool, values: ...Ps) -> bool => true\n";
+    let same = "same<tuple<Grade, i64>>";
+    let cases = [
+        (
+            format!(
+                "const key: str = \"z\"\n{keyed}const fn probe() -> bool => sample({same}, 1)\n"
+            ),
+            "m.hgl:10:61 type/pack.name GEN-17",
+        ),
+        (
+            format!(
+                "const key: str = \"a\"\n{keyed}const fn probe() -> bool => sample({same}, 1)\n"
+            ),
+            "m.hgl:10:61 type/type.mismatch EXPR-5",
+        ),
+        (
+            format!(
+                "const key: str = \"a\"\n{keyed}const fn probe(x: tuple<Grade, i64>) -> bool => sample({same}, x)\n"
+            ),
+            "m.hgl:10:56 operator/operator.no_candidate OPS-2, GEN-5",
+        ),
+        (
+            format!(
+                "{valued}const fn probe(x: tuple<Grade, i64>) -> bool => sample((x, x), {same}, x)\n"
+            ),
+            "m.hgl:9:90 type/pack.cardinality GEN-10",
+        ),
+        (
+            format!(
+                "{valued}const fn probe(x: tuple<Grade, i64>) -> bool => sample((x, x), {same}, x, 1)\n"
+            ),
+            "m.hgl:9:92 type/type.mismatch EXPR-5",
+        ),
+        (
+            format!(
+                "{valued}const fn probe(x: tuple<Grade, i64>) -> bool => sample((x, x), {same}, x, x)\n"
+            ),
+            "m.hgl:9:64 operator/operator.no_candidate OPS-2, GEN-5",
+        ),
+    ];
+    for (body, expected) in cases {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(summary, [expected], "{body}\n{}", checked.report);
+    }
+}
+
+/// GEN-17, EXPR-5, OPS-2: in recovery from `g`'s pack fault, the pack
+/// `Qs` it reflects is discarded, so a `Qs[q]` in a shared input is not
+/// known: `(x, 1, 1)` against `tuple<Ps[p], Rs[r], Qs[q]>`, with `Rs[r]`
+/// missing, still fits `Ps[p]`, and `f` keeps its `Grade` beside
+/// `pack.cardinality`, as with the third type written `i64`; `(1, 1, 1)`
+/// leaves `pack.cardinality` alone. Unbounded, the missing `Rs[r]` is
+/// `pack.name` alone. Both callback orders, bounds `{1}` and `{3}`
+/// (#1773, Sol 10080).
+#[test]
+fn a_recovered_sibling_leaves_a_discarded_pack_unknown() {
+    let grade = |at: &str| format!("m.hgl:14:{at} operator/operator.no_candidate OPS-2, GEN-5");
+    let count = "m.hgl:14:106 type/pack.cardinality GEN-10".to_string();
+    let mut cases: Vec<(String, Vec<String>)> = Vec::new();
+    for first in [true, false] {
+        let f = "f: const fn(...{Ps}) -> bool";
+        let (callbacks, at) = if first {
+            ("same<tuple<Grade, i64>>, scalar", "56")
+        } else {
+            ("scalar, same<tuple<Grade, i64>>", "64")
+        };
+        for bound in ["{1}", "{3}", ""] {
+            let g = format!("g: const fn(...{{Qs}}{bound}) -> bool");
+            let fg = if first {
+                format!("{f}, {g}")
+            } else {
+                format!("{g}, {f}")
+            };
+            for third in ["Qs[q]", "i64"] {
+                for given in ["(x, 1, 1)", "(1, 1, 1)"] {
+                    let parameters = format!(
+                        "{fg}, h: const fn(...{{Rs}}) -> bool, given: tuple<Ps[p], Rs[r], {third}>"
+                    );
+                    let body = format!(
+                        "const fn scalar(a: i64, b: i64) -> bool => true\n\
+                         const p: str = \"a\"\n\
+                         const r: str = \"z\"\n\
+                         const q: str = \"a\"\n\
+                         operator sample<...Ps, ...Qs, ...Rs>({parameters}) -> bool\n\
+                         impl const fn sample<...Ps, ...Qs, ...Rs>({parameters}) -> bool => true\n\
+                         const fn probe(x: tuple<Grade, i64>) -> bool => sample({callbacks}, scalar, {given})\n"
+                    );
+                    let expected = match (bound.is_empty(), given == "(x, 1, 1)") {
+                        (true, _) => vec!["m.hgl:14:49 type/pack.name GEN-17".to_string()],
+                        (false, true) => vec![grade(at), count.clone()],
+                        (false, false) => vec![count.clone()],
+                    };
+                    cases.push((body, expected));
+                }
+            }
+        }
+    }
+    for (body, expected) in cases {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(summary, expected, "{body}\n{}", checked.report);
+    }
+}
+
+/// FN-17, GEN-10, GEN-17, OPS-2: a lambda kept against a reflected
+/// template, read while its check waited, has its body's callbacks
+/// checked once the reflection holds: the crossed `Grade` of
+/// `twice(same, a)` is reported once at `same` for a fixed-leading
+/// `fn(tuple<Grade, i64>, ...{Ps})` and for a keyed `Ps[key]`, given to a
+/// function or to a public operator. With one equality they are
+/// accepted (#1773, Sol 10083).
+#[test]
+fn a_kept_reflected_lambda_checks_its_body() {
+    let twice = "const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n";
+    let lambda = "fn(a: tuple<Grade, i64>) => twice(same, a)";
+    let cases = [
+        (
+            format!(
+                "{twice}const fn sample<...Ps>(f: const fn(tuple<Grade, i64>, ...{{Ps}}) -> bool, given: tuple<Grade, i64>) -> bool => f(given)\n\
+                 const fn probe(x: tuple<Grade, i64>) -> bool => sample(fn(a) => twice(same, a), x)\n"
+            ),
+            "10:71",
+        ),
+        (
+            format!(
+                "{twice}const key: str = \"a\"\n\
+                 const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, given: Ps[key]) -> bool => true\n\
+                 const fn probe(x: tuple<Grade, i64>) -> bool => sample({lambda}, x)\n"
+            ),
+            "11:90",
+        ),
+        (
+            format!(
+                "{twice}const key: str = \"a\"\n\
+                 operator sample<...Ps>(f: const fn(...{{Ps}}) -> bool, given: Ps[key]) -> bool\n\
+                 impl const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, given: Ps[key]) -> bool => true\n\
+                 const fn probe(x: tuple<Grade, i64>) -> bool => sample({lambda}, x)\n"
+            ),
+            "12:90",
+        ),
+    ];
+    for (body, at) in cases {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(
+            summary,
+            [format!(
+                "m.hgl:{at} operator/operator.no_candidate OPS-2, GEN-5"
+            )],
+            "{body}\n{}",
+            checked.report
+        );
+        let control = module(&format!("{}{body}", callback_grade(false)));
+        assert_eq!(
+            control.summary(),
+            Vec::<String>::new(),
+            "{body}\n{}",
+            control.report
+        );
+    }
+}
+
+/// GEN-10, GEN-17, OPS-2: a count fault of a callback's own reflected
+/// pack is that callback's by which report it is, not by where: with
+/// `g`'s `{3}` and the short `values: ...Ps` both held at the close,
+/// `f`, whose shared `Ps` fails, reports nothing beside the two counts;
+/// given both entries, `f` keeps one `Grade` beside `g`'s count. With one
+/// equality only the counts are reported. Both callback orders (#1773,
+/// Sol 10083).
+#[test]
+fn a_callback_count_at_a_shared_close_keeps_its_owner() {
+    for first in [true, false] {
+        let (parameters, callbacks, at) = if first {
+            (
+                "given: tuple<Ps>, f: const fn(...{Ps}) -> bool, g: const fn(...{Qs}{3}) -> bool, values: ...Ps",
+                "same<tuple<Grade, i64>>, scalar",
+                "64",
+            )
+        } else {
+            (
+                "given: tuple<Ps>, g: const fn(...{Qs}{3}) -> bool, f: const fn(...{Ps}) -> bool, values: ...Ps",
+                "scalar, same<tuple<Grade, i64>>",
+                "72",
+            )
+        };
+        for (crossed, line) in [(true, 10), (false, 9)] {
+            for (values, close) in [("x", "98"), ("x, x", "101")] {
+                let body = format!(
+                    "const fn scalar(a: i64, b: i64) -> bool => true\n\
+                     const fn sample<...Ps, ...Qs>({parameters}) -> bool => true\n\
+                     const fn probe(x: tuple<Grade, i64>) -> bool => sample((x, x), {callbacks}, {values})\n"
+                );
+                let count = format!("m.hgl:{line}:{close} type/pack.cardinality GEN-10");
+                let expected = match (values, crossed) {
+                    ("x", _) => vec![count.clone(), count],
+                    (_, true) => vec![
+                        format!("m.hgl:{line}:{at} operator/operator.no_candidate OPS-2, GEN-5"),
+                        count,
+                    ],
+                    (_, false) => vec![count],
+                };
+                let checked = module(&format!("{}{body}", callback_grade(crossed)));
+                let mut summary = checked.summary();
+                summary.retain(|line| !line.contains("candidates_tie"));
+                assert_eq!(summary, expected, "{body}\n{}", checked.report);
+            }
+        }
+    }
+}
+
+/// FN-10, FN-17, OPS-2: a direct anonymous call in the body of a lambda
+/// kept against a reflected template keeps its own body's callbacks for
+/// the kept lambda's check: the crossed `Grade` of `twice(same, b)` in
+/// `(fn(b) => twice(same, b))(a)` is reported once at `same` for a keyed
+/// `Ps[key]` given to a public operator or a function, and for a
+/// fixed-leading template, as it is for a fixed template and for the
+/// call outside any callback. With one equality they are accepted
+/// (#1773, Sol 10090).
+#[test]
+fn a_kept_reflected_lambda_checks_its_direct_calls() {
+    let twice = "const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n";
+    let lambda = "fn(a: tuple<Grade, i64>) => (fn(b: tuple<Grade, i64>) => twice(same, b))(a)";
+    let probe = format!("const fn probe(x: tuple<Grade, i64>) -> bool => keep({lambda}, x)\n");
+    let cases = [
+        (
+            format!(
+                "{twice}const key: str = \"a\"\n\
+                 operator keep<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool\n\
+                 impl const fn keep<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
+                 {probe}"
+            ),
+            "12:117",
+        ),
+        (
+            format!(
+                "{twice}const key: str = \"a\"\n\
+                 const fn keep<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
+                 {probe}"
+            ),
+            "11:117",
+        ),
+        (
+            format!(
+                "{twice}const fn keep<...Ps>(f: const fn(tuple<Grade, i64>, ...{{Ps}}) -> bool, x: tuple<Grade, i64>) -> bool => f(x)\n\
+                 {probe}"
+            ),
+            "10:117",
+        ),
+        (
+            format!(
+                "{twice}const fn keep(f: const fn(tuple<Grade, i64>) -> bool, x: tuple<Grade, i64>) -> bool => f(x)\n\
+                 {probe}"
+            ),
+            "10:117",
+        ),
+        (
+            format!(
+                "{twice}const fn probe(x: tuple<Grade, i64>) -> bool => (fn(b: tuple<Grade, i64>) => twice(same, b))(x)\n"
+            ),
+            "9:84",
+        ),
+    ];
+    for (body, at) in cases {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(
+            summary,
+            [format!(
+                "m.hgl:{at} operator/operator.no_candidate OPS-2, GEN-5"
+            )],
+            "{body}\n{}",
+            checked.report
+        );
+        let control = module(&format!("{}{body}", callback_grade(false)));
+        assert_eq!(
+            control.summary(),
+            Vec::<String>::new(),
+            "{body}\n{}",
+            control.report
+        );
+    }
+}
+
+/// CTRL-12, FN-10, FN-17, OPS-2: a direct anonymous call in a struct
+/// field loop is read once for each field, each with that field's type;
+/// in a lambda kept against a reflected template each of those readings
+/// keeps its part check. The crossed `Grade` of `twice(same, b)` for the
+/// field `a: tuple<Grade, i64>` is reported once at `same` whichever
+/// field is declared first, for a keyed public operator, a keyed function
+/// and a plain receiver. With one equality all are accepted (#1773,
+/// Sol 10094).
+#[test]
+fn a_field_loop_direct_call_keeps_each_reading() {
+    for crossed in [true, false] {
+        let equality = if crossed {
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+        } else {
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+        };
+        for fields in [
+            "    a: tuple<Grade, i64>\n    b: i64\n",
+            "    b: i64\n    a: tuple<Grade, i64>\n",
+        ] {
+            for (receiver, line) in [
+                (
+                    "operator keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool\n\
+                     impl const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                    18,
+                ),
+                (
+                    "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                    17,
+                ),
+                (
+                    "const fn keep(f: const fn(Mixed) -> bool, x: Mixed) -> bool => f(x)\n",
+                    17,
+                ),
+            ] {
+                let source = format!(
+                    "struct Grade {{ rank: i64 }}\n\
+                     {equality}\
+                     const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                     const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+                     \n\
+                     struct Mixed {{\n{fields}}}\n\
+                     const key: str = \"p\"\n\
+                     {receiver}\
+                     const fn probe(x: Mixed) -> bool => keep(fn(p: Mixed) -> bool {{\n    \
+                     var all_equal = true\n    \
+                     for k, item in p {{\n        \
+                     all_equal = (fn(b) -> bool => twice(same, b))(item) && all_equal\n    \
+                     }}\n    \
+                     return all_equal\n\
+                     }}, x)\n"
+                );
+                let checked = module(&source);
+                let mut summary = checked.summary();
+                summary.retain(|line| !line.contains("candidates_tie"));
+                let expected = if crossed {
+                    vec![format!(
+                        "m.hgl:{line}:45 operator/operator.no_candidate OPS-2, GEN-5"
+                    )]
+                } else {
+                    vec![]
+                };
+                assert_eq!(summary, expected, "{source}\n{}", checked.report);
+            }
+        }
+    }
+}
+
+/// FN-10, GEN-16, OPS-2: an overload discarded while a callback's
+/// candidates are ranked leaves no reading of a direct anonymous call
+/// behind. With `chosen` selecting `fn(i64)` over a widening
+/// `fn(tuple<Grade, i64>)`, the scalar callback is accepted whichever
+/// candidate is declared first, for a keyed function and a keyed public
+/// operator; selecting the tuple candidate reports its crossed `Grade`
+/// once at `same`, and with one equality both are accepted (#1773,
+/// Sol 10098). TYPE-18: so too where the callback reads `twice(same, a)`
+/// as a `type(...)` query's operand (Astra 10108).
+#[test]
+fn a_discarded_overload_leaves_no_direct_call_reading() {
+    for (callback, column) in [
+        ("(fn(b) -> bool => twice(same, b))(a)", 94),
+        ("type(twice(same, a)) == type(true)", 81),
+    ] {
+        for crossed in [true, false] {
+            let equality = if crossed {
+                "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+            } else {
+                "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+            };
+            for tuple_selected in [false, true] {
+                let (selected, widening) = if tuple_selected {
+                    ("tuple<Grade, i64>", "i64")
+                } else {
+                    ("i64", "tuple<Grade, i64>")
+                };
+                let selected = format!(
+                    "impl const fn chosen(f: const fn({selected}) -> bool, x: i64) -> bool => true\n"
+                );
+                let widening = format!(
+                    "impl const fn chosen(f: const fn({widening}) -> bool, x: i64?) -> bool => false\n"
+                );
+                for candidates in [
+                    format!("{selected}{widening}"),
+                    format!("{widening}{selected}"),
+                ] {
+                    for (receiver, line) in [
+                        (
+                            "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                            12,
+                        ),
+                        (
+                            "operator keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool\n\
+                         impl const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                            13,
+                        ),
+                    ] {
+                        let source = format!(
+                            "struct Grade {{ rank: i64 }}\n\
+                         {equality}\
+                         const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                         const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+                         operator chosen<X, Y>(f: const fn(X) -> bool, x: Y) -> bool\n\
+                         {candidates}\
+                         const key: str = \"p\"\n\
+                         {receiver}\
+                         const fn probe(x: i64) -> bool => keep(fn(p: i64) => \
+                         chosen(fn(a) => {callback}, p), x)\n"
+                        );
+                        let checked = module(&source);
+                        let mut summary = checked.summary();
+                        summary.retain(|line| !line.contains("candidates_tie"));
+                        let expected = if crossed && tuple_selected {
+                            vec![format!(
+                                "m.hgl:{line}:{column} operator/operator.no_candidate OPS-2, GEN-5"
+                            )]
+                        } else {
+                            vec![]
+                        };
+                        assert_eq!(summary, expected, "{source}\n{}", checked.report);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// TYPE-18, FN-17, OPS-2: a `type(...)` query's operand is read into its
+/// type, and in a lambda kept against a reflected template the callbacks
+/// read there keep their part checks: `same`, a bare `eq_` or `ne_`, and
+/// `same` in a direct anonymous call inside the query or around it. The
+/// crossed `Grade` is reported once at the callback for a keyed function,
+/// a keyed public operator and a fixed receiver; with one equality all
+/// are accepted (#1773, Astra 10108).
+#[test]
+fn a_kept_lambda_checks_its_type_query_operand() {
+    for crossed in [true, false] {
+        let equality = if crossed {
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+        } else {
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+        };
+        for (body, column) in [
+            ("type(twice(same, p)) == type(true)", 93),
+            ("type(twice(eq_, p)) == type(true)", 93),
+            ("type(twice(ne_, p)) == type(true)", 93),
+            (
+                "type((fn(b) -> bool => twice(same, b))(p)) == type(true)",
+                111,
+            ),
+            (
+                "(fn(b) -> bool => type(twice(same, b)) == type(true))(p)",
+                111,
+            ),
+        ] {
+            for (receiver, line) in [
+                (
+                    "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                    9,
+                ),
+                (
+                    "operator keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool\n\
+                     impl const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                    10,
+                ),
+                (
+                    "const fn keep(f: const fn(tuple<Grade, i64>) -> bool, x: tuple<Grade, i64>) -> bool => f(x)\n",
+                    9,
+                ),
+            ] {
+                let source = format!(
+                    "struct Grade {{ rank: i64 }}\n\
+                     {equality}\
+                     const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                     const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+                     const key: str = \"p\"\n\
+                     {receiver}\
+                     const fn probe(x: tuple<Grade, i64>) -> bool => \
+                     keep(fn(p: tuple<Grade, i64>) => {body}, x)\n"
+                );
+                let checked = module(&source);
+                let mut summary = checked.summary();
+                summary.retain(|line| !line.contains("candidates_tie"));
+                let expected = if crossed {
+                    vec![format!(
+                        "m.hgl:{line}:{column} operator/operator.no_candidate OPS-2, GEN-5"
+                    )]
+                } else {
+                    vec![]
+                };
+                assert_eq!(summary, expected, "{source}\n{}", checked.report);
+            }
+        }
+    }
+}
+
+/// CTRL-12, CTRL-16, TYPE-18, OPS-2: a field loop's `if` whose guard is a
+/// `type(...)` query folds to its chosen branch, and in a lambda kept
+/// against a reflected template the callbacks read in the guard keep
+/// their part checks: `same` in the query, in a direct anonymous call
+/// inside it, with an `else`, and as an assignment. The crossed `Grade`
+/// is reported once at the callback in both field orders for a keyed
+/// function, a keyed public operator and a fixed receiver; with one
+/// equality all are accepted (#1773, Astra 10115).
+#[test]
+fn a_folded_field_loop_guard_keeps_its_query_checks() {
+    for crossed in [true, false] {
+        let equality = if crossed {
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+        } else {
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+        };
+        for fields in [
+            "    a: tuple<Grade, i64>\n    b: i64\n",
+            "    b: i64\n    a: tuple<Grade, i64>\n",
+        ] {
+            for (statement, column) in [
+                (
+                    "if type(twice(same, item)) == type(true) { hit = true }",
+                    23,
+                ),
+                (
+                    "if type((fn(b) -> bool => twice(same, b))(item)) == type(true) { hit = true }",
+                    41,
+                ),
+                (
+                    "if type(twice(same, item)) != type(true) { hit = true } else { hit = false }",
+                    23,
+                ),
+                ("hit = type(twice(same, item)) == type(true)", 26),
+            ] {
+                for (receiver, line) in [
+                    (
+                        "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                        16,
+                    ),
+                    (
+                        "operator keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool\n\
+                         impl const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                        17,
+                    ),
+                    (
+                        "const fn keep(f: const fn(Mixed) -> bool, x: Mixed) -> bool => f(x)\n",
+                        16,
+                    ),
+                ] {
+                    let source = format!(
+                        "struct Grade {{ rank: i64 }}\n\
+                         {equality}\
+                         const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                         const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+                         struct Mixed {{\n{fields}}}\n\
+                         const key: str = \"p\"\n\
+                         {receiver}\
+                         const fn probe(x: Mixed) -> bool => keep(fn(p: Mixed) -> bool {{\n    \
+                         var hit = false\n    \
+                         for k, item in p {{\n        \
+                         {statement}\n    \
+                         }}\n    \
+                         return hit\n\
+                         }}, x)\n"
+                    );
+                    let checked = module(&source);
+                    let mut summary = checked.summary();
+                    summary.retain(|line| !line.contains("candidates_tie"));
+                    let expected = if crossed {
+                        vec![format!(
+                            "m.hgl:{line}:{column} operator/operator.no_candidate OPS-2, GEN-5"
+                        )]
+                    } else {
+                        vec![]
+                    };
+                    assert_eq!(summary, expected, "{source}\n{}", checked.report);
+                }
+            }
+        }
+    }
+}

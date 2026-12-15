@@ -5,7 +5,7 @@
 //! selected for that type, a `compare_` or a more specific `eq_` where it
 //! has one".
 
-use super::{hgl_in, scratch, sdk_named, text, write};
+use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 /// OPS-2, OPS-12, TYPE-14: `Grade`'s `eq_` compares ranks alone, and
 /// `Money`'s `compare_` cents alone. Each comparison of a value that holds
@@ -518,5 +518,304 @@ fn a_part_is_compared_by_its_equality_in_each_shape_on_the_sdk() {
             ("results", &results),
             ("deep", &deep),
         ],
+    );
+}
+
+/// A module with a crossed pair of `eq_` candidates for `Grade` where
+/// `crossed`, and `Grade`'s `eq_` by rank otherwise, with `body` after
+/// it (#1773).
+fn callback_module(crossed: bool, body: &str) -> String {
+    let equality = if crossed {
+        concat!(
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+            "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n",
+        )
+    } else {
+        "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+    };
+    format!(
+        "module callback\n\
+         struct Grade {{\n    label: str\n    rank: i64\n}}\n\
+         {equality}\
+         const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+         const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, a: tuple<Grade, i64>, b: tuple<Grade, i64>) -> bool => f(a, b)\n\
+         const fn outer<V>(f: const fn(V, V) -> bool, a: V, b: V) -> bool => f(a, b)\n\
+         operator pick<X, Y>(f: const fn(X, X) -> bool, x: Y) -> i64\n\
+         impl const fn pick(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, x: i64) -> i64 => 1\n\
+         impl const fn pick(f: const fn(i64, i64) -> bool, x: i64?) -> i64 => 2\n\
+         const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+         operator chosen<X, Y>(f: const fn(X) -> bool, x: Y) -> i64\n\
+         impl const fn chosen(f: const fn(tuple<Grade, i64>) -> bool, x: i64) -> i64 => 1\n\
+         impl const fn chosen(f: const fn(i64) -> bool, x: i64?) -> i64 => 2\n\
+         const fn lead<...Ps>(f: const fn(tuple<Grade, i64>, ...{{Ps}}) -> bool, given: tuple<Grade, i64>) -> bool => f(given)\n\
+         const key: str = \"a\"\n\
+         operator keep<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool\n\
+         impl const fn keep<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
+         operator reflect<...Ps, ...As>(f: const fn(...{{Ps}}) -> bool, args: ...{{As for f}}) -> bool\n\
+         impl const fn reflect<...Ps, ...As>(f: const fn(...{{Ps}}) -> bool, args: ...{{As for f}}) -> bool\n    \
+         requires each k in arg_keys(As) {{ As[k] in {{Ps[k]}} }} => true\n\
+         {body}"
+    )
+}
+
+/// OPS-2, GEN-5, GEN-16: a generic function or a bare equality operator
+/// given as a callback, specialized for `tuple<Grade, i64>` whose `Grade`
+/// has no one `==`, is rejected by `hgl emit` in analysis, where a call
+/// of it directly is, and not left to the target to decline; given to
+/// an overloaded `pick`, it does not drop the exact candidate for the
+/// `i64?` one, nor where it is read in a lambda given to `chosen`, and
+/// is found in a lambda `lead` keeps against its reflected template, and
+/// in a direct anonymous call, or a `type(...)` query's operand
+/// (TYPE-18), in one the keyed `keep` keeps. With
+/// one equality for `Grade` the same callbacks are written (#1773).
+#[test]
+fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
+    let root = scratch("part-equality-callback");
+    for (name, crossed, callback) in [
+        ("same", true, "apply(same, x, x)"),
+        ("operator", true, "apply(eq_, x, x)"),
+        ("complement", true, "apply(ne_, x, x)"),
+        ("generic", true, "outer(same, x, x)"),
+        ("overload", true, "pick(eq_, 1) == 1"),
+        ("lambda", true, "chosen(fn(a) => twice(same, a), 1) == 1"),
+        ("reflected-lambda", true, "lead(fn(a) => twice(same, a), x)"),
+        (
+            "direct-call",
+            true,
+            "keep(fn(a: tuple<Grade, i64>) => (fn(b: tuple<Grade, i64>) => twice(same, b))(a), x)",
+        ),
+        (
+            "type-query",
+            true,
+            "keep(fn(a: tuple<Grade, i64>) => type(twice(same, a)) == type(true), x)",
+        ),
+        ("reflected", true, "reflect(same, x, x)"),
+        (
+            "written",
+            false,
+            "apply(same, x, x) && apply(eq_, x, x) && outer(ne_, x, x) && pick(same, 1) == 1 \
+             && reflect(same, x, x) && chosen(fn(a) => twice(same, a), 1) == 1 \
+             && lead(fn(a) => twice(same, a), x) \
+             && keep(fn(a: tuple<Grade, i64>) => (fn(b: tuple<Grade, i64>) => twice(same, b))(a), x) \
+             && keep(fn(a: tuple<Grade, i64>) => type(twice(same, a)) == type(true), x)",
+        ),
+    ] {
+        let file = write(
+            &root,
+            &format!("{name}/callback.hgl"),
+            &callback_module(
+                crossed,
+                &format!("export const fn use_it(x: tuple<Grade, i64>) -> bool => {callback}\n"),
+            ),
+        );
+        let out = root.join(name).join("out");
+        let output = hgl_in(
+            &[
+                "emit",
+                &file,
+                "--target",
+                "hgraph",
+                "--out",
+                &argument(&out),
+            ],
+            &[],
+            &[],
+        );
+        let stderr = text(&output.stderr);
+        assert!(!stderr.contains("target.unsupported"), "{name}: {stderr}");
+        if crossed {
+            assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+            assert_eq!(
+                stderr
+                    .matches("error[operator/operator.no_candidate]")
+                    .count(),
+                1,
+                "{name}: {stderr}"
+            );
+        } else {
+            assert_eq!(output.status.code(), Some(0), "{name}: {stderr}");
+        }
+    }
+}
+
+/// FN-10, GEN-16, OPS-2: with `Grade`'s `==` crossed, a lambda given to
+/// `scalar`, whose exact `fn(i64)` candidate is selected over a widening
+/// `fn(tuple<Grade, i64>)`, reads `twice(same, b)` for `i64` alone: the
+/// discarded candidate's reading of the direct call is not checked, so
+/// `hgl emit` writes it whichever candidate is declared first, kept by
+/// the keyed operator `keep` or a keyed function (#1773, Sol 10098), and
+/// so where `twice(same, c)` is a `type(...)` query's operand (TYPE-18,
+/// Astra 10108).
+#[test]
+fn a_discarded_overload_reading_is_not_a_fault_at_emit() {
+    let root = scratch("part-equality-discarded");
+    let exact = "impl const fn scalar(f: const fn(i64) -> bool, x: i64) -> bool => true\n";
+    let widening =
+        "impl const fn scalar(f: const fn(tuple<Grade, i64>) -> bool, x: i64?) -> bool => false\n";
+    for (order, candidates) in [
+        ("exact-first", format!("{exact}{widening}")),
+        ("widening-first", format!("{widening}{exact}")),
+    ] {
+        for ((receiver, call), (form, callback)) in [("operator", "keep"), ("function", "kept")]
+            .into_iter()
+            .flat_map(|receiver| {
+                [
+                    ("direct", "(fn(b) -> bool => twice(same, b))(c)"),
+                    ("query", "type(twice(same, c)) == type(true)"),
+                ]
+                .map(|form| (receiver, form))
+            })
+        {
+            let name = format!("{order}-{receiver}-{form}");
+            let file = write(
+                &root,
+                &format!("{name}/callback.hgl"),
+                &callback_module(
+                    true,
+                    &format!(
+                        "operator scalar<X, Y>(f: const fn(X) -> bool, x: Y) -> bool\n\
+                         {candidates}\
+                         const fn kept<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
+                         export const fn use_it(x: i64) -> bool => \
+                         {call}(fn(a: i64) => scalar(fn(c) => {callback}, a), x)\n"
+                    ),
+                ),
+            );
+            let out = root.join(&name).join("out");
+            let output = hgl_in(
+                &[
+                    "emit",
+                    &file,
+                    "--target",
+                    "hgraph",
+                    "--out",
+                    &argument(&out),
+                ],
+                &[],
+                &[],
+            );
+            let stderr = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{name}: {stderr}");
+        }
+    }
+}
+
+/// CTRL-12, CTRL-16, TYPE-18, OPS-2: a field loop's `if` guarded by
+/// `type(twice(same, item))` folds to its chosen branch; in a lambda the
+/// keyed `keep` keeps, `hgl emit` rejects the crossed `Grade` once in
+/// analysis whichever field is declared first, for a keyed function and
+/// a keyed public operator, and writes it with one equality (#1773,
+/// Astra 10115).
+#[test]
+fn a_folded_guard_query_is_checked_at_emit() {
+    let root = scratch("part-equality-folded-guard");
+    for crossed in [true, false] {
+        for (order, fields) in [
+            ("ab", "    a: tuple<Grade, i64>\n    b: i64\n"),
+            ("ba", "    b: i64\n    a: tuple<Grade, i64>\n"),
+        ] {
+            for (receiver, call) in [("operator", "keep"), ("function", "kept")] {
+                let name = format!("{crossed}-{order}-{receiver}");
+                let file = write(
+                    &root,
+                    &format!("{name}/callback.hgl"),
+                    &callback_module(
+                        crossed,
+                        &format!(
+                            "struct Mixed {{\n{fields}}}\n\
+                             const fn kept<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
+                             export const fn use_it(x: Mixed) -> bool => {call}(fn(a: Mixed) -> bool {{\n    \
+                             var hit = false\n    \
+                             for k, item in a {{\n        \
+                             if type(twice(same, item)) == type(true) {{ hit = true }}\n    \
+                             }}\n    \
+                             return hit\n\
+                             }}, x)\n"
+                        ),
+                    ),
+                );
+                let out = root.join(&name).join("out");
+                let output = hgl_in(
+                    &[
+                        "emit",
+                        &file,
+                        "--target",
+                        "hgraph",
+                        "--out",
+                        &argument(&out),
+                    ],
+                    &[],
+                    &[],
+                );
+                let stderr = text(&output.stderr);
+                if crossed {
+                    assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+                    assert_eq!(
+                        stderr
+                            .matches("error[operator/operator.no_candidate]")
+                            .count(),
+                        1,
+                        "{name}: {stderr}"
+                    );
+                } else {
+                    assert_eq!(output.status.code(), Some(0), "{name}: {stderr}");
+                }
+            }
+        }
+    }
+}
+
+/// OPS-2, GEN-16: a structural `==` reached through a callback, a
+/// generic function's requirement or a bare `eq_` or `ne_`, compares
+/// `Grade` by its declared `eq_`, ranks alone. GEN-5: `pick` selects its
+/// exact `i64` candidate, which returns 1, and so does `chosen` given a
+/// lambda whose `same` compares `tuple<Grade, i64>` (#1773, Sol 10080).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_callback_compares_a_part_by_its_declared_equality_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("part-equality-callback-sdk");
+    let file = write(
+        &root,
+        "callback.hgl",
+        &callback_module(
+            false,
+            concat!(
+                "test t {\n",
+                "    let pass = (Grade(label: \"pass\", rank: 1), 3)\n",
+                "    let merit = (Grade(label: \"merit\", rank: 1), 3)\n",
+                "    let fail = (Grade(label: \"fail\", rank: 0), 3)\n",
+                "    assert apply(same, pass, merit)\n",
+                "    assert !apply(same, pass, fail)\n",
+                "    assert apply(eq_, pass, merit)\n",
+                "    assert !apply(ne_, pass, merit)\n",
+                "    assert apply(ne_, pass, fail)\n",
+                "    assert outer(same, pass, merit)\n",
+                "    assert outer(eq_, [pass], [merit])\n",
+                "    assert pick(same, 1) == 1\n",
+                "    assert pick(eq_, 1) == 1\n",
+                "    assert pick(ne_, 1) == 1\n",
+                "    assert reflect(same, pass, merit)\n",
+                "    assert chosen(fn(a) => twice(same, a), 1) == 1\n",
+                "    assert lead(fn(a) => twice(same, a), pass)\n",
+                "}\n",
+            ),
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  callback::t\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 1 passed, 0 failed, 0 not run\n"
     );
 }

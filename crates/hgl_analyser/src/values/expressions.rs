@@ -437,7 +437,7 @@ impl<'a> Typer<'a> {
         let querying = self.modes.type_query;
         let enclosing_selection = self.results.set_nested_query_selects(false);
         let selections_before = self.results.selections().len();
-        let (ty, new_errors, selects) = self.in_type_query(|typer| {
+        let (ty, new_errors, selects, operand) = self.in_type_query(|typer| {
             let operand = query
                 .operand(Operand::Sole)
                 .map(|node| typer.expression(&node, None));
@@ -445,7 +445,9 @@ impl<'a> Typer<'a> {
                 .as_ref()
                 .and_then(|value| typer.provisional_type(value, selections_before))
                 .is_some();
-            let ty = operand.map_or(Type::Unknown, |value| value.ty);
+            let ty = operand
+                .as_ref()
+                .map_or(Type::Unknown, |value| value.ty.clone());
             let new_errors = typer.results.diagnostics.as_slice()[mark.results.diagnostics..]
                 .iter()
                 .any(|report| report.severity == hgl_diagnostics::Severity::Error);
@@ -459,8 +461,14 @@ impl<'a> Typer<'a> {
             // TYPE-18 evaluates nothing of the operand. Its local
             // effects and deferred calls do not belong to the body.
             typer.restore_read(&mut mark, false);
-            (ty, new_errors, selects)
+            (ty, new_errors, selects, operand)
         });
+        // OPS-2: the operand's callbacks are checked by its reading, or,
+        // where those checks wait, kept for them, as the query becomes
+        // its type (FN-17).
+        if let Some(operand) = operand {
+            self.keep_deferred_body(at, &[crate::hir::Stmt::Expr(operand)]);
+        }
         let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
         let result = if new_errors {
             crate::constant::QueryType::Reported
