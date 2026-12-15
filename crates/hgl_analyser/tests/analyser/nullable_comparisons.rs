@@ -824,3 +824,62 @@ fn a_part_reached_by_two_requirements_is_reported_once() {
         checked.report
     );
 }
+
+/// FN-17, GEN-5, OPS-2: a callback a candidate's reflected template
+/// infers on trial is kept for the selected candidate, and its parts are
+/// checked there: `same` and `eq_` given to `reflect` over two
+/// `tuple<Grade, i64>` report the crossed `Grade`; with one `Grade`
+/// equality they are accepted (#1773, Sol r2).
+#[test]
+fn a_kept_reflected_callback_is_checked_once_selected() {
+    let reflect = concat!(
+        "operator reflect<...Ps, ...As>(f: const fn(...{Ps}) -> bool, args: ...{As for f}) -> bool\n",
+        "impl const fn reflect<...Ps, ...As>(f: const fn(...{Ps}) -> bool, args: ...{As for f}) -> bool\n",
+        "    requires each k in arg_keys(As) { As[k] in {Ps[k]} } => true\n",
+        "const fn by_same(x: tuple<Grade, i64>) -> bool => reflect(same, x, x)\n",
+        "const fn by_eq(x: tuple<Grade, i64>) -> bool => reflect(eq_, x, x)\n",
+    );
+    let crossed = module(&format!("{}{reflect}", callback_grade(true)));
+    assert_eq!(
+        crossed.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:11:59 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:12:57 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        crossed.report
+    );
+    let declared = module(&format!("{}{reflect}", callback_grade(false)));
+    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+}
+
+/// OPS-2, GEN-16: two requirements that compare two types holding the
+/// same crossed `Grade`, `eq_(A, A)` with `tuple<Grade, i64>` and
+/// `eq_(B, B)` with `tuple<Grade, Grade>`, report it once at a callback
+/// and once at a direct call (#1773, Sol r2).
+#[test]
+fn a_part_two_compared_types_hold_is_reported_once() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const fn both<A, B>(a: A, b: B) -> bool requires eq_(A, A) -> bool && eq_(B, B) -> bool => true\n",
+            "const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, Grade>) -> bool, a: tuple<Grade, i64>, b: tuple<Grade, Grade>) -> bool => f(a, b)\n",
+            "const fn callback(a: tuple<Grade, i64>, b: tuple<Grade, Grade>) -> bool => apply(both, a, b)\n",
+            "const fn direct(a: tuple<Grade, i64>, b: tuple<Grade, Grade>) -> bool => both(a, b)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:10:82 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:11:74 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}

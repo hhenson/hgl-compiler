@@ -1926,6 +1926,10 @@ impl<'a> Typer<'a> {
                     .iter()
                     .find(|(index, _)| *index == position)
                 {
+                    // GEN-5, OPS-2: the callback was read on trial, to
+                    // rank, with no part check; the selected one's is
+                    // checked here, where it is kept.
+                    self.check_selected_callback(value);
                     value.clone()
                 } else if given.by_function
                     && let Type::Function(template) = ty

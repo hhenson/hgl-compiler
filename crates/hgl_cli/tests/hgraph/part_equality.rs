@@ -543,6 +543,9 @@ fn callback_module(crossed: bool, body: &str) -> String {
          operator pick<X, Y>(f: const fn(X, X) -> bool, x: Y) -> i64\n\
          impl const fn pick(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, x: i64) -> i64 => 1\n\
          impl const fn pick(f: const fn(i64, i64) -> bool, x: i64?) -> i64 => 2\n\
+         operator reflect<...Ps, ...As>(f: const fn(...{{Ps}}) -> bool, args: ...{{As for f}}) -> bool\n\
+         impl const fn reflect<...Ps, ...As>(f: const fn(...{{Ps}}) -> bool, args: ...{{As for f}}) -> bool\n    \
+         requires each k in arg_keys(As) {{ As[k] in {{Ps[k]}} }} => true\n\
          {body}"
     )
 }
@@ -563,10 +566,12 @@ fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
         ("complement", true, "apply(ne_, x, x)"),
         ("generic", true, "outer(same, x, x)"),
         ("overload", true, "pick(eq_, 1) == 1"),
+        ("reflected", true, "reflect(same, x, x)"),
         (
             "written",
             false,
-            "apply(same, x, x) && apply(eq_, x, x) && outer(ne_, x, x) && pick(same, 1) == 1",
+            "apply(same, x, x) && apply(eq_, x, x) && outer(ne_, x, x) && pick(same, 1) == 1 \
+             && reflect(same, x, x)",
         ),
     ] {
         let file = write(
@@ -638,6 +643,7 @@ fn a_callback_compares_a_part_by_its_declared_equality_on_the_sdk() {
                 "    assert pick(same, 1) == 1\n",
                 "    assert pick(eq_, 1) == 1\n",
                 "    assert pick(ne_, 1) == 1\n",
+                "    assert reflect(same, pass, merit)\n",
                 "}\n",
             ),
         ),

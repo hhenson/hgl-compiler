@@ -106,21 +106,34 @@ impl Typer<'_> {
     /// or two that tie, is reported there, `operator.no_candidate`: the
     /// comparison has no equality for it.
     pub(in crate::values) fn check_parts(&mut self, compared: &Type, at: Location) {
+        self.check_roots(std::slice::from_ref(compared), at);
+    }
+
+    /// [`Typer::check_parts`] of each type in `roots`, the types one call
+    /// compares structurally, in one walk: a part two of them hold, as
+    /// the `Grade` of `tuple<Grade, i64>` and of `tuple<Grade, Grade>`,
+    /// is reported once, naming the first that holds it.
+    fn check_roots(&mut self, roots: &[Type], at: Location) {
         let program = self.env.program;
         let scope = self.env.test_candidates;
+        // Shared across the roots: each type is walked once, and each
+        // unselected part is found once.
         let mut seen = Vec::new();
         let mut unselected = Vec::new();
-        unselected_parts(program, compared, scope, &mut seen, &mut unselected);
-        for part in unselected {
-            self.results.diagnostics.emit(error(
-                Category::Operator,
-                codes::OPERATOR_NO_CANDIDATE,
-                at,
-                format!(
-                    "`==` of `{compared}` compares its part of `{part}` by `==`, which selects no one candidate"
-                ),
-                "OPS-2, GEN-5",
-            ));
+        for compared in roots {
+            let before = unselected.len();
+            unselected_parts(program, compared, scope, &mut seen, &mut unselected);
+            for part in &unselected[before..] {
+                self.results.diagnostics.emit(error(
+                    Category::Operator,
+                    codes::OPERATOR_NO_CANDIDATE,
+                    at,
+                    format!(
+                        "`==` of `{compared}` compares its part of `{part}` by `==`, which selects no one candidate"
+                    ),
+                    "OPS-2, GEN-5",
+                ));
+            }
         }
     }
 
@@ -151,19 +164,14 @@ impl Typer<'_> {
     }
 
     /// [`Typer::check_structural`] of each candidate in `answers`, the
-    /// answers of a call's requirements, at the call `at`. A type that
-    /// two requirements' answers compare structurally, as `eq_(U, U)`
-    /// and a `judge(U, U)` that requires it again, is checked once.
+    /// answers of a call's requirements, at the call `at`, in one walk
+    /// ([`Typer::check_roots`]): a part that two requirements' answers
+    /// reach, through one compared type, as `eq_(U, U)` and a
+    /// `judge(U, U)` that requires it again, or through two, as
+    /// `eq_(A, A)` and `eq_(B, B)`, is reported once.
     pub(in crate::values) fn check_answers(&mut self, answers: &[Answer], at: Location) {
-        let mut compared = Vec::new();
-        for ty in structural_answers(self.env.program, answers) {
-            if !compared.contains(&ty) {
-                compared.push(ty);
-            }
-        }
-        for ty in compared {
-            self.check_parts(&ty, at);
-        }
+        let roots = structural_answers(self.env.program, answers);
+        self.check_roots(&roots, at);
     }
 }
 

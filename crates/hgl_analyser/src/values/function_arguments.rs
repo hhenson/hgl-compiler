@@ -77,6 +77,48 @@ impl<'a> Typer<'a> {
         )
     }
 
+    /// OPS-2, GEN-5, GEN-16: the part check of a callback read on trial
+    /// ([`Typer::ranking_callback`]) and kept for the selected candidate,
+    /// as its reading would have made it had it not been ranking: the
+    /// structural `==` that answers a requirement of the function the
+    /// callback names, or that the operator selects, has an equality for
+    /// each part. A kept callback fits its template and its `requires`
+    /// holds: the trial took no candidate that reported either.
+    pub(super) fn check_selected_callback(&mut self, value: &Expr) {
+        if self.modes.ranking_callback {
+            return;
+        }
+        let ExprKind::StaticCallable(callee) = &value.kind else {
+            return;
+        };
+        match callee.as_ref() {
+            Callee::Function {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                requirements,
+                ..
+            } => {
+                if type_packs.is_empty() {
+                    self.check_answers(requirements, value.at);
+                } else {
+                    // As where it is read (`declared_target`, #1779).
+                    let scalar = self.answers(*module, *declaration, generics);
+                    self.check_answers(&scalar, value.at);
+                }
+            }
+            Callee::Candidate {
+                module,
+                declaration,
+                generics,
+                requirements,
+                ..
+            } => self.check_structural((*module, *declaration), generics, requirements, value.at),
+            _ => {}
+        }
+    }
+
     /// FN-17: an operator named at a reflected template selects by the
     /// resolved argument types, including those in the dependent pack.
     pub(super) fn function_argument_with_inputs(
