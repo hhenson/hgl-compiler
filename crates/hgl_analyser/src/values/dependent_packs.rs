@@ -484,16 +484,16 @@ impl Typer<'_> {
     /// callback do not match it (FN-8), which is reported at the call.
     /// The positions of the callbacks read here whose part check waits
     /// for the call's shared packs (OPS-2, [`Typer::check_selected_callback`])
-    /// are the third, with where each count fault of a callback's own
-    /// reflected pack is reported: that fault is the callback's, wherever
-    /// it is placed.
+    /// are the third, with the index among the reports of each count
+    /// fault of a callback's own reflected pack: that fault is the
+    /// callback's, wherever it is placed.
     pub(super) fn read_dependent_call(
         &mut self,
         (name, list): (&TokenSite, &SourceUse),
         (callable, dependent): (Candidate<'_>, Option<usize>),
         (slots, map, defaulted): (&[Slot<'_>], &[(Location, &GenericArgument)], &[usize]),
         (assigned, values): (&mut [Assigned], &mut [Option<Expr>]),
-    ) -> (Vec<TypePackArgument>, bool, (Vec<usize>, Vec<Location>)) {
+    ) -> (Vec<TypePackArgument>, bool, (Vec<usize>, Vec<usize>)) {
         let program = self.env.program;
         let (module, _, signature) = callable;
         let mut deferred = Vec::new();
@@ -693,9 +693,9 @@ impl Typer<'_> {
                         bounds,
                         &vec![callback.at; reflected.types.len()],
                     );
-                    let reports = &self.results.diagnostics.as_slice()[counted..];
-                    defer &= reports.is_empty();
-                    owned.extend(reports.iter().map(|report| report.primary));
+                    let reported = self.results.diagnostics.len();
+                    defer &= reported == counted;
+                    owned.extend(counted..reported);
                 }
                 packs.push(reflected);
             }

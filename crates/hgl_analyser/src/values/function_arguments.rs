@@ -114,6 +114,27 @@ impl<'a> Typer<'a> {
                 requirements,
                 ..
             } => self.check_structural((*module, *declaration), generics, requirements, value.at),
+            // FN-17: a lambda read while its check waited, kept as it
+            // was read, has its body's callbacks checked now. One with an
+            // error where it is written was rejected there, or checked:
+            // it is not checked again.
+            Callee::Anonymous(function) => {
+                let mut callbacks = Vec::new();
+                crate::hir::walk_statements(&function.body.statements, &mut |expression| {
+                    if matches!(expression.kind, ExprKind::StaticCallable(_)) {
+                        callbacks.push(expression.clone());
+                    }
+                });
+                for callback in callbacks {
+                    let reported = self.results.diagnostics.as_slice().iter().any(|report| {
+                        report.severity == hgl_diagnostics::Severity::Error
+                            && super::inference::overlaps(report.primary, callback.at)
+                    });
+                    if !reported {
+                        self.check_selected_callback(&callback);
+                    }
+                }
+            }
             _ => {}
         }
     }

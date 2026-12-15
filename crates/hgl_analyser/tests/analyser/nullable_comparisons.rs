@@ -1698,3 +1698,110 @@ fn a_recovered_sibling_leaves_a_discarded_pack_unknown() {
         assert_eq!(summary, expected, "{body}\n{}", checked.report);
     }
 }
+
+/// FN-17, GEN-10, GEN-17, OPS-2: a lambda kept against a reflected
+/// template, read while its check waited, has its body's callbacks
+/// checked once the reflection holds: the crossed `Grade` of
+/// `twice(same, a)` is reported once at `same` for a fixed-leading
+/// `fn(tuple<Grade, i64>, ...{Ps})` and for a keyed `Ps[key]`, given to a
+/// function or to a public operator. With one equality they are
+/// accepted (#1773, Sol 10083).
+#[test]
+fn a_kept_reflected_lambda_checks_its_body() {
+    let twice = "const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n";
+    let lambda = "fn(a: tuple<Grade, i64>) => twice(same, a)";
+    let cases = [
+        (
+            format!(
+                "{twice}const fn sample<...Ps>(f: const fn(tuple<Grade, i64>, ...{{Ps}}) -> bool, given: tuple<Grade, i64>) -> bool => f(given)\n\
+                 const fn probe(x: tuple<Grade, i64>) -> bool => sample(fn(a) => twice(same, a), x)\n"
+            ),
+            "10:71",
+        ),
+        (
+            format!(
+                "{twice}const key: str = \"a\"\n\
+                 const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, given: Ps[key]) -> bool => true\n\
+                 const fn probe(x: tuple<Grade, i64>) -> bool => sample({lambda}, x)\n"
+            ),
+            "11:90",
+        ),
+        (
+            format!(
+                "{twice}const key: str = \"a\"\n\
+                 operator sample<...Ps>(f: const fn(...{{Ps}}) -> bool, given: Ps[key]) -> bool\n\
+                 impl const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, given: Ps[key]) -> bool => true\n\
+                 const fn probe(x: tuple<Grade, i64>) -> bool => sample({lambda}, x)\n"
+            ),
+            "12:90",
+        ),
+    ];
+    for (body, at) in cases {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(
+            summary,
+            [format!(
+                "m.hgl:{at} operator/operator.no_candidate OPS-2, GEN-5"
+            )],
+            "{body}\n{}",
+            checked.report
+        );
+        let control = module(&format!("{}{body}", callback_grade(false)));
+        assert_eq!(
+            control.summary(),
+            Vec::<String>::new(),
+            "{body}\n{}",
+            control.report
+        );
+    }
+}
+
+/// GEN-10, GEN-17, OPS-2: a count fault of a callback's own reflected
+/// pack is that callback's by which report it is, not by where: with
+/// `g`'s `{3}` and the short `values: ...Ps` both held at the close,
+/// `f`, whose shared `Ps` fails, reports nothing beside the two counts;
+/// given both entries, `f` keeps one `Grade` beside `g`'s count. With one
+/// equality only the counts are reported. Both callback orders (#1773,
+/// Sol 10083).
+#[test]
+fn a_callback_count_at_a_shared_close_keeps_its_owner() {
+    for first in [true, false] {
+        let (parameters, callbacks, at) = if first {
+            (
+                "given: tuple<Ps>, f: const fn(...{Ps}) -> bool, g: const fn(...{Qs}{3}) -> bool, values: ...Ps",
+                "same<tuple<Grade, i64>>, scalar",
+                "64",
+            )
+        } else {
+            (
+                "given: tuple<Ps>, g: const fn(...{Qs}{3}) -> bool, f: const fn(...{Ps}) -> bool, values: ...Ps",
+                "scalar, same<tuple<Grade, i64>>",
+                "72",
+            )
+        };
+        for (crossed, line) in [(true, 10), (false, 9)] {
+            for (values, close) in [("x", "98"), ("x, x", "101")] {
+                let body = format!(
+                    "const fn scalar(a: i64, b: i64) -> bool => true\n\
+                     const fn sample<...Ps, ...Qs>({parameters}) -> bool => true\n\
+                     const fn probe(x: tuple<Grade, i64>) -> bool => sample((x, x), {callbacks}, {values})\n"
+                );
+                let count = format!("m.hgl:{line}:{close} type/pack.cardinality GEN-10");
+                let expected = match (values, crossed) {
+                    ("x", _) => vec![count.clone(), count],
+                    (_, true) => vec![
+                        format!("m.hgl:{line}:{at} operator/operator.no_candidate OPS-2, GEN-5"),
+                        count,
+                    ],
+                    (_, false) => vec![count],
+                };
+                let checked = module(&format!("{}{body}", callback_grade(crossed)));
+                let mut summary = checked.summary();
+                summary.retain(|line| !line.contains("candidates_tie"));
+                assert_eq!(summary, expected, "{body}\n{}", checked.report);
+            }
+        }
+    }
+}

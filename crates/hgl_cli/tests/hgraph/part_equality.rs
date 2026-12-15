@@ -547,6 +547,7 @@ fn callback_module(crossed: bool, body: &str) -> String {
          operator chosen<X, Y>(f: const fn(X) -> bool, x: Y) -> i64\n\
          impl const fn chosen(f: const fn(tuple<Grade, i64>) -> bool, x: i64) -> i64 => 1\n\
          impl const fn chosen(f: const fn(i64) -> bool, x: i64?) -> i64 => 2\n\
+         const fn lead<...Ps>(f: const fn(tuple<Grade, i64>, ...{{Ps}}) -> bool, given: tuple<Grade, i64>) -> bool => f(given)\n\
          operator reflect<...Ps, ...As>(f: const fn(...{{Ps}}) -> bool, args: ...{{As for f}}) -> bool\n\
          impl const fn reflect<...Ps, ...As>(f: const fn(...{{Ps}}) -> bool, args: ...{{As for f}}) -> bool\n    \
          requires each k in arg_keys(As) {{ As[k] in {{Ps[k]}} }} => true\n\
@@ -559,7 +560,8 @@ fn callback_module(crossed: bool, body: &str) -> String {
 /// has no one `==`, is rejected by `hgl emit` in analysis, where a call
 /// of it directly is, and not left to the target to decline; given to
 /// an overloaded `pick`, it does not drop the exact candidate for the
-/// `i64?` one, nor where it is read in a lambda given to `chosen`. With
+/// `i64?` one, nor where it is read in a lambda given to `chosen`, and
+/// is found in a lambda `lead` keeps against its reflected template. With
 /// one equality for `Grade` the same callbacks are written (#1773).
 #[test]
 fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
@@ -571,12 +573,14 @@ fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
         ("generic", true, "outer(same, x, x)"),
         ("overload", true, "pick(eq_, 1) == 1"),
         ("lambda", true, "chosen(fn(a) => twice(same, a), 1) == 1"),
+        ("reflected-lambda", true, "lead(fn(a) => twice(same, a), x)"),
         ("reflected", true, "reflect(same, x, x)"),
         (
             "written",
             false,
             "apply(same, x, x) && apply(eq_, x, x) && outer(ne_, x, x) && pick(same, 1) == 1 \
-             && reflect(same, x, x) && chosen(fn(a) => twice(same, a), 1) == 1",
+             && reflect(same, x, x) && chosen(fn(a) => twice(same, a), 1) == 1 \
+             && lead(fn(a) => twice(same, a), x)",
         ),
     ] {
         let file = write(
@@ -651,6 +655,7 @@ fn a_callback_compares_a_part_by_its_declared_equality_on_the_sdk() {
                 "    assert pick(ne_, 1) == 1\n",
                 "    assert reflect(same, pass, merit)\n",
                 "    assert chosen(fn(a) => twice(same, a), 1) == 1\n",
+                "    assert lead(fn(a) => twice(same, a), pass)\n",
                 "}\n",
             ),
         ),

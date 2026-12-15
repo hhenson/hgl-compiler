@@ -2065,11 +2065,12 @@ impl<'a> Typer<'a> {
     /// each callback reflecting a pack that argument's parameter names,
     /// as `Ps[key]` or `...Ps` (GEN-10, GEN-17); one in no argument, as
     /// a count held where the call closes, the call, so every callback.
-    /// A count fault of a callback's own reflected pack (`owned`) is that
-    /// callback's, which is not deferred, wherever it is placed.
+    /// A count fault of a callback's own reflected pack (`owned`, by its
+    /// index among the reports) is that callback's, which is not
+    /// deferred, wherever it is placed.
     fn check_deferred_parts(
         &mut self,
-        (deferred, owned): (Vec<(usize, Expr)>, &[Location]),
+        (deferred, owned): (Vec<(usize, Expr)>, &[usize]),
         before: usize,
         (assigned, slots, patterns): (&[Assigned], &[Slot<'_>], &[&Type]),
         generics: &[GenericParameter],
@@ -2087,8 +2088,13 @@ impl<'a> Typer<'a> {
         let mut call = false;
         let mut callbacks = Vec::new();
         let mut packs = Vec::new();
-        for diagnostic in &self.results.diagnostics.as_slice()[before..] {
-            if diagnostic.severity != Severity::Error || owned.contains(&diagnostic.primary) {
+        for (index, diagnostic) in self.results.diagnostics.as_slice()[before..]
+            .iter()
+            .enumerate()
+        {
+            // The owned faults are told by which report they are, not by
+            // where: another count can be held at the same close.
+            if diagnostic.severity != Severity::Error || owned.contains(&(before + index)) {
                 continue;
             }
             let Some(position) = assigned
@@ -2899,7 +2905,7 @@ pub(super) fn defaulted_argument(
 
 /// True where the places `a` and `b` share a file and some of its text,
 /// or are both empty at one offset.
-fn overlaps(a: Location, b: Location) -> bool {
+pub(super) fn overlaps(a: Location, b: Location) -> bool {
     a.file == b.file
         && (a.span.start < b.span.end && b.span.start < a.span.end || a.span.start == b.span.start)
 }
