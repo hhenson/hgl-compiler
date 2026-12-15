@@ -565,7 +565,8 @@ fn callback_module(crossed: bool, body: &str) -> String {
 /// an overloaded `pick`, it does not drop the exact candidate for the
 /// `i64?` one, nor where it is read in a lambda given to `chosen`, and
 /// is found in a lambda `lead` keeps against its reflected template, and
-/// in a direct anonymous call in one the keyed `keep` keeps. With
+/// in a direct anonymous call, or a `type(...)` query's operand
+/// (TYPE-18), in one the keyed `keep` keeps. With
 /// one equality for `Grade` the same callbacks are written (#1773).
 #[test]
 fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
@@ -583,6 +584,11 @@ fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
             true,
             "keep(fn(a: tuple<Grade, i64>) => (fn(b: tuple<Grade, i64>) => twice(same, b))(a), x)",
         ),
+        (
+            "type-query",
+            true,
+            "keep(fn(a: tuple<Grade, i64>) => type(twice(same, a)) == type(true), x)",
+        ),
         ("reflected", true, "reflect(same, x, x)"),
         (
             "written",
@@ -590,7 +596,8 @@ fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
             "apply(same, x, x) && apply(eq_, x, x) && outer(ne_, x, x) && pick(same, 1) == 1 \
              && reflect(same, x, x) && chosen(fn(a) => twice(same, a), 1) == 1 \
              && lead(fn(a) => twice(same, a), x) \
-             && keep(fn(a: tuple<Grade, i64>) => (fn(b: tuple<Grade, i64>) => twice(same, b))(a), x)",
+             && keep(fn(a: tuple<Grade, i64>) => (fn(b: tuple<Grade, i64>) => twice(same, b))(a), x) \
+             && keep(fn(a: tuple<Grade, i64>) => type(twice(same, a)) == type(true), x)",
         ),
     ] {
         let file = write(
@@ -636,7 +643,9 @@ fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
 /// `fn(tuple<Grade, i64>)`, reads `twice(same, b)` for `i64` alone: the
 /// discarded candidate's reading of the direct call is not checked, so
 /// `hgl emit` writes it whichever candidate is declared first, kept by
-/// the keyed operator `keep` or a keyed function (#1773, Sol 10098).
+/// the keyed operator `keep` or a keyed function (#1773, Sol 10098), and
+/// so where `twice(same, c)` is a `type(...)` query's operand (TYPE-18,
+/// Astra 10108).
 #[test]
 fn a_discarded_overload_reading_is_not_a_fault_at_emit() {
     let root = scratch("part-equality-discarded");
@@ -647,8 +656,17 @@ fn a_discarded_overload_reading_is_not_a_fault_at_emit() {
         ("exact-first", format!("{exact}{widening}")),
         ("widening-first", format!("{widening}{exact}")),
     ] {
-        for (receiver, call) in [("operator", "keep"), ("function", "kept")] {
-            let name = format!("{order}-{receiver}");
+        for ((receiver, call), (form, callback)) in [("operator", "keep"), ("function", "kept")]
+            .into_iter()
+            .flat_map(|receiver| {
+                [
+                    ("direct", "(fn(b) -> bool => twice(same, b))(c)"),
+                    ("query", "type(twice(same, c)) == type(true)"),
+                ]
+                .map(|form| (receiver, form))
+            })
+        {
+            let name = format!("{order}-{receiver}-{form}");
             let file = write(
                 &root,
                 &format!("{name}/callback.hgl"),
@@ -659,7 +677,7 @@ fn a_discarded_overload_reading_is_not_a_fault_at_emit() {
                          {candidates}\
                          const fn kept<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
                          export const fn use_it(x: i64) -> bool => \
-                         {call}(fn(a: i64) => scalar(fn(c) => (fn(b) -> bool => twice(same, b))(c), a), x)\n"
+                         {call}(fn(a: i64) => scalar(fn(c) => {callback}, a), x)\n"
                     ),
                 ),
             );

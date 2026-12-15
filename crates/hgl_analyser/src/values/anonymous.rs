@@ -309,17 +309,7 @@ impl Typer<'_> {
                 // OPS-2: each body read while part checks wait is kept
                 // for them, as each of a field loop's typed readings of
                 // one call (CTRL-12); one read with them on has made them.
-                if typer.modes.defer_parts {
-                    if !typer
-                        .deferred_bodies(at)
-                        .iter()
-                        .any(|kept| kept.as_slice() == statements.as_slice())
-                    {
-                        typer.deferred_bodies.push((at, Some(statements.clone())));
-                    }
-                } else {
-                    typer.deferred_bodies.push((at, None));
-                }
+                typer.keep_deferred_body(at, statements);
             }
             let nested_call = direct_call
                 .filter(|_| {
