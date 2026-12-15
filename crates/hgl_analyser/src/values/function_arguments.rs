@@ -60,6 +60,23 @@ impl<'a> Typer<'a> {
         value
     }
 
+    /// GEN-5: a candidate's callback `node` read under its `template`
+    /// on trial, to rank the candidates. A structural `==` it reaches is
+    /// checked part by part when the selected candidate's callback is
+    /// read, where it is reported (OPS-2): it does not drop a candidate.
+    pub(super) fn ranking_callback(
+        &mut self,
+        node: &SourceUse,
+        template: &FunctionType,
+        inputs: &CallbackInputs<'_>,
+    ) -> Expr {
+        self.with_position(
+            |modes| &mut modes.ranking_callback,
+            true,
+            |typer| typer.operator_function_argument(node, template, inputs),
+        )
+    }
+
     /// FN-17: an operator named at a reflected template selects by the
     /// resolved argument types, including those in the dependent pack.
     pub(super) fn function_argument_with_inputs(
@@ -220,7 +237,13 @@ impl<'a> Typer<'a> {
         inputs: &CallbackInputs<'_>,
     ) -> Option<(Callee, FunctionType)> {
         if node.lambda() {
-            return self.memoised_callback(node, template);
+            // An anonymous body's own callbacks are not the candidate's
+            // being ranked: each is checked where it is read (OPS-2).
+            return self.with_position(
+                |modes| &mut modes.ranking_callback,
+                false,
+                |typer| typer.memoised_callback(node, template),
+            );
         }
         if (node.is_name() || node.reference())
             && let Some(name) = node.name()
@@ -393,7 +416,9 @@ impl<'a> Typer<'a> {
             .transpose()
             .ok()?;
         let actual = function_type(&taken, declared.kind.role() == Some(Role::Value));
-        if matches_template(template, &actual) {
+        let matched = matches_template(template, &actual);
+        let reported = self.results.diagnostics.len();
+        if matched {
             let target = (module, declaration);
             let at = node.at();
             if type_packs.is_empty() {
@@ -413,8 +438,23 @@ impl<'a> Typer<'a> {
         };
         // OPS-2, GEN-16: a structural `==` that answers a requirement of
         // the specialized callback has an equality for each part, as at
-        // a direct call of it.
-        self.check_answers(&requirements, node.at());
+        // a direct call of it. Only for a callback that fits the
+        // template and whose `requires` holds: a mismatch or an unmet
+        // requirement is its report. GEN-5: not while candidates are
+        // ranked; the selected candidate's callback is read again.
+        if matched && self.results.diagnostics.len() == reported && !self.modes.ranking_callback {
+            if type_packs.is_empty() {
+                self.check_answers(&requirements, node.at());
+            } else {
+                // GEN-10, GEN-16: a requirement over the scalar
+                // generics is answered beside a type pack as without
+                // one, the pack left unknown; these answers are for
+                // this check alone. One over the pack's members is not
+                // answered here (#1779).
+                let scalar = self.answers(module, declaration, &generics);
+                self.check_answers(&scalar, node.at());
+            }
+        }
         let callee = Callee::Function {
             module,
             declaration,
@@ -619,7 +659,12 @@ impl<'a> Typer<'a> {
             // OPS-2, GEN-5: a callback that selects core's structural
             // `==`, or a candidate whose requirement it answers, has an
             // equality for each part, as a written `==` of the pair has.
-            self.check_structural((module, declaration), &chosen.generics, &requirements, at);
+            // Only for one that fits the template, whose mismatch is
+            // otherwise the report, and not while an enclosing call's
+            // candidates are ranked: the selected one's is read again.
+            if matches_template(template, &actual) && !self.modes.ranking_callback {
+                self.check_structural((module, declaration), &chosen.generics, &requirements, at);
+            }
             let operator_generics = explicit.map_or_else(Vec::new, |reference| {
                 let mut found: Vec<_> = reference
                     .generics

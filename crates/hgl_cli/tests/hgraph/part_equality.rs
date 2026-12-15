@@ -540,6 +540,9 @@ fn callback_module(crossed: bool, body: &str) -> String {
          const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
          const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, a: tuple<Grade, i64>, b: tuple<Grade, i64>) -> bool => f(a, b)\n\
          const fn outer<V>(f: const fn(V, V) -> bool, a: V, b: V) -> bool => f(a, b)\n\
+         operator pick<X, Y>(f: const fn(X, X) -> bool, x: Y) -> i64\n\
+         impl const fn pick(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, x: i64) -> i64 => 1\n\
+         impl const fn pick(f: const fn(i64, i64) -> bool, x: i64?) -> i64 => 2\n\
          {body}"
     )
 }
@@ -547,8 +550,10 @@ fn callback_module(crossed: bool, body: &str) -> String {
 /// OPS-2, GEN-5, GEN-16: a generic function or a bare equality operator
 /// given as a callback, specialized for `tuple<Grade, i64>` whose `Grade`
 /// has no one `==`, is rejected by `hgl emit` in analysis, where a call
-/// of it directly is, and not left to the target to decline. With one
-/// equality for `Grade` the same callbacks are written (#1773).
+/// of it directly is, and not left to the target to decline; given to
+/// an overloaded `pick`, it does not drop the exact candidate for the
+/// `i64?` one. With one equality for `Grade` the same callbacks are
+/// written (#1773).
 #[test]
 fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
     let root = scratch("part-equality-callback");
@@ -557,10 +562,11 @@ fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
         ("operator", true, "apply(eq_, x, x)"),
         ("complement", true, "apply(ne_, x, x)"),
         ("generic", true, "outer(same, x, x)"),
+        ("overload", true, "pick(eq_, 1) == 1"),
         (
             "written",
             false,
-            "apply(same, x, x) && apply(eq_, x, x) && outer(ne_, x, x)",
+            "apply(same, x, x) && apply(eq_, x, x) && outer(ne_, x, x) && pick(same, 1) == 1",
         ),
     ] {
         let file = write(
@@ -603,7 +609,8 @@ fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
 
 /// OPS-2, GEN-16: a structural `==` reached through a callback, a
 /// generic function's requirement or a bare `eq_` or `ne_`, compares
-/// `Grade` by its declared `eq_`, ranks alone (#1773).
+/// `Grade` by its declared `eq_`, ranks alone. GEN-5: `pick` selects its
+/// exact `i64` candidate, which returns 1 (#1773).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_callback_compares_a_part_by_its_declared_equality_on_the_sdk() {
@@ -628,6 +635,9 @@ fn a_callback_compares_a_part_by_its_declared_equality_on_the_sdk() {
                 "    assert apply(ne_, pass, fail)\n",
                 "    assert outer(same, pass, merit)\n",
                 "    assert outer(eq_, [pass], [merit])\n",
+                "    assert pick(same, 1) == 1\n",
+                "    assert pick(eq_, 1) == 1\n",
+                "    assert pick(ne_, 1) == 1\n",
                 "}\n",
             ),
         ),

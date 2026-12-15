@@ -151,29 +151,18 @@ impl Typer<'_> {
     }
 
     /// [`Typer::check_structural`] of each candidate in `answers`, the
-    /// answers of a call's requirements, at the call `at`.
+    /// answers of a call's requirements, at the call `at`. A type that
+    /// two requirements' answers compare structurally, as `eq_(U, U)`
+    /// and a `judge(U, U)` that requires it again, is checked once.
     pub(in crate::values) fn check_answers(&mut self, answers: &[Answer], at: Location) {
-        let program = self.env.program;
-        for answer in answers {
-            let Answer::Candidate {
-                module,
-                declaration,
-                generics,
-                requirements,
-                ..
-            } = answer
-            else {
-                continue;
-            };
-            if structural_equality(program) == Some((*module, *declaration)) {
-                if let [Argument::Type(ty)] = generics.as_slice()
-                    && whole(ty)
-                {
-                    self.check_parts(ty, at);
-                }
-            } else {
-                self.check_answers(requirements, at);
+        let mut compared = Vec::new();
+        for ty in structural_answers(self.env.program, answers) {
+            if !compared.contains(&ty) {
+                compared.push(ty);
             }
+        }
+        for ty in compared {
+            self.check_parts(&ty, at);
         }
     }
 }

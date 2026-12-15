@@ -672,3 +672,155 @@ fn a_callback_reaching_parts_with_one_equality_is_accepted() {
         assert_eq!(checked.summary(), NONE, "{source}\n{}", checked.report);
     }
 }
+
+/// The `Grade` of the callback tests, with crossed `eq_` candidates
+/// where `crossed` and its own `eq_` by rank otherwise, and `same`.
+fn callback_grade(crossed: bool) -> &'static str {
+    if crossed {
+        concat!(
+            "struct Grade {\n",
+            "    rank: i64\n",
+            "}\n",
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+            "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n",
+            "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n",
+        )
+    } else {
+        concat!(
+            "struct Grade {\n",
+            "    rank: i64\n",
+            "}\n",
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n",
+            "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n",
+        )
+    }
+}
+
+/// GEN-5, OPS-2: candidates rank on their callbacks' types; a part the
+/// callback's structural `==` cannot compare does not drop a candidate.
+/// `pick`'s exact `i64` candidate, whose callback compares two
+/// `tuple<Grade, Grade>`, is selected over the `i64?` one, and with the
+/// crossed `Grade` the part is reported at its callback, for `same`,
+/// `eq_` and `ne_` alike (#1773, Sol r1).
+#[test]
+fn a_callback_part_does_not_rank_the_enclosing_candidates() {
+    let pick = concat!(
+        "operator pick<X, Y>(f: const fn(X, X) -> bool, x: Y) -> i64\n",
+        "impl const fn pick(f: const fn(tuple<Grade, Grade>, tuple<Grade, Grade>) -> bool, x: i64) -> i64 => 1\n",
+        "impl const fn pick(f: const fn(i64, i64) -> bool, x: i64?) -> i64 => 2\n",
+        "const fn by_eq(x: i64) -> i64 => pick(eq_, x)\n",
+        "const fn by_same(x: i64) -> i64 => pick(same, x)\n",
+        "const fn by_ne(x: i64) -> i64 => pick(ne_, x)\n",
+    );
+    let crossed = module(&format!("{}{pick}", callback_grade(true)));
+    assert_eq!(
+        crossed.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:11:39 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:12:41 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:13:39 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        crossed.report
+    );
+    let declared = module(&format!("{}{pick}", callback_grade(false)));
+    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+    for function in ["by_eq", "by_same", "by_ne"] {
+        assert_eq!(
+            common::selected(&declared, function),
+            ["pick(const fn(tuple<Grade, Grade>, tuple<Grade, Grade>) -> bool, i64)"],
+            "{function}"
+        );
+    }
+}
+
+/// GEN-10, GEN-16: a callback with a type pack still answers its
+/// requirement over a scalar generic, `eq_(U, U)`, and that structural
+/// `==`'s parts are checked; with one `Grade` equality it is accepted
+/// (#1773, Sol r1). A requirement over the pack's members is #1779.
+#[test]
+fn a_callback_with_a_type_pack_checks_its_scalar_requirement() {
+    let splat = concat!(
+        "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool => a == b\n",
+        "const fn apply(f: const fn(tuple<Grade, Grade>, tuple<Grade, Grade>, tuple<i64, i64>) -> bool, a: tuple<Grade, Grade>) -> bool => f(a, a, (1, 2))\n",
+        "const fn use_it(x: tuple<Grade, Grade>) -> bool => apply(splat, x)\n",
+    );
+    let crossed = module(&format!("{}{splat}", callback_grade(true)));
+    assert_eq!(
+        crossed.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:10:58 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        crossed.report
+    );
+    let declared = module(&format!("{}{splat}", callback_grade(false)));
+    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+}
+
+/// FN-17, GEN-3, FN-4: a callback whose type does not fit the template,
+/// a temporal one where a `const fn` is expected, or one whose
+/// `requires` does not hold, is reported for that alone: its parts are
+/// not checked beside it (#1773, Sol r1).
+#[test]
+fn a_rejected_callback_reports_no_part_beside_its_rejection() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const fn bad<U>(a: U, b: U) -> i64 requires eq_(U, U) -> bool => 1\n",
+            "const fn bounded<U>(a: U, b: U) -> bool requires U == i64 && eq_(U, U) -> bool => true\n",
+            "fn temporal<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => true\n",
+            "const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, a: tuple<Grade, i64>) -> bool => f(a, a)\n",
+            "const fn t1(x: tuple<Grade, i64>) -> bool => apply(bad, x)\n",
+            "const fn t2(x: tuple<Grade, i64>) -> bool => apply(bounded, x)\n",
+            "const fn t3(x: tuple<Grade, i64>) -> bool => apply(temporal, x)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:12:52 type/type.mismatch FN-17",
+            "m.hgl:13:52 constraint/requires.unmet GEN-3",
+            "m.hgl:14:52 type/type.mismatch FN-17",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-2, GEN-16: a part reached by two requirements, `eq_(U, U)` and a
+/// `judge(U, U)` whose candidate requires it again, is reported once at
+/// the callback, and once at a direct call (#1773, Sol r1).
+#[test]
+fn a_part_reached_by_two_requirements_is_reported_once() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "operator judge<T>(a: T, b: T) -> bool\n",
+            "impl const fn judge<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
+            "const fn both<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool && judge(U, U) -> bool => a == b\n",
+            "const fn apply(f: const fn(tuple<Grade, i64>, tuple<Grade, i64>) -> bool, a: tuple<Grade, i64>) -> bool => f(a, a)\n",
+            "const fn callback(x: tuple<Grade, i64>) -> bool => apply(both, x)\n",
+            "const fn direct(x: tuple<Grade, i64>) -> bool => both(x, x)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:12:58 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:13:50 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
