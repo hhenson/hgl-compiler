@@ -906,8 +906,9 @@ struct Typer<'a> {
     /// Log of `type(...)` cache insertions in `constants`, with their previous
     /// value, so speculative rollbacks (`take_back`) restore the cache cleanly.
     type_query_locations: Vec<(Location, Option<crate::constant::QueryType>)>,
-    /// OPS-2, FN-17: the checked body of each direct anonymous call, by
-    /// where it is called, read while part checks waited
+    /// OPS-2, FN-17: the checked bodies of each direct anonymous call, by
+    /// where it is called, one for each typed reading made while part
+    /// checks waited
     /// ([`Modes::defer_parts`]). The call keeps no body of its own, so a
     /// lambda kept against a reflected template finds its body's
     /// callbacks here ([`Typer::check_selected_callback`]).

@@ -133,9 +133,11 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// The functions given as values in `statements`, and in the body of
-    /// each direct anonymous call there whose part checks waited (FN-10),
-    /// which is taken: its checks are made once.
+    /// The functions given as values in `statements`, and in each body of
+    /// each direct anonymous call there whose part checks waited (FN-10):
+    /// every typed reading of the call, as a field loop's for each field
+    /// (CTRL-12). The bodies are taken; a callback already reported is
+    /// not checked again ([`Typer::check_selected_callback`]).
     fn body_callbacks(&mut self, statements: &[crate::hir::Stmt]) -> Vec<Expr> {
         let mut callbacks = Vec::new();
         let mut calls = Vec::new();
@@ -148,12 +150,11 @@ impl<'a> Typer<'a> {
             _ => {}
         });
         for at in calls {
-            if let Some(index) = self
-                .deferred_bodies
-                .iter()
-                .position(|(call, _)| *call == at)
-            {
-                let (_, body) = self.deferred_bodies.swap_remove(index);
+            let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred_bodies)
+                .into_iter()
+                .partition(|(call, _)| *call == at);
+            self.deferred_bodies = kept;
+            for (_, body) in taken {
                 callbacks.extend(self.body_callbacks(&body));
             }
         }

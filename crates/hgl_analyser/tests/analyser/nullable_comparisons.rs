@@ -1879,3 +1879,72 @@ fn a_kept_reflected_lambda_checks_its_direct_calls() {
         );
     }
 }
+
+/// CTRL-12, FN-10, FN-17, OPS-2: a direct anonymous call in a struct
+/// field loop is read once for each field, each with that field's type;
+/// in a lambda kept against a reflected template each of those readings
+/// keeps its part check. The crossed `Grade` of `twice(same, b)` for the
+/// field `a: tuple<Grade, i64>` is reported once at `same` whichever
+/// field is declared first, for a keyed public operator, a keyed function
+/// and a plain receiver. With one equality all are accepted (#1773,
+/// Sol 10094).
+#[test]
+fn a_field_loop_direct_call_keeps_each_reading() {
+    for crossed in [true, false] {
+        let equality = if crossed {
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+        } else {
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+        };
+        for fields in [
+            "    a: tuple<Grade, i64>\n    b: i64\n",
+            "    b: i64\n    a: tuple<Grade, i64>\n",
+        ] {
+            for (receiver, line) in [
+                (
+                    "operator keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool\n\
+                     impl const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                    18,
+                ),
+                (
+                    "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                    17,
+                ),
+                (
+                    "const fn keep(f: const fn(Mixed) -> bool, x: Mixed) -> bool => f(x)\n",
+                    17,
+                ),
+            ] {
+                let source = format!(
+                    "struct Grade {{ rank: i64 }}\n\
+                     {equality}\
+                     const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                     const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+                     \n\
+                     struct Mixed {{\n{fields}}}\n\
+                     const key: str = \"p\"\n\
+                     {receiver}\
+                     const fn probe(x: Mixed) -> bool => keep(fn(p: Mixed) -> bool {{\n    \
+                     var all_equal = true\n    \
+                     for k, item in p {{\n        \
+                     all_equal = (fn(b) -> bool => twice(same, b))(item) && all_equal\n    \
+                     }}\n    \
+                     return all_equal\n\
+                     }}, x)\n"
+                );
+                let checked = module(&source);
+                let mut summary = checked.summary();
+                summary.retain(|line| !line.contains("candidates_tie"));
+                let expected = if crossed {
+                    vec![format!(
+                        "m.hgl:{line}:45 operator/operator.no_candidate OPS-2, GEN-5"
+                    )]
+                } else {
+                    vec![]
+                };
+                assert_eq!(summary, expected, "{source}\n{}", checked.report);
+            }
+        }
+    }
+}
