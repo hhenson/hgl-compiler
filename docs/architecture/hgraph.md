@@ -826,6 +826,9 @@ under macOS's own bash 3.2. A build without network takes the source from
 names (an archive of a tag carries its commit ID), and the date/tz tree from
 `HGL_HGRAPH_DATE_SOURCE`, checked against the pinned `DATE_VERSION` and copied
 into the build's fetch area, so the SDK's debug paths stay the fetch's.
+The staged copy is made writable by `copy_staged_tree` (`scripts/hgraph-dependencies.sh`),
+which ends `chmod`'s options before the mode, as macOS's BSD `chmod` reads them;
+`scripts/check-staged-copy.sh` checks it against a stand-in for that `chmod`, in CI on Linux and macOS.
 `HGL_HGRAPH_BUILD_TYPE=Debug` builds it with
 no optimisation and with debug information, as CMake's `Debug` does
 (169 MB on Linux with GCC 15.2, built in 26 s with 16 jobs).

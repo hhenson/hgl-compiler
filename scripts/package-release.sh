@@ -174,8 +174,7 @@ stage_source() {
     [[ $found == "$pinned" ]] ||
         fail "HGL_RELEASE_SOURCE_$upper holds $name ${found:-without its version files}: the release pins $name $pinned"
     mkdir -- "$work/$name"
-    cp -a -- "$staged/." "$work/$name/"
-    chmod -R u+w -- "$work/$name"
+    copy_staged_tree "$staged" "$work/$name"
     echo "Using the staged $name $pinned"
 }
 
@@ -191,8 +190,7 @@ if [[ -n ${HGL_RELEASE_SOURCE_HGRAPH:-} ]]; then
     require_hgraph_commit "$hgraph_expected_commit" "$hgraph_commit" "HGL_RELEASE_SOURCE_HGRAPH" ||
         fail "the staged hgraph is not the commit the release locks"
     mkdir -- "$work/hgraph"
-    cp -a -- "${HGL_RELEASE_SOURCE_HGRAPH}/." "$work/hgraph/"
-    chmod -R u+w -- "$work/hgraph"
+    copy_staged_tree "${HGL_RELEASE_SOURCE_HGRAPH}" "$work/hgraph"
     echo "Using the staged hgraph $hgraph_tag ($hgraph_commit)"
 else
     hgraph_commit=
