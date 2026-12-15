@@ -833,11 +833,11 @@ which ends `chmod`'s options before the mode, as macOS's BSD `chmod` reads them;
 `HGL_HGRAPH_BUILD_TYPE=Debug` builds it with
 no optimisation and with debug information, as CMake's `Debug` does
 (169 MB on Linux with GCC 15.2, built in 26 s with 16 jobs).
-For this checkout's own tag (`HGRAPH_TAG`), or where
-`HGL_HGRAPH_EXPECTED_COMMIT` names one, the script takes only the locked
-commit (`HGRAPH_COMMIT`): an SDK already in `DIR`, a checkout and a staged
-commit of the tag at another are refused, and a staged tree's files must be
-`HGRAPH_SOURCE_TREE`. `hgl` refuses an SDK, Release or Debug, whose stamp
+For this checkout's own tag (`HGRAPH_TAG`), the script takes only the
+locked commit (`HGRAPH_COMMIT`) and its files: an SDK already in `DIR`, a
+checkout and a staged commit of the tag at another commit are refused, and
+the files it builds, checked out or staged, must give `HGRAPH_SOURCE_TREE`,
+so a changed, added or removed file is refused before CMake runs. `hgl` refuses an SDK, Release or Debug, whose stamp
 names another tag or commit unless `HGL_HGRAPH_ALLOW_TAG_MISMATCH` is set,
 and gives `runtime/hgraph` the tag and commit, whose CMake refuses an SDK
 not stamped with them and `arrow=off`.
