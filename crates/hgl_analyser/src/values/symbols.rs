@@ -1185,12 +1185,8 @@ impl<'a> Typer<'a> {
             Type::Nullable(inner) => inner.as_ref().clone(),
             other => other.clone(),
         };
-        let written = |node: &SourceUse| {
-            let view = node.view().ungrouped();
-            view.aggregate() == Some(Aggregate::Product) && !view.pair()
-        };
         for (node, other) in [(left_node, right), (right_node, left)] {
-            if written(node)
+            if written_tuple(node)
                 && let tuple @ Type::Tuple(_) = payload(other)
             {
                 return self.reads_as(node, &tuple);
@@ -1257,17 +1253,20 @@ impl<'a> Typer<'a> {
                 let expected = beside(operand.source(), other.unwrap_or(&Type::Unknown));
                 this.read_source(operand.source(), Some(&expected))
             } else if let Some(Type::Nullable(payload)) = other
+                && matches!(**payload, Type::Tuple(_))
                 && operand.by_place
                 && whole(payload)
                 && !open(payload)
                 && this.takes_shape(operand.source(), payload)
+                && this.reads_as(operand.source(), payload)
             {
                 // TYPE-14, EXPR-5, EXPR-8: "A `T` is a value where a `T?`
                 // is expected", and `==` compares two values of one
-                // type (OPS-2): a tuple written out beside a `T?` is read
-                // as its `T`, so its entries are fitted to the positions
-                // of `T` (a `null` among them included). A sequence
-                // written out beside a `T?` is #1756.
+                // type (OPS-2): a tuple written out beside a `T?` of a
+                // tuple that takes its shape and reads as it is read as it, so its
+                // entries are fitted to the positions (a `null` among
+                // them included). A sequence written out beside a `T?`
+                // is #1756.
                 this.read_source(operand.source(), Some(payload))
             } else if operand.by_place && other.is_some_and(open) {
                 this.read_source(operand.source(), Some(&Type::Unknown))
@@ -1307,22 +1306,21 @@ impl<'a> Typer<'a> {
     /// itself written out takes its position's shape in turn. A `null` or
     /// any other entry takes the position's type. A sequence or braces
     /// entry counts where it reads, expecting the position's type, to
-    /// that type with nothing reported (`reads_as`): `[1]` at a `list<f64>` or a
-    /// `list<i64, 1>` position. One that does not fit leaves the tuple
-    /// read as written, with its own rejection: `(null, 3, 4)` beside a
-    /// two-position payload, or `([null], 4)` beside a dictionary
-    /// position (TYPE-14, EXPR-8, EXPR-9). Only a tuple's positions are
-    /// fitted so; a top-level sequence is #1756.
+    /// that type with nothing reported (`reads_as`): `[1]` at a `list<f64>`
+    /// or a `list<i64, 1>` position. One that does not fit leaves the
+    /// tuple read as written, with its own rejection: `(null, 3, 4)`
+    /// beside a two-position payload, or `([null], 4)` beside a
+    /// dictionary position (TYPE-14, EXPR-8, EXPR-9). Only a tuple's
+    /// positions are fitted so; a top-level sequence is #1756.
     fn takes_shape(&mut self, node: &SourceUse, ty: &Type) -> bool {
         let node = node.ungrouped();
-        let view = node.view();
-        if view.aggregate() != Some(Aggregate::Product) || view.pair() {
+        if !written_tuple(&node) {
             return false;
         }
         let Type::Tuple(positions) = ty else {
             return false;
         };
-        let entries: Vec<_> = view.entries().map(Written::retain).collect();
+        let entries: Vec<_> = node.view().entries().map(Written::retain).collect();
         if entries.len() != positions.len() {
             return false;
         }
@@ -1341,16 +1339,6 @@ impl<'a> Typer<'a> {
             }
         }
         true
-    }
-
-    /// True where `node` read as a value of `ty` reports nothing and
-    /// comes to `ty`. The reading is taken back.
-    fn reads_as(&mut self, node: &SourceUse, ty: &Type) -> bool {
-        let mark = self.mark();
-        let value = self.read_source(node, Some(ty));
-        let fits = self.results.diagnostics.len() == mark.results.diagnostics && value.ty == *ty;
-        self.take_back(mark, true);
-        fits
     }
 
     /// An operand of a symbol, read as an argument is: with nothing
@@ -1951,4 +1939,10 @@ fn binary(node: &SourceUse) -> Option<BinaryOperator> {
 /// The token at which a source symbol call is diagnosed.
 pub(super) fn symbol_span(node: &SourceUse) -> Option<Span> {
     Some(symbol(node)?.1)
+}
+
+/// True where `node` is a tuple written out: a product that is no pair.
+fn written_tuple(node: &SourceUse) -> bool {
+    let view = node.view().ungrouped();
+    view.aggregate() == Some(Aggregate::Product) && !view.pair()
 }

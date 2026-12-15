@@ -100,7 +100,7 @@ impl SourceUse {
 
     /// GEN-3: a generic option can occupy a written type name. A lexical
     /// reference alone also represents an expression or a Boolean condition.
-    pub(super) fn named_type(&self) -> bool {
+    fn named_type(&self) -> bool {
         crate::body::walk::form(self.body(), self.used) == crate::body::WrittenForm::NamedType
     }
 

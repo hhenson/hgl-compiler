@@ -89,6 +89,6 @@ test a_widened_collection_entry_leaves_its_sibling_fitted {
 
 test a_position_of_another_type_is_rejected {
     let changed = delta<Row>(cells: ("a", 3))
-    # expect-error(type, "type.mismatch")
+    # expect-error(operator, "operator.no_candidate")
     assert changed.cells == ("a", "b")
 }

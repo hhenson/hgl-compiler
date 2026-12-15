@@ -126,7 +126,7 @@ test mismatch {
         checked
             .findings
             .iter()
-            .any(|finding| finding.code == "type/type.mismatch"),
+            .any(|finding| finding.code == "operator/operator.no_candidate"),
         "{}",
         checked.report
     );
