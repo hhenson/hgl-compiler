@@ -915,6 +915,10 @@ struct Typer<'a> {
     /// to, so a reading taken back, as an overload's trial (GEN-5), is
     /// cut from it ([`Typer::take_back`]).
     deferred_bodies: Vec<(Location, Option<Vec<hir::Stmt>>)>,
+    /// The parts a failed callback trial reported, by the errors it
+    /// returned, kept past its `take_back` for the call that reports
+    /// those errors ([`Typer::restore_trial_parts`], OPS-2, GEN-7).
+    trial_parts: Vec<(Vec<hgl_diagnostics::Diagnostic>, Vec<ReportedPart>)>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -1036,6 +1040,7 @@ impl<'a> Typer<'a> {
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
+            trial_parts: Vec::new(),
             rereads,
             expressing: 0,
             construct: declaration.at,
@@ -1366,6 +1371,10 @@ fn allowance(nodes: u32) -> u32 {
 
 /// `bool`.
 const BOOL: Type = Type::Scalar(Scalar::Bool);
+
+/// A part reported as having no one `==`, by declaration and comparison
+/// site ([`Program::reported_parts`]).
+pub(crate) type ReportedPart = (crate::body::OwnerId, Location, Type);
 
 /// What a reading may change, at one moment: see [`Typer::take_back`].
 struct Mark {

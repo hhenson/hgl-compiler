@@ -120,7 +120,7 @@ pub struct Program {
     /// reading the declaration again does not report them a second time
     /// at that site (GEN-7), only a part its arguments make newly
     /// invalid, or the same type at another site.
-    pub(crate) reported_parts: std::cell::RefCell<Vec<(crate::body::OwnerId, Location, Type)>>,
+    pub(crate) reported_parts: std::cell::RefCell<Vec<crate::values::ReportedPart>>,
 }
 
 /// How `==` compares two values of a part's type (OPS-2), as

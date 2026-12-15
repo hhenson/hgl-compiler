@@ -112,6 +112,26 @@ impl Typer<'_> {
         }
     }
 
+    /// OPS-2, GEN-7: the errors of the one failed callback trial of a
+    /// call, `errors`, are reported by the call after the trial was
+    /// taken back, which dropped the parts it reported
+    /// ([`Typer::take_back`]); they are the declaration's reports, so
+    /// their parts are recorded again as reported.
+    pub(in crate::values) fn restore_trial_parts(
+        &mut self,
+        errors: &[hgl_diagnostics::Diagnostic],
+    ) {
+        for (kept, parts) in &self.trial_parts {
+            if kept.as_slice() == errors {
+                self.env
+                    .program
+                    .reported_parts
+                    .borrow_mut()
+                    .extend(parts.iter().cloned());
+            }
+        }
+    }
+
     /// OPS-2, GEN-5: `==` of two values of `compared`, read at `at`,
     /// compares each part by what `==` selects for the part's type. A
     /// part, at any depth, for which no one candidate is selected, none
