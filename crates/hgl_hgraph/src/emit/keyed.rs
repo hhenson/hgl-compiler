@@ -501,7 +501,14 @@ impl Family for Keyed {
         schema(emitter, ty)?;
         let context = emitter.temporal.as_ref()?;
         let out = context.roles.iter().position(|role| *role == Role::Out)?;
-        if !staged_shape(ty)
+        // hgraph 0.9.36 leaves a dictionary of scalars quiet where an
+        // evaluation's writes to it cancel, and an evaluation reads its own
+        // writes there (hgraph#2005), so those write directly. A set still
+        // ticks (hgraph#2188), and other shapes are not shown to need no
+        // staging.
+        let direct = matches!(ty, Type::Dict { value, .. } if matches!(**value, Type::Scalar(_)));
+        if direct
+            || !staged_shape(ty)
             || context
                 .signature
                 .as_ref()

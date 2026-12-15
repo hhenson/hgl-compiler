@@ -82,3 +82,81 @@ test a_branch_widens_its_result {
         "{stdout}"
     );
 }
+
+/// TIME-7, END-3: a dictionary of scalars written directly stays quiet where
+/// an evaluation's writes cancel, read through `all_valid`, `delta_value`
+/// and two handlers (hgraph#2005); a set's staged writes stay quiet too
+/// (hgraph#2188).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn cancelled_keyed_writes_stay_quiet_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("cancelled-keyed-writes");
+    let file = write(
+        &root,
+        "demo.cancelled_keyed.hgl",
+        r#"module demo.cancelled_keyed
+
+fn observes_all_valid(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 1 { return [5: 1] }
+        out = delta<dict<i64, i64>>(updated: [8: step])
+        if all_valid(out) { out = delta<dict<i64, i64>>(removed: [8]) }
+    }
+}
+
+fn observes_delta(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 1 { return [5: 1] }
+        let change = delta<dict<i64, i64>>(updated: [8: step])
+        out = change
+        if delta_value(out) == change { out = delta<dict<i64, i64>>(removed: [8]) }
+    }
+}
+
+fn two_handlers(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 1 { return [5: 1] }
+        if step == 2 { out = delta<dict<i64, i64>>(updated: [8: 1]) }
+    }
+    when {
+        if step == 2 { out = delta<dict<i64, i64>>(removed: [8]) }
+    }
+}
+
+fn sequenced(step: i64) -> set<i64> {
+    inject out
+    when {
+        if step == 1 { return [5] }
+        if step == 2 {
+            out = delta<set<i64>>(removed: [8])
+            out = delta<set<i64>>(added: [8])
+            out = delta<set<i64>>(removed: [8])
+        }
+    }
+}
+
+test all_valid_reads_a_direct_write { assert eval observes_all_valid(step: [1, 2]) == [[5: 1], _] }
+test delta_value_reads_a_direct_write { assert eval observes_delta(step: [1, 2]) == [[5: 1], _] }
+test two_handlers_cancel_quietly { assert eval two_handlers(step: [1, 2]) == [[5: 1], _] }
+test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
+"#,
+    );
+    let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert_eq!(
+        tested.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&tested.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
