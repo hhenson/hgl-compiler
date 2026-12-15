@@ -427,7 +427,7 @@ pub(super) fn operator_packs(
 }
 
 /// The bounds from both the declared generic and the reflecting function type.
-fn reflected_bounds(
+pub(super) fn reflected_bounds(
     reflects: &crate::ReflectedPack,
     generic: &GenericParameter,
 ) -> (u64, Option<u64>) {

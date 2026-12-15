@@ -835,3 +835,36 @@ fn equal_forwarded_lengths_are_met_without_counting_positions() {
         "module m\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap<...Us{200000000}, ...Vs{200000000}>(g: const fn(...{Us}) -> f64, xs: tuple<...Vs>) -> bool => sample(g, xs)\n",
     );
 }
+
+#[test]
+fn a_width_a_forwarding_callback_settles_is_held_to_the_declared_bound_once() {
+    // GEN-10, FN-17: `g` forwards a pack that is empty, so its reflection
+    // read no count; the two types it and the tuple settle are held to
+    // `Ps{1}` once in either order, and `Ps{2}` takes them.
+    let source = |bound: &str, template: &str, arguments: [&str; 2], first: bool| {
+        let function = format!("f: const fn(...{{Ps}}{template}) -> R");
+        let (parameters, argument) = if first {
+            (format!("{function}, xs: tuple<...Ps>"), arguments[0])
+        } else {
+            (format!("xs: tuple<...Ps>, {function}"), arguments[1])
+        };
+        format!(
+            "module m\nconst fn sample<R, ...Ps{bound}>({parameters}) -> bool => true\nconst fn probe<...Us{{0}}, ...Vs{{0}}>(g: const fn(scale: f64, count: i64, ...{{Us}}) -> f64, x: tuple<...Vs, f64, i64>) -> bool => sample({argument})\n"
+        )
+    };
+    for first in [true, false] {
+        for (bound, template) in [("{1}", ""), ("", "{1}")] {
+            expect(
+                &source(bound, template, ["g, x", "x, g"], first),
+                &[("type/pack.cardinality", "g")],
+            );
+        }
+        for (bound, template) in [("{2}", ""), ("", "{2}"), ("", "")] {
+            accepts(&source(bound, template, ["g, x", "x, g"], first));
+        }
+    }
+    // A tuple written in the call is held the same.
+    let written = "module m\nconst fn sample<R, ...Ps{1}>(xs: tuple<...Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe<...Us{0}>(g: const fn(scale: f64, count: i64, ...{Us}) -> f64) -> bool => sample((2.0, 3), g)\n";
+    expect(written, &[("type/pack.cardinality", "g")]);
+    accepts(&written.replace("Ps{1}", "Ps{2}"));
+}

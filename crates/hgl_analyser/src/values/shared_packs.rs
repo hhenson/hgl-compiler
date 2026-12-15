@@ -8,10 +8,11 @@
 
 use hgl_diagnostics::{Category, Location};
 
-use super::Typer;
 use super::arguments::Assigned;
+use super::dependent_packs::reflected_bounds;
 use super::fit::whole;
 use super::inference::tuple_pack_cardinality;
+use super::{SourceUse, Typer};
 use crate::declared::mentions;
 use crate::hir::{Expr, PackKey, TypePackArgument};
 use crate::types::{GenericKind, GenericParameter, Type};
@@ -198,9 +199,54 @@ impl Typer<'_> {
     /// reflects the same pack to one another (GEN-2, GEN-17, GEN-10). The
     /// first source in declared order binds the pack and the rest are held
     /// to it, each reported once at its own argument. Gives the pack the
-    /// call settles, and whether the reflection has already held it to
-    /// its declared bound.
+    /// call settles, and whether it has been held to its declared bound.
     pub(super) fn settle_shared_pack(
+        &mut self,
+        list: &SourceUse,
+        shared: &SharedPack<'_>,
+        pack: TypePackArgument,
+    ) -> (TypePackArgument, bool) {
+        let at = shared.generics[pack.parameter].at;
+        let (pack, mut held) = self.settle_sources(shared, pack);
+        // GEN-10: a function that forwards a pack of its own reflected no
+        // count, so the width the call settled is held to the bounds here,
+        // the function type's own among them, once.
+        if pack.forwarded_from.is_none() {
+            let generic = &shared.generics[pack.parameter];
+            for callback in self.callbacks_of(shared, at, pack.parameter) {
+                let Some(reflected) = callback.reflected else {
+                    continue;
+                };
+                if reflected.forwarded_from.is_none() {
+                    continue;
+                }
+                let Some(Type::Function(function)) = shared.patterns.get(callback.slot).copied()
+                else {
+                    continue;
+                };
+                let Some(reflects) = &function.named_pack else {
+                    continue;
+                };
+                let bounds = if held {
+                    reflects.bounds
+                } else {
+                    reflected_bounds(reflects, generic)
+                };
+                held = true;
+                self.check_pack_count(
+                    list,
+                    &generic.name,
+                    bounds,
+                    &vec![callback.at; pack.types.len()],
+                );
+            }
+        }
+        (pack, held)
+    }
+
+    /// Settle the pack from its sources, and say whether a reflection that
+    /// read the pack's width has held it to its declared bound.
+    fn settle_sources(
         &mut self,
         shared: &SharedPack<'_>,
         pack: TypePackArgument,
@@ -253,10 +299,9 @@ impl Typer<'_> {
                 .iter()
                 .filter_map(Callback::bound)
                 .find(|bound| bound.types == pack.types);
-            let bounded = callbacks
-                .iter()
-                .filter_map(Callback::exact)
-                .any(|exact| exact.types.len() == pack.types.len());
+            let bounded = callbacks.iter().filter_map(Callback::exact).any(|exact| {
+                exact.forwarded_from.is_none() && exact.types.len() == pack.types.len()
+            });
             return (equal.unwrap_or(pack), bounded);
         }
         // A forwarded tuple that binds the pack stays as it is; the
@@ -271,9 +316,10 @@ impl Typer<'_> {
         let said = sources
             .iter()
             .any(|source| source.tuple && source.at.is_some_and(|at| reported.contains(&at)));
-        match lead.and_then(Callback::bound) {
+        match lead.and_then(|callback| callback.bound().map(|bound| (callback, bound))) {
             Some(_) if said && pack.forwarded_from.is_some() => (pack, false),
-            Some(lead) => (lead, true),
+            // A function that forwards a pack read no count.
+            Some((callback, bound)) => (bound, !callback.zero_tail),
             None => (pack, false),
         }
     }

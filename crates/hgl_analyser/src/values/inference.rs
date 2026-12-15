@@ -1727,7 +1727,7 @@ impl<'a> Typer<'a> {
         };
         let shared_packs: Vec<_> = captures
             .into_iter()
-            .map(|pack| self.settle_shared_pack(&shared, pack))
+            .map(|pack| self.settle_shared_pack(list, &shared, pack))
             .collect();
         drop(shared);
         for (pack, bound_reported) in shared_packs {
