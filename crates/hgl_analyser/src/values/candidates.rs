@@ -305,10 +305,23 @@ impl<'a> Typer<'a> {
             &[ArgumentForms::Whole][..]
         };
         let mut untold = false;
+        let tied_before = self.nullable_ties;
         for widening in [false, true] {
             let mut fits = false;
             let mut result_forms = Admissions::default();
             for &form in forms {
+                // GEN-5, GEN-16: a requirement whose candidates tie on a
+                // nullable operand has no one answer. Reading the T of
+                // that operand, to bind a generic parameter from it, does
+                // not choose between the tied candidates, so no read
+                // is tried to get one.
+                if matches!(
+                    form,
+                    ArgumentForms::ConstrainedPayload | ArgumentForms::Payload
+                ) && self.nullable_ties > tied_before
+                {
+                    continue;
+                }
                 let admitted = if let Some(trials) = &function_trials {
                     let mut admitted = Admissions::default();
                     for trial in &trials.prepared {

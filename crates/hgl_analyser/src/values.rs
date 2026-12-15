@@ -893,6 +893,11 @@ struct Typer<'a> {
     spent: bool,
     /// The active requirement tests and their rollback state.
     solver: Solver,
+    /// How many tests of a requirement have found its candidates tie on
+    /// an operand type that is nullable (GEN-5, GEN-16). It only counts
+    /// up and is not rolled back: a call compares it before and after
+    /// its whole-type candidates, so a tentative read's ties do no harm.
+    nullable_ties: u32,
     /// The readings of the construct being read, kept to be used again
     /// where their node is read in the same context (#1039).
     readings: readings::Readings<'a>,
@@ -1029,6 +1034,7 @@ impl<'a> Typer<'a> {
             modes: Modes::default(),
             flow: Flow::default(),
             solver: Solver::default(),
+            nullable_ties: 0,
             readings: readings::Readings::default(),
             selection: Selector::default(),
             constants: Default::default(),

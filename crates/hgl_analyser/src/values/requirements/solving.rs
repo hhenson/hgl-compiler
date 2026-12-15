@@ -1141,6 +1141,9 @@ impl<'a> Typer<'a> {
         {
             return answer;
         }
+        let nullable_operand = operands
+            .iter()
+            .any(|(_, ty)| matches!(ty, Type::Nullable(_)));
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
         let given: Vec<Given> = operands
@@ -1184,6 +1187,12 @@ impl<'a> Typer<'a> {
         self.solver.end_admission(admission);
         if untold {
             return None;
+        }
+        // GEN-5, GEN-16: candidates that tie on a nullable operand give the
+        // requirement no one answer; the call that asked it is told so
+        // (`Typer::nullable_ties`).
+        if selected.len() > 1 && nullable_operand {
+            self.nullable_ties += 1;
         }
         // GEN-5: "Select exactly one most-specific admitted candidate."
         let answered = match (selected.pop(), selected.is_empty()) {

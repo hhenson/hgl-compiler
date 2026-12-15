@@ -1264,3 +1264,51 @@ fn ten_defaulted_generic_configuration_slots_preserve_full_minus_one_boundary() 
         checked.report
     );
 }
+
+/// `eq_` candidates that tie on a struct beside a nullable `str`, on
+/// either side, and a function that complements `==` of that pair.
+const GRADE: &str = "struct Grade {\n    label: str\n}\n";
+
+/// Whether `checked` rejected `ne_` for want of a candidate.
+fn no_candidate(checked: &Checked) -> bool {
+    checked.rejected
+        && checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "operator/operator.no_candidate")
+}
+
+/// GEN-5, GEN-16: `ne_`'s `eq_(L, R)` has no one answer where two
+/// candidates tie on a nullable argument, so the call has no candidate.
+/// The `T?` is not read to find a `T` that one candidate takes alone.
+#[test]
+fn a_requirement_tied_on_a_nullable_argument_has_no_answer() {
+    let tied = module(&format!(
+        "{GRADE}impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\n\
+         impl const fn eq_<T>(lhs: T, rhs: str?) -> bool => false\n\
+         const fn complement(lhs: Grade, rhs: str?) -> bool => ne_(lhs, rhs)\n\
+         test t {{\n    assert complement(Grade(label: \"a\"), \"b\")\n}}\n"
+    ));
+    assert!(no_candidate(&tied), "{}", tied.report);
+
+    // The nullable on the other side of the pair.
+    let crossed = module(&format!(
+        "{GRADE}impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+         impl const fn eq_<T>(lhs: str?, rhs: T) -> bool => false\n\
+         const fn complement(lhs: str?, rhs: Grade) -> bool => ne_(lhs, rhs)\n"
+    ));
+    assert!(no_candidate(&crossed), "{}", crossed.report);
+}
+
+/// GEN-5, GEN-16: with one candidate the requirement has its answer,
+/// the nullable whole or as the `str` it holds.
+#[test]
+fn a_requirement_one_candidate_answers_on_a_nullable_argument_holds() {
+    for rhs in ["str?", "str"] {
+        let checked = module(&format!(
+            "{GRADE}impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\n\
+             const fn complement(lhs: Grade, rhs: {rhs}) -> bool => ne_(lhs, rhs)\n"
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+    }
+}
