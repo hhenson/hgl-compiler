@@ -1,0 +1,94 @@
+module demo.delta_tuple_comparison
+
+# TYPE-14, TYPE-16, OPS-2: a delta's tuple property, or a nullable tuple,
+# compared with a tuple literal read as the property's payload (EXPR-5,
+# EXPR-8): a position is fitted, a `null` among them included.
+struct Row { cells: tuple<str, i64> }
+struct Opt { cells: tuple<str, i64>? }
+struct Inner { cells: tuple<str?, i64?> }
+struct Nest { cells: tuple<tuple<str, i64>, i64> }
+
+test populated {
+    let changed = delta<Row>(cells: ("a", 3))
+    assert changed.cells == ("a", 3)
+}
+
+test populated_ne {
+    let changed = delta<Row>(cells: ("a", 3))
+    assert changed.cells != ("b", 3)
+}
+
+test literal_left {
+    let changed = delta<Row>(cells: ("a", 3))
+    assert ("a", 3) == changed.cells
+}
+
+test typed_right {
+    let changed = delta<Row>(cells: ("a", 3))
+    let right: tuple<str?, i64?> = ("a", 3)
+    assert changed.cells == right
+}
+
+test presence {
+    let changed = delta<Row>(cells: ("a", 3))
+    assert changed.cells != null
+}
+
+test plain_nullable {
+    let o = Opt(cells: ("a", 3))
+    assert o.cells == ("a", 3)
+}
+
+test plain_inner_nullable {
+    let o = Inner(cells: ("a", 3))
+    let t: tuple<str?, i64?>? = o.cells
+    assert t == ("a", 3)
+}
+
+test null_field {
+    let changed = delta<Row>()
+    assert changed.cells == null
+}
+
+test absent_ne {
+    let changed = delta<Row>()
+    assert changed.cells != ("a", 3)
+}
+
+test null_entry {
+    let changed = delta<Row>(cells: ("a", 3))
+    assert changed.cells != (null, 3)
+}
+
+test nested {
+    let changed = delta<Nest>(cells: (("a", 3), 4))
+    assert changed.cells == (("a", 3), 4)
+}
+
+# EXPR-5, EXPR-8: an entry that is typed alone, `[1]`, stays so, and the
+# `null` beside it takes its position's type.
+test a_collection_entry_leaves_its_sibling_fitted {
+    let t: tuple<list<i64>, i64?>? = ([1], null)
+    assert t == ([1], null)
+    assert t != ([1], 4)
+}
+
+# EXPR-5, EXPR-8, TYPE-10: an entry that fits its position, a fixed list or
+# a list of `f64`, leaves the `null` beside it fitted too.
+test a_fixed_collection_entry_leaves_its_sibling_fitted {
+    let t: tuple<list<i64, 1>, i64?>? = ([1], null)
+    assert t == ([1], null)
+    assert t != ([1], 4)
+}
+
+test a_widened_collection_entry_leaves_its_sibling_fitted {
+    let t: tuple<list<f64>, i64?>? = ([1], null)
+    assert t == ([1], null)
+    assert t != ([2.5], null)
+}
+
+test a_position_of_another_type_is_rejected {
+    let changed = delta<Row>(cells: ("a", 3))
+    # expect-error(operator, "operator.no_candidate")
+    assert changed.cells == ("a", "b")
+}
