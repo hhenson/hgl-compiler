@@ -49,8 +49,6 @@ pub(super) struct HeldInputs<'a> {
     pub(super) given: &'a [(usize, String)],
     /// Supplied defaults, indexed by parameter position.
     pub(super) defaults: &'a [(usize, String)],
-    /// Supplied arguments that still need a read at the consuming node.
-    pub(super) raw_ports: &'a [usize],
 }
 
 impl Emitter<'_> {
@@ -206,11 +204,7 @@ impl Emitter<'_> {
         self.temporal_call_in_form(
             scope,
             value,
-            HeldInputs {
-                given,
-                defaults,
-                ..HeldInputs::default()
-            },
+            HeldInputs { given, defaults },
             ResultForm::Whole,
         )
     }
@@ -234,14 +228,14 @@ impl Emitter<'_> {
                         .iter()
                         .map(|&(pos, _)| pos)
                         .collect::<Vec<_>>(),
-                    raw: held.raw_ports,
+                    raw: &[],
                 },
             )
         });
         self.print_run(scope, run, held, form)
     }
 
-    fn print_run(
+    pub(super) fn print_run(
         &mut self,
         scope: &mut Scope,
         run: Result<Run, wire::Unwritten>,
@@ -259,7 +253,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn unwritten_wire(&mut self, error: &wire::Unwritten) -> String {
+    pub(super) fn unwritten_wire(&mut self, error: &wire::Unwritten) -> String {
         if let Some(instance) = &error.instance {
             return self.missing_instance(error.at, &instance.0, &instance.1, error.reason.text);
         }
@@ -295,14 +289,7 @@ impl Emitter<'_> {
             .uses
             .insert((module, declaration, suffix.clone()));
         let mut placed = Placed::of(program, module, declaration, suffix.as_deref());
-        if !call.reads.is_empty() {
-            let variants = self
-                .readers
-                .declared(module, declaration, suffix.as_deref());
-            let number = variants
-                .iter()
-                .position(|reads| reads == &call.reads)
-                .expect("the consumer reads came from this declaration");
+        if let Some(number) = call.variant {
             placed.add_input_variant(number);
         }
         Some(format!(
@@ -353,14 +340,18 @@ impl Emitter<'_> {
         match wire.gives {
             Some(Output::Var(local)) => {
                 let name = scope.local(local);
-                if let Some(kind) = wire.declares {
-                    let declared = &scope.body.locals[local];
-                    let qualifier = if kind == LocalKind::Var { "" } else { "const " };
-                    if let Some(schema) = self.temporal_schema(&declared.ty, declared.at) {
-                        text.push_str(&format!("{indent}[[maybe_unused]] {qualifier}::hgraph::Port<{schema}> {name} = {port};\n"));
+                match wire.declares {
+                    Some(wire::Declaration::Capture) => text.push_str(&format!(
+                        "{indent}[[maybe_unused]] const auto {name} = {port};\n"
+                    )),
+                    Some(wire::Declaration::Local(kind)) => {
+                        let declared = &scope.body.locals[local];
+                        let qualifier = if kind == LocalKind::Var { "" } else { "const " };
+                        if let Some(schema) = self.temporal_schema(&declared.ty, declared.at) {
+                            text.push_str(&format!("{indent}[[maybe_unused]] {qualifier}::hgraph::Port<{schema}> {name} = {port};\n"));
+                        }
                     }
-                } else {
-                    text.push_str(&format!("{indent}{name} = {port};\n"));
+                    None => text.push_str(&format!("{indent}{name} = {port};\n")),
                 }
             }
             Some(Output::Returned(_)) => {
@@ -388,15 +379,18 @@ impl Emitter<'_> {
 
 /// Keep main's nested text and numbering while the graph walk still
 /// visits HIR. Taking a producer out of its slot enforces one use.
-struct Printer<'a> {
+pub(super) struct Printer<'a> {
     steps: Vec<Option<Step>>,
+    // ERR-7: child ports printed while naming the capture's inputs.
+    pub(super) prepared: Vec<Option<String>>,
     held: HeldInputs<'a>,
 }
 
 impl<'a> Printer<'a> {
-    fn new(steps: Vec<Step>, held: HeldInputs<'a>) -> Self {
+    pub(super) fn new(steps: Vec<Step>, held: HeldInputs<'a>) -> Self {
         Self {
             steps: steps.into_iter().map(Some).collect(),
+            prepared: Vec::new(),
             held,
         }
     }
@@ -411,7 +405,7 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn operand(
+    pub(super) fn operand(
         &mut self,
         emitter: &mut Emitter,
         scope: &mut Scope,
@@ -430,21 +424,26 @@ impl<'a> Printer<'a> {
             Operand::Value { value, .. } => Some(emitter.expression(scope, value)),
             Operand::Default { value, .. } => emitter.write_default(&DefaultValue::Declared(value)),
             Operand::Null { .. } => Some("::std::nullopt".into()),
-            Operand::Hir { value, local, .. } => {
-                Some(match wire::mapping(emitter.program, value) {
-                    Some(Mapping::Map(source, map)) => {
-                        emitter.keyed_map(scope, source, map, self.mapping_inputs())
-                    }
-                    Some(Mapping::Reduction(reduction)) => {
-                        emitter.ordered_reduction(scope, value, &reduction, self.mapping_inputs())
-                    }
-                    None => emitter.remaining_wiring(scope, value, *local),
-                })
-            }
+            Operand::Hir { value, .. } => Some(match wire::mapping(emitter.program, value) {
+                Some(Mapping::Map(source, map)) => {
+                    emitter.keyed_map(scope, source, map, self.mapping_inputs())
+                }
+                Some(Mapping::Reduction(reduction)) => {
+                    emitter.ordered_reduction(scope, value, &reduction, self.mapping_inputs())
+                }
+                None => emitter.remaining_wiring(scope, value),
+            }),
             Operand::Temp { name, .. } => {
                 let step = self.steps[name.0 as usize]
                     .take()
                     .expect("a temp has one reader");
+                if let Some(port) = self
+                    .prepared
+                    .get_mut(name.0 as usize)
+                    .and_then(Option::take)
+                {
+                    return Some(port);
+                }
                 match step {
                     Step::Wire(wire) => self.wire(emitter, scope, &wire, form),
                     Step::Selection(selection) => emitter.selection(scope, selection),
@@ -454,7 +453,7 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn wire(
+    pub(super) fn wire(
         &mut self,
         emitter: &mut Emitter,
         scope: &mut Scope,
@@ -481,14 +480,67 @@ impl<'a> Printer<'a> {
                 {
                     return None;
                 }
-                let port = self.operand(emitter, scope, of, ResultForm::Whole)?;
+                // TYPE-14, NATIVE-7: a refused producer leaves no port to widen.
+                let port = match of {
+                    Ok(from) => self.operand(emitter, scope, from, ResultForm::Whole)?,
+                    Err(error) => emitter.unwritten_wire(error),
+                };
                 let schema = emitter.temporal_schema(ty, at)?;
                 Some(format!("({port}).as<{schema}>()"))
             }
+            Wired::Read {
+                of, reads, other, ..
+            } => emitter.read_step(scope, self, of, reads, other.as_ref()),
+            Wired::Lifted { lifted, .. } => {
+                emitter.lifted_step(scope, self, at, lifted, wire.sequenced)
+            }
+            Wired::Capture { capture, .. } => {
+                emitter.capture_step(scope, self, at, capture, wire.sequenced)
+            }
+            Wired::Captured { capture, error, .. } => {
+                let boundary = self
+                    .operand(emitter, scope, capture, ResultForm::Whole)
+                    .unwrap_or_else(|| "0".into());
+                let field = if *error {
+                    "captured_error"
+                } else {
+                    "captured_value"
+                };
+                Some(format!("::{}::{field}({boundary})", runtime::NAMESPACE))
+            }
             Wired::Call { call, .. } => {
+                let form = if let Some(read) = call.publishes.first() {
+                    let (form, reason) = match read.kind {
+                        wire::ReadKind::Raised(_) => (ResultForm::Value, &reasons::RESULT_VALUE),
+                        wire::ReadKind::OrNull => (ResultForm::Nullable, &reasons::RESULT_NULLABLE),
+                        _ => unreachable!("ERR-15 specifies a result read"),
+                    };
+                    if emitter.temporal_schema(&read.ty, read.at).is_none() {
+                        return Some(emitter.missing_reason(read.at, reason));
+                    }
+                    form
+                } else {
+                    form
+                };
                 let called = emitter.called(at, call, form)?;
                 self.arguments(emitter, scope, call, wire.sequenced, called)
             }
+        }
+    }
+
+    /// Report lowering and printing refusals in the same walk so neither
+    /// suppresses diagnostics from later inputs (EXPR-2).
+    pub(super) fn supply(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        from: &Result<Operand, wire::Unwritten>,
+    ) -> String {
+        match from {
+            Ok(from) => self
+                .operand(emitter, scope, from, ResultForm::Whole)
+                .unwrap_or_else(|| "0".into()),
+            Err(error) => emitter.unwritten_wire(error),
         }
     }
 
@@ -505,14 +557,7 @@ impl<'a> Printer<'a> {
         let order = call.evaluation_order();
         let mut written = vec![String::new(); call.inputs.len()];
         for &(index, input) in &order {
-            // Report lowering and printing refusals in the same walk, so
-            // neither kind suppresses diagnostics from later arguments.
-            let mut text = match &input.from {
-                Ok(from) => self
-                    .operand(emitter, scope, from, ResultForm::Whole)
-                    .unwrap_or_else(|| "0".into()),
-                Err(error) => emitter.unwritten_wire(error),
-            };
+            let mut text = self.supply(emitter, scope, &input.from);
             if let Some((list, at)) = &input.entries {
                 let Some(ty) = emitter.named_type(list) else {
                     return Some(

@@ -41,6 +41,7 @@ use hgl_analyser::{DeclarationKind, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_lower::instances::Instances;
 use hgl_lower::pieces::Reach;
+use hgl_lower::wire::readers::Readers;
 
 use crate::codes;
 
@@ -65,7 +66,6 @@ mod mapping;
 mod names;
 mod nodes;
 mod nullables;
-pub(crate) mod readers;
 mod reasons;
 mod reduction;
 mod references;
@@ -153,7 +153,7 @@ pub(crate) fn module(
     provides: &dyn Fn(&str) -> bool,
     positions: crate::Positions<'_>,
     instances: &Instances,
-    readers: &readers::Readers,
+    readers: &Readers,
     diagnostics: &mut Diagnostics,
 ) -> Written {
     let mut emitter = Emitter {
@@ -229,7 +229,7 @@ struct Emitter<'a> {
     /// The instances of generic declarations the program asks for.
     instances: &'a Instances,
     /// Schema variants for contextual reads in a node.
-    readers: &'a readers::Readers,
+    readers: &'a Readers,
     /// Where what is not written yet is reported.
     diagnostics: &'a mut Diagnostics,
     /// The piece being written.

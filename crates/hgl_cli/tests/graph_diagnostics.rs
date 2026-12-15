@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{argument, hgl, scratch, text, write};
+use common::{argument, fixture, hgl, scratch, text, write};
 
 /// EXPR-2, CTRL-7, CTRL-14: the second written argument can capture the
 /// first one's binding even when their parameter order is reversed.
@@ -39,6 +39,7 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
 /// TYPE-14: both struct views are refused. MAP-6: an unsupported positional
 /// map is reported at the call, before trying to bind its argument pack.
 /// CTRL-5: a refused selection keeps its place between sibling views.
+/// CTRL-5, TYPE-14: it also precedes a view of its own result.
 /// NATIVE-7: an unavailable candidate is diagnosed before its arguments.
 #[test]
 fn graph_calls_report_each_refused_view_and_the_unwired_native() {
@@ -55,6 +56,9 @@ fn both(xs: list<i64>, ys: list<i64>) -> list<i64> => map(add, xs, ys)
 fn middle(p: Quote?, n: i64 = 0, q: Quote?) -> i64 => n
 fn mixed(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
     return middle(p, if flag { return n } else { n }, q)
+}
+fn widened(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
+    return middle(if flag { return n } else { p }, n, q)
 }
 operator tripled<T>(value: T) -> T
 native impl fn tripled(value: i64) -> i64
@@ -75,7 +79,9 @@ fn chosen(flag: bool, n: i64) -> i64 {
         (view, "m.hgl:9:19"),
         ("a `return` in an `if` over a connection", "m.hgl:9:22"),
         (view, "m.hgl:9:55"),
-        ("this call of connections", "m.hgl:14:12"),
+        ("a `return` in an `if` over a connection", "m.hgl:12:19"),
+        (view, "m.hgl:12:55"),
+        ("this call of connections", "m.hgl:17:12"),
     ] {
         let message = messages.next().expect(&errors);
         assert!(
@@ -84,4 +90,186 @@ fn chosen(flag: bool, n: i64) -> i64 {
         );
     }
     assert!(messages.next().is_none(), "{errors}");
+}
+
+/// ERR-7, ERR-12: a graph reads the first nullable port inside the
+/// boundary. Its reader is named before the next child input (#1656).
+#[test]
+fn a_captured_reader_precedes_the_next_input() {
+    let directory = scratch("capture_read");
+    let source = write(
+        &directory,
+        "m.hgl",
+        "module m
+fn twice(n: i64, k: i64) -> i64 => n + k
+fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
+",
+    );
+    let out = directory.join("out");
+    let output = hgl(&["emit", &source, "--out", &argument(&out)]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let code = std::fs::read_to_string(out.join("modules/mod-m.cpp")).unwrap();
+    assert!(
+        code.contains(
+            "twice_hgl(wiring_, ::hgraph::wire<read_01_>(wiring_, input_00_), input_02_)"
+        )
+    );
+}
+
+fn graph_calls(scenario: &str) -> String {
+    let out = scratch(scenario).join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.graph_calls.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    std::fs::read_to_string(out.join("modules/mod-demo-graph_calls.cpp")).unwrap()
+}
+
+/// FN-17, EXPR-2, ERR-7: count the static callback when deciding
+/// whether to hold the written arguments of a lift or a capture.
+#[test]
+fn static_callbacks_preserve_argument_holding() {
+    let code = graph_calls("graph_callbacks");
+    assert!(code.contains("return [&] { const auto argument_02_ = ::hgraph::wire<lifted_00_>"));
+    assert!(code.contains(
+        "return ::hglrt::captured_value([&] { const auto argument_04_ = ::hgraph::wire<lifted_01_>"
+    ));
+}
+
+/// GEN-2, ERR-12: the same read of two specialized producers has two
+/// distinct consumer variants, even when both have the same schema.
+#[test]
+fn contextual_readers_keep_specialized_operands_distinct() {
+    let code = graph_calls("graph_variants");
+    for number in [0, 1] {
+        let call = format!("::take_hgl_read_{number}_(wiring_,");
+        assert_eq!(code.matches(&call).count(), 1, "{call}");
+    }
+}
+
+/// OPS-2, ERR-7, NATIVE-7: report both unavailable captures in source order.
+#[test]
+fn nullable_comparison_reports_both_refused_inputs() {
+    let out = scratch("graph_refusals").join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.graph_refusals.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    let mut messages = errors.split("error[build/target.unsupported]").skip(1);
+    for place in ["graph_refusals.hgl:6:31", "graph_refusals.hgl:6:57"] {
+        let message = messages.next().expect(&errors);
+        assert!(
+            message.contains("a `capture` of a call of this") && message.contains(place),
+            "{errors}"
+        );
+    }
+    assert!(messages.next().is_none(), "{errors}");
+}
+
+/// ERR-7, CTRL-14: preserve the distinction between a direct declaration,
+/// an assignment and a declaration initialized by a block.
+#[test]
+fn only_a_direct_capture_initializer_declares_the_boundary() {
+    let code = graph_calls("graph_rebind");
+    assert_eq!(code.matches("const auto seen_hgl =").count(), 1);
+    assert!(code.lines().any(|line| {
+        line.trim_start()
+            .starts_with("seen_hgl = ::hglrt::capture<")
+    }));
+    check_input("6:9", &["a temporal value of `_`"]);
+}
+
+fn check_input(place: &str, expected: &[&str]) {
+    // The checks share the diagnostics of one invocation, even when
+    // the test harness runs them on different threads.
+    static ERRORS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let errors = ERRORS.get_or_init(|| {
+        let out = scratch("graph_inputs").join("out");
+        let output = hgl(&[
+            "emit",
+            &fixture("demo.graph_inputs.hgl"),
+            "--out",
+            &argument(&out),
+        ]);
+        let errors = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{errors}");
+        errors
+    });
+    let location = format!("graph_inputs.hgl:{place}");
+    let messages: Vec<_> = errors
+        .split("error[build/target.unsupported]")
+        .skip(1)
+        .filter(|message| message.contains(&location))
+        .map(|message| message.lines().next().unwrap())
+        .collect();
+    assert_eq!(messages.len(), expected.len(), "{location}: {messages:?}");
+    for (message, reason) in messages.iter().zip(expected) {
+        assert!(message.contains(reason), "{location}: {messages:?}");
+    }
+}
+
+/// FN-3: report the constant before the schema of its child port.
+#[test]
+fn capture_wires_ordinary_inputs_before_checking_the_child_port() {
+    check_input(
+        "12:71",
+        &[
+            "a constant connection of `list<set<i64>>`",
+            "a temporal value of `list<set<i64>>`",
+        ],
+    );
+}
+
+/// TYPE-14: an unsupported struct view takes precedence over its operand.
+#[test]
+fn a_refused_capture_does_not_hide_struct_widening() {
+    check_input(
+        "17:31",
+        &["a connection of `Quote` where `Quote?` is expected"],
+    );
+}
+
+/// ERR-12: a refused operand does not suppress a separate reader's schema.
+#[test]
+fn a_nullable_reader_keeps_its_refused_input() {
+    check_input(
+        "21:33",
+        &[
+            "a `capture` of a call of this",
+            "a temporal value of `list<i64>?`",
+        ],
+    );
+}
+
+/// ERR-15: both result projections report the form after the schema.
+#[test]
+fn unsupported_projections_identify_the_result_read() {
+    check_input(
+        "26:27",
+        &[
+            "a temporal value of `list<i64>?`",
+            "a result connection taken as its `T?`",
+        ],
+    );
+    check_input(
+        "31:33",
+        &[
+            "a temporal value of `list<set<i64>>`",
+            "a call's result connection taken as its T",
+        ],
+    );
+}
+
+/// TYPE-14, NATIVE-7: only the local needs a schema once its producer fails.
+#[test]
+fn a_refused_native_call_stops_the_nullable_view() {
+    check_input("39:28", &["this call of connections"]);
+    check_input("39:9", &["a temporal value of `list<i64>?`"]);
 }

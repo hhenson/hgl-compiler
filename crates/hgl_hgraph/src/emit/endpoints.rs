@@ -535,9 +535,9 @@ impl Emitter<'_> {
             _ => locals[local].ty.clone(),
         };
         if let Some(form) = self.input_reader(local).cloned() {
-            let underlying = super::lifting::reader_operand(&form);
-            let value = self.temporal_read(&underlying.ty, &view, at);
-            let value = self.apply_reader_chain(&form, &value);
+            let underlying = &form.reads[0];
+            let value = self.temporal_read(&underlying.input, &view, at);
+            let value = self.apply_reader_chain(&form.reads, &value);
             let delta = Type::delta(ty);
             let Some(written) = self.written_type(&delta, at) else {
                 return "0".to_string();
