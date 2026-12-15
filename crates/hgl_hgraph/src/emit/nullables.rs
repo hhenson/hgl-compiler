@@ -25,19 +25,19 @@
 //! a type that is no ordinary value marks a parameter that may be left
 //! out (TYPE-14), and is the type under it (`Type::omission_removed`).
 
-use hgl_analyser::hir::{BinaryOperator, Expr, ExprKind, LocalId, Value};
+use hgl_analyser::hir::{Expr, ExprKind, LocalId, Value};
 use hgl_analyser::{NamedKind, Program, Scalar, Type};
 use hgl_lower::types::fields_of;
 
 use super::Emitter;
 use super::activity::enumeration;
 use super::forms::Family;
-use super::graphs::WIRING;
 use super::names;
 use super::nodes::Role;
 use super::statements::Scope;
 use super::structs::{bundled, enumeration as structs_enumeration};
 use crate::runtime;
+use hgl_lower::wire::null_test;
 
 /// The nullables' family.
 pub(super) struct Nullables;
@@ -159,7 +159,7 @@ fn nullable_struct_field(
 }
 
 /// True where `ty` is a nullable of a struct.
-fn nullable_struct(ty: &Type) -> bool {
+pub(super) fn nullable_struct(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Nullable(inner) if matches!(inner.as_ref(), Type::Named { kind: NamedKind::Struct, .. })
@@ -178,101 +178,9 @@ fn nullable_input(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Loca
     matches!(declared.ty, Type::Nullable(_)).then_some(local)
 }
 
-/// The operand compared with null and whether the test is for equality.
-fn null_test(value: &Expr) -> Option<(&Expr, bool)> {
-    let ExprKind::Binary {
-        operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
-        left,
-        right,
-        ..
-    } = &value.kind
-    else {
-        return None;
-    };
-    let null = |side: &Expr| matches!(side.kind, ExprKind::Literal(Value::Null));
-    let tested = match (null(left), null(right)) {
-        (true, false) => right,
-        (false, true) => left,
-        _ => return None,
-    };
-    Some((tested, *operator == BinaryOperator::Equal))
-}
-
 impl Family for Nullables {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         payload(emitter, ty).map(|written| format!("::hgraph::TS<::hgraph::Optional<{written}>>"))
-    }
-
-    fn wiring(&self, emitter: &mut Emitter<'_>, scope: &mut Scope, value: &Expr) -> Option<String> {
-        if let ExprKind::Local(local) = value.kind
-            && emitter.role(local) == Role::Connection
-        {
-            let declared = &scope.body.locals[local];
-            // ERR-12: a captured connection keeps its declared schema
-            // on the port even where the analyser refines a read.
-            // A refined struct is a bundle, which the projection does
-            // not publish whole: it is not written.
-            if let Type::Nullable(payload) = &declared.ty
-                && **payload == value.ty
-                && !nullable_struct(&declared.ty)
-            {
-                let input = self.schema(emitter, &declared.ty)?;
-                let output = emitter.temporal_schema(&value.ty, value.at)?;
-                let port = scope.local(local);
-                scope.acted = true;
-                return Some(format!(
-                    "::hgraph::wire<::{}::ProjectNullablePayload<{input}, {output}>>({WIRING}, {port})",
-                    runtime::NAMESPACE,
-                ));
-            }
-        }
-        if let Some((tested, equal)) = null_test(value) {
-            let Type::Nullable(inner) = &tested.ty else {
-                return None;
-            };
-            if !tested.is_connection() || !matches!(inner.as_ref(), Type::Scalar(_)) {
-                return None;
-            }
-            let schema = self.schema(emitter, &tested.ty)?;
-            let input = emitter.wiring_form(scope, tested);
-            scope.acted = true;
-            return Some(format!(
-                "::hgraph::wire<::{}::CompareNull<{schema}, {equal}>>({WIRING}, {input})",
-                runtime::NAMESPACE,
-            ));
-        }
-        // OPS-2, TYPE-14 and TYPE-15: `==` and `!=` of two connections
-        // of one nullable type compares them whole, the lifted `eq_<T>`
-        // and `ne_<T>` (FN-6): equal where both hold nothing or both
-        // hold equal values.
-        let ExprKind::Binary {
-            operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
-            left,
-            right,
-            ..
-        } = &value.kind
-        else {
-            return None;
-        };
-        let Type::Nullable(inner) = &left.ty else {
-            return None;
-        };
-        if left.ty != right.ty
-            || !left.is_connection()
-            || !right.is_connection()
-            || !matches!(inner.as_ref(), Type::Scalar(_))
-        {
-            return None;
-        }
-        let schema = self.schema(emitter, &left.ty)?;
-        let equal = *operator == BinaryOperator::Equal;
-        let left = emitter.wiring_form(scope, left);
-        let right = emitter.wiring_form(scope, right);
-        scope.acted = true;
-        Some(format!(
-            "::hgraph::wire<::{}::CompareNullable<{schema}, {equal}>>({WIRING}, {left}, {right})",
-            runtime::NAMESPACE,
-        ))
     }
 
     // TIME-1: "A payload read requires admission/readability", checked

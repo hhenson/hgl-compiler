@@ -309,11 +309,7 @@ impl Emitter<'_> {
             locals,
             bound: &self.control.bound,
             is_connection: &|local| self.role(local) == Role::Connection,
-            reads: &|value| {
-                self.readers
-                    .at_call(self.program, self.instances, value)
-                    .map_or(&[], |(_, reads)| reads)
-            },
+            readers: self.readers,
             unrolled: self.control.unrolling > 0,
             result: self
                 .temporal

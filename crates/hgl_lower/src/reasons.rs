@@ -164,8 +164,80 @@ pub const WIRE_INJECT: Reason = Reason {
     issue: None,
 };
 
+/// FN-6: this lifted call.
+pub const LIFT_CALL: Reason = Reason {
+    name: "LIFT_CALL",
+    text: "this lifted call",
+    rule: Some("FN-6"),
+    issue: None,
+};
+
+/// EXPR-6: a nullable payload read guarded by a composed `{}`.
+pub const LIFT_GUARD: Reason = Reason {
+    name: "LIFT_GUARD",
+    text: "a nullable payload read guarded by a composed `{}`",
+    rule: Some("EXPR-6"),
+    issue: None,
+};
+
+/// FN-8: a lifted call that leaves out a pack.
+pub const LIFT_PACK: Reason = Reason {
+    name: "LIFT_PACK",
+    text: "a lifted call that leaves out a pack",
+    rule: Some("FN-8"),
+    issue: None,
+};
+
+/// GEN-2: a lifted call of an instance that is not written.
+pub const LIFT_INSTANCE: Reason = Reason {
+    name: "LIFT_INSTANCE",
+    text: "a lifted call of an instance that is not written",
+    rule: Some("GEN-2"),
+    issue: None,
+};
+
+/// ERR-7: a call with no wiring for a capture.
+pub const CAPTURE_CALL: Reason = Reason {
+    name: "CAPTURE_CALL",
+    text: "a `capture` of a call of this",
+    rule: Some("ERR-7"),
+    issue: None,
+};
+
+/// ERR-7: a `capture` of this.
+pub const CAPTURE_FORM: Reason = Reason {
+    name: "CAPTURE_FORM",
+    text: "a `capture` of this",
+    rule: Some("ERR-7"),
+    issue: None,
+};
+
+/// ERR-7: a `capture` of an instance that is not written.
+pub const CAPTURE_INSTANCE: Reason = Reason {
+    name: "CAPTURE_INSTANCE",
+    text: "a `capture` of an instance that is not written",
+    rule: Some("ERR-7"),
+    issue: None,
+};
+
+/// ERR-7: a read of a capture.
+pub const CAPTURE_READ: Reason = Reason {
+    name: "CAPTURE_READ",
+    text: "a read of a capture",
+    rule: Some("ERR-7"),
+    issue: None,
+};
+
 /// Refusals for wiring a graph in lowering.
 pub const WIRE: &[&Reason] = &[
+    &LIFT_CALL,
+    &LIFT_GUARD,
+    &LIFT_PACK,
+    &LIFT_INSTANCE,
+    &CAPTURE_FORM,
+    &CAPTURE_CALL,
+    &CAPTURE_INSTANCE,
+    &CAPTURE_READ,
     &WIRE_CALL,
     &WIRE_CAPTURE,
     &WIRE_INSTANCE,

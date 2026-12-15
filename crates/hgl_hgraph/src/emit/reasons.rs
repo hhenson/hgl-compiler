@@ -23,6 +23,10 @@ macro_rules! catalogue {
 }
 
 catalogue! {
+    RESULT_VALUE = "a call's result connection taken as its T", Some("ERR-15"), None;
+    RESULT_NULLABLE = "a result connection taken as its `T?`", Some("ERR-15"), None;
+    NULLABLE_COMPARISON = "this connection", Some("OPS-2"), None;
+    READ_OUTSIDE = "a connection read outside a graph", Some("ERR-12"), None;
     STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;
@@ -164,6 +168,7 @@ mod tests {
         let value_and_type_writers = [
             include_str!("values.rs"),
             include_str!("graphs.rs"),
+            include_str!("lifting.rs"),
             include_str!("types.rs"),
             include_str!("forms.rs"),
             include_str!("expressions.rs"),
@@ -186,6 +191,8 @@ mod tests {
             [
                 include_str!("../../../hgl_lower/src/wire.rs"),
                 include_str!("../../../hgl_lower/src/wire/calls.rs"),
+                include_str!("../../../hgl_lower/src/wire/lifting.rs"),
+                include_str!("../../../hgl_lower/src/wire/capture.rs"),
             ],
         );
         check_sites(
