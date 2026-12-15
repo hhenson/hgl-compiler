@@ -1499,32 +1499,72 @@ const fn domain<T, ...Ps>(value: T, xs: ...Ps) -> i64 requires T in {Ps[0], i64}
     );
 }
 
+/// The one finding a program has, as its code and the text it points at.
+fn sole_finding(source: &str) -> (String, String) {
+    let checked = check(&[("m.hgl", source)]);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    (finding.code.clone(), finding.primary.clone())
+}
+
 #[test]
 fn a_tuple_of_a_pack_a_function_type_bound_is_checked_in_either_order() {
     // GEN-17, GEN-10 and FN-17: `Ps` is the parameters of the function given, so
-    // `tuple<Ps>` is the tuple of those parameter types, whichever
-    // parameter comes first.
+    // `tuple<Ps>` is the tuple of those parameter types. The parameter
+    // first in declared order binds the pack whole and the other is held to it.
     let functions = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\n";
-    for parameters in [
-        "f: const fn(...{Ps}) -> R, given: tuple<Ps>",
-        "given: tuple<Ps>, f: const fn(...{Ps}) -> R",
-    ] {
-        let call = |arguments: &str| {
-            let arguments = if parameters.starts_with("f:") {
-                format!("scaled, {arguments}")
-            } else {
-                format!("{arguments}, scaled")
-            };
-            format!(
-                "{functions}const fn sample<R, ...Ps>({parameters}) -> bool => true\nconst fn probe() -> bool => sample({arguments})\n"
+    let program = |callback_first: bool, arguments: &str| {
+        let (parameters, arguments) = if callback_first {
+            (
+                "f: const fn(...{Ps}) -> R, given: tuple<Ps>",
+                format!("scaled, {arguments}"),
+            )
+        } else {
+            (
+                "given: tuple<Ps>, f: const fn(...{Ps}) -> R",
+                format!("{arguments}, scaled"),
             )
         };
-        accepts(&call("(2.0, 3)"));
-        // A `str` where `count`'s `i64` stands.
-        rejects(&call("(2.0, \"a\")"), "type/type.mismatch");
-        // A tuple of one where two are taken.
-        rejects(&call("(2.0,)"), "type/type.mismatch");
-        // A tuple of three where two are taken.
-        rejects(&call("(2.0, 3, 4)"), "type/type.mismatch");
+        format!(
+            "{functions}const fn sample<R, ...Ps>({parameters}) -> bool => true\nconst fn probe() -> bool => sample({arguments})\n"
+        )
+    };
+    for callback_first in [true, false] {
+        accepts(&program(callback_first, "(2.0, 3)"));
     }
+    let mismatch = |code: &str, primary: &str| (code.to_string(), primary.to_string());
+    // Callback first: the tuple is checked against `scaled`'s parameters.
+    // A `str` where `count`'s `i64` stands, one element where two are
+    // taken, three where two are taken.
+    for (tuple, primary) in [
+        ("(2.0, \"a\")", "\"a\""),
+        ("(2.0,)", "(2.0,)"),
+        ("(2.0, 3, 4)", "(2.0, 3, 4)"),
+    ] {
+        assert_eq!(
+            sole_finding(&program(true, tuple)),
+            mismatch("type/type.mismatch", primary),
+            "{tuple}"
+        );
+    }
+    // Tuple first: the tuple binds `Ps`, and `scaled` is checked against
+    // it. `2` is an `i64` here, not a `f64` the callback would read.
+    for tuple in ["(2.0, \"a\")", "(2.0,)", "(2, 3)"] {
+        assert_eq!(
+            sole_finding(&program(false, tuple)),
+            mismatch("type/type.mismatch", "scaled"),
+            "{tuple}"
+        );
+    }
+}
+
+#[test]
+fn a_forwarded_tuple_cannot_replace_the_pack_a_function_type_bound() {
+    // GEN-17 and GEN-10: `scaled` takes two parameters, so a tuple of
+    // exactly one forwarded from the caller cannot be its `tuple<Ps>`.
+    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap<...Us{1}>(xs: tuple<Us>) -> bool => sample(scaled, xs)\n";
+    assert_eq!(
+        sole_finding(source),
+        ("type/type.mismatch".to_string(), "xs".to_string())
+    );
 }

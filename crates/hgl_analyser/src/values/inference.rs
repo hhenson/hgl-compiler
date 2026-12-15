@@ -1273,6 +1273,8 @@ impl<'a> Typer<'a> {
         }
         let mut late = std::collections::HashSet::new();
         let mut tuple_evidence = Vec::new();
+        // The parameter each tuple equation came from, in `tuple_evidence`'s order.
+        let mut tuple_slots: Vec<usize> = Vec::new();
         // TYPE-5: the connections of `signal` that would decide a
         // field's type parameter, reported once inference is done.
         let mut signal_fields: Vec<(Location, &str)> = Vec::new();
@@ -1382,6 +1384,7 @@ impl<'a> Typer<'a> {
                     this.inference_input(pattern, &actual, generics, found, *result_fallback);
                 if has_tuple_equation(pattern, generics) {
                     tuple_evidence.push((pattern.clone(), actual.clone()));
+                    tuple_slots.push(index);
                 }
                 if let Some(generic) = widenable {
                     if let Some(Argument::Type(decided)) = &found[generic]
@@ -1689,10 +1692,21 @@ impl<'a> Typer<'a> {
             .collect::<Vec<_>>();
         settle_tuple_inputs(&tuple_inputs, generics, &mut found);
         for pack in tuple_pack_bindings(generics, &mut found, &self.env.signature.generics) {
-            // GEN-17 and GEN-10: a pack the function given bound is what
-            // `tuple<Ps>` stands for. The tuple's own capture does not
-            // replace it; the tuple is held to it where it is fitted.
-            if pack.forwarded_from.is_none()
+            // GEN-2, GEN-17 and GEN-10: the first parameter in declared
+            // order to bind a pack binds it whole. A function given
+            // before the tuple keeps the pack it reflected, forwarded or
+            // not, and the tuple is held to it where it is fitted. A
+            // tuple before the function keeps its own capture, and the
+            // function is held to that (FN-17).
+            let at = generics[pack.parameter].at;
+            let callback = slots_naming(patterns, at);
+            let tuple = tuple_slots
+                .iter()
+                .zip(&tuple_evidence)
+                .filter(|(_, (pattern, _))| mentions(pattern, &[at]))
+                .map(|(slot, _)| *slot)
+                .min();
+            if callback.is_some_and(|callback| tuple.is_none_or(|tuple| callback < tuple))
                 && type_packs.iter().any(|bound| {
                     bound.parameter == pack.parameter
                         && bound.forwarded_from.is_none()
@@ -1700,6 +1714,40 @@ impl<'a> Typer<'a> {
                 })
             {
                 continue;
+            }
+            // The tuple bound the pack first: the function given is held
+            // to the types the tuple wrote, and is not read again to fit
+            // them, so `2` stays an `i64` (GEN-2, FN-17).
+            if let Some(callback) = callback
+                && pack.forwarded_from.is_none()
+                && pack.types.iter().all(whole)
+                && let Some(bound) = type_packs.iter().find(|bound| {
+                    bound.parameter == pack.parameter
+                        && bound.forwarded_from.is_none()
+                        && bound.types.iter().all(whole)
+                })
+                && bound.types != pack.types
+                && let Some(entry) = assigned.iter().find(|entry| entry.slot == Some(callback))
+            {
+                let types = |types: &[Type]| {
+                    types
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::TYPE_MISMATCH,
+                    entry.value.at(),
+                    format!(
+                        "this function takes `{}`, and the tuple given for `{}` is `{}`",
+                        types(&bound.types),
+                        generics[pack.parameter].name,
+                        types(&pack.types)
+                    ),
+                    "GEN-17",
+                ));
             }
             self.check_tuple_pack(
                 Location::new(self.env.file, name.span),
@@ -2035,6 +2083,15 @@ impl<'a> Typer<'a> {
         }
         false
     }
+}
+
+/// The first parameter, in declared order, whose function type reflects
+/// the pack declared at `at` (GEN-17).
+fn slots_naming(patterns: &[&Type], at: Location) -> Option<usize> {
+    patterns.iter().position(|pattern| {
+        matches!(pattern, Type::Function(function)
+            if function.named_pack.as_ref().is_some_and(|pack| pack.at == at))
+    })
 }
 
 /// Whether an argument has no complete type without its expected place.
