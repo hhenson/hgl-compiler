@@ -427,7 +427,7 @@ pub(super) fn operator_packs(
 }
 
 /// The bounds from both the declared generic and the reflecting function type.
-fn reflected_bounds(
+pub(super) fn reflected_bounds(
     reflects: &crate::ReflectedPack,
     generic: &GenericParameter,
 ) -> (u64, Option<u64>) {
@@ -1034,7 +1034,15 @@ pub(super) fn reflect(template: &FunctionType, callback: &Expr) -> Vec<(PackKey,
                 .declared()
                 .is_none_or(|parameter| parameter.pack.is_none())
         })
-        .filter_map(|input| Some((PackKey::Name(input.name()?.to_string()), input.ty().clone())))
+        // An input the function type did not name is reached by its position
+        // in the reflection, as a `tuple<Ps>` gives it (FN-17, GEN-17).
+        .enumerate()
+        .map(|(position, input)| {
+            let key = input.name().map_or(PackKey::Position(position), |name| {
+                PackKey::Name(name.to_string())
+            });
+            (key, input.ty().clone())
+        })
         .collect()
 }
 
