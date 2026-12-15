@@ -1123,7 +1123,11 @@ fn a_public_reflected_callback_reports_its_pack_before_its_parts() {
 /// rejects, a `same` whose pack a typed `tuple<i64, i64>` input does not
 /// share is rejected too, leaving `pack.cardinality` alone, and one a
 /// `tuple<Grade, i64>` shares reports its `Grade` once, in either order
-/// (GEN-17, Sol 10054).
+/// (GEN-17, Sol 10054). The input is fitted in context: the tuple
+/// literal `((x, 1), (x, 2))` shares a `tuple<Grade, f64>` pack, so its
+/// `Grade` is reported, where a pretyped `i64` tuple does not; and an
+/// input of `Ps[key]` holds its callback to the pack it names (EXPR-5,
+/// Sol 10059).
 #[test]
 fn a_reflected_sibling_callback_keeps_its_own_verdict() {
     let deferred = |bound: &str| {
@@ -1161,6 +1165,86 @@ fn a_reflected_sibling_callback_keeps_its_own_verdict() {
              const fn probe(x: tuple<Grade, i64>) -> bool => sample({call})\n"
         )
     };
+    // The callback `f`, the `given` input of type `input`, and `g`, in
+    // that order or with `g` first; `f` is `same<tuple<Grade, element>>`.
+    let fitted = |first: bool, (input, bound): (&str, &str), probe: (&str, &str, &str)| {
+        let (inputs, element, given) = probe;
+        let (parameters, call) = if first {
+            (
+                format!(
+                    "f: const fn(...{{Ps}}) -> bool, given: {input}, g: const fn(...{{Qs}}{bound}) -> bool"
+                ),
+                format!("same<tuple<Grade, {element}>>, {given}, scalar"),
+            )
+        } else {
+            (
+                format!(
+                    "g: const fn(...{{Qs}}{bound}) -> bool, given: {input}, f: const fn(...{{Ps}}) -> bool"
+                ),
+                format!("scalar, {given}, same<tuple<Grade, {element}>>"),
+            )
+        };
+        let key = if input.contains("[key]") {
+            "const key: str = \"a\"\n"
+        } else {
+            ""
+        };
+        format!(
+            "const fn scalar(a: i64, b: i64) -> bool => true\n{key}\
+             operator sample<...Ps, ...Qs>({parameters}) -> bool\n\
+             impl const fn sample<...Ps, ...Qs>({parameters}) -> bool => true\n\
+             const fn probe({inputs}) -> bool => sample({call})\n"
+        )
+    };
+    let literal = ("x: Grade", "f64", "((x, 1), (x, 2))");
+    let pretyped = ("y: tuple<tuple<Grade, i64>, tuple<Grade, i64>>", "f64", "y");
+    let scalar_member = ("x: i64", "i64", "x");
+    let grade_member = ("x: tuple<Grade, i64>", "i64", "x");
+    let mut cases = Vec::new();
+    for (first, same) in [(true, "44"), (false, "70")] {
+        let grade = format!("m.hgl:11:{same} operator/operator.no_candidate OPS-2, GEN-5");
+        cases.extend([
+            (
+                fitted(first, ("tuple<Ps>", "{3}"), literal),
+                vec![
+                    grade.clone(),
+                    "m.hgl:11:93 type/pack.cardinality GEN-10".into(),
+                ],
+            ),
+            (fitted(first, ("tuple<Ps>", ""), literal), vec![grade]),
+            (
+                fitted(first, ("tuple<Ps>", "{3}"), pretyped),
+                vec!["m.hgl:11:116 type/pack.cardinality GEN-10".into()],
+            ),
+            (
+                fitted(first, ("tuple<Ps>", ""), pretyped),
+                vec!["m.hgl:11:75 operator/operator.no_candidate GEN-5".into()],
+            ),
+            (
+                fitted(first, ("Ps[key]", "{3}"), scalar_member),
+                vec!["m.hgl:12:76 type/pack.cardinality GEN-10".into()],
+            ),
+            (
+                fitted(first, ("Ps[key]", ""), scalar_member),
+                vec!["m.hgl:12:35 operator/operator.no_candidate GEN-5".into()],
+            ),
+        ]);
+    }
+    for (first, same) in [(true, "56"), (false, "67")] {
+        cases.push((
+            fitted(first, ("Ps[key]", "{3}"), grade_member),
+            vec![
+                format!("m.hgl:12:{same} operator/operator.no_candidate OPS-2, GEN-5"),
+                "m.hgl:12:90 type/pack.cardinality GEN-10".into(),
+            ],
+        ));
+    }
+    for (body, expected) in cases {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(summary, expected, "{body}\n{}", checked.report);
+    }
     let selected = concat!(
         "operator sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool\n",
         "impl const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",

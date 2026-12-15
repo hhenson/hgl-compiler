@@ -1274,7 +1274,7 @@ impl<'a> Typer<'a> {
     /// it: where such an input is not of the type the pack makes it, the
     /// callback that bound the pack is rejected too.
     fn fitting_callbacks(
-        &self,
+        &mut self,
         operator: (usize, &Signature),
         generics: &[Argument],
         given: &mut [Given],
@@ -1305,19 +1305,21 @@ impl<'a> Typer<'a> {
             .collect();
         // The written parameter types an input does not fit once the
         // bound packs are in place.
-        let unfit: Vec<&Type> = given
-            .iter()
-            .zip(&slots)
-            .filter_map(|(argument, slot)| {
-                let parameter = &public.parameters[(*slot)?];
-                if argument.by_function || matches!(parameter.ty, Type::Function(_)) {
-                    return None;
-                }
-                let ty = packs.project(&parameter.ty, &map).ok()?;
-                (whole(&ty) && whole(argument.ty()) && !self.admits(&ty, argument.ty()))
-                    .then_some(&parameter.ty)
-            })
-            .collect();
+        let mut unfit: Vec<&Type> = Vec::new();
+        for (argument, slot) in given.iter().zip(&slots) {
+            let Some(parameter) = slot.map(|slot| &public.parameters[slot]) else {
+                continue;
+            };
+            if argument.by_function || matches!(parameter.ty, Type::Function(_)) {
+                continue;
+            }
+            let Ok(ty) = packs.project(&parameter.ty, &map) else {
+                continue;
+            };
+            if whole(&ty) && !self.input_fits(argument, &ty, &parameter.name) {
+                unfit.push(&parameter.ty);
+            }
+        }
         (0..given.len())
             .filter(|&index| {
                 let Some(slot) = slots[index].filter(|_| !rejected.contains(&index)) else {
@@ -1331,12 +1333,55 @@ impl<'a> Typer<'a> {
                 };
                 !unfit.iter().any(|ty| {
                     ty.any_part(
-                        &|part| matches!(part, Type::Parameter { at, .. } if *at == reflects.at),
+                        &|part| match part {
+                            Type::Parameter { at, .. } => *at == reflects.at,
+                            // GEN-17: `Ps[key]` names the pack too.
+                            Type::PackMember { pack, .. } => *pack == reflects.at,
+                            _ => false,
+                        },
                         &|_| false,
                     )
                 })
             })
             .collect()
+    }
+
+    /// True when `argument` fits the parameter type `ty` as selection
+    /// fits it: in context, so that the `1` of a tuple literal is an
+    /// `f64` where one is expected (EXPR-5). The trial's reading and its
+    /// reports are taken back. One that cannot be read again is taken to
+    /// fit.
+    fn input_fits(&mut self, argument: &Given, ty: &Type, name: &str) -> bool {
+        if open(ty) || (whole(argument.ty()) && agree(ty, argument.ty())) {
+            return true;
+        }
+        if argument.retried && !self.may_reread() {
+            return true;
+        }
+        let mark = self.mark();
+        let value = if argument.retried {
+            self.read_literal_part(
+                argument.source(),
+                ty,
+                super::expressions::ExpressionFit::InputPattern,
+            )
+        } else {
+            argument.value.clone()
+        };
+        if !self.lifted_window(ty, true, &value, Takes::Parameters)
+            && !self.lifted_atomic(ty, true, &value, Takes::Parameters)
+        {
+            let ty = fitted_input_pattern(&value, ty).unwrap_or_else(|| ty.clone());
+            self.fit_input(value, &ty, &format!("the parameter `{name}`"));
+        }
+        let fits = !self.results.diagnostics.as_slice()[mark.results.diagnostics..]
+            .iter()
+            .any(|diagnostic| {
+                diagnostic.severity == Severity::Error
+                    && diagnostic.code.as_str() != codes::READING_LIMIT
+            });
+        self.take_back(mark, false);
+        fits
     }
 
     /// A diagnostic trial runs the selected call's own checks first.
