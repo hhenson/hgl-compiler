@@ -5,12 +5,14 @@
 mod anonymous;
 mod calls;
 mod capture;
+mod children;
 mod inputs;
 mod lifting;
 pub mod readers;
 mod reads;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
+pub use children::{Follow, Parts, Replacement, SavedParents, Selector};
 pub use lifting::{Admits, Lifted, lifted};
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
@@ -115,6 +117,24 @@ pub enum Wired {
     Lifted {
         /// The call, admission policy and ordinary evaluation body.
         lifted: Box<Lifted>,
+    },
+    /// A connection selected from another connection (EXPR-7, TIME-9).
+    #[non_exhaustive]
+    Child {
+        /// The parent's type before selection (TYPE-9).
+        parent: Type,
+        /// The parent connection.
+        of: Result<Operand, Unwritten>,
+        /// How the child is selected.
+        by: Box<Selector>,
+    },
+    /// A structural connection assembled from its parts (EXPR-9, EXPR-15).
+    #[non_exhaustive]
+    Made {
+        /// The resulting aggregate type.
+        ty: Type,
+        /// Entries or a replacement in a previous aggregate.
+        parts: Box<Parts>,
     },
     /// A read with its own node (ERR-4, ERR-12, ERR-15).
     #[non_exhaustive]
@@ -340,6 +360,24 @@ pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Stat
             builder.connection(value, &site.locals[*local].ty)?,
             Some(Output::Var(*local)),
         ),
+        Stmt::AssignPlace {
+            place,
+            operator,
+            value,
+            at,
+        } => {
+            let ExprKind::Local(local) = place.place_root().kind else {
+                return Ok(None);
+            };
+            if !(site.is_connection)(local) {
+                return Ok(None);
+            }
+            (
+                *at,
+                builder.rebound_place(place, operator.is_some(), value, *at),
+                Some(Output::Var(local)),
+            )
+        }
         Stmt::Return {
             value: Some(value),
             at,
@@ -435,6 +473,8 @@ struct Builder<'a, 'p> {
     // EXPR-2: a run can bind additional locals between arguments.
     bound: Cow<'p, [LocalId]>,
     steps: Vec<Step>,
+    // GEN-21e.3: the compound left operand's members, leaf to root.
+    save_parents: Vec<Location>,
 }
 
 impl<'a, 'p> Builder<'a, 'p> {
@@ -443,6 +483,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             site,
             bound: Cow::Borrowed(site.bound),
             steps: Vec::new(),
+            save_parents: Vec::new(),
         }
     }
 
@@ -527,6 +568,12 @@ impl<'a, 'p> Builder<'a, 'p> {
             ExprKind::Call { .. } if expr.is_lifted() => {
                 self.lift(expr, &[], &[], Some(&expr.ty), None)
             }
+            ExprKind::Field { .. } | ExprKind::Index { .. } => self
+                .child(expr)
+                .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_CHILD)),
+            ExprKind::Sequence(entries) => self
+                .list(expr, entries)
+                .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_SEQUENCE)),
             ExprKind::Capture(call) => self.capture(expr, call),
             ExprKind::Captured { capture, error } => {
                 let capture = match capture.kind {

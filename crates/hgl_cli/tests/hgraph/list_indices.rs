@@ -2,6 +2,20 @@
 
 use super::{hgl_in, scratch, sdk_named, text, write};
 
+/// The SDK list cases include a checked failure during graph composition.
+pub(super) const LIST_CASES: &str = concat!(
+    include_str!("../../../hgl_hgraph/tests/fixtures/demo.lists.hgl"),
+    // NUM-1, NUM-2, GEN-21: lowering leaves overflowing negation
+    // for the checked index expression in the composition function.
+    r#"
+const minimum: i64 = -9223372036854775808
+fn select(xs: list<i64>) -> i64 => xs[-minimum]
+test index_overflow {
+    assert raises("numeric.out_of_range") { eval select(xs: [[3]]) }
+}
+"#,
+);
+
 /// EXPR-3: "An index outside a list fails where it is evaluated". The
 /// test is reported at the statement of it that was running, inside a
 /// function it called, with the runtime library's text of the failure.
