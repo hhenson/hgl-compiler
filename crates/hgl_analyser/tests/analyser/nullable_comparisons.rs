@@ -1110,3 +1110,82 @@ fn a_public_reflected_callback_reports_its_pack_before_its_parts() {
         required.report
     );
 }
+
+/// GEN-5, GEN-10, OPS-2: beside a sibling callback, each reflected
+/// callback keeps its own verdict (#1773, Sol 10046). Where the
+/// reflection waits for the candidate, a `same` that the `{3}` or `{1}`
+/// bound rejects reports `pack.cardinality` alone, and with no bound its
+/// crossed `Grade` once. Where the reflection runs at once, a fitting
+/// `same` reports its `Grade` once beside the `scalar` its `{3}` bound
+/// rejects, in either order; rejected both, the first pack fault alone.
+/// A callback whose call no candidate takes reports that alone; one
+/// taken reports its `Grade` once.
+#[test]
+fn a_reflected_sibling_callback_keeps_its_own_verdict() {
+    let deferred = |bound: &str| {
+        format!(
+            "operator reflect<...Ps, ...Qs, ...As>(f: const fn(...{{Ps}}) -> bool, g: const fn(...{{Qs}}{bound}) -> bool, args: ...{{As for f}}) -> bool\n\
+             impl const fn reflect<...Ps, ...Qs, ...As>(f: const fn(...{{Ps}}) -> bool, g: const fn(...{{Qs}}{bound}) -> bool, args: ...{{As for f}}) -> bool\n    \
+             requires each k in arg_keys(As) {{ As[k] in {{Ps[k]}} }} => true\n\
+             const fn probe() -> bool => reflect(eq_, same<tuple<Grade, i64>>, 1, 2)\n"
+        )
+    };
+    let immediate = |(first, second): (&str, &str), call: &str| {
+        format!(
+            "const fn scalar(a: i64, b: i64) -> bool => true\n\
+             operator sample<...Ps, ...Qs>(f: const fn(...{{Ps}}{first}) -> bool, g: const fn(...{{Qs}}{second}) -> bool) -> bool\n\
+             impl const fn sample<...Ps, ...Qs>(f: const fn(...{{Ps}}{first}) -> bool, g: const fn(...{{Qs}}{second}) -> bool) -> bool => true\n\
+             const fn probe() -> bool => sample({call})\n"
+        )
+    };
+    let selected = concat!(
+        "operator sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool\n",
+        "impl const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+        "const fn bad() -> bool => sample((1, 2), same<tuple<Grade, i64>>)\n",
+        "const fn good(x: tuple<Grade, i64>) -> bool => sample((x, x), same<tuple<Grade, i64>>)\n",
+    );
+    for (body, expected) in [
+        (
+            deferred("{3}"),
+            vec!["m.hgl:11:71 type/pack.cardinality GEN-10"],
+        ),
+        (
+            deferred("{1}"),
+            vec!["m.hgl:11:71 type/pack.cardinality GEN-10"],
+        ),
+        (
+            deferred(""),
+            vec!["m.hgl:11:42 operator/operator.no_candidate OPS-2, GEN-5"],
+        ),
+        (
+            immediate(("", "{3}"), "same<tuple<Grade, i64>>, scalar"),
+            vec![
+                "m.hgl:11:36 operator/operator.no_candidate OPS-2, GEN-5",
+                "m.hgl:11:67 type/pack.cardinality GEN-10",
+            ],
+        ),
+        (
+            immediate(("{3}", ""), "scalar, same<tuple<Grade, i64>>"),
+            vec![
+                "m.hgl:11:44 operator/operator.no_candidate OPS-2, GEN-5",
+                "m.hgl:11:67 type/pack.cardinality GEN-10",
+            ],
+        ),
+        (
+            immediate(("{1}", "{3}"), "same<tuple<Grade, i64>>, scalar"),
+            vec!["m.hgl:11:67 type/pack.cardinality GEN-10"],
+        ),
+        (
+            selected.to_string(),
+            vec![
+                "m.hgl:10:27 operator/operator.no_candidate GEN-5",
+                "m.hgl:11:63 operator/operator.no_candidate OPS-2, GEN-5",
+            ],
+        ),
+    ] {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(summary, expected, "{body}\n{}", checked.report);
+    }
+}

@@ -803,12 +803,14 @@ impl<'a> Typer<'a> {
                     }
                     operator_type_packs = reflected.packs;
                 }
-                Err(()) => return (self.unselected(given, Form::Named), Type::Unknown),
+                Err(fitting) => {
+                    // OPS-2: a callback whose own pack holds keeps its
+                    // part check beside a sibling's pack fault.
+                    self.check_reflected_public_callbacks(public, &given, Some(&fitting));
+                    return (self.unselected(given, Form::Named), Type::Unknown);
+                }
             }
         }
-        // OPS-2: the reflected pack holds; the callbacks read against a
-        // reflected public template are part checked now.
-        self.check_reflected_public_callbacks(public, &given);
         // A function no matched parameter has read says nothing of the
         // candidates: the call is not judged (ERR-9).
         if given.iter().any(|given| self.forwarded_function(given)) {
@@ -837,6 +839,9 @@ impl<'a> Typer<'a> {
             ),
             written_generics.as_deref(),
         ) {
+            // OPS-2: the call holds; its reflected callbacks are part
+            // checked.
+            self.check_reflected_public_callbacks(public, &given, None);
             given.retain(value_argument);
             let at = Location::new(self.env.file, name.span);
             let called = self.call_required(
@@ -1006,6 +1011,10 @@ impl<'a> Typer<'a> {
                     payload,
                 )
             });
+        // OPS-2: a candidate is selected; the callbacks read against a
+        // reflected public template are part checked now, after their
+        // packs and the selection have said whether the call holds.
+        self.check_reflected_public_callbacks(public, &given, None);
         let called = self.called_with_result_diagnostic(
             operator,
             chosen,
@@ -1038,12 +1047,14 @@ impl<'a> Typer<'a> {
             return Ok(request);
         }
         let dependent = dependent_slot(unit, public);
-        let reflected = self.reflected_operator_call(
-            (operator, public, dependent),
-            (&call.name, &call.list),
-            &request.generics,
-            given,
-        )?;
+        let reflected = self
+            .reflected_operator_call(
+                (operator, public, dependent),
+                (&call.name, &call.list),
+                &request.generics,
+                given,
+            )
+            .map_err(drop)?;
         if let Some(projected) = reflected.projected {
             request.place = Some(projected);
         }
@@ -1058,11 +1069,22 @@ impl<'a> Typer<'a> {
     /// public parameter whose function type reflects a pack, read with
     /// its check deferred ([`Typer::read_operator_arguments`]) so that
     /// the pack's count and inputs are reported first; it runs once the
-    /// reflected call holds. A callback read again under a candidate's
-    /// template (`by_function`) is checked where it is read again.
-    fn check_reflected_public_callbacks(&mut self, public: &Signature, given: &[Given]) {
-        for argument in given {
-            if argument.by_function || argument.by_place {
+    /// reflected call holds and a candidate is selected. A callback read
+    /// again under a candidate's template (`by_function`) is checked
+    /// where it is read again. Where a sibling's pack rejects the call,
+    /// `fitting` holds the positions of the callbacks whose own packs
+    /// hold: only those are checked.
+    fn check_reflected_public_callbacks(
+        &mut self,
+        public: &Signature,
+        given: &[Given],
+        fitting: Option<&[usize]>,
+    ) {
+        for (index, argument) in given.iter().enumerate() {
+            if argument.by_function
+                || argument.by_place
+                || fitting.is_some_and(|fitting| !fitting.contains(&index))
+            {
                 continue;
             }
             let reflected = argument.key.public_parameter(public).is_some_and(|slot| {
@@ -1081,7 +1103,7 @@ impl<'a> Typer<'a> {
         (name, list): (&TokenSite, &SourceUse),
         operator_generics: &[Argument],
         given: &mut [Given],
-    ) -> Result<ReflectedOperatorCall, ()> {
+    ) -> Result<ReflectedOperatorCall, Vec<usize>> {
         let program = self.env.program;
         let unit = &program.modules[operator.module];
         // GEN-6: candidate-only options do not supply a public slot.
@@ -1102,7 +1124,7 @@ impl<'a> Typer<'a> {
             public_entries.clone().map(|(_, argument)| argument),
             dependent,
         ) else {
-            return Err(());
+            return Err(Vec::new());
         };
         let mut slots = vec![None; given.len()];
         for ((index, _), place) in public_entries.zip(placements) {
@@ -1119,7 +1141,13 @@ impl<'a> Typer<'a> {
             Ok(resolved) => resolved,
             Err(fault) => {
                 self.operator_pack_fault((name, list), given, &fault);
-                return Err(());
+                return Err(fitting_callbacks(
+                    program,
+                    (operator.module, public),
+                    operator_generics,
+                    given,
+                    (slots, fault.callback),
+                ));
             }
         };
         for (index, pack) in resolved.callbacks {
@@ -1131,7 +1159,7 @@ impl<'a> Typer<'a> {
             &slots,
             &mut resolved.packs,
         ) {
-            return Err(());
+            return Err(Vec::new());
         }
         let at = Location::new(self.env.file, name.span);
         let packs = PackTypes::new(&public.generics, &resolved.packs);
@@ -1202,7 +1230,7 @@ impl<'a> Typer<'a> {
             packs.written_member_fault(self.env.program, unit, operator.declaration, &map)
         {
             self.pack_member_fault(at, &missing);
-            return Err(());
+            return Err(Vec::new());
         }
         let before = self.results.diagnostics.len();
         self.pack_requires_met(
@@ -1212,7 +1240,7 @@ impl<'a> Typer<'a> {
             &resolved.packs,
         );
         if self.results.diagnostics.len() != before {
-            return Err(());
+            return Err(Vec::new());
         }
         if let Some(result) = &public.result
             && (result.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
@@ -1228,7 +1256,7 @@ impl<'a> Typer<'a> {
                 Ok(_) => {}
                 Err(missing) => {
                     self.pack_member_fault(at, &missing);
-                    return Err(());
+                    return Err(Vec::new());
                 }
             }
         }
@@ -2800,6 +2828,38 @@ impl Typer<'_> {
 struct ReflectedOperatorCall {
     projected: Option<Type>,
     packs: Vec<hir::TypePackArgument>,
+}
+
+/// OPS-2, GEN-10: the positions of the callbacks whose own reflected
+/// packs hold where the callback at `faulted` rejects the call. Each
+/// callback's pack is reflected alone ([`operator_packs`]), so the call
+/// is read again without each rejected callback until the rest hold;
+/// those are specialized to their packs for their part check.
+fn fitting_callbacks(
+    program: &Program,
+    operator: (usize, &Signature),
+    generics: &[Argument],
+    given: &mut [Given],
+    (slots, faulted): (Vec<Option<usize>>, usize),
+) -> Vec<usize> {
+    let mut slots = slots;
+    let mut rejected = vec![faulted];
+    slots[faulted] = None;
+    let resolved = loop {
+        match operator_packs(program, operator, generics, given, &slots) {
+            Ok(resolved) => break resolved,
+            Err(fault) => {
+                slots[fault.callback] = None;
+                rejected.push(fault.callback);
+            }
+        }
+    };
+    for (index, pack) in resolved.callbacks {
+        specialize_named_pack(&mut given[index].value, Some(pack));
+    }
+    (0..given.len())
+        .filter(|index| slots[*index].is_some() && !rejected.contains(index))
+        .collect()
 }
 
 /// GEN-6/17: public defaults keep the operator's resolved pack metadata,
