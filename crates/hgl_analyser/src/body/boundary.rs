@@ -906,9 +906,9 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
 }
 
 /// The exact-span lookups of #1645 in `stream`: any use of a retired name,
-/// and a call or definition of a name the HIR keeps as a field, with or
-/// without generic arguments (`operand_at(`, `operand_at<T>(`,
-/// `operand_at::<T>(`).
+/// and a call or definition of a name the HIR keeps as a field
+/// (`operand_at(`, `operand_at::<T>(`, `fn operand_at<T>(`). A comparison
+/// such as `operand_at < end` is no call.
 fn exact_span_reads(stream: &[Token]) -> Vec<(usize, &'static str)> {
     let name = |index: usize| {
         stream.get(index).map_or("", |token| {
@@ -922,8 +922,9 @@ fn exact_span_reads(stream: &[Token]) -> Vec<(usize, &'static str)> {
             found.push((token.line, forbidden));
         }
         let defined = index.checked_sub(1).map(name) == Some("fn");
+        let called = name(index + 1) == "(" || (name(index + 1) == "::" && name(index + 2) == "<");
         if let Some(&forbidden) = FORBIDDEN_CALLS.iter().find(|&&item| item == word)
-            && (defined || matches!(name(index + 1), "(" | "<" | "::"))
+            && (defined || called)
         {
             found.push((token.line, forbidden));
         }
@@ -1201,7 +1202,9 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut rows = std::collections::BTreeMap::from_iter(SOURCE_READS.iter().copied());
         assert_eq!(rows.len(), SOURCE_READS.len());
-        for file in outside_builder(root) {
+        let files = rust_files(root, true);
+        assert!(files.iter().any(|file| file == "src/body.rs"));
+        for file in files {
             let path = file.strip_prefix("src/").unwrap_or(&file);
             let expected = rows.remove(path).unwrap_or_default();
             let text = std::fs::read_to_string(root.join(&file)).unwrap();
@@ -1241,6 +1244,14 @@ mod tests {
         );
         assert!(violations_in(file, "DeferredNegation { operand_at, .. }").is_empty());
         assert!(violations_in(file, "let operand_at = negation.operand_at;").is_empty());
+        assert!(
+            violations_in(
+                file,
+                "fn before(operand_at: usize, end: usize) -> bool { operand_at < end }"
+            )
+            .is_empty()
+        );
+        assert!(violations_in(file, "value.operand_at < end").is_empty());
         assert_eq!(
             violations_in(file, "program.declaration_operand(at)"),
             [(1, "declaration_operand")]
