@@ -36,6 +36,7 @@ analyser: done
 
 - `run` is written in an application and in an integration test: in a test that is none it is `run.position`
 - `eval` and `run` in a function body, a test's helper and an anonymous function included, or in a declaration expression are `run.position` at the word; blocks held by a test's own `assert raises`, `if` and `for` statements remain admitted
+- Placement is judged where the typer does not read the form: a local's initializer when the parser left the local unnamed, and what a rejected `eval` or `run` holds, each at its word. A test's own blocks keep their forms; an anonymous function in either is outside them
 - A run statement in a module is UNIT-14's
 
 transpiler: done

@@ -1,7 +1,7 @@
 //! The builder's checks against the parser's trees (slice 1's exit
 //! check).
 //!
-//! Debug builds run [`verify`] on every analysis, so the workspace's test
+//! Debug builds run [`verify`] on every new analysis tree, so the workspace's test
 //! suite and the corpus check every program they analyse:
 //!
 //! * every rowan node of each input file has exactly one written origin,

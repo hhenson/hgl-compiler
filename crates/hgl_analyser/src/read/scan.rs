@@ -25,6 +25,14 @@ pub(crate) fn call_entries(
     entries.filter(|&entry| walk::form(body, entry) != WrittenForm::Error)
 }
 
+/// GEN-8: the written entries of `used`'s generic list in the order of its
+/// CallArguments, for a reader that checks each argument where it is written.
+pub(crate) fn generic_entries(body: &OwnerBody, used: Use) -> Vec<Use> {
+    generic_list(body, used).map_or_else(Vec::new, |list| {
+        call_entries(body, list.entries.into_iter()).collect()
+    })
+}
+
 /// The generic arguments written in the list of the application `used`:
 /// each `<…>` entry, in written order, the tokens the parser could not
 /// place included.
@@ -188,10 +196,15 @@ impl Reader<'_> {
     }
 
     /// True when the type `used` stands inside another type, or in a
-    /// generic argument list, where it is read with what holds it.
+    /// generic argument list, where it is read with what holds it. A type
+    /// the parser recovered stands where its recovery gap does: the gap's
+    /// primary edge leads to the input the gap fills.
     fn inside_type(&self, used: Use) -> bool {
         let body = self.body();
         match self.around(used) {
+            Around::Edge { parent, .. } if walk::own(body, parent).term == used.term => {
+                self.inside_type(parent)
+            }
             Around::Input { parent, input } if super::direct_input(input) => {
                 match body.term(parent.term) {
                     Term::Apply {

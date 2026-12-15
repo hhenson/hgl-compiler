@@ -187,7 +187,7 @@ impl Held {
                         match &input.role {
                             Role::Labelled(label)
                             | Role::Configuration(label)
-                            | Role::Param(Some(label)) => {
+                            | Role::Param(Some(label), _) => {
                                 held.spans.insert(label.span);
                             }
                             _ => {}

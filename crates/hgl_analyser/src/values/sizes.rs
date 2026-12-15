@@ -17,7 +17,7 @@
 use super::Written;
 use crate::body::{
     OwnerRole, Slot, Term,
-    terms::{Aggregate, CoreName, Head, Operand, Primitive, ReadMode, TypeConstructor},
+    terms::{Aggregate, CoreName, Head, Literal, Operand, Primitive, ReadMode, TypeConstructor},
     walk,
 };
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
@@ -47,13 +47,25 @@ impl<'a> Written<'a> {
     /// TYPE-10, TYPE-11: type arguments and extents share generic slots.
     /// A missing expression and an unbounded list supply no value to check.
     fn extents(self) -> impl Iterator<Item = Self> {
-        self.inputs().iter().filter_map(move |input| {
-            let value = self.child_use(input.value)?;
-            (input.mode != ReadMode::Type
-                && !matches!(value.term(), Term::Gap { .. })
-                && value.constructor() != Some(TypeConstructor::Pack))
-            .then_some(value)
-        })
+        self.extent_slots().into_iter().flatten()
+    }
+
+    /// [`Written::extents`] by slot: one that supplies no value to check
+    /// is `None` in its slot, so the extent written after it keeps its own
+    /// (a window's `rolling_window<T, , minimum>`, TYPE-11).
+    fn extent_slots(self) -> Vec<Option<Self>> {
+        self.inputs()
+            .iter()
+            .filter(|input| input.mode != ReadMode::Type)
+            .map(move |input| {
+                let value = self.child_use(input.value)?;
+                (!matches!(
+                    value.term(),
+                    Term::Gap { .. } | Term::Atom(Literal::Unbounded)
+                ) && value.constructor() != Some(TypeConstructor::Pack))
+                .then_some(value)
+            })
+            .collect()
     }
 }
 
@@ -229,12 +241,12 @@ impl Typer<'_> {
     /// not give one a type, enforcing `i64` or `duration` and kind agreement
     /// between maximum and minimum (TYPE-11).
     fn check_window_size_expressions(&mut self, node: Written<'_>, in_header: bool) {
-        let mut sizes = node.extents();
-        let Some(max_node) = sizes.next() else {
-            return;
-        };
-        let min_node = sizes.next();
-        let max_resolved = self.resolve_size_expression(max_node, None, in_header);
+        let mut sizes = node.extent_slots().into_iter();
+        // A missing maximum leaves a written minimum to be judged by itself.
+        let max_node = sizes.next().flatten();
+        let min_node = sizes.next().flatten();
+        let max_resolved =
+            max_node.and_then(|max| self.resolve_size_expression(max, None, in_header));
         let min_resolved =
             min_node.and_then(|min| self.resolve_size_expression(min, None, in_header));
 
@@ -268,7 +280,7 @@ impl Typer<'_> {
             })
         };
 
-        let max_kind = check_kind(self, max_node, max_resolved.as_ref());
+        let max_kind = max_node.and_then(|max| check_kind(self, max, max_resolved.as_ref()));
         let Some(min_node) = min_node else {
             return;
         };
@@ -284,6 +296,7 @@ impl Typer<'_> {
             Some(ResolvedSize::Evaluated(_) | ResolvedSize::Connection(_))
         );
         if newly_resolved
+            && let Some(max_node) = max_node
             && let (Some(max_kind), Some(min_kind)) = (max_kind, min_kind)
             && matches!(
                 (max_kind, min_kind),

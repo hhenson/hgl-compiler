@@ -1,48 +1,35 @@
-//! Contextual reads of a connection at a temporal node's input
-//! (ERR-12 and ERR-15). The hgraph target writes a wiring variant for a
-//! node when a call gives it an input with a different physical
-//! schema. Its handlers and place types are those of the HGL node.
+//! Resolve node input variants for the graph before targets print them
+//! (ERR-12, ERR-15). Include reached instances and anonymous bodies.
 
-use hgl_lower::calls::runtime_arguments;
+use super::reads::reader_chain;
+use super::{Reading, reader_inner, reader_operand};
+use crate::calls::runtime_arguments;
+use crate::instances::Instances;
+use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, walk_statements};
+use hgl_analyser::{Detail, Phase, Program, Type};
 use std::collections::BTreeMap;
 
-use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Raise, walk_statements};
-use hgl_analyser::{Detail, Phase, Program, Type};
-use hgl_lower::instances::Instances;
-
-use super::lifting::{reader_inner, reader_operand};
-
-pub(super) use hgl_lower::wire::Reading;
-
-/// Locate the outermost required read whose publication can fail
-/// the consumer even if no handler reads it (ERR-12, ERR-15).
-pub(super) fn watches_failure(value: &Expr) -> Option<&Expr> {
-    match value.kind {
-        ExprKind::Raised {
-            raise: Raise::Reader,
-            ..
-        }
-        | ExprKind::NullRead {
-            raise: Raise::Reader,
-            ..
-        } => Some(value),
-        _ => reader_inner(value).and_then(watches_failure),
-    }
-}
-
 type InstanceKey = (usize, usize, Option<String>);
+
+// GEN-2, ERR-12: two specializations can read the same types at the same
+// span from different operands. Keep the original forms for identity in
+// lowering. The printer receives only the selected reads.
+#[derive(PartialEq)]
+struct Variant {
+    forms: Vec<Expr>,
+    reads: Vec<Reading>,
+}
 
 /// Physical input variants used by calls in the program, including
 /// those in resolved generic bodies (GEN-2).
 #[derive(Default)]
-pub(crate) struct Readers {
-    variants: BTreeMap<InstanceKey, Vec<Vec<Reading>>>,
+pub struct Readers {
+    variants: BTreeMap<InstanceKey, Vec<Variant>>,
 }
 
 impl Readers {
-    /// Read the HIR only once to collect the variants whose wiring
-    /// declarations must be available across C++ translation units.
-    pub(crate) fn of(program: &Program, instances: &Instances) -> Self {
+    /// Collect the input variants a node needs across all modules.
+    pub fn of(program: &Program, instances: &Instances) -> Self {
         let mut readers = Self::default();
         let mut collect = |body: &Body| readers.collect(program, instances, body);
         for (module, unit) in program.modules.iter().enumerate() {
@@ -73,29 +60,31 @@ impl Readers {
             {
                 self.collect(program, instances, &function.body);
             }
-            let Some((key, reads)) = node_reads(program, instances, value) else {
+            let Some((key, variant)) = node_reads(program, instances, value) else {
                 return;
             };
-            if reads.is_empty() {
+            if variant.reads.is_empty() {
                 return;
             }
             let variants = self.variants.entry(key).or_default();
-            if !variants.contains(&reads) {
-                variants.push(reads);
+            if !variants.contains(&variant) {
+                variants.push(variant);
             }
         });
     }
 
     /// The wiring variants this declaration or instance writes.
-    pub(super) fn declared(
+    pub fn declared(
         &self,
         module: usize,
         declaration: usize,
         instance: Option<&str>,
-    ) -> &[Vec<Reading>] {
+    ) -> impl Iterator<Item = &[Reading]> {
         self.variants
             .get(&(module, declaration, instance.map(str::to_string)))
-            .map_or(&[], Vec::as_slice)
+            .into_iter()
+            .flatten()
+            .map(|variant| variant.reads.as_slice())
     }
 
     /// The wiring variant and its physical reads for this HIR call.
@@ -105,10 +94,10 @@ impl Readers {
         instances: &Instances,
         value: &Expr,
     ) -> Option<(usize, &[Reading])> {
-        let (key, reads) = node_reads(program, instances, value)?;
+        let (key, wanted) = node_reads(program, instances, value)?;
         let variants = self.variants.get(&key)?;
-        let number = variants.iter().position(|variant| *variant == reads)?;
-        Some((number, &variants[number]))
+        let number = variants.iter().position(|variant| *variant == wanted)?;
+        Some((number, &variants[number].reads))
     }
 }
 
@@ -118,7 +107,7 @@ fn node_reads(
     program: &Program,
     instances: &Instances,
     value: &Expr,
-) -> Option<(InstanceKey, Vec<Reading>)> {
+) -> Option<(InstanceKey, Variant)> {
     let ExprKind::Call {
         callee, arguments, ..
     } = &value.kind
@@ -145,7 +134,7 @@ fn node_reads(
         None
     };
     let signature = instance.map_or(signature, |instance| &instance.signature);
-    let reads = runtime_arguments(arguments)
+    let (forms, reads) = runtime_arguments(arguments)
         .filter_map(|(_, argument)| {
             let parameter = instance.map_or_else(
                 || argument.parameter.filter(|_| argument.pack.is_none()),
@@ -160,14 +149,15 @@ fn node_reads(
             {
                 return None;
             }
-            Some(Reading {
+            let reading = Reading {
                 parameter,
-                form: argument.value.clone(),
-            })
+                reads: reader_chain(&argument.value),
+            };
+            Some((argument.value.clone(), reading))
         })
-        .collect();
+        .unzip();
     let suffix = instance.map(|instance| instance.suffix.clone());
-    Some(((module, declaration, suffix), reads))
+    Some(((module, declaration, suffix), Variant { forms, reads }))
 }
 
 /// Whole publications and their deltas can be read directly for

@@ -20,7 +20,7 @@ use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, hook_payload_type, is_atomic_field, not_null, open, whole};
 use super::forms::received_type;
 use super::forwarded_packs::BoundPack;
-use super::inference::{fixed, placed, type_pack};
+use super::inference::{placed, type_pack};
 
 use super::results::{captured_output, proof_binding};
 use super::{Fact, Read, Typer};
@@ -543,13 +543,11 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         };
         // The field's type, with the value's generic arguments in
-        // place. Where a pack's place is not filled in, it is not
-        // known.
-        let map: Vec<(Location, &Argument)> = fixed(&read.generics).zip(arguments).collect();
-        let ty = self
-            .env
-            .program
-            .specialize_type(&read.members[member].ty, &map);
+        // place. A pack takes the arguments its neighbours leave
+        // (GEN-10); where they are not known, neither is it.
+        let ty = program
+            .specialized_member(read, arguments, member)
+            .unwrap_or(Type::Unknown);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let ty = placed(ty, &own);
         let ty = if atomic {
@@ -606,11 +604,14 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        let Some(member) = read.members.iter().find(|member| member.name == name) else {
+        let Some(position) = read.members.iter().position(|member| member.name == name) else {
             return false;
         };
-        let map: Vec<(Location, &Argument)> = fixed(&read.generics).zip(arguments).collect();
-        let specialized = self.env.program.specialize_type(&member.ty, &map);
+        let specialized = self
+            .env
+            .program
+            .specialized_member(read, arguments, position)
+            .unwrap_or(Type::Unknown);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let placed_ty = placed(specialized, &own);
         is_atomic_field(&placed_ty) || placed_ty == Type::Unknown
@@ -785,6 +786,11 @@ impl<'a> Typer<'a> {
             ValueUse::Required,
             ExpressionFit::Value,
         );
+        // ERR-12, ERR-15: the index is fitted first, so a nullable or
+        // result index is checked as the payload it reads (FN-3).
+        if let Some((expected, place)) = operand {
+            value = self.fit(value, expected, place);
+        }
         let ty = if matches!(base.ty, Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
@@ -792,9 +798,6 @@ impl<'a> Typer<'a> {
                 .cloned()
                 .unwrap_or(Type::Unknown)
         };
-        if let Some((expected, place)) = operand {
-            value = self.fit(value, expected, place);
-        }
         self.retain_read(Read::Key, value.at, index.to(source));
         let kind = ExprKind::Index {
             base: Box::new(base),
@@ -1042,7 +1045,29 @@ impl<'a> Typer<'a> {
             // fault does not establish the type of the element.
             _ => return Type::Unknown,
         }
-        if report {
+        // FN-3: a connection where a constant is required rejects as
+        // `connection.as_constant`; the `tuple.index` row (EXPR-7)
+        // leaves that case to it. An index whose category awaits the
+        // instance's selection is checked there (GEN-7).
+        let category = if self.modes.graph {
+            self.category(index)
+        } else {
+            ValueCategory::Value
+        };
+        if category == ValueCategory::Unsettled {
+            return Type::Unknown;
+        }
+        if report && category == ValueCategory::Connection {
+            self.results.diagnostics.emit(error(
+                Category::Phase,
+                codes::CONNECTION_AS_CONSTANT,
+                index.at,
+                "a tuple's index is a constant that selects the element's type, and this is a \
+                 connection"
+                    .to_string(),
+                "FN-3",
+            ));
+        } else if report {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TUPLE_INDEX,

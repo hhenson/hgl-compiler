@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Diagnostics, Location};
 use hgl_parser::SyntaxNode;
 use hgl_parser::documentation::RunnableExample;
 use hgl_source::{FileId, Span};
@@ -97,20 +97,86 @@ pub fn stack_size(limits: hgl_parser::Limits) -> usize {
 /// (UNIT-1). A file whose `module` line the parser could not read belongs
 /// to no module and is left out; the parser has reported it.
 pub fn analyse(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {
-    analyse_with_test_candidates(files, diagnostics, true)
+    analyse_with_test_candidates(files, diagnostics, true).0
 }
 
 /// Analyse for a production build or run, retaining diagnostics from every body.
 /// Test-view instances are kept out of the resulting production units (TST-1).
 pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {
-    analyse_with_test_candidates(files, diagnostics, false)
+    analyse_with_test_candidates(files, diagnostics, false).0
 }
 
-fn analyse_with_test_candidates(
-    files: &[ParsedFile],
+/// Analyse the surviving source and retain the unbound bodies for TST-13.
+/// Whole-file cases (TST-18) still need a fresh build with that file present.
+pub fn analyse_for_rejections<'a>(
+    files: &'a [ParsedFile],
+    diagnostics: &mut Diagnostics,
+) -> (Program, RejectionChecks<'a>) {
+    analyse_with_test_candidates(files, diagnostics, true)
+}
+
+/// The original builder output, before name resolution and GEN-14 choices.
+/// Each TST-13 case starts here, never from another case's typed program.
+pub struct RejectionChecks<'a> {
+    store: Arc<body::BodyStore>,
+    omitted: Vec<&'a [Span]>,
+    rejection_owners: Vec<bool>,
+}
+
+impl RejectionChecks<'_> {
+    /// Check one omitted declaration, import or test alongside the surviving
+    /// source (TST-13). The location must name an entry in `ParsedFile::omit`.
+    pub fn check(&self, owner: Location, diagnostics: &mut Diagnostics) {
+        let index = self
+            .store
+            .files
+            .iter()
+            .position(|file| file.file == owner.file)
+            .expect("a rejection item belongs to a surviving file");
+        let mut remaining = self.omitted[index].to_vec();
+        let restored = remaining
+            .iter()
+            .rposition(|&span| span == owner.span)
+            .expect("the caller omitted the rejection item");
+        remaining.remove(restored);
+        let mut omitted = self.omitted.clone();
+        omitted[index] = &remaining;
+
+        // The builder lowers omitted owners too. Only the import and owner
+        // descriptors depend on omission. SDOC-9 also needs the span list.
+        let mut store = (*self.store).clone();
+        if !remaining.contains(&owner.span) {
+            let header = &mut store.files[index];
+            for import in &mut header.imports {
+                if header.origins[import.at.index()].span == owner.span {
+                    import.omitted = false;
+                }
+            }
+            for body in &mut store.owners {
+                if body.key.file as usize == index
+                    && body.declaration.omitted
+                    && body.span() == owner.span
+                {
+                    // Arc::make_mut copies only the restored body, sharing all others.
+                    Arc::make_mut(body).declaration.omitted = false;
+                }
+            }
+        }
+        crate::analyse_store(
+            &Arc::new(store),
+            &omitted,
+            &self.rejection_owners,
+            diagnostics,
+            true,
+        );
+    }
+}
+
+fn analyse_with_test_candidates<'a>(
+    files: &'a [ParsedFile],
     diagnostics: &mut Diagnostics,
     tests: bool,
-) -> Program {
+) -> (Program, RejectionChecks<'a>) {
     let built = body::build(files);
     if cfg!(debug_assertions) {
         body::verify(&built, files);
@@ -124,9 +190,14 @@ fn analyse_with_test_candidates(
         diagnostics,
         tests,
     );
+    let checks = RejectionChecks {
+        store: Arc::clone(&built.store),
+        omitted,
+        rejection_owners,
+    };
     // No pass above has a live parse handle. Only outside clients need them.
     built.attach(files, &mut program);
-    program
+    (program, checks)
 }
 
 /// Test instrumentation: the body tree of `files` as text (#1437). The

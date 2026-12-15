@@ -6,7 +6,8 @@ use hgl_source::Span;
 
 use super::Typer;
 use crate::body::terms::{
-    Aggregate, CollectionMode, Head, Input, Literal, Match, NameKey, Operand, Primitive, Role,
+    Aggregate, CollectionMode, CoreName, Head, Input, Literal, Match, NameKey, Operand, Primitive,
+    Role,
 };
 use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Term, TokenSite, Use, walk};
 use crate::program::Program;
@@ -53,25 +54,14 @@ impl<'a> Typer<'a> {
     /// Preserve equal-span wrappers (EXPR-2, CTRL-10) until the readers
     /// distinguish them from the nested operation (#1617). In preorder,
     /// a wrapper with the same extent immediately precedes its child.
-    pub(super) fn carried_site(&self, source: Option<Site>, at: Location) -> Option<Site> {
+    pub(super) fn carried_site(&self, source: Option<Site>) -> Option<Site> {
         let root = self.env.read_root();
-        let site = source.map(|site| self.env.tree().outer_site(root, site));
-        self.env.tree().assert_read_site(root, at, site);
-        site
+        source.map(|site| self.env.tree().outer_site(root, site))
     }
-
-    /// The first written occurrence at this location in the current read.
-    pub(super) fn operand_at(&self, at: Location) -> Option<Written<'a>> {
-        self.env.program.at_site(self.site_at(at)?)
-    }
+    /// The operation at an exact written occurrence, without unwrapping it.
     /// ERR-7, TIME-1: only read children when the outermost occurrence
     /// is the operation itself. An argument or statement can have exactly
     /// the same span, but it has no argument list or base of its own.
-    pub(super) fn operation_at(&self, at: Location) -> Option<Written<'a>> {
-        self.operation(self.site_at(at)?)
-    }
-
-    /// The operation at an exact written occurrence, without unwrapping it.
     pub(super) fn operation(&self, site: Site) -> Option<Written<'a>> {
         let value = self.env.program.at_site(site)?.own();
         (value.body().term_site(value.used.term) == site.origin).then_some(value)
@@ -239,6 +229,30 @@ impl<'a> Written<'a> {
     /// A null literal through grouping (TYPE-14).
     pub(super) fn null(self) -> bool {
         matches!(self.ungrouped().term(), Term::Atom(Literal::Null))
+    }
+
+    /// Whether this occurrence is the operation itself and not a wrapper.
+    pub(super) fn direct(self) -> bool {
+        self.site().origin == self.body().term_site(self.own().used.term)
+    }
+
+    /// TYPE-7: a member without a receiver.
+    pub(super) fn implied(self) -> bool {
+        matches!(
+            self.term(),
+            Term::Apply {
+                head: Head::Identity(CoreName::GetAttr),
+                ..
+            }
+        ) && self.operand(Operand::Base).is_none()
+    }
+
+    /// EXPR-9: the empty sequence and brace literals need an expected type.
+    pub(super) fn empty_collection(self) -> bool {
+        matches!(
+            self.aggregate(),
+            Some(Aggregate::Sequence | Aggregate::Braces)
+        ) && self.inputs().is_empty()
     }
 
     /// EXPR-17 and CTRL-10: only these values inherit a collection context.
@@ -414,7 +428,7 @@ fn same_role(left: &Role, right: &Role) -> bool {
         | (Role::Binder, Role::Binder) => true,
         (Role::Labelled(a), Role::Labelled(b))
         | (Role::Configuration(a), Role::Configuration(b)) => a.text == b.text,
-        (Role::Param(a), Role::Param(b)) => {
+        (Role::Param(a, _), Role::Param(b, _)) => {
             a.as_ref().map(|token| &token.text) == b.as_ref().map(|token| &token.text)
         }
         (Role::Operand(a), Role::Operand(b)) => a == b,

@@ -113,9 +113,9 @@ transpiler: partial
 
 analyser: partial
 
-- A field of a struct value has its type, the value's generic arguments in place; a list's element by an `i64`, a tuple's by a constant within its length, read by the one reader (`constant`): a literal, a constant of a module, and a constant expression of those
+- A field of a struct value has its type, the value's generic arguments in place; a list's element by an `i64`, a tuple's by a constant within its length, read by the one reader (`constant`): a literal, a constant of a module, and a constant expression of those. An index that is no constant or is outside the tuple is `tuple.index`; one that is a connection is `connection.as_constant` (FN-3, #1611)
 - When a graph's deferred collection type settles, its bracket reads get the element type and take the implicit reads needed by the base, index or key (GEN-7, ERR-12, ERR-15).
-- A tuple that settles in an instance checks the same constant index and bounds. A checked position is recorded as its integer value.
+- A tuple that settles in an instance checks the same constant index and bounds, and so does a known tuple's index whose category awaited selection (FN-3, GEN-7). A nullable or result index is checked as the payload it reads (ERR-12, ERR-15). A checked position is recorded as its integer value.
 - A graph member read with a deferred base retains its member name until selection can check the field or property and its implicit reads (GEN-7, ERR-12, ERR-15).
 - An index whose base has a known type outside lists, tuples and dictionaries reports `type.mismatch`, including when that base settles in a graph instance or through concrete generic instantiations (direct, forwarded, or wrapped in `T?`, `atomic<T>`, or `result<T, E>`) (GEN-7). A set has no indexed place to assign (EXPR-3).
 - A member or an element of a nullable's payload is read where a null test proves it present (ERR-12), and a result's payload through its tag (ERR-3)
@@ -276,23 +276,25 @@ transpiler: done
 
 ## EXPR-17
 
-parser: partial
+parser: done
 
-- Reads `[for name in iterable: expression]`.
-- Left: two-name dictionary comprehensions (`#1636`).
+- Reads `[for pattern in iterable: expression]`, where the pattern is one name or two, as a `for` statement's (CTRL-12).
 
 analyser: partial
 
 - Types each entry in the iteration scope. A fixed result gets the range's constant length or its fixed iterable's extent, which must agree with the destination after selection.
-- When the iterable is missing, the body tree keeps the entry after the colon in the iterator's scope for name resolution.
+- When the iterable is missing, the body tree keeps the entry after the colon in the iterator's scope for name resolution. When the entry is missing, the iterable is read in the enclosing scope, so `[for item in item: ]` has no `item` there.
 - In an operator's public input pattern, a comprehension entry can keep a fixed list extent where the pattern omits it. The candidate still checks its own extent (TYPE-10, GEN-8).
 - A range in a forwarded body uses its enclosing instance's fitted bounds when the body is read again (GEN-7).
 - In composition, ordinary entries over a range make an ordinary list that a `const` parameter can take. A connection in a range's entries or the use of a fixed-list connection as the iterable makes a fixed list connection.
-- Left: two-name dictionary comprehensions and fixed-size list extent checking in compositions (`#1636`).
+- Binds one name over a list, a set or a range, and two over a dictionary, as a `for` statement does. The wrong number of names is `type.mismatch` (CTRL-12) at the iterable.
+- A dictionary literal whose keys are constants, read as EXPR-9 reads them, gives the loop form its fixed extent.
+- Left: a loop form over an ordinary list, set or dictionary in composition, and fixed-size list extent checking there (`#1634`, `#1637`).
 
 transpiler: partial
 
 - Builds growing and fixed ordinary lists. Composes a nonempty fixed list of connections over a range or a fixed input list.
+- Over a dictionary in value code, binds the key and the value by one structured binding. Over a dictionary place the form visits in place, and holds a copy where its entry changes the place (CTRL-17). A composed loop form over a dictionary is not written (`#1634`).
 - Temporal conditionals and switches in an entry capture that pass's range binding or list child.
 - Cold constant initializers and field defaults keep their comprehension bindings. The target visits the source's extent and checks the count before constructing a fixed result.
 - The pinned hgraph SDK requires a positive extent for a fixed temporal list.

@@ -373,19 +373,46 @@ fn signal_status(_status: &std::process::ExitStatus) -> i32 {
     -1
 }
 
-fn run(hgl: &Path, args: &[OsString]) -> Result<Run> {
-    let result = Command::new(hgl)
-        .args(args)
-        .stderr(Stdio::inherit())
-        .output()?;
+fn run(hgl: &Path, args: &[OsString], jobs: Option<usize>) -> io::Result<Run> {
+    let mut command = Command::new(hgl);
+    if let Some(jobs) = jobs {
+        command.env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string());
+    }
+    let result = command.args(args).stderr(Stdio::inherit()).output()?;
     let status = result
         .status
         .code()
         .unwrap_or_else(|| signal_status(&result.status));
-    let stdout = String::from_utf8(result.stdout)?
+    let stdout = String::from_utf8(result.stdout)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
         .replace("\r\n", "\n")
         .replace('\r', "\n");
     Ok(Run { status, stdout })
+}
+
+/// TST-13: both passes independently check every rejection. Reserve one
+/// job for discovery only on that root. The others spend their budget on
+/// native compilation and have comparatively little discovery work.
+fn split_jobs(suite: &Suite, budget: Option<&str>) -> Option<usize> {
+    let jobs = budget?.parse::<usize>().ok()?;
+    (suite.rejections && jobs > 1).then(|| jobs - 1)
+}
+
+/// Keep both inventories for the TST-14 comparison, in the same order
+/// regardless of which process finishes first.
+fn run_suite(hgl: &Path, core: &Path, suite: &Suite) -> io::Result<(Run, Run)> {
+    let discovery = suite_args(core, suite, false);
+    let execution = suite_args(core, suite, true);
+    let budget = std::env::var("CMAKE_BUILD_PARALLEL_LEVEL").ok();
+    let Some(jobs) = split_jobs(suite, budget.as_deref()) else {
+        return Ok((run(hgl, &discovery, None)?, run(hgl, &execution, None)?));
+    };
+    // A scoped thread borrows the paths and always joins, even on error.
+    std::thread::scope(|scope| {
+        let listing = scope.spawn(|| run(hgl, &discovery, Some(1)));
+        let target = run(hgl, &execution, Some(jobs));
+        Ok((listing.join().expect("discovery worker panicked")?, target?))
+    })
 }
 
 /// Run and check the pinned core suites without making core a source root.
@@ -401,8 +428,7 @@ pub(crate) fn check(hgl: &Path, core: &Path, regenerate_list: bool) -> Result<bo
     for suite in &SUITES {
         println!("Running the {} pack: {}", suite.pack, suite.root);
         io::stdout().flush()?;
-        let discovery = run(&hgl, &suite_args(core, suite, false))?;
-        let result = run(&hgl, &suite_args(core, suite, true))?;
+        let (discovery, result) = run_suite(&hgl, core, suite)?;
         print!("{}", result.stdout);
         found.extend(
             gaps_of(&result)?

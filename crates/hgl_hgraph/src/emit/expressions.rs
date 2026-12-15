@@ -223,11 +223,11 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::ListComprehension {
-                binding,
+                names,
                 sequence,
                 entry,
                 ..
-            } => self.list_comprehension(scope, value, (*binding, sequence, entry)),
+            } => self.list_comprehension(scope, value, (names, sequence, entry)),
             // EXPR-9: a sequence is what its type says it makes: a list
             // here.
             ExprKind::Sequence(entries) if matches!(value.ty, Type::List { .. }) => {
@@ -532,24 +532,23 @@ impl Emitter<'_> {
         at: Location,
     ) -> Option<String> {
         let form = self.input_reader(local)?.clone();
-        let underlying = super::lifting::reader_operand(&form);
+        let underlying = &form.reads[0];
         let name = scope.local(local);
-        let value = self.temporal_read(&underlying.ty, &name, at);
-        let value = self.apply_reader_chain(&form, &value);
-        Some(match &form.ty {
+        let value = self.temporal_read(&underlying.input, &name, at);
+        let value = self.apply_reader_chain(&form.reads, &value);
+        Some(match &form.reads.last()?.ty {
             Type::Nullable(payload) if **payload == *ty => format!("(*({value}))"),
             _ => value,
         })
     }
 
     /// The contextual read written when the handler uses this parameter.
-    pub(super) fn input_reader(&self, local: usize) -> Option<&Expr> {
+    pub(super) fn input_reader(&self, local: usize) -> Option<&hgl_lower::wire::Reading> {
         self.temporal
             .as_ref()?
             .input_reads
             .iter()
             .find(|read| read.parameter == local)
-            .map(|read| &read.form)
     }
 
     /// The payload of an optional, using the raise recorded by the
@@ -874,7 +873,7 @@ pub(super) fn raised_where(raise: Raise) -> &'static str {
         Raise::Build => "a result raised where a graph is built",
         Raise::Test => "a result raised among a test's statements",
         Raise::Application => "a result raised among an application's statements",
-        Raise::CallNode => "a call's result connection taken as its T",
+        Raise::CallNode => reasons::RESULT_VALUE.text,
         Raise::Reader => "a held result connection taken as its T",
     }
 }

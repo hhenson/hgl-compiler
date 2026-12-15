@@ -489,6 +489,32 @@ fn a_literal_one_candidate_admits_as_two_types_is_ambiguous() {
         "fn inline() -> i64 => either(id, [\"a\": 3])\n",
     );
     assert_eq!(codes(&inline), ["operator/operator.ambiguous"], "{inline}");
+    // EXPR-1: a grouped literal is reported and suggested without its
+    // parentheses, as typing reads it.
+    let grouped = check(&[(
+        "m.hgl",
+        &picking(
+            "either",
+            &[condition],
+            "fn grouped() -> i64 => either(id, (([\"a\": 3])))\n",
+        ),
+    )]);
+    let found: Vec<_> = grouped
+        .findings
+        .iter()
+        .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [("operator/operator.ambiguous", "[\"a\": 3]")],
+        "{}",
+        grouped.report
+    );
+    assert!(
+        grouped.report.contains("= [\"a\": 3]`, and pass `value`"),
+        "{}",
+        grouped.report
+    );
     // A reading with which the rest of the condition fails is no reading.
     let settled = picking(
         "settled",

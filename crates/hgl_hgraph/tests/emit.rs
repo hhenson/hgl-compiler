@@ -4955,7 +4955,6 @@ fn temporal_structs_not_written_yet_are_reported() {
     assert_eq!(
         emitted.reported,
         [
-            "m.hgl:5:8 the hgraph target does not write a generic parameter of this kind of a struct yet",
             "m.hgl:8:11 the hgraph target does not write a temporal value of `Listed` yet",
             "m.hgl:11:12 the hgraph target does not write a temporal value of `Labeled<\"a\">` yet",
             "m.hgl:17:11 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>` yet",
@@ -5015,6 +5014,111 @@ test applied_bundle_schemas {
     assert!(types.contains(
         "::hglrt::nominal_struct_name<\"InferredRow\", ::hglrt::type_arg_slot, ::hglrt::value_arg<N_p_>>"
     ));
+}
+
+/// GEN-10, TYPE-3: a struct whose last generic parameter is a type pack is a
+/// C++ class template over a parameter pack, which a tuple field expands, and
+/// its concrete application names the pack's types in order (#1689). A pack
+/// that is not last, a second one, one a parent or a layout query goes with,
+/// or one read other than as a direct tuple position (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
+/// and none is held as a temporal bundle.
+#[test]
+fn a_struct_with_a_type_pack_is_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.pack-struct.hgl",
+            r#"module demo.pack_struct
+
+struct Row<...Ts> { cells: tuple<str, ...Ts> }
+
+struct Mixed<T, ...Ts> {
+    head: T
+    cells: tuple<T, ...Ts>
+}
+
+test concrete {
+    let row = Row<str, i64>(cells: ("minor;", "GBP", 250))
+    assert row.cells[2] == 250
+    let mixed = Mixed<str, i64>(head: "h", cells: ("x", 1))
+    assert mixed.cells[1] == 1
+}
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let text_of = |path: &str| {
+        &emitted
+            .output
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .expect("generated file")
+            .text
+    };
+    let types = text_of("modules/type-demo-pack_struct.h");
+    assert!(
+        types.contains("template <class... Ts_p_>\nstruct Row_hgl\n{"),
+        "{types}"
+    );
+    assert!(types.contains("::std::tuple<::hgraph::Str, Ts_p_...> cells_hgl;"));
+    assert!(types.contains("template <class T_p_, class... Ts_p_>\nstruct Mixed_hgl\n{"));
+    // The delta's property holds each position's delta, as the pack does.
+    assert!(types.contains("::std::optional<::hglrt::delta_t<Ts_p_>>...>"));
+    let module = text_of("modules/mod-demo-pack_struct.cpp");
+    assert!(
+        module.contains("Row_hgl<::hgraph::Str, ::hgraph::Int>"),
+        "{module}"
+    );
+    assert!(module.contains("Mixed_hgl<::hgraph::Str, ::hgraph::Int>"));
+
+    let refused = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Front<...Ts, T> { cells: tuple<T, ...Ts> }\n",
+            "struct Two<...Ts, ...Us> { cells: tuple<...Ts> }\n",
+            "abstract struct Base { id: i64 }\n",
+            "struct Child<...Ts> : Base { cells: tuple<...Ts> }\n",
+            "struct Pick<const key: i64, ...Ts> { value: Ts[key] }\n",
+            "struct Token<const K: Type> { n: i64 }\n",
+            "const fn empty<T>() -> list<T> => []\n",
+            "struct Queried<T, ...Ts> {\n",
+            "    element: T\n",
+            "    token: Token<type(empty<T>())>\n",
+            "    cells: tuple<Ts>\n",
+            "}\n",
+            "abstract struct Open<...Ts> { cells: tuple<...Ts> }\n",
+            "struct Sub : Open<i64> { extra: i64 }\n",
+            "struct Forwarding<...Ts> : Open<...Ts> { extra: i64 }\n",
+            "struct Box<T> { value: T }\n",
+            "struct Wrapped<...Ts> { inner: Box<tuple<...Ts>> }\n",
+            "struct Tagged<...Ts> requires each T in types(Ts) { T == i64 } { value: i64 }\n",
+            "fn tagged(value: Tagged<i64>) -> i64 {\n",
+            "    when { return 1 }\n",
+            "}\n",
+        ),
+    )]);
+    let kind = "the hgraph target does not write a generic parameter of this kind of a struct yet";
+    assert_eq!(
+        refused.reported,
+        [
+            format!("m.hgl:2:8 {kind}"),
+            format!("m.hgl:3:8 {kind}"),
+            format!("m.hgl:5:8 {kind}"),
+            format!("m.hgl:6:8 {kind}"),
+            format!("m.hgl:9:8 {kind}"),
+            format!("m.hgl:14:17 {kind}"),
+            "m.hgl:14:31 the hgraph target does not write the type `_` yet".to_string(),
+            format!("m.hgl:16:8 {kind}"),
+            format!("m.hgl:18:8 {kind}"),
+            "m.hgl:20:11 the hgraph target does not write a temporal value of `Tagged<i64>` yet"
+                .to_string(),
+        ]
+    );
 }
 
 /// Structs, sets, dictionaries and deltas as values (TYPE-3 to TYPE-6,
@@ -5830,6 +5934,56 @@ test tag {
     // alongside their canonical spelling for display (TYPE-18, FMT-5).
     assert!(body.contains("::hglrt::type_tag{\"declaration("), "{body}");
     assert!(body.contains(", \"Quote\"}"), "{body}");
+}
+
+/// TYPE-18, FMT-5, GEN-13 (#1638, #1676): a `str` or `duration` generic
+/// struct argument crosses a real value parameter and return as a structural
+/// `hglrt::type_tag`: its key (`ConstantValue::key`) tells values apart, and
+/// its text is the one FMT-5 writes. Equal durations written differently
+/// give one tag; `str` arguments with quotes and commas stay distinct.
+#[test]
+fn str_and_duration_struct_arguments_emit_a_key_and_a_display_text() {
+    let emitted = emit(&[(
+        "m.hgl",
+        r#"
+module m
+
+struct Timed<const span: duration> { value: i64 }
+struct Two<const first: str, const second: str> { value: i64 }
+
+const fn same(a: Timed<5m>) -> Timed<300s> => a
+const fn negative(a: Timed<-250ms>) -> Timed<-250ms> => a
+const fn sub_second(a: Timed<1500ms>) -> Timed<1s500ms> => a
+const fn zero(a: Timed<0s>) -> Timed<0us> => a
+const fn micro(a: Timed<1us>) -> Timed<1us> => a
+const fn plain(a: Two<"x, y", "z">) -> Two<"x, y", "z"> => a
+const fn shifted(a: Two<"x", "y, z">) -> Two<"x", "y, z"> => a
+const fn quoted(a: Two<"a\"b", "c">) -> Two<"a\"b", "c"> => a
+"#,
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let text: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| file.path.starts_with("modules/"))
+        .map(|file| file.text.as_str())
+        .collect();
+    let tag = |key: &str, spelling: &str| format!("::hglrt::type_tag{{{key:?}, {spelling:?}}}");
+    // Equal durations, written two ways, are one key and one text.
+    assert!(text.contains(&tag("300000000us", "5m")), "{text}");
+    assert!(!text.contains("300s"), "{text}");
+    assert!(text.contains(&tag("-250000us", "-250ms")), "{text}");
+    assert!(text.contains(&tag("1500000us", "1s500ms")), "{text}");
+    assert!(text.contains(&tag("0us", "0s")), "{text}");
+    assert!(text.contains(&tag("1us", "1us")), "{text}");
+    // A `str`'s key and text are its literal; a comma does not join or
+    // split two arguments, and a quote is escaped.
+    assert!(text.contains(&tag("\"x, y\"", "\"x, y\"")), "{text}");
+    assert!(text.contains(&tag("\"y, z\"", "\"y, z\"")), "{text}");
+    assert!(text.contains(&tag("\"a\\\"b\"", "\"a\\\"b\"")), "{text}");
+    // The key differs from the text where a value has two spellings only.
+    assert!(!text.contains(&tag("5m", "5m")), "{text}");
 }
 
 /// TYPE-18, Proposed: source connection checking awaits its diagnostic,

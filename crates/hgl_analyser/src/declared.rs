@@ -801,7 +801,183 @@ fn specialize_query_bindings(
         .unwrap_or(ConstantValue::InstanceTypeQuery { at, bindings })
 }
 
+/// A struct's generic arguments bound to its parameters, once, for the
+/// projection of one member's type or all of them
+/// ([`Program::specialized_member`]).
+struct MemberBinding<'a> {
+    /// Each parameter that takes an argument one for one, and the ones
+    /// after a pack, with the argument they take.
+    map: Vec<(Location, &'a Argument)>,
+    /// The struct's type pack and the types it takes (GEN-10), where it
+    /// has one.
+    pack: Option<PackBinding>,
+}
+
+/// What a struct's type pack takes.
+struct PackBinding {
+    /// Where the pack parameter is declared.
+    at: Location,
+    /// The types it takes, in order.
+    types: Vec<Type>,
+    /// The weight of the heaviest of them (the type-size bound for one
+    /// member looked up by key).
+    heaviest: usize,
+    /// Their combined weight: each tuple that names the pack holds all of
+    /// them.
+    sequence: usize,
+    /// False where the types are not all known yet.
+    settled: bool,
+}
+
+impl<'a> MemberBinding<'a> {
+    /// Binds `arguments` to the parameters of `read`. A type pack takes the
+    /// arguments its neighbours leave, in order; `None` where they are not
+    /// all types, or are too few.
+    fn of(read: &StructType, arguments: &'a [Argument]) -> Option<Self> {
+        let generics = &read.generics;
+        let Some(pack) = generics
+            .iter()
+            .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        else {
+            return Some(Self {
+                map: generics
+                    .iter()
+                    .map(|generic| generic.at)
+                    .zip(arguments)
+                    .collect(),
+                pack: None,
+            });
+        };
+        let after = generics.len() - pack - 1;
+        let taken = arguments.len().checked_sub(pack + after)?;
+        let types: Vec<Type> = arguments[pack..pack + taken]
+            .iter()
+            .map(|argument| match argument {
+                Argument::Type(ty) => Some(ty.clone()),
+                Argument::Constant(_) | Argument::NoResult => None,
+            })
+            .collect::<Option<_>>()?;
+        let map = generics[..pack]
+            .iter()
+            .map(|generic| generic.at)
+            .zip(&arguments[..pack])
+            .chain(
+                generics[pack + 1..]
+                    .iter()
+                    .map(|generic| generic.at)
+                    .zip(&arguments[pack + taken..]),
+            )
+            .collect();
+        // An argument the struct's construction has not settled stands
+        // for a pack whose arity is not known: it is no one type, and a
+        // member that names the pack is not known either
+        // (`specialize_member`); the others are.
+        let settled = !types.contains(&Type::Unknown);
+        let heaviest = types.iter().map(weight).max().unwrap_or(1);
+        let sequence = types.iter().map(weight).sum();
+        Some(Self {
+            map,
+            pack: Some(PackBinding {
+                at: generics[pack].at,
+                types,
+                heaviest,
+                sequence,
+                settled,
+            }),
+        })
+    }
+}
+
 impl Program {
+    /// The type of each member of the struct `read`, with the struct's
+    /// generic `arguments` in place, in the members' order. See
+    /// [`Program::specialized_member`]; `None` where a pack's arguments are
+    /// not all types, or are too few. One projection for a construction, a
+    /// delta's properties and a loop over the fields.
+    pub(crate) fn specialized_members(
+        &self,
+        read: &StructType,
+        arguments: &[Argument],
+    ) -> Option<Vec<Type>> {
+        let binding = MemberBinding::of(read, arguments)?;
+        Some(
+            read.members
+                .iter()
+                .map(|member| self.specialize_member(&binding, &member.ty))
+                .collect(),
+        )
+    }
+
+    /// The type of member `index` of the struct `read`, with the struct's
+    /// generic `arguments` in place, and no other member specialized. A
+    /// type pack takes the arguments its neighbours leave, in order
+    /// (GEN-10): `Packed<i64, bool>` gives `Ts` both, and a tuple that
+    /// names the pack expands it. `None` where a pack's arguments are not
+    /// all types, or are too few.
+    pub(crate) fn specialized_member(
+        &self,
+        read: &StructType,
+        arguments: &[Argument],
+        index: usize,
+    ) -> Option<Type> {
+        let binding = MemberBinding::of(read, arguments)?;
+        Some(self.specialize_member(&binding, &read.members.get(index)?.ty))
+    }
+
+    /// `ty`, a member's type, with `binding`'s arguments in place.
+    fn specialize_member(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
+        let Some(pack) = &binding.pack else {
+            return self.specialize_type(ty, &binding.map);
+        };
+        if !pack.settled {
+            // The pack's arity is not known: a member that names it has
+            // no type yet, and the rest are the arguments' alone.
+            let names_pack = ty.any_part(
+                &|part| match part {
+                    Type::Parameter { at, .. } => *at == pack.at,
+                    Type::PackMember { pack: at, .. } => *at == pack.at,
+                    _ => false,
+                },
+                &|_| false,
+            );
+            return if names_pack {
+                Type::Unknown
+            } else {
+                self.specialize_type(ty, &binding.map)
+            };
+        }
+        // `Ts[key]` (GEN-17): the member at the key the struct's
+        // arguments give, as a read of the field finds it.
+        let indexed = |parameter: Location, _: &str, key: &Constant| match key.value {
+            ConstantValue::Int(position) if parameter == pack.at => usize::try_from(position)
+                .ok()
+                .and_then(|position| pack.types.get(position).cloned()),
+            _ => None,
+        };
+        // Only a tuple expansion spends the sequence's combined weight;
+        // a lookup of one member by key keeps the single-element bound
+        // (as `dependent_packs` charges them).
+        let expands = ty.any_part(
+            &|part| {
+                matches!(part, Type::Tuple(elements) if elements.iter()
+                    .any(|element| matches!(element, Type::Parameter { at, .. } if *at == pack.at)))
+            },
+            &|_| false,
+        );
+        let bound = if expands {
+            pack.heaviest.max(pack.sequence)
+        } else {
+            pack.heaviest
+        };
+        self.resolve_instance_type(substitute_with_packs(
+            ty,
+            &binding.map,
+            &indexed,
+            &|parameter| (parameter == pack.at).then(|| pack.types.clone()),
+            bound,
+        ))
+    }
+
     /// Specialize a declared type, including cold queries whose overload is
     /// chosen by a concrete generic application (TYPE-18).
     pub(crate) fn specialize_type(&self, ty: &Type, map: &[(Location, &Argument)]) -> Type {

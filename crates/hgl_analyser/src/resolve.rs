@@ -2020,10 +2020,12 @@ impl Resolver<'_> {
             self.walk(domain, Parent::Other, within);
         }
         self.frames.push(Frame::default());
-        if let Some(binder) = binders.first()
-            && let Some(name) = binder.name.as_ref()
-        {
-            self.bind(binder.at, name, kind);
+        // EXPR-17: the names are a `for` statement's: one, or two over a
+        // dictionary.
+        for binder in binders {
+            if let Some(name) = &binder.name {
+                self.bind(binder.at, name, kind);
+            }
         }
         self.walk(entry, Parent::Other, within);
         self.frames.pop();

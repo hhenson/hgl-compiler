@@ -174,8 +174,9 @@ a specialization of `std::hash`, written in the global namespace, names
 it as it is.
 
 **A lifted call** (FN-6) is a node of its own, a struct `lifted_00_` in
-the graph's struct (`lifting::lifted`): each argument the analyser
-records as a connection is an `hgraph::In` of its temporal form,
+the graph's struct. Lowering supplies the ordinary body, the input
+reads and the admission rules in `Wired::Lifted`. The printer
+(`lifting::lifted_step`) writes each connection as an `hgraph::In` of its temporal form,
 required valid, and each other one configuration, an `hgraph::Scalar<"p",
 T>`, given as `static_cast<T>(value)` where the graph is built. Its
 `eval` is the call of the function written by the value code's writer
@@ -212,7 +213,7 @@ nothing, so a family implements only its own:
 | `constant(emitter, ty, value)` | For an ordinary value where a connection is expected (FN-3), through `temporal_constant` | A `Port` of the value wired as a constant on `wiring_`: `::hglrt::constant<T>(wiring_, value)` |
 | `payload(emitter, ty)` | For the payload of a source of `ty` and the `T` of a trace of `ty` (`Dense<T>`, `Timed<T>`, `evaluate<T>`), through `Emitter::payload_type` | The C++ type a publication of `ty` takes and a trace of it holds, where it is not `ty`'s own: a window's V (TIME-7, TST-16) |
 | `untraced(emitter, ty)` | For the `T` of a trace of `ty`, before `payload`, through `Emitter::trace_payload_type` | `true` where a trace of `ty` is not written yet, which is reported: a trace is of `ty`'s C++ type, whose library delta may not be the form's (a dictionary of atomic structs, #1429) |
-| `read_type(emitter, ty)` | For each input of a lifted call (FN-6), through `Emitter::read_type` | The HGL type a read of the input's payload gives, which the helper is given, where it is not `ty`: a window's `list<V>` (TYPE-11) |
+| `read_type(emitter, ty)` | The test trace writer calls `Emitter::read_type` when deciding whether to record a result whole (TST-5). Lowering selects the ordinary types of lifted inputs in `hgl_lower/src/wire/lifting.rs` (FN-6). | The HGL type of a payload read, such as `list<V>` for a window (TYPE-11) |
 | `evaluation(emitter, ty, handlers)` | For the `eval` of each node with a result of `ty`, through `Emitter::evaluation` | The body of `eval` around its handlers' C++, where the result's form holds what the evaluation publishes and publishes it once it ends (END-5): a window's, which takes one value a cycle (TYPE-11) |
 | `cell(emitter, scope, ty, value)` | For each cell of a trace written out of `ty` (TST-5), through `trace_cell` | The C++ of the cell, an element of `hglrt::testing::Dense<T>` or `Timed<T>`: a T, or for a T whose delta is no T a `Cell<T>` |
 | `statements(emitter, scope, statements, depth, text)` | For every run of statements written, a body's, a branch's, a loop's, from the top of `statements::statements` | `true` once it has written the run whole, each statement with what follows it, the statements not its own through `Emitter::statement`; `false` for a run not its own |
@@ -563,17 +564,21 @@ that `demo.values`, `demo.composites`, `demo.temporal`, `demo.windows`, `demo.re
 reported, applications run with their output, the store and a failure,
 and a run in real time stopped by an interrupt of `hgl` alone. Run the SDK
 suite with `scripts/check-hgraph-sdk.sh 16 8` to share up to 16 native build
-jobs among eight concurrent cases. The Linux and macOS C++ jobs run the
-SDK suite and the Core conformance gate below, and both again with
-`HGL_CPP_FLAGS` naming the address and undefined-behaviour sanitizers:
-on macOS one after another, on Linux side by side on separate runners.
+jobs among eight concurrent cases. Pass `--gate` after the two counts
+to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt` or
+`--full` to run all SDK tests. By default the script selects the gate
+for plain builds and the full suite for sanitizer builds.
+The Linux and macOS C++ jobs run the SDK suite and the Core conformance
+gate below. Both platforms also run the SDK with `HGL_CPP_FLAGS` naming
+the address and undefined-behaviour sanitizers. macOS runs Core with
+those sanitizers too.
 The generated code compiles with `-Wall -Wextra -Werror`.
 
 The target's progress is counted in cases: core's runtime cases, and
 later the fixture programs' tests. Each case the target does not run is
 listed with its reason in
 [`crates/hgl_hgraph/ci/unsupported_cases.toml`](../../crates/hgl_hgraph/ci/unsupported_cases.toml).
-The list covers the remaining nullable store put case. Build `hgl` and use
+Build `hgl` and use
 `hgl_build_tool check-core`, which runs each suite root of the pinned core
 alone on the target: the language pack's `tests/conformance/language/rejected`
 and `tests/conformance/language/accepted`, the runtime pack's
@@ -587,7 +592,12 @@ cargo build --locked --bin hgl
 cargo run --locked --quiet -p hgl_build_tool -- check-core target/debug/hgl spec/hgl_core
 ```
 
-It compares the runner's full discovery and execution lists and prints
+For the rejected language root, discovery and execution both analyse
+every rejection. With `CMAKE_BUILD_PARALLEL_LEVEL` set to at least two,
+one job runs discovery while the remaining jobs run the target. All other
+roots use the full budget after discovery.
+
+`check-core` compares the runner's full discovery and execution lists and prints
 the outcomes and counts for each root under its pack, never added together. A case can be reported as not
 run only for its source-located diagnostic of the target, `the hgraph
 target does not write ... yet`, under the form the list gives it. A

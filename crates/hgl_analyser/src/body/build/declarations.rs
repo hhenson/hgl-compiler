@@ -10,8 +10,9 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::Span;
 
 use super::super::origin::{TokenRole, TokenSite};
+use super::super::owner::ForbiddenWord;
 use super::super::owner::{
-    FileHeader, ImportDescriptor, ModuleHeader, OwnerRole, PropertyClause, Slot,
+    FileHeader, ImportDescriptor, ModuleHeader, OwnerRole, PropertyClause, RecoveredEntry, Slot,
 };
 use super::super::terms::{Binder, Literal, Passing, Policy, Use};
 use super::{Kids, Lower, glued_assign, tokens};
@@ -422,6 +423,26 @@ impl Lower<'_> {
             .children()
             .filter(|kid| kid.kind() == K::Param)
             .collect();
+        if policy == Policy::Configuration {
+            // FN-18, ERR-9: an entry the list recovered keeps its origin.
+            let recovered: Vec<_> = list
+                .children()
+                .filter(|kid| kid.kind() != K::Param)
+                .map(|kid| RecoveredEntry {
+                    at: self.origin(&kid),
+                    forbidden: tokens(&kid).find_map(|token| {
+                        let word = match token.kind() {
+                            K::Ellipsis => ForbiddenWord::Pack,
+                            K::KwRef => ForbiddenWord::Ref,
+                            K::KwVar => ForbiddenWord::Var,
+                            _ => return None,
+                        };
+                        Some((token.span(), word))
+                    }),
+                })
+                .collect();
+            self.body.declaration.recovered_configuration = recovered;
+        }
         for param in params {
             let configuration = policy == Policy::Configuration;
             let index = if configuration {
@@ -535,11 +556,12 @@ impl Lower<'_> {
         let annotation_node = kids.take(|kid| kid.span().end <= split);
         // LEX-17: a glued `>=` closing the type stands for `> =`, so the
         // default starts after it as it does after a direct `=`.
-        // The parser reads no default after a `var` parameter or a
-        // function-typed one, so a glued `>=` there closes the type and
-        // nothing more.
+        // The parser reads no default after a `var` parameter, a
+        // function-typed one or a native property (NATIVE-6), so a glued
+        // `>=` there closes the type and nothing more.
         let default_barred = (node.kind() == K::Param
             && tokens(node).any(|token| token.kind() == K::KwVar))
+            || node.kind() == K::NativeProperty
             || annotation_node
                 .as_ref()
                 .is_some_and(|annotation| annotation.kind() == K::FunctionType);

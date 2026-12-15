@@ -110,5 +110,7 @@ documentation comment outside a file-owned case.
 | 1 | A case failed, or the run was stopped |
 | 2 | Nothing failed and a selected test was not run. `--rejections-only` selects no test |
 
-The program is analysed once more for each rejection case. That is simple
-and exact; it is revisited if a suite grows large enough to notice.
+For TST-13 the analyser builds the untyped bodies once, including omitted
+items. Each item check restores its import or declaration and the associated
+documentation examples, then runs all semantic passes independently.
+Whole-file cases (TST-18) rebuild the tree with the missing file present.

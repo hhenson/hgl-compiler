@@ -160,7 +160,9 @@ fn composition_takes_the_temporal_definition_and_candidate() {
 /// FN-3: "Where a constant is required, a `switch` label, a `const`
 /// parameter's argument, a generic argument, a size, or a tuple's
 /// index, a connection rejects." GEN-8: what a call gives a generic
-/// value parameter is a compile-time constant.
+/// value parameter is a compile-time constant. EXPR-7's `tuple.index`
+/// leaves a tuple's index that is a connection to FN-3 (#1611); a
+/// constant outside the tuple stays `tuple.index`.
 #[test]
 fn a_connection_is_no_constant() {
     let checked = module(concat!(
@@ -174,8 +176,13 @@ fn a_connection_is_no_constant() {
         "    let lifted = sized(price, count + 1)\n",
         "    let wide = window(price, width: count)\n",
         "    let first = pair[count]\n",
+        "    let next = pair[count + 1]\n",
+        "    let past = pair[2]\n",
+        // ERR-12: the payload a nullable connection gives is still one.
+        "    let read = pair[maybe_position(count)]\n",
         "    return fixed\n",
         "}\n",
+        "fn maybe_position(i: i64) -> i64? => i\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -183,7 +190,10 @@ fn a_connection_is_no_constant() {
             "m.hgl:7:31 phase/connection.as_constant FN-3",
             "m.hgl:8:31 phase/connection.as_constant FN-3",
             "m.hgl:9:37 type/generic.argument_constant GEN-8",
-            "m.hgl:10:22 type/tuple.index EXPR-7",
+            "m.hgl:10:22 phase/connection.as_constant FN-3",
+            "m.hgl:11:21 phase/connection.as_constant FN-3",
+            "m.hgl:12:21 type/tuple.index EXPR-7",
+            "m.hgl:13:21 phase/connection.as_constant FN-3",
         ]
     );
 }

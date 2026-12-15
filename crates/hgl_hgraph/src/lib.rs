@@ -410,7 +410,7 @@ fn transpile_with(
     // limits (FN-17) before lowering names them.
     let made = hgl_analyser::monomorphise(program, CALLABLE_LIMITS, diagnostics);
     let instances = hgl_lower::instances::Instances::of(program, made);
-    let readers = emit::readers::Readers::of(program, &instances);
+    let readers = hgl_lower::wire::readers::Readers::of(program, &instances);
     let mut unwritten_in_core = Diagnostics::new();
     let written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {

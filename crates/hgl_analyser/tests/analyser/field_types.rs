@@ -654,3 +654,167 @@ fn a_disjunction_inside_the_each_body_shares_its_operations() {
         ["m.hgl:40:56 operator/operator.no_candidate GEN-5"]
     );
 }
+
+/// GEN-10, TYPE-3: a field of a struct that takes a type pack is read with
+/// the pack's types in place, so `row.cells[2]` is the `i64` of the written
+/// `Row<str, i64>`, and a use against another type is a mismatch (#1689).
+#[test]
+fn a_field_of_a_struct_with_a_pack_is_read_with_the_pack_in_place() {
+    let source = |read: &str| {
+        format!(
+            "module m\n\
+             struct Row<...Ts> {{ cells: tuple<str, ...Ts> }}\n\
+             test concrete {{\n\
+             \x20   let row = Row<str, i64>(cells: (\"minor;\", \"GBP\", 250))\n\
+             \x20   {read}\n\
+             }}\n"
+        )
+    };
+    let accepted = check(&[("m.hgl", &source("let n: i64 = row.cells[2]"))]);
+    assert!(!accepted.rejected, "{}", accepted.report);
+    let rejected = check(&[("m.hgl", &source("let n: str = row.cells[2]"))]);
+    assert!(
+        rejected
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        rejected.report
+    );
+}
+
+/// GEN-10, TYPE-5, TYPE-16: a construction that writes a pack struct's
+/// arguments fits each field against the pack's types, a field left out is
+/// the nullable it is, and the delta's property has the pack in place
+/// (#1689).
+#[test]
+fn a_pack_struct_construction_and_delta_have_the_pack_in_place() {
+    let source = |body: &str| {
+        format!(
+            "module m\n\
+             struct Row<...Ts> {{ cells: tuple<str, ...Ts> }}\n\
+             struct OptionalRow<...Ts> {{ cells: tuple<...Ts>? }}\n\
+             test concrete {{\n{body}\n}}\n"
+        )
+    };
+    let wrong = check(&[(
+        "m.hgl",
+        &source("    let r = Row<str, i64>(cells: (\"a\", \"b\", \"wrong\"))"),
+    )]);
+    assert!(
+        wrong
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        wrong.report
+    );
+    let accepted = check(&[(
+        "m.hgl",
+        &source(concat!(
+            "    let o = OptionalRow<i64>()\n",
+            "    let n: tuple<i64>? = o.cells\n",
+            "    let d = delta<Row<str, i64>>(cells: (\"a\", \"b\", 3))\n",
+            "    let c: tuple<str?, str?, i64?>? = d.cells\n",
+            "    let e = delta<Row<str, i64>>()",
+        )),
+    )]);
+    assert!(!accepted.rejected, "{}", accepted.report);
+    let mismatch = check(&[(
+        "m.hgl",
+        &source(concat!(
+            "    let d = delta<Row<str, i64>>(cells: (\"a\", \"b\", 3))\n",
+            "    let c: tuple<str?, str?, str?>? = d.cells",
+        )),
+    )]);
+    assert!(
+        mismatch
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        mismatch.report
+    );
+}
+
+/// GEN-10, EXPR-7: a pack the construction has not settled (arguments left
+/// out, `Row(cells: ...)`) has no known arity, so a later position of its
+/// field is not a `tuple.index` finding (#1689).
+#[test]
+fn an_unsettled_pack_keeps_its_arity_unknown() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Row<...Ts> { cells: tuple<str, ...Ts> }\n",
+            "test inferred {\n",
+            "    assert Row(cells: (\"minor;\", \"GBP\", 250)).cells[2] == 250\n",
+            "    let row = Row(cells: (\"minor;\", \"GBP\", 250))\n",
+            "    assert row.cells[1] == \"GBP\"\n",
+            "}\n",
+        ),
+    )]);
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// GEN-10: each occurrence of `...Ts` in a field expands the whole
+/// sequence, so the type-size bound charges the sequence's combined weight:
+/// 50 occurrences over 100 types are built (and a mismatch is found), 101
+/// are over the bound and stay unknown (#1689).
+#[test]
+fn a_pack_expansion_is_charged_its_combined_weight() {
+    let source = |occurrences: usize| {
+        let cells = vec!["...Ts"; occurrences].join(", ");
+        let types = vec!["i64"; 100].join(", ");
+        format!(
+            "module m\n\
+             struct Row<...Ts> {{ cells: tuple<{cells}> }}\n\
+             const fn first(row: Row<{types}>) -> str => row.cells[0]\n"
+        )
+    };
+    let built = check(&[("m.hgl", &source(50))]);
+    assert!(
+        built
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        built.report
+    );
+    let over = check(&[("m.hgl", &source(101))]);
+    assert!(
+        over.findings
+            .iter()
+            .all(|finding| finding.code != "type/type.mismatch"),
+        "{}",
+        over.report
+    );
+}
+
+/// GEN-10, EXPR-5: where a construction leaves the pack unsettled, the
+/// fields that do not name it keep their types, so a use against another
+/// type is still a mismatch (#1689).
+#[test]
+fn an_unsettled_pack_keeps_the_other_fields_known() {
+    let source = |read: &str| {
+        format!(
+            "module m\n\
+             struct Row<...Ts> {{\n    id: i64\n    cells: tuple<...Ts>\n}}\n\
+             test inferred {{\n\
+             \x20   let row = Row(id: 1, cells: (\"GBP\", 250))\n\
+             \x20   {read}\n\
+             }}\n"
+        )
+    };
+    let accepted = check(&[("m.hgl", &source("let n: i64 = row.id"))]);
+    assert!(!accepted.rejected, "{}", accepted.report);
+    let rejected = check(&[("m.hgl", &source("let bad: str = row.id"))]);
+    assert!(
+        rejected
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        rejected.report
+    );
+}

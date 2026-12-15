@@ -447,7 +447,10 @@ if only.sequence() && only.view().entries().next().is_none());
             ExprKind::DeferredPackRead => {
                 // A positional argument wrapper can have the same span
                 // as the selection it holds.
-                let written = self.source_at(value.at)?.condition_term();
+                let written = self
+                    .retained_operand(super::Read::Selection, value.at)?
+                    .retain()
+                    .condition_term();
                 if written.span() != value.at.span {
                     return None;
                 }

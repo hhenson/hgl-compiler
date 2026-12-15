@@ -103,6 +103,27 @@ pub struct Program {
     pub(crate) deferred_uses: std::cell::RefCell<crate::obligations::Deferred>,
     /// Frozen owner bodies, shared with post-analysis instance reads (GEN-2).
     pub(crate) body_tree: Arc<crate::body::BodyStore>,
+    /// The calls and struct applications whose `requires` the typer found
+    /// does not hold (GEN-3). Such a call makes no instance: the instance
+    /// walks read this decision, made with every fact the call gave, and
+    /// do not judge it again (ERR-9). A `RefCell` lets the typer, which
+    /// holds the program by shared reference, record one.
+    pub(crate) rejected_instances: std::cell::RefCell<Vec<RejectedInstance>>,
+}
+
+/// One call or struct application rejected because its callee's
+/// `requires` does not hold (GEN-3), by where it is written and what it
+/// gives the callee ([`Program::rejected_instances`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RejectedInstance {
+    /// The call or the written type.
+    pub(crate) at: Location,
+    /// The function or struct called or applied.
+    pub(crate) callee: (usize, usize),
+    /// Its generic arguments.
+    pub(crate) generics: Vec<Argument>,
+    /// Each type pack it is given, by the pack's generic position.
+    pub(crate) type_packs: Vec<(usize, Vec<Type>)>,
 }
 
 impl Program {
@@ -237,8 +258,8 @@ impl Program {
             return None;
         };
         // An argument is given to each parameter before a type pack,
-        // place for place (GEN-2); a pack takes a sequence of them, which
-        // is not put in place here.
+        // place for place (GEN-2); a pack takes the ones its neighbours
+        // leave (GEN-10), as `specialized_members` has them.
         let map: Vec<(Location, &Argument)> = read
             .generics
             .iter()
@@ -246,6 +267,16 @@ impl Program {
             .map(|generic| generic.at)
             .zip(arguments)
             .collect();
+        if read
+            .generics
+            .iter()
+            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        {
+            return Some(
+                self.specialized_members(read, arguments)
+                    .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]),
+            );
+        }
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         Some(
             read.members

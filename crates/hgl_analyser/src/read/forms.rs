@@ -18,13 +18,34 @@ use super::{Around, Holds, Position, Reader, type_position};
 impl Reader<'_> {
     /// Reads a type that stands in no other type, once.
     pub(super) fn outermost(&mut self, used: Use) -> Type {
-        let span = self.span(used);
-        if let Some(ty) = self.read.get(&used.term) {
-            return ty.clone();
+        // A type the parser recovered is one type, read once, whether it is
+        // reached by its recovery gap or by its own node. The place it is
+        // written in is told by the use that occupies the slot.
+        if let Some(ty) = self.read_before(used) {
+            return ty;
         }
         let position = self.position(used);
+        self.read_once(used, position)
+    }
+
+    /// The type `used` read before, under the key [`Reader::read_once`]
+    /// records it by.
+    fn read_before(&self, used: Use) -> Option<Type> {
+        let inner = walk::own(self.body(), used);
+        self.read.get(&inner.term).cloned()
+    }
+
+    /// Reads the type `used` in `position` once: a type the parser
+    /// recovered is recorded by its own node, not by the recovery gap
+    /// around it, so it is the same type whichever use reaches it.
+    pub(super) fn read_once(&mut self, used: Use, position: Position) -> Type {
+        if let Some(ty) = self.read_before(used) {
+            return ty;
+        }
+        let inner = walk::own(self.body(), used);
+        let span = self.span(inner);
         let ty = self.type_(used, position);
-        self.record(used, span, ty)
+        self.record(inner, span, ty)
     }
 
     pub(super) fn record(&mut self, used: Use, span: Span, ty: Type) -> Type {
@@ -135,16 +156,28 @@ impl Reader<'_> {
             .collect()
     }
 
-    /// The parts of the type `used` that are no types, its sizes, in
-    /// written order, without the tokens the parser could not place.
-    fn size_parts(&self, used: Use) -> Vec<Use> {
+    /// The slots of the constructor `used` of types ([`super::type_slots`]).
+    fn type_slots(&self, used: Use) -> Vec<Option<Use>> {
+        super::type_slots(self.body(), used)
+    }
+
+    /// The sizes of the type `used`, by slot, after its element: a size
+    /// the parser found missing, or that is no size, is `None` in its
+    /// slot, and the one after it keeps its own (ERR-9, TYPE-10,
+    /// TYPE-11). The builder gives the constructor one edge for each slot.
+    fn size_slots(&self, used: Use) -> Vec<Option<Use>> {
         let body = self.body();
-        super::type_parts(body, used)
-            .into_iter()
-            .filter(|part| {
-                let form = walk::form(body, *part);
-                // ERR-9, TYPE-10: a stray token is no size.
-                !type_position(body, *part) && form != WrittenForm::Error
+        let used = walk::own(body, used);
+        let Term::Apply { inputs, .. } = body.term(used.term) else {
+            return Vec::new();
+        };
+        inputs
+            .iter()
+            .skip(1)
+            .map(|input| input.value)
+            .map(|part| {
+                Some(part)
+                    .filter(|part| !super::missing(body, *part) && !type_position(body, *part))
             })
             .collect()
     }
@@ -527,9 +560,11 @@ impl Reader<'_> {
         // The size is the part after the element: `unbounded`, or an
         // expression.
         let size = self
-            .size_parts(used)
+            .size_slots(used)
             .first()
-            .map(|size| self.list_size(*size));
+            .copied()
+            .flatten()
+            .map(|size| self.list_size(size));
         Type::list(element, size)
     }
 
@@ -621,8 +656,9 @@ impl Reader<'_> {
 
     /// `dict<K, V>`: `dict_type = "dict", "<", value_type, ",", type, ">"`.
     fn dict(&mut self, used: Use, position: Position) -> Type {
-        let mut parts = self.type_parts(used).into_iter();
-        let key = parts.next().map_or(Type::Unknown, |key_node| {
+        // A missing key leaves the value in its own slot.
+        let mut parts = self.type_slots(used).into_iter();
+        let key = parts.next().flatten().map_or(Type::Unknown, |key_node| {
             self.key(key_node, "a dictionary's key");
             let ty = self.type_(key_node, Position::value("a dictionary's key", "TYPE-9"));
             self.key_type_inputs.push(KeyTypeInput {
@@ -635,6 +671,7 @@ impl Reader<'_> {
         });
         let value = parts
             .next()
+            .flatten()
             .map_or(Type::Unknown, |value| self.type_(value, position.part()));
         Type::Dict {
             key: Box::new(key),
@@ -646,10 +683,11 @@ impl Reader<'_> {
     /// error envelopes are ordinary atomic values" (TYPE-13).
     fn result(&mut self, used: Use) -> Type {
         let position = Position::value("a result's payload", "TYPE-13");
-        let mut parts = self.type_parts(used).into_iter();
+        let mut parts = self.type_slots(used).into_iter();
         let mut next = |reader: &mut Self| {
             parts
                 .next()
+                .flatten()
                 .map_or(Type::Unknown, |part| reader.type_(part, position))
         };
         let value = next(self);
@@ -666,12 +704,24 @@ impl Reader<'_> {
     fn rolling_window(&mut self, used: Use, position: Position) -> Type {
         self.ordinary(used, position, false);
         let value = self.inner(used, Position::value("a window's value", "TYPE-11"));
-        let mut sizes = self.size_parts(used).into_iter();
-        let Some(maximum_node) = sizes.next() else {
-            // The parser has reported the missing size.
+        // A missing maximum leaves the minimum in its own slot.
+        let mut sizes = self.size_slots(used).into_iter();
+        let maximum_node = sizes.next().flatten();
+        let minimum_node = sizes.next().flatten();
+        let Some(maximum_node) = maximum_node else {
+            // The parser has reported the missing maximum. A written
+            // minimum is still a size of its own: its kind is judged, and
+            // only the bounds that need a maximum are left.
+            if let Some(minimum_node) = minimum_node {
+                let read = self.typed_constant(minimum_node, None);
+                if self.size_kind(minimum_node, &read).is_some() {
+                    let minimum = self.held(minimum_node, read, None, None);
+                    self.minimum_bounds(minimum_node, &minimum.value);
+                }
+                self.note_values_in(minimum_node);
+            }
             return Type::Unknown;
         };
-        let minimum_node = sizes.next();
         // A size is a tick count or a duration: either is read as it is.
         let maximum_read = self.typed_constant(maximum_node, None);
         let minimum_read = minimum_node.map(|node| self.typed_constant(node, None));
@@ -705,6 +755,21 @@ impl Reader<'_> {
     /// count or duration ... Omitted minimum equals maximum ... Tick sizes
     /// are positive; duration maximum is positive and minimum may be
     /// zero ... Minimum cannot exceed maximum."
+    /// TYPE-11: a window's minimum is at least one tick, or a duration that
+    /// is not negative, whatever its maximum is. True when it reports.
+    fn minimum_bounds(&mut self, node: Use, minimum: &ConstantValue) -> bool {
+        match minimum {
+            ConstantValue::Int(ticks) if *ticks <= 0 => {
+                self.bounds(node, "a window's minimum is at least one tick");
+            }
+            ConstantValue::Duration(length) if *length < 0 => {
+                self.bounds(node, "a window's minimum duration is not negative");
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn window_sizes(
         &mut self,
         (maximum_node, maximum, maximum_read): (Use, &Constant, &Result<Typed, Fault>),
@@ -759,13 +824,10 @@ impl Reader<'_> {
         let Some((minimum_node, minimum)) = minimum else {
             return;
         };
+        if self.minimum_bounds(minimum_node, &minimum.value) {
+            return;
+        }
         match (&maximum.value, &minimum.value) {
-            (_, ConstantValue::Int(ticks)) if *ticks <= 0 => {
-                self.bounds(minimum_node, "a window's minimum is at least one tick");
-            }
-            (_, ConstantValue::Duration(length)) if *length < 0 => {
-                self.bounds(minimum_node, "a window's minimum duration is not negative");
-            }
             (ConstantValue::Int(maximum), ConstantValue::Int(minimum))
             | (ConstantValue::Duration(maximum), ConstantValue::Duration(minimum))
                 if minimum > maximum =>

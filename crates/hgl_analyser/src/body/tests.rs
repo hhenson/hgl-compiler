@@ -14,9 +14,10 @@ use hgl_source::{SourceMap, Span};
 
 use super::dump::{View, store as dump_store};
 use super::origin::WrittenForm;
-use super::owner::OwnerRole;
+use super::owner::{OwnerBody, OwnerRole};
 use super::terms::{
-    CollectionMode, Head, Match, Operand, Primitive, ReadMode, Role, StaticChoice, Term,
+    CollectionMode, Head, Input, Match, Operand, Primitive, ReadMode, Role, StaticChoice, Term,
+    TypeConstructor,
 };
 use super::{BodyStore, Built, build, verify};
 use crate::{ParsedFile, codes};
@@ -323,21 +324,68 @@ fn the_site_index_answers_as_node_at_for_equal_spans_and_misses() {
         .collect();
     assert_eq!(all, [WrittenForm::Expr, WrittenForm::Call]);
     assert_eq!(body.origin(site.origin).span, call);
-    // TYPE-18: an inner query scope selects its own node when an outer
-    // statement shares its span, and cannot see its enclosing block.
-    let inner = body.sites.all_at(call).nth(1).expect("the call");
-    assert_eq!(
-        built.store.site_at(inner, Location::new(file, call)),
-        Some(inner)
-    );
-    assert_eq!(
-        built
-            .store
-            .site_at(inner, Location::new(file, body.origin(body.at).span)),
-        None
-    );
     // No node covers exactly `(x`.
     assert_eq!(body.sites.at(Location::new(file, Span::new(23, 25))), None);
+}
+
+/// TST-13, SDOC-9: restoring one item must produce the complete diagnostics
+/// of a fresh analysis, including examples attached to that declaration.
+#[test]
+fn rejection_checks_restore_only_the_requested_item() {
+    let mut sources = SourceMap::new();
+    let mut file = parsed(
+        &mut sources,
+        "reject.hgl",
+        concat!(
+            "module cases\n",
+            "use missing::{thing}\n",
+            "/**\nAn example.\n\nExamples:\n    ```hgl\n    assert 1\n    ```\n*/\n",
+            "export const fn documented() -> bool => 1\n",
+            "test {\n    const fn helper() -> i64 => true\n}\n",
+            "test bad { assert true }\ntest bad { assert false }\n",
+        ),
+    );
+    let built = build(std::slice::from_ref(&file));
+    let header = &built.store.files[0];
+    file.omit.push(header.origin(header.imports[0].at).span);
+    for owner in &built.store.owners {
+        if matches!(
+            owner.declaration.role,
+            OwnerRole::Function | OwnerRole::Test
+        ) {
+            file.omit.push(owner.span());
+        }
+    }
+    assert_eq!(file.omit.len(), 5);
+    file.omit.remove(3); // TST-1: the first test survives, the second duplicates it.
+    let mut surviving = Diagnostics::new();
+    let (_, checks) = crate::analyse_for_rejections(std::slice::from_ref(&file), &mut surviving);
+    assert!(!surviving.has_errors(), "{surviving:?}");
+    for index in [2, 1, 3, 0, 2] {
+        let mut fresh = file.clone();
+        let span = fresh.omit.remove(index);
+        let mut expected = Diagnostics::new();
+        let program = crate::analyse(&[fresh], &mut expected);
+        assert!(expected.has_errors(), "item {index}");
+        if index == 1 {
+            assert!(
+                program.modules[0]
+                    .tests
+                    .iter()
+                    .any(|test| test.documentation_example)
+            );
+            // TST-4: the fence itself must reject the non-bool assertion.
+            let fence = file.examples[0].test.span();
+            assert!(expected.as_slice().iter().any(|d| {
+                d.code.as_str() == codes::TYPE_MISMATCH
+                    && fence.start <= d.primary.span.start
+                    && d.primary.span.end <= fence.end
+            }));
+        }
+        let mut actual = Diagnostics::new();
+        checks.check(Location::new(file.file, span), &mut actual);
+        assert_eq!(actual.as_slice(), expected.as_slice(), "item {index}");
+    }
 }
 
 #[test]
@@ -482,6 +530,227 @@ fn a_recovered_else_if_keeps_its_selection_in_the_else_arm() {
     assert!(body.origin(arms[1].body.at).span.start > outer_else);
 }
 
+/// The inputs of the first type constructor `wanted` the owner's terms apply.
+fn constructed_inputs(body: &OwnerBody, wanted: fn(TypeConstructor) -> bool) -> &[Input] {
+    body.terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(constructor)),
+                inputs,
+            } if wanted(*constructor) => Some(inputs.as_slice()),
+            _ => None,
+        })
+        .expect("the type constructor")
+}
+
+/// GEN-17, GEN-10: a function type's valid pack input keeps its pack as the
+/// input's value and its written bound on the input, not in a recovery gap
+/// (#1488).
+#[test]
+fn a_function_type_pack_keeps_its_bound_on_the_input() {
+    let text = "module m\noperator pass<R, ...Ps>(f: fn(fixed: i64, ...{Ps}{1:*}) -> R) -> R\n";
+    let (_, built) = built(text);
+    let body = &built.store.owners[0];
+    let inputs = constructed_inputs(body, |kind| matches!(kind, TypeConstructor::Function(_)));
+    let params: Vec<&Input> = inputs
+        .iter()
+        .filter(|input| matches!(input.role, Role::Param(..)))
+        .collect();
+    assert_eq!(params.len(), 2);
+    let pack = params[1];
+    // The edge is the pack itself; no recovered gap stands between.
+    let Term::Apply {
+        head: Head::Primitive(Primitive::Type(TypeConstructor::Pack)),
+        ..
+    } = body.term(pack.value.term)
+    else {
+        panic!("the pack input's value is the pack")
+    };
+    assert_ne!(body.origin(pack.value.at).form, WrittenForm::Recovered);
+    let Role::Param(None, Some(bound)) = pack.role else {
+        panic!("the pack input carries its written bound: {:?}", pack.role)
+    };
+    let start = text.find("{1:*}").expect("the bound") as u32;
+    assert_eq!(body.origin(bound).form, WrittenForm::Cardinality);
+    assert_eq!(body.origin(bound).span, Span::new(start, start + 5));
+    // The fixed input has no bound.
+    assert!(matches!(params[0].role, Role::Param(Some(_), None)));
+}
+
+/// TYPE-9, ERR-9: a missing operand of a fixed-arity constructor keeps its
+/// slot, so a surviving operand stays in its own (#1490). `tuple<>` is valid
+/// and has no operand.
+#[test]
+fn a_missing_type_operand_keeps_the_surviving_operand_in_its_slot() {
+    let dict = |text: &str| {
+        let (_, built) = built(text);
+        let body = built.store.owners[0].clone();
+        let inputs = constructed_inputs(&body, |kind| kind == TypeConstructor::Dict).to_vec();
+        (body, inputs)
+    };
+    let first = "module m\nconst fn f(x: dict<, i64>) -> i64 => 0\n";
+    let (body, inputs) = dict(first);
+    assert_eq!(inputs.len(), 2);
+    let after_open = first.find('<').expect("the bracket") as u32 + 1;
+    assert_eq!(body.origin(inputs[0].value.at).form, WrittenForm::Missing);
+    assert_eq!(
+        body.origin(inputs[0].value.at).span,
+        Span::empty(after_open)
+    );
+    let value = first.find("i64>").expect("the value") as u32;
+    assert_eq!(
+        body.origin(inputs[1].value.at).span,
+        Span::new(value, value + 3)
+    );
+    assert!(inputs.iter().all(|input| input.mode == ReadMode::Type));
+
+    let last = "module m\nconst fn f(x: dict<i64, >) -> i64 => 0\n";
+    let (body, inputs) = dict(last);
+    assert_eq!(inputs.len(), 2);
+    let key = last.find("i64,").expect("the key") as u32;
+    assert_eq!(
+        body.origin(inputs[0].value.at).span,
+        Span::new(key, key + 3)
+    );
+    assert_eq!(body.origin(inputs[1].value.at).form, WrittenForm::Missing);
+    assert_eq!(body.origin(inputs[1].value.at).span, Span::empty(key + 4));
+
+    // Control: the written operands, and an empty tuple.
+    let (body, inputs) = dict("module m\nconst fn f(x: dict<str, i64>) -> i64 => 0\n");
+    assert!(
+        inputs
+            .iter()
+            .all(|input| body.origin(input.value.at).form != WrittenForm::Missing)
+    );
+    let (_, built) = built("module m\nconst fn f(x: tuple<>) -> i64 => 0\n");
+    let body = &built.store.owners[0];
+    assert!(constructed_inputs(body, |kind| kind == TypeConstructor::Tuple).is_empty());
+}
+
+/// ERR-9: a constructor has one edge for each grammar slot. A node the parser
+/// could not place, or a second one in a slot, is no edge (#1490).
+#[test]
+fn a_stray_child_fills_no_type_slot() {
+    let edges = |text: &str, wanted: fn(TypeConstructor) -> bool| {
+        let (_, built) = built(text);
+        let body = built.store.owners[0].clone();
+        let forms: Vec<WrittenForm> = constructed_inputs(&body, wanted)
+            .iter()
+            .map(|input| body.origin(input.value.at).form)
+            .collect();
+        forms
+    };
+    // No comma: the parser reads the second type as the value, so do we.
+    let forms = edges(
+        "module m\nconst fn f(x: dict<str i64>) -> i64 => 0\n",
+        |kind| kind == TypeConstructor::Dict,
+    );
+    assert_eq!(forms.len(), 2);
+    assert!(forms.iter().all(|form| *form != WrittenForm::Missing));
+    // A second operand where no slot is left fills none.
+    let forms = edges(
+        "module m\nconst fn f(x: set<i64 f64>) -> i64 => 0\n",
+        |kind| kind == TypeConstructor::Set,
+    );
+    assert_eq!(forms.len(), 1);
+    // A missing first comma keeps the minimum in its own slot.
+    let forms = edges(
+        "module m\nconst fn f(x: rolling_window<f64 5s, 0s>) -> i64 => 0\n",
+        |kind| kind == TypeConstructor::RollingWindow,
+    );
+    assert_eq!(forms.len(), 3);
+    assert!(forms.iter().all(|form| *form != WrittenForm::Missing));
+    // The stray `42` fills no slot: the type slot is missing.
+    let forms = edges(
+        "module m\nconst fn f(x: strip_null(42)) -> i64 => 0\n",
+        |kind| kind == TypeConstructor::StripNull,
+    );
+    assert_eq!(forms, [WrittenForm::Missing]);
+    // A missing maximum keeps the minimum in the third slot.
+    let forms = edges(
+        "module m\nconst fn f(x: rolling_window<f64, , 0s>) -> i64 => 0\n",
+        |kind| kind == TypeConstructor::RollingWindow,
+    );
+    assert_eq!(forms.len(), 3);
+    assert_eq!(forms[1], WrittenForm::Missing);
+    assert_ne!(forms[2], WrittenForm::Missing);
+}
+
+/// TYPE-11, ERR-9: each slot of a window opens where it is written: after
+/// the bracket, after its comma, or after the operand before it where that
+/// comma is missing. A missing operand's gap is pinned there, and an
+/// expression where the type is due leaves the type's slot empty (#1490).
+#[test]
+fn a_windows_missing_operands_are_pinned_at_their_own_sites() {
+    // Each case: the arguments, then each slot's text, or `None` with the
+    // text the slot's empty gap follows.
+    let cases: [(&str, [Result<&str, &str>; 3]); 3] = [
+        ("5s, 0s", [Err("<"), Ok("5s"), Ok("0s")]),
+        ("f64 5s, ", [Ok("f64"), Ok("5s"), Err("5s,")]),
+        ("f64 1 ..< 2, 0s", [Ok("f64"), Err("f64"), Ok("0s")]),
+    ];
+    for (arguments, slots) in cases {
+        let text = format!("module m\nconst fn f(x: rolling_window<{arguments}>) -> i64 => 0\n");
+        let (_, built) = built(&text);
+        let body = &built.store.owners[0];
+        let inputs = constructed_inputs(body, |kind| kind == TypeConstructor::RollingWindow);
+        assert_eq!(inputs.len(), 3, "{text}");
+        let opened = text.find("rolling_window<").expect("the window") as u32;
+        for (input, slot) in inputs.iter().zip(slots) {
+            let origin = body.origin(input.value.at);
+            let found = |written: &str| {
+                text[opened as usize..].find(written).expect("the text") as u32 + opened
+            };
+            match slot {
+                Ok(written) => {
+                    let start = found(written);
+                    assert_ne!(origin.form, WrittenForm::Missing, "{arguments}");
+                    assert_eq!(
+                        origin.span,
+                        Span::new(start, start + written.len() as u32),
+                        "{arguments}"
+                    );
+                }
+                Err(after) => {
+                    let end = found(after) + after.len() as u32;
+                    assert_eq!(origin.form, WrittenForm::Missing, "{arguments}");
+                    assert_eq!(origin.span, Span::empty(end), "{arguments}");
+                }
+            }
+        }
+        // The type slot is read as a type and the extents as values.
+        let modes: Vec<ReadMode> = inputs.iter().map(|input| input.mode).collect();
+        assert_eq!(
+            modes,
+            [ReadMode::Type, ReadMode::Value, ReadMode::Value],
+            "{arguments}"
+        );
+    }
+}
+
+/// TYPE-10: a list's extent is a value in its slot, whether it is a
+/// number or `unbounded`; an omitted extent has no edge (#1491).
+#[test]
+fn a_list_extent_is_a_value_operand_in_its_slot() {
+    let modes = |text: &str| {
+        let (_, built) = built(text);
+        let body = &built.store.owners[0];
+        constructed_inputs(body, |kind| kind == TypeConstructor::List)
+            .iter()
+            .map(|input| input.mode)
+            .collect::<Vec<_>>()
+    };
+    for (extent, expected) in [
+        ("", vec![ReadMode::Type]),
+        (", 3", vec![ReadMode::Type, ReadMode::Value]),
+        (", unbounded", vec![ReadMode::Type, ReadMode::Value]),
+    ] {
+        let text = format!("module m\nconst fn f(x: list<f64{extent}>) -> i64 => 0\n");
+        assert_eq!(modes(&text), expected, "{text}");
+    }
+}
+
 /// EXPR-17: the surviving entry of a list comprehension is in the iterator's scope.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
 #[test]
@@ -539,6 +808,79 @@ fn a_missing_comprehension_domain_keeps_the_entry_bound() {
         }),
         "{diagnostics:?}"
     );
+}
+
+/// EXPR-17: a list comprehension's domain is read in the enclosing scope,
+/// where the missing entry after the colon leaves it alone (#1544). Core
+/// backs the analysis, so this stays with the missing-domain control above.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
+#[test]
+fn a_missing_comprehension_entry_keeps_the_domain_in_the_enclosing_scope() {
+    let analysed = |text: &str| {
+        let mut sources = SourceMap::new();
+        let demo = parsed(&mut sources, "demo.hgl", text);
+        let mut files = vec![demo];
+        files.extend(
+            crate::CORE_FILES
+                .iter()
+                .map(|(name, text)| parsed(&mut sources, name, text)),
+        );
+        let mut diagnostics = Diagnostics::new();
+        let program = crate::analyse(&files, &mut diagnostics);
+        (files[0].file, program, diagnostics)
+    };
+
+    // The domain is the parameter `rows`, not the iteration's `item`.
+    let text = "module demo\nconst fn f(rows: list<i64>) -> list<i64> => [for item in rows: ]\n";
+    let (file, program, diagnostics) = analysed(text);
+    let store = &program.body_tree;
+    let owner = store.files[0].items[0];
+    let body = store.owner(owner);
+    let (domain, entry) = body
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            Term::Iterate {
+                domain,
+                body,
+                collect: CollectionMode::List,
+                ..
+            } => Some((domain, body)),
+            _ => None,
+        })
+        .expect("the list comprehension");
+    let use_at = text.rfind("rows").expect("the domain") as u32;
+    assert_eq!(body.origin(domain.at).span, Span::new(use_at, use_at + 4));
+    let parameter = text.find("rows").expect("the parameter") as u32;
+    let module = program.module("demo").expect("the module");
+    assert_eq!(
+        module
+            .bindings
+            .get(&super::TermKey::new(owner, domain.term)),
+        Some(&crate::Binding::Local {
+            at: Location::new(file, Span::new(parameter, parameter + 4)),
+            kind: crate::LocalKind::Parameter,
+        }),
+        "{diagnostics:?}"
+    );
+    // The entry is the empty one the missing child leaves after the colon.
+    assert_eq!(body.origin(entry.at).form, WrittenForm::Missing);
+    let colon = text.rfind(':').expect("the colon") as u32 + 1;
+    assert_eq!(body.origin(entry.at).span, Span::empty(colon));
+
+    // With no enclosing `item`, the domain's `item` is unknown: the iteration
+    // name is not in scope in its own domain.
+    let text = "module demo\nconst fn g() -> list<i64> => [for item in item: ]\n";
+    let (file, program, diagnostics) = analysed(text);
+    let domain_at = text.rfind("item").expect("the domain") as u32;
+    assert!(
+        diagnostics.as_slice().iter().any(|diagnostic| {
+            diagnostic.code == Code::Catalogued(codes::NAME_UNKNOWN)
+                && diagnostic.primary == Location::new(file, Span::new(domain_at, domain_at + 4))
+        }),
+        "{diagnostics:?}"
+    );
+    drop(program);
 }
 
 #[test]
@@ -1168,24 +1510,14 @@ fn files_that_share_a_syntax_tree_verify() {
     for (header, file) in files.iter().enumerate() {
         let owner = built.store.files[header].items[0];
         let body = built.store.owner(owner);
-        let site = super::Site {
-            owner,
-            origin: body.at,
-        };
-        assert_eq!(built.store.owner(site.owner).key.file as usize, header);
+        assert_eq!(body.key.file as usize, header);
         let other = files[1 - header].file;
         assert!(
-            built
-                .store
-                .site_at(site, Location::new(file.file, body.span()))
+            body.sites
+                .at(Location::new(file.file, body.span()))
                 .is_some()
         );
-        assert!(
-            built
-                .store
-                .site_at(site, Location::new(other, body.span()))
-                .is_none()
-        );
+        assert!(body.sites.at(Location::new(other, body.span())).is_none());
     }
 }
 
@@ -1262,119 +1594,6 @@ fn constant_reads_use_the_retained_application() {
     );
     assert!(matches!(typed, Ok(ConstantValue::Int(2))), "{typed:?}");
     assert_eq!(queries, (true, false));
-}
-
-/// Typing looks up each location in the current owner's site index (#1469). Each of an
-/// application's store statements is read under its own owner, so the
-/// second statement's written nodes are found, in its own index, where
-/// a read under the first statement's owner finds none. A `type(...)`
-/// query in an `instantiate` item is read under the item's owner.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
-#[test]
-fn node_at_reads_the_index_under_the_owner_of_what_it_reads() {
-    let module = concat!(
-        "module demo\n",
-        "export fn beats(const every: duration = 1s) -> i64 {\n",
-        "    state count: i64 = 0\n",
-        "    while {\n",
-        "        count += 1\n",
-        "        yield every: count\n",
-        "    }\n",
-        "}\n",
-        "export const fn pick<T>() -> i64 => 3\n",
-        "const fn tagged<const K: Type>() -> i64 => 3\n",
-        "instantiate tagged<type(pick<i64>())>\n",
-    );
-    let application = concat!(
-        "application demo.app\n",
-        "use demo::{beats, pick}\n",
-        "const base: i64 = 2\n",
-        "inject global_state\n",
-        "put(global_state, \"limit\", base + 1)\n",
-        // A generic call: `node_at` reads its written arguments.
-        "put(global_state, \"picked\", pick<i64>())\n",
-        "eval beats()\n",
-    );
-    let mut sources = SourceMap::new();
-    let mut files: Vec<ParsedFile> = crate::CORE_FILES
-        .iter()
-        .map(|(name, text)| parsed(&mut sources, name, text))
-        .collect();
-    files.push(parsed(&mut sources, "demo.hgl", module));
-    files.push(parsed(&mut sources, "app.hgl", application));
-    let mut diagnostics = Diagnostics::new();
-    crate::values::NODE_AT_CHECKS.set(Some(Vec::new()));
-    crate::analyse(&files, &mut diagnostics);
-    let checks = crate::values::NODE_AT_CHECKS
-        .take()
-        .expect("the checks are recorded");
-    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    // The store is built the same way every time: its owners are the
-    // ones the analysis read under.
-    let built = build(&files);
-    let owners = |role: OwnerRole| {
-        built
-            .store
-            .owners
-            .iter()
-            .enumerate()
-            .filter(move |(_, body)| body.declaration.role == role)
-            .map(|(index, body)| (super::OwnerId(index as u32), body))
-    };
-    let found_under = |owner: super::OwnerId, body: &super::OwnerBody| {
-        let span = body.origin(body.at).span;
-        checks.iter().any(|(checked, at, found)| {
-            *checked == owner && *found && span.start <= at.span.start && at.span.end <= span.end
-        })
-    };
-    let statements: Vec<_> = owners(OwnerRole::StoreItem).collect();
-    assert_eq!(statements.len(), 3, "an inject and two puts");
-    let (picked, body) = statements[2];
-    assert!(found_under(picked, body), "the last store statement");
-    let (item, body) = owners(OwnerRole::Instantiate)
-        .next()
-        .expect("an instantiate item");
-    assert!(found_under(item, body), "the `type(...)` query's item");
-}
-
-/// The program keeps the body tree after analysis (#1469): a target's
-/// layout queries and monomorphisation type bodies on the program
-/// analysis returned, and their location lookups use the same index. A cold `type(...)` query, as a layout
-/// query reads one, is such a read.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
-#[test]
-fn node_at_reads_the_index_after_analysis() {
-    let text = concat!(
-        "module demo\n",
-        "const fn pick<T>() -> i64 => 3\n",
-        "const fn tagged<const K: Type>() -> i64 => 3\n",
-        "instantiate tagged<type(pick<i64>())>\n",
-    );
-    let mut sources = SourceMap::new();
-    let mut files: Vec<ParsedFile> = crate::CORE_FILES
-        .iter()
-        .map(|(name, text)| parsed(&mut sources, name, text))
-        .collect();
-    files.push(parsed(&mut sources, "demo.hgl", text));
-    let mut diagnostics = Diagnostics::new();
-    let program = crate::analyse(&files, &mut diagnostics);
-    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    // After analysis: the query read cold, under its item's owner.
-    let demo = files.last().expect("the module");
-    let item = program.module("demo").unwrap().instantiation_owners[0];
-    let body = program.body_tree.owner(item);
-    let used = body.use_at(first_form(body, WrittenForm::TypeOf)).unwrap();
-    crate::values::NODE_AT_CHECKS.set(Some(Vec::new()));
-    let _ = crate::values::query_type_of(&program, demo.file, (item, used));
-    let checks = crate::values::NODE_AT_CHECKS
-        .take()
-        .expect("the checks are recorded");
-    assert!(
-        checks
-            .iter()
-            .any(|(owner, _, found)| *owner == item && *found),
-        "no `node_at` checked after analysis: {checks:?}"
-    );
 }
 
 /// The walk the phase passes read a body by (#1439): each term once,
@@ -2437,6 +2656,12 @@ fn a_glued_close_makes_a_default_only_where_one_is_read() {
     let members = &tree.owners[0].declaration.members;
     assert_eq!(members.len(), 2);
     assert!(members[1].default.is_some() && members[1].assign.is_some());
+    // NATIVE-6: a native property stops after its type; the glued `>=`
+    // creates neither a default nor an assignment (#1736).
+    let tree = store("module m\nnative type Handle {\n    xs: list<i64>=\n}\n");
+    let members = &tree.owners[0].declaration.members;
+    assert_eq!(members.len(), 1);
+    assert!(members[0].default.is_none() && members[0].assign.is_none());
 }
 
 #[test]

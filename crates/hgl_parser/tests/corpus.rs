@@ -108,11 +108,6 @@ const PENDING: &[Pending] = &[
         reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
     },
     Pending {
-        file: FUNCTIONS,
-        opening: "module examples.loop_forms",
-        reason: "EXPR-17: `loop_entries` with `iteration_pattern` (`for key, price in prices`) (#1636)",
-    },
-    Pending {
         file: EXPLANATIONS_SERVICES,
         opening: "module market",
         reason: "SVC-1 to SVC-31: services and adaptors syntax",

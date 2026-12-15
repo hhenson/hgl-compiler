@@ -4,9 +4,10 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use crate::body::terms::Operand;
+use crate::{LocalKind, codes, error};
 
 use super::arguments::Takes;
 use super::control::{
@@ -40,6 +41,8 @@ pub(crate) struct GraphDestinations {
     captures: HashSet<Location>,
     unsettled_arguments: HashSet<Location>,
     index_bases: HashSet<Location>,
+    /// A known tuple's index whose category awaited selection (FN-3).
+    unsettled_tuple_indices: HashSet<Location>,
     list_assignments: HashSet<Location>,
     unsettled_iterations: HashSet<Location>,
     replay_source: bool,
@@ -53,6 +56,7 @@ impl GraphDestinations {
         let mut captures = HashSet::new();
         let mut unsettled_arguments = HashSet::new();
         let mut index_bases = HashSet::new();
+        let mut unsettled_tuple_indices = HashSet::new();
         let mut list_assignments = HashSet::new();
         let mut unsettled_iterations = HashSet::new();
         hir::walk_statement_nodes(&body.statements, &mut |node| {
@@ -103,6 +107,12 @@ impl GraphDestinations {
                 // rejected a set, even with unknown element types.
                 index_bases.insert(value.at);
             }
+            if let ExprKind::Index { base, index } = &value.kind
+                && matches!(indexed_payload(&base.ty), Type::Tuple(_))
+                && index.category == ValueCategory::Unsettled
+            {
+                unsettled_tuple_indices.insert(value.at);
+            }
             if let ExprKind::Capture(call) = &value.kind
                 && call.category == ValueCategory::Unsettled
             {
@@ -137,6 +147,7 @@ impl GraphDestinations {
             captures,
             unsettled_arguments,
             index_bases,
+            unsettled_tuple_indices,
             list_assignments,
             unsettled_iterations,
             replay_source,
@@ -174,11 +185,15 @@ impl GraphDestinations {
                 kind:
                     ExprKind::ListComprehension {
                         composition: true,
-                        binding,
+                        names,
                         ..
                     },
                 ..
-            }) => body.locals[*binding].category = ValueCategory::Unsettled,
+            }) => {
+                for &binding in names {
+                    body.locals[binding].category = ValueCategory::Unsettled;
+                }
+            }
             _ => {}
         });
         let owner = &program.modules[module];
@@ -568,7 +583,11 @@ impl GraphDestinations {
                 at,
                 ..
             }) => {
-                self.fit_index(typer, base, index, self.index_bases.contains(at));
+                let pending = (
+                    self.index_bases.contains(at),
+                    self.unsettled_tuple_indices.contains(at),
+                );
+                self.fit_index(typer, base, index, pending);
                 return;
             }
             _ => return,
@@ -639,12 +658,14 @@ impl GraphDestinations {
 
     /// A previously unknown base may need its result or nullable value
     /// read, and a newly known index must fit the selected collection.
+    /// A tuple's index is then checked where its base's kind or its own
+    /// category was pending (EXPR-7, FN-3).
     fn fit_index(
         &self,
         typer: &mut Typer<'_>,
         base: &mut Expr,
         index: &mut Expr,
-        base_kind_pending: bool,
+        (base_kind_pending, category_pending): (bool, bool),
     ) {
         let base_settled = self.known(base);
         let received = indexed_payload(&base.ty);
@@ -654,15 +675,18 @@ impl GraphDestinations {
         if base_settled && received != &base.ty && index_collection(received) {
             *base = typer.received(base.clone(), index_collection);
         }
-        if base_kind_pending && whole(&index.ty) && matches!(base.ty, Type::Tuple(_)) {
-            typer.tuple_index(&base.ty, index, None, true);
-        }
         if let Some((expected, place)) = index_operand(&base.ty)
             && whole(&index.ty)
             && (base_settled || self.known(index))
             && index.ty != *expected
         {
             *index = typer.fit(index.clone(), expected, place);
+        }
+        if (base_kind_pending || category_pending)
+            && whole(&index.ty)
+            && matches!(base.ty, Type::Tuple(_))
+        {
+            typer.tuple_index(&base.ty, index, None, true);
         }
     }
 
@@ -683,7 +707,9 @@ impl GraphDestinations {
                 && case.value.is_none()
                 && case.label.ty == Type::Unknown
                 && matches!(case.label.kind, ExprKind::Unread)
-                && let Some(node) = typer.source_at(case.label.at).map(ungrouped)
+                && let Some(node) = typer
+                    .retained_operand(super::Read::Leaf, case.label.at)
+                    .map(|label| ungrouped(label.retain()))
                 && node.direct()
                 && node.implied()
             {
@@ -1078,7 +1104,7 @@ fn check_control(
                 // EXPR-15: report the original place, including in a
                 // runnable example whose positions refer to its comment.
                 let written = typer
-                    .operand_at(*at)
+                    .retained_operand(super::Read::Assignment, *at)
                     .and_then(|assignment| assignment.operand(Operand::Place))
                     .map_or(*at, super::Written::at);
                 scopes.check_write(
@@ -1093,6 +1119,36 @@ fn check_control(
             Node::Statement(Stmt::AssignPlace {
                 place, value, at, ..
             }) => {
+                // GEN-20, NATIVE-6, TYPE-16: a place that was deferred
+                // when it was read is checked for what it settled to.
+                // One whose root is no `var` was rejected on its root
+                // when it was read in source, and keeps that one report.
+                if let Some((what, rule)) = Typer::read_only_inside(place) {
+                    typer.retract_unproven_reads(place);
+                    let writable = matches!(
+                        Typer::root_through_parts(place).kind,
+                        ExprKind::Local(local) if Some(local) == typer.flow.out
+                            || matches!(
+                                typer.flow.locals[local].kind,
+                                LocalKind::Var | LocalKind::State | LocalKind::Cache
+                            )
+                    );
+                    let reported = typer.results.diagnostics.as_slice().iter().any(|report| {
+                        report.code == Code::Catalogued(codes::BINDING_IMMUTABLE)
+                            && report.primary == place.at
+                    });
+                    if writable && !reported {
+                        typer.results.diagnostics.emit(error(
+                            Category::Name,
+                            codes::BINDING_IMMUTABLE,
+                            place.at,
+                            format!(
+                                "this is a property of {what}, and a property is read and not assigned"
+                            ),
+                            rule,
+                        ));
+                    }
+                }
                 if let ExprKind::Local(local) = place.place_root().kind {
                     let given = place_assignment_category(place, value, |part| part.category);
                     scopes.check_write(typer, local, *at, given, true, place.at);
@@ -1151,13 +1207,13 @@ impl Regions {
         let region = self.introduced.len();
         self.introduced.push(names.iter().copied().collect());
         move |node| match node {
-            Node::Statement(Stmt::Declare { local, .. } | Stmt::Inject { local, .. })
-            | Node::Expression(Expr {
-                kind: ExprKind::ListComprehension { binding: local, .. },
-                ..
-            }) => {
+            Node::Statement(Stmt::Declare { local, .. } | Stmt::Inject { local, .. }) => {
                 self.introduced[region].insert(*local);
             }
+            Node::Expression(Expr {
+                kind: ExprKind::ListComprehension { names, .. },
+                ..
+            }) => self.introduced[region].extend(names),
             Node::Statement(Stmt::For { names, .. }) => self.introduced[region].extend(names),
             Node::Statement(
                 Stmt::Assign { at, .. } | Stmt::AssignPlace { at, .. } | Stmt::Return { at, .. },

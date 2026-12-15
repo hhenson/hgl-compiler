@@ -1,5 +1,6 @@
 # Clippy configuration for the workspace.
 #
-# Thresholds sit at today's worst offender (hgl-compiler#1248) so no new
-# function grows past it; ratcheting down happens as restructuring lands.
-too-many-lines-threshold = 934
+# The threshold sits at clippy's count for the longest function today
+# (`instances_hold`, hgl-compiler#1658), so no function grows past it. It falls
+# when that function is split; clippy cannot fail a threshold that is too high.
+too-many-lines-threshold = 914

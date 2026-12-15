@@ -239,6 +239,17 @@ pub(crate) fn owner(out: &mut String, store: &BodyStore, id: OwnerId, view: View
             );
         }
     }
+    for entry in &declaration.recovered_configuration {
+        let _ = write!(
+            out,
+            "  config recovered {}",
+            origin_text(body.origin(entry.at))
+        );
+        if let Some((span, word)) = &entry.forbidden {
+            let _ = write!(out, " forbidden={word:?}@{}..{}", span.start, span.end);
+        }
+        out.push('\n');
+    }
     for clause in &declaration.properties {
         let _ = writeln!(
             out,
@@ -526,8 +537,19 @@ fn input_text(body: &OwnerBody, input: &Input) -> String {
         Role::Spread => ("spread".to_string(), true),
         Role::Generic => ("generic".to_string(), false),
         Role::Binder => ("binder".to_string(), false),
-        Role::Param(None) => ("param".to_string(), false),
-        Role::Param(Some(label)) => (format!("param {}", site(label)), false),
+        Role::Param(label, bound) => {
+            let mut text = "param".to_string();
+            if let Some(label) = label {
+                text.push_str(&format!(" {}", site(label)));
+            }
+            if let Some(bound) = bound {
+                text.push_str(&format!(
+                    " cardinality={}",
+                    origin_text(body.origin(*bound))
+                ));
+            }
+            (text, false)
+        }
         Role::Operand(slot) => (slot.name().to_string(), false),
     };
     let mode = match input.mode {

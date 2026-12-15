@@ -83,6 +83,17 @@ fn called(checked: &Checked, body: &Body) -> Vec<String> {
     found
 }
 
+/// The value a field gives: the tail of any blocks around it (CTRL-10).
+fn block_tail(mut value: &Expr) -> &Expr {
+    while let ExprKind::Block {
+        value: Some(tail), ..
+    } = &value.kind
+    {
+        value = tail;
+    }
+    value
+}
+
 /// The first call of a function in the body of `caller`: what it calls,
 /// with what it gives that function's generic parameters and what
 /// answers its requirements there.
@@ -859,6 +870,35 @@ fn graph_instances_check_while_conditions_after_selection() {
     assert_eq!(
         checked.summary(),
         ["m.hgl:11:30 phase/connection.as_constant FN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7, FN-3 and EXPR-7: a tuple's index whose category awaits the
+/// instance's selection is checked there, with its base already known: a
+/// connection is `connection.as_constant`, an ordinary value that is no
+/// constant `tuple.index` (#1611).
+#[test]
+fn graph_instances_check_tuple_indices_after_selection() {
+    let checked = module(concat!(
+        "operator position<T>(value: T) -> i64\n",
+        "impl const fn position<T>(value: T) -> i64 => 0\n",
+        "impl fn position(value: i64) -> i64 { when { return value } }\n",
+        "fn pick<T>(const input: T, pair: tuple<i64, i64>) -> i64 {\n",
+        "    let i: i64 = position(input)\n",
+        "    return pair[i]\n",
+        "}\n",
+        "fn temporal_index(pair: tuple<i64, i64>) -> i64 => pick(1, pair)\n",
+        "fn ordinary_index(pair: tuple<i64, i64>) -> i64 => pick(\"s\", pair)\n",
+        "fn unused<T>(const input: T, pair: tuple<i64, i64>) -> i64 => pair[position(input)]\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:52 phase/connection.as_constant FN-3",
+            "m.hgl:10:52 type/tuple.index EXPR-7",
+        ],
         "{}",
         checked.report
     );
@@ -3060,6 +3100,111 @@ fn graph_instances_resolve_members_of_deferred_bases() {
     }
 }
 
+/// CTRL-16 and TYPE-14: in a pack key loop's pass, an `if` on the key
+/// with no selected arm and no `else` is `null`. In an inferred field it
+/// has the field's type, written directly or as a block's tail (#1645).
+#[test]
+fn inferred_struct_fields_type_an_unselected_pack_pass_branch() {
+    for field in [
+        "if key == \"a\" { .buy }",
+        "{ if key == \"a\" { .buy } }",
+        "{\n            let unused = 1\n            if key == \"a\" { .buy }\n        }",
+    ] {
+        let checked = module(&format!(
+            r#"operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+enum Side {{ buy, sell }}
+struct Pair<U> {{
+    first: U?
+    second: U
+}}
+fn through<T, ...Ps>(const input: T, items: ...{{Ps}}) -> Side {{
+    let chosen = if predicate(input) {{ Side.sell }}
+    for key in arg_keys(Ps) {{
+        let pair = Pair(first: {field}, second: chosen)
+    }}
+    return Side.buy
+}}
+fn ordinary() -> Side => through(1, a: 1, b: 2)"#
+        ));
+        assert_eq!(checked.summary(), NONE, "{field}\n{}", checked.report);
+        let (module, declaration, ..) = first_call(body(&checked, "ordinary"));
+        common::monomorphise(&checked.program);
+        let made = checked
+            .program
+            .instances()
+            .of_declaration((module, declaration))[0];
+        let instance = checked.program.instance(made);
+        let mut fields = Vec::new();
+        walk_statements(&instance.body().statements, &mut |value: &Expr| {
+            if let ExprKind::Construct { arguments, .. } = &value.kind {
+                let field = &arguments[0].value;
+                let null = matches!(
+                    block_tail(field).kind,
+                    ExprKind::Literal(hgl_analyser::hir::Value::Null)
+                );
+                fields.push((field.ty.to_string(), null));
+            }
+        });
+        // The pass for `a` selects `.buy`; the pass for `b` has no arm.
+        assert_eq!(
+            fields,
+            [("Side".to_string(), false), ("Side?".to_string(), true)],
+            "{field}"
+        );
+    }
+}
+
+/// GEN-20: a place whose base is deferred is checked when it settles:
+/// `.value` of a chosen result is `binding.immutable` and no guard
+/// report; a place already reported as source is reported once (#1282).
+#[test]
+fn graph_instances_reject_a_settled_read_only_place() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "const fn sample() -> result<i64, error> => ok(1)\n",
+        "fn deferred_write<T>(const input: T, failure: error) -> i64 {\n",
+        "    var chosen = if predicate(input) { sample() }\n",
+        "    chosen.value = 1\n",
+        "    var held = failure\n",
+        "    held.message = \"x\"\n",
+        "    return 0\n",
+        "}\n",
+        "fn deferred_let<T>(const input: T) -> i64 {\n",
+        "    let chosen = if predicate(input) { sample() }\n",
+        "    chosen.value = 1\n",
+        "    return 0\n",
+        "}\n",
+        "const fn sample_error() -> result<error, error> => ok(error(message: \"e\"))\n",
+        "fn deferred_error<T>(const input: T) -> i64 {\n",
+        "    var chosen = if predicate(input) { sample_error() }\n",
+        "    chosen.message = \"x\"\n",
+        "    return 0\n",
+        "}\n",
+        "fn use_it(failure: error) -> i64 => deferred_write(1, failure)\n",
+        "fn use_let() -> i64 => deferred_let(1)\n",
+        "fn use_error() -> i64 => deferred_error(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:5 name/binding.immutable ERR-4",
+            // A `let` root is rejected once, where the place is read.
+            "m.hgl:15:5 name/binding.immutable EXPR-3",
+            // The settled place is reported where the instance is called.
+            "m.hgl:24:37 name/binding.immutable GEN-20",
+            // The root is still a `var` through the implicit read of
+            // the settled result (ERR-15).
+            "m.hgl:26:26 name/binding.immutable ERR-4",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-2 and ERR-2: a result constructed in an inferred field keeps
 /// the payload's lexical bindings while the result type settles.
 #[test]
@@ -3702,8 +3847,114 @@ fn a_call_can_use_the_stated_type_of_a_value_parameter() {
             "m.hgl:18:77 constraint/requires.unmet GEN-7",
             "m.hgl:19:75 constraint/requires.unmet GEN-7",
             "m.hgl:25:36 constraint/requires.unmet GEN-3",
-            "m.hgl:25:36 constraint/requires.unmet GEN-3",
         ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-3, ERR-9: a call whose `requires` names `type(N)` and does not hold
+/// is reported once. Its callee's body, which calls another declaration
+/// with the same `requires`, is not read for the rejected call (#1688).
+#[test]
+fn a_rejected_call_reports_its_unmet_requires_once() {
+    let checked = module(concat!(
+        "const fn configuration<N>() -> bool requires type(N) in {i64, str} => true\n",
+        "const fn stated<N>() -> bool requires type(N) in {i64, str} => configuration<N>()\n",
+        "const fn bad_instance() -> bool => stated<1.5>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:36 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-3, TYPE-16: two struct applications written in one annotation are
+/// admitted each by its own arguments. The unmet `requires` of
+/// `OnlyInt<str>` does not drop the instance `Holder<Type>`, whose field
+/// type is still judged, and so is an admitted application of the struct
+/// rejected beside it (#1688).
+#[test]
+fn an_unmet_application_leaves_its_neighbour_checked() {
+    let checked = module(concat!(
+        "struct OnlyInt<T> requires T == i64 { value: T }\n",
+        "struct Holder<T> { value: delta<T>? }\n",
+        "const fn check(value: tuple<OnlyInt<str>, Holder<Type>>) {}\n",
+        // One struct twice: the rejected `Gate<i64>` leaves `Gate<Type>`.
+        "struct Gate<T> requires T != i64 { value: delta<T>? }\n",
+        "const fn gates(value: tuple<Gate<i64>, Gate<Type>>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:23 constraint/requires.unmet GEN-3",
+            "m.hgl:4:23 shape/delta.unsupported_shape TYPE-16",
+            "m.hgl:6:23 constraint/requires.unmet GEN-3",
+            "m.hgl:6:23 shape/delta.unsupported_shape TYPE-16",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-3, ERR-9: two rejected applications written in one annotation
+/// share its location. The second's report is left out as a repeat, but
+/// it is rejected all the same and makes no instance: `delta<Type>?` is
+/// not read for `Gate<Type>` (#1688).
+#[test]
+fn two_rejected_applications_in_one_annotation_make_no_instance() {
+    let checked = module(concat!(
+        "struct Gate<T> requires T != i64 && T != Type { value: delta<T>? }\n",
+        "const fn check(value: tuple<Gate<i64>, Gate<Type>>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:23 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-3, GEN-18, ERR-9: a call rejected by the law its static function
+/// argument does not declare makes no instance. The rejection is the one
+/// made with the function given, so `delta<Type>?` in the body is not read
+/// for it (#1688).
+#[test]
+fn a_call_rejected_by_a_function_law_reads_no_instance() {
+    let checked = module(concat!(
+        "const fn ordinary(a: i64, b: i64) -> i64 => a + b\n",
+        "const fn gate<T>(f: const fn(i64, i64) -> i64) -> i64\n",
+        "    requires associative(f) {\n",
+        "    let d: delta<T>? = null\n",
+        "    return 1\n",
+        "}\n",
+        "const fn bad() -> i64 => gate<Type>(ordinary)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:26 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-3, ERR-9: a call of a pack-forwarding body rejected by its own
+/// `requires` makes no forwarding instance, so the branch it would select
+/// is not read for it (#1688).
+#[test]
+fn a_rejected_pack_call_reads_no_forwarding_instance() {
+    let checked = module(concat!(
+        "const First: i64 = 0\n",
+        "const fn pick<...Ps>(items: ...Ps) -> i64\n",
+        "    requires each T in types(Ps) { T == i64 } =>\n",
+        "        if First in arg_keys(Ps) { \"wrong\" } else { 0 }\n",
+        "const fn bad() -> i64 => pick(\"s\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:26 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report,
     );
@@ -4736,5 +4987,37 @@ fn nested_graph_branches_keep_their_own_entry_locals() {
         ["m.hgl:16:20 type/binding.category CTRL-14"],
         "{}",
         checked.report
+    );
+}
+
+/// ERR-9 and GEN-7: a selecting call inside a recovered group is read in
+/// the declared body as the same call written without the extra token,
+/// so its provisional result stays unsettled there (#1645).
+#[test]
+fn a_recovered_selecting_call_reads_as_written() {
+    let findings = |value: &str| {
+        common::check_broken(&[(
+            "m.hgl",
+            &format!(
+                "module m\n\
+                 operator predicate<T>(input: T) -> bool\n\
+                 impl const fn predicate<T>(input: T) -> bool => true\n\
+                 impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
+                 fn through<T>(const input: T) -> bool => {value}\n\
+                 fn ordinary() -> bool => through(1)\n"
+            ),
+        )])
+        .summary()
+    };
+    for (recovered, written) in [
+        ("(predicate(input) 1)", "(predicate(input))"),
+        ("{ (predicate(input) 1) }", "{ (predicate(input)) }"),
+        ("(predicate(input) + 1 2)", "(predicate(input) + 1)"),
+    ] {
+        assert_eq!(findings(recovered), findings(written), "{recovered}");
+    }
+    assert_eq!(
+        findings("(predicate(input) + 1 2)"),
+        ["m.hgl:5:60 operator/operator.no_candidate OPS-1"]
     );
 }

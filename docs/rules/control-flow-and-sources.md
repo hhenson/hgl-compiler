@@ -188,7 +188,7 @@ analyser: done
 
 analyser: partial
 
-- In a value function: `for` over a list, a set or a dictionary; `while` with its condition (`while.condition`); a `switch`'s selector, and each label a constant of its type (CTRL-6)
+- In a value function: `for` over a list, a set or a dictionary; `while` with its condition (`while.condition`), in an anonymous function inside a source too (FN-14, #1595); a `switch`'s selector, and each label a constant of its type (CTRL-6)
 - Value code and hooks traverse a known nominal struct in parent-first
   declaration order. A one-name pattern binds the field name. A two-name
   pattern also binds the field at its own type (CTRL-15). An explicitly
@@ -305,9 +305,11 @@ analyser: planned
 
 - `for` evaluates its iterable once before the first pass and iterates over the value it gave (#1453).
 
-transpiler: planned
+transpiler: partial
 
 - Evaluates the iterable once before the first pass so mutations to the source place during the loop do not affect its iterations.
+- A value function's `for` holds a copy of the place it iterates where its body changes the place. A value loop form (EXPR-17) does the same where its entry changes the place, including in an application's entry arguments (UNIT-14). Otherwise it visits a dictionary place where it is, and holds a copy of a list or set place.
+- Left: a composed loop form over an ordinary list, set or dictionary (`#1634`, `#1637`).
 
 ## SOURCE-1
 

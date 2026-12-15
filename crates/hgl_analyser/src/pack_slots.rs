@@ -268,7 +268,7 @@ impl Captures {
                             unsupported.get_or_insert(expression.at);
                         }
                     }
-                    ExprKind::ListComprehension { binding, .. } => change(binding),
+                    ExprKind::ListComprehension { names, .. } => names.iter_mut().for_each(change),
                     ExprKind::Local(local)
                     | ExprKind::EndpointOf(local)
                     | ExprKind::BoundChild(local) => {

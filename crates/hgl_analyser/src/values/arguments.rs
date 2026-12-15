@@ -13,7 +13,7 @@ use super::Typer;
 use super::evals::{holds_trace, publications};
 use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, fixed_list_for_unsized, is_atomic_field, whole};
-use super::inference::{Inferred, Places, fixed, infer, mentions, placed};
+use super::inference::{Inferred, Places, infer, mentions, placed};
 use crate::declared::is_optional;
 use crate::hir::{self, EndpointOperation, Expr, ExprKind, Value};
 use crate::program::DeclarationKind;
@@ -199,16 +199,25 @@ impl<'a> Typer<'a> {
         // is a type like any other.
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         // Each field's type, with the generic arguments in place when
-        // they are given.
-        let map: Vec<(Location, &Argument)> = match &given {
-            Some(given) => fixed(&read.generics).zip(given).collect(),
-            None => Vec::new(),
+        // they are given: a pack takes the ones its neighbours leave
+        // (GEN-10), as a read of the field has it.
+        let types: Vec<Type> = match &given {
+            Some(given) => self
+                .env
+                .program
+                .specialized_members(read, given)
+                .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]),
+            None => read
+                .members
+                .iter()
+                .map(|member| self.env.program.specialize_type(&member.ty, &[]))
+                .collect(),
         };
         let slots: Vec<Slot> = read
             .members
             .iter()
-            .map(|member| {
-                let ty = self.env.program.specialize_type(&member.ty, &map);
+            .zip(types)
+            .map(|(member, ty)| {
                 Slot {
                     name: &member.name,
                     configuration: false,
