@@ -13,7 +13,27 @@ use sequence_readings::CandidateGroup;
 pub(super) use sequence_readings::contains_sequence;
 
 /// The selected candidates, unsettled evidence and any callback diagnostics.
-type Selection<'a> = ((Vec<Chosen<'a>>, bool), Vec<Diagnostic>);
+type Selection<'a> = ((Vec<Chosen<'a>>, bool), Failure);
+
+/// What a failed callback trial reports: its errors, and the parts of
+/// those errors, as the declaration's reports of them
+/// ([`Program::reported_parts`], OPS-2, GEN-7). The trial is taken back,
+/// which drops both; the call that reports the errors reports the parts
+/// with them, once ([`Typer::report_failure`]).
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Failure {
+    /// The errors the trial reported.
+    pub(super) diagnostics: Vec<Diagnostic>,
+    /// The parts among them, to record as reported with the errors.
+    pub(super) parts: Vec<super::ReportedPart>,
+}
+
+impl Failure {
+    /// True where the trial reported nothing.
+    pub(super) fn is_empty(&self) -> bool {
+        self.diagnostics.is_empty()
+    }
+}
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
@@ -98,7 +118,7 @@ struct Admissions<'s> {
 #[derive(Default)]
 struct FunctionTrials<'a> {
     prepared: Vec<FunctionTrial<'a>>,
-    failed: Vec<Vec<Diagnostic>>,
+    failed: Vec<Failure>,
     public_failures: Vec<Vec<Diagnostic>>,
 }
 
@@ -353,7 +373,7 @@ impl<'a> Typer<'a> {
                 let (selected, unknown) =
                     self.rank_admitted(operator, given, widening, admitted, options.template_role);
                 if !selected.is_empty() || unknown && takes_types {
-                    return ((selected, unknown), Vec::new());
+                    return ((selected, unknown), Failure::default());
                 }
                 untold |= unknown;
             }
@@ -366,18 +386,18 @@ impl<'a> Typer<'a> {
                 options.template_role,
             );
             if !selected.is_empty() || unknown && takes_types {
-                return ((selected, unknown), Vec::new());
+                return ((selected, unknown), Failure::default());
             }
             untold |= unknown;
             // GEN-5: at this precision, a type fit decides whether to
             // widen literals when an option guard fails. A failed type or
             // named-operator requirement on a generic candidate does not.
             if fits {
-                return ((Vec::new(), untold), Vec::new());
+                return ((Vec::new(), untold), Failure::default());
             }
         }
         let Some(mut trials) = function_trials else {
-            return ((Vec::new(), untold), Vec::new());
+            return ((Vec::new(), untold), Failure::default());
         };
         // GEN-4: a public requirement belongs to the operator. If all
         // complete public readings reported the same failure, it is one
@@ -386,7 +406,13 @@ impl<'a> Typer<'a> {
             && let Some((first, rest)) = trials.public_failures.split_first()
             && rest.iter().all(|failure| failure == first)
         {
-            return ((Vec::new(), untold), first.clone());
+            return (
+                (Vec::new(), untold),
+                Failure {
+                    diagnostics: first.clone(),
+                    parts: Vec::new(),
+                },
+            );
         }
         if trials.failed.is_empty()
             && given
@@ -413,7 +439,7 @@ impl<'a> Typer<'a> {
         let errors = if trials.failed.len() == 1 {
             trials.failed.pop().unwrap_or_default()
         } else {
-            Vec::new()
+            Failure::default()
         };
         ((Vec::new(), untold), errors)
     }
@@ -2620,7 +2646,7 @@ impl<'a> Typer<'a> {
         (module, declaration, signature): Candidate<'_>,
         (given, bound): (&[Given], &[Place]),
         wanted: &Wanted,
-    ) -> Option<Result<Vec<Given>, Vec<Diagnostic>>> {
+    ) -> Option<Result<Vec<Given>, Failure>> {
         let program = self.env.program;
         let candidate = &program.modules[module].declarations[declaration];
         let functions = given
@@ -2821,10 +2847,10 @@ impl<'a> Typer<'a> {
                 {
                     errors.retain(|error| error.code.as_str() != codes::TYPE_MISMATCH);
                 }
-                if !parts.is_empty() {
-                    self.trial_parts.push((errors.clone(), parts));
-                }
-                return Some(Err(errors));
+                return Some(Err(Failure {
+                    diagnostics: errors,
+                    parts,
+                }));
             }
             infer(&parameter.ty, &value.ty, generics, &mut found);
             if given.dependent_callback.is_some() {

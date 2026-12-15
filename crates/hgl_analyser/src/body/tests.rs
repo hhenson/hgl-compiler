@@ -2519,6 +2519,32 @@ fn deferred_reads_keep_their_uses_and_owners() {
     assert_eq!(program.deferred_in(second)[0].origin, (second, Some(other)));
 }
 
+/// OPS-2, GEN-7: a part reported at a site is recorded once, however
+/// many readings report it, so the record is bounded by the distinct
+/// parts, sites and declarations.
+#[test]
+fn a_reported_part_is_recorded_once() {
+    use crate::types::{Scalar, Type};
+
+    let program = analyse_callback("module m\nconst a: i64 = 1\nconst b: bool = true\n");
+    let declarations = &program.modules[0].declarations;
+    let (first, second) = (
+        declarations[0].typing_owner(),
+        declarations[1].typing_owner(),
+    );
+    let at = declarations[0].at;
+    let bool_type = Type::Scalar(Scalar::Bool);
+    let before = program.reported_parts.borrow().len();
+    for _ in 0..5 {
+        program.record_reported_part((first, at, bool_type.clone()));
+    }
+    assert_eq!(program.reported_parts.borrow().len(), before + 1);
+    program.record_reported_part((second, at, bool_type.clone()));
+    program.record_reported_part((first, declarations[1].at, bool_type));
+    program.record_reported_part((first, at, Type::Scalar(Scalar::I64)));
+    assert_eq!(program.reported_parts.borrow().len(), before + 4);
+}
+
 /// TYPE-18: published locations are for reports. Changing them cannot
 /// redirect a cold annotation lookup into a different declaration.
 #[test]

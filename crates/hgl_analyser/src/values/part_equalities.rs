@@ -112,23 +112,16 @@ impl Typer<'_> {
         }
     }
 
-    /// OPS-2, GEN-7: the errors of the one failed callback trial of a
-    /// call, `errors`, are reported by the call after the trial was
-    /// taken back, which dropped the parts it reported
-    /// ([`Typer::take_back`]); they are the declaration's reports, so
-    /// their parts are recorded again as reported.
-    pub(in crate::values) fn restore_trial_parts(
-        &mut self,
-        errors: &[hgl_diagnostics::Diagnostic],
-    ) {
-        for (kept, parts) in &self.trial_parts {
-            if kept.as_slice() == errors {
-                self.env
-                    .program
-                    .reported_parts
-                    .borrow_mut()
-                    .extend(parts.iter().cloned());
-            }
+    /// OPS-2, GEN-7: reports the errors of the one failed callback trial
+    /// of a call, and records once the parts among them as the
+    /// declaration's reports, which the trial's `take_back` dropped
+    /// ([`Typer::take_back`]).
+    pub(in crate::values) fn report_failure(&mut self, failure: super::candidates::Failure) {
+        for part in failure.parts {
+            self.env.program.record_reported_part(part);
+        }
+        for diagnostic in failure.diagnostics {
+            self.results.diagnostics.emit(diagnostic);
         }
     }
 
@@ -160,10 +153,7 @@ impl Typer<'_> {
                 // it was read is not reported again by each instance.
                 let owner = self.env.declaration.typing_owner();
                 if self.env.instance().is_empty() {
-                    program
-                        .reported_parts
-                        .borrow_mut()
-                        .push((owner, at, part.clone()));
+                    program.record_reported_part((owner, at, part.clone()));
                 } else if program
                     .reported_parts
                     .borrow()

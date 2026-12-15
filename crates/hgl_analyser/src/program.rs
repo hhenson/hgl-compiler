@@ -172,6 +172,14 @@ impl Program {
     /// The path of core's mandatory module (UNIT-11).
     pub const CORE: &'static str = "core";
 
+    /// Records `part` as reported ([`Program::reported_parts`]), once.
+    pub(crate) fn record_reported_part(&self, part: crate::values::ReportedPart) {
+        let mut recorded = self.reported_parts.borrow_mut();
+        if !recorded.contains(&part) {
+            recorded.push(part);
+        }
+    }
+
     /// OPS-2: what `==` selects for two values of `ty`, where `ty` is the
     /// type of a part ([`Program::equality_parts`]) of a value that core's
     /// structural `eq_<T>` ([`Program::structural_equality`]) compares,

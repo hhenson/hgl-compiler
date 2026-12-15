@@ -874,6 +874,13 @@ fn a_sole_failed_trial_keeps_the_parts_it_reported() {
     for (name, body, argument_type, reports) in [
         ("direct", "(a, g) == (a, g)", "bool", 1),
         ("callback", "same((a, g), (a, g))", "bool", 1),
+        // Three callbacks, each at its own site: each is reported once.
+        (
+            "direct-sites",
+            "(a, g) == (a, g), x) == 2 && choose(fn(b) => (b, g) == (b, g), x) == 2 && choose(fn(c) => (c, g) == (c, g)",
+            "bool",
+            3,
+        ),
         ("direct-new-part", "(a, 1) == (a, 1)", "Grade", 1),
         ("callback-new-part", "same((a, 1), (a, 1))", "Grade", 1),
     ] {
