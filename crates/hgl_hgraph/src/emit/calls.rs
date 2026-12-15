@@ -511,34 +511,22 @@ impl Emitter<'_> {
             let value = self.expression(scope, &argument.value);
             // TYPE-10: the ordinary unsized parameter takes the fixed
             // list's entries. Read the array once, in argument order.
-            if let (
-                Type::List { size: None, .. },
-                Type::List {
-                    element,
-                    size: Some(_),
-                },
-            ) = (&parameter.ty, &argument.value.ty)
-            {
-                // A generic native declaration can still name its type
-                // parameter here. The fitted argument has its concrete element.
-                let list_type = Type::List {
-                    element: element.clone(),
-                    size: None,
-                };
-                let Some(ty) = self.named_type(&list_type) else {
+            match self.entries_list(&parameter.ty, &argument.value.ty) {
+                Some(Ok(ty)) => {
+                    let list = super::equality::from_entries(&ty, &value);
+                    written.push((
+                        index,
+                        list,
+                        self.may_fail_here(&argument.value),
+                        Held::Value(ty),
+                    ));
+                    continue;
+                }
+                Some(Err(list_type)) => {
                     return self
                         .missing_reason(at, reasons::with(&reasons::VALUE_TYPE, &[&list_type]));
-                };
-                let list = format!(
-                    "[](const auto& entries_) {{ return {ty}(entries_.begin(), entries_.end()); }}({value})"
-                );
-                written.push((
-                    index,
-                    list,
-                    self.may_fail_here(&argument.value),
-                    Held::Value(ty),
-                ));
-                continue;
+                }
+                None => {}
             }
             let Some(ty) = self.named_type(&argument.value.ty) else {
                 return self.missing_reason(
@@ -1054,4 +1042,34 @@ pub(super) fn changes(value: &Expr) -> bool {
             matches!(&inner.kind, ExprKind::Block { statements, .. } if !statements.is_empty());
     });
     found
+}
+
+impl Emitter<'_> {
+    /// TYPE-10: where `parameter` is an unsized list and `argument` a
+    /// fixed-size one, the parameter takes the argument's entries: the
+    /// C++ type of the unsized list of the argument's element, or that
+    /// list's type where the target does not name it. `None` for any
+    /// other pair. A generic native declaration can still name its type
+    /// parameter in `parameter`; the argument has its concrete element.
+    pub(super) fn entries_list(
+        &mut self,
+        parameter: &Type,
+        argument: &Type,
+    ) -> Option<Result<String, Type>> {
+        let (
+            Type::List { size: None, .. },
+            Type::List {
+                element,
+                size: Some(_),
+            },
+        ) = (parameter, argument)
+        else {
+            return None;
+        };
+        let list_type = Type::List {
+            element: element.clone(),
+            size: None,
+        };
+        Some(self.named_type(&list_type).ok_or(list_type))
+    }
 }

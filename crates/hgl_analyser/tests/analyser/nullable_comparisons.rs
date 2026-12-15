@@ -346,3 +346,122 @@ fn a_test_against_null_asks_for_no_part_equality() {
     assert!(lines.contains(&12), "{lines:?}");
     assert!(!lines.contains(&16), "{lines:?}");
 }
+
+/// GEN-7, GEN-16: in a generic body, a part of a type that names a
+/// generic parameter has the equality its declaration's `requires`
+/// states; what answers it is judged where the instance is read. OPS-2,
+/// GEN-5: a structural `==` that answers a requirement at a call has an
+/// equality for each part, judged at that call: `same(a, b)` of two
+/// tuples whose `Grade` ties is rejected there (r6 2, 3).
+#[test]
+fn a_generic_part_is_judged_where_its_types_are_known() {
+    let checked = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "const fn both<T>(x: T, y: T) -> bool requires eq_(T, T) -> bool => (x, 1) == (y, 1)\n",
+        "const fn held<T>(x: T, y: T?) -> bool requires eq_(T, T) -> bool => x == y\n",
+        "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
+        "const fn used(a: Grade, b: Grade) -> bool => both(a, b) && held(a, b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let tied = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+        "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
+        "const fn both(a: tuple<Grade, i64>, b: tuple<Grade, i64>) -> bool => same(a, b)\n",
+    ));
+    assert_eq!(
+        tied.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:8:70 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        tied.report
+    );
+}
+
+/// OPS-12, GEN-5, ERR-15: a candidate a program declares for the pair
+/// whole is selected before the payloads are compared: a result beside
+/// an `i64?` is taken whole, with no read of its payload. EXPR-5,
+/// TYPE-7, TYPE-14: an operand that takes its type from its place is
+/// read as that candidate's parameter, reporting nothing (r6 5, 6).
+#[test]
+fn a_declared_whole_pair_is_selected_with_its_operands_in_place() {
+    let checked = module(concat!(
+        "enum Tone { dark, light }\n",
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_(lhs: result<i64, str>, rhs: i64?) -> bool => true\n",
+        "impl const fn eq_(lhs: tuple<i64?, bool>, rhs: str?) -> bool => lhs[1]\n",
+        "impl const fn eq_(lhs: Tone, rhs: str?) -> bool => rhs == \"dark\"\n",
+        "impl const fn eq_(lhs: Grade?, rhs: Grade?) -> bool => false\n",
+        "const fn whole(lhs: result<i64, str>, rhs: i64?) -> bool => lhs == rhs\n",
+        "const fn pair(rhs: str?) -> bool => (null, true) == rhs\n",
+        "const fn tone(rhs: str?) -> bool => .dark == rhs\n",
+        "const fn grades(a: Grade?, b: Grade?) -> bool => a == b\n",
+        "const fn absent(a: Grade?) -> bool => a == null\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (function, selected) in [
+        ("whole", "eq_(result<i64, str>, i64?)"),
+        ("pair", "eq_(tuple<i64?, bool>, str?)"),
+        ("tone", "eq_(Tone, str?)"),
+        ("grades", "eq_(Grade?, Grade?)"),
+    ] {
+        assert_eq!(
+            common::selected(&checked, function),
+            [selected],
+            "{function}"
+        );
+    }
+    assert_eq!(common::selected(&checked, "absent"), NONE);
+}
+
+/// OPS-2, ERR-15: a result whose payload is itself a result is no value
+/// of `i64?`. EXPR-5, EXPR-8: a tuple written out pairs where its
+/// entries read as the other's positions: `(y, "a")` with `y` an `f64`,
+/// and `(1.5, "a")`, are no `tuple<i64, str>`, and `(1, "a")` is a
+/// `tuple<f64, str>` (r6 7, 8).
+#[test]
+fn a_nested_result_and_an_unfitting_tuple_are_rejected() {
+    let checked = module(concat!(
+        "const fn nested(y: result<result<str, error>, error>, x: i64?) -> bool => x == y\n",
+        "const fn typed(y: f64, x: tuple<i64, str>?) -> bool => x == (y, \"a\")\n",
+        "const fn fraction(x: tuple<i64, str>?) -> bool => x != (1.5, \"a\")\n",
+        "const fn widened(x: tuple<f64, str>?) -> bool => x == (1, \"a\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:77 operator/operator.no_candidate OPS-2",
+            "m.hgl:3:58 operator/operator.no_candidate OPS-2",
+            "m.hgl:4:53 operator/operator.no_candidate OPS-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-2: each type is looked at once however many parts hold it. With
+/// `S0` holding an integer and each `Si` two `list<S(i-1)>` fields, a
+/// walk of every path is exponential in the depth; this one ends (r6 11).
+#[test]
+fn a_type_held_in_many_places_is_judged_once() {
+    let mut text = String::from("struct S0 {\n    v: i64\n}\n");
+    for level in 1..=24 {
+        let below = level - 1;
+        text.push_str(&format!(
+            "struct S{level} {{\n    a: list<S{below}>\n    b: list<S{below}>\n}}\n"
+        ));
+    }
+    text.push_str("const fn same(x: S24, y: S24) -> bool => (x, 1) == (y, 1)\n");
+    let checked = module(&text);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

@@ -242,3 +242,178 @@ fn a_declared_mixed_nullable_pair_is_called_on_the_sdk() {
          executable cases: 1 passed, 0 failed, 0 not run\n"
     );
 }
+
+/// Runs `hgl test` on `file` on hgraph and checks it passes `expected`,
+/// one line for each case.
+fn passes(file: &str, expected: &[&str]) {
+    let output = hgl_in(&["test", file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    let mut lines: String = expected
+        .iter()
+        .map(|case| format!("passed   executable  {case}\n"))
+        .collect();
+    lines.push_str(&format!(
+        "rejection cases: 0 passed, 0 failed\nexecutable cases: {} passed, 0 failed, 0 not run\n",
+        expected.len()
+    ));
+    assert_eq!(stdout, lines);
+}
+
+/// OPS-12, GEN-5, EXPR-19: a candidate a program declares for a pair
+/// whole, `Grade?` with `Grade?`, a `Grade` with a `Grade?`, a result
+/// with an `i64?` (ERR-15), is called by the symbol as by its name; a
+/// test against `null` stays one. EXPR-5: `(null, true)` and `.dark` are
+/// read as its parameters. OPS-2: an `i64?` beside an `f64` is compared
+/// by the numeric candidate a named call selects (r6 4, 5, 6, 9).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_declared_whole_pair_is_called_by_its_symbol_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("part-equality-whole");
+    let file = write(
+        &root,
+        "wholes.hgl",
+        concat!(
+            "module wholes\n",
+            "enum Tone { dark, light }\n",
+            "struct Grade {\n",
+            "    label: str\n",
+            "    rank: i64\n",
+            "}\n",
+            "impl const fn eq_(lhs: Grade?, rhs: Grade?) -> bool => false\n",
+            "impl const fn eq_(lhs: Grade, rhs: Grade?) -> bool => false\n",
+            "impl const fn ne_(lhs: Grade, rhs: Grade?) -> bool => false\n",
+            "impl const fn eq_(lhs: result<i64, error>, rhs: i64?) -> bool => true\n",
+            "impl const fn eq_(lhs: tuple<i64?, bool>, rhs: str?) -> bool => rhs == \"yes\"\n",
+            "impl const fn eq_(lhs: Tone, rhs: str?) -> bool => rhs == \"dark\"\n",
+            "const fn one() -> result<i64, error> => ok(1)\n",
+            "const fn pair(rhs: str?) -> bool => (null, true) == rhs\n",
+            "const fn tone(rhs: str?) -> bool => .dark == rhs\n",
+            "const fn near(x: i64?) -> bool => x == 2.0\n",
+            "test nullables {\n",
+            "    let a: Grade? = Grade(label: \"a\", rank: 1)\n",
+            "    let b: Grade? = Grade(label: \"a\", rank: 1)\n",
+            "    assert !(a == b)\n",
+            "    assert a != b\n",
+            "    assert !((a, 1) == (b, 1))\n",
+            "    let c = Grade(label: \"a\", rank: 1)\n",
+            "    assert !(c == b)\n",
+            "    assert !(c != b)\n",
+            "    assert a != null\n",
+            "}\n",
+            "test results {\n",
+            "    let held: i64? = 2\n",
+            "    assert one() == held\n",
+            "}\n",
+            "test contextual {\n",
+            "    assert pair(\"yes\")\n",
+            "    assert !pair(null)\n",
+            "    assert tone(\"dark\")\n",
+            "}\n",
+            "test numbers {\n",
+            "    assert near(2)\n",
+            "    assert !near(3)\n",
+            "}\n",
+        ),
+    );
+    passes(
+        &file,
+        &[
+            "wholes::nullables",
+            "wholes::results",
+            "wholes::contextual",
+            "wholes::numbers",
+        ],
+    );
+}
+
+/// OPS-2: parts compared by their own equality where the target writes
+/// them part by part. TYPE-10: a fixed-size list part is given to a
+/// declared `eq_(list<Grade>, list<Grade>)` as a list. GEN-7, GEN-16: a
+/// generic function's part of type `T` is compared, in its instance, by
+/// the equality its requirement is answered with. ERR-2: two results
+/// are equal where both succeed with equal values, by the value's own
+/// equality, or both fail with equal errors. A type held at many places
+/// is compared by one helper (r6 1, 2, 10, 11).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_part_is_compared_by_its_equality_in_each_shape_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("part-equality-shapes");
+    let mut deep = String::from("struct S0 {\n    v: i64\n    w: i64\n}\n");
+    deep.push_str("impl const fn eq_(lhs: S0, rhs: S0) -> bool => lhs.v == rhs.v\n");
+    for level in 1..=18 {
+        let below = level - 1;
+        deep.push_str(&format!(
+            "struct S{level} {{\n    a: list<S{below}>\n    b: list<S{below}>\n}}\n"
+        ));
+    }
+    let file = write(
+        &root,
+        "shapes.hgl",
+        &format!(
+            "{}{deep}{}",
+            concat!(
+                "module shapes\n",
+                "struct Grade {\n",
+                "    label: str\n",
+                "    rank: i64\n",
+                "}\n",
+                "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n",
+                "struct Card {\n",
+                "    rank: i64\n",
+                "}\n",
+                "impl const fn eq_(lhs: list<Card>, rhs: list<Card>) -> bool => true\n",
+                "const fn both<T>(x: T, y: T) -> bool requires eq_(T, T) -> bool => (x, 1) == (y, 1)\n",
+                "const fn held<T>(x: T, y: T?) -> bool requires eq_(T, T) -> bool => x == y\n",
+                "const fn graded(rank: i64, label: str) -> result<Grade, str> => ok(Grade(label: label, rank: rank))\n",
+                "const fn failed(message: str) -> result<Grade, str> => err(message)\n",
+            ),
+            concat!(
+                "test fixed {\n",
+                "    let a: list<Card, 1> = [Card(rank: 1)]\n",
+                "    let b: list<Card, 1> = [Card(rank: 2)]\n",
+                "    assert (a, 1) == (b, 1)\n",
+                "}\n",
+                "test generic {\n",
+                "    let a = Grade(label: \"a\", rank: 1)\n",
+                "    let b = Grade(label: \"b\", rank: 1)\n",
+                "    assert both(a, b)\n",
+                "    assert held(a, b)\n",
+                "    assert !both(a, Grade(label: \"a\", rank: 2))\n",
+                "}\n",
+                "test results {\n",
+                "    assert (graded(1, \"a\"), 1) == (graded(1, \"b\"), 1)\n",
+                "    assert (graded(1, \"a\"), 1) != (graded(2, \"a\"), 1)\n",
+                "    assert (graded(1, \"a\"), 1) != (failed(\"x\"), 1)\n",
+                "    assert (failed(\"x\"), 1) == (failed(\"x\"), 1)\n",
+                "    assert (failed(\"x\"), 1) != (failed(\"y\"), 1)\n",
+                "}\n",
+                "test deep {\n",
+                "    let x = S18(a: [], b: [])\n",
+                "    assert (x, 1) == (S18(a: [], b: []), 1)\n",
+                "    assert [S0(v: 1, w: 2)] == [S0(v: 1, w: 3)]\n",
+                "}\n",
+            ),
+        ),
+    );
+    passes(
+        &file,
+        &[
+            "shapes::fixed",
+            "shapes::generic",
+            "shapes::results",
+            "shapes::deep",
+        ],
+    );
+}

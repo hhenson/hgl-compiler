@@ -22,6 +22,7 @@
 
 use hgl_diagnostics::{Category, Location};
 
+use crate::declared::names_parameter;
 use crate::hir::{self, Answer, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::Equality;
 use crate::types::{Argument, Detail, Type};
@@ -58,7 +59,10 @@ impl Typer<'_> {
     /// once for `ty` and the test candidates in view (TST-1).
     pub(in crate::values) fn note_equality(&mut self, ty: Type) {
         let program = self.env.program;
-        if !whole(&ty) {
+        // GEN-7, GEN-16: a type that names a generic parameter has the
+        // equality its declaration's requirements state; what answers
+        // it is known, and recorded, where its instance is read.
+        if !whole(&ty) || names_parameter(&ty) {
             return;
         }
         let Some(complement) = complement(program) else {
@@ -104,9 +108,9 @@ impl Typer<'_> {
     pub(in crate::values) fn check_parts(&mut self, compared: &Type, at: Location) {
         let program = self.env.program;
         let scope = self.env.test_candidates;
-        let mut open = Vec::new();
+        let mut seen = Vec::new();
         let mut unselected = Vec::new();
-        unselected_parts(program, compared, scope, &mut open, &mut unselected);
+        unselected_parts(program, compared, scope, &mut seen, &mut unselected);
         for part in unselected {
             self.results.diagnostics.emit(error(
                 Category::Operator,
@@ -122,9 +126,11 @@ impl Typer<'_> {
 
     /// Where `(module, declaration)` is core's structural `eq_<T>`, with
     /// a whole `T` in `generics`, check its parts ([`Typer::check_parts`]).
-    /// Where it is another of core's candidates, as `ne_<T>` (OPS-12),
-    /// check the structural `eq_<T>` that answers its `requirements`, at
-    /// any depth: that comparison is this one's (OPS-2, GEN-5).
+    /// Where it is another candidate, as core's `ne_<T>` (OPS-12) or a
+    /// program's `same<T>(a: T, b: T) requires eq_(T, T) -> bool`, check
+    /// the structural `eq_<T>` that answers its `requirements`, at any
+    /// depth: that comparison is made for this call, which is where its
+    /// types are known (OPS-2, GEN-5, GEN-16).
     pub(in crate::values) fn check_structural(
         &mut self,
         (module, declaration): (usize, usize),
@@ -139,13 +145,14 @@ impl Typer<'_> {
             {
                 self.check_parts(ty, at);
             }
-        } else if Some(module) == program.core() {
+        } else {
             self.check_answers(requirements, at);
         }
     }
 
-    /// [`Typer::check_structural`] of each candidate in `answers`.
-    fn check_answers(&mut self, answers: &[Answer], at: Location) {
+    /// [`Typer::check_structural`] of each candidate in `answers`, the
+    /// answers of a call's requirements, at the call `at`.
+    pub(in crate::values) fn check_answers(&mut self, answers: &[Answer], at: Location) {
         let program = self.env.program;
         for answer in answers {
             let Answer::Candidate {
@@ -164,7 +171,7 @@ impl Typer<'_> {
                 {
                     self.check_parts(ty, at);
                 }
-            } else if Some(*module) == program.core() {
+            } else {
                 self.check_answers(requirements, at);
             }
         }
@@ -172,26 +179,31 @@ impl Typer<'_> {
 }
 
 /// The parts of `compared`, at any depth, whose `==` selects no one
-/// candidate, each once. `open` holds the types being looked at.
+/// candidate, each once. `seen` holds the types already looked at: each
+/// is looked at once, however many places hold it, and a type that holds
+/// itself ends the walk.
 fn unselected_parts(
     program: &Program,
     compared: &Type,
     scope: Option<TestCandidateScope>,
-    open: &mut Vec<Type>,
+    seen: &mut Vec<Type>,
     found: &mut Vec<Type>,
 ) {
-    if open.contains(compared) {
+    if seen.contains(compared) {
         return;
     }
-    open.push(compared.clone());
+    seen.push(compared.clone());
     for part in parts(program, compared) {
+        if names_parameter(&part) {
+            // Judged where the instance is read (GEN-7, GEN-16).
+            continue;
+        }
         match part_equality(program, &part, scope) {
             PartEquality::Unselected if whole(&part) && !found.contains(&part) => found.push(part),
-            PartEquality::Structural => unselected_parts(program, &part, scope, open, found),
+            PartEquality::Structural => unselected_parts(program, &part, scope, seen, found),
             _ => {}
         }
     }
-    open.pop();
 }
 
 /// How `==` compares two values of the part's type `ty` (OPS-2), as
@@ -323,27 +335,28 @@ pub(crate) fn part_calls(
     scope: Option<TestCandidateScope>,
     at: Location,
 ) -> Vec<Expr> {
+    // `seen` holds the types already walked, each walked once.
     fn walk(
         program: &Program,
         ty: &Type,
         (scope, at): (Option<TestCandidateScope>, Location),
-        open: &mut Vec<Type>,
+        seen: &mut Vec<Type>,
         found: &mut Vec<Expr>,
     ) {
-        if open.contains(ty) {
+        if seen.contains(ty) {
             return;
         }
-        open.push(ty.clone());
+        seen.push(ty.clone());
         for part in parts(program, ty) {
             match part_equality(program, &part, scope) {
-                PartEquality::Declared(answer) => {
+                PartEquality::Declared(answer) if !seen.contains(&part) => {
+                    seen.push(part.clone());
                     found.extend(part_call(program, &answer, &part, scope, at));
                 }
-                PartEquality::Structural => walk(program, &part, (scope, at), open, found),
-                PartEquality::Plain | PartEquality::Unselected => {}
+                PartEquality::Structural => walk(program, &part, (scope, at), seen, found),
+                PartEquality::Declared(_) | PartEquality::Plain | PartEquality::Unselected => {}
             }
         }
-        open.pop();
     }
     let mut found = Vec::new();
     walk(program, ty, (scope, at), &mut Vec::new(), &mut found);
@@ -352,14 +365,15 @@ pub(crate) fn part_calls(
 
 /// The parts of a value of `ty` that core's structural `==` compares,
 /// each by its own type's `==` (OPS-2): a tuple's positions, a
-/// nullable's payload, a list's element, a dictionary's value and a
-/// concrete struct's fields. A set's members are its keys, and a value
+/// nullable's payload, a result's value and error (ERR-2), a list's
+/// element, a dictionary's value and a concrete struct's fields. A set's members are its keys, and a value
 /// typed as an abstract struct is compared by core's `compare_`
 /// (OPS-14): neither has parts here.
 pub(crate) fn parts(program: &Program, ty: &Type) -> Vec<Type> {
     match ty {
         Type::Tuple(positions) => positions.clone(),
         Type::Nullable(payload) => vec![(**payload).clone()],
+        Type::Result { value, error } => vec![(**value).clone(), (**error).clone()],
         Type::List { element, .. } => vec![(**element).clone()],
         Type::Dict { value, .. } => vec![(**value).clone()],
         Type::Named {
