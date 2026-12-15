@@ -236,6 +236,30 @@ fn a_mixed_nullable_pair_reads_its_operands_as_the_candidate_takes_them() {
     );
 }
 
+/// ERR-15, ERR-5: a pair the candidates take is classified without its
+/// result's payload being read, so a result whose failure the function
+/// cannot raise is taken whole by `eq_(result<i64, str>, str?)` with no
+/// `result.propagation_type`. Beside an `i64?` the payload is read, as
+/// `==` of the two compares it, and that read is reported (r22 round 4).
+#[test]
+fn a_result_taken_whole_reads_no_payload() {
+    let checked = module(concat!(
+        "impl const fn eq_(lhs: result<i64, str>, rhs: str?) -> bool => rhs == \"ok\"\n",
+        "const fn whole(lhs: result<i64, str>, rhs: str?) -> bool => lhs == rhs\n",
+        "const fn payload(lhs: result<i64, str>, rhs: i64?) -> bool => lhs == rhs\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:63 type/result.propagation_type ERR-5"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        common::selected(&checked, "whole"),
+        ["eq_(result<i64, str>, str?)"]
+    );
+}
+
 /// OPS-2, OPS-12, GEN-5: `!=` selects core's `ne_<T>`, whose `eq_(T, T)`
 /// is answered by the structural `==`: a part whose `==` selects no one
 /// candidate is reported at the `!=` as at an `==` (r22 round 2).

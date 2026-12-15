@@ -848,20 +848,23 @@ impl<'a> Typer<'a> {
             // nullable, ... expects the `T?`", and where T is nullable
             // the T; beside any other operand that is no result, the T.
             let (left_type, right_type) = (left.ty.clone(), right.ty.clone());
-            let left = self.operand_form(left, &right_type, is_null(&right_node));
-            let right = self.operand_form(right, &left_type, is_null(&left_node));
             // OPS-2: judged with the operands as they are read, a
-            // result's payload included (ERR-15). A pair that is no
-            // values of one type is for the candidates to take, as any
-            // call's is (OPS-1, GEN-5): with its operands as they were
-            // given, so that a result is taken whole where a candidate
-            // takes one (ERR-15) and a written operand is read as the
+            // result's payload included (ERR-15), before that payload is
+            // read. A pair that is no values of one type is for the
+            // candidates to take, as any call's is (OPS-1, GEN-5): with
+            // its operands as they were given, so that a result is taken
+            // whole where a candidate takes one (ERR-15), with no read of
+            // its payload, and a written operand is read as the
             // candidate's parameter (EXPR-8).
             if equality
                 && !faulty
                 && !is_null(&left_node)
                 && !is_null(&right_node)
-                && !self.nullable_pairing(&symbol, (&left_node, &left.ty), (&right_node, &right.ty))
+                && !self.nullable_pairing(
+                    &symbol,
+                    (&left_node, &operand_type(&left_type, &right_type)),
+                    (&right_node, &operand_type(&right_type, &left_type)),
+                )
             {
                 let [left, right] = given;
                 let mut given = vec![left];
@@ -879,6 +882,8 @@ impl<'a> Typer<'a> {
                 };
                 return self.call_symbol(symbol, identity, given);
             }
+            let left = self.operand_form(left, &right_type, is_null(&right_node));
+            let right = self.operand_form(right, &left_type, is_null(&left_node));
             if !configured {
                 let kind = ExprKind::Binary {
                     operator,
@@ -1694,6 +1699,17 @@ fn beside(node: &SourceUse, other: &Type) -> Type {
 }
 
 /// True when an expression is the literal `null`, in parentheses or not.
+/// The type an operand of `ty` beside one of `other` has once it is in
+/// the form [`Typer::operand_form`] gives it, beside no `null`, with
+/// nothing read: a result's T beside an operand that is no result
+/// (ERR-15), else `ty`.
+fn operand_type(ty: &Type, other: &Type) -> Type {
+    if !matches!(ty, Type::Result { .. }) || matches!(other, Type::Result { .. }) || open(other) {
+        return ty.clone();
+    }
+    super::forms::received_type(ty, |_| false).clone()
+}
+
 pub(super) fn is_null(node: &SourceUse) -> bool {
     takes_its_type(node) && !is_implied_member(node)
 }
