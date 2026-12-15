@@ -193,8 +193,8 @@ analyser: partial
 - Selects Core's unsigned-octet ordering candidates when both operands are `bytes`.
 - An operand that is a generic parameter is compared as its declaration's requirements state (GEN-7)
 - Two zoned datetimes, in a value function, a hook and a graph: `==` and `!=` select core's candidates for them. The ordinary `utc` parameter can be a lifted input (EXPR-14). A zoned type has no ordering.
-- `==` or `!=` with a nullable operand is recorded as written. A `T?` beside a value of an unrelated type, a tuple of another length or a nullable of another payload is `operator.no_candidate` (#1749). Numbers pair with numbers, and tuples whose positions pair are left to the target.
-- Where core's structural `eq_<T>` is answered, and where a `T?` is compared with a `T`, records what `==` selects for each part's type, a tuple's positions, a nullable's payload, a list's element, a dictionary's value and a concrete struct's fields, at every depth (`Program::equality`, #1748).
+- `==` or `!=` with a nullable operand is recorded as written, with its test candidates (TST-1). Judged with a result operand's payload read (ERR-15), a `T?` beside a value of an unrelated type, a tuple of another length or type, or a nullable of another payload is `operator.no_candidate` (#1749), unless a program's `eq_`, `ne_` or `compare_` candidate takes the pair. Numbers pair with numbers; a tuple written out is judged by its positions.
+- Where core's structural `eq_<T>` is answered, and where a `T?` is compared with a `T`, records what `==` selects for each part's type, a tuple's positions, a nullable's payload, a list's element, a dictionary's value and a concrete struct's fields, at every depth, per test-candidate view (`Program::equality`, #1748). A part whose `==` selects no one candidate is `operator.no_candidate` at the comparison. Monomorphisation makes the instance of each part's declared candidate in the comparison's view.
 - Left: other types in temporal bodies
 
 transpiler: partial
@@ -204,7 +204,8 @@ transpiler: partial
 - Compares `bytes` lexicographically as unsigned octets (TYPE-1).
 - A tuple, list, dictionary, struct or nullable whose part has a program's `eq_`, or core's
   default `==` over a program's `compare_`, compares that part by it at every depth, `==`
-  and `!=` alike (#1748).
+  and `!=` alike, calling the instance its test candidates make (#1748). Example:
+  `examples/generic-stats` (`Quote`).
 - Left: a generic part candidate, one with options, and a type that holds itself, each
   declined with a reason.
 

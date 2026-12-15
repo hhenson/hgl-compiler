@@ -116,6 +116,23 @@ pub struct Program {
     pub(crate) equalities: std::cell::RefCell<Vec<Equality>>,
 }
 
+/// How `==` compares two values of a part's type (OPS-2), as
+/// [`Program::part_equality`] tells it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PartEquality {
+    /// By a candidate of core's whose own requirements core answers too:
+    /// what the target writes for `==` of the type is OPS-2's.
+    Plain,
+    /// By core's structural `==` again: part by part.
+    Structural,
+    /// By a candidate a program declares, or by core's default `==` over
+    /// a `compare_` a program declares (OPS-12): this answer.
+    Declared(Answer),
+    /// By no one candidate: none takes the type, two tie (GEN-5), or no
+    /// selection was recorded for it.
+    Unselected,
+}
+
 /// What `==` selects for two values of one type, with the test candidates
 /// in view (OPS-2, OPS-12, TST-1): see [`Program::equality`].
 #[derive(Clone, Debug, PartialEq)]
@@ -151,22 +168,61 @@ impl Program {
     /// OPS-2: what `==` selects for two values of `ty`, where `ty` is the
     /// type of a part ([`Program::equality_parts`]) of a value that core's
     /// structural `eq_<T>` ([`Program::structural_equality`]) compares,
-    /// with the candidates of `test_candidates` in view (TST-1). It is
-    /// the candidate a requirement `eq_(T, T) -> bool` is answered with
-    /// (GEN-16). `None` where the program compares no value with such a
-    /// part; a record for another view is taken where none is for this
-    /// one.
+    /// or the payload of a `T?` compared with a `T`, with the candidates
+    /// of `test_candidates` in view (TST-1). It is the candidate a
+    /// requirement `eq_(T, T) -> bool` is answered with (GEN-16):
+    /// [`Answer::Unread`] where none is one. `None` where nothing was
+    /// recorded for that type and view.
     pub fn equality(
         &self,
         ty: &Type,
         test_candidates: Option<crate::TestCandidateScope>,
     ) -> Option<Answer> {
-        let recorded = self.equalities.borrow();
-        let of_type = || recorded.iter().filter(|equality| equality.ty == *ty);
-        of_type()
-            .find(|equality| equality.test_candidates == test_candidates)
-            .or_else(|| of_type().next())
+        self.equalities
+            .borrow()
+            .iter()
+            .find(|equality| equality.ty == *ty && equality.test_candidates == test_candidates)
             .map(|equality| equality.answer.clone())
+    }
+
+    /// How `==` compares two values of the part's type `ty`, with the
+    /// candidates of `test_candidates` in view (OPS-2, TST-1): see
+    /// [`PartEquality`].
+    pub fn part_equality(
+        &self,
+        ty: &Type,
+        test_candidates: Option<crate::TestCandidateScope>,
+    ) -> PartEquality {
+        crate::values::part_equalities::part_equality(self, ty, test_candidates)
+    }
+
+    /// The call of a part's equality `answer` ([`PartEquality::Declared`])
+    /// for two values of `ty`, at `at`, as the analyser would have written
+    /// it with the candidates of `test_candidates` in view (TST-1): of the
+    /// candidate the program declares, or, for core's default `==`, of the
+    /// `compare_` it reads (OPS-12). Its arguments are unread values of
+    /// `ty`. A stage after the analyser finds the call's instance by it.
+    pub fn part_call(
+        &self,
+        answer: &Answer,
+        ty: &Type,
+        test_candidates: Option<crate::TestCandidateScope>,
+        at: Location,
+    ) -> Option<crate::hir::Expr> {
+        crate::values::part_equalities::part_call(self, answer, ty, test_candidates, at)
+    }
+
+    /// The calls ([`Program::part_call`]) of each equality a program
+    /// declares that `==` of two values of `ty` reaches through its
+    /// parts at any depth, with the candidates of `test_candidates` in
+    /// view (OPS-2).
+    pub fn part_calls(
+        &self,
+        ty: &Type,
+        test_candidates: Option<crate::TestCandidateScope>,
+        at: Location,
+    ) -> Vec<crate::hir::Expr> {
+        crate::values::part_equalities::part_calls(self, ty, test_candidates, at)
     }
 
     /// OPS-2: the types of the parts of a value of `ty` that core's

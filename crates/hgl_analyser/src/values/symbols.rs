@@ -7,7 +7,7 @@ use super::SourceUse;
 use crate::body::{
     Term,
     origin::TokenRole,
-    terms::{CoreName, Head, Operand},
+    terms::{Aggregate, CoreName, Head, Operand},
 };
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
@@ -841,20 +841,28 @@ impl<'a> Typer<'a> {
         let Some(identity) = identity.filter(|_| !blocked) else {
             let (left_node, right_node) = (left.source().clone(), right.source().clone());
             let (left, right) = self.operands_as_written(left, right);
-            if equality && !faulty && !is_null(&left_node) && !is_null(&right_node) {
-                self.nullable_pairing(&symbol, &left.ty, &right.ty);
-            }
             // ERR-15: a result "compared with `null`, where T is not
             // nullable, ... expects the `T?`", and where T is nullable
             // the T; beside any other operand that is no result, the T.
             let (left_type, right_type) = (left.ty.clone(), right.ty.clone());
             let left = self.operand_form(left, &right_type, is_null(&right_node));
             let right = self.operand_form(right, &left_type, is_null(&left_node));
+            // OPS-2: judged with the operands as they are read, a
+            // result's payload included (ERR-15).
+            if equality && !faulty && !is_null(&left_node) && !is_null(&right_node) {
+                self.nullable_pairing(
+                    &symbol,
+                    identity,
+                    (&left_node, &left.ty),
+                    (&right_node, &right.ty),
+                );
+            }
             if !configured {
                 let kind = ExprKind::Binary {
                     operator,
                     left: Box::new(left),
                     right: Box::new(right),
+                    test_candidates: self.env.test_candidates,
                 };
                 return (kind, symbol.unjudged);
             }
@@ -986,29 +994,47 @@ impl<'a> Typer<'a> {
     /// OPS-2: "`==` and `!=` compare two values of one type ... Every
     /// other pairing is a source rejection" (OPS-1). A `T?` beside a
     /// value that is no `T`, no `T?` and no value of either (TYPE-14) is
-    /// that rejection, `operator.no_candidate`. Two tuples pair where
-    /// they are of one length and each position pairs, so that a tuple
-    /// written out beside a `tuple<...>?` is judged by its positions.
-    /// Recorded as it is written, the comparison is judged here; an
-    /// operand of no whole type, or a result (ERR-15), is left alone.
-    /// Where it pairs, what `==` selects for a nullable operand's
-    /// payload is recorded for the target ([`Typer::note_equality`]).
-    fn nullable_pairing(&mut self, symbol: &Symbol, left: &Type, right: &Type) {
+    /// that rejection, `operator.no_candidate`, unless a candidate of
+    /// `eq_`, `ne_` or `compare_` that a program declares takes the two
+    /// (GEN-5). A tuple written out beside a `tuple<...>?` is judged by
+    /// its positions, as its entries take the payload's (EXPR-8); a
+    /// tuple of a type of its own is not fitted to another. The
+    /// operands are judged as they are read, a result's payload included
+    /// (ERR-15); one of no whole type, or a result beside a result, is
+    /// left alone. Where it pairs, what `==` selects for a nullable
+    /// operand's payload is recorded for the target
+    /// ([`Typer::note_equality`]).
+    fn nullable_pairing(
+        &mut self,
+        symbol: &Symbol,
+        identity: Option<OperatorRef>,
+        (left_node, left): (&SourceUse, &Type),
+        (right_node, right): (&SourceUse, &Type),
+    ) {
         let nullable = |ty: &Type| matches!(ty, Type::Nullable(_));
         let judged = |ty: &Type| whole(ty) && !matches!(ty, Type::Result { .. });
-        if !(nullable(left) || nullable(right))
-            || !judged(left)
-            || !judged(right)
-            || self.equal_pair(left, right)
-        {
+        if !(nullable(left) || nullable(right)) || !judged(left) || !judged(right) {
+            return;
+        }
+        let written =
+            |node: &SourceUse| node.view().ungrouped().aggregate() == Some(Aggregate::Product);
+        let literal = written(left_node) || written(right_node);
+        if self.equal_pair(left, right, literal) {
             // OPS-2: a `T?` beside a `T` or a `T?` is equal where both
             // are null or both hold equal values, the payloads compared
             // by what `==` selects for their type.
             for ty in [left, right] {
                 if let Type::Nullable(payload) = ty {
                     self.note_equality((**payload).clone());
+                    self.check_parts(ty, symbol.at);
+                }
+                if left == right {
+                    break;
                 }
             }
+            return;
+        }
+        if self.declares_pairing(identity, left, right) {
             return;
         }
         self.results.diagnostics.emit(error(
@@ -1023,9 +1049,10 @@ impl<'a> Typer<'a> {
     /// True where a value of `left` and one of `right` are values of one
     /// type for `==` (OPS-2, TYPE-14): either is a value of the other;
     /// both are numbers, which compare as the numeric contract says, an
-    /// `i64` with an `f64` included (OPS-2); or both are tuples, or
-    /// nullables of tuples, of one length whose positions pair.
-    fn equal_pair(&self, left: &Type, right: &Type) -> bool {
+    /// `i64` with an `f64` included (OPS-2); or, where one is a tuple
+    /// written out (`literal`), both are tuples, or nullables of tuples,
+    /// of one length whose positions pair.
+    fn equal_pair(&self, left: &Type, right: &Type, literal: bool) -> bool {
         if self.admits(left, right) || self.admits(right, left) {
             return true;
         }
@@ -1034,12 +1061,12 @@ impl<'a> Typer<'a> {
             other => other.clone(),
         };
         match (payload(left), payload(right)) {
-            (Type::Tuple(left), Type::Tuple(right)) => {
+            (Type::Tuple(left), Type::Tuple(right)) if literal => {
                 left.len() == right.len()
                     && left
                         .iter()
                         .zip(&right)
-                        .all(|(left, right)| self.equal_pair(left, right))
+                        .all(|(left, right)| self.equal_pair(left, right, literal))
             }
             (Type::Scalar(left), Type::Scalar(right)) => {
                 let number = |scalar| matches!(scalar, Scalar::I64 | Scalar::F64);
@@ -1047,6 +1074,40 @@ impl<'a> Typer<'a> {
             }
             _ => false,
         }
+    }
+
+    /// True where a value candidate that a program declares, of the
+    /// symbol's operator `identity`, of `eq_` or of `compare_`, whose
+    /// `==` OPS-12 derives, takes a value of `left` and one of `right`
+    /// (GEN-5). Core's candidates are the structural ones OPS-2 judges.
+    fn declares_pairing(
+        &mut self,
+        identity: Option<OperatorRef>,
+        left: &Type,
+        right: &Type,
+    ) -> bool {
+        let program = self.env.program;
+        let operators: Vec<OperatorRef> = identity
+            .into_iter()
+            .chain(self.selection.identity(program, "eq_"))
+            .chain(self.selection.identity(program, "compare_"))
+            .collect();
+        let core = program.core();
+        operators.into_iter().any(|operator| {
+            self.value_candidates(operator)
+                .into_iter()
+                .any(|(module, _, signature)| {
+                    let positional: Vec<&Type> = signature
+                        .parameters
+                        .iter()
+                        .filter(|parameter| !parameter.has_default && !parameter.configuration)
+                        .map(|parameter| &parameter.ty)
+                        .collect();
+                    Some(module) != core
+                        && matches!(positional.as_slice(), [lhs, rhs]
+                            if self.admits(lhs, left) && self.admits(rhs, right))
+                })
+        })
     }
 
     /// An operand `value` of `==` or another symbol recorded as it is
@@ -1578,6 +1639,7 @@ fn scalar_link(operator: BinaryOperator, left: Expr, right: Expr) -> Expr {
             operator,
             left: Box::new(left),
             right: Box::new(right),
+            test_candidates: None,
         },
         ty: BOOL,
         at,

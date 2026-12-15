@@ -110,3 +110,77 @@ fn a_part_is_compared_by_its_declared_equality_on_the_sdk() {
          executable cases: 3 passed, 0 failed, 0 not run\n"
     );
 }
+
+/// TST-1: a test's candidates are in view in its module's test runs. A
+/// production function's `Grade?` beside a `Grade`, and its tuple of
+/// `Grade`s, compare by the `eq_` a test declares when that test calls
+/// it; and a production `eq_` that calls an operator a test answers is
+/// called in the test's instance of it, inside a tuple as directly (r22
+/// review probes).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_part_is_compared_with_the_test_candidates_in_view_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("part-equality-scope");
+    let scoped = write(
+        &root,
+        "scoped.hgl",
+        concat!(
+            "module scoped\n",
+            "struct Grade {\n",
+            "    label: str\n",
+            "    rank: i64\n",
+            "}\n",
+            "const fn same(lhs: Grade, rhs: Grade?) -> bool => lhs == rhs\n",
+            "const fn pair(lhs: Grade, rhs: Grade) -> bool => (lhs, 1) == (rhs, 1)\n",
+            "test ranks {\n",
+            "    impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n",
+            "    assert same(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1))\n",
+            "    assert pair(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1))\n",
+            "}\n",
+        ),
+    );
+    let instanced = write(
+        &root,
+        "instanced.hgl",
+        concat!(
+            "module instanced\n",
+            "struct Grade {\n",
+            "    label: str\n",
+            "    rank: i64\n",
+            "}\n",
+            "operator rank_key<T>(value: T) -> i64\n",
+            "impl const fn rank_key<T>(value: T) -> i64 => 0\n",
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => rank_key(lhs) == rank_key(rhs)\n",
+            "test keyed {\n",
+            "    impl const fn rank_key(value: Grade) -> i64 => value.rank\n",
+            "    let a = Grade(label: \"a\", rank: 1)\n",
+            "    let b = Grade(label: \"a\", rank: 2)\n",
+            "    assert a != b\n",
+            "    assert (a, 1) != (b, 1)\n",
+            "}\n",
+        ),
+    );
+    for (file, expected) in [
+        (&scoped, "passed   executable  scoped::ranks\n"),
+        (&instanced, "passed   executable  instanced::keyed\n"),
+    ] {
+        let output = hgl_in(&["test", file, "--target", "hgraph"], &[], &[]);
+        let stdout = text(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{stdout}{}",
+            text(&output.stderr)
+        );
+        assert_eq!(
+            stdout,
+            format!(
+                "{expected}rejection cases: 0 passed, 0 failed\n\
+                 executable cases: 1 passed, 0 failed, 0 not run\n"
+            )
+        );
+    }
+}

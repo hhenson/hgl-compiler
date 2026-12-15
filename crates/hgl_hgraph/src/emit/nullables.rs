@@ -184,6 +184,7 @@ fn null_test(value: &Expr) -> Option<(&Expr, bool)> {
         operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
         left,
         right,
+        ..
     } = &value.kind
     else {
         return None;
@@ -248,6 +249,7 @@ impl Family for Nullables {
             operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
             left,
             right,
+            ..
         } = &value.kind
         else {
             return None;

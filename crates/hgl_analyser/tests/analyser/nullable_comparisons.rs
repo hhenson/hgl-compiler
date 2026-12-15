@@ -122,3 +122,58 @@ fn the_equality_of_each_compared_part_is_recorded() {
         [inner, Type::Scalar(Scalar::Str)]
     );
 }
+
+/// OPS-2, ERR-15: a nullable beside a result is judged with the result's
+/// payload, as the comparison reads it. OPS-1, GEN-5: the rejection is
+/// for a pair no candidate takes, and a candidate a program declares for
+/// a `Grade` and a `str?` takes that pair. OPS-2, TYPE-14, EXPR-8: a
+/// tuple of a type of its own is not fitted to another; a tuple written
+/// out is judged by its positions (r22 review probes).
+#[test]
+fn a_nullable_pairing_reads_results_declared_candidates_and_written_tuples() {
+    let checked = module(concat!(
+        "struct Grade {\n",
+        "    label: str\n",
+        "}\n",
+        "impl const fn eq_(lhs: Grade, rhs: str?) -> bool => lhs.label == rhs\n",
+        "const fn read(rhs: result<str, error>, lhs: i64?) -> bool => lhs == rhs\n",
+        "const fn declared(lhs: Grade, rhs: str?) -> bool => lhs == rhs\n",
+        "const fn typed(b: tuple<f64, str>, a: tuple<i64, str>?) -> bool => a == b\n",
+        "const fn written(a: tuple<f64, str>?) -> bool => a == (1, \"x\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:66 operator/operator.no_candidate OPS-2",
+            "m.hgl:8:70 operator/operator.no_candidate OPS-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-2, GEN-5: a part whose `==` selects no one candidate leaves the
+/// structural `==` with no equality for it. The two crossed candidates
+/// tie on two `Grade`s, so `==` of two `tuple<Grade, i64>` is rejected
+/// where it is written, not compared by the C++ fields (r22 review probe).
+#[test]
+fn a_part_whose_equality_is_ambiguous_is_rejected() {
+    let checked = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+        "const fn both(a: tuple<Grade, i64>, b: tuple<Grade, i64>) -> bool => a == b\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:7:72 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}

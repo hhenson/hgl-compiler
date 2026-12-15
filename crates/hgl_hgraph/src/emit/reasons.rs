@@ -71,6 +71,7 @@ catalogue! {
     VALUE_CALL = "this call", None, None;
     VALUE_CALL_INSTANCE = "a call of an instance that is not written", Some("GEN-2"), None;
     PART_EQUALITY = "a part compared by `{}`, which is generic or takes options", Some("OPS-2"), None;
+    UNSELECTED_PART_EQUALITY = "a part of `{}`, whose `==` selects no one candidate", Some("OPS-2"), None;
     RECURSIVE_EQUALITY = "`==` of `{}`, which holds itself, by a part's own `==`", Some("OPS-2"), None;
     NATIVE_FUNCTION = "the native function `{}`", Some("NATIVE-7"), Some(519);
     ASSIGNING_CALL_EXPRESSION = "a call that assigns a place, inside an expression", Some("FN-15"), None;

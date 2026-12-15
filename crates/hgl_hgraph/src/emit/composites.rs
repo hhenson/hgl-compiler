@@ -259,7 +259,7 @@ impl Emitter<'_> {
     pub(super) fn nullable_equality(
         &mut self,
         scope: &mut Scope,
-        equal: bool,
+        (equal, test_candidates): (bool, Option<hgl_analyser::TestCandidateScope>),
         left: &Expr,
         right: &Expr,
     ) -> Option<String> {
@@ -274,12 +274,15 @@ impl Emitter<'_> {
             (Type::Nullable(payload), _) | (_, Type::Nullable(payload)) => (**payload).clone(),
             _ => return None,
         };
-        let by_parts =
-            match self.nullable_structural_equality((&left.ty, &right.ty), &payload, left.at) {
-                Written::Same => None,
-                Written::Lambda(lambda) => Some(lambda),
-                Written::Refused => return Some("0".to_string()),
-            };
+        let by_parts = match self.nullable_structural_equality(
+            (&left.ty, &right.ty),
+            &payload,
+            (test_candidates, left.at),
+        ) {
+            Written::Same => None,
+            Written::Lambda(lambda) => Some(lambda),
+            Written::Refused => return Some("0".to_string()),
+        };
         let negation = if equal { "" } else { "!" };
         // Either side running statements may change what the other reads,
         // a field of an abstract struct read by reference among it: both
