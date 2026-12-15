@@ -118,6 +118,8 @@ mod graph_instance;
 pub(crate) use graph_instance::{GraphDestinations, GraphReturnCheck};
 // What a call's generic parameters stand for (GEN-2, GEN-8, GEN-12).
 mod inference;
+// One pack a call's function arguments and its tuple both name (GEN-17, GEN-10).
+mod shared_packs;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
 mod instantiations;
 pub(crate) use instantiations::materialize as materialize_instantiations;

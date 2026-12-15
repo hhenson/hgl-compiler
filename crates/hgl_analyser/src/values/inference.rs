@@ -15,6 +15,7 @@ use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
 use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
+use super::shared_packs::SharedPack;
 use super::{Fact, Typer, Written};
 use crate::constant::Fault;
 pub(super) use crate::declared::mentions;
@@ -1691,83 +1692,27 @@ impl<'a> Typer<'a> {
             .map(|(pattern, actual)| (pattern, actual))
             .collect::<Vec<_>>();
         settle_tuple_inputs(&tuple_inputs, generics, &mut found);
-        for mut pack in tuple_pack_bindings(generics, &mut found, &self.env.signature.generics) {
-            // GEN-2, GEN-17 and GEN-10: the first parameter in declared
-            // order to bind a pack binds it whole. A function given
-            // before the tuple keeps the pack it reflected, forwarded or
-            // not, and the tuple is held to it where it is fitted. A
-            // tuple before the function keeps its own capture, and the
-            // function is held to that (FN-17).
-            let at = generics[pack.parameter].at;
-            let callback = slots_naming(patterns, at);
-            let tuple = tuple_slots
+        let captures = tuple_pack_bindings(generics, &mut found, &self.env.signature.generics);
+        let shared = SharedPack {
+            generics,
+            patterns,
+            tuples: tuple_slots
                 .iter()
-                .zip(&tuple_evidence)
-                .filter(|(_, (pattern, _))| mentions(pattern, &[at]))
-                .map(|(slot, _)| *slot)
-                .min();
-            // ERR-9: a callback that did not read as a function has no
-            // reflection to bind or compare; its own error stands alone.
-            let reflected = callback.and_then(|callback| {
-                let position = assigned
-                    .iter()
-                    .position(|entry| entry.slot == Some(callback))?;
-                let read = values[position].as_ref()?;
-                matches!(read.ty, Type::Function(_)).then(|| {
-                    type_packs.iter().find(|bound| {
-                        bound.parameter == pack.parameter
-                            && bound.forwarded_from.is_none()
-                            && bound.types.iter().all(whole)
-                    })
-                })?
-            });
-            // True once the reflection has held the pack to its declared
-            // bound, so the call does not report that bound a second time.
-            let mut bound_reported = false;
-            if let Some(bound) = reflected {
-                // A function first keeps its reflected pack.
-                if callback.is_some_and(|callback| tuple.is_none_or(|tuple| callback < tuple)) {
-                    continue;
-                }
-                // A tuple first whose types the function matches: the tuple
-                // checked out, and the function's names are kept (GEN-17).
-                // The count of the value pack that follows is still held to
-                // it below (FN-8).
-                if pack.forwarded_from.is_none() && pack.types == bound.types {
-                    pack = bound.clone();
-                    bound_reported = true;
-                }
-            }
-            // The tuple bound the pack first: the function given is held
-            // to the types the tuple wrote, and is not read again to fit
-            // them, so `2` stays an `i64` (GEN-2, FN-17).
-            if let Some(bound) = reflected
-                && let Some(callback) = callback
-                && pack.forwarded_from.is_none()
-                && pack.types.iter().all(whole)
-                && bound.types != pack.types
-                && let Some(entry) = assigned.iter().find(|entry| entry.slot == Some(callback))
-            {
-                let types = |types: &[Type]| {
-                    types
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    entry.value.at(),
-                    format!(
-                        "this function takes `{}`, and the tuple given for `{}` is `{}`",
-                        types(&bound.types),
-                        generics[pack.parameter].name,
-                        types(&pack.types)
-                    ),
-                    "GEN-17",
-                ));
-            }
+                .copied()
+                .zip(tuple_evidence.iter().map(|(pattern, _)| pattern))
+                .collect(),
+            assigned: &assigned,
+            values: &values,
+            reflections: &type_packs,
+        };
+        let shared_packs: Vec<_> = captures
+            .into_iter()
+            .map(|pack| self.settle_shared_pack(&shared, pack))
+            .collect();
+        drop(shared);
+        for (pack, bound_reported) in shared_packs {
+            // GEN-2, GEN-17 and GEN-10: the first source of the pack in
+            // declared order binds it whole, and the others are held to it.
             if !bound_reported {
                 self.check_tuple_pack(
                     Location::new(self.env.file, name.span),
@@ -1780,16 +1725,19 @@ impl<'a> Typer<'a> {
             {
                 for (slot, input) in slots.iter().enumerate() {
                     if input.type_pack == Some(pack.parameter) {
-                        let count = assigned
+                        // FN-8, GEN-10: the count is held where the call
+                        // closes, or at the first argument in excess.
+                        let given: Vec<Location> = assigned
                             .iter()
                             .filter(|entry| entry.slot == Some(slot))
-                            .count() as u64;
+                            .map(|entry| entry.value.at())
+                            .collect();
                         let length = pack.types.len() as u64;
-                        self.check_pack_count_at(
-                            Location::new(self.env.file, name.span),
+                        self.check_pack_count(
+                            list,
                             &generics[pack.parameter].name,
                             (length, Some(length)),
-                            count,
+                            &given,
                         );
                     }
                 }
@@ -2106,15 +2054,6 @@ impl<'a> Typer<'a> {
     }
 }
 
-/// The first parameter, in declared order, whose function type reflects
-/// the pack declared at `at` (GEN-17).
-fn slots_naming(patterns: &[&Type], at: Location) -> Option<usize> {
-    patterns.iter().position(|pattern| {
-        matches!(pattern, Type::Function(function)
-            if function.named_pack.as_ref().is_some_and(|pack| pack.at == at))
-    })
-}
-
 /// Whether an argument has no complete type without its expected place.
 fn needs_argument_place(node: &SourceUse) -> bool {
     let node = node.ungrouped();
@@ -2422,7 +2361,7 @@ pub(super) fn settle_tuple_inputs(
 }
 
 /// The length range of a tuple capture, including repeated forwarded packs.
-fn tuple_pack_cardinality(
+pub(super) fn tuple_pack_cardinality(
     pack: &hir::TypePackArgument,
     enclosing: &[GenericParameter],
     program: &Program,
