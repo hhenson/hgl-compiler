@@ -1027,3 +1027,86 @@ fn a_callback_its_pack_count_rejects_reports_that_alone() {
         checked.report
     );
 }
+
+/// GEN-10, FN-8, FN-17, OPS-2: a callback read against a public
+/// reflected template is part checked once the reflected pack holds: a
+/// bound of `{3}` or `{1}` on two inputs reports `pack.cardinality` alone
+/// for `same`, `eq_` and `ne_`; an explicit `same<tuple<Grade, i64>>`
+/// given one or three inputs reports `argument.missing` or
+/// `argument.unexpected` alone, with or without the candidate's
+/// `requires each`; given two, its crossed `Grade` once (#1773, Astra).
+#[test]
+fn a_public_reflected_callback_reports_its_pack_before_its_parts() {
+    let operator = |bound: &str, requires: &str| {
+        format!(
+            "operator reflect<...Ps, ...As>(f: const fn(...{{Ps}}{bound}) -> bool, args: ...{{As for f}}) -> bool\n\
+             impl const fn reflect<...Ps, ...As>(f: const fn(...{{Ps}}{bound}) -> bool, args: ...{{As for f}}) -> bool{requires} => true\n"
+        )
+    };
+    let calls = concat!(
+        "const fn by_same(x: tuple<Grade, i64>) -> bool => reflect(same, x, x)\n",
+        "const fn by_eq(x: tuple<Grade, i64>) -> bool => reflect(eq_, x, x)\n",
+        "const fn by_ne(x: tuple<Grade, i64>) -> bool => reflect(ne_, x, x)\n",
+    );
+    for (bound, places) in [
+        ("{3}", ["m.hgl:10:69", "m.hgl:11:66", "m.hgl:12:66"]),
+        ("{1}", ["m.hgl:10:69", "m.hgl:11:66", "m.hgl:12:66"]),
+    ] {
+        let checked = module(&format!(
+            "{}{}{calls}",
+            callback_grade(true),
+            operator(bound, "")
+        ));
+        let mut expected = vec![
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6".to_string(),
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6".to_string(),
+        ];
+        expected.extend(
+            places
+                .iter()
+                .map(|place| format!("{place} type/pack.cardinality GEN-10")),
+        );
+        assert_eq!(checked.summary(), expected, "{bound}\n{}", checked.report);
+    }
+    let explicit = concat!(
+        "const fn one(x: tuple<Grade, i64>) -> bool => reflect(same<tuple<Grade, i64>>, x)\n",
+        "const fn three(x: tuple<Grade, i64>) -> bool => reflect(same<tuple<Grade, i64>>, x, x, x)\n",
+        "const fn two(x: tuple<Grade, i64>) -> bool => reflect(same<tuple<Grade, i64>>, x, x)\n",
+    );
+    let checked = module(&format!(
+        "{}{}{explicit}",
+        callback_grade(true),
+        operator("", "")
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:10:47 type/argument.missing FN-8",
+            "m.hgl:11:88 type/argument.unexpected FN-8",
+            "m.hgl:12:55 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+    let required = module(&format!(
+        "{}{}{}",
+        callback_grade(true),
+        operator(
+            "",
+            "\n    requires each k in arg_keys(As) { As[k] in {Ps[k]} }"
+        ),
+        "const fn one(x: tuple<Grade, i64>) -> bool => reflect(same<tuple<Grade, i64>>, x)\n",
+    ));
+    assert_eq!(
+        required.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:11:47 type/argument.missing FN-8",
+        ],
+        "{}",
+        required.report
+    );
+}

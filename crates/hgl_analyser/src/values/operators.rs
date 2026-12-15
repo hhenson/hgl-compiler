@@ -806,6 +806,9 @@ impl<'a> Typer<'a> {
                 Err(()) => return (self.unselected(given, Form::Named), Type::Unknown),
             }
         }
+        // OPS-2: the reflected pack holds; the callbacks read against a
+        // reflected public template are part checked now.
+        self.check_reflected_public_callbacks(public, &given);
         // A function no matched parameter has read says nothing of the
         // candidates: the call is not judged (ERR-9).
         if given.iter().any(|given| self.forwarded_function(given)) {
@@ -1051,6 +1054,27 @@ impl<'a> Typer<'a> {
     /// Check the operator's public reflected keys and conditions
     /// (GEN-4, GEN-17), and bind an unresolved generic its `requires`
     /// states from the reflected packs (GEN-10).
+    /// OPS-2, GEN-10, FN-17: the part check of each callback given to a
+    /// public parameter whose function type reflects a pack, read with
+    /// its check deferred ([`Typer::read_operator_arguments`]) so that
+    /// the pack's count and inputs are reported first; it runs once the
+    /// reflected call holds. A callback read again under a candidate's
+    /// template (`by_function`) is checked where it is read again.
+    fn check_reflected_public_callbacks(&mut self, public: &Signature, given: &[Given]) {
+        for argument in given {
+            if argument.by_function || argument.by_place {
+                continue;
+            }
+            let reflected = argument.key.public_parameter(public).is_some_and(|slot| {
+                matches!(&public.parameters[slot].ty, Type::Function(template)
+                    if template.named_pack.is_some())
+            });
+            if reflected {
+                self.check_selected_callback(&argument.value);
+            }
+        }
+    }
+
     fn reflected_operator_call(
         &mut self,
         (operator, public, dependent): (OperatorRef, &Signature, Option<usize>),
@@ -1675,11 +1699,21 @@ impl<'a> Typer<'a> {
                     // complete the callback's template (FN-17); the call's
                     // report is then that it has no candidate.
                     let unselectable = candidates.is_empty() && !dependent_function;
-                    let mut value = if unselectable {
-                        self.function_argument_with_inputs(&node, &template, &inputs)
-                    } else {
-                        self.operator_function_argument(&node, &template, &inputs)
-                    };
+                    // OPS-2, GEN-10: a callback read against a reflected
+                    // public template waits for the reflected pack's
+                    // validation before its parts are checked
+                    // (`check_reflected_public_callbacks`).
+                    let mut value = self.with_position(
+                        |modes| &mut modes.defer_parts,
+                        self.modes.defer_parts || template.named_pack.is_some(),
+                        |typer| {
+                            if unselectable {
+                                typer.function_argument_with_inputs(&node, &template, &inputs)
+                            } else {
+                                typer.operator_function_argument(&node, &template, &inputs)
+                            }
+                        },
+                    );
                     if mark.is_some_and(|mark| !self.take_back(mark, false)) {
                         value.kind = ExprKind::Unread;
                         value.ty = Type::Unknown;
