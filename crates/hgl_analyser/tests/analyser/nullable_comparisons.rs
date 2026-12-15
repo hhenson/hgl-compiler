@@ -565,3 +565,42 @@ fn a_selected_whole_pair_keeps_its_requirement_report() {
         checked.report
     );
 }
+
+/// EXPR-10, EXPR-19, TYPE-14: a declared candidate that takes two
+/// `Grade?` whole is selected by `==` and `!=` with options as by its
+/// name: a const generic option, which is no value argument, and a
+/// value option `i64?` read as its `i64` parameter. Only the two
+/// operands are judged for being taken whole (r23 Sol 2).
+#[test]
+fn a_whole_pair_with_options_is_selected_by_its_symbol() {
+    let configured = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_<const flavor: i64>(a: Grade?, b: Grade?) -> bool => flavor == 1\n",
+        "impl const fn ne_<const flavor: i64>(a: Grade?, b: Grade?) -> bool => flavor != 1\n",
+        "const fn named(a: Grade?, b: Grade?) -> bool => eq_{flavor: 1}(a, b)\n",
+        "const fn symbol(a: Grade?, b: Grade?) -> bool => a =={flavor: 1} b\n",
+        "const fn nnamed(a: Grade?, b: Grade?) -> bool => ne_{flavor: 1}(a, b)\n",
+        "const fn nsymbol(a: Grade?, b: Grade?) -> bool => a !={flavor: 1} b\n",
+    ));
+    let scaled = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_(a: Grade?, b: Grade?, scale: i64 = 1) -> bool => scale == 2\n",
+        "impl const fn ne_(a: Grade?, b: Grade?, scale: i64 = 1) -> bool => scale != 2\n",
+        "const fn named(a: Grade?, b: Grade?, s: i64?) -> bool => eq_(a, b, scale: s)\n",
+        "const fn symbol(a: Grade?, b: Grade?, s: i64?) -> bool => a =={scale: s} b\n",
+        "const fn nnamed(a: Grade?, b: Grade?, s: i64?) -> bool => ne_(a, b, scale: s)\n",
+        "const fn nsymbol(a: Grade?, b: Grade?, s: i64?) -> bool => a !={scale: s} b\n",
+    ));
+    for checked in [&configured, &scaled] {
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        for (written, named) in [("symbol", "named"), ("nsymbol", "nnamed")] {
+            let selected = common::selected(checked, named);
+            assert_eq!(selected.len(), 1, "{named}: {selected:?}");
+            assert_eq!(common::selected(checked, written), selected, "{written}");
+        }
+    }
+}

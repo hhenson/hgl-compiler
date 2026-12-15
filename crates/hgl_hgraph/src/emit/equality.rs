@@ -29,7 +29,9 @@
 //! comparison is written as before.
 
 use hgl_analyser::hir::{Answer, Callee, ExprKind};
-use hgl_analyser::{DeclarationKind, Detail, PartEquality, Role, TestCandidateScope, Type};
+use hgl_analyser::{
+    DeclarationKind, Detail, PartEquality, Program, Role, TestCandidateScope, Type,
+};
 use hgl_diagnostics::Location;
 
 use super::Emitter;
@@ -150,49 +152,14 @@ impl Emitter<'_> {
     /// Where none is found, none is reachable from any type visited, so
     /// each is kept as a negative; a positive is kept for `ty` alone.
     fn declares_part(&self, ty: &Type, comparison: &mut Comparison) -> bool {
-        if let Some((_, found)) = comparison.declares.iter().find(|(seen, _)| seen == ty) {
-            return *found;
-        }
-        let program = self.program;
-        let scope = comparison.scope;
-        let mut visited = vec![ty.clone()];
-        let mut waiting = vec![ty.clone()];
-        let mut found = false;
-        // `'walk:` labels the loop, so `break 'walk` leaves it from inside the `for`.
-        'walk: while let Some(next) = waiting.pop() {
-            for part in program.equality_parts(&next) {
-                match program.part_equality(&part, scope) {
-                    PartEquality::Plain => {}
-                    PartEquality::Declared(_) | PartEquality::Unselected => {
-                        found = true;
-                        break 'walk;
-                    }
-                    PartEquality::Structural => {
-                        let known = comparison.declares.iter().find(|(seen, _)| *seen == part);
-                        match known {
-                            Some((_, true)) => {
-                                found = true;
-                                break 'walk;
-                            }
-                            Some((_, false)) => {}
-                            None if visited.contains(&part) => {}
-                            None => {
-                                visited.push(part.clone());
-                                waiting.push(part);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if found {
-            comparison.declares.push((ty.clone(), true));
-        } else {
-            comparison
-                .declares
-                .extend(visited.into_iter().map(|seen| (seen, false)));
-        }
-        found
+        let mut reads = 0;
+        parts_declare(
+            self.program,
+            comparison.scope,
+            ty,
+            &mut comparison.declares,
+            &mut reads,
+        )
     }
 
     /// `==` of the values `left` and `right` of the part's type `ty`, as
@@ -445,4 +412,150 @@ pub(super) fn from_entries(list: &str, value: &str) -> String {
     format!(
         "[](const auto& entries_) {{ return {list}(entries_.begin(), entries_.end()); }}({value})"
     )
+}
+
+/// [`Emitter::declares_part`]'s walk: whether a part of `ty`, at any
+/// depth, has an equality the program declares, or none that is
+/// selected, with the candidates of `scope` in view. `declares` keeps
+/// each answer found for a type, and `reads` counts the types whose
+/// parts are read: each type `ty` reaches at most once, however many
+/// paths reach it and whether or not it holds itself.
+fn parts_declare(
+    program: &Program,
+    scope: Option<TestCandidateScope>,
+    ty: &Type,
+    declares: &mut Vec<(Type, bool)>,
+    reads: &mut usize,
+) -> bool {
+    if let Some((_, found)) = declares.iter().find(|(seen, _)| seen == ty) {
+        return *found;
+    }
+    let mut visited = vec![ty.clone()];
+    let mut waiting = vec![ty.clone()];
+    let mut found = false;
+    // `'walk:` labels the loop, so `break 'walk` leaves it from inside the `for`.
+    'walk: while let Some(next) = waiting.pop() {
+        *reads += 1;
+        for part in program.equality_parts(&next) {
+            match program.part_equality(&part, scope) {
+                PartEquality::Plain => {}
+                PartEquality::Declared(_) | PartEquality::Unselected => {
+                    found = true;
+                    break 'walk;
+                }
+                PartEquality::Structural => match declares.iter().find(|(seen, _)| *seen == part) {
+                    Some((_, true)) => {
+                        found = true;
+                        break 'walk;
+                    }
+                    Some((_, false)) => {}
+                    None if visited.contains(&part) => {}
+                    None => {
+                        visited.push(part.clone());
+                        waiting.push(part);
+                    }
+                },
+            }
+        }
+    }
+    if found {
+        declares.push((ty.clone(), true));
+    } else {
+        declares.extend(visited.into_iter().map(|seen| (seen, false)));
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_analyser::{CORE_FILES, NamedKind, ParsedFile, Type, analyse};
+    use hgl_diagnostics::{Diagnostics, render};
+    use hgl_lexer::lex;
+    use hgl_parser::{Entry, Limits, parse};
+    use hgl_source::SourceMap;
+
+    use super::parts_declare;
+
+    /// OPS-2: `S21`'s shared `list<S20>` parts reach `S0`, whose `tail`
+    /// holds `S0`, by 2^21 paths. No part declares an equality, and the
+    /// walk reads each type once: `S21` to `S1`, each `list<S0>` to
+    /// `list<S20>`, `S0` and `S0?`, 44 in all. Asked again, of any type
+    /// it read, it reads none (r23 3).
+    #[test]
+    fn a_shared_part_that_holds_itself_is_read_once() {
+        let mut source =
+            String::from("module m\nstruct S0 {\n    v: i64\n    tail: S0? = null\n}\n");
+        for level in 1..=21 {
+            let below = level - 1;
+            source.push_str(&format!(
+                "struct S{level} {{\n    a: list<S{below}>\n    b: list<S{below}>\n}}\n"
+            ));
+        }
+        source.push_str("const fn same(x: S21, y: S21) -> bool => x == y\n");
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let mut trees = Vec::new();
+        for (name, text) in std::iter::once(("m.hgl", source.as_str())).chain(CORE_FILES) {
+            let file = sources.add(name, text).expect("add a file");
+            let tokens = lex(&sources, file, &mut diagnostics);
+            let tree = parse(
+                &sources,
+                file,
+                &tokens,
+                Entry::SourceFile,
+                Limits::default(),
+                &mut diagnostics,
+            );
+            trees.push((file, tree));
+        }
+        let parsed: Vec<ParsedFile> = trees
+            .iter()
+            .map(|(file, tree)| {
+                ParsedFile::new(*file, tree).with_source(sources.file(*file).clone())
+            })
+            .collect();
+        let program = analyse(&parsed, &mut diagnostics);
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            render::to_string(&sources, &diagnostics)
+        );
+        let (module, found) = program
+            .modules
+            .iter()
+            .enumerate()
+            .find(|(_, module)| module.path == "m")
+            .expect("module m");
+        let named = |name: &str| Type::Named {
+            module,
+            declaration: found
+                .declarations
+                .iter()
+                .position(|declaration| declaration.name == name)
+                .expect("a struct"),
+            name: name.to_string(),
+            arguments: Vec::new(),
+            kind: NamedKind::Struct,
+        };
+        let mut declares = Vec::new();
+        let mut reads = 0;
+        assert!(!parts_declare(
+            &program,
+            None,
+            &named("S21"),
+            &mut declares,
+            &mut reads
+        ));
+        assert_eq!(reads, 44);
+        for name in ["S20", "S1", "S0"] {
+            assert!(!parts_declare(
+                &program,
+                None,
+                &named(name),
+                &mut declares,
+                &mut reads
+            ));
+        }
+        assert_eq!(reads, 44);
+    }
 }

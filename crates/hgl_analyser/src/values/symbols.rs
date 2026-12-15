@@ -1069,9 +1069,14 @@ impl<'a> Typer<'a> {
         }
         let mark = self.mark();
         let reported = mark.results.diagnostics;
-        let nullables: Vec<bool> = given
-            .iter()
-            .map(|operand| matches!(operand.value.ty, Type::Nullable(_)))
+        // The two written operands, the first given and the last, by
+        // where each is written; the options between them are not judged.
+        let nullable = |operand: &Given| matches!(operand.value.ty, Type::Nullable(_));
+        let operands: Vec<Location> = [given.first(), given.last()]
+            .into_iter()
+            .flatten()
+            .filter(|operand| nullable(operand))
+            .map(|operand| operand.value.at)
             .collect();
         let (kind, ty) = self.call_symbol(symbol.clone(), identity, given);
         // TYPE-14: the candidate takes each nullable operand whole, a
@@ -1088,10 +1093,9 @@ impl<'a> Typer<'a> {
                 lifted: false,
                 ..
             } if !super::part_equalities::of_core(program, *module, requirements)
-                && arguments.len() == nullables.len()
-                && arguments.iter().zip(&nullables).all(|(argument, nullable)| {
-                    !nullable || matches!(argument.value.ty, Type::Nullable(_))
-                })
+                && operands.iter().all(|at| arguments.iter().any(|argument| {
+                    argument.value.at == *at && matches!(argument.value.ty, Type::Nullable(_))
+                }))
         );
         let tied = self.results.diagnostics.as_slice()[reported..]
             .iter()

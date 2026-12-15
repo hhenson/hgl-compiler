@@ -5,7 +5,7 @@
 //! selected for that type, a `compare_` or a more specific `eq_` where it
 //! has one".
 
-use super::{argument, hgl_in, scratch, sdk_named, text, write};
+use super::{hgl_in, scratch, sdk_named, text, write};
 
 /// OPS-2, OPS-12, TYPE-14: `Grade`'s `eq_` compares ranks alone, and
 /// `Money`'s `compare_` cents alone. Each comparison of a value that holds
@@ -351,6 +351,47 @@ fn a_declared_whole_pair_is_called_by_its_symbol_on_the_sdk() {
                 ),
             ),
             (
+                "configured",
+                concat!(
+                    "module configured\n",
+                    "struct Grade {\n",
+                    "    rank: i64\n",
+                    "}\n",
+                    "impl const fn eq_<const flavor: i64>(a: Grade?, b: Grade?) -> bool => flavor == 1\n",
+                    "impl const fn ne_<const flavor: i64>(a: Grade?, b: Grade?) -> bool => flavor != 1\n",
+                    "test t {\n",
+                    "    let a: Grade? = Grade(rank: 1)\n",
+                    "    let b: Grade? = Grade(rank: 2)\n",
+                    "    assert a =={flavor: 1} b\n",
+                    "    assert !(a !={flavor: 1} b)\n",
+                    "    assert eq_{flavor: 1}(a, b)\n",
+                    "    assert !ne_{flavor: 1}(a, b)\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "scaled",
+                concat!(
+                    "module scaled\n",
+                    "struct Grade {\n",
+                    "    rank: i64\n",
+                    "}\n",
+                    "impl const fn eq_(a: Grade?, b: Grade?, scale: i64 = 1) -> bool => scale == 2\n",
+                    "impl const fn ne_(a: Grade?, b: Grade?, scale: i64 = 1) -> bool => scale != 2\n",
+                    "const fn symbol(a: Grade?, b: Grade?, s: i64?) -> bool => a =={scale: s} b\n",
+                    "const fn nsymbol(a: Grade?, b: Grade?, s: i64?) -> bool => a !={scale: s} b\n",
+                    "const fn named(a: Grade?, b: Grade?, s: i64?) -> bool => eq_(a, b, scale: s)\n",
+                    "const fn nnamed(a: Grade?, b: Grade?, s: i64?) -> bool => ne_(a, b, scale: s)\n",
+                    "test t {\n",
+                    "    let a: Grade? = Grade(rank: 1)\n",
+                    "    assert symbol(a, null, 2)\n",
+                    "    assert !nsymbol(a, null, 2)\n",
+                    "    assert named(a, null, 2)\n",
+                    "    assert !nnamed(a, null, 2)\n",
+                    "}\n",
+                ),
+            ),
+            (
                 "numbers",
                 concat!(
                     "module numbers\n",
@@ -478,46 +519,4 @@ fn a_part_is_compared_by_its_equality_in_each_shape_on_the_sdk() {
             ("deep", &deep),
         ],
     );
-}
-
-/// OPS-2: where no part of a type that holds itself, at any depth, has
-/// an equality the program declares, the comparison is C++'s `==`, and
-/// what each type reaches is walked once: `S21`'s shared `list<S20>`
-/// parts down to `S0`, whose `tail` holds `S0`, take one walk, not one
-/// per path (r23 3).
-#[test]
-fn a_shared_part_that_holds_itself_is_walked_once() {
-    let mut source = String::from(concat!(
-        "module deep\n",
-        "struct S0 {\n",
-        "    v: i64\n",
-        "    tail: S0? = null\n",
-        "}\n",
-    ));
-    for level in 1..=21 {
-        let below = level - 1;
-        source.push_str(&format!(
-            "struct S{level} {{\n    a: list<S{below}>\n    b: list<S{below}>\n}}\n"
-        ));
-    }
-    source.push_str("export const fn same(x: S21, y: S21) -> bool => x == y\n");
-    let root = scratch("part-equality-deep");
-    let file = write(&root, "deep.hgl", &source);
-    let out = root.join("out");
-    let started = std::time::Instant::now();
-    let output = hgl_in(
-        &[
-            "emit",
-            "--target",
-            "hgraph",
-            "--out",
-            &argument(&out),
-            &file,
-        ],
-        &[],
-        &[],
-    );
-    let elapsed = started.elapsed();
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
 }
