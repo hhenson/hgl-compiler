@@ -1141,8 +1141,7 @@ impl<'a> Typer<'a> {
             Ok(resolved) => resolved,
             Err(fault) => {
                 self.operator_pack_fault((name, list), given, &fault);
-                return Err(fitting_callbacks(
-                    program,
+                return Err(self.fitting_callbacks(
                     (operator.module, public),
                     operator_generics,
                     given,
@@ -1264,6 +1263,80 @@ impl<'a> Typer<'a> {
             projected: None,
             packs: resolved.packs,
         })
+    }
+
+    /// OPS-2, GEN-10, GEN-17: the positions of the callbacks whose own
+    /// reflected packs hold where the callback at `faulted` rejects the
+    /// call. Each callback's pack is reflected alone ([`operator_packs`]),
+    /// so the call is read again without each rejected callback until the
+    /// rest hold; those are specialized to their packs for their part
+    /// check. A pack so bound is shared with each input whose type names
+    /// it: where such an input is not of the type the pack makes it, the
+    /// callback that bound the pack is rejected too.
+    fn fitting_callbacks(
+        &self,
+        operator: (usize, &Signature),
+        generics: &[Argument],
+        given: &mut [Given],
+        (slots, faulted): (Vec<Option<usize>>, usize),
+    ) -> Vec<usize> {
+        let (_, public) = operator;
+        let mut slots = slots;
+        let mut rejected = vec![faulted];
+        slots[faulted] = None;
+        let resolved = loop {
+            match operator_packs(self.env.program, operator, generics, given, &slots) {
+                Ok(resolved) => break resolved,
+                Err(fault) => {
+                    slots[fault.callback] = None;
+                    rejected.push(fault.callback);
+                }
+            }
+        };
+        for (index, pack) in resolved.callbacks {
+            specialize_named_pack(&mut given[index].value, Some(pack));
+        }
+        let packs = PackTypes::new(&public.generics, &resolved.packs);
+        let map: Vec<_> = public
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(generics)
+            .collect();
+        // The written parameter types an input does not fit once the
+        // bound packs are in place.
+        let unfit: Vec<&Type> = given
+            .iter()
+            .zip(&slots)
+            .filter_map(|(argument, slot)| {
+                let parameter = &public.parameters[(*slot)?];
+                if argument.by_function || matches!(parameter.ty, Type::Function(_)) {
+                    return None;
+                }
+                let ty = packs.project(&parameter.ty, &map).ok()?;
+                (whole(&ty) && whole(argument.ty()) && !self.admits(&ty, argument.ty()))
+                    .then_some(&parameter.ty)
+            })
+            .collect();
+        (0..given.len())
+            .filter(|&index| {
+                let Some(slot) = slots[index].filter(|_| !rejected.contains(&index)) else {
+                    return false;
+                };
+                let Type::Function(template) = &public.parameters[slot].ty else {
+                    return true;
+                };
+                let Some(reflects) = &template.named_pack else {
+                    return true;
+                };
+                !unfit.iter().any(|ty| {
+                    ty.any_part(
+                        &|part| matches!(part, Type::Parameter { at, .. } if *at == reflects.at),
+                        &|_| false,
+                    )
+                })
+            })
+            .collect()
     }
 
     /// A diagnostic trial runs the selected call's own checks first.
@@ -2828,38 +2901,6 @@ impl Typer<'_> {
 struct ReflectedOperatorCall {
     projected: Option<Type>,
     packs: Vec<hir::TypePackArgument>,
-}
-
-/// OPS-2, GEN-10: the positions of the callbacks whose own reflected
-/// packs hold where the callback at `faulted` rejects the call. Each
-/// callback's pack is reflected alone ([`operator_packs`]), so the call
-/// is read again without each rejected callback until the rest hold;
-/// those are specialized to their packs for their part check.
-fn fitting_callbacks(
-    program: &Program,
-    operator: (usize, &Signature),
-    generics: &[Argument],
-    given: &mut [Given],
-    (slots, faulted): (Vec<Option<usize>>, usize),
-) -> Vec<usize> {
-    let mut slots = slots;
-    let mut rejected = vec![faulted];
-    slots[faulted] = None;
-    let resolved = loop {
-        match operator_packs(program, operator, generics, given, &slots) {
-            Ok(resolved) => break resolved,
-            Err(fault) => {
-                slots[fault.callback] = None;
-                rejected.push(fault.callback);
-            }
-        }
-    };
-    for (index, pack) in resolved.callbacks {
-        specialize_named_pack(&mut given[index].value, Some(pack));
-    }
-    (0..given.len())
-        .filter(|index| slots[*index].is_some() && !rejected.contains(index))
-        .collect()
 }
 
 /// GEN-6/17: public defaults keep the operator's resolved pack metadata,

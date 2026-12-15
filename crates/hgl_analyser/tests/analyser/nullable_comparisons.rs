@@ -1119,7 +1119,11 @@ fn a_public_reflected_callback_reports_its_pack_before_its_parts() {
 /// `same` reports its `Grade` once beside the `scalar` its `{3}` bound
 /// rejects, in either order; rejected both, the first pack fault alone.
 /// A callback whose call no candidate takes reports that alone; one
-/// taken reports its `Grade` once.
+/// taken reports its `Grade` once. Beside the `scalar` its bound
+/// rejects, a `same` whose pack a typed `tuple<i64, i64>` input does not
+/// share is rejected too, leaving `pack.cardinality` alone, and one a
+/// `tuple<Grade, i64>` shares reports its `Grade` once, in either order
+/// (GEN-17, Sol 10054).
 #[test]
 fn a_reflected_sibling_callback_keeps_its_own_verdict() {
     let deferred = |bound: &str| {
@@ -1136,6 +1140,25 @@ fn a_reflected_sibling_callback_keeps_its_own_verdict() {
              operator sample<...Ps, ...Qs>(f: const fn(...{{Ps}}{first}) -> bool, g: const fn(...{{Qs}}{second}) -> bool) -> bool\n\
              impl const fn sample<...Ps, ...Qs>(f: const fn(...{{Ps}}{first}) -> bool, g: const fn(...{{Qs}}{second}) -> bool) -> bool => true\n\
              const fn probe() -> bool => sample({call})\n"
+        )
+    };
+    let shared = |first: bool, given: &str| {
+        let (parameters, call) = if first {
+            (
+                "given: tuple<Ps>, f: const fn(...{Ps}) -> bool, g: const fn(...{Qs}{3}) -> bool",
+                format!("{given}, same<tuple<Grade, i64>>, scalar"),
+            )
+        } else {
+            (
+                "g: const fn(...{Qs}{3}) -> bool, given: tuple<Ps>, f: const fn(...{Ps}) -> bool",
+                format!("scalar, {given}, same<tuple<Grade, i64>>"),
+            )
+        };
+        format!(
+            "const fn scalar(a: i64, b: i64) -> bool => true\n\
+             operator sample<...Ps, ...Qs>({parameters}) -> bool\n\
+             impl const fn sample<...Ps, ...Qs>({parameters}) -> bool => true\n\
+             const fn probe(x: tuple<Grade, i64>) -> bool => sample({call})\n"
         )
     };
     let selected = concat!(
@@ -1174,6 +1197,28 @@ fn a_reflected_sibling_callback_keeps_its_own_verdict() {
         (
             immediate(("{1}", "{3}"), "same<tuple<Grade, i64>>, scalar"),
             vec!["m.hgl:11:67 type/pack.cardinality GEN-10"],
+        ),
+        (
+            shared(true, "(1, 2)"),
+            vec!["m.hgl:11:95 type/pack.cardinality GEN-10"],
+        ),
+        (
+            shared(false, "(1, 2)"),
+            vec!["m.hgl:11:95 type/pack.cardinality GEN-10"],
+        ),
+        (
+            shared(true, "(x, x)"),
+            vec![
+                "m.hgl:11:64 operator/operator.no_candidate OPS-2, GEN-5",
+                "m.hgl:11:95 type/pack.cardinality GEN-10",
+            ],
+        ),
+        (
+            shared(false, "(x, x)"),
+            vec![
+                "m.hgl:11:72 operator/operator.no_candidate OPS-2, GEN-5",
+                "m.hgl:11:95 type/pack.cardinality GEN-10",
+            ],
         ),
         (
             selected.to_string(),
