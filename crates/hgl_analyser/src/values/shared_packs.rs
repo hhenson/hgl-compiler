@@ -213,7 +213,15 @@ impl Typer<'_> {
         // the function type's own among them, once.
         if pack.forwarded_from.is_none() {
             let generic = &shared.generics[pack.parameter];
-            for callback in self.callbacks_of(shared, at, pack.parameter) {
+            let callbacks = self.callbacks_of(shared, at, pack.parameter);
+            // A function that forwards nothing has held this width to the
+            // generic's bound at its own argument already.
+            held |= callbacks.iter().any(|callback| {
+                callback.reflected.is_some_and(|reflected| {
+                    reflected.forwarded_from.is_none() && reflected.types.len() == pack.types.len()
+                })
+            });
+            for callback in callbacks {
                 let Some(reflected) = callback.reflected else {
                     continue;
                 };

@@ -868,3 +868,49 @@ fn a_width_a_forwarding_callback_settles_is_held_to_the_declared_bound_once() {
     expect(written, &[("type/pack.cardinality", "g")]);
     accepts(&written.replace("Ps{1}", "Ps{2}"));
 }
+
+#[test]
+fn a_concrete_callback_that_held_the_width_leaves_the_generic_bound_reported_once() {
+    // GEN-10: the concrete `scaled` held the settled width to `Ps{1}` at its
+    // own argument, so the forwarding `g` before it does not report again,
+    // wherever the tuple stands; `Ps{2}` takes the width.
+    let source = |bound: &str, order: &str, arguments: &str| {
+        format!(
+            "{SCALED}const fn sample<R, ...Ps{bound}>({order}) -> bool => true\nconst fn probe<...Us{{0}}>(g: const fn(scale: f64, count: i64, ...{{Us}}) -> f64) -> bool => sample({arguments})\n"
+        )
+    };
+    let f = "const fn(...{Ps}) -> R";
+    for (order, arguments) in [
+        (
+            format!("f: {f}, h: {f}, xs: tuple<...Ps>"),
+            "g, scaled, (2.0, 3)",
+        ),
+        (
+            format!("f: {f}, xs: tuple<...Ps>, h: {f}"),
+            "g, (2.0, 3), scaled",
+        ),
+        (
+            format!("h: {f}, f: {f}, xs: tuple<...Ps>"),
+            "scaled, g, (2.0, 3)",
+        ),
+        (
+            format!("h: {f}, xs: tuple<...Ps>, f: {f}"),
+            "scaled, (2.0, 3), g",
+        ),
+        (
+            format!("xs: tuple<...Ps>, f: {f}, h: {f}"),
+            "(2.0, 3), g, scaled",
+        ),
+    ] {
+        let rejected = findings(&source("{1}", &order, arguments));
+        assert_eq!(
+            rejected
+                .iter()
+                .filter(|(code, _)| code == "type/pack.cardinality")
+                .count(),
+            1,
+            "{rejected:?} {order} {arguments}"
+        );
+        accepts(&source("{2}", &order, arguments));
+    }
+}
