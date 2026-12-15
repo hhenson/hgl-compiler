@@ -427,3 +427,143 @@ fn the_first_whole_tuple_binds_the_pack_when_an_earlier_one_is_open() {
     expect(&source("f64"), &[("type/type.mismatch", "lists")]);
     accepts(&source("i64"));
 }
+
+#[test]
+fn a_concrete_function_after_a_forwarded_one_binds_the_pack_the_tuple_is_fitted_to() {
+    // GEN-17, FN-17: `g` forwards `Us`, and `scaled` is the first source
+    // that settles the types, in either place the tuple stands.
+    let call_first = |bound: &str, arguments: &str| {
+        format!(
+            "{SCALED}const fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, g: const fn(...{{Ps}}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap<...Us{bound}>(g: const fn(...{{Us}}) -> f64) -> bool => sample({arguments})\n"
+        )
+    };
+    expect(
+        &call_first("{2}", "g, scaled, (2.0, \"a\")"),
+        &[("type/type.mismatch", "\"a\"")],
+    );
+    // A tuple shorter than the pack, once, at the tuple.
+    expect(
+        &call_first("{1:3}", "g, scaled, (2.0,)"),
+        &[("type/type.mismatch", "(2.0,)")],
+    );
+    expect(
+        &call_first("{2}", "scaled, g, (2.0,)"),
+        &[("type/type.mismatch", "(2.0,)")],
+    );
+    accepts(&call_first("{2}", "g, scaled, (2.0, 3)"));
+    accepts(&call_first("{1:3}", "g, scaled, (2.0, 3)"));
+    // The tuple first binds, and `scaled` is held to it.
+    let tuple_first = format!(
+        "{SCALED}const fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{{Ps}}) -> R, g: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn wrap<...Us{{2}}>(g: const fn(...{{Us}}) -> f64) -> bool => sample((2.0, \"a\"), g, scaled)\n"
+    );
+    expect(&tuple_first, &[("type/type.mismatch", "scaled")]);
+    accepts(&tuple_first.replace("(2.0, \"a\")", "(2.0, 3)"));
+}
+
+#[test]
+fn a_tuple_that_binds_the_pack_is_the_one_that_comes_first_in_its_own_place() {
+    // GEN-2, GEN-10, EXPR-5: `([], 2)` leaves a type open; the first source
+    // after it that settles every type binds, and the others are fitted.
+    let lists = "module m\nconst fn lists(scale: list<i64>, count: f64) -> f64 => 1.0\n";
+    let between = format!(
+        "{lists}const fn sample<R, ...Ps>(a: tuple<Ps>, f: const fn(...{{Ps}}) -> R, b: tuple<Ps>) -> bool => true\nconst fn probe() -> bool => sample(([], 2), lists, ([1], 2))\n"
+    );
+    // `lists` binds first, so both literals fit its `f64`.
+    accepts(&between);
+    let after = between
+        .replace(
+            "a: tuple<Ps>, f: const fn(...{Ps}) -> R, b: tuple<Ps>",
+            "a: tuple<Ps>, b: tuple<Ps>, f: const fn(...{Ps}) -> R",
+        )
+        .replace(
+            "sample(([], 2), lists, ([1], 2))",
+            "sample(([], 2), ([1], 2), lists)",
+        );
+    expect(&after, &[("type/type.mismatch", "lists")]);
+    // The second tuple names a type beside the pack.
+    let fixed = after
+        .replace("b: tuple<Ps>", "b: tuple<bool, Ps>")
+        .replace("([1], 2)", "(true, [1], 2)");
+    expect(&fixed, &[("type/type.mismatch", "lists")]);
+    accepts(&fixed.replace("count: f64", "count: i64"));
+}
+
+#[test]
+fn an_ordinary_parameter_does_not_hide_a_fixed_type_in_a_tuple() {
+    // GEN-7, GEN-10, FN-17: only a pack ends the types a tuple settles, and
+    // what follows a pack still counts from the end.
+    let source = |generics: &str, parameters: &str, arguments: &str| {
+        format!(
+            "{SCALED}const fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn sample_first<R, ...Ps>(f: const fn(...{{Ps}}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap<{generics}>({parameters}) -> bool => {arguments}\n"
+        )
+    };
+    let ordinary = "xs: tuple<T, str>, g: const fn(T, i64) -> f64";
+    expect(
+        &source("T", ordinary, "sample(xs, g)"),
+        &[("type/type.mismatch", "g")],
+    );
+    expect(
+        &source("T", ordinary, "sample_first(g, xs)"),
+        &[("type/type.mismatch", "xs")],
+    );
+    accepts(&source(
+        "T",
+        &ordinary.replace("str", "i64"),
+        "sample(xs, g)",
+    ));
+    accepts(&source(
+        "T",
+        &ordinary.replace("str", "i64"),
+        "sample_first(g, xs)",
+    ));
+    let spliced = "xs: tuple<...Vs, str>";
+    expect(
+        &source("...Vs{1}", spliced, "sample(xs, scaled)"),
+        &[("type/type.mismatch", "scaled")],
+    );
+    expect(
+        &source("...Vs{1}", spliced, "sample_first(scaled, xs)"),
+        &[("type/type.mismatch", "xs")],
+    );
+    accepts(&source(
+        "...Vs{1}",
+        &spliced.replace("str", "i64"),
+        "sample(xs, scaled)",
+    ));
+}
+
+#[test]
+fn a_function_that_forwards_an_empty_pack_settles_its_known_inputs() {
+    // GEN-2, EXPR-5: `g` takes `(f64, i64)` and forwards `Us{0}`, so a
+    // literal beside it fits the `f64`. A tuple first stays what it is.
+    let source = |arguments: &str| {
+        format!(
+            "module m\nconst fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, given: tuple<Ps>) -> bool => true\nconst fn sample_last<R, ...Ps>(given: tuple<Ps>, f: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn wrap<...Us{{0}}>(g: const fn(f64, i64, ...{{Us}}) -> f64) -> bool => {arguments}\n"
+        )
+    };
+    accepts(&source("sample(g, (2, 3))"));
+    accepts(&source("sample(g, (2.0, 3))"));
+    expect(
+        &source("sample(g, (2, \"a\"))"),
+        &[("type/type.mismatch", "\"a\"")],
+    );
+    accepts(&source("sample_last((2.0, 3), g)"));
+    expect(
+        &source("sample_last((2, 3), g)"),
+        &[("type/type.mismatch", "g")],
+    );
+}
+
+#[test]
+fn bounds_that_admit_no_length_are_described_as_such() {
+    // GEN-10: `Us{0:1}` and `...{Us}{2:3}` share no length.
+    let source = "module m\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap<...Us{0:1}>(g: const fn(...{Us}{2:3}) -> f64) -> bool => sample(g, (2.0, 3))\n";
+    let checked = check(&[("m.hgl", source)]);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert!(
+        checked.findings[0].message.contains("admit no length"),
+        "{}",
+        checked.report
+    );
+    assert!(!checked.findings[0].message.contains("2 to 1"));
+}

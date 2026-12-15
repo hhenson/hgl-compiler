@@ -14,7 +14,7 @@ use super::fit::whole;
 use super::inference::tuple_pack_cardinality;
 use crate::declared::mentions;
 use crate::hir::{Expr, TypePackArgument};
-use crate::types::{GenericParameter, Type};
+use crate::types::{GenericKind, GenericParameter, Type};
 use crate::{codes, error};
 
 /// What a call gave one pack, as the parameters and arguments say it.
@@ -54,10 +54,12 @@ impl Callback<'_> {
     }
 }
 
-/// What one source says of the pack: the types it settles from the start,
-/// and the lengths it admits. A forwarded pack ends the settled types.
+/// What one source says of the pack: the types it settles at the start and
+/// at the end, and the lengths it admits. A forwarded pack ends the types
+/// settled at the start and begins those settled at the end.
 struct Shape {
     prefix: Vec<Type>,
+    suffix: Vec<Type>,
     range: (u64, Option<u64>),
     open: bool,
 }
@@ -68,18 +70,32 @@ impl Shape {
         !self.open && self.prefix.iter().all(whole)
     }
 
-    /// Whether the two can be one pack: some length is admitted by both,
-    /// and the types both settle at a position are the same (GEN-7,
-    /// GEN-10, GEN-17). A type not yet whole is left to its place.
-    fn meets(&self, other: &Shape) -> bool {
+    /// Some length is admitted by both.
+    fn lengths_meet(&self, other: &Shape) -> bool {
         let low = self.range.0.max(other.range.0);
         let high = self.range.1.into_iter().chain(other.range.1).min();
         high.is_none_or(|high| low <= high)
+    }
+
+    /// Whether the two can be one pack: some length is admitted by both,
+    /// and the types both settle at a position, counted from the start or
+    /// from the end, are the same (GEN-7, GEN-10, GEN-17). A type not yet
+    /// whole is left to its place.
+    fn meets(&self, other: &Shape) -> bool {
+        let same = |left: &Type, right: &Type| !whole(left) || !whole(right) || left == right;
+        let from_end = self
+            .suffix
+            .iter()
+            .rev()
+            .zip(other.suffix.iter().rev())
+            .all(|(left, right)| same(left, right));
+        self.lengths_meet(other)
+            && from_end
             && self
                 .prefix
                 .iter()
                 .zip(&other.prefix)
-                .all(|(left, right)| !whole(left) || !whole(right) || left == right)
+                .all(|(left, right)| same(left, right))
     }
 
     /// How the source reads in a message.
@@ -95,6 +111,9 @@ impl Shape {
         }
         let (low, high) = self.range;
         let lengths = match high {
+            Some(high) if high < low => {
+                return "a forwarded pack whose bounds admit no length".to_string();
+            }
             Some(high) if high == low => format!("{low}"),
             Some(high) => format!("{low} to {high}"),
             None => format!("at least {low}"),
@@ -143,20 +162,21 @@ impl Typer<'_> {
             .filter(|(_, pattern, _)| mentions(pattern, &[at]))
             .collect();
         let tuple = evidence.iter().map(|(slot, ..)| *slot).min();
-        let pack = self.first_whole_tuple(&evidence, pack, at);
-        let tuple_first = tuple.is_none_or(|tuple| tuple < first.slot);
+        let (pack, tuple) = self.first_whole_tuple(&evidence, pack, at, tuple);
         let sources = self.sources_of(shared, &callbacks, &pack, tuple);
         self.hold_sources(&sources, &name);
-        let exact = callbacks.iter().find(|callback| callback.exact().is_some());
+        let lead = callbacks.iter().find(|callback| callback.exact().is_some());
         let complete = pack.forwarded_from.is_none() && pack.types.iter().all(whole);
-        if !tuple_first {
-            // A function first binds the pack, and the tuple is fitted to it.
-            return match first.exact() {
-                Some(lead) => (lead.clone(), true),
-                None => (pack, false),
-            };
-        }
-        if complete {
+        let tuple_first = match (tuple, lead) {
+            (Some(tuple), Some(lead)) => tuple < lead.slot,
+            _ => true,
+        };
+        // A function forwarding a pack settles its own leading types, and a
+        // tuple after it is fitted to them (EXPR-5).
+        let leading = lead.is_none() && tuple.is_none_or(|tuple| first.slot < tuple);
+        if complete && tuple_first && !leading {
+            // The tuple binds the pack; a function that matches gives it
+            // its names.
             let equal = callbacks
                 .iter()
                 .filter_map(Callback::exact)
@@ -167,37 +187,60 @@ impl Typer<'_> {
                 .any(|exact| exact.types.len() == pack.types.len());
             return (equal.cloned().unwrap_or(pack), bounded);
         }
-        match exact.and_then(Callback::exact) {
-            // What the tuple left open the function completes.
-            Some(lead) if pack.forwarded_from.is_none() => (lead.clone(), true),
-            _ => (pack, false),
+        if let Some(lead) = lead.and_then(Callback::exact) {
+            // A forwarded tuple is not known to be these types, and a
+            // tuple first stays what it is.
+            if pack.forwarded_from.is_some() && tuple_first {
+                return (pack, false);
+            }
+            // A function binds the pack, and the tuple is fitted to it,
+            // completing what the tuple left open.
+            return (lead.clone(), true);
         }
+        let pack = match first.reflected {
+            Some(reflected) if leading => Self::fit_leading(pack, &reflected.types),
+            _ => pack,
+        };
+        (pack, false)
+    }
+
+    /// The types a function settles before its own forwarded pack take the
+    /// place of the tuple's at those positions.
+    fn fit_leading(mut pack: TypePackArgument, leading: &[Type]) -> TypePackArgument {
+        for (position, settled) in leading.iter().enumerate() {
+            match pack.types.get_mut(position) {
+                Some(slot) if whole(settled) && !matches!(slot, Type::Parameter { .. }) => {
+                    *slot = settled.clone();
+                }
+                _ => {}
+            }
+        }
+        pack
     }
 
     /// The first tuple the call gives that is whole binds the pack, where
-    /// an earlier one still left types open (GEN-2).
+    /// an earlier one still left types open (GEN-2). Gives the pack, and the
+    /// parameter of the tuple it came from.
     fn first_whole_tuple(
         &self,
         evidence: &[&(usize, &Type, &Type)],
         pack: TypePackArgument,
         at: Location,
-    ) -> TypePackArgument {
+        tuple: Option<usize>,
+    ) -> (TypePackArgument, Option<usize>) {
         if pack.forwarded_from.is_some() || pack.types.iter().all(whole) {
-            return pack;
+            return (pack, tuple);
         }
-        let bare = |pattern: &Type| {
-            matches!(pattern, Type::Tuple(elements) if elements.len() == 1
-                && matches!(&elements[0], Type::Parameter { at: element, .. } if *element == at))
-        };
         evidence
             .iter()
-            .find_map(|(_, pattern, actual)| match actual {
-                Type::Tuple(types) if bare(pattern) && types.iter().all(whole) => {
-                    Some(TypePackArgument::positional(pack.parameter, types.clone()))
-                }
-                _ => None,
+            .find_map(|(slot, pattern, actual)| {
+                let types = pack_of(pattern, actual, at)?;
+                Some((
+                    TypePackArgument::positional(pack.parameter, types),
+                    Some(*slot),
+                ))
             })
-            .unwrap_or(pack)
+            .unwrap_or((pack, tuple))
     }
 
     /// What each argument that names the pack says of it, in declared order.
@@ -209,15 +252,22 @@ impl Typer<'_> {
         tuple: Option<usize>,
     ) -> Vec<Source> {
         let enclosing = &self.env.signature.generics;
+        // Only a pack stands for several types; an ordinary parameter is one.
         let markers = |ty: &Type| {
             matches!(ty, Type::Parameter { at, .. }
-            if enclosing.iter().any(|generic| generic.at == *at))
+            if enclosing.iter().any(|generic| generic.at == *at
+                && matches!(generic.kind, GenericKind::Pack { .. })))
         };
         let settled = pack
             .types
             .iter()
             .position(markers)
             .unwrap_or(pack.types.len());
+        let ending = pack
+            .types
+            .iter()
+            .rposition(markers)
+            .map_or(0, |last| last + 1);
         let tuple_at = tuple.and_then(|slot| {
             shared
                 .assigned
@@ -231,6 +281,7 @@ impl Typer<'_> {
             tuple: true,
             shape: Shape {
                 prefix: pack.types[..settled].to_vec(),
+                suffix: pack.types[ending..].to_vec(),
                 range: tuple_pack_cardinality(pack, enclosing, self.env.program),
                 open: settled != pack.types.len(),
             },
@@ -262,6 +313,11 @@ impl Typer<'_> {
                 tuple: false,
                 shape: Shape {
                     prefix: reflected.types.clone(),
+                    suffix: if reflected.forwarded_from.is_some() {
+                        Vec::new()
+                    } else {
+                        reflected.types.clone()
+                    },
                     range,
                     open: reflected.forwarded_from.is_some(),
                 },
@@ -273,30 +329,38 @@ impl Typer<'_> {
 
     /// Hold each source to the ones before it, reporting a source once, at
     /// its own argument (GEN-7, GEN-10, GEN-17). The tuple is fitted to the
-    /// types of a function before it, which reports there.
+    /// types a function before it settles, which reports there; only the
+    /// lengths a forwarded function admits are held here.
     fn hold_sources(&mut self, sources: &[Source], name: &str) {
         let mut reported: Vec<Location> = Vec::new();
         for (index, later) in sources.iter().enumerate() {
             let Some(at) = later.at else {
                 continue;
             };
+            let led = later.tuple
+                && sources[..index]
+                    .iter()
+                    .any(|earlier| !earlier.tuple && earlier.shape.exact());
             for earlier in &sources[..index] {
-                // The tuple is fitted to the types of a function before it,
-                // and a function completes a tuple that left types open;
-                // the fit reports the element that disagrees.
-                let fitted = later.tuple && !earlier.tuple && earlier.shape.exact()
-                    || earlier.tuple
-                        && !earlier.shape.open
-                        && !earlier.shape.exact()
-                        && later.shape.exact();
-                // A source already reported is not the cause of another's report.
+                // A function completes a tuple that left types open; the
+                // fit reports the element that disagrees.
+                let completes = earlier.tuple
+                    && !earlier.shape.open
+                    && !earlier.shape.exact()
+                    && later.shape.exact();
+                // A source already reported is not the cause of another's.
                 let blamed = earlier
                     .at
                     .is_some_and(|earlier| reported.contains(&earlier));
-                if fitted || blamed {
+                if led || completes || blamed || reported.contains(&at) {
                     continue;
                 }
-                if earlier.shape.meets(&later.shape) || reported.contains(&at) {
+                let meets = if later.tuple && !earlier.tuple {
+                    earlier.shape.lengths_meet(&later.shape)
+                } else {
+                    earlier.shape.meets(&later.shape)
+                };
+                if meets {
                     continue;
                 }
                 reported.push(at);
@@ -386,4 +450,27 @@ impl Typer<'_> {
             })
             .collect()
     }
+}
+
+/// The types `pattern` leaves for the pack `at` in the tuple `actual`, when
+/// the pattern writes the pack once beside types that do not name it, and
+/// the types the pack takes are whole (GEN-10).
+fn pack_of(pattern: &Type, actual: &Type, at: Location) -> Option<Vec<Type>> {
+    let (Type::Tuple(elements), Type::Tuple(types)) = (pattern, actual) else {
+        return None;
+    };
+    let bare = elements
+        .iter()
+        .position(|element| matches!(element, Type::Parameter { at: named, .. } if *named == at))?;
+    if elements
+        .iter()
+        .enumerate()
+        .any(|(index, element)| index != bare && mentions(element, &[at]))
+        || types.len() < elements.len() - 1
+    {
+        return None;
+    }
+    let count = types.len() - (elements.len() - 1);
+    let taken = types[bare..bare + count].to_vec();
+    taken.iter().all(whole).then_some(taken)
 }
