@@ -272,10 +272,9 @@ main() {
             "HGL_HGRAPH_DATE_SOURCE holds date ${date_version:-without its version files}: hgraph's build pins date $DATE_VERSION"
         date_src=$work/build/_deps/date-src
         mkdir -p -- "$(dirname -- "$date_src")"
-        cp -a -- "$date_dir/." "$date_src/"
         # The staged tree is read-only; the copy is this script's to build and
         # the trap removes it.
-        chmod -R u+w -- "$date_src"
+        copy_staged_tree "$date_dir" "$date_src"
         date_flag=(-DFETCHCONTENT_SOURCE_DIR_DATE="$date_src")
         say "using the staged date/tz $DATE_VERSION"
     fi

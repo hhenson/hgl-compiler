@@ -46,6 +46,19 @@ jobs:
       - run: cargo run --locked --quiet -p hgl_build_tool -- check-file-length
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  scripts:
+    # The shell scripts' own checks, under each system's own bash and chmod:
+    # macOS's bash 3.2 and BSD chmod are what the SDK provisioning meets there.
+    name: scripts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: /bin/bash scripts/check-staged-copy.sh
+
   test:
     # Run the tests on both supported platforms.
     strategy:
