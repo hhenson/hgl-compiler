@@ -310,12 +310,15 @@ impl Typer<'_> {
                 // for them, as each of a field loop's typed readings of
                 // one call (CTRL-12); one read with them on has made them.
                 if typer.modes.defer_parts {
-                    let body = (at, statements.clone());
-                    if !typer.deferred_bodies.contains(&body) {
-                        typer.deferred_bodies.push(body);
+                    if !typer
+                        .deferred_bodies(at)
+                        .iter()
+                        .any(|kept| kept.as_slice() == statements.as_slice())
+                    {
+                        typer.deferred_bodies.push((at, Some(statements.clone())));
                     }
                 } else {
-                    typer.deferred_bodies.retain(|(call, _)| *call != at);
+                    typer.deferred_bodies.push((at, None));
                 }
             }
             let nested_call = direct_call

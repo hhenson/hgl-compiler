@@ -631,6 +631,57 @@ fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
     }
 }
 
+/// FN-10, GEN-16, OPS-2: with `Grade`'s `==` crossed, a lambda given to
+/// `scalar`, whose exact `fn(i64)` candidate is selected over a widening
+/// `fn(tuple<Grade, i64>)`, reads `twice(same, b)` for `i64` alone: the
+/// discarded candidate's reading of the direct call is not checked, so
+/// `hgl emit` writes it whichever candidate is declared first, kept by
+/// the keyed operator `keep` or a keyed function (#1773, Sol 10098).
+#[test]
+fn a_discarded_overload_reading_is_not_a_fault_at_emit() {
+    let root = scratch("part-equality-discarded");
+    let exact = "impl const fn scalar(f: const fn(i64) -> bool, x: i64) -> bool => true\n";
+    let widening =
+        "impl const fn scalar(f: const fn(tuple<Grade, i64>) -> bool, x: i64?) -> bool => false\n";
+    for (order, candidates) in [
+        ("exact-first", format!("{exact}{widening}")),
+        ("widening-first", format!("{widening}{exact}")),
+    ] {
+        for (receiver, call) in [("operator", "keep"), ("function", "kept")] {
+            let name = format!("{order}-{receiver}");
+            let file = write(
+                &root,
+                &format!("{name}/callback.hgl"),
+                &callback_module(
+                    true,
+                    &format!(
+                        "operator scalar<X, Y>(f: const fn(X) -> bool, x: Y) -> bool\n\
+                         {candidates}\
+                         const fn kept<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
+                         export const fn use_it(x: i64) -> bool => \
+                         {call}(fn(a: i64) => scalar(fn(c) => (fn(b) -> bool => twice(same, b))(c), a), x)\n"
+                    ),
+                ),
+            );
+            let out = root.join(&name).join("out");
+            let output = hgl_in(
+                &[
+                    "emit",
+                    &file,
+                    "--target",
+                    "hgraph",
+                    "--out",
+                    &argument(&out),
+                ],
+                &[],
+                &[],
+            );
+            let stderr = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{name}: {stderr}");
+        }
+    }
+}
+
 /// OPS-2, GEN-16: a structural `==` reached through a callback, a
 /// generic function's requirement or a bare `eq_` or `ne_`, compares
 /// `Grade` by its declared `eq_`, ranks alone. GEN-5: `pick` selects its

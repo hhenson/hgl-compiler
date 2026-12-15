@@ -150,15 +150,28 @@ impl<'a> Typer<'a> {
             _ => {}
         });
         for at in calls {
-            let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred_bodies)
-                .into_iter()
-                .partition(|(call, _)| *call == at);
-            self.deferred_bodies = kept;
-            for (_, body) in taken {
+            let taken = self.deferred_bodies(at);
+            self.deferred_bodies.push((at, None));
+            for body in taken {
                 callbacks.extend(self.body_callbacks(&body));
             }
         }
         callbacks
+    }
+
+    /// The bodies kept for the direct anonymous call at `at` since its
+    /// journal was last cleared ([`Typer::deferred_bodies`]).
+    pub(super) fn deferred_bodies(&self, at: Location) -> Vec<Vec<crate::hir::Stmt>> {
+        let mut bodies = Vec::new();
+        for (call, body) in &self.deferred_bodies {
+            if *call == at {
+                match body {
+                    Some(body) => bodies.push(body.clone()),
+                    None => bodies.clear(),
+                }
+            }
+        }
+        bodies
     }
 
     /// OPS-2, GEN-16: the part check of the function `(module,

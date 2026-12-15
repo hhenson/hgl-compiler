@@ -1948,3 +1948,76 @@ fn a_field_loop_direct_call_keeps_each_reading() {
         }
     }
 }
+
+/// FN-10, GEN-16, OPS-2: an overload discarded while a callback's
+/// candidates are ranked leaves no reading of a direct anonymous call
+/// behind. With `chosen` selecting `fn(i64)` over a widening
+/// `fn(tuple<Grade, i64>)`, the scalar callback is accepted whichever
+/// candidate is declared first, for a keyed function and a keyed public
+/// operator; selecting the tuple candidate reports its crossed `Grade`
+/// once at `same`, and with one equality both are accepted (#1773,
+/// Sol 10098).
+#[test]
+fn a_discarded_overload_leaves_no_direct_call_reading() {
+    for crossed in [true, false] {
+        let equality = if crossed {
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+        } else {
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+        };
+        for tuple_selected in [false, true] {
+            let (selected, widening) = if tuple_selected {
+                ("tuple<Grade, i64>", "i64")
+            } else {
+                ("i64", "tuple<Grade, i64>")
+            };
+            let selected = format!(
+                "impl const fn chosen(f: const fn({selected}) -> bool, x: i64) -> bool => true\n"
+            );
+            let widening = format!(
+                "impl const fn chosen(f: const fn({widening}) -> bool, x: i64?) -> bool => false\n"
+            );
+            for candidates in [
+                format!("{selected}{widening}"),
+                format!("{widening}{selected}"),
+            ] {
+                for (receiver, line) in [
+                    (
+                        "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                        12,
+                    ),
+                    (
+                        "operator keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool\n\
+                         impl const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                        13,
+                    ),
+                ] {
+                    let source = format!(
+                        "struct Grade {{ rank: i64 }}\n\
+                         {equality}\
+                         const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                         const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+                         operator chosen<X, Y>(f: const fn(X) -> bool, x: Y) -> bool\n\
+                         {candidates}\
+                         const key: str = \"p\"\n\
+                         {receiver}\
+                         const fn probe(x: i64) -> bool => keep(fn(p: i64) => \
+                         chosen(fn(a) => (fn(b) -> bool => twice(same, b))(a), p), x)\n"
+                    );
+                    let checked = module(&source);
+                    let mut summary = checked.summary();
+                    summary.retain(|line| !line.contains("candidates_tie"));
+                    let expected = if crossed && tuple_selected {
+                        vec![format!(
+                            "m.hgl:{line}:94 operator/operator.no_candidate OPS-2, GEN-5"
+                        )]
+                    } else {
+                        vec![]
+                    };
+                    assert_eq!(summary, expected, "{source}\n{}", checked.report);
+                }
+            }
+        }
+    }
+}
