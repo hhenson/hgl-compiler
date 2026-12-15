@@ -1440,3 +1440,92 @@ fn a_recovered_sibling_is_held_to_its_pack_members_and_entries() {
         assert_eq!(summary, expected, "{body}\n{}", checked.report);
     }
 }
+
+/// FN-8, GEN-10, GEN-17, OPS-2: recovery counts a value pack's entries
+/// even where it is given none, and a missing member fails only its own
+/// pack (#1773, Sol 10071). Beside the `scalar` its `{1}` or `{3}` bound
+/// rejects, `values: ...Ps` given no, one or three entries leaves
+/// `pack.cardinality` alone and two fitting ones keep one `Grade`. With
+/// `given: tuple<Ps[p], Rs[r]>`, an `Rs[r]` naming no member leaves the
+/// `Grade` of the callback reflecting `Ps`, as a member that is there
+/// does; with no bound it is `pack.name` alone. Both callback orders.
+#[test]
+fn a_recovered_sibling_counts_an_empty_pack_and_its_own_member() {
+    let same = "same<tuple<Grade, i64>>";
+    let grade = |at: &str| format!("{at} operator/operator.no_candidate OPS-2, GEN-5");
+    let count = |at: &str| format!("{at} type/pack.cardinality GEN-10");
+    let mut cases: Vec<(String, Vec<String>)> = Vec::new();
+    for first in [true, false] {
+        let (f, h) = (
+            "f: const fn(...{Ps}) -> bool",
+            "h: const fn(...{Rs}) -> bool",
+        );
+        let (callbacks, at) = if first {
+            (format!("{same}, scalar"), "56")
+        } else {
+            (format!("scalar, {same}"), "64")
+        };
+        for bound in ["{1}", "{3}"] {
+            let g = format!("g: const fn(...{{Qs}}{bound}) -> bool");
+            let fg = if first {
+                format!("{f}, {g}")
+            } else {
+                format!("{g}, {f}")
+            };
+            for (values, close) in [
+                ("", "87"),
+                (", x", "90"),
+                (", x, x", "93"),
+                (", x, x, x", "96"),
+            ] {
+                let body = format!(
+                    "const fn scalar(a: i64, b: i64) -> bool => true\n\
+                     operator sample<...Ps, ...Qs>({fg}, values: ...Ps) -> bool\n\
+                     impl const fn sample<...Ps, ...Qs>({fg}, values: ...Ps) -> bool => true\n\
+                     const fn probe(x: tuple<Grade, i64>) -> bool => sample({callbacks}{values})\n"
+                );
+                let mut expected = Vec::new();
+                if values == ", x, x" {
+                    expected.push(grade(&format!("m.hgl:11:{at}")));
+                }
+                expected.push(count(&format!("m.hgl:11:{close}")));
+                cases.push((body, expected));
+            }
+        }
+        for (bound, r) in [
+            ("{1}", "z"),
+            ("{3}", "z"),
+            ("{3}", "a"),
+            ("", "z"),
+            ("", "a"),
+        ] {
+            let g = format!("g: const fn(...{{Qs}}{bound}) -> bool");
+            let fg = if first {
+                format!("{f}, {g}")
+            } else {
+                format!("{g}, {f}")
+            };
+            let parameters = format!("{fg}, {h}, given: tuple<Ps[p], Rs[r]>");
+            let body = format!(
+                "const fn scalar(a: i64, b: i64) -> bool => true\n\
+                 const p: str = \"a\"\n\
+                 const r: str = \"{r}\"\n\
+                 operator sample<...Ps, ...Qs, ...Rs>({parameters}) -> bool\n\
+                 impl const fn sample<...Ps, ...Qs, ...Rs>({parameters}) -> bool => true\n\
+                 const fn probe(x: tuple<Grade, i64>) -> bool => sample({callbacks}, scalar, (x, 1))\n"
+            );
+            let expected = match (bound, r) {
+                ("", "z") => vec!["m.hgl:13:49 type/pack.name GEN-17".to_string()],
+                ("", _) => vec![grade(&format!("m.hgl:13:{at}"))],
+                _ => vec![grade(&format!("m.hgl:13:{at}")), count("m.hgl:13:103")],
+            };
+            cases.push((body, expected));
+        }
+    }
+    for (body, expected) in cases {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(summary, expected, "{body}\n{}", checked.report);
+    }
+}

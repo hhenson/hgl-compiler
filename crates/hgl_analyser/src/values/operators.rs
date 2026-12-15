@@ -17,7 +17,8 @@ use super::candidates::{
     typed_by_place,
 };
 use super::dependent_packs::{
-    PackTypes, dependent_slot, operator_packs, pack_exclusions, reflects, specialize_named_pack,
+    MemberFault, PackTypes, dependent_slot, operator_packs, pack_exclusions, reflects,
+    specialize_named_pack,
 };
 use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, whole};
 use super::function_arguments::CallbackInputs;
@@ -1305,14 +1306,12 @@ impl<'a> Typer<'a> {
             .map(|generic| generic.at)
             .zip(generics)
             .collect();
-        // The written parameter types an input does not fit once the
-        // bound packs are in place.
-        // A member the written type names that its pack has not
-        // (GEN-17b) fails the pack too. An entry of a value pack is
-        // fitted to its own type in the pack (GEN-10), and the pack's
-        // entries are as many as its types.
-        let mut unfit: Vec<&Type> = Vec::new();
-        let mut entries: Vec<(usize, usize)> = Vec::new();
+        // The packs an input fails once the bound packs are in place: each
+        // a parameter type names where the input does not fit it; the
+        // pack that has no member a written `Ps[key]` names (GEN-17b);
+        // and a value pack whose entries are not of its types or not as
+        // many, none included (FN-8, GEN-10).
+        let mut failed: Vec<Location> = Vec::new();
         for ((argument, slot), place) in given.iter().zip(&slots).zip(places) {
             let Some(parameter) = slot.map(|slot| &public.parameters[slot]) else {
                 continue;
@@ -1320,44 +1319,50 @@ impl<'a> Typer<'a> {
             if argument.by_function || matches!(parameter.ty, Type::Function(_)) {
                 continue;
             }
-            let ty = match (place, type_pack(parameter, &public.generics)) {
-                (Some(Place::Pack(at, position)), Some(generic)) => {
-                    let Some(pack) = resolved.packs.iter().find(|pack| pack.parameter == generic)
-                    else {
-                        continue;
-                    };
-                    match entries.iter_mut().find(|(slot, _)| slot == at) {
-                        Some((_, count)) => *count += 1,
-                        None => entries.push((*at, 1)),
-                    }
-                    let Some(ty) = pack.types.get(*position) else {
-                        unfit.push(&parameter.ty);
-                        continue;
-                    };
-                    ty.clone()
+            if let (Some(Place::Pack(_, position)), Some(generic)) =
+                (place, type_pack(parameter, &public.generics))
+            {
+                let Some(pack) = resolved.packs.iter().find(|pack| pack.parameter == generic)
+                else {
+                    continue;
+                };
+                let fits = pack
+                    .types
+                    .get(*position)
+                    .is_some_and(|ty| !whole(ty) || self.input_fits(argument, ty, &parameter.name));
+                if !fits {
+                    failed.push(public.generics[generic].at);
                 }
-                _ => match packs.project(&parameter.ty, &map) {
-                    Ok(ty) => ty,
-                    Err(_) => {
-                        unfit.push(&parameter.ty);
-                        continue;
+                continue;
+            }
+            match packs.project(&parameter.ty, &map) {
+                Ok(ty) => {
+                    if whole(&ty) && !self.input_fits(argument, &ty, &parameter.name) {
+                        failed.extend(named_packs(&parameter.ty));
                     }
-                },
-            };
-            if whole(&ty) && !self.input_fits(argument, &ty, &parameter.name) {
-                unfit.push(&parameter.ty);
+                }
+                Err(MemberFault::Missing { pack, .. }) => {
+                    match public.generics.iter().find(|generic| generic.name == pack) {
+                        Some(generic) => failed.push(generic.at),
+                        None => failed.extend(named_packs(&parameter.ty)),
+                    }
+                }
+                Err(MemberFault::KeyKind { .. }) => failed.extend(named_packs(&parameter.ty)),
             }
         }
-        for (slot, count) in entries {
-            let parameter = &public.parameters[slot];
-            let generic = type_pack(parameter, &public.generics);
-            if resolved
-                .packs
+        for (slot, parameter) in public.parameters.iter().enumerate() {
+            let Some(generic) = type_pack(parameter, &public.generics) else {
+                continue;
+            };
+            let Some(pack) = resolved.packs.iter().find(|pack| pack.parameter == generic) else {
+                continue;
+            };
+            let count = places
                 .iter()
-                .find(|pack| Some(pack.parameter) == generic)
-                .is_some_and(|pack| pack.types.len() != count)
-            {
-                unfit.push(&parameter.ty);
+                .filter(|place| matches!(place, Some(Place::Pack(at, _)) if *at == slot))
+                .count();
+            if pack.types.len() != count {
+                failed.push(public.generics[generic].at);
             }
         }
         (0..given.len())
@@ -1368,20 +1373,10 @@ impl<'a> Typer<'a> {
                 let Type::Function(template) = &public.parameters[slot].ty else {
                     return true;
                 };
-                let Some(reflects) = &template.named_pack else {
-                    return true;
-                };
-                !unfit.iter().any(|ty| {
-                    ty.any_part(
-                        &|part| match part {
-                            Type::Parameter { at, .. } => *at == reflects.at,
-                            // GEN-17: `Ps[key]` names the pack too.
-                            Type::PackMember { pack, .. } => *pack == reflects.at,
-                            _ => false,
-                        },
-                        &|_| false,
-                    )
-                })
+                template
+                    .named_pack
+                    .as_ref()
+                    .is_none_or(|reflects| !failed.contains(&reflects.at))
             })
             .collect()
     }
@@ -2986,6 +2981,23 @@ impl Typer<'_> {
 struct ReflectedOperatorCall {
     projected: Option<Type>,
     packs: Vec<hir::TypePackArgument>,
+}
+
+/// The packs a written type names, by their generic parameters: each
+/// `Ps` and each `Ps[key]` in it (GEN-17).
+fn named_packs(ty: &Type) -> Vec<Location> {
+    // `any_part` takes a shared closure: the cell lets it collect.
+    let named = std::cell::RefCell::new(Vec::new());
+    ty.any_part(
+        &|part| {
+            if let Type::Parameter { at, .. } | Type::PackMember { pack: at, .. } = part {
+                named.borrow_mut().push(*at);
+            }
+            false
+        },
+        &|_| false,
+    );
+    named.into_inner()
 }
 
 /// GEN-6/17: public defaults keep the operator's resolved pack metadata,
