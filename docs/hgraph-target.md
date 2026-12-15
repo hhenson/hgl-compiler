@@ -242,7 +242,7 @@ comparison, so their nodes use unique wiring.
 | --- | --- | --- |
 | [1833](https://github.com/hhenson/hgraph/issues/1833) | `switch_` and `map_` wiring of compiled children with no operator registration (`types/subgraph_wiring.h`) | The control-flow work wires with them; `libhglrt` carries no glue |
 | [1822](https://github.com/hhenson/hgraph/issues/1822), [1827](https://github.com/hhenson/hgraph/issues/1827) | The growing list's first empty publication and its validity, a shrink under a map or an index, invalidation emptying a collection, and tuple deltas | The temporal list and tuple are built on hgraph as it is: core's list and tuple cases need no adaptation |
-| [1848](https://github.com/hhenson/hgraph/issues/1848) | A generator that yields a time already past skips it and goes on | That is hgraph's Python generator; a C++ node's `NodeScheduler` drops a wake at a past time, so the source driver of `libhglrt` keeps its own skip (SOURCE-3) |
+| [1848](https://github.com/hhenson/hgraph/issues/1848) | A generator that yields a time already past skips it and goes on | That is hgraph's Python generator. A C++ node's `NodeScheduler` refuses a past wake and says so (hgraph#2001); the source driver of `libhglrt` still skips the target and goes on to the next `yield` (SOURCE-3) |
 | [1834](https://github.com/hhenson/hgraph/issues/1834) | A C++ aggregate as a nominal bundle's whole value | A bundled struct is written, read, stored (`hglrt/capabilities.h`) and configured directly as its `native_bundle` value (`emit/configuration.rs`, `emit/nodes.rs`) |
 | [1838](https://github.com/hhenson/hgraph/issues/1838) | A lighter front end for generated code (`types/generated.h`) | `libhglrt`'s headers, and so generated units, include it; the precompiled header still pays |
 | [1839](https://github.com/hhenson/hgraph/issues/1839) | A runtime and wiring library without Arrow (`HGRAPH_WITH_ARROW=OFF`) | The SDK is built so: 14 MB where it was 54, its prefix fmt, spdlog and simdjson; a test of `libhglrt` fails where Arrow or hgraph's standard library is included or linked |
@@ -269,16 +269,16 @@ specification's issue tracker to be decided there, not here.
 
 Under CAP-4, the scheduler removes a wake from pending wakes when it
 starts its evaluation. `un_schedule()` cancels the next one, and
-`is_scheduled_now` holds after `reset`. hgraph keeps no wake under the
-empty tag, so a tag is given to it after a mark of its own. The
+`is_scheduled_now` holds after `reset`. A tag, the empty one included, is
+given to hgraph as it is (hgraph#2001). The
 wall-clock option is hgraph's own, as CAP-4 has it since the owner's
 ruling: in real time a wake of it already due comes in the next cycle, and
 in simulation the option changes nothing. The alarm keeps its one wake
 under a tag of its own in the same `NodeScheduler`, the earliest asked
 for (CAP-5: "asking again keeps the earliest"): hgraph's
-`SingleShotScheduler` only marks the node, and an evaluation at an
-input's tick before the wake takes the mark away, where the node's
-scheduler arms the node again.
+`SingleShotScheduler` keeps every wake asked of it (hgraph 0.9.36), and the
+node's scheduler keeps the alarm's through an evaluation at an input's tick
+before it.
 
 ## Progress and acceptance
 

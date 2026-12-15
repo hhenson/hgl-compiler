@@ -752,8 +752,8 @@ injects it, once, from the view hgraph gives that hook:
 `NodeScheduler` has a wake it delivers due and no longer pending in the
 evaluation it brings about, so that what is pending is what is still to
 come and `is_scheduled_now` stays true after `un_schedule` or `reset`
-(CAP-4); a tag goes to hgraph after a mark,
-since hgraph keeps no wake under the empty tag. hgraph withdraws a
+(CAP-4); a tag goes to hgraph as it is, the empty one included
+(hgraph#2001). hgraph withdraws a
 cancelled wake from the node's schedule (hgraph#2083), and an evaluation
 with no wake due and no input modified runs no handler. The alarm keeps its one wake, the earliest asked
 for (CAP-5), under a tag of its own in the same `NodeScheduler`, which

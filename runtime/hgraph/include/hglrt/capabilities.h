@@ -240,8 +240,8 @@ class Scheduler {
 /// `schedule.non_positive_duration`". A wake
 /// asked for under a tag replaces the pending wake of that tag. A tag is
 /// any text, the empty one included: null is no tag (CAP-4: "a `str?` that
-/// is null when omitted"), and hgraph keeps no wake under the empty tag, so
-/// each is given to hgraph after a mark of its own.
+/// is null when omitted"), and hgraph keeps a wake under the empty tag as
+/// under any other (hgraph#2001).
 void schedule_Scheduler_duration_str__bool(const Scheduler& capability, duration at,
                                            const std::optional<str>& tag = std::nullopt,
                                            bool on_wall_clock = false,
@@ -270,10 +270,10 @@ void fn_reset(const Scheduler& scheduler);
 /// effort, with nothing tracked, moved, or cancelled", in the hook `hook`.
 /// It has no property. "`schedule(alarm, at)` asks for a wake ...; asking
 /// again keeps the earliest": its one wake is kept under a tag of its own
-/// in the node's own scheduler, hgraph's `NodeScheduler`, which arms the
-/// node for it again after an evaluation of the node at an input's tick
-/// before the wake is due (hgraph's `SingleShotScheduler` only marks the
-/// node, and that evaluation takes the mark away). An alarm made in an
+/// in the node's own scheduler, hgraph's `NodeScheduler`, which keeps it
+/// through an evaluation of the node at an input's tick before the wake is
+/// due. hgraph's `SingleShotScheduler` keeps every wake asked of it
+/// (hgraph 0.9.36), where CAP-5 keeps only the earliest. An alarm made in an
 /// evaluation takes the wake due then, which is delivered and pending no
 /// longer, as the scheduler takes it: a wake asked for in that evaluation
 /// is kept whatever its time.

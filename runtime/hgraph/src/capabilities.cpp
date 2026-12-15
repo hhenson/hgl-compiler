@@ -18,13 +18,13 @@ namespace {
 constexpr int spdlog_levels[] = {1, 2, 3, 4};
 
 /// The tag hgraph keeps a wake asked for under `tag` with: none for none,
-/// and otherwise the tag after a mark, so that the empty tag is one too
-/// (hgraph keeps no wake under the empty text).
+/// and otherwise the tag itself. hgraph keeps a wake under the empty text
+/// as under any other tag (hgraph#2001, in 0.9.36), as CAP-4 has it.
 std::optional<std::string> engine_tag(const std::optional<str>& tag) {
     if (!tag.has_value()) {
         return std::nullopt;
     }
-    return "#" + *tag;
+    return std::string{*tag};
 }
 
 /// Fails unless `at` is a duration a wake may be asked for with in `hook`

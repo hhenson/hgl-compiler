@@ -148,11 +148,10 @@ void resume(Source<T>& source, datetime now, const Scheduler& scheduler, Step&& 
                  where);
         }
         source.previous = target;
-        // SOURCE-3: "A past absolute target is skipped". This driver skips it
-        // itself: hgraph's `NodeScheduler` drops a wake asked for at a time
-        // that is not after the evaluation time, with nothing said, and the
-        // source would then wait for it for ever (hgraph's own skip, issue
-        // 1848, is its Python generator's).
+        // SOURCE-3: "A past absolute target is skipped", and the body goes on
+        // to its next `yield`. hgraph's `NodeScheduler` refuses a wake at a
+        // time already past and says so (hgraph#2001), but asks nothing of the
+        // body, so this driver skips the target itself.
         if (target < now) {
             continue;
         }
