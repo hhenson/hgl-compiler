@@ -1,8 +1,8 @@
 //! Writes core's growing ordered reduction (RED-5) in the hgraph target.
 //! The selected HGL callable becomes the graph of one guarded fold step.
 
-use hgl_analyser::LocalKind;
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Local, ValueCategory};
+use hgl_analyser::{LocalKind, Type};
 use hgl_lower::calls::OrderedReduction;
 
 use super::Emitter;
@@ -135,6 +135,18 @@ impl Emitter<'_> {
                 },
                 ResultForm::Whole,
             )
+        };
+        // TYPE-14, RED-5: the fold step selects the combiner in a switch of its
+        // own, and hgraph 0.9.36 checks a branch's physical terminal against
+        // the switch's output (hgraph#2189). A `T?` accumulator's combiner
+        // may give a widened view of a `T` producer, so it owns its terminal.
+        let call = if matches!(accumulator.value.ty.omission_removed(), Type::Nullable(_)) {
+            format!(
+                "::{}::selected_child_result({WIRING}, {call})",
+                runtime::NAMESPACE
+            )
+        } else {
+            call
         };
         let (capture_definition, capture_parameter, capture_argument) = if capture_types.is_empty()
         {

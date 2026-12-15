@@ -38,26 +38,42 @@ copy_staged_tree() {
     chmod -R -- u+w "$destination"
 }
 
+# Prints the value of the one FIELD ($2) line of the SDK stamp STAMP ($1),
+# `FIELD=VALUE`, and fails where it has none or more than one, or an empty one:
+# a field of a stamp has one value, compared as text.
+stamp_field() {
+    local values
+    values=$(sed -n "s/^$2=//p" "$1") || return
+    [[ -n $values && $values != *$'\n'* ]] || return 1
+    printf '%s\n' "$values"
+}
+
 # Succeeds where the SDK stamp STAMP ($1), the hgl-sdk.txt
 # provision-hgraph-sdk.sh writes, names hgraph TAG ($2) at COMMIT ($3), built
 # without Arrow, as the build type BUILD ($4: Debug, or Release where not
-# given, whose stamp has no build-type line); otherwise says why on standard
-# error.
+# given, whose stamp has no build-type line), each on one line of its own;
+# otherwise says why on standard error.
 require_hgraph_stamp() {
-    local stamp=$1 tag=$2 commit=$3 build=${4:-Release} line
+    local stamp=$1 tag=$2 commit=$3 build=${4:-Release} field wanted value
     if [[ ! -f $stamp ]]; then
         echo "$stamp does not exist" >&2
         return 1
     fi
-    for line in "tag=$tag" "commit=$commit" "arrow=off"; do
-        if ! grep -qxF -- "$line" "$stamp"; then
-            echo "$stamp has no '$line': it is not hgraph $tag at $commit built without Arrow" >&2
+    for field in tag commit arrow; do
+        case $field in
+            tag) wanted=$tag ;;
+            commit) wanted=$commit ;;
+            arrow) wanted=off ;;
+        esac
+        value=$(stamp_field "$stamp" "$field") || value=
+        if [[ $value != "$wanted" ]]; then
+            echo "$stamp has not the one line '$field=$wanted': it is not hgraph $tag at $commit built without Arrow" >&2
             return 1
         fi
     done
-    line=$(sed -n 's/^build-type=//p' "$stamp")
-    if [[ ${line:-Release} != "$build" ]]; then
-        echo "$stamp is a ${line:-Release} build, not a $build one" >&2
+    value=$(sed -n 's/^build-type=//p' "$stamp")
+    if [[ $value == *$'\n'* || ${value:-Release} != "$build" ]]; then
+        echo "$stamp is not stamped as one $build build" >&2
         return 1
     fi
 }

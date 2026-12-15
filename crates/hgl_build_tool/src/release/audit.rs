@@ -27,29 +27,32 @@ const HGRAPH_COMMIT: &str = include_str!("../../../../HGRAPH_COMMIT").trim_ascii
 
 /// Checks that an SDK's stamp, its `hgl-sdk.txt` `text`, names the pinned
 /// tag and commit, built without Arrow, as the build type `build` (a
-/// Release build's stamp has no `build-type` line). `what` names the SDK
-/// in the error.
+/// Release build's stamp has no `build-type` line), each field on one line
+/// of its own whose value is compared as text. `what` names the SDK in the
+/// error.
 fn pinned_stamp(text: &str, build: &str, what: &str) -> Result<()> {
-    let has = |wanted: &str| text.lines().any(|line| line == wanted);
-    let stamped = text
-        .lines()
-        .find_map(|line| line.strip_prefix("build-type="))
-        .unwrap_or("Release");
-    for wanted in [
-        format!("tag={HGRAPH_TAG}"),
-        format!("commit={HGRAPH_COMMIT}"),
-        "arrow=off".to_string(),
+    // The values of the stamp's `field=` lines, in order.
+    let values = |field: &str| -> Vec<&str> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix(field)?.strip_prefix('='))
+            .collect()
+    };
+    for (field, wanted) in [
+        ("tag", HGRAPH_TAG),
+        ("commit", HGRAPH_COMMIT),
+        ("arrow", "off"),
     ] {
-        if !has(&wanted) {
+        if values(field) != [wanted] {
             return Err(format!(
-                "{what} is not stamped `{wanted}`: it must be hgraph {HGRAPH_TAG} at \
-                 {HGRAPH_COMMIT}, built without Arrow"
+                "{what} is not stamped with the one line `{field}={wanted}`: it must be hgraph \
+                 {HGRAPH_TAG} at {HGRAPH_COMMIT}, built without Arrow"
             )
             .into());
         }
     }
-    if stamped != build {
-        return Err(format!("{what} is stamped as a {stamped} build, not a {build} one").into());
+    let stamped = values("build-type");
+    if stamped.len() > 1 || stamped.first().copied().unwrap_or("Release") != build {
+        return Err(format!("{what} is not stamped as one {build} build").into());
     }
     Ok(())
 }
@@ -381,6 +384,16 @@ mod tests {
             format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=on\nbuild-type=Debug\n"),
             format!("tag={HGRAPH_TAG}\ncommit={OTHER_COMMIT}\narrow=off\nbuild-type=Debug\n"),
             format!("tag={HGRAPH_TAG}\narrow=off\nbuild-type=Debug\n"),
+            format!(
+                "tag={HGRAPH_TAG}\ncommit={OTHER_COMMIT}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n"
+            ),
+            format!(
+                "tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\narrow=on\nbuild-type=Debug\n"
+            ),
+            format!(
+                "tag={}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n",
+                HGRAPH_TAG.replace('.', "-")
+            ),
         ] {
             let error = pinned_stamp(&stamp, "Debug", "the debug SDK").unwrap_err();
             assert!(error.to_string().contains(HGRAPH_COMMIT), "{error}");

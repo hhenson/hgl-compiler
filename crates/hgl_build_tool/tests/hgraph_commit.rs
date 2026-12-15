@@ -126,7 +126,9 @@ fn a_stamp_of_the_pinned_identity_is_accepted_for_its_build() {
 }
 
 /// A Debug stamp with the locked commit and another tag or Arrow, as a
-/// cached package could hold, is refused, as is one of another commit.
+/// cached package could hold, is refused, as is one of another commit, one
+/// whose tag differs only where a pattern would match any character, and
+/// one with a second, conflicting line of a field.
 #[test]
 fn a_stamp_of_another_tag_arrow_or_commit_is_refused() {
     let (tag, locked) = (tag(), locked());
@@ -135,15 +137,32 @@ fn a_stamp_of_another_tag_arrow_or_commit_is_refused() {
         format!("tag=0.9.35\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
         format!("tag={tag}\ncommit={locked}\narrow=on\nbuild-type=Debug\n"),
         format!("tag={tag}\ncommit={OTHER}\narrow=off\nbuild-type=Debug\n"),
+        format!(
+            "tag={}\ncommit={locked}\narrow=off\nbuild-type=Debug\n",
+            tag.replace('.', "-")
+        ),
+        format!("tag={tag}\ncommit={OTHER}\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
+        format!("tag={tag}\ncommit={locked}\ncommit={OTHER}\narrow=off\nbuild-type=Debug\n"),
+        format!("tag={tag}\ncommit={locked}\narrow=off\narrow=on\nbuild-type=Debug\n"),
+        format!("tag={tag}\ntag=0.9.35\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
     ] {
         let path = stamp(directory.path(), &text);
         let output = sourced("require_hgraph_stamp", &[&path, &tag, &locked, "Debug"]);
         assert!(!output.status.success(), "{text}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("has no"),
+            String::from_utf8_lossy(&output.stderr).contains("has not the one line"),
             "{output:?}"
         );
     }
+    let path = stamp(
+        directory.path(),
+        &format!("tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug\nbuild-type=Release\n"),
+    );
+    assert!(
+        !sourced("require_hgraph_stamp", &[&path, &tag, &locked, "Debug"])
+            .status
+            .success()
+    );
 }
 
 /// A tree of files as an archive of a tag lays them out, with a submodule
@@ -300,6 +319,28 @@ fn a_cached_sdk_of_the_tag_at_another_commit_is_refused() {
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{said}");
     assert!(said.contains(OTHER) && said.contains(&locked), "{said}");
+
+    // A second, conflicting commit line, either way round, a tag that
+    // differs only where a pattern would match any character, and Arrow
+    // make no SDK of the locked tag and commit to keep.
+    let tail = format!(
+        "arrow=off\ncompiler=GCC 15.2.0\ndependencies={}\n",
+        deps.display()
+    );
+    for text in [
+        format!("tag={tag}\ncommit={OTHER}\ncommit={locked}\n{tail}"),
+        format!("tag={tag}\ncommit={locked}\ncommit={OTHER}\n{tail}"),
+        format!("tag={}\ncommit={locked}\n{tail}", tag.replace('.', "-")),
+        format!("tag={tag}\ncommit={locked}\narrow=on\n{tail}"),
+    ] {
+        std::fs::write(sdk.join("hgl-sdk.txt"), &text).unwrap();
+        let output = provision(&scripts, &tag, root.path(), &sdk, &[]);
+        assert!(!output.status.success(), "{text}: {output:?}");
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains("already holds"),
+            "{text}"
+        );
+    }
 
     written(&locked);
     let output = provision(&scripts, &tag, root.path(), &sdk, &[]);

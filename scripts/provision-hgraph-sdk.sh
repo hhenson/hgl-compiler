@@ -198,12 +198,18 @@ main() {
     # configured as it configures one, is kept; anything else in the way is
     # not replaced.
     local rpath_stamp="${HGL_HGRAPH_INSTALL_RPATH:+install-rpath=$HGL_HGRAPH_INSTALL_RPATH}"
-    if [[ -f $stamp && -n $expected ]] && grep -qx "tag=$tag" "$stamp" &&
-        ! grep -qxF "commit=$expected" "$stamp"; then
-        fail "$dir holds hgraph $tag's SDK built from $(sed -n 's/^commit=//p' "$stamp" | head -n 1), and the tag is locked to $expected; remove it or name another directory"
+    # Each field is read as the stamp's one line of it, compared as text.
+    local stamped_tag= stamped_commit=
+    if [[ -f $stamp ]]; then
+        stamped_tag=$(stamp_field "$stamp" tag) || stamped_tag=
+        stamped_commit=$(stamp_field "$stamp" commit) || stamped_commit=
     fi
-    if [[ -f $stamp ]] && grep -qx "tag=$tag" "$stamp" && grep -qxF "$CONFIGURATION" "$stamp" &&
-        grep -qxF "dependencies=$deps" "$stamp" &&
+    if [[ -n $expected && $stamped_tag == "$tag" && $stamped_commit != "$expected" ]]; then
+        fail "$dir holds hgraph $tag's SDK built from ${stamped_commit:-no one commit}, and the tag is locked to $expected; remove it or name another directory"
+    fi
+    if [[ -f $stamp && $stamped_tag == "$tag" ]] &&
+        [[ $(stamp_field "$stamp" arrow || true) == "${CONFIGURATION#arrow=}" ]] &&
+        [[ $(stamp_field "$stamp" dependencies || true) == "$deps" ]] &&
         [[ $(sed -n '/^install-rpath=/p' "$stamp") == "$rpath_stamp" ]] &&
         [[ $(sed -n '/^build-type=/p' "$stamp") == "$build_stamp" ]]; then
         say "$dir already holds hgraph $tag's SDK"

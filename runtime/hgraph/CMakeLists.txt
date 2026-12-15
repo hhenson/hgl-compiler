@@ -13,7 +13,9 @@
 #   HGL_HGRAPH_TAG     the hgraph tag (default: this repository's HGRAPH_TAG)
 #   HGL_HGRAPH_COMMIT  the commit it is locked to (default: HGRAPH_COMMIT)
 #
-# and `arrow=off`; empty, with no pin beside the sources, checks no identity.
+# and `arrow=off`, each on one line; empty, with no pin beside the sources,
+# checks no identity. hgraph's package and its dependencies are found in
+# these two prefixes only.
 # Options:
 #
 #   BUILD_TESTING    the unit tests (default ON), which need doctest
@@ -65,7 +67,9 @@ if(NOT HGL_HGRAPH_TAG STREQUAL "" OR NOT HGL_HGRAPH_COMMIT STREQUAL "")
             "${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}")
     endif()
     file(STRINGS "${sdk_stamp}" sdk_lines)
-    set(wanted "arrow=off")
+    # Each field the identity takes is on one line of the stamp, whose value
+    # is the one wanted, compared as text: a second, conflicting line refuses.
+    set(wanted arrow=off)
     if(NOT HGL_HGRAPH_TAG STREQUAL "")
         list(APPEND wanted "tag=${HGL_HGRAPH_TAG}")
     endif()
@@ -73,18 +77,57 @@ if(NOT HGL_HGRAPH_TAG STREQUAL "" OR NOT HGL_HGRAPH_COMMIT STREQUAL "")
         list(APPEND wanted "commit=${HGL_HGRAPH_COMMIT}")
     endif()
     foreach(line IN LISTS wanted)
-        if(NOT line IN_LIST sdk_lines)
-            message(FATAL_ERROR "the hgraph SDK in ${HGL_HGRAPH_SDK} has no `${line}` in hgl-sdk.txt: it is "
-                "not hgraph ${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}, built without Arrow")
+        string(FIND "${line}" "=" equals)
+        string(SUBSTRING "${line}" 0 ${equals} field)
+        set(found ${sdk_lines})
+        list(FILTER found INCLUDE REGEX "^${field}=")
+        if(NOT found STREQUAL line)
+            message(FATAL_ERROR "the hgraph SDK in ${HGL_HGRAPH_SDK} has `${found}` in hgl-sdk.txt, not one "
+                "`${line}`: it is not hgraph ${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}, built without Arrow")
         endif()
     endforeach()
 endif()
 
 # hgraph's package finds fmt, spdlog and simdjson in the dependency
-# prefix, and would fetch a missing one: none may be missing.
+# prefix, and would fetch a missing one: none may be missing. Each package
+# is found in the prefix checked above and no other: a package directory
+# cached by an earlier configure of another SDK, or given on the command
+# line, that is not in its prefix is dropped first, and one found outside
+# it refuses.
+file(REAL_PATH "${HGL_HGRAPH_SDK}" sdk_prefix)
+file(REAL_PATH "${HGL_HGRAPH_DEPS}" deps_prefix)
+set(hglrt_packages hgraph=${sdk_prefix} fmt=${deps_prefix} spdlog=${deps_prefix} simdjson=${deps_prefix})
+foreach(entry IN LISTS hglrt_packages)
+    string(REPLACE "=" ";" entry "${entry}")
+    list(GET entry 0 package)
+    list(GET entry 1 package_prefix)
+    if(DEFINED CACHE{${package}_DIR})
+        set(cached "$CACHE{${package}_DIR}")
+        if(EXISTS "${cached}")
+            file(REAL_PATH "${cached}" cached)
+        endif()
+        cmake_path(IS_PREFIX package_prefix "${cached}" NORMALIZE inside)
+        if(NOT inside)
+            message(STATUS "${package}_DIR ${cached} is not in ${package_prefix}: it is looked for again")
+            unset(${package}_DIR CACHE)
+        endif()
+    endif()
+endforeach()
 list(PREPEND CMAKE_PREFIX_PATH "${HGL_HGRAPH_SDK}" "${HGL_HGRAPH_DEPS}")
 set(HGRAPH_FETCH_MISSING_DEPENDENCIES OFF CACHE BOOL "hgraph's dependencies come from HGL_HGRAPH_DEPS")
-find_package(hgraph CONFIG REQUIRED)
+find_package(hgraph CONFIG REQUIRED PATHS "${HGL_HGRAPH_SDK}" NO_DEFAULT_PATH)
+foreach(entry IN LISTS hglrt_packages)
+    string(REPLACE "=" ";" entry "${entry}")
+    list(GET entry 0 package)
+    list(GET entry 1 package_prefix)
+    if(${package}_DIR)
+        file(REAL_PATH "${${package}_DIR}" found)
+        cmake_path(IS_PREFIX package_prefix "${found}" NORMALIZE inside)
+        if(NOT inside)
+            message(FATAL_ERROR "${package} was found in ${found}, not in ${package_prefix}")
+        endif()
+    endif()
+endforeach()
 
 include(GNUInstallDirs)
 

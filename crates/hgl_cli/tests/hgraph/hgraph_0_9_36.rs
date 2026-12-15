@@ -106,6 +106,50 @@ test a_local_holds_a_widened_branch_result {
     );
 }
 
+/// RED-5, TYPE-14: an ordered fold of an `i64?` accumulator whose combiner
+/// is a graph giving a widened `i64` connection. The fold step's switch
+/// checks the present branch's terminal against its output (hgraph#2189),
+/// so the combiner's result gets a child-owned terminal.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn an_ordered_fold_widens_its_combiner_result_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("widened-fold");
+    let file = write(
+        &root,
+        "demo.fold.hgl",
+        r#"module demo.fold
+
+fn plain(x: i64?) -> i64 {
+    when { return 5 }
+}
+
+fn combine(accumulated: i64?, member: i64?) -> i64? => plain(member)
+
+export fn fold(values: list<i64?>, seed: i64) -> i64? =>
+    reduce<i64?, i64?, list<i64?>>(combine, values, seed)
+
+test widened_combiner {
+    assert eval fold(values: [[2]], seed: [1]) == [delta<i64?>(value: 5)]
+}
+"#,
+    );
+    let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert_eq!(
+        tested.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&tested.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// TIME-7, END-3: a dictionary of scalars written directly stays quiet where
 /// an evaluation's writes cancel, read through `all_valid`, `delta_value`
 /// and two handlers (hgraph#2005); a set's staged writes stay quiet too
@@ -185,9 +229,13 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
 }
 
 /// The runtime library's project takes the SDK of the pinned tag and commit
-/// (`HGRAPH_TAG`, `HGRAPH_COMMIT`) built without Arrow, and refuses one of
-/// the tag at another commit or built with Arrow, before it looks for
-/// hgraph's package (hgl-compiler#1775).
+/// (`HGRAPH_TAG`, `HGRAPH_COMMIT`) built without Arrow, each on one line of
+/// its stamp, and refuses one of the tag at another commit, built with
+/// Arrow, of a tag spelled otherwise, or with a second, conflicting line,
+/// before it looks for hgraph's package. The package is the checked SDK's:
+/// a build directory configured for another SDK, reconfigured for this one,
+/// and a fresh one given another package directory, find it there
+/// (hgl-compiler#1775).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
@@ -207,7 +255,7 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         }
     };
     let root = scratch("runtime-sdk-identity");
-    let configure = |name: &str, sdk: &std::path::Path| {
+    let configure = |name: &str, sdk: &std::path::Path, extra: &[String]| {
         std::process::Command::new(tool("cmake"))
             .arg("-S")
             .arg(crate::common::workspace().join("runtime/hgraph"))
@@ -217,31 +265,94 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
             .arg(format!("-DCMAKE_MAKE_PROGRAM={}", tool("ninja").display()))
             .arg(format!("-DHGL_HGRAPH_SDK={}", sdk.display()))
             .arg(format!("-DHGL_HGRAPH_DEPS={}", deps.display()))
+            .args(extra)
             .output()
             .expect("CMake runs")
     };
     let tag = crate::common::HGRAPH_TAG;
     let commit = crate::common::HGRAPH_COMMIT;
-    for (name, stamp, missing) in [
+    let other = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
+    let pinned = format!("tag={tag}\ncommit={commit}\narrow=off\n");
+    for (name, stamp) in [
         (
             "other-commit",
-            format!("tag={tag}\ncommit=07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274\narrow=off\n"),
-            format!("commit={commit}"),
+            format!("tag={tag}\ncommit={other}\narrow=off\n"),
+        ),
+        ("arrow", format!("tag={tag}\ncommit={commit}\narrow=on\n")),
+        (
+            "tag-typo",
+            format!(
+                "tag={}\ncommit={commit}\narrow=off\n",
+                tag.replace('.', "-")
+            ),
         ),
         (
-            "arrow",
-            format!("tag={tag}\ncommit={commit}\narrow=on\n"),
-            "arrow=off".to_string(),
+            "conflicting-commits",
+            format!("tag={tag}\ncommit={other}\ncommit={commit}\narrow=off\n"),
         ),
+        ("conflicting-arrow", format!("{pinned}arrow=on\n")),
     ] {
         let stub = root.join(name);
         std::fs::create_dir_all(&stub).unwrap();
         std::fs::write(stub.join("hgl-sdk.txt"), stamp).unwrap();
-        let output = configure(name, &stub);
-        let said = text(&output.stderr);
-        assert!(!output.status.success(), "{said}");
-        assert!(said.contains(&format!("has no `{missing}`")), "{said}");
+        let output = configure(name, &stub, &[]);
+        // CMake wraps a message's lines.
+        let said = text(&output.stderr)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(!output.status.success(), "{name}: {said}");
+        assert!(said.contains("in hgl-sdk.txt, not one"), "{name}: {said}");
     }
-    let output = configure("pinned", &sdk);
+
+    // Another SDK, stamped as this one but holding a package of its own
+    // that links nothing, as a build directory may have been configured for.
+    let stale = root.join("stale-sdk");
+    let package = stale.join("lib/cmake/hgraph");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(stale.join("hgl-sdk.txt"), &pinned).unwrap();
+    std::fs::write(
+        package.join("hgraphConfig.cmake"),
+        "foreach(target hgraph::runtime hgraph::wiring fmt::fmt)\n\
+         \x20   if(NOT TARGET ${target})\n\
+         \x20       add_library(${target} INTERFACE IMPORTED)\n\
+         \x20   endif()\n\
+         endforeach()\n",
+    )
+    .unwrap();
+    let found = |name: &str| {
+        let cache =
+            std::fs::read_to_string(root.join(format!("build-{name}/CMakeCache.txt"))).unwrap();
+        let line = cache
+            .lines()
+            .find_map(|line| line.strip_prefix("hgraph_DIR:PATH="))
+            .unwrap_or_default()
+            .to_string();
+        std::fs::canonicalize(&line).unwrap_or_else(|_| std::path::PathBuf::from(line))
+    };
+    let real_sdk = std::fs::canonicalize(&sdk).unwrap();
+    let output = configure("reconfigured", &stale, &[]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(found("reconfigured").starts_with(std::fs::canonicalize(&stale).unwrap()));
+    let output = configure("reconfigured", &sdk, &[]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(
+        found("reconfigured").starts_with(&real_sdk),
+        "{}",
+        found("reconfigured").display()
+    );
+    let output = configure(
+        "fresh-stale-package",
+        &sdk,
+        &[format!("-Dhgraph_DIR={}", package.display())],
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(
+        found("fresh-stale-package").starts_with(&real_sdk),
+        "{}",
+        found("fresh-stale-package").display()
+    );
+
+    let output = configure("pinned", &sdk, &[]);
     assert!(output.status.success(), "{}", text(&output.stderr));
 }

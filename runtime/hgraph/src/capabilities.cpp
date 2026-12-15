@@ -39,9 +39,10 @@ void check_delay(duration at, Hook hook, std::source_location where) {
     }
 }
 
-/// The tag an alarm's one wake is kept under in its node's scheduler: no
-/// tag of a scheduler's is the same (`engine_tag`), and a node injects one
-/// or the other (TIME-8).
+/// The tag an alarm's one wake is kept under in its node's scheduler. A
+/// scheduler's tags go to hgraph as they are (`engine_tag`), so one may be
+/// spelled the same, but a node injects `alarm` or `scheduler`, not both
+/// (TIME-8), and no scheduler's tag shares a node with this one.
 const std::string alarm_tag = "alarm";
 
 /// Whether a wake at `at`, asked for in `hook` at the evaluation time

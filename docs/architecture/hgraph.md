@@ -840,7 +840,9 @@ the files it builds, checked out or staged, must give `HGRAPH_SOURCE_TREE`,
 so a changed, added or removed file is refused before CMake runs. `hgl` refuses an SDK, Release or Debug, whose stamp
 names another tag or commit unless `HGL_HGRAPH_ALLOW_TAG_MISMATCH` is set,
 and gives `runtime/hgraph` the tag and commit, whose CMake refuses an SDK
-not stamped with them and `arrow=off`.
+not stamped with them and `arrow=off`, each on one line, and finds hgraph's
+package, fmt, spdlog and simdjson only in the prefixes it checked: a package
+directory cached for another SDK, or given, is looked for again.
 `DIR/hgl-sdk.txt` says the tag, its commit,
 `arrow=off`, the compiler and the prefix, and `build-type=Debug` for a
 debug build; an SDK of the tag built
