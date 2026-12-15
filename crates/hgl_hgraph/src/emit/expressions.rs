@@ -129,6 +129,7 @@ impl Emitter<'_> {
                 operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
                 left,
                 right,
+                ..
             } => {
                 let symbol = operator.symbol();
                 let evaluates_right = hgl_lower::graphs::always_evaluates_right(*operator, left);
@@ -147,6 +148,7 @@ impl Emitter<'_> {
                 operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
                 left,
                 right,
+                ..
             } if is_null(left) || is_null(right) => {
                 let tested = if is_null(left) { right } else { left };
                 let equal = *operator == BinaryOperator::Equal;
@@ -215,26 +217,10 @@ impl Emitter<'_> {
                 operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
                 left,
                 right,
+                test_candidates,
             } => {
-                // OPS-2: C++'s equality of a tuple compares a position by
-                // its type's own `==`, which is no program's `eq_`
-                // (#1748): a `T?` of a tuple that holds such a type is not
-                // written. A `T?` of the type itself is, as it was.
-                let declared = [left, right].into_iter().find(|operand| {
-                    let held = match &operand.ty {
-                        Type::Nullable(payload) => payload,
-                        other => other,
-                    };
-                    !matches!(held, Type::Named { .. }) && self.declares_equality(held)
-                });
-                if let Some(operand) = declared {
-                    return self.missing_reason(
-                        value.at,
-                        reasons::with(&reasons::DECLARED_EQUALITY, &[&operand.ty]),
-                    );
-                }
-                match self.nullable_equality(scope, *operator == BinaryOperator::Equal, left, right)
-                {
+                let equal = *operator == BinaryOperator::Equal;
+                match self.nullable_equality(scope, (equal, *test_candidates), left, right) {
                     Some(written) => written,
                     None => self.missing_reason(value.at, &reasons::VALUE_EXPRESSION),
                 }

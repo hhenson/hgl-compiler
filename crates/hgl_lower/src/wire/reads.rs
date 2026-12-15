@@ -133,6 +133,7 @@ impl Builder<'_, '_> {
                 operator: op @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
                 left,
                 right,
+                ..
             } => {
                 let (input, other) = if let Some((tested, _)) = null_test(value) {
                     (tested, None)
@@ -218,6 +219,7 @@ pub fn null_test(value: &Expr) -> Option<(&Expr, bool)> {
         operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
         left,
         right,
+        ..
     } = &value.kind
     else {
         return None;

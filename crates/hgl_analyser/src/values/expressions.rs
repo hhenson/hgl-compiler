@@ -1911,6 +1911,7 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
             operator,
             left,
             right,
+            ..
         } => match operator {
             BinaryOperator::Equal | BinaryOperator::NotEqual => {
                 let tested = match (&left.kind, &right.kind) {

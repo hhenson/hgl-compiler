@@ -423,6 +423,7 @@ impl GraphDestinations {
                         operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
                         left,
                         right,
+                        ..
                     },
                 ..
             }) => {
@@ -437,6 +438,7 @@ impl GraphDestinations {
                         operator: BinaryOperator::Equal | BinaryOperator::NotEqual,
                         left,
                         right,
+                        ..
                     },
                 ..
             }) => {
