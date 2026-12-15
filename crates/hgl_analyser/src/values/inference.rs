@@ -15,6 +15,7 @@ use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
 use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
+use super::shared_packs::SharedPack;
 use super::{Fact, Typer, Written};
 use crate::constant::Fault;
 pub(super) use crate::declared::mentions;
@@ -1273,6 +1274,8 @@ impl<'a> Typer<'a> {
         }
         let mut late = std::collections::HashSet::new();
         let mut tuple_evidence = Vec::new();
+        // The parameter each tuple equation came from, in `tuple_evidence`'s order.
+        let mut tuple_slots: Vec<usize> = Vec::new();
         // TYPE-5: the connections of `signal` that would decide a
         // field's type parameter, reported once inference is done.
         let mut signal_fields: Vec<(Location, &str)> = Vec::new();
@@ -1359,9 +1362,23 @@ impl<'a> Typer<'a> {
                                     .contextual_type_reports_of(key.owner, key.used)
                                     .is_some()
                         }));
+            // GEN-2: a tuple that left a type of its pack open is not the
+            // last word on it, and a later tuple that settles it is read.
+            let open_packs: Vec<Location> = generics
+                .iter()
+                .zip(&found)
+                .filter(|(generic, found)| {
+                    matches!(generic.kind, GenericKind::Pack { .. })
+                        && matches!(found, Some(Argument::Type(Type::Tuple(types)))
+                            if !types.iter().all(whole))
+                })
+                .map(|(generic, _)| generic.at)
+                .collect();
             if takes_its_type(node)
                 || waits_for_schema
-                || !(mentions(pattern, &unfound) || widenable.is_some())
+                || !(mentions(pattern, &unfound)
+                    || mentions(pattern, &open_packs)
+                    || widenable.is_some())
             {
                 continue;
             }
@@ -1382,6 +1399,7 @@ impl<'a> Typer<'a> {
                     this.inference_input(pattern, &actual, generics, found, *result_fallback);
                 if has_tuple_equation(pattern, generics) {
                     tuple_evidence.push((pattern.clone(), actual.clone()));
+                    tuple_slots.push(index);
                 }
                 if let Some(generic) = widenable {
                     if let Some(Argument::Type(decided)) = &found[generic]
@@ -1688,27 +1706,58 @@ impl<'a> Typer<'a> {
             .map(|(pattern, actual)| (pattern, actual))
             .collect::<Vec<_>>();
         settle_tuple_inputs(&tuple_inputs, generics, &mut found);
-        for pack in tuple_pack_bindings(generics, &mut found, &self.env.signature.generics) {
-            self.check_tuple_pack(
-                Location::new(self.env.file, name.span),
-                &generics[pack.parameter],
-                &pack,
-            );
+        let captures = tuple_pack_bindings(generics, &mut found, &self.env.signature.generics);
+        let captures_width: Vec<(Location, usize)> = captures
+            .iter()
+            .filter(|pack| pack.forwarded_from.is_none())
+            .map(|pack| (generics[pack.parameter].at, pack.types.len()))
+            .collect();
+        let shared = SharedPack {
+            generics,
+            patterns,
+            tuples: tuple_slots
+                .iter()
+                .zip(&tuple_evidence)
+                .map(|(slot, (pattern, actual))| (*slot, pattern, actual))
+                .collect(),
+            assigned: &assigned,
+            values: &values,
+            reflections: &type_packs,
+            widths: captures_width,
+        };
+        let shared_packs: Vec<_> = captures
+            .into_iter()
+            .map(|pack| self.settle_shared_pack(list, &shared, pack))
+            .collect();
+        drop(shared);
+        for (pack, bound_reported) in shared_packs {
+            // GEN-2, GEN-17 and GEN-10: the first source of the pack in
+            // declared order binds it whole, and the others are held to it.
+            if !bound_reported {
+                self.check_tuple_pack(
+                    Location::new(self.env.file, name.span),
+                    &generics[pack.parameter],
+                    &pack,
+                );
+            }
             if pack.forwarded_from.is_none()
                 && written_pack.is_none_or(|(parameter, _)| parameter != pack.parameter)
             {
                 for (slot, input) in slots.iter().enumerate() {
                     if input.type_pack == Some(pack.parameter) {
-                        let count = assigned
+                        // FN-8, GEN-10: the count is held where the call
+                        // closes, or at the first argument in excess.
+                        let given: Vec<Location> = assigned
                             .iter()
                             .filter(|entry| entry.slot == Some(slot))
-                            .count() as u64;
+                            .map(|entry| entry.value.at())
+                            .collect();
                         let length = pack.types.len() as u64;
-                        self.check_pack_count_at(
-                            Location::new(self.env.file, name.span),
+                        self.check_pack_count(
+                            list,
                             &generics[pack.parameter].name,
                             (length, Some(length)),
-                            count,
+                            &given,
                         );
                     }
                 }
@@ -2332,7 +2381,7 @@ pub(super) fn settle_tuple_inputs(
 }
 
 /// The length range of a tuple capture, including repeated forwarded packs.
-fn tuple_pack_cardinality(
+pub(super) fn tuple_pack_cardinality(
     pack: &hir::TypePackArgument,
     enclosing: &[GenericParameter],
     program: &Program,
