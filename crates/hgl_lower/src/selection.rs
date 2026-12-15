@@ -868,6 +868,7 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
                         operator: op @ (BinaryOperator::And | BinaryOperator::Or),
                         left,
                         right,
+                        ..
                     },
                 ..
             }) => binds(left) || (crate::graphs::always_evaluates_right(*op, left) && binds(right)),
