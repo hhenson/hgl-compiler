@@ -1,6 +1,6 @@
 //! A nullable tuple compared with a tuple literal, run on the SDK.
 
-use super::{hgl_in, scratch, sdk_named, text, write};
+use super::super::{hgl_in, scratch, sdk_named, text, write};
 
 /// TYPE-14, TYPE-16, OPS-2: a delta's tuple property (`tuple<str?, i64?>?`)
 /// and a nullable tuple compare with a tuple literal on either side, and
@@ -209,6 +209,48 @@ fn a_declared_equality_binds_extents_arguments_and_defaults_on_the_sdk() {
     }
     assert!(
         stdout.ends_with("executable cases: 2 passed, 0 failed, 6 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// OPS-2, OPS-12, GEN-2d, GEN-3c, TYPE-3, TYPE-10: a `requires` equality
+/// binds an option before its default is taken, and a struct's type
+/// argument is held exactly, so a fixed list in it is no unsized list
+/// (#1742, #1748).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_declared_equality_binds_options_and_holds_arguments_exactly_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("declared-equality-exact");
+    let file = write(
+        &root,
+        "demo.declared_equality_exact.hgl",
+        include_str!("../../../hgl_hgraph/tests/fixtures/demo.declared_equality_exact.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    for case in [
+        "an_equality_binds_the_option_before_its_default_equal",
+        "an_equality_binds_the_option_before_its_default_not_equal",
+    ] {
+        assert!(
+            stdout.contains(&format!(
+                "not run  executable  demo.declared_equality_exact::{case}\n"
+            )),
+            "{stdout}"
+        );
+    }
+    assert!(
+        stdout.contains(
+            "passed   executable  demo.declared_equality_exact::a_struct_argument_is_held_exactly\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 2 not run\n"),
         "{stdout}"
     );
 }

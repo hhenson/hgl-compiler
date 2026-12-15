@@ -288,8 +288,8 @@ impl Emitter<'_> {
                             || has_named(&signature.parameters[1].ty))
                         && reached.iter().any(|held| {
                             let mut bound = Vec::new();
-                            applies(&signature.parameters[0].ty, held, &mut bound)
-                                && applies(&signature.parameters[1].ty, held, &mut bound)
+                            applies(&signature.parameters[0].ty, held, &mut bound, false)
+                                && applies(&signature.parameters[1].ty, held, &mut bound, false)
                                 && {
                                     let generics: Vec<Argument> = signature
                                         .generics
@@ -398,7 +398,7 @@ type Bound = Vec<(hgl_diagnostics::Location, Argument)>;
 /// `Grade`s, a `Grade<str>` is not a `Grade<i64>`, and an unsized
 /// `list<T>` takes a fixed list, whose extent a `list<T, N>` binds
 /// (TYPE-10).
-fn applies(declared: &Type, held: &Type, bound: &mut Bound) -> bool {
+fn applies(declared: &Type, held: &Type, bound: &mut Bound, exact: bool) -> bool {
     match (declared, held) {
         (Type::Parameter { at, .. }, _) => bind(*at, Argument::Type(held.clone()), bound),
         (
@@ -427,7 +427,7 @@ fn applies(declared: &Type, held: &Type, bound: &mut Bound) -> bool {
                 && given
                     .iter()
                     .zip(have)
-                    .all(|(given, have)| applies(given, have, bound))
+                    .all(|(given, have)| applies(given, have, bound, exact))
         }
         (
             Type::List {
@@ -439,9 +439,13 @@ fn applies(declared: &Type, held: &Type, bound: &mut Bound) -> bool {
                 size: have_size,
             },
         ) => {
-            applies(given, have, bound)
+            applies(given, have, bound, exact)
                 && match (given_size, have_size) {
-                    (None, _) => true,
+                    (None, None) => true,
+                    // TYPE-10: a fixed list is taken by an unsized
+                    // parameter, but a struct's type argument is held
+                    // exactly (TYPE-3).
+                    (None, Some(_)) => !exact,
                     (Some(given), Some(have)) => applies_constant(given, have, bound),
                     (Some(_), None) => false,
                 }
@@ -449,7 +453,7 @@ fn applies(declared: &Type, held: &Type, bound: &mut Bound) -> bool {
         (Type::Set(given), Type::Set(have))
         | (Type::Nullable(given), Type::Nullable(have))
         | (Type::Atomic(given), Type::Atomic(have))
-        | (Type::Delta(given), Type::Delta(have)) => applies(given, have, bound),
+        | (Type::Delta(given), Type::Delta(have)) => applies(given, have, bound, exact),
         (
             Type::Dict {
                 key: given_key,
@@ -459,7 +463,10 @@ fn applies(declared: &Type, held: &Type, bound: &mut Bound) -> bool {
                 key: have_key,
                 value: have_value,
             },
-        ) => applies(given_key, have_key, bound) && applies(given_value, have_value, bound),
+        ) => {
+            applies(given_key, have_key, bound, exact)
+                && applies(given_value, have_value, bound, exact)
+        }
         (
             Type::Result {
                 value: given_value,
@@ -469,7 +476,10 @@ fn applies(declared: &Type, held: &Type, bound: &mut Bound) -> bool {
                 value: have_value,
                 error: have_error,
             },
-        ) => applies(given_value, have_value, bound) && applies(given_error, have_error, bound),
+        ) => {
+            applies(given_value, have_value, bound, exact)
+                && applies(given_error, have_error, bound, exact)
+        }
         (declared, held) => declared == held,
     }
 }
@@ -477,7 +487,7 @@ fn applies(declared: &Type, held: &Type, bound: &mut Bound) -> bool {
 /// `applies` for one generic argument of a named type.
 fn applies_argument(declared: &Argument, held: &Argument, bound: &mut Bound) -> bool {
     match (declared, held) {
-        (Argument::Type(declared), Argument::Type(held)) => applies(declared, held, bound),
+        (Argument::Type(declared), Argument::Type(held)) => applies(declared, held, bound, true),
         (Argument::Constant(declared), Argument::Constant(held)) => {
             applies_constant(declared, held, bound)
         }

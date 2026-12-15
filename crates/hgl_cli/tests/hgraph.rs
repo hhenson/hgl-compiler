@@ -22,8 +22,6 @@ mod collection_out_reads;
 mod common;
 #[path = "hgraph/debug_tests.rs"]
 mod debug_tests;
-#[path = "hgraph/delta_tuple_comparison.rs"]
-mod delta_tuple_comparison;
 #[path = "hgraph/dict_runtime_keys.rs"]
 mod dict_runtime_keys;
 #[path = "hgraph/documents.rs"]

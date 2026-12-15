@@ -153,6 +153,7 @@ mod read_flow;
 mod read_results;
 // Readings kept by node, expected type and context, to be used again (#1039; EXPR-5, FN-17).
 mod readings;
+mod requirement_holds;
 mod requirement_solver;
 mod requirements;
 mod selection;

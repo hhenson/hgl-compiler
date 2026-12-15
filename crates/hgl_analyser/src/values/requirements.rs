@@ -100,7 +100,7 @@ impl SourceUse {
 
     /// GEN-3: a generic option can occupy a written type name. A lexical
     /// reference alone also represents an expression or a Boolean condition.
-    fn named_type(&self) -> bool {
+    pub(super) fn named_type(&self) -> bool {
         crate::body::walk::form(self.body(), self.used) == crate::body::WrittenForm::NamedType
     }
 
@@ -6306,91 +6306,6 @@ pub(super) fn declared_requirement(
             member_fault: None,
         },
     )
-}
-
-impl Program {
-    /// GEN-3, GEN-6: whether the `requires` of the callable at `module`,
-    /// `declaration` holds with `generics` for its generic parameters, in
-    /// their order. `Some(true)` for one with no condition; `None` where it
-    /// cannot be told: a generic argument is not known, or the condition
-    /// asks for a fact only a call site has. For a stage after the
-    /// analyser that must tell whether a candidate applies to types it
-    /// already knows.
-    pub fn requirement_holds(
-        &self,
-        module: usize,
-        declaration: usize,
-        generics: &[Argument],
-    ) -> Option<bool> {
-        let declared = self.modules.get(module)?.declarations.get(declaration)?;
-        if declared.written_condition(self).is_none() {
-            return Some(true);
-        }
-        let Detail::Callable(signature) = self.modules[module].details.get(declaration)? else {
-            return None;
-        };
-        let constants = crate::constant::Constants::default();
-        let file = self.modules[module].files[declared.file].file;
-        // GEN-2, GEN-6: a generic value parameter nothing bound has its
-        // declared default, read where the declaration is written.
-        let mut arguments: Vec<Argument> = (0..signature.generics.len())
-            .map(|index| generics.get(index).cloned().unwrap_or(Argument::NoResult))
-            .collect();
-        for (index, generic) in signature.generics.iter().enumerate() {
-            if !matches!(arguments[index], Argument::NoResult) {
-                continue;
-            }
-            let GenericKind::Value(ty) = &generic.kind else {
-                continue;
-            };
-            let Some(default) = super::operands::generic_default(self, declared, generic) else {
-                continue;
-            };
-            let value = {
-                let bindings: Vec<_> = signature
-                    .generics
-                    .iter()
-                    .zip(&arguments)
-                    .map(|(parameter, argument)| (parameter.at, argument))
-                    .collect();
-                let scope = Scope {
-                    program: self,
-                    file,
-                    parameter: &|_| None,
-                    arguments: &bindings,
-                    type_packs: &[],
-                    constants: &constants,
-                };
-                crate::constant::read(
-                    (default.owner, default.used),
-                    (!names_parameter(ty)).then_some(ty),
-                    &scope,
-                )
-                .ok()
-            };
-            if let Some(value) = value {
-                arguments[index] = Argument::Constant(Constant {
-                    text: default.text().trim().to_owned(),
-                    value,
-                });
-            }
-        }
-        let bindings: Vec<_> = signature
-            .generics
-            .iter()
-            .zip(&arguments)
-            .map(|(parameter, argument)| (parameter.at, argument))
-            .collect();
-        let scope = Scope {
-            program: self,
-            file,
-            parameter: &|_| None,
-            arguments: &bindings,
-            type_packs: &[],
-            constants: &constants,
-        };
-        declared_requirement(&scope, (module, declaration), &arguments)
-    }
 }
 
 /// Whether `condition`, the `requires` of `declaration` of `module`,
