@@ -13,7 +13,7 @@ use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 use super::arguments::Takes;
 use super::callback_evidence::CallbackEvidence;
 use super::candidates::{
-    Chosen, DependentCallback, Given, Key, Settled, Wanted, bound, contains_sequence,
+    Chosen, DependentCallback, Given, Key, Place, Settled, Wanted, bound, contains_sequence,
     typed_by_place,
 };
 use super::dependent_packs::{
@@ -23,7 +23,7 @@ use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, whole}
 use super::function_arguments::CallbackInputs;
 use super::inference::{
     ExplicitGenerics, bare_parameter, defaulted_argument, infer, infer_from_place, mentions,
-    pack_bounds, placed, unsaid,
+    pack_bounds, placed, type_pack, unsaid,
 };
 use super::lifting::contextual_type_is_pending;
 use super::operands::generic_default;
@@ -1127,8 +1127,10 @@ impl<'a> Typer<'a> {
             return Err(Vec::new());
         };
         let mut slots = vec![None; given.len()];
+        let mut places = vec![None; given.len()];
         for ((index, _), place) in public_entries.zip(placements) {
             slots[index] = place.parameter();
+            places[index] = Some(place);
         }
         let reflected = operator_packs(
             program,
@@ -1145,7 +1147,7 @@ impl<'a> Typer<'a> {
                     (operator.module, public),
                     operator_generics,
                     given,
-                    (slots, fault.callback),
+                    (slots, &places, fault.callback),
                 ));
             }
         };
@@ -1278,7 +1280,7 @@ impl<'a> Typer<'a> {
         operator: (usize, &Signature),
         generics: &[Argument],
         given: &mut [Given],
-        (slots, faulted): (Vec<Option<usize>>, usize),
+        (slots, places, faulted): (Vec<Option<usize>>, &[Option<Place>], usize),
     ) -> Vec<usize> {
         let (_, public) = operator;
         let mut slots = slots;
@@ -1305,18 +1307,56 @@ impl<'a> Typer<'a> {
             .collect();
         // The written parameter types an input does not fit once the
         // bound packs are in place.
+        // A member the written type names that its pack has not
+        // (GEN-17b) fails the pack too. An entry of a value pack is
+        // fitted to its own type in the pack (GEN-10), and the pack's
+        // entries are as many as its types.
         let mut unfit: Vec<&Type> = Vec::new();
-        for (argument, slot) in given.iter().zip(&slots) {
+        let mut entries: Vec<(usize, usize)> = Vec::new();
+        for ((argument, slot), place) in given.iter().zip(&slots).zip(places) {
             let Some(parameter) = slot.map(|slot| &public.parameters[slot]) else {
                 continue;
             };
             if argument.by_function || matches!(parameter.ty, Type::Function(_)) {
                 continue;
             }
-            let Ok(ty) = packs.project(&parameter.ty, &map) else {
-                continue;
+            let ty = match (place, type_pack(parameter, &public.generics)) {
+                (Some(Place::Pack(at, position)), Some(generic)) => {
+                    let Some(pack) = resolved.packs.iter().find(|pack| pack.parameter == generic)
+                    else {
+                        continue;
+                    };
+                    match entries.iter_mut().find(|(slot, _)| slot == at) {
+                        Some((_, count)) => *count += 1,
+                        None => entries.push((*at, 1)),
+                    }
+                    let Some(ty) = pack.types.get(*position) else {
+                        unfit.push(&parameter.ty);
+                        continue;
+                    };
+                    ty.clone()
+                }
+                _ => match packs.project(&parameter.ty, &map) {
+                    Ok(ty) => ty,
+                    Err(_) => {
+                        unfit.push(&parameter.ty);
+                        continue;
+                    }
+                },
             };
             if whole(&ty) && !self.input_fits(argument, &ty, &parameter.name) {
+                unfit.push(&parameter.ty);
+            }
+        }
+        for (slot, count) in entries {
+            let parameter = &public.parameters[slot];
+            let generic = type_pack(parameter, &public.generics);
+            if resolved
+                .packs
+                .iter()
+                .find(|pack| Some(pack.parameter) == generic)
+                .is_some_and(|pack| pack.types.len() != count)
+            {
                 unfit.push(&parameter.ty);
             }
         }

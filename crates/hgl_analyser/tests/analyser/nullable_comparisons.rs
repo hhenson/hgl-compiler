@@ -1318,3 +1318,125 @@ fn a_reflected_sibling_callback_keeps_its_own_verdict() {
         assert_eq!(summary, expected, "{body}\n{}", checked.report);
     }
 }
+
+/// GEN-10, GEN-17, OPS-2: in recovery from a sibling's pack fault, a
+/// fitting callback is held to the members and entries of the pack it
+/// reflects (#1773, Astra 10065). A `Ps[key]` naming no member, written
+/// alone, in a tuple, or given by name, leaves the sibling's
+/// `pack.cardinality` alone, and with no bound `pack.name` alone; a member
+/// that is there keeps one `Grade`. Each entry of `values: ...Ps` is fitted
+/// to its own type: `x, y` or `y, x` leaves `pack.cardinality` alone,
+/// `x, x` keeps one `Grade`. Both callback orders, bounds `{1}` and `{3}`.
+#[test]
+fn a_recovered_sibling_is_held_to_its_pack_members_and_entries() {
+    let parameters = |first: bool, middle: &str, bound: &str| {
+        let (f, g) = (
+            "f: const fn(...{Ps}) -> bool".to_string(),
+            format!("g: const fn(...{{Qs}}{bound}) -> bool"),
+        );
+        if first {
+            format!("{f}, {middle}, {g}")
+        } else {
+            format!("{g}, {middle}, {f}")
+        }
+    };
+    let program = |key: &str, parameters: &str, probe: &str| {
+        let key = if key.is_empty() {
+            String::new()
+        } else {
+            format!("const key: str = \"{key}\"\n")
+        };
+        format!(
+            "const fn scalar(a: i64, b: i64) -> bool => true\n{key}\
+             operator sample<...Ps, ...Qs>({parameters}) -> bool\n\
+             impl const fn sample<...Ps, ...Qs>({parameters}) -> bool => true\n\
+             const fn probe({probe}) -> bool => sample({{call}})\n"
+        )
+    };
+    let same = "same<tuple<Grade, i64>>";
+    let grade = |at: &str| format!("{at} operator/operator.no_candidate OPS-2, GEN-5");
+    let count = |at: &str| format!("{at} type/pack.cardinality GEN-10");
+    let mut cases: Vec<(String, Vec<String>)> = Vec::new();
+    for first in [true, false] {
+        let positional = |given: &str| {
+            if first {
+                format!("{same}, {given}, scalar")
+            } else {
+                format!("scalar, {given}, {same}")
+            }
+        };
+        let named = |given: &str| format!("f: {same}, given: ({given}), g: scalar");
+        for bound in ["{1}", "{3}", ""] {
+            let bounded = !bound.is_empty();
+            let members = [
+                ("Ps[key]", "x: i64", positional("x"), "76", "35"),
+                (
+                    "tuple<Ps[key], i64>",
+                    "x: tuple<i64, i64>",
+                    positional("x"),
+                    "88",
+                    "47",
+                ),
+                ("Ps[key]", "x: i64", named("x"), "91", "35"),
+            ];
+            for (input, probe, call, at, name) in members {
+                let given = format!("given: {input}");
+                let body =
+                    program("z", &parameters(first, &given, bound), probe).replace("{call}", &call);
+                let expected = if bounded {
+                    vec![count(&format!("m.hgl:12:{at}"))]
+                } else {
+                    vec![format!("m.hgl:12:{name} type/pack.name GEN-17")]
+                };
+                cases.push((body, expected));
+            }
+            let body = program(
+                "a",
+                &parameters(first, "given: Ps[key]", bound),
+                "x: tuple<Grade, i64>",
+            )
+            .replace("{call}", &named("x"));
+            let mut expected = vec![grade("m.hgl:12:59")];
+            if bounded {
+                expected.push(count("m.hgl:12:105"));
+            }
+            cases.push((body, expected));
+            let entries = |values: &str| {
+                let call = if first {
+                    format!("{same}, scalar, {values}")
+                } else {
+                    format!("scalar, {same}, {values}")
+                };
+                let (f, g) = (
+                    "f: const fn(...{Ps}) -> bool".to_string(),
+                    format!("g: const fn(...{{Qs}}{bound}) -> bool"),
+                );
+                let parameters = if first {
+                    format!("{f}, {g}, values: ...Ps")
+                } else {
+                    format!("{g}, {f}, values: ...Ps")
+                };
+                program("", &parameters, "x: tuple<Grade, i64>, y: i64").replace("{call}", &call)
+            };
+            for values in ["x, y", "y, x"] {
+                let expected = if bounded {
+                    vec![count("m.hgl:11:101")]
+                } else {
+                    vec!["m.hgl:11:57 operator/operator.no_candidate GEN-5".to_string()]
+                };
+                cases.push((entries(values), expected));
+            }
+            let mut expected = vec![grade(if first { "m.hgl:11:64" } else { "m.hgl:11:72" })];
+            if bounded {
+                expected.push(count("m.hgl:11:101"));
+            }
+            cases.push((entries("x, x"), expected));
+        }
+    }
+    for (body, expected) in cases {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(summary, expected, "{body}\n{}", checked.report);
+    }
+}
