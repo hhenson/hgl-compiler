@@ -1,0 +1,522 @@
+//! Core's structural `==` of a tuple, a list, a dictionary, a struct
+//! and a nullable whose part's type has an equality the program declares,
+//! run on the SDK (#1748). OPS-2: "A field, a position, and a value is
+//! equal as `==` of its own type has it, at every depth: by the candidate
+//! selected for that type, a `compare_` or a more specific `eq_` where it
+//! has one".
+
+use super::{hgl_in, scratch, sdk_named, text, write};
+
+/// OPS-2, OPS-12, TYPE-14: `Grade`'s `eq_` compares ranks alone, and
+/// `Money`'s `compare_` cents alone. Each comparison of a value that holds
+/// one, `==` and `!=`, through a generic function's requirement, and a
+/// `Grade?` beside a `Grade`, compares that part by it.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_part_is_compared_by_its_declared_equality_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("part-equality");
+    let file = write(
+        &root,
+        "probe.hgl",
+        concat!(
+            "module probe\n",
+            "struct Grade {\n",
+            "    label: str\n",
+            "    rank: i64\n",
+            "}\n",
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n",
+            "struct Money {\n",
+            "    cents: i64\n",
+            "    note: str\n",
+            "}\n",
+            "impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => lhs.cents <=> rhs.cents\n",
+            "struct Report {\n",
+            "    grade: Grade\n",
+            "    count: i64\n",
+            "}\n",
+            "struct Box<T> {\n",
+            "    value: T\n",
+            "}\n",
+            "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
+            "test tuples {\n",
+            "    let pass = Grade(label: \"pass\", rank: 1)\n",
+            "    let merit = Grade(label: \"merit\", rank: 1)\n",
+            "    let fail = Grade(label: \"fail\", rank: 0)\n",
+            "    assert (pass, 3) == (merit, 3)\n",
+            "    assert (pass, 3) != (fail, 3)\n",
+            "    assert !((pass, 3) != (merit, 3))\n",
+            "    assert ((pass, 3), 4) == ((merit, 3), 4)\n",
+            "    let a: tuple<Grade, i64?> = (pass, null)\n",
+            "    let b: tuple<Grade, i64?> = (merit, null)\n",
+            "    assert a == b\n",
+            "    let c: tuple<Grade, i64?>? = (pass, 3)\n",
+            "    let d: tuple<Grade, i64?> = (merit, 3)\n",
+            "    assert c == d\n",
+            "    let e: tuple<Grade, i64?> = (fail, 3)\n",
+            "    assert c != e\n",
+            "    let f: tuple<Grade, i64?>? = (merit, 3)\n",
+            "    assert c == f\n",
+            "    assert f != null\n",
+            "    assert same((pass, 3), (merit, 3))\n",
+            "}\n",
+            "test collections {\n",
+            "    let pass = Grade(label: \"pass\", rank: 1)\n",
+            "    let merit = Grade(label: \"merit\", rank: 1)\n",
+            "    let fail = Grade(label: \"fail\", rank: 0)\n",
+            "    assert [pass, fail] == [merit, fail]\n",
+            "    assert [pass] != [merit, fail]\n",
+            "    assert [pass] != [fail]\n",
+            "    assert {\"a\": pass} == {\"a\": merit}\n",
+            "    assert {\"a\": pass} != {\"b\": merit}\n",
+            "    assert {\"a\": pass} != {\"a\": fail}\n",
+            "    let n: list<Grade?> = [pass, null]\n",
+            "    let m: list<Grade?> = [merit, null]\n",
+            "    assert n == m\n",
+            "}\n",
+            "test structs {\n",
+            "    let pass = Grade(label: \"pass\", rank: 1)\n",
+            "    let merit = Grade(label: \"merit\", rank: 1)\n",
+            "    assert Report(grade: pass, count: 2) == Report(grade: merit, count: 2)\n",
+            "    assert Report(grade: pass, count: 2) != Report(grade: merit, count: 3)\n",
+            "    assert Box(value: pass) == Box(value: merit)\n",
+            "    assert (Money(cents: 5, note: \"x\"), 1) == (Money(cents: 5, note: \"y\"), 1)\n",
+            "    assert (Money(cents: 5, note: \"x\"), 1) != (Money(cents: 6, note: \"x\"), 1)\n",
+            "    let g: Grade? = null\n",
+            "    assert g != pass\n",
+            "    let h: Grade? = merit\n",
+            "    assert h == pass\n",
+            "    assert pass == h\n",
+            "    assert h != Grade(label: \"pass\", rank: 2)\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  probe::tuples\n\
+         passed   executable  probe::collections\n\
+         passed   executable  probe::structs\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 3 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// TST-1: a test's candidates are in view in its module's test runs. A
+/// production function's `Grade?` beside a `Grade`, and its tuple of
+/// `Grade`s, compare by the `eq_` a test declares when that test calls
+/// it; and a production `eq_` that calls an operator a test answers is
+/// called in the test's instance of it, inside a tuple as directly (r22
+/// review probes).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_part_is_compared_with_the_test_candidates_in_view_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("part-equality-scope");
+    let scoped = write(
+        &root,
+        "scoped.hgl",
+        concat!(
+            "module scoped\n",
+            "struct Grade {\n",
+            "    label: str\n",
+            "    rank: i64\n",
+            "}\n",
+            "const fn same(lhs: Grade, rhs: Grade?) -> bool => lhs == rhs\n",
+            "const fn pair(lhs: Grade, rhs: Grade) -> bool => (lhs, 1) == (rhs, 1)\n",
+            "test ranks {\n",
+            "    impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n",
+            "    assert same(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1))\n",
+            "    assert pair(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1))\n",
+            "}\n",
+        ),
+    );
+    let instanced = write(
+        &root,
+        "instanced.hgl",
+        concat!(
+            "module instanced\n",
+            "struct Grade {\n",
+            "    label: str\n",
+            "    rank: i64\n",
+            "}\n",
+            "operator rank_key<T>(value: T) -> i64\n",
+            "impl const fn rank_key<T>(value: T) -> i64 => 0\n",
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => rank_key(lhs) == rank_key(rhs)\n",
+            "test keyed {\n",
+            "    impl const fn rank_key(value: Grade) -> i64 => value.rank\n",
+            "    let a = Grade(label: \"a\", rank: 1)\n",
+            "    let b = Grade(label: \"a\", rank: 2)\n",
+            "    assert a != b\n",
+            "    assert (a, 1) != (b, 1)\n",
+            "}\n",
+        ),
+    );
+    for (file, expected) in [
+        (&scoped, "passed   executable  scoped::ranks\n"),
+        (&instanced, "passed   executable  instanced::keyed\n"),
+    ] {
+        let output = hgl_in(&["test", file, "--target", "hgraph"], &[], &[]);
+        let stdout = text(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{stdout}{}",
+            text(&output.stderr)
+        );
+        assert_eq!(
+            stdout,
+            format!(
+                "{expected}rejection cases: 0 passed, 0 failed\n\
+                 executable cases: 1 passed, 0 failed, 0 not run\n"
+            )
+        );
+    }
+}
+
+/// OPS-1, OPS-12, GEN-5: `==` of a `Grade` and a `str?` calls the `eq_`
+/// the program declares for the two, and `!=` of them core's `ne_<L, R>`
+/// over it (r22 round 2). A result is taken whole (ERR-15) and a tuple
+/// written out is read as the candidate's parameter (EXPR-8) (round 3).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_declared_mixed_nullable_pair_is_called_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("part-equality-mixed");
+    let file = write(
+        &root,
+        "mixed.hgl",
+        concat!(
+            "module mixed\n",
+            "struct Grade {\n",
+            "    label: str\n",
+            "}\n",
+            "impl const fn eq_(lhs: Grade, rhs: str?) -> bool => lhs.label == rhs\n",
+            "const fn declared(lhs: Grade, rhs: str?) -> bool => lhs == rhs\n",
+            "impl const fn eq_(lhs: result<i64, error>, rhs: str?) -> bool => rhs == \"ok\"\n",
+            "impl const fn eq_(lhs: tuple<f64, bool>, rhs: str?) -> bool => lhs[1] && rhs == \"yes\"\n",
+            "const fn attempt() -> result<i64, error> => ok(7)\n",
+            "const fn whole(lhs: result<i64, error>, rhs: str?) -> bool => lhs == rhs\n",
+            "const fn fitted(rhs: str?) -> bool => (1, true) == rhs\n",
+            "test labels {\n",
+            "    let pass = Grade(label: \"pass\")\n",
+            "    assert declared(pass, \"pass\")\n",
+            "    assert !declared(pass, \"fail\")\n",
+            "    assert !declared(pass, null)\n",
+            "    let held: str? = \"pass\"\n",
+            "    assert pass == held\n",
+            "    let other: str? = \"fail\"\n",
+            "    assert pass != other\n",
+            "    assert whole(attempt(), \"ok\")\n",
+            "    assert !whole(attempt(), null)\n",
+            "    assert fitted(\"yes\")\n",
+            "    assert !fitted(null)\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  mixed::labels\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 1 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// Writes each `(module, source)` to its own file under a scratch
+/// directory named `name`, runs `hgl test` on it on hgraph, and checks
+/// its one test, `t`, passes. Each case is a module of its own, so no
+/// other comparison in it records what `==` selects for its types first.
+fn each_passes(name: &str, cases: &[(&str, &str)]) {
+    let root = scratch(name);
+    for (module, source) in cases {
+        let file = write(&root, &format!("{module}.hgl"), source);
+        let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+        let stdout = text(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{module}: {stdout}{}",
+            text(&output.stderr)
+        );
+        assert_eq!(
+            stdout,
+            format!(
+                "passed   executable  {module}::t\n\
+                 rejection cases: 0 passed, 0 failed\n\
+                 executable cases: 1 passed, 0 failed, 0 not run\n"
+            ),
+            "{module}"
+        );
+    }
+}
+
+/// OPS-12, GEN-5, EXPR-19: a candidate a program declares for a pair
+/// whole, `Grade?` with `Grade?`, a `Grade` with a `Grade?`, a result
+/// with an `i64?` (ERR-15), is called by the symbol as by its name; a
+/// test against `null` stays one. EXPR-5: `(null, true)` and `.dark` are
+/// read as its parameters. OPS-2: an `i64?` beside an `f64` is compared
+/// by the numeric candidate a named call selects (r6 4, 5, 6, 9).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_declared_whole_pair_is_called_by_its_symbol_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    each_passes(
+        "part-equality-whole",
+        &[
+            (
+                "nullables",
+                concat!(
+                    "module nullables\n",
+                    "struct Grade {\n",
+                    "    label: str\n",
+                    "    rank: i64\n",
+                    "}\n",
+                    "impl const fn eq_(lhs: Grade?, rhs: Grade?) -> bool => false\n",
+                    "test t {\n",
+                    "    let a: Grade? = Grade(label: \"a\", rank: 1)\n",
+                    "    let b: Grade? = Grade(label: \"a\", rank: 1)\n",
+                    "    assert !(a == b)\n",
+                    "    assert a != b\n",
+                    "    assert a != null\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "mixed",
+                concat!(
+                    "module mixed\n",
+                    "struct Grade {\n",
+                    "    label: str\n",
+                    "    rank: i64\n",
+                    "}\n",
+                    "impl const fn eq_(lhs: Grade, rhs: Grade?) -> bool => false\n",
+                    "impl const fn ne_(lhs: Grade, rhs: Grade?) -> bool => false\n",
+                    "test t {\n",
+                    "    let a = Grade(label: \"a\", rank: 1)\n",
+                    "    let b: Grade? = Grade(label: \"a\", rank: 1)\n",
+                    "    assert !(a == b)\n",
+                    "    assert !(a != b)\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "results",
+                concat!(
+                    "module results\n",
+                    "impl const fn eq_(lhs: result<i64, error>, rhs: i64?) -> bool => true\n",
+                    "const fn one() -> result<i64, error> => ok(1)\n",
+                    "test t {\n",
+                    "    let held: i64? = 2\n",
+                    "    assert one() == held\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "contextual",
+                concat!(
+                    "module contextual\n",
+                    "enum Tone { dark, light }\n",
+                    "impl const fn eq_(lhs: tuple<i64?, bool>, rhs: str?) -> bool => rhs == \"yes\"\n",
+                    "impl const fn eq_(lhs: Tone, rhs: str?) -> bool => rhs == \"dark\"\n",
+                    "const fn pair(rhs: str?) -> bool => (null, true) == rhs\n",
+                    "const fn tone(rhs: str?) -> bool => .dark == rhs\n",
+                    "test t {\n",
+                    "    assert pair(\"yes\")\n",
+                    "    assert !pair(null)\n",
+                    "    assert tone(\"dark\")\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "configured",
+                concat!(
+                    "module configured\n",
+                    "struct Grade {\n",
+                    "    rank: i64\n",
+                    "}\n",
+                    "impl const fn eq_<const flavor: i64>(a: Grade?, b: Grade?) -> bool => flavor == 1\n",
+                    "impl const fn ne_<const flavor: i64>(a: Grade?, b: Grade?) -> bool => flavor != 1\n",
+                    "test t {\n",
+                    "    let a: Grade? = Grade(rank: 1)\n",
+                    "    let b: Grade? = Grade(rank: 2)\n",
+                    "    assert a =={flavor: 1} b\n",
+                    "    assert !(a !={flavor: 1} b)\n",
+                    "    assert eq_{flavor: 1}(a, b)\n",
+                    "    assert !ne_{flavor: 1}(a, b)\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "scaled",
+                concat!(
+                    "module scaled\n",
+                    "struct Grade {\n",
+                    "    rank: i64\n",
+                    "}\n",
+                    "impl const fn eq_(a: Grade?, b: Grade?, scale: i64 = 1) -> bool => scale == 2\n",
+                    "impl const fn ne_(a: Grade?, b: Grade?, scale: i64 = 1) -> bool => scale != 2\n",
+                    "const fn symbol(a: Grade?, b: Grade?, s: i64?) -> bool => a =={scale: s} b\n",
+                    "const fn nsymbol(a: Grade?, b: Grade?, s: i64?) -> bool => a !={scale: s} b\n",
+                    "const fn named(a: Grade?, b: Grade?, s: i64?) -> bool => eq_(a, b, scale: s)\n",
+                    "const fn nnamed(a: Grade?, b: Grade?, s: i64?) -> bool => ne_(a, b, scale: s)\n",
+                    "test t {\n",
+                    "    let a: Grade? = Grade(rank: 1)\n",
+                    "    assert symbol(a, null, 2)\n",
+                    "    assert !nsymbol(a, null, 2)\n",
+                    "    assert named(a, null, 2)\n",
+                    "    assert !nnamed(a, null, 2)\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "numbers",
+                concat!(
+                    "module numbers\n",
+                    "const fn near(x: i64?) -> bool => x == 2.0\n",
+                    "test t {\n",
+                    "    assert near(2)\n",
+                    "    assert !near(3)\n",
+                    "}\n",
+                ),
+            ),
+        ],
+    );
+}
+
+/// OPS-2: parts compared by their own equality where the target writes
+/// them part by part, each case alone in its module. TYPE-10: a
+/// fixed-size list part is given to a declared `eq_(list<Card>,
+/// list<Card>)` as a list. GEN-7, GEN-16: a generic function's part of
+/// type `T`, in a tuple (`both`) or as a `T?`'s payload (`held`), is
+/// compared in its instance by the equality its requirement is answered
+/// with. ERR-2: two results are equal where both succeed with equal
+/// values, by the value's own equality, or both fail with equal errors.
+/// A type held at many places is compared by one helper (r6 1, 2, 10,
+/// 11; r18 2).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_part_is_compared_by_its_equality_in_each_shape_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let mut deep = String::from(concat!(
+        "module deep\n",
+        "struct S0 {\n",
+        "    v: i64\n",
+        "    w: i64\n",
+        "}\n",
+        "impl const fn eq_(lhs: S0, rhs: S0) -> bool => lhs.v == rhs.v\n",
+    ));
+    for level in 1..=18 {
+        let below = level - 1;
+        deep.push_str(&format!(
+            "struct S{level} {{\n    a: list<S{below}>\n    b: list<S{below}>\n}}\n"
+        ));
+    }
+    deep.push_str(concat!(
+        "test t {\n",
+        "    let x = S18(a: [], b: [S17(a: [], b: [])])\n",
+        "    assert (x, 1) == (S18(a: [], b: [S17(a: [], b: [])]), 1)\n",
+        "    assert (x, 1) != (S18(a: [], b: []), 1)\n",
+        "}\n",
+    ));
+    let grade = concat!(
+        "struct Grade {\n",
+        "    label: str\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n",
+    );
+    // Each of `x == y`, `x != y`, `y == x` and `y != x` alone in its
+    // module: a `null` `y` is unequal, not read (TYPE-14, r23 1).
+    let held = |module: &str, written: &str, equal: bool| {
+        let (is, not) = if equal { ("", "!") } else { ("!", "") };
+        format!(
+            "module {module}\n{grade}\
+             const fn held<T>(x: T, y: T?) -> bool requires eq_(T, T) -> bool => {written}\n\
+             test t {{\n    \
+             assert {is}held(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1))\n    \
+             assert {not}held(Grade(label: \"a\", rank: 1), Grade(label: \"a\", rank: 2))\n    \
+             assert {not}held(Grade(label: \"a\", rank: 1), null)\n\
+             }}\n"
+        )
+    };
+    let held_eq = held("held_eq", "x == y", true);
+    let held_ne = held("held_ne", "x != y", false);
+    let back_eq = held("back_eq", "y == x", true);
+    let back_ne = held("back_ne", "y != x", false);
+    let both = format!(
+        "module both\n{grade}{}",
+        concat!(
+            "const fn both<T>(x: T, y: T) -> bool requires eq_(T, T) -> bool => (x, 1) == (y, 1)\n",
+            "test t {\n",
+            "    assert both(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1))\n",
+            "    assert !both(Grade(label: \"a\", rank: 1), Grade(label: \"a\", rank: 2))\n",
+            "}\n",
+        )
+    );
+    let results = format!(
+        "module results\n{grade}{}",
+        concat!(
+            "const fn graded(rank: i64, label: str) -> result<Grade, str> => ok(Grade(label: label, rank: rank))\n",
+            "const fn failed(message: str) -> result<Grade, str> => err(message)\n",
+            "test t {\n",
+            "    assert (graded(1, \"a\"), 1) == (graded(1, \"b\"), 1)\n",
+            "    assert (graded(1, \"a\"), 1) != (graded(2, \"a\"), 1)\n",
+            "    assert (graded(1, \"a\"), 1) != (failed(\"x\"), 1)\n",
+            "    assert (failed(\"x\"), 1) == (failed(\"x\"), 1)\n",
+            "    assert (failed(\"x\"), 1) != (failed(\"y\"), 1)\n",
+            "}\n",
+        )
+    );
+    each_passes(
+        "part-equality-shapes",
+        &[
+            (
+                "fixed",
+                concat!(
+                    "module fixed\n",
+                    "struct Card {\n",
+                    "    rank: i64\n",
+                    "}\n",
+                    "impl const fn eq_(lhs: list<Card>, rhs: list<Card>) -> bool => true\n",
+                    "test t {\n",
+                    "    let a: list<Card, 1> = [Card(rank: 1)]\n",
+                    "    let b: list<Card, 1> = [Card(rank: 2)]\n",
+                    "    assert (a, 1) == (b, 1)\n",
+                    "}\n",
+                ),
+            ),
+            ("held_eq", &held_eq),
+            ("held_ne", &held_ne),
+            ("back_eq", &back_eq),
+            ("back_ne", &back_ne),
+            ("both", &both),
+            ("results", &results),
+            ("deep", &deep),
+        ],
+    );
+}

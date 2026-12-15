@@ -330,6 +330,9 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         uses: &[(usize, Location)],
     ) -> Vec<hir::Answer> {
+        // OPS-2: core's structural `==` compares each part by what `==`
+        // selects for the part's type.
+        self.note_parts((module, declaration), generics);
         let program = self.env.program;
         let declared_in = &program.modules[module];
         let declared = &declared_in.declarations[declaration];

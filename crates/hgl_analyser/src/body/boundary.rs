@@ -72,6 +72,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/candidate_contracts/ties.rs",
     "values/inference.rs",
     "values/forwarded_packs.rs",
+    "values/shared_packs.rs",
     "values/dependent_packs.rs",
     "values/format_calls.rs",
     "values/law_calls.rs",
@@ -82,6 +83,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     // Slice 5 (#1441), C3: operators.
     "values/symbols.rs",
     "values/operators.rs",
+    "values/part_equalities.rs",
     // Slice 5 (#1441), C3: requirements.
     "values/requirements.rs",
     "values/requirements/categories.rs",
@@ -197,6 +199,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidate_contracts/ties.rs", 0),
     ("values/inference.rs", 0),
     ("values/forwarded_packs.rs", 0),
+    ("values/shared_packs.rs", 0),
     ("values/dependent_packs.rs", 0),
     ("values/format_calls.rs", 0),
     ("values/law_calls.rs", 0),
@@ -207,6 +210,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 5 (#1441), C3: operators.
     ("values/symbols.rs", 0),
     ("values/operators.rs", 0),
+    ("values/part_equalities.rs", 0),
     // Slice 5 (#1441), C3: requirements.
     ("values/requirements.rs", 1),
     ("values/requirements/categories.rs", 0),

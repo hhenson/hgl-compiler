@@ -47,6 +47,9 @@ function compares two values of any struct field by field.
   that the compiler tells apart from `Amount<"EUR">`
   ([TYPE-3][types], [GEN-8][generics], [GEN-13][generics],
   [TYPE-18][types], [FMT-5][core-formatting]).
+- A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
+  list, a dictionary and a nullable ([OPS-2][core-scalar],
+  [GEN-4][generics], [TYPE-14][types]).
 - Explicit generic arguments on a call, `summary<Money>(...)`
   ([GEN-8][generics]), and compile-time rejection of an unmet
   requirement (`requires.unmet`, [GEN-3][generics]).
@@ -397,6 +400,28 @@ The `str` argument is written with Rust's escapes, not HGL's, for a
 character such as U+0000 (hgl-compiler#1667), and `Amount` is used as an
 ordinary value here: a node that publishes one is not written yet.
 
+A `Quote` declares its own `==`: two quotes match on their price,
+whichever venue sent them. A tuple, a list, a dictionary or a nullable
+that holds quotes compares each one by that candidate, not field by
+field ([OPS-2][core-scalar], [TYPE-14][types]):
+
+```hgl
+/** Two quotes match on their price, whichever venue sent them. */
+impl const fn eq_(lhs: Quote, rhs: Quote) -> bool => lhs.price == rhs.price
+
+test quotes_compare_by_their_own_equality_inside_values {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = Quote(venue: "north", price: price)
+    let second = Quote(venue: "south", price: price)
+    let dearer = Quote(venue: "north", price: Money(currency: "GBP", minor: 151))
+    assert (first, 1) == (second, 1)
+    assert [first, dearer] == [second, dearer]
+    assert ["best": first] != ["best": dearer]
+    let held: Quote? = first
+    assert held == second
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -413,8 +438,9 @@ passed   executable  examples.generic_stats::changed_fields_compares_each_field_
 passed   executable  examples.generic_stats::an_audit_row_is_held_in_a_struct
 passed   executable  examples.generic_stats::movement_from_the_first_reading
 passed   executable  examples.generic_stats::amounts_carry_their_currency
+passed   executable  examples.generic_stats::quotes_compare_by_their_own_equality_inside_values
 rejection cases: 1 passed, 0 failed
-executable cases: 9 passed, 0 failed, 0 not run
+executable cases: 10 passed, 0 failed, 0 not run
 ```
 
 An `eval` application returning `atomic<Summary<Money>>` is left out:

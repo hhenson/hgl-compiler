@@ -129,6 +129,7 @@ impl Emitter<'_> {
                 operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
                 left,
                 right,
+                ..
             } => {
                 let symbol = operator.symbol();
                 let evaluates_right = hgl_lower::graphs::always_evaluates_right(*operator, left);
@@ -147,6 +148,7 @@ impl Emitter<'_> {
                 operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
                 left,
                 right,
+                ..
             } if is_null(left) || is_null(right) => {
                 let tested = if is_null(left) { right } else { left };
                 let equal = *operator == BinaryOperator::Equal;
@@ -215,9 +217,10 @@ impl Emitter<'_> {
                 operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
                 left,
                 right,
+                test_candidates,
             } => {
-                match self.nullable_equality(scope, *operator == BinaryOperator::Equal, left, right)
-                {
+                let equal = *operator == BinaryOperator::Equal;
+                match self.nullable_equality(scope, (equal, *test_candidates), left, right) {
                     Some(written) => written,
                     None => self.missing_reason(value.at, &reasons::VALUE_EXPRESSION),
                 }

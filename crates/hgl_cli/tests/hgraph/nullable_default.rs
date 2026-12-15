@@ -84,3 +84,8 @@ fn an_omitted_nullable_default_runs_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// A nullable tuple compared with a tuple literal, and a declared equality
+/// the target declines (#1742).
+#[path = "delta_tuple_comparison.rs"]
+mod delta_tuple_comparison;

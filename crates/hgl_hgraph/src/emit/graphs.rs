@@ -19,6 +19,8 @@
 //!
 //! Other expression families still print the HIR operands they own.
 
+mod children;
+
 use hgl_analyser::hir::{Body, Callee, Expr, Stmt, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
@@ -383,6 +385,9 @@ pub(super) struct Printer<'a> {
     steps: Vec<Option<Step>>,
     // ERR-7: child ports printed while naming the capture's inputs.
     pub(super) prepared: Vec<Option<String>>,
+    // GEN-21e.3: the left operand of a compound assignment supplies
+    // both the leaf and the original parents for writeback in this run.
+    pub(super) saved: wire::SavedParents<String>,
     held: HeldInputs<'a>,
 }
 
@@ -391,6 +396,7 @@ impl<'a> Printer<'a> {
         Self {
             steps: steps.into_iter().map(Some).collect(),
             prepared: Vec::new(),
+            saved: wire::SavedParents::default(),
             held,
         }
     }
@@ -488,6 +494,10 @@ impl<'a> Printer<'a> {
                 let schema = emitter.temporal_schema(ty, at)?;
                 Some(format!("({port}).as<{schema}>()"))
             }
+            Wired::Child { parent, of, by, .. } => {
+                Some(self.child(emitter, scope, wire, parent, of, by))
+            }
+            Wired::Made { ty, parts, .. } => Some(self.made(emitter, scope, at, ty, parts)),
             Wired::Read {
                 of, reads, other, ..
             } => emitter.read_step(scope, self, of, reads, other.as_ref()),

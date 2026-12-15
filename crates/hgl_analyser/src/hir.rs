@@ -863,6 +863,10 @@ pub enum ExprKind {
         left: Box<Expr>,
         /// The right operand.
         right: Box<Expr>,
+        /// The test candidates in view where it is read (TST-1): what
+        /// `==` of a nullable operand's payload selects is recorded for
+        /// them ([`crate::Program::equality`], OPS-2).
+        test_candidates: Option<crate::TestCandidateScope>,
     },
     /// A binary symbol awaiting an operand's type in a graph.
     DeferredBinary {
@@ -2580,6 +2584,7 @@ impl Expr {
                     operator: BinaryOperator::And,
                     left,
                     right,
+                    ..
                 } => {
                     to_do.push(right);
                     to_do.push(left);
@@ -2630,6 +2635,7 @@ impl ExprKind {
                 operator,
                 left,
                 right,
+                ..
             }
             | ExprKind::DeferredBinary {
                 operator,

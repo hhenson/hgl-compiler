@@ -2012,6 +2012,8 @@ impl<'a> Typer<'a> {
             }
         }
         let requirements = self.answers(module, declaration, &generics);
+        // OPS-2: core's structural `==` has an equality for each part.
+        self.check_structural((module, declaration), &generics, &requirements, at);
         let mut kind = ExprKind::Call {
             callee: Callee::Candidate {
                 operator: (operator.module, operator.declaration),

@@ -193,13 +193,24 @@ analyser: partial
 - Selects Core's unsigned-octet ordering candidates when both operands are `bytes`.
 - An operand that is a generic parameter is compared as its declaration's requirements state (GEN-7)
 - Two zoned datetimes, in a value function, a hook and a graph: `==` and `!=` select core's candidates for them. The ordinary `utc` parameter can be a lifted input (EXPR-14). A zoned type has no ordering.
-- Left: a comparison with a nullable operand; other types in temporal bodies
+- A tuple written out beside a `T?` operand of `==` or `!=` is read as its `T`, so its entries are fitted to `T`'s positions, a `null` among them; a sequence written out there stays #1756 (TYPE-14, EXPR-5, #1742)
+- `==` or `!=` with a nullable operand, where a program declares a candidate of the operator, `eq_` or `compare_`, is first selected as any call is, tentatively; a selection that reaches a declared candidate taking a `T?` as a `T?`, or a result whole, stands with what its call reports (GEN-16), as does a tie (`operator.ambiguous`, GEN-6), with contextual operands read as its parameters (OPS-12, GEN-5, ERR-15). Otherwise it is recorded as written, with its test candidates (TST-1). Judged with a result operand's payload read (ERR-15), a pair that is no values of one type (an unrelated type, a tuple of another length, or one written out whose entries do not read as the other's positions, a nullable of another payload, two numbers of different types, a nested result) is selected as any call is, its operands as written: with no candidate it is `operator.no_candidate` (#1749). A test against `null` stays one.
+- Where core's structural `eq_<T>` is answered, and where a `T?` is compared with a `T`, records what `==` selects for each part's type, a tuple's positions, a nullable's payload, a result's value and error, a list's element, a dictionary's value and a concrete struct's fields, at every depth, per test-candidate view (`Program::equality`, #1748). A part whose `==` selects no one candidate is `operator.no_candidate` at the comparison, `!=` included through core's `ne_<T>`, and at a call whose requirement a structural `==` answers, at any depth of a declared candidate's answers, where the call settles late too. A part naming a generic parameter is judged where its instance is read (GEN-7, GEN-16). Each type is judged once however many parts hold it. Monomorphisation makes the instance of each part's declared candidate in the comparison's view; a test against `null` asks for none.
+- Left: other types in temporal bodies
 
-transpiler: done
+transpiler: partial
 
 - Writes core's ordered comparison and value equality, including zoned equality and the
   `utc` option.
 - Compares `bytes` lexicographically as unsigned octets (TYPE-1).
+- A tuple, list, dictionary, struct, nullable or result whose part has a program's `eq_`,
+  or core's default `==` over a program's `compare_`, compares that part by it at every
+  depth, `==` and `!=` alike, calling the instance its test candidates make (#1748). A
+  result compares its tags, then the active value or error. Each compared type is one
+  helper, written once, and whether its parts declare one is found in one walk; a fixed-size list part is given to an unsized list parameter as a
+  list (TYPE-10). Example: `examples/generic-stats` (`Quote`).
+- Left: a generic part candidate, one with options, and a type that holds itself (in
+  either field order), each declined with a reason.
 
 ## OPS-3
 

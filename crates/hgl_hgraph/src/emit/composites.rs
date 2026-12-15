@@ -29,6 +29,7 @@ use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Type};
 
 use super::Emitter;
 use super::calls::changes;
+use super::equality::Written;
 use super::expressions::integer_literal;
 use super::names;
 use super::reasons;
@@ -258,7 +259,7 @@ impl Emitter<'_> {
     pub(super) fn nullable_equality(
         &mut self,
         scope: &mut Scope,
-        equal: bool,
+        (equal, test_candidates): (bool, Option<hgl_analyser::TestCandidateScope>),
         left: &Expr,
         right: &Expr,
     ) -> Option<String> {
@@ -267,6 +268,22 @@ impl Emitter<'_> {
             return None;
         }
         let symbol = if equal { "==" } else { "!=" };
+        // OPS-2: the payloads are compared by what `==` selects for their
+        // type, where that is, or reaches, one the program declares.
+        let payload = match (&left.ty, &right.ty) {
+            (Type::Nullable(payload), _) | (_, Type::Nullable(payload)) => (**payload).clone(),
+            _ => return None,
+        };
+        let by_parts = match self.nullable_structural_equality(
+            (&left.ty, &right.ty),
+            &payload,
+            (test_candidates, left.at),
+        ) {
+            Written::Same => None,
+            Written::Lambda(lambda) => Some(lambda),
+            Written::Refused => return Some("0".to_string()),
+        };
+        let negation = if equal { "" } else { "!" };
         // Either side running statements may change what the other reads,
         // a field of an abstract struct read by reference among it: both
         // are then held as values, in the order written.
@@ -276,15 +293,22 @@ impl Emitter<'_> {
         let left_text = self.expression(scope, left);
         let right_text = self.expression(scope, right);
         if !ordered {
-            return Some(format!("({left_text} {symbol} {right_text})"));
+            return Some(match &by_parts {
+                Some(lambda) => format!("({negation}{lambda}({left_text}, {right_text}))"),
+                None => format!("({left_text} {symbol} {right_text})"),
+            });
         }
         let left_type = self.written_type(&left.ty, left.at)?;
         let right_type = self.written_type(&right.ty, right.at)?;
         let first = names::temporary("left", self.temporary());
         let second = names::temporary("right", self.temporary());
         scope.acted = true;
+        let compared = match &by_parts {
+            Some(lambda) => format!("{negation}{lambda}({first}, {second})"),
+            None => format!("{first} {symbol} {second}"),
+        };
         Some(format!(
-            "[&] {{ const {left_type} {first} = {left_text}; const {right_type} {second} = {right_text}; return {first} {symbol} {second}; }}()"
+            "[&] {{ const {left_type} {first} = {left_text}; const {right_type} {second} = {right_text}; return {compared}; }}()"
         ))
     }
 }
