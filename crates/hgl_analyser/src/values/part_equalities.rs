@@ -50,7 +50,19 @@ impl Typer<'_> {
         if !whole(ty) {
             return;
         }
-        for part in parts(program, ty) {
+        let parts = parts(program, ty);
+        if parts.iter().any(names_parameter) {
+            // GEN-7 (I1), GEN-16: the equality of a part that names a
+            // generic parameter is selected with the instance's types,
+            // so each instance reads this answer again, to record and
+            // check the parts it then has.
+            program.defer_body_to_instances(
+                self.env.declaration.typing_owner(),
+                crate::obligations::Entry::Select,
+                self.env.declaration.at,
+            );
+        }
+        for part in parts {
             self.note_equality(part);
         }
     }

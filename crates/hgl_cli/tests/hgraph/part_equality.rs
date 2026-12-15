@@ -638,6 +638,79 @@ fn a_callback_with_a_part_of_no_one_equality_is_rejected_before_the_target() {
     }
 }
 
+/// OPS-2, GEN-7, GEN-16: a generic wrapper that compares `tuple<T, i64>`
+/// structurally, through a callback `apply(same, (x, 1))` or a direct
+/// `same((x, 1), (x, 1))`, has the equality of its `T` part selected
+/// where `T` is `Grade`, in the instance. With one `eq_` for `Grade`,
+/// with or without the wrapper stating `requires eq_(T, T)`, `hgl emit`
+/// writes it; with a crossed pair it is rejected there, in analysis,
+/// `operator.no_candidate` once, and not left to the target (#1783).
+#[test]
+fn a_generic_wrapper_has_its_part_equality_selected_in_the_instance() {
+    let root = scratch("part-equality-wrapper");
+    let crossed = concat!(
+        "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n",
+    );
+    let sole = "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n";
+    for (name, equality, requires, wrapped) in [
+        ("callback", crossed, "", "apply(same, (x, 1))"),
+        ("direct", crossed, "", "same((x, 1), (x, 1))"),
+        ("callback-sole", sole, "", "apply(same, (x, 1))"),
+        ("direct-sole", sole, "", "same((x, 1), (x, 1))"),
+        (
+            "callback-stated",
+            sole,
+            " requires eq_(T, T) -> bool",
+            "apply(same, (x, 1))",
+        ),
+        (
+            "direct-stated",
+            sole,
+            " requires eq_(T, T) -> bool",
+            "same((x, 1), (x, 1))",
+        ),
+    ] {
+        let source = format!(
+            "module wrapper\n\
+             struct Grade {{\n    rank: i64\n}}\n\
+             {equality}\
+             const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+             const fn apply<T>(f: const fn(T, T) -> bool, x: T) -> bool => f(x, x)\n\
+             const fn inner<T>(x: T) -> bool{requires} => {wrapped}\n\
+             export const fn j(x: Grade) -> bool => inner(x)\n"
+        );
+        let file = write(&root, &format!("{name}/wrapper.hgl"), &source);
+        let out = root.join(name).join("out");
+        let output = hgl_in(
+            &[
+                "emit",
+                &file,
+                "--target",
+                "hgraph",
+                "--out",
+                &argument(&out),
+            ],
+            &[],
+            &[],
+        );
+        let stderr = text(&output.stderr);
+        assert!(!stderr.contains("target.unsupported"), "{name}: {stderr}");
+        if equality == crossed {
+            assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+            assert_eq!(
+                stderr
+                    .matches("error[operator/operator.no_candidate]")
+                    .count(),
+                1,
+                "{name}: {stderr}"
+            );
+        } else {
+            assert_eq!(output.status.code(), Some(0), "{name}: {stderr}");
+        }
+    }
+}
+
 /// FN-10, GEN-16, OPS-2: with `Grade`'s `==` crossed, a lambda given to
 /// `scalar`, whose exact `fn(i64)` candidate is selected over a widening
 /// `fn(tuple<Grade, i64>)`, reads `twice(same, b)` for `i64` alone: the
