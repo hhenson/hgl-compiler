@@ -306,6 +306,12 @@ impl Typer<'_> {
                 && let Some(statements) = &statements
             {
                 typer.results.record_direct_body(at, statements);
+                // OPS-2: a body read while part checks wait is kept for
+                // them; one read with them on has made them.
+                typer.deferred_bodies.retain(|(call, _)| *call != at);
+                if typer.modes.defer_parts {
+                    typer.deferred_bodies.push((at, statements.clone()));
+                }
             }
             let nested_call = direct_call
                 .filter(|_| {

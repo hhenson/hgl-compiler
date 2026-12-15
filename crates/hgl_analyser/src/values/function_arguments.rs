@@ -119,13 +119,7 @@ impl<'a> Typer<'a> {
             // error where it is written was rejected there, or checked:
             // it is not checked again.
             Callee::Anonymous(function) => {
-                let mut callbacks = Vec::new();
-                crate::hir::walk_statements(&function.body.statements, &mut |expression| {
-                    if matches!(expression.kind, ExprKind::StaticCallable(_)) {
-                        callbacks.push(expression.clone());
-                    }
-                });
-                for callback in callbacks {
+                for callback in self.body_callbacks(&function.body.statements) {
                     let reported = self.results.diagnostics.as_slice().iter().any(|report| {
                         report.severity == hgl_diagnostics::Severity::Error
                             && super::inference::overlaps(report.primary, callback.at)
@@ -137,6 +131,33 @@ impl<'a> Typer<'a> {
             }
             _ => {}
         }
+    }
+
+    /// The functions given as values in `statements`, and in the body of
+    /// each direct anonymous call there whose part checks waited (FN-10),
+    /// which is taken: its checks are made once.
+    fn body_callbacks(&mut self, statements: &[crate::hir::Stmt]) -> Vec<Expr> {
+        let mut callbacks = Vec::new();
+        let mut calls = Vec::new();
+        crate::hir::walk_statements(statements, &mut |expression| match &expression.kind {
+            ExprKind::StaticCallable(_) => callbacks.push(expression.clone()),
+            ExprKind::Call {
+                callee: Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall,
+                ..
+            } => calls.push(expression.at),
+            _ => {}
+        });
+        for at in calls {
+            if let Some(index) = self
+                .deferred_bodies
+                .iter()
+                .position(|(call, _)| *call == at)
+            {
+                let (_, body) = self.deferred_bodies.swap_remove(index);
+                callbacks.extend(self.body_callbacks(&body));
+            }
+        }
+        callbacks
     }
 
     /// OPS-2, GEN-16: the part check of the function `(module,

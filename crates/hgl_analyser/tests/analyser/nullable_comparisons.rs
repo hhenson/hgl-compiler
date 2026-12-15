@@ -1805,3 +1805,77 @@ fn a_callback_count_at_a_shared_close_keeps_its_owner() {
         }
     }
 }
+
+/// FN-10, FN-17, OPS-2: a direct anonymous call in the body of a lambda
+/// kept against a reflected template keeps its own body's callbacks for
+/// the kept lambda's check: the crossed `Grade` of `twice(same, b)` in
+/// `(fn(b) => twice(same, b))(a)` is reported once at `same` for a keyed
+/// `Ps[key]` given to a public operator or a function, and for a
+/// fixed-leading template, as it is for a fixed template and for the
+/// call outside any callback. With one equality they are accepted
+/// (#1773, Sol 10090).
+#[test]
+fn a_kept_reflected_lambda_checks_its_direct_calls() {
+    let twice = "const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n";
+    let lambda = "fn(a: tuple<Grade, i64>) => (fn(b: tuple<Grade, i64>) => twice(same, b))(a)";
+    let probe = format!("const fn probe(x: tuple<Grade, i64>) -> bool => keep({lambda}, x)\n");
+    let cases = [
+        (
+            format!(
+                "{twice}const key: str = \"a\"\n\
+                 operator keep<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool\n\
+                 impl const fn keep<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
+                 {probe}"
+            ),
+            "12:117",
+        ),
+        (
+            format!(
+                "{twice}const key: str = \"a\"\n\
+                 const fn keep<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
+                 {probe}"
+            ),
+            "11:117",
+        ),
+        (
+            format!(
+                "{twice}const fn keep<...Ps>(f: const fn(tuple<Grade, i64>, ...{{Ps}}) -> bool, x: tuple<Grade, i64>) -> bool => f(x)\n\
+                 {probe}"
+            ),
+            "10:117",
+        ),
+        (
+            format!(
+                "{twice}const fn keep(f: const fn(tuple<Grade, i64>) -> bool, x: tuple<Grade, i64>) -> bool => f(x)\n\
+                 {probe}"
+            ),
+            "10:117",
+        ),
+        (
+            format!(
+                "{twice}const fn probe(x: tuple<Grade, i64>) -> bool => (fn(b: tuple<Grade, i64>) => twice(same, b))(x)\n"
+            ),
+            "9:84",
+        ),
+    ];
+    for (body, at) in cases {
+        let checked = module(&format!("{}{body}", callback_grade(true)));
+        let mut summary = checked.summary();
+        summary.retain(|line| !line.contains("candidates_tie"));
+        assert_eq!(
+            summary,
+            [format!(
+                "m.hgl:{at} operator/operator.no_candidate OPS-2, GEN-5"
+            )],
+            "{body}\n{}",
+            checked.report
+        );
+        let control = module(&format!("{}{body}", callback_grade(false)));
+        assert_eq!(
+            control.summary(),
+            Vec::<String>::new(),
+            "{body}\n{}",
+            control.report
+        );
+    }
+}
