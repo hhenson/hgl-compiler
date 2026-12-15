@@ -1,0 +1,6 @@
+module demo.graph_refusals
+
+# NATIVE-7, ERR-7, OPS-2. Both captures lack a native provider.
+native fn left(x: i64) -> i64?
+native fn right(x: i64) -> i64?
+fn compare(x: i64) -> bool => capture(left, x).value == capture(right, x).value

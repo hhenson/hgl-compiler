@@ -1,0 +1,41 @@
+module demo.graph_inputs
+
+# ERR-7. Only a direct capture initializer declares a boundary.
+fn id(x: i64) -> i64 => x
+fn wrapped(x: i64) -> i64 {
+    let seen = { capture(id, x) }
+    return x
+}
+
+# FN-3. The ordinary input becomes a constant outside the boundary.
+fn child(n: i64, xs: list<set<i64>>) -> i64 => n
+fn give(n: i64, const xs: list<set<i64>>) -> i64 => capture(child, n, xs).value
+
+# TYPE-14. The struct view is checked before its operand.
+struct Quote { amount: i64 }
+native fn fetch(x: i64) -> Quote
+fn widen(x: i64) -> Quote? => capture(fetch, x).value
+
+# ERR-12. Report the failed capture and the unsupported reader schema.
+native fn items(x: i64) -> list<i64>?
+fn read(x: i64) -> list<i64> => capture(items, x).value
+
+# ERR-15. Neither projection has a supported result schema.
+fn node(x: i64) -> result<list<i64>, error> { when { return ok([x]) } }
+fn optional(x: i64) -> i64 {
+    let opt: list<i64>? = node(x)
+    return x
+}
+fn other(x: i64) -> result<list<set<i64>>, error> { when { return err(error(message: "bad")) } }
+fn raised(x: i64) -> i64 {
+    let items: list<set<i64>> = other(x)
+    return x
+}
+
+# TYPE-14, NATIVE-7. The unavailable call supplies no port to widen.
+operator gather<T>(value: T) -> T
+native impl fn gather(value: list<i64>) -> list<i64>
+fn use_it(xs: list<i64>) -> i64 {
+    let seen: list<i64>? = gather(xs)
+    return 0
+}

@@ -1,0 +1,504 @@
+//! Turn a value helper over connections into a graph step (FN-6).
+//! Lowering settles the parameters, admission and the ordinary call
+//! evaluated by the node. The target supplies the physical ports.
+
+use super::calls::{Order, default_operand};
+use super::reads::reader_chain;
+use super::{
+    Builder, Call, Input, Operand, Read, ReadKind, Run, Unwritten, Wired, anonymous_arguments,
+    anonymous_signature, reader_inner, reader_operand,
+};
+use crate::calls::{LeftOut, left_out, may_fail};
+use crate::instances::NativePack;
+use crate::reasons;
+use crate::selection::{Site, bind_expression};
+use crate::types::{fixed_list_size, read_whole_all_valid};
+use hgl_analyser::hir::{
+    Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, Local, LocalId, Stmt, Value,
+    ValueCategory,
+};
+use hgl_analyser::{Detail, LocalKind, Type};
+use std::collections::HashSet;
+
+/// FN-11: how a lifted connection supplies its argument.
+#[derive(Debug, Clone)]
+pub struct Admits {
+    /// The physical connection type before any read or fallback.
+    pub input: Type,
+    /// The ordinary default or null when invalid, absent for required inputs.
+    pub fallback: Option<Operand>,
+    /// Whether all component endpoints must also be valid.
+    pub all_valid: bool,
+    /// TYPE-10: a fixed list and its fallback share this unsized type.
+    pub entries: Option<Type>,
+}
+
+/// FN-6: one lifted helper, including the ordinary code evaluated per tick.
+#[derive(Debug, Clone)]
+pub struct Lifted {
+    /// Runtime parameters and their inputs.
+    pub call: Call,
+    /// FN-11: one entry per evaluation local, absent for configuration.
+    pub admits: Vec<Option<Admits>>,
+    /// The ordinary helper invocation on the admitted payloads.
+    pub body: Body,
+    /// FN-7: absent for a sink.
+    pub result: Option<Type>,
+}
+
+/// FN-6, TST-8: lift a call with replayed or child inputs. Positions
+/// refer to written arguments, and a missing type denotes configuration.
+pub fn lifted(
+    site: &Site,
+    value: &Expr,
+    given: &[(usize, Option<Type>)],
+    defaults: &[usize],
+    result: Option<&Type>,
+) -> Result<Run, Unwritten> {
+    let mut builder = Builder::new(site);
+    let result = builder.lift(value, given, defaults, result, None)?;
+    Ok(Run {
+        steps: builder.steps,
+        result,
+    })
+}
+
+impl Builder<'_, '_> {
+    pub(super) fn lift(
+        &mut self,
+        value: &Expr,
+        given: &[(usize, Option<Type>)],
+        defaults: &[usize],
+        result: Option<&Type>,
+        publication: Option<&Expr>,
+    ) -> Result<Operand, Unwritten> {
+        let program = self.site.program;
+        let unknown = || Unwritten::new(value.at, &reasons::LIFT_CALL);
+        let ExprKind::Call {
+            callee,
+            arguments,
+            form,
+            text,
+            ..
+        } = &value.kind
+        else {
+            return Err(unknown());
+        };
+        if let Form::Binary(operator @ (BinaryOperator::And | BinaryOperator::Or)) = form
+            && lifts_guarded_nullable_read(*operator, arguments, &mut HashSet::new())
+        {
+            return Err(Unwritten {
+                parameter: Some(operator.symbol().into()),
+                ..Unwritten::new(value.at, &reasons::LIFT_GUARD)
+            });
+        }
+        let anonymous_declared;
+        let anonymous_args;
+        let (declared, arguments) = if let Callee::Anonymous(function) = callee {
+            anonymous_declared = anonymous_signature(function);
+            anonymous_args = anonymous_arguments(self.site.locals, function, arguments)
+                .ok_or_else(|| Unwritten::new(function.at, &reasons::WIRE_CAPTURE))?;
+            (&anonymous_declared, anonymous_args.as_slice())
+        } else {
+            let (module, index) = callee.declaration().ok_or_else(unknown)?;
+            let Some(Detail::Callable(declared)) = program.modules[module].details.get(index)
+            else {
+                return Err(unknown());
+            };
+            (declared, arguments.as_slice())
+        };
+        let native_pack = NativePack::of(program, callee, arguments);
+        // GEN-2: name the selected instance even when admission uses the
+        // declared parameters. Only expanded or test signatures replace them.
+        let selected = self.site.instances.find_call(program, callee, arguments);
+        let concrete = if callee.declaration().is_some()
+            && native_pack.is_none()
+            && (callee.test_candidates().is_some()
+                && self.site.instances.instanced_call(program, callee)
+                || declared
+                    .parameters
+                    .iter()
+                    .any(|p| p.pack.is_some() || matches!(p.ty, Type::Function(_))))
+        {
+            Some(selected.ok_or_else(|| Unwritten {
+                instance: Some(Box::new((callee.clone(), arguments.to_vec()))),
+                ..Unwritten::new(value.at, &reasons::LIFT_INSTANCE)
+            })?)
+        } else {
+            None
+        };
+        let parameter_for = |arg: &Argument| {
+            if let Some(pack) = &native_pack {
+                return pack.parameter(arg);
+            }
+            concrete.map_or_else(
+                || arg.parameter.filter(|_| arg.pack.is_none()),
+                |item| item.parameter(arg),
+            )
+        };
+        let original = |index| {
+            native_pack.as_ref().map_or_else(
+                || concrete.map_or(index, |item| item.original_parameter(index)),
+                |pack| pack.original_parameter(index),
+            )
+        };
+        let signature = native_pack.as_ref().map_or_else(
+            || concrete.map_or(declared, |item| &item.signature),
+            |pack| &pack.signature,
+        );
+        let mut inputs = vec![None; signature.parameters.len()];
+        let mut order = Order::default();
+        let mut locals: Vec<Local> = Vec::new();
+        let mut admits = Vec::new();
+        // FN-17: static arguments still select the instance in the ordinary body.
+        let mut synthetic: Vec<_> = arguments
+            .iter()
+            .filter(|arg| matches!(arg.value.kind, ExprKind::StaticCallable(_)))
+            .cloned()
+            .collect();
+        for (position, argument) in arguments.iter().enumerate() {
+            let arg = &argument.value;
+            let supplied = given.iter().position(|(pos, _)| *pos == position);
+            // EXPR-2, FN-17: count even a static callback in the conservative
+            // failure tally, though it supplies no runtime slot.
+            let changing = supplied.is_none() && order.include(arg);
+            if matches!(arg.kind, ExprKind::StaticCallable(_)) {
+                continue;
+            }
+            let at = arg.at;
+            let index = parameter_for(argument)
+                .filter(|&index| index < inputs.len())
+                .ok_or_else(|| Unwritten::new(at, &reasons::WIRE_PACK))?;
+            let parameter = &signature.parameters[index];
+            if locals.iter().any(|local| local.name == parameter.name) {
+                return Err(Unwritten::new(at, &reasons::LIFT_CALL));
+            }
+            let raw = reader_operand(arg);
+            let input_ty = match supplied {
+                Some(i) => given[i].1.as_ref(),
+                None => raw.is_connection().then_some(&raw.ty),
+            };
+            let from = match supplied {
+                Some(index) => Ok(Operand::Input { index }),
+                None if input_ty.is_some() => self.port(raw),
+                None => Ok(Operand::Value {
+                    value: Box::new(arg.clone()),
+                }),
+            };
+            if changing && from.is_ok() {
+                bind_expression(&mut self.bound, arg);
+            }
+            let mut input = Input::new(index, parameter, from, Some(position));
+            let mut read_local = false;
+            let (ty, read) = if let Some(ty) = input_ty {
+                if *ty == raw.ty {
+                    input.reads = reader_chain(arg);
+                }
+                // FN-12, TYPE-9, TYPE-11: the ordinary view of a window is
+                // a list, and that of an atomic connection is its whole value.
+                let mut read = match ty {
+                    Type::RollingWindow { value, .. } => Type::List {
+                        element: value.clone(),
+                        size: None,
+                    },
+                    Type::Atomic(payload) => (**payload).clone(),
+                    _ => ty.clone(),
+                };
+                let fallback =
+                    left_out(program, callee, original(index), parameter).map(|omitted| {
+                        match omitted {
+                            LeftOut::Default(default) => default_operand(original(index), default),
+                            LeftOut::Null => Operand::Null {},
+                        }
+                    });
+                let mut entries = None;
+                let local = if fallback.is_some() {
+                    if !input.reads.is_empty() {
+                        read = arg.ty.clone();
+                    }
+                    if let (
+                        Type::List { size: None, .. },
+                        Type::List {
+                            element,
+                            size: Some(size),
+                        },
+                    ) = (parameter.ty.omission_removed(), &read)
+                        && fixed_list_size(Some(size)).is_some()
+                    {
+                        read = Type::List {
+                            element: element.clone(),
+                            size: None,
+                        };
+                        entries = Some(read.clone());
+                    }
+                    if matches!(parameter.ty.omission_removed(), Type::Nullable(_))
+                        && !matches!(read, Type::Nullable(_))
+                    {
+                        read = Type::Nullable(Box::new(read));
+                    }
+                    read.clone()
+                } else {
+                    read_local = !input.reads.is_empty();
+                    ty.clone()
+                };
+                admits.push(Some(Admits {
+                    input: ty.clone(),
+                    fallback,
+                    all_valid: read_whole_all_valid(program, ty)
+                        || matches!(ty, Type::RollingWindow { .. }),
+                    entries,
+                }));
+                input.constant = None;
+                (local, read)
+            } else {
+                admits.push(None);
+                (arg.ty.clone(), arg.ty.clone())
+            };
+            inputs[index] = Some(input);
+            let local = Expr {
+                kind: ExprKind::Local(locals.len()),
+                ty: read,
+                at,
+                category: ValueCategory::Value,
+            };
+            synthetic.push(Argument {
+                parameter: argument.parameter,
+                pack: argument.pack.clone(),
+                value: if read_local {
+                    with_reader_chain(arg, local)
+                } else {
+                    local
+                },
+            });
+            locals.push(Local {
+                name: parameter.name.clone(),
+                at,
+                kind: LocalKind::Parameter,
+                ty,
+                category: ValueCategory::Value,
+            });
+        }
+        // UNIT-8, EXPR-14: a non-failing nullable default may remain in
+        // the ordinary call. Evaluate other defaults during composition.
+        for (index, parameter) in signature.parameters.iter().enumerate() {
+            if inputs[index].is_some() || matches!(parameter.ty, Type::Function(_)) {
+                continue;
+            }
+            if parameter.pack.is_some() {
+                return Err(Unwritten::new(value.at, &reasons::LIFT_PACK));
+            }
+            let declared = original(index);
+            let default = match left_out(program, callee, declared, parameter) {
+                Some(LeftOut::Null) => continue,
+                Some(LeftOut::Default(default))
+                    if matches!(default.ty, Type::Nullable(_)) && !may_fail(&default) =>
+                {
+                    continue;
+                }
+                Some(LeftOut::Default(default)) => default,
+                None => {
+                    return Err(Unwritten {
+                        parameter: Some(parameter.name.clone()),
+                        ..Unwritten::new(value.at, &reasons::WIRE_ARGUMENT)
+                    });
+                }
+            };
+            let ty = default.ty.clone();
+            let from = if let Some(slot) = defaults.iter().position(|p| *p == declared) {
+                Operand::Input {
+                    index: given.len() + slot,
+                }
+            } else {
+                order.failing += usize::from(may_fail(&default));
+                default_operand(declared, default)
+            };
+            inputs[index] = Some(Input::new(index, parameter, Ok(from), None));
+            admits.push(None);
+            synthetic.push(Argument {
+                parameter: Some(declared),
+                pack: None,
+                value: Expr {
+                    kind: ExprKind::Local(locals.len()),
+                    ty: ty.clone(),
+                    at: value.at,
+                    category: ValueCategory::Value,
+                },
+            });
+            locals.push(Local {
+                name: parameter.name.clone(),
+                at: value.at,
+                kind: LocalKind::Parameter,
+                ty,
+                category: ValueCategory::Value,
+            });
+        }
+        // FMT-9: retain the checked native formatting plan in value code.
+        let eval = Expr {
+            kind: ExprKind::Call {
+                callee: callee.clone(),
+                arguments: synthetic,
+                form: *form,
+                text: text.clone(),
+                braced: Vec::new(),
+                lifted: false,
+            },
+            ty: value.ty.clone(),
+            at: value.at,
+            category: ValueCategory::Value,
+        };
+        let mut publishes = Vec::new();
+        let eval = if let Some(form) = publication {
+            let kind = match form.kind {
+                ExprKind::Raised { raise, .. } => ReadKind::Raised(raise),
+                _ => ReadKind::OrNull,
+            };
+            publishes.push(Read::new(form, value, kind));
+            form_on(form, eval)
+        } else {
+            eval
+        };
+        let result = result.filter(|_| signature.result.is_some()).cloned();
+        let stmt = if result.is_some() {
+            Stmt::Return {
+                value: Some(eval),
+                at: value.at,
+            }
+        } else {
+            Stmt::Expr(eval)
+        };
+        let call = Call {
+            callee: callee.clone(),
+            inputs: inputs.into_iter().flatten().collect(),
+            variant: None,
+            instance: selected.map(|i| i.position),
+            publishes,
+        };
+        let lifted = Box::new(Lifted {
+            call,
+            admits,
+            body: Body {
+                locals,
+                statements: vec![stmt],
+            },
+            result,
+        });
+        let ty = publication.map_or(&value.ty, |form| &form.ty);
+        Ok(self.push(value.at, Wired::Lifted { lifted }, ty, order.sequenced()))
+    }
+}
+/// Apply a read recorded by the analyser to the value the node
+/// evaluates or receives from an input (ERR-12 and ERR-15).
+fn form_on(form: &Expr, operand: Expr) -> Expr {
+    let kind = match form.kind {
+        ExprKind::Raised { raise, .. } => ExprKind::Raised {
+            result: Box::new(operand),
+            raise,
+        },
+        ExprKind::OrNull { reader, .. } => ExprKind::OrNull {
+            result: Box::new(operand),
+            reader,
+        },
+        ExprKind::NullRead { raise, code, .. } => ExprKind::NullRead {
+            value: Box::new(operand),
+            raise,
+            code,
+        },
+        _ => unreachable!("form_on requires a recorded result or nullable read"),
+    };
+    Expr {
+        kind,
+        ty: form.ty.clone(),
+        at: form.at,
+        category: ValueCategory::Value,
+    }
+}
+
+/// EXPR-6 gives every connected operand its own dependency. If a
+/// nullable guard is the only thing separating an eager reader from a
+/// null (ERR-12), the target cannot use that dependency as a guard.
+fn lifts_guarded_nullable_read(
+    operator: BinaryOperator,
+    arguments: &[Argument],
+    guarded: &mut HashSet<LocalId>,
+) -> bool {
+    let test = match operator {
+        BinaryOperator::And => BinaryOperator::NotEqual,
+        BinaryOperator::Or => BinaryOperator::Equal,
+        _ => unreachable!("only short-circuit Boolean connectives can guard a read"),
+    };
+    for argument in arguments {
+        let operand = &argument.value;
+        // A grouped chain of the same operator must pass each of its guards
+        // before the surrounding chain reaches the next operand.
+        if let ExprKind::Call {
+            form: Form::Binary(grouped),
+            arguments,
+            lifted: true,
+            ..
+        } = &operand.kind
+            && *grouped == operator
+        {
+            if lifts_guarded_nullable_read(operator, arguments, guarded) {
+                return true;
+            }
+            continue;
+        }
+        if !guarded.is_empty() && reads_guarded_connection(operand, guarded) {
+            return true;
+        }
+        if let Some((comparison, left, right)) = operand.kind.binary()
+            && comparison == test
+        {
+            let binding = if matches!(left.kind, ExprKind::Literal(Value::Null)) {
+                nullable_connection_local(right)
+            } else if matches!(right.kind, ExprKind::Literal(Value::Null)) {
+                nullable_connection_local(left)
+            } else {
+                None
+            };
+            guarded.extend(binding);
+        }
+    }
+    false
+}
+
+/// Follow eager inputs. A separately wired conditional or failure
+/// boundary can admit its own reads.
+fn reads_guarded_connection(value: &Expr, guarded: &HashSet<LocalId>) -> bool {
+    match &value.kind {
+        ExprKind::NullRead { value, .. } => {
+            nullable_connection_local(value).is_some_and(|local| guarded.contains(&local))
+        }
+        ExprKind::Call {
+            arguments,
+            lifted: true,
+            ..
+        } => arguments
+            .iter()
+            .any(|argument| reads_guarded_connection(&argument.value, guarded)),
+        ExprKind::Block {
+            statements,
+            value: Some(tail),
+        } if statements.is_empty() => reads_guarded_connection(tail, guarded),
+        _ => false,
+    }
+}
+
+fn nullable_connection_local(value: &Expr) -> Option<LocalId> {
+    if let ExprKind::Local(local) = value.kind
+        && value.is_connection()
+        && matches!(value.ty, Type::Nullable(_))
+    {
+        Some(local)
+    } else {
+        None
+    }
+}
+
+/// The reads required once the consumer has acquired `input`.
+fn with_reader_chain(value: &Expr, input: Expr) -> Expr {
+    match reader_inner(value) {
+        Some(inner) => form_on(value, with_reader_chain(inner, input)),
+        None => input,
+    }
+}
