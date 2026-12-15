@@ -180,8 +180,12 @@ writes a node that tracks a dictionary entry or a growing list's end.
 A reader takes the resulting connection of T (FN-16, TIME-10). The
 node's own designation code stays in `references`.
 `Wired::Made` supplies the entries of a fixed list in order (EXPR-9)
-or rebuilds a field or tuple position from the inside out (EXPR-15).
-Only the outermost replacement rebinds the local.
+or rebuilds a field or tuple position (EXPR-15). For a replacement,
+lowering records one path from the root to the assigned member.
+After the right-hand side, `Replacement::rebuild` visits each parent
+once and writes back through the saved parents in reverse (GEN-21e.2,
+IDX-7). The printer still inlines the parent expressions. Ordering
+their C++ evaluation against the right-hand side remains part of #1656.
 
 **A lifted call** (FN-6) is a node of its own, a struct `lifted_00_` in
 the graph's struct. Lowering supplies the ordinary body, the input

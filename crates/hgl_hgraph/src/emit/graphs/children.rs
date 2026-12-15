@@ -113,22 +113,35 @@ impl Printer<'_> {
     ) -> String {
         match parts {
             Parts::Entries(entries) => emitter.list_literal_port(scope, self, at, ty, entries),
-            Parts::Replaced { member, part } => {
+            Parts::Replaced { place, part } => {
                 let part = self.supply(emitter, scope, part);
-                let (whole, index) = match member {
-                    Ok(member) => member,
+                let place = match place {
+                    Ok(place) => place,
                     Err(error) => return emitter.unwritten_wire(error),
                 };
                 if !emitter.structural_parent(ty) {
                     return emitter.missing_reason(at, &WIRE_PLACE);
                 }
-                let whole = self
-                    .operand(emitter, scope, whole, ResultForm::Whole)
+                let root = self
+                    .operand(emitter, scope, &place.root, ResultForm::Whole)
                     .unwrap_or_else(|| "0".into());
-                format!(
-                    "::{}::replaced_field<{index}>({whole}, {part})",
-                    runtime::NAMESPACE
-                )
+                let ns = runtime::NAMESPACE;
+                // Keep the nested C++ spelling until the ordered printer
+                // can give each saved parent a name (#1656).
+                place
+                    .rebuild(
+                        root,
+                        part,
+                        |parent, index, ty| {
+                            emitter
+                                .structural_parent(ty)
+                                .then(|| format!("::{ns}::field_port<{index}>({parent})"))
+                        },
+                        |parent, index, part| {
+                            format!("::{ns}::replaced_field<{index}>({parent}, {part})")
+                        },
+                    )
+                    .unwrap_or_else(|| emitter.missing_reason(at, &WIRE_PLACE))
             }
         }
     }

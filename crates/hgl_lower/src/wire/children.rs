@@ -55,11 +55,47 @@ pub enum Parts {
     Entries(Vec<Result<Operand, Unwritten>>),
     /// EXPR-15: keep every other member of the previous connection.
     Replaced {
-        /// The old parent and the member being replaced.
-        member: Result<(Operand, usize), Unwritten>,
+        /// The old root and the saved path to the member being replaced.
+        place: Result<Replacement, Unwritten>,
         /// The replacement, evaluated before rebuilding the parent.
         part: Result<Operand, Unwritten>,
     },
+}
+
+/// GEN-21e.2, IDX-7: one path through a structural connection. Each
+/// intermediate field supplies a parent used for both descent and writeback.
+#[derive(Debug, Clone)]
+pub struct Replacement {
+    /// The connection held by the graph variable after evaluating the RHS.
+    pub root: Operand,
+    /// Intermediate fields, outermost first, with the type each read gives.
+    pub path: Vec<(usize, Type)>,
+    /// The final field or tuple position is written without reading it.
+    pub member: usize,
+}
+
+impl Replacement {
+    /// GEN-21e.2: project each level once, then reuse those parents in
+    /// reverse order. The caller supplies its representation of a connection.
+    pub fn rebuild<T>(
+        &self,
+        mut parent: T,
+        part: T,
+        mut read: impl FnMut(&T, usize, &Type) -> Option<T>,
+        mut replace: impl FnMut(T, usize, T) -> T,
+    ) -> Option<T> {
+        let mut saved = Vec::with_capacity(self.path.len());
+        for (index, ty) in &self.path {
+            let child = read(&parent, *index, ty)?;
+            saved.push((parent, *index));
+            parent = child;
+        }
+        let mut updated = replace(parent, self.member, part);
+        for (parent, index) in saved.into_iter().rev() {
+            updated = replace(parent, index, updated);
+        }
+        Some(updated)
+    }
 }
 
 /// EXPR-7: fields and literal tuple positions share one numbering.
@@ -184,34 +220,53 @@ impl Builder<'_, '_> {
         ))
     }
 
-    /// EXPR-15: replace the innermost member first. Each parent reads
-    /// the old binding, and only the final step rebinds the root.
-    pub(super) fn rebound_place(
-        &mut self,
-        mut place: &Expr,
-        value: &Expr,
-        at: Location,
-    ) -> Result<Operand, Unwritten> {
+    /// EXPR-15, GEN-21e.2: lower the RHS before reading the root. Keep
+    /// the intermediate parents in one path owned by the rebinding step.
+    pub(super) fn rebound_place(&mut self, place: &Expr, value: &Expr, at: Location) -> Operand {
         let mut part = self.connection(value, &place.ty);
-        while !matches!(place.kind, ExprKind::Local(_)) {
-            let (base, member) = match member(place) {
-                Some((base, index)) => (base, self.port(base).map(|whole| (whole, index))),
-                None => (
-                    place.place_root(),
-                    Err(Unwritten::new(at, &reasons::WIRE_PLACE)),
-                ),
-            };
-            part = Ok(self.push(
-                at,
-                Wired::Made {
-                    ty: base.ty.clone(),
-                    parts: Box::new(Parts::Replaced { member, part }),
-                },
-                &base.ty,
-                false,
-            ));
-            place = base;
+        if let Some((mut parent, leaf)) = member(place) {
+            let mut path = Vec::new();
+            while let Some((base, index)) = member(parent) {
+                path.push((index, parent.ty.clone()));
+                parent = base;
+            }
+            path.reverse();
+            let replacement = self.port(parent).map(|root| Replacement {
+                root,
+                path,
+                member: leaf,
+            });
+            let updated = self.replace(at, &parent.ty, replacement, part);
+            if matches!(parent.kind, ExprKind::Local(_)) {
+                return updated;
+            }
+            // A selected parent such as items[i] can itself be refused.
+            // Preserve that read before reporting the unsupported writeback.
+            part = Ok(updated);
         }
-        part
+        self.replace(
+            at,
+            &place.place_root().ty,
+            Err(Unwritten::new(at, &reasons::WIRE_PLACE)),
+            part,
+        )
+    }
+
+    fn replace(
+        &mut self,
+        at: Location,
+        ty: &Type,
+        place: Result<Replacement, Unwritten>,
+        part: Result<Operand, Unwritten>,
+    ) -> Operand {
+        self.push(
+            at,
+            Wired::Made {
+                ty: ty.clone(),
+                parts: Box::new(Parts::Replaced { place, part }),
+            },
+            ty,
+            false,
+        )
     }
 }

@@ -7,11 +7,21 @@ struct Line {
     start: Point
     end: Point
 }
+struct Drawing {
+    title: str
+    segment: Line
+}
 fn parts(line: Line, pair: tuple<i64, i64>) -> list<i64, 3> => [line.start.y, 7, pair[1]]
 fn move_y(line: Line, y: i64) -> Line {
     var moved = line
     moved.start.y = y
     return moved
+}
+# GEN-21e.2, IDX-7. Two intermediate parents, one read of each.
+fn move_start(drawing: Drawing, x: i64) -> Drawing {
+    var current = drawing
+    current.segment.start.x = position(x)
+    return current
 }
 fn items(xs: list<i64, 2>) -> list<i64, 2> => xs
 fn position(i: i64) -> i64 => i

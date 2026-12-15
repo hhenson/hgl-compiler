@@ -70,36 +70,99 @@ fn list_entries_consume_their_producers_once() {
     ));
 }
 
-/// EXPR-15, CTRL-14: replace the inner member, then the outer member.
-/// Only the root is rebound, after all reads of its old connection.
+/// GEN-21e.2, IDX-7, EXPR-15: evaluate the RHS first. Each read uses
+/// the previous parent and each write reuses the exact parent it read.
 #[test]
-fn replacement_builds_from_the_inside_out() {
+fn replacement_saves_each_parent_before_writing_back() {
     let program = program(&[("m.hgl", CHILDREN)]);
-    let at = At::new(&program, "move_y", 1);
+    let at = At::new(&program, "move_start", 1);
     let statement = wire::statement(&at.site(false, true), &at.body.statements[1], false).unwrap();
     let Some(Statement::Steps(run)) = statement else {
         panic!("assignment")
     };
-    let [start, Step::Wire(inner), Step::Wire(outer)] = run.as_slice() else {
-        panic!("replacement steps")
+    let [Step::Wire(rhs), Step::Wire(update)] = run.as_slice() else {
+        panic!("expected the RHS and one saved path")
     };
-    let root = at.local("moved");
-    assert!(
-        matches!(child(start), (Operand::Local { local }, Selector::Member { index: 0, .. }) if *local == root)
+    assert!(matches!(rhs.what, Wired::Call { .. }));
+    let Wired::Made { parts, .. } = &update.what else {
+        panic!("replacement")
+    };
+    let Parts::Replaced {
+        place: Ok(place),
+        part: Ok(Operand::Temp { name: Temp(0) }),
+    } = &**parts
+    else {
+        panic!("the RHS supplies the replacement")
+    };
+    let root = at.local("current");
+    assert!(matches!(place.root, Operand::Local { local } if local == root));
+    assert_eq!(update.gives, Some(Output::Var(root)));
+
+    let mut reads = Vec::new();
+    let mut writes = Vec::new();
+    let result = place.rebuild(
+        "drawing",
+        "rhs",
+        |parent, index, _| {
+            reads.push((*parent, index));
+            match *parent {
+                "drawing" => Some("segment"),
+                "segment" => Some("start"),
+                _ => None,
+            }
+        },
+        |parent, index, part| {
+            writes.push((parent, index, part));
+            match parent {
+                "start" => "new start",
+                "segment" => "new segment",
+                "drawing" => "new drawing",
+                _ => panic!("unexpected parent"),
+            }
+        },
     );
-    let Wired::Made { parts, .. } = &inner.what else {
-        panic!("inner")
+    assert_eq!(reads, [("drawing", 1), ("segment", 0)]);
+    assert_eq!(
+        writes,
+        [
+            ("start", 0, "rhs"),
+            ("segment", 0, "new start"),
+            ("drawing", 1, "new segment"),
+        ]
+    );
+    assert_eq!(result, Some("new drawing"));
+}
+
+/// NUM-1, NUM-2, GEN-21: negating the minimum i64 must reach the
+/// checked runtime operation even in a compiler with overflow checks.
+#[test]
+fn overflowing_negation_is_not_folded_to_a_position() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+const minimum: i64 = -9223372036854775808
+fn select(xs: list<i64>) -> i64 => xs[-minimum]
+",
+    )]);
+    let run = steps(&program, "select");
+    let [Step::Wire(key), selection] = run.as_slice() else {
+        panic!("offset selection")
     };
-    assert!(matches!(&**parts, Parts::Replaced {
-        member: Ok((Operand::Temp { name: Temp(0) }, 1)), part: Ok(Operand::Local { local }),
-    } if *local == at.local("y")));
-    let Wired::Made { parts, .. } = &outer.what else {
-        panic!("outer")
-    };
-    assert!(matches!(&**parts, Parts::Replaced {
-        member: Ok((Operand::Local { local }, 0)), part: Ok(Operand::Temp { name: Temp(1) }),
-    } if *local == root));
-    assert_eq!(outer.gives, Some(Output::Var(root)));
+    assert!(matches!(
+        key.what,
+        Wired::Constant {
+            value: Operand::Value { .. },
+            ..
+        }
+    ));
+    assert!(matches!(
+        child(selection).1,
+        Selector::Followed {
+            by: Follow::Offset(_),
+            key: Ok(Operand::Temp { name: Temp(0) }),
+            ..
+        }
+    ));
 }
 
 /// EXPR-2, TIME-9, TIME-10: a live index follows the parent and the

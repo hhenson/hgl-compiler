@@ -12,7 +12,7 @@ pub mod readers;
 mod reads;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
-pub use children::{Follow, Parts, Selector};
+pub use children::{Follow, Parts, Replacement, Selector};
 pub use lifting::{Admits, Lifted, lifted};
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
@@ -371,7 +371,7 @@ pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Stat
             }
             (
                 *at,
-                builder.rebound_place(place, value, *at)?,
+                builder.rebound_place(place, value, *at),
                 Some(Output::Var(local)),
             )
         }
