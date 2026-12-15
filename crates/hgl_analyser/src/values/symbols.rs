@@ -1698,7 +1698,6 @@ fn beside(node: &SourceUse, other: &Type) -> Type {
     }
 }
 
-/// True when an expression is the literal `null`, in parentheses or not.
 /// The type an operand of `ty` beside one of `other` has once it is in
 /// the form [`Typer::operand_form`] gives it, beside no `null`, with
 /// nothing read: a result's T beside an operand that is no result
@@ -1710,6 +1709,7 @@ fn operand_type(ty: &Type, other: &Type) -> Type {
     super::forms::received_type(ty, |_| false).clone()
 }
 
+/// True when an expression is the literal `null`, in parentheses or not.
 pub(super) fn is_null(node: &SourceUse) -> bool {
     takes_its_type(node) && !is_implied_member(node)
 }
