@@ -187,11 +187,11 @@ TEST_CASE("a reset removes every wake, and cancelling one tag keeps the other (C
                                       {start + 3us, true, false, std::nullopt}});
     run_alone<Wakes>(1);
     CHECK(woken == std::vector<Woken>{{start + 1us, true, false, std::nullopt}});
-    // hgraph evaluates the node at the time it was armed for, the earliest
-    // wake asked for, though the wake was cancelled: no wake is due in that
-    // evaluation, which the generated code takes for none (capabilities.h).
+    // A reset withdraws every wake from hgraph's schedule (hgraph#2083, in
+    // 0.9.36): the node is not evaluated at the time it was first armed for.
+    // hgraph 0.9.35 evaluated it then with no wake due.
     run_alone<Wakes>(2);
-    CHECK(woken == std::vector<Woken>{{start + 1us, false, false, std::nullopt}});
+    CHECK(woken.empty());
 }
 
 TEST_CASE("the empty text is a tag as any other is (CAP-4)") {

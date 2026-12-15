@@ -159,7 +159,7 @@ call of its wiring function (`graphs::temporal_call`), so no other
 unit instantiates hgraph's templates of a node, and a node's struct and
 state never leave its unit. A generic one is written for each instance
 `hgl_lower::instances` collects, `n_::i_::f::of_i64::impl_` and
-`w_::i_::f::of_i64`. hgraph 0.9.35 compares native Float zero signs directly
+`w_::i_::f::of_i64`. hgraph 0.9.36 compares native Float zero signs directly
 and inside nominal bundles when it interns nodes. When an opaque HGL
 configuration can hide an `f64`, `nodes::opaque_float_configuration` selects
 `Wiring::add_unique_node` to preserve the zero signs (NUM-2).
@@ -734,9 +734,9 @@ names by its statement, is no place of the program's and is not said.
 The run's store holds a bundled struct whose schema and fields hgraph
 packs whole as its own nominal bundle `hgraph::Value` (hgraph#1834),
 and every other ordinary value in the library's own `detail::Stored<V>`,
-which hgraph keeps whole as an atomic, one for each type: a tuple, a
-set, a dictionary and a delta still have no native C++ scalar schema in
-hgraph (hgraph#2000). hgraph keeps that place
+which hgraph keeps whole as an atomic, one for each type. hgraph maps
+only standard C++ containers to its native kinds (hgraph#2000); the
+library's sets, dictionaries and lists are its own. hgraph keeps that place
 for a failure of `start` or `stop`, which it nests; one of an evaluation
 it throws again as a new `ExecutionFailure`, which has none. A zoned
 datetime moved by a duration takes its zone's offset from hgraph's
@@ -753,9 +753,9 @@ injects it, once, from the view hgraph gives that hook:
 evaluation it brings about, so that what is pending is what is still to
 come and `is_scheduled_now` stays true after `un_schedule` or `reset`
 (CAP-4); a tag goes to hgraph after a mark,
-since hgraph keeps no wake under the empty tag. An evaluation with no wake
-due and no input modified is no wake: hgraph evaluates the node at a
-wake that was cancelled. The alarm keeps its one wake, the earliest asked
+since hgraph keeps no wake under the empty tag. hgraph withdraws a
+cancelled wake from the node's schedule (hgraph#2083), and an evaluation
+with no wake due and no input modified runs no handler. The alarm keeps its one wake, the earliest asked
 for (CAP-5), under a tag of its own in the same `NodeScheduler`, which
 arms the node for it again after an evaluation at an input's tick before
 it is due; the alarm made in an evaluation takes the wake due then.

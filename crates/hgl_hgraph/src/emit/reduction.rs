@@ -13,6 +13,7 @@ use super::names;
 use super::nodes::ResultForm;
 use super::statements::Scope;
 use super::values::INDENT;
+use crate::runtime;
 
 impl Emitter<'_> {
     /// Wire the list and seed once, and the selected binary function as a child graph.
@@ -141,7 +142,8 @@ impl Emitter<'_> {
         } else {
             (
                 format!(
-                    "{INDENT}using captures_type_ = ::std::tuple<{}>;\n",
+                    "{INDENT}using captures_type_ = ::{}::captures<{}>;\n",
+                    runtime::NAMESPACE,
                     capture_types.join(", ")
                 ),
                 format!(

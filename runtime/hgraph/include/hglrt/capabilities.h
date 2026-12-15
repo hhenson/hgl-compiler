@@ -186,12 +186,11 @@ class DroppedWakeReport {
 /// see only the wakes to come, and `is_scheduled_now` stays true for the
 /// rest of that evaluation after `un_schedule` or `reset` in it (TIME-9).
 ///
-/// hgraph marks the node for the earliest wake asked of it, and a wake
-/// cancelled (`un_schedule`, `reset`) or replaced under its tag leaves the
-/// mark: the node is evaluated then with no wake due and, but where an
-/// input ticks then too, no input modified. That evaluation is no wake
-/// (TIME-3: "A wake by the scheduler or alarm wakes the handlers ..."), so
-/// the generated code runs no handler in it.
+/// hgraph withdraws a wake cancelled (`un_schedule`, `reset`) or replaced
+/// under its tag from the node's schedule (hgraph#2083, in 0.9.36), so the
+/// node is not evaluated for it. The generated code still runs a timer's
+/// handlers only where a wake is due (TIME-3: "A wake by the scheduler or
+/// alarm wakes the handlers ...").
 class Scheduler {
   public:
     Scheduler(hgraph::NodeScheduler view, Hook hook, DroppedWakeLog drop_log = {});
@@ -377,9 +376,10 @@ namespace detail {
 /// A bundled struct (`hgraph::native_bundle<V>`) whose schema and fields
 /// hgraph can pack and unpack whole (`store_as_bundle<V>`) is stored directly
 /// as its own nominal bundle `hgraph::Value` (hgraph#1834). `Stored<V>` stays
-/// for tuples, sets, dictionaries, deltas and other values hgraph has no
-/// native scalar schema for (hgraph#2000), as well as scalars and non-bundled
-/// structs, so `get` gives back the exact type that was put.
+/// for tuples, sets, dictionaries, deltas, scalars and non-bundled structs,
+/// so `get` gives back the exact type that was put. hgraph maps only standard
+/// containers to its native kinds (hgraph#2000), and the library's sets,
+/// dictionaries and lists are its own.
 template <class V>
 struct Stored {
     V value{};

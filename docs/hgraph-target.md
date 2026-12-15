@@ -231,7 +231,7 @@ failure from old results.
 
 ## What hgraph is asked for
 
-The SDK is hgraph 0.9.35. It compares native Float zero signs during
+The SDK is hgraph 0.9.36. It compares native Float zero signs during
 interning, directly and inside nominal bundles
 ([hgraph 1866](https://github.com/hhenson/hgraph/issues/1866)).
 Opaque HGL configurations such as tuples, lists, sets, dictionaries,
@@ -254,7 +254,11 @@ comparison, so their nodes use unique wiring.
 | [1884](https://github.com/hhenson/hgraph/issues/1884) | In the evaluation a wake brings about, that wake is no longer pending | `libhglrt`'s scheduler is hgraph's, with no adaptation (CAP-4) |
 | [1885](https://github.com/hhenson/hgraph/issues/1885) | A switch's output is withdrawn when the selected branch has published nothing | Nothing here adapted it |
 | [1911](https://github.com/hhenson/hgraph/issues/1911) | A switch's window history starts fresh when its selected branch changes | Temporal `if` and `switch` use the SDK's window result directly (CTRL-2) |
-| [1922](https://github.com/hhenson/hgraph/issues/1922) | A dictionary key erased and restored in one evaluation stays in `modified_items` | No scalar-only last-write filter remains in `KeyedWrites`; `KeyedEvaluation` still stages net per-key deltas because direct replay ticks an empty delta on net cancellation and retains nested child slots (TIME-7) |
+| [1922](https://github.com/hhenson/hgraph/issues/1922) | A dictionary key erased and restored in one evaluation stays in `modified_items` | No scalar-only last-write filter remains in `KeyedWrites` |
+| [2005](https://github.com/hhenson/hgraph/issues/2005) | A dictionary whose writes cancel in one evaluation does not tick | `KeyedEvaluation` still stages net per-key deltas: a set's direct replay still ticks an empty delta ([2188](https://github.com/hhenson/hgraph/issues/2188)), and an evaluation reads its own staged writes (TIME-7, END-3, END-4) |
+| [2083](https://github.com/hhenson/hgraph/issues/2083) | A cancelled or replaced wake is withdrawn from the node's schedule | The generated code still runs a timer's handlers only where a wake is due (CAP-4, TIME-3) |
+| [2000](https://github.com/hhenson/hgraph/issues/2000) | Standard C++ containers as typed scalar values; a `native_bundle` member matches its field by a canonical schema | `libhglrt` gives its own lists, sets, dictionaries and nullables their canonical schemas (`hglrt/structs.h`). An ordered fold's captures are an `hglrt::captures`, not a `std::tuple`, as they hold connections (RED-5). The library's containers are not standard ones, so the store's `Stored<V>` and `configured<T>` stay |
+| [2007](https://github.com/hhenson/hgraph/issues/2007) | `map_` children composed against the live global state | Not used: store timing in a mapping operator is proposed under FN-9, so store access there is still declined |
 
 Nothing is asked on references: a `REF` output holds the reference it
 was given, which is the specification's rule for a returned `ref`
