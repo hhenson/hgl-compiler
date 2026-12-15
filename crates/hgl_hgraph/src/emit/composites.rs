@@ -25,7 +25,7 @@
 //! parameters, or used other than as a tuple's position, are not written yet.
 
 use hgl_analyser::hir::Expr;
-use hgl_analyser::{Argument, ConstantValue, Detail, NamedKind, Program, Type};
+use hgl_analyser::{Argument, Constant, ConstantValue, Detail, NamedKind, Program, Type};
 
 use super::Emitter;
 use super::calls::changes;
@@ -256,28 +256,18 @@ impl Emitter<'_> {
     /// the candidate (#1748).
     pub(super) fn declares_equality(&self, ty: &Type) -> bool {
         let program = self.program;
-        // Every type `ty` reaches, itself and each part of it, each once,
-        // with the arguments it is given. A `RefCell` lets the visiting
-        // closure, which `any_part` takes by `&dyn Fn`, add to them.
-        let reached: std::cell::RefCell<Vec<Type>> = Default::default();
+        // Every type `ty` reaches, itself and each part of it, each once.
+        // A struct holds what its fields hold, with the arguments it is
+        // given: a generic argument no field uses is not held (TYPE-4).
+        let mut reached: Vec<Type> = Vec::new();
         let mut pending = vec![ty.clone()];
         while let Some(next) = pending.pop() {
-            let found: std::cell::RefCell<Vec<Type>> = Default::default();
-            next.any_part(
-                &|part| {
-                    if !reached.borrow().contains(part) {
-                        reached.borrow_mut().push(part.clone());
-                        found
-                            .borrow_mut()
-                            .extend(program.field_types(part).into_iter().flatten());
-                    }
-                    false
-                },
-                &|_| false,
-            );
-            pending.extend(found.into_inner());
+            if reached.contains(&next) {
+                continue;
+            }
+            pending.extend(held_parts(program, &next));
+            reached.push(next);
         }
-        let reached = reached.into_inner();
         let has_named = |candidate: &Type| {
             candidate.any_part(&|part| matches!(part, Type::Named { .. }), &|_| false)
         };
@@ -308,8 +298,8 @@ impl Emitter<'_> {
                                             bound
                                                 .iter()
                                                 .find(|(place, _)| *place == generic.at)
-                                                .map_or(Argument::NoResult, |(_, ty)| {
-                                                    Argument::Type(ty.clone())
+                                                .map_or(Argument::NoResult, |(_, argument)| {
+                                                    argument.clone()
                                                 })
                                         })
                                         .collect();
@@ -363,24 +353,54 @@ impl Emitter<'_> {
     }
 }
 
+/// The types a value of `ty` holds directly: a tuple's positions, a
+/// collection's elements, a nullable's payload, a struct's fields with
+/// the arguments it is given, and a native type's arguments. A generic
+/// argument of a struct is held only where a field uses it.
+fn held_parts(program: &Program, ty: &Type) -> Vec<Type> {
+    match ty {
+        Type::Tuple(parts) => parts.clone(),
+        Type::List { element, .. } => vec![(**element).clone()],
+        Type::Set(inner)
+        | Type::Nullable(inner)
+        | Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Endpoint(inner) => vec![(**inner).clone()],
+        Type::Dict { key, value } => vec![(**key).clone(), (**value).clone()],
+        Type::Result { value, error } => vec![(**value).clone(), (**error).clone()],
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => program.field_types(ty).into_iter().flatten().collect(),
+        Type::Named {
+            kind: NamedKind::Native,
+            arguments,
+            ..
+        } => arguments
+            .iter()
+            .filter_map(|argument| match argument {
+                Argument::Type(inner) => Some(inner.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The generic parameters of a candidate bound so far, each to a type or a
+/// constant, by where it is declared.
+type Bound = Vec<(hgl_diagnostics::Location, Argument)>;
+
 /// True where a candidate's parameter type `declared` takes a value of
-/// type `held`, with each generic parameter bound once to a type, as the
-/// two parameters of one candidate share them (GEN-5): the `T` of
-/// `compare_<T>(lhs: T, rhs: Grade)` is `Grade` for two `Grade`s, and a
-/// `Grade<str>` is not a `Grade<i64>`.
-fn applies(
-    declared: &Type,
-    held: &Type,
-    bound: &mut Vec<(hgl_diagnostics::Location, Type)>,
-) -> bool {
+/// type `held`, with each generic parameter bound once, to a type or a
+/// constant, as the two parameters of one candidate share them (GEN-5):
+/// the `T` of `compare_<T>(lhs: T, rhs: Grade)` is `Grade` for two
+/// `Grade`s, a `Grade<str>` is not a `Grade<i64>`, and an unsized
+/// `list<T>` takes a fixed list, whose extent a `list<T, N>` binds
+/// (TYPE-10).
+fn applies(declared: &Type, held: &Type, bound: &mut Bound) -> bool {
     match (declared, held) {
-        (Type::Parameter { at, .. }, _) => match bound.iter().find(|(place, _)| place == at) {
-            Some((_, earlier)) => earlier == held,
-            None => {
-                bound.push((*at, held.clone()));
-                true
-            }
-        },
+        (Type::Parameter { at, .. }, _) => bind(*at, Argument::Type(held.clone()), bound),
         (
             Type::Named {
                 module: a,
@@ -397,10 +417,10 @@ fn applies(
         ) => {
             (a, b) == (c, d)
                 && given.len() == have.len()
-                && given.iter().zip(have).all(|pair| match pair {
-                    (Argument::Type(given), Argument::Type(have)) => applies(given, have, bound),
-                    (given, have) => given == have,
-                })
+                && given
+                    .iter()
+                    .zip(have)
+                    .all(|(given, have)| applies_argument(given, have, bound))
         }
         (Type::Tuple(given), Type::Tuple(have)) => {
             given.len() == have.len()
@@ -418,7 +438,14 @@ fn applies(
                 element: have,
                 size: have_size,
             },
-        ) => given_size == have_size && applies(given, have, bound),
+        ) => {
+            applies(given, have, bound)
+                && match (given_size, have_size) {
+                    (None, _) => true,
+                    (Some(given), Some(have)) => applies_constant(given, have, bound),
+                    (Some(_), None) => false,
+                }
+        }
         (Type::Set(given), Type::Set(have))
         | (Type::Nullable(given), Type::Nullable(have))
         | (Type::Atomic(given), Type::Atomic(have))
@@ -444,6 +471,38 @@ fn applies(
             },
         ) => applies(given_value, have_value, bound) && applies(given_error, have_error, bound),
         (declared, held) => declared == held,
+    }
+}
+
+/// `applies` for one generic argument of a named type.
+fn applies_argument(declared: &Argument, held: &Argument, bound: &mut Bound) -> bool {
+    match (declared, held) {
+        (Argument::Type(declared), Argument::Type(held)) => applies(declared, held, bound),
+        (Argument::Constant(declared), Argument::Constant(held)) => {
+            applies_constant(declared, held, bound)
+        }
+        (declared, held) => declared == held,
+    }
+}
+
+/// `applies` for a constant: a generic value parameter binds to what it is
+/// given, and any other constant must be that one.
+fn applies_constant(declared: &Constant, held: &Constant, bound: &mut Bound) -> bool {
+    match &declared.value {
+        ConstantValue::Parameter { at, .. } => bind(*at, Argument::Constant(held.clone()), bound),
+        _ => declared == held,
+    }
+}
+
+/// Bind the generic parameter at `at` to `argument`, or check that it is
+/// already bound to it.
+fn bind(at: hgl_diagnostics::Location, argument: Argument, bound: &mut Bound) -> bool {
+    match bound.iter().find(|(place, _)| *place == at) {
+        Some((_, earlier)) => *earlier == argument,
+        None => {
+            bound.push((at, argument));
+            true
+        }
     }
 }
 

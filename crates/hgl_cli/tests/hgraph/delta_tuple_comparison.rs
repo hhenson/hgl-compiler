@@ -161,3 +161,54 @@ fn a_declared_equality_is_judged_by_shape_and_requirement_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// OPS-2, OPS-12, GEN-5, TYPE-4, TYPE-10: a fixed list is taken by an
+/// unsized parameter and binds a generic extent, a struct holds only the
+/// arguments its fields use, and an option's default decides a candidate's
+/// `requires` (#1742, #1748).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_declared_equality_binds_extents_arguments_and_defaults_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("declared-equality-arguments");
+    let file = write(
+        &root,
+        "demo.declared_equality_arguments.hgl",
+        include_str!("../../../hgl_hgraph/tests/fixtures/demo.declared_equality_arguments.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    for case in [
+        "a_fixed_list_is_declined_equal",
+        "a_fixed_list_is_declined_not_equal",
+        "a_generic_extent_is_declined_equal",
+        "a_generic_extent_is_declined_not_equal",
+        "a_default_that_meets_the_requirement_is_declined_equal",
+        "a_default_that_meets_the_requirement_is_declined_not_equal",
+    ] {
+        assert!(
+            stdout.contains(&format!(
+                "not run  executable  demo.declared_equality_arguments::{case}\n"
+            )),
+            "{stdout}"
+        );
+    }
+    for case in [
+        "an_unused_argument_is_not_held",
+        "a_default_that_fails_the_requirement_is_written",
+    ] {
+        assert!(
+            stdout.contains(&format!(
+                "passed   executable  demo.declared_equality_arguments::{case}\n"
+            )),
+            "{stdout}"
+        );
+    }
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 6 not run\n"),
+        "{stdout}"
+    );
+}

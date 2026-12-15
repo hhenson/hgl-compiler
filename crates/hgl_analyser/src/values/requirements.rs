@@ -6329,22 +6329,67 @@ impl Program {
         let Detail::Callable(signature) = self.modules[module].details.get(declaration)? else {
             return None;
         };
+        let constants = crate::constant::Constants::default();
+        let file = self.modules[module].files[declared.file].file;
+        // GEN-2, GEN-6: a generic value parameter nothing bound has its
+        // declared default, read where the declaration is written.
+        let mut arguments: Vec<Argument> = (0..signature.generics.len())
+            .map(|index| generics.get(index).cloned().unwrap_or(Argument::NoResult))
+            .collect();
+        for (index, generic) in signature.generics.iter().enumerate() {
+            if !matches!(arguments[index], Argument::NoResult) {
+                continue;
+            }
+            let GenericKind::Value(ty) = &generic.kind else {
+                continue;
+            };
+            let Some(default) = super::operands::generic_default(self, declared, generic) else {
+                continue;
+            };
+            let value = {
+                let bindings: Vec<_> = signature
+                    .generics
+                    .iter()
+                    .zip(&arguments)
+                    .map(|(parameter, argument)| (parameter.at, argument))
+                    .collect();
+                let scope = Scope {
+                    program: self,
+                    file,
+                    parameter: &|_| None,
+                    arguments: &bindings,
+                    type_packs: &[],
+                    constants: &constants,
+                };
+                crate::constant::read(
+                    (default.owner, default.used),
+                    (!names_parameter(ty)).then_some(ty),
+                    &scope,
+                )
+                .ok()
+            };
+            if let Some(value) = value {
+                arguments[index] = Argument::Constant(Constant {
+                    text: default.text().trim().to_owned(),
+                    value,
+                });
+            }
+        }
         let bindings: Vec<_> = signature
             .generics
             .iter()
-            .zip(generics)
+            .zip(&arguments)
             .map(|(parameter, argument)| (parameter.at, argument))
             .collect();
-        let constants = crate::constant::Constants::default();
         let scope = Scope {
             program: self,
-            file: self.modules[module].files[declared.file].file,
+            file,
             parameter: &|_| None,
             arguments: &bindings,
             type_packs: &[],
             constants: &constants,
         };
-        declared_requirement(&scope, (module, declaration), generics)
+        declared_requirement(&scope, (module, declaration), &arguments)
     }
 }
 
