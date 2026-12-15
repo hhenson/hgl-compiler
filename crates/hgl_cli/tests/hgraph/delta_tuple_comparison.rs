@@ -254,3 +254,39 @@ fn a_declared_equality_binds_options_and_holds_arguments_exactly_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// OPS-2, OPS-12, GEN-2d, GEN-3c, GEN-5: an option a `requires` equality
+/// fixes is bound from a module constant on its left, and two unresolved
+/// options equal to each other keep their defaults (#1742, #1748).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_declared_equality_binds_an_option_beside_a_constant_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("declared-equality-symbols");
+    let file = write(
+        &root,
+        "demo.declared_equality_symbols.hgl",
+        include_str!("../../../hgl_hgraph/tests/fixtures/demo.declared_equality_symbols.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    assert!(
+        stdout.contains(
+            "not run  executable  demo.declared_equality_symbols::a_constant_on_the_left_binds_the_option\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "passed   executable  demo.declared_equality_symbols::two_unresolved_options_keep_their_defaults\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 1 not run\n"),
+        "{stdout}"
+    );
+}

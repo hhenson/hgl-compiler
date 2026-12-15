@@ -67,24 +67,47 @@ impl Program {
         };
         // GEN-3c: a positive conjunctive equality of a generic value
         // parameter nothing else resolved with a constant gives it that
-        // constant, before any default is taken (GEN-2d).
+        // constant, before any default is taken (GEN-2d). A side that
+        // still names a generic parameter of the declaration is no
+        // constant yet and binds nothing, so the defaults decide
+        // (`a == b`, GEN-2).
+        let own: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .collect();
+        let names: Vec<&str> = signature
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
+            .map(|generic| generic.name.as_str())
+            .collect();
         let mut equalities = Vec::new();
         if let Some(condition) = declared.written_condition(self) {
-            equality_conjuncts(&condition, &mut equalities);
+            equality_conjuncts(&condition, &names, &mut equalities);
         }
-        for (index, generic) in signature.generics.iter().enumerate() {
-            let GenericKind::Value(ty) = &generic.kind else {
-                continue;
-            };
-            if !matches!(arguments[index], Argument::NoResult) {
-                continue;
+        // Each pass may resolve what the next one reads (`a == 1 and b == a`).
+        for _ in 0..signature.generics.len() {
+            let mut changed = false;
+            for (index, generic) in signature.generics.iter().enumerate() {
+                let GenericKind::Value(ty) = &generic.kind else {
+                    continue;
+                };
+                if !matches!(arguments[index], Argument::NoResult) {
+                    continue;
+                }
+                let found = equalities
+                    .iter()
+                    .filter(|(name, _)| *name == generic.name)
+                    .find_map(|(_, other)| read(&arguments, other, ty))
+                    .filter(|found| !found.value.names_one_of(&own));
+                if let Some(found) = found {
+                    arguments[index] = Argument::Constant(found);
+                    changed = true;
+                }
             }
-            let found = equalities
-                .iter()
-                .filter(|(name, _)| *name == generic.name)
-                .find_map(|(_, other)| read(&arguments, other, ty));
-            if let Some(found) = found {
-                arguments[index] = Argument::Constant(found);
+            if !changed {
+                break;
             }
         }
         // GEN-2, GEN-6: a generic value parameter nothing bound has its
@@ -121,16 +144,17 @@ impl Program {
     }
 }
 
-/// The positive conjunctive equalities of `condition` that name a generic
-/// value parameter on one side, each with the name and the other side
+/// The positive conjunctive equalities of `condition` that name one of
+/// the generic value parameters `names` on a side, each with the name and
+/// the other side; one naming a parameter on each side gives both
 /// (GEN-3c).
-fn equality_conjuncts(condition: &SourceUse, found: &mut Vec<(String, SourceUse)>) {
+fn equality_conjuncts(condition: &SourceUse, names: &[&str], found: &mut Vec<(String, SourceUse)>) {
     let node = condition.condition_term();
     match node.predicate() {
         Some(Predicate::And) => {
             for slot in [Operand::Left, Operand::Right] {
                 if let Some(side) = node.operand(slot) {
-                    equality_conjuncts(&side, found);
+                    equality_conjuncts(&side, names, found);
                 }
             }
         }
@@ -143,11 +167,13 @@ fn equality_conjuncts(condition: &SourceUse, found: &mut Vec<(String, SourceUse)
                     .named_type()
                     .then(|| operand.bare_name())
                     .flatten()
+                    .filter(|name| names.contains(name))
                     .map(str::to_owned)
             };
             if let Some(name) = option(&left) {
-                found.push((name, right));
-            } else if let Some(name) = option(&right) {
+                found.push((name, right.clone()));
+            }
+            if let Some(name) = option(&right) {
                 found.push((name, left));
             }
         }
