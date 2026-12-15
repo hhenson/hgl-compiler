@@ -1186,6 +1186,7 @@ impl<'a> Typer<'a> {
         Mark {
             results: self.results.mark(),
             patterns: self.env.program.pattern_mark(),
+            reported_parts: self.env.program.reported_parts.borrow().len(),
             flow: self.flow.clone(),
             type_queries: self.type_query_locations.len(),
             deferred_bodies: self.deferred_bodies.len(),
@@ -1212,6 +1213,13 @@ impl<'a> Typer<'a> {
     fn take_back(&mut self, mut mark: Mark, keep_flow: bool) -> bool {
         self.selection.restore_unsettled(mark.selection);
         self.env.program.restore_patterns(mark.patterns);
+        // OPS-2, GEN-7: a part a taken-back reading reported is no
+        // report the declaration made.
+        self.env
+            .program
+            .reported_parts
+            .borrow_mut()
+            .truncate(mark.reported_parts);
         let clean = self.results.take_back(&mark.results);
         self.restore_type_queries(mark.type_queries);
         self.deferred_bodies.truncate(mark.deferred_bodies);
@@ -1365,6 +1373,9 @@ struct Mark {
     results: ResultsMark,
     /// Deferred module patterns before the reading (FMT-3).
     patterns: usize,
+    /// How many parts the declaration's readings have reported
+    /// ([`Program::reported_parts`]).
+    reported_parts: usize,
     /// The flow state when the reading started.
     flow: Flow,
     /// How many `type(...)` cache insertions have been logged.

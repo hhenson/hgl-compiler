@@ -795,6 +795,72 @@ fn an_instance_does_not_repeat_a_part_its_declaration_reported() {
     }
 }
 
+/// OPS-2, GEN-7: a part reported by an overload's trial reading that is
+/// taken back is no report the declaration made, so the instance of the
+/// generic wrapper whose chosen overload reads the lambda reports its
+/// `Grade` once, in either order of the two overloads: the primary span
+/// is the call that makes the instance, the related one the `==` in its
+/// body (#1783, Astra 10192).
+#[test]
+fn a_taken_back_trial_leaves_no_reported_part_behind() {
+    let root = scratch("part-equality-trial");
+    let exact = "impl const fn choose(f: const fn(Grade) -> bool, x: i64) -> i64 => 1\n";
+    let generic = "impl const fn choose<V>(f: const fn(V) -> bool, x: V) -> i64 => 2\n";
+    for (name, first, second) in [
+        ("exact-first", exact, generic),
+        ("generic-first", generic, exact),
+    ] {
+        let source = format!(
+            "module trial\n\
+             struct Grade {{\n    rank: i64\n}}\n\
+             impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n\
+             operator choose<X, Y>(f: const fn(X) -> bool, x: Y) -> i64\n\
+             {first}{second}\
+             const fn inner<T>(x: T) -> bool => choose(fn(a) => (a, 1) == (a, 1), x) == 2\n\
+             export const fn j(x: Grade) -> bool => inner(x)\n"
+        );
+        let file = write(&root, &format!("{name}/trial.hgl"), &source);
+        let out = root.join(name).join("out");
+        let output = hgl_in(
+            &[
+                "emit",
+                &file,
+                "--target",
+                "hgraph",
+                "--out",
+                &argument(&out),
+            ],
+            &[],
+            &[],
+        );
+        let stderr = text(&output.stderr);
+        assert!(!stderr.contains("target.unsupported"), "{name}: {stderr}");
+        assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+        assert_eq!(
+            stderr
+                .matches("error[operator/operator.no_candidate]")
+                .count(),
+            1,
+            "{name}: {stderr}"
+        );
+        let report = &stderr[stderr
+            .find("error[operator/operator.no_candidate]")
+            .unwrap()..];
+        // The call that makes the instance is the primary span, on line
+        // 11 under the exact overload first or generic first alike.
+        assert!(report.contains("trial.hgl:11:40"), "{name}: {stderr}");
+        assert!(
+            report.contains("the instance's body rejects here"),
+            "{name}: {stderr}"
+        );
+        assert!(
+            report.contains("makes the instance `inner<Grade>`"),
+            "{name}: {stderr}"
+        );
+    }
+}
+
 /// FN-10, GEN-16, OPS-2: with `Grade`'s `==` crossed, a lambda given to
 /// `scalar`, whose exact `fn(i64)` candidate is selected over a widening
 /// `fn(tuple<Grade, i64>)`, reads `twice(same, b)` for `i64` alone: the
