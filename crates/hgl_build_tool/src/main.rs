@@ -53,12 +53,15 @@ enum Mode {
         #[arg(long)]
         write_list: bool,
     },
-    /// Verify every Rust source file under `crates/` stays within the line limit.
+    /// Verify every Rust file under `crates/` stays within its line limit: one for
+    /// source files, one for files under a `tests` directory.
     CheckFileLength {
         #[arg(long, default_value = "crates")]
         root: PathBuf,
-        #[arg(long, default_value_t = file_length::MAX_FILE_LINES)]
-        max_lines: usize,
+        #[arg(long, default_value_t = file_length::MAX_SOURCE_LINES)]
+        max_source_lines: usize,
+        #[arg(long, default_value_t = file_length::MAX_TEST_LINES)]
+        max_test_lines: usize,
     },
     /// Print the workspace version.
     Version,
@@ -132,8 +135,16 @@ fn run(mode: Mode) -> Result<bool> {
         } => {
             return core_gate::check(&hgl, &core, write_list);
         }
-        Mode::CheckFileLength { root, max_lines } => {
-            return file_length::check(&root, max_lines);
+        Mode::CheckFileLength {
+            root,
+            max_source_lines,
+            max_test_lines,
+        } => {
+            let limits = file_length::Limits {
+                source: max_source_lines,
+                test: max_test_lines,
+            };
+            return file_length::check(&root, limits);
         }
         Mode::Version => println!("{}", release::version()?),
         Mode::NativeKey { target } => println!("{}", release::native_key(target)?),
