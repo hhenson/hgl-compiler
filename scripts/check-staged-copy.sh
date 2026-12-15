@@ -54,23 +54,30 @@ fi
 [[ $old_error == "chmod: --: No such file or directory" ]] || fails "the old order failed otherwise: $old_error"
 ok "the stand-in rejects a -- after the mode, as BSD chmod does"
 
-# A failing copy is the helper's failure, in an `||` list too, where bash
-# switches `set -e` off inside the function: once with nothing copied, and once
-# with every file copied and the status still an error (cp's 23), which a
-# chmod that then succeeds must not hide.
+# A failing copy is the helper's failure, with cp's own status, in an `||` list
+# too, where bash switches `set -e` off inside the function: once with nothing
+# copied, and once with every file copied and the status still an error (cp's
+# 23), which a chmod that then succeeds must not hide. The stand-in exits 99
+# where the real cp it runs fails, so that fault is not taken for the status
+# under test.
 mkdir -- "$scratch/cp"
 for failure in nothing everything; do
     cat > "$scratch/cp/cp" <<STAND_IN
 #!/usr/bin/env bash
-[[ $failure == everything ]] && /bin/cp "\$@"
+if [[ $failure == everything ]]; then
+    /bin/cp "\$@" || exit 99
+fi
 exit 23
 STAND_IN
     chmod +x "$scratch/cp/cp"
     mkdir -p -- "$scratch/$failure-copy/build"
-    if (PATH=$scratch/cp:$PATH; copy_staged_tree "$staged" "$scratch/$failure-copy/build/date-src") 2> /dev/null; then
-        fails "a copy that fails with $failure copied was reported as done"
-    fi
-    ok "a copy that fails with $failure copied is the helper's failure"
+    status=0
+    (PATH=$scratch/cp:$PATH; copy_staged_tree "$staged" "$scratch/$failure-copy/build/date-src") 2> /dev/null ||
+        status=$?
+    [[ $status == 23 ]] || fails "a copy that fails with $failure copied: the helper's status is $status, not 23"
+    [[ $failure == nothing || -e $scratch/$failure-copy/build/date-src/tool.sh ]] ||
+        fails "the copy that fails with everything copied copied nothing"
+    ok "a copy that fails with $failure copied is the helper's failure, status 23"
 done
 
 for flavour in system bsd; do
