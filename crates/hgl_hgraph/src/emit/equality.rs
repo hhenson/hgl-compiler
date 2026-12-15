@@ -57,12 +57,6 @@ struct Comparison {
     /// Each type whose parts have been looked at, with whether a part
     /// of it, at any depth, has an equality the program declares.
     declares: Vec<(Type, bool)>,
-    /// The types whose parts are being looked at.
-    looking: Vec<Type>,
-    /// How many times a type met again while its parts were being
-    /// looked at has ended the walk: a negative found since depends on
-    /// that type's other parts, not yet looked at.
-    cut: usize,
     /// Each helper written: the type it compares, its name and its
     /// definition, a part's helper before the helper that calls it.
     helpers: Vec<(Type, String, String)>,
@@ -76,8 +70,6 @@ impl Comparison {
             scope,
             at,
             declares: Vec::new(),
-            looking: Vec::new(),
-            cut: 0,
             helpers: Vec::new(),
             writing: Vec::new(),
         }
@@ -152,33 +144,53 @@ impl Emitter<'_> {
     }
 
     /// True where a part of `ty`, at any depth, has an equality the
-    /// program declares, or none that is selected. Each type is looked
-    /// at once; a type that holds itself ends the walk. A negative found
-    /// where the walk was ended so is not kept: the type met again may
-    /// have a part, not yet looked at, that declares one (a `Link` whose
-    /// `tail: Link?` comes before its `grade: Grade`).
+    /// program declares, or none that is selected. One walk visits each
+    /// type reachable from `ty` once, a type that holds itself included
+    /// (a `Link` whose `tail: Link?` comes before its `grade: Grade`).
+    /// Where none is found, none is reachable from any type visited, so
+    /// each is kept as a negative; a positive is kept for `ty` alone.
     fn declares_part(&self, ty: &Type, comparison: &mut Comparison) -> bool {
         if let Some((_, found)) = comparison.declares.iter().find(|(seen, _)| seen == ty) {
             return *found;
         }
-        if comparison.looking.contains(ty) {
-            comparison.cut += 1;
-            return false;
-        }
-        let cut = comparison.cut;
-        comparison.looking.push(ty.clone());
         let program = self.program;
         let scope = comparison.scope;
-        let found = program.equality_parts(ty).iter().any(|part| {
-            match program.part_equality(part, scope) {
-                PartEquality::Plain => false,
-                PartEquality::Structural => self.declares_part(part, comparison),
-                PartEquality::Declared(_) | PartEquality::Unselected => true,
+        let mut visited = vec![ty.clone()];
+        let mut waiting = vec![ty.clone()];
+        let mut found = false;
+        // `'walk:` labels the loop, so `break 'walk` leaves it from inside the `for`.
+        'walk: while let Some(next) = waiting.pop() {
+            for part in program.equality_parts(&next) {
+                match program.part_equality(&part, scope) {
+                    PartEquality::Plain => {}
+                    PartEquality::Declared(_) | PartEquality::Unselected => {
+                        found = true;
+                        break 'walk;
+                    }
+                    PartEquality::Structural => {
+                        let known = comparison.declares.iter().find(|(seen, _)| *seen == part);
+                        match known {
+                            Some((_, true)) => {
+                                found = true;
+                                break 'walk;
+                            }
+                            Some((_, false)) => {}
+                            None if visited.contains(&part) => {}
+                            None => {
+                                visited.push(part.clone());
+                                waiting.push(part);
+                            }
+                        }
+                    }
+                }
             }
-        });
-        comparison.looking.pop();
-        if found || comparison.cut == cut {
-            comparison.declares.push((ty.clone(), found));
+        }
+        if found {
+            comparison.declares.push((ty.clone(), true));
+        } else {
+            comparison
+                .declares
+                .extend(visited.into_iter().map(|seen| (seen, false)));
         }
         found
     }

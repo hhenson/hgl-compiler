@@ -5,7 +5,7 @@
 //! selected for that type, a `compare_` or a more specific `eq_` where it
 //! has one".
 
-use super::{hgl_in, scratch, sdk_named, text, write};
+use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 /// OPS-2, OPS-12, TYPE-14: `Grade`'s `eq_` compares ranks alone, and
 /// `Money`'s `compare_` cents alone. Each comparison of a value that holds
@@ -409,16 +409,24 @@ fn a_part_is_compared_by_its_equality_in_each_shape_on_the_sdk() {
         "}\n",
         "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n",
     );
-    let held = format!(
-        "module held\n{grade}{}",
-        concat!(
-            "const fn held<T>(x: T, y: T?) -> bool requires eq_(T, T) -> bool => x == y\n",
-            "test t {\n",
-            "    assert held(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1))\n",
-            "    assert !held(Grade(label: \"a\", rank: 1), Grade(label: \"a\", rank: 2))\n",
-            "}\n",
+    // Each of `x == y`, `x != y`, `y == x` and `y != x` alone in its
+    // module: a `null` `y` is unequal, not read (TYPE-14, r23 1).
+    let held = |module: &str, written: &str, equal: bool| {
+        let (is, not) = if equal { ("", "!") } else { ("!", "") };
+        format!(
+            "module {module}\n{grade}\
+             const fn held<T>(x: T, y: T?) -> bool requires eq_(T, T) -> bool => {written}\n\
+             test t {{\n    \
+             assert {is}held(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1))\n    \
+             assert {not}held(Grade(label: \"a\", rank: 1), Grade(label: \"a\", rank: 2))\n    \
+             assert {not}held(Grade(label: \"a\", rank: 1), null)\n\
+             }}\n"
         )
-    );
+    };
+    let held_eq = held("held_eq", "x == y", true);
+    let held_ne = held("held_ne", "x != y", false);
+    let back_eq = held("back_eq", "y == x", true);
+    let back_ne = held("back_ne", "y != x", false);
     let both = format!(
         "module both\n{grade}{}",
         concat!(
@@ -461,10 +469,55 @@ fn a_part_is_compared_by_its_equality_in_each_shape_on_the_sdk() {
                     "}\n",
                 ),
             ),
-            ("held", &held),
+            ("held_eq", &held_eq),
+            ("held_ne", &held_ne),
+            ("back_eq", &back_eq),
+            ("back_ne", &back_ne),
             ("both", &both),
             ("results", &results),
             ("deep", &deep),
         ],
     );
+}
+
+/// OPS-2: where no part of a type that holds itself, at any depth, has
+/// an equality the program declares, the comparison is C++'s `==`, and
+/// what each type reaches is walked once: `S21`'s shared `list<S20>`
+/// parts down to `S0`, whose `tail` holds `S0`, take one walk, not one
+/// per path (r23 3).
+#[test]
+fn a_shared_part_that_holds_itself_is_walked_once() {
+    let mut source = String::from(concat!(
+        "module deep\n",
+        "struct S0 {\n",
+        "    v: i64\n",
+        "    tail: S0? = null\n",
+        "}\n",
+    ));
+    for level in 1..=21 {
+        let below = level - 1;
+        source.push_str(&format!(
+            "struct S{level} {{\n    a: list<S{below}>\n    b: list<S{below}>\n}}\n"
+        ));
+    }
+    source.push_str("export const fn same(x: S21, y: S21) -> bool => x == y\n");
+    let root = scratch("part-equality-deep");
+    let file = write(&root, "deep.hgl", &source);
+    let out = root.join("out");
+    let started = std::time::Instant::now();
+    let output = hgl_in(
+        &[
+            "emit",
+            "--target",
+            "hgraph",
+            "--out",
+            &argument(&out),
+            &file,
+        ],
+        &[],
+        &[],
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
 }

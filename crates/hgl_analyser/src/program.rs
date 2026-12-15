@@ -229,7 +229,7 @@ impl Program {
     /// structural `==` compares, each by its own type's `==`: a tuple's
     /// positions, a nullable's payload, a result's value and error, a
     /// list's element, a dictionary's value and a concrete struct's
-    /// fields. None for any other type.
+    /// fields. An empty vector for any other type.
     pub fn equality_parts(&self, ty: &Type) -> Vec<Type> {
         crate::values::part_equalities::parts(self, ty)
     }

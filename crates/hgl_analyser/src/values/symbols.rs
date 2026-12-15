@@ -1039,9 +1039,12 @@ impl<'a> Typer<'a> {
     /// where that selects, at any depth, a candidate a program declares:
     /// `eq_(Grade?, Grade?)`, or core's `ne_<T>` answered by it. Where
     /// candidates tie on the pair, that is reported as for any call
-    /// (`operator.ambiguous`). The selection is tentative and is taken
-    /// back where it selects only core's candidates, or reports anything
-    /// else: the pair is then compared as OPS-2 has it, by its payloads.
+    /// (`operator.ambiguous`). A selected candidate takes each nullable
+    /// operand whole, as a `T?` (TYPE-14), and stands with what its call
+    /// reports, a requirement's (GEN-16). The selection is tentative and
+    /// is taken back where it selects only core's candidates, one that
+    /// reads a nullable operand's payload, or none: the pair is then
+    /// compared as OPS-2 has it, by its payloads.
     /// Only where the program declares a value candidate of the symbol's
     /// operator, `eq_` or `compare_`.
     fn declared_selection(
@@ -1066,7 +1069,13 @@ impl<'a> Typer<'a> {
         }
         let mark = self.mark();
         let reported = mark.results.diagnostics;
+        let nullables: Vec<bool> = given
+            .iter()
+            .map(|operand| matches!(operand.value.ty, Type::Nullable(_)))
+            .collect();
         let (kind, ty) = self.call_symbol(symbol.clone(), identity, given);
+        // TYPE-14: the candidate takes each nullable operand whole, a
+        // `T?` still; one that reads its payload is a payload comparison.
         let selected = matches!(
             &kind,
             ExprKind::Call {
@@ -1075,15 +1084,21 @@ impl<'a> Typer<'a> {
                     requirements,
                     ..
                 },
+                arguments,
                 lifted: false,
                 ..
             } if !super::part_equalities::of_core(program, *module, requirements)
+                && arguments.len() == nullables.len()
+                && arguments.iter().zip(&nullables).all(|(argument, nullable)| {
+                    !nullable || matches!(argument.value.ty, Type::Nullable(_))
+                })
         );
-        let reports = &self.results.diagnostics.as_slice()[reported..];
-        let tied = reports
+        let tied = self.results.diagnostics.as_slice()[reported..]
             .iter()
             .any(|diagnostic| diagnostic.code == Code::Catalogued(codes::OPERATOR_AMBIGUOUS));
-        if tied || selected && reports.is_empty() {
+        // A selected candidate stands with what its call reports: a
+        // requirement whose structural `==` selects nothing (GEN-16).
+        if tied || selected {
             return Some((kind, ty));
         }
         self.take_back(mark, false);

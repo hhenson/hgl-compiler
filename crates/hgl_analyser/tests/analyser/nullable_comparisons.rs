@@ -531,3 +531,37 @@ fn a_part_reached_through_a_declared_requirement_is_judged() {
         checked.report
     );
 }
+
+/// OPS-2, GEN-16, EXPR-19: a declared candidate that takes two
+/// `Box<T>?` whole is selected by `==` as by its name, with what its
+/// call reports: its requirement `eq_(T, T)`, answered by the
+/// structural `==` of `tuple<Grade, i64>`, whose crossed `Grade` has no
+/// one candidate. The comparison does not fall back to the payloads,
+/// whose `dict<T, i64>` compares `i64` values (r23 2).
+#[test]
+fn a_selected_whole_pair_keeps_its_requirement_report() {
+    let checked = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => false\n",
+        "struct Box<T> {\n",
+        "    value: dict<T, i64>\n",
+        "}\n",
+        "impl const fn eq_<T>(a: Box<T>?, b: Box<T>?) -> bool requires eq_(T, T) -> bool => false\n",
+        "const fn named(a: Box<tuple<Grade, i64>>?, b: Box<tuple<Grade, i64>>?) -> bool => eq_(a, b)\n",
+        "const fn symbol(a: Box<tuple<Grade, i64>>?, b: Box<tuple<Grade, i64>>?) -> bool => a == b\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:11:83 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:12:86 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
