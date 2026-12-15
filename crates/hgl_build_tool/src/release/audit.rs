@@ -20,6 +20,39 @@ const DEPS: &str = "libexec/hgraph-deps";
 const DEBUG: &str = "libexec/hgraph-debug";
 const DEBUG_SOURCES: &str = "libexec/hgraph-debug/hgraph-source";
 const PREFIX_LAYOUT: [&str; 2] = ["include", "lib"];
+/// The hgraph tag the release's SDKs must be built from (`HGRAPH_TAG`).
+const HGRAPH_TAG: &str = include_str!("../../../../HGRAPH_TAG").trim_ascii();
+/// The commit that tag is locked to (`HGRAPH_COMMIT`).
+const HGRAPH_COMMIT: &str = include_str!("../../../../HGRAPH_COMMIT").trim_ascii();
+
+/// Checks that an SDK's stamp, its `hgl-sdk.txt` `text`, names the pinned
+/// tag and commit, built without Arrow, as the build type `build` (a
+/// Release build's stamp has no `build-type` line). `what` names the SDK
+/// in the error.
+fn pinned_stamp(text: &str, build: &str, what: &str) -> Result<()> {
+    let has = |wanted: &str| text.lines().any(|line| line == wanted);
+    let stamped = text
+        .lines()
+        .find_map(|line| line.strip_prefix("build-type="))
+        .unwrap_or("Release");
+    for wanted in [
+        format!("tag={HGRAPH_TAG}"),
+        format!("commit={HGRAPH_COMMIT}"),
+        "arrow=off".to_string(),
+    ] {
+        if !has(&wanted) {
+            return Err(format!(
+                "{what} is not stamped `{wanted}`: it must be hgraph {HGRAPH_TAG} at \
+                 {HGRAPH_COMMIT}, built without Arrow"
+            )
+            .into());
+        }
+    }
+    if stamped != build {
+        return Err(format!("{what} is stamped as a {stamped} build, not a {build} one").into());
+    }
+    Ok(())
+}
 
 static MACOS_DEP_LIBRARY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^lib(?:fmt|spdlog|simdjson)(?:\.[0-9]+)*\.dylib$")
@@ -136,6 +169,11 @@ pub(crate) fn verify(bundle: &Path, forbidden: &[PathBuf], target: Target) -> Re
         .map(|file| licenses.join(file)),
     );
     require_paths(&bundle, &required)?;
+    pinned_stamp(
+        &fs::read_to_string(sdk.join("hgl-sdk.txt"))?,
+        "Release",
+        "the release's SDK",
+    )?;
     notices(&licenses, "")?;
 
     let macos = matches!(target, Target::Macos);
@@ -214,6 +252,7 @@ pub(crate) fn verify_debug(
     ]);
     require_paths(&tree, &required)?;
     let stamp = fs::read_to_string(sdk.join("hgl-sdk.txt"))?;
+    pinned_stamp(&stamp, "Debug", "the debug SDK")?;
     if !["build-type=Debug", "dependencies=../hgraph-deps"]
         .into_iter()
         .all(|required| stamp.lines().any(|line| line == required))
@@ -313,4 +352,38 @@ pub(crate) fn verify_debug(
     }
     println!("Verified the debug tree of {}", name(&tree));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HGRAPH_COMMIT, HGRAPH_TAG, pinned_stamp};
+
+    /// The commit of hgraph's release before, which the tag never names.
+    const OTHER_COMMIT: &str = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
+
+    #[test]
+    fn a_stamp_of_the_pinned_identity_is_taken_for_its_build() {
+        let release = format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\n");
+        pinned_stamp(&release, "Release", "the SDK").unwrap();
+        let debug = format!("{release}build-type=Debug\n");
+        pinned_stamp(&debug, "Debug", "the SDK").unwrap();
+        assert!(pinned_stamp(&debug, "Release", "the SDK").is_err());
+        assert!(pinned_stamp(&release, "Debug", "the SDK").is_err());
+    }
+
+    /// A Debug stamp of the right commit, as a release reused from a cache
+    /// could hold, with another tag or Arrow is refused, as is one of the
+    /// tag at another commit.
+    #[test]
+    fn a_stamp_of_another_tag_commit_or_arrow_is_refused() {
+        for stamp in [
+            format!("tag=0.9.35\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n"),
+            format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=on\nbuild-type=Debug\n"),
+            format!("tag={HGRAPH_TAG}\ncommit={OTHER_COMMIT}\narrow=off\nbuild-type=Debug\n"),
+            format!("tag={HGRAPH_TAG}\narrow=off\nbuild-type=Debug\n"),
+        ] {
+            let error = pinned_stamp(&stamp, "Debug", "the debug SDK").unwrap_err();
+            assert!(error.to_string().contains(HGRAPH_COMMIT), "{error}");
+        }
+    }
 }

@@ -19,6 +19,9 @@ use std::process::{Command, Output};
 /// The SDK tag pinned by the workspace.
 pub const HGRAPH_TAG: &str = include_str!("../../../../HGRAPH_TAG").trim_ascii();
 
+/// The commit the workspace locks [`HGRAPH_TAG`] to.
+pub const HGRAPH_COMMIT: &str = include_str!("../../../../HGRAPH_COMMIT").trim_ascii();
+
 /// The workspace root, the directory of the top `Cargo.toml`.
 pub fn workspace() -> PathBuf {
     // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it

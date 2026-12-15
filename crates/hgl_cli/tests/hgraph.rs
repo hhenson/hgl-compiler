@@ -386,7 +386,11 @@ fn release_prefixes_follow_the_real_executable() {
     fs::write(sdk.join("hgraphConfig.cmake"), "").unwrap();
     fs::write(
         bundle.join("libexec/hgraph-sdk/hgl-sdk.txt"),
-        format!("tag={}\n", common::HGRAPH_TAG),
+        format!(
+            "tag={}\ncommit={}\n",
+            common::HGRAPH_TAG,
+            common::HGRAPH_COMMIT
+        ),
     )
     .unwrap();
     let deps = bundle.join("libexec/hgraph-deps");

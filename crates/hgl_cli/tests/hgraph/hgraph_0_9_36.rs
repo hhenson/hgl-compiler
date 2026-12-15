@@ -183,3 +183,65 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
         "{stdout}"
     );
 }
+
+/// The runtime library's project takes the SDK of the pinned tag and commit
+/// (`HGRAPH_TAG`, `HGRAPH_COMMIT`) built without Arrow, and refuses one of
+/// the tag at another commit or built with Arrow, before it looks for
+/// hgraph's package (hgl-compiler#1775).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
+    if !sdk_named() {
+        return;
+    }
+    let sdk = std::path::PathBuf::from(std::env::var_os("HGL_HGRAPH_SDK").unwrap());
+    let deps = std::path::PathBuf::from(
+        std::env::var_os("HGL_HGRAPH_DEPS").expect("HGL_HGRAPH_DEPS names the SDK's dependencies"),
+    );
+    let tool = |name: &str| {
+        let own = deps.join("bin").join(name);
+        if own.exists() {
+            own
+        } else {
+            std::path::PathBuf::from(name)
+        }
+    };
+    let root = scratch("runtime-sdk-identity");
+    let configure = |name: &str, sdk: &std::path::Path| {
+        std::process::Command::new(tool("cmake"))
+            .arg("-S")
+            .arg(crate::common::workspace().join("runtime/hgraph"))
+            .arg("-B")
+            .arg(root.join(format!("build-{name}")))
+            .args(["-G", "Ninja", "-DBUILD_TESTING=OFF"])
+            .arg(format!("-DCMAKE_MAKE_PROGRAM={}", tool("ninja").display()))
+            .arg(format!("-DHGL_HGRAPH_SDK={}", sdk.display()))
+            .arg(format!("-DHGL_HGRAPH_DEPS={}", deps.display()))
+            .output()
+            .expect("CMake runs")
+    };
+    let tag = crate::common::HGRAPH_TAG;
+    let commit = crate::common::HGRAPH_COMMIT;
+    for (name, stamp, missing) in [
+        (
+            "other-commit",
+            format!("tag={tag}\ncommit=07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274\narrow=off\n"),
+            format!("commit={commit}"),
+        ),
+        (
+            "arrow",
+            format!("tag={tag}\ncommit={commit}\narrow=on\n"),
+            "arrow=off".to_string(),
+        ),
+    ] {
+        let stub = root.join(name);
+        std::fs::create_dir_all(&stub).unwrap();
+        std::fs::write(stub.join("hgl-sdk.txt"), stamp).unwrap();
+        let output = configure(name, &stub);
+        let said = text(&output.stderr);
+        assert!(!output.status.success(), "{said}");
+        assert!(said.contains(&format!("has no `{missing}`")), "{said}");
+    }
+    let output = configure("pinned", &sdk);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+}

@@ -348,7 +348,7 @@ toolchain, workspace, and processes for native builds and runs.
 | `HGL_HGRAPH_SDK` | hgraph's C++ SDK prefix. Defaults to `../libexec/hgraph-sdk` beside the resolved executable |
 | `HGL_HGRAPH_DEPS` | The SDK's dependency prefix. Defaults to `../libexec/hgraph-deps` beside the resolved executable |
 | `HGL_HGRAPH_DEBUG` | hgraph's libraries built for debugging, which a debug build links: a directory laid out as a release's `libexec`, with the SDK in `hgraph-sdk` and its dependency prefix in `hgraph-deps`. Defaults to `../libexec/hgraph-debug` beside the resolved executable, where the `hgl-debug` package installs them |
-| `HGL_HGRAPH_ALLOW_TAG_MISMATCH` | Allows `build`, `test` and `run` to continue with a warning when set (to a value other than `0`) and the resolved SDK's `hgl-sdk.txt` `tag` is missing or differs from `HGRAPH_TAG` |
+| `HGL_HGRAPH_ALLOW_TAG_MISMATCH` | Allows `build`, `test` and `run` to continue with a warning when set (to a value other than `0`) and the resolved SDK's `hgl-sdk.txt` `tag` or `commit` is missing or differs from `HGRAPH_TAG` or `HGRAPH_COMMIT` |
 | `CXX` | The compiler, of the platform's family: GCC 15 or later on Linux, Apple clang 21 or later on macOS. Otherwise, on Linux, the first of `g++-17`, `g++-16`, `g++-15`, `g++` on the `PATH` that is GCC 15 or later, and on macOS `clang++`. A compiler is known by the macros it defines (`-dM -E`), not by its name |
 | `HGL_CPP_FLAGS` | Flags added to every compile and link, the runtime library's too: `-O2`, `-g`, the sanitizers |
 | `HGL_NATIVE_CACHE` | Where builds are kept; otherwise `hgl/native` in the user's cache directory |
@@ -356,10 +356,11 @@ toolchain, workspace, and processes for native builds and runs.
 
 Every SDK resolved for `build`, `test` or `run` (named by
 `HGL_HGRAPH_SDK`, `HGL_HGRAPH_DEBUG`, or `../libexec/hgraph-sdk` beside
-the resolved executable) is checked before anything is built: `tag=` in
-its `hgl-sdk.txt` must match the compiler's `HGRAPH_TAG`. A missing
-`hgl-sdk.txt`, missing `tag`, or different tag stops the command, naming
-the SDK path, both tags where present, and
+the resolved executable) is checked before anything is built: `tag=` and
+`commit=` in its `hgl-sdk.txt` must match the compiler's `HGRAPH_TAG` and
+`HGRAPH_COMMIT`. A missing `hgl-sdk.txt`, missing `tag` or `commit`, or a
+different one stops the command, naming the SDK path, both identities where
+present, and
 `HGL_HGRAPH_ALLOW_TAG_MISMATCH`. Setting `HGL_HGRAPH_ALLOW_TAG_MISMATCH`
 to a non-empty value other than `0` lets the command run and prints a
 single warning line to standard error.
@@ -832,6 +833,14 @@ which ends `chmod`'s options before the mode, as macOS's BSD `chmod` reads them;
 `HGL_HGRAPH_BUILD_TYPE=Debug` builds it with
 no optimisation and with debug information, as CMake's `Debug` does
 (169 MB on Linux with GCC 15.2, built in 26 s with 16 jobs).
+For this checkout's own tag (`HGRAPH_TAG`), or where
+`HGL_HGRAPH_EXPECTED_COMMIT` names one, the script takes only the locked
+commit (`HGRAPH_COMMIT`): an SDK already in `DIR`, a checkout and a staged
+commit of the tag at another are refused, and a staged tree's files must be
+`HGRAPH_SOURCE_TREE`. `hgl` refuses an SDK, Release or Debug, whose stamp
+names another tag or commit unless `HGL_HGRAPH_ALLOW_TAG_MISMATCH` is set,
+and gives `runtime/hgraph` the tag and commit, whose CMake refuses an SDK
+not stamped with them and `arrow=off`.
 `DIR/hgl-sdk.txt` says the tag, its commit,
 `arrow=off`, the compiler and the prefix, and `build-type=Debug` for a
 debug build; an SDK of the tag built

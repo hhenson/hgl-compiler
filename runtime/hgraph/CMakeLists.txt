@@ -7,7 +7,14 @@
 #   HGL_HGRAPH_SDK   the SDK's install prefix (scripts/provision-hgraph-sdk.sh)
 #   HGL_HGRAPH_DEPS  the prefix of the SDK's dependencies
 #
-# given as cache variables or, failing that, in the environment. Options:
+# given as cache variables or, failing that, in the environment. The SDK's
+# stamp, hgl-sdk.txt, must name
+#
+#   HGL_HGRAPH_TAG     the hgraph tag (default: this repository's HGRAPH_TAG)
+#   HGL_HGRAPH_COMMIT  the commit it is locked to (default: HGRAPH_COMMIT)
+#
+# and `arrow=off`; empty, with no pin beside the sources, checks no identity.
+# Options:
 #
 #   BUILD_TESTING    the unit tests (default ON), which need doctest
 #   HGLRT_SANITIZE   the library and its tests built with the address and
@@ -37,6 +44,40 @@ endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 21)
     message(FATAL_ERROR
         "libhglrt needs Apple clang 21 or later; ${CMAKE_CXX_COMPILER} is Apple clang ${CMAKE_CXX_COMPILER_VERSION}")
+endif()
+
+# The SDK's identity: the hgraph tag and commit this runtime is written
+# for, as hgl-sdk.txt (scripts/provision-hgraph-sdk.sh) records what was
+# built. An SDK of the tag built from another commit is refused.
+foreach(pin TAG COMMIT)
+    set(HGL_HGRAPH_${pin} "" CACHE STRING "The hgraph ${pin} the SDK's hgl-sdk.txt must name")
+    set(pin_file "${CMAKE_CURRENT_SOURCE_DIR}/../../HGRAPH_${pin}")
+    if(HGL_HGRAPH_${pin} STREQUAL "" AND EXISTS "${pin_file}")
+        file(READ "${pin_file}" pinned)
+        string(STRIP "${pinned}" pinned)
+        set(HGL_HGRAPH_${pin} "${pinned}")
+    endif()
+endforeach()
+if(NOT HGL_HGRAPH_TAG STREQUAL "" OR NOT HGL_HGRAPH_COMMIT STREQUAL "")
+    set(sdk_stamp "${HGL_HGRAPH_SDK}/hgl-sdk.txt")
+    if(NOT EXISTS "${sdk_stamp}")
+        message(FATAL_ERROR "${HGL_HGRAPH_SDK} holds no hgl-sdk.txt: it is no SDK provisioned for hgraph "
+            "${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}")
+    endif()
+    file(STRINGS "${sdk_stamp}" sdk_lines)
+    set(wanted "arrow=off")
+    if(NOT HGL_HGRAPH_TAG STREQUAL "")
+        list(APPEND wanted "tag=${HGL_HGRAPH_TAG}")
+    endif()
+    if(NOT HGL_HGRAPH_COMMIT STREQUAL "")
+        list(APPEND wanted "commit=${HGL_HGRAPH_COMMIT}")
+    endif()
+    foreach(line IN LISTS wanted)
+        if(NOT line IN_LIST sdk_lines)
+            message(FATAL_ERROR "the hgraph SDK in ${HGL_HGRAPH_SDK} has no `${line}` in hgl-sdk.txt: it is "
+                "not hgraph ${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}, built without Arrow")
+        endif()
+    endforeach()
 endif()
 
 # hgraph's package finds fmt, spdlog and simdjson in the dependency

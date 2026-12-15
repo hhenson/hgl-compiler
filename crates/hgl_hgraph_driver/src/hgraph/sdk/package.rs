@@ -85,6 +85,8 @@ pub(super) enum StampTag {
 pub(super) struct Stamp {
     /// The hgraph tag it was built from.
     pub(super) tag: Option<String>,
+    /// The hgraph commit it was built from.
+    pub(super) commit: Option<String>,
     /// CMake's build type, which a Release build's stamp leaves out.
     pub(super) build_type: Option<String>,
 }
@@ -114,6 +116,7 @@ pub(super) fn stamp(sdk: &Path) -> Option<Stamp> {
     let text = fs::read_to_string(sdk.join("hgl-sdk.txt")).ok()?;
     Some(Stamp {
         tag: parse_value(&text, "tag"),
+        commit: parse_value(&text, "commit"),
         build_type: parse_value(&text, "build-type"),
     })
 }

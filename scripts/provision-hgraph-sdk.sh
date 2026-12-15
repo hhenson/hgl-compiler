@@ -35,6 +35,12 @@
 #   HGL_HGRAPH_COMMIT  the commit of a staged HGL_HGRAPH_SOURCE that has no
 #                      .git. Ignored for a checkout, whose commit is read from
 #                      it.
+#   HGL_HGRAPH_EXPECTED_COMMIT  the commit TAG must be. Where it is not given
+#                      and TAG is the HGRAPH_TAG beside this script's
+#                      directory, it is that checkout's HGRAPH_COMMIT, and a
+#                      staged tree's files must be its HGRAPH_SOURCE_TREE. An
+#                      SDK in DIR, a checkout or a staged commit of the tag at
+#                      another commit is refused.
 #   HGL_HGRAPH_DATE_SOURCE  a tree of the date/tz library at the release
 #                      hgraph's build pins (DATE_VERSION), staged for a build
 #                      without network: hgraph's build fetches it from GitHub
@@ -169,9 +175,32 @@ main() {
     local build_stamp=
     [[ $build_type == Release ]] || build_stamp="build-type=$build_type"
 
-    # An SDK this script installed for the tag, configured as it configures
-    # one, is kept; anything else in the way is not replaced.
+    # The commit the tag is locked to, and the git tree of its files, where
+    # they are known: the caller's, or this checkout's pins of its own tag.
+    local expected=${HGL_HGRAPH_EXPECTED_COMMIT:-} expected_tree= pinned_tag
+    if [[ -z $expected && -f $here/../HGRAPH_TAG && -f $here/../HGRAPH_COMMIT ]]; then
+        read -r pinned_tag <"$here/../HGRAPH_TAG"
+        if [[ $pinned_tag == "$tag" ]]; then
+            read -r expected <"$here/../HGRAPH_COMMIT"
+            if [[ -f $here/../HGRAPH_SOURCE_TREE ]]; then
+                read -r expected_tree <"$here/../HGRAPH_SOURCE_TREE"
+            fi
+        fi
+    fi
+    if [[ -n $expected ]]; then
+        require_hgraph_commit "$expected" "$expected" "the expected commit" ||
+            fail "hgraph $tag's expected commit is no commit"
+        say "hgraph $tag is locked to $expected"
+    fi
+
+    # An SDK this script installed for the tag, at the expected commit,
+    # configured as it configures one, is kept; anything else in the way is
+    # not replaced.
     local rpath_stamp="${HGL_HGRAPH_INSTALL_RPATH:+install-rpath=$HGL_HGRAPH_INSTALL_RPATH}"
+    if [[ -f $stamp && -n $expected ]] && grep -qx "tag=$tag" "$stamp" &&
+        ! grep -qxF "commit=$expected" "$stamp"; then
+        fail "$dir holds hgraph $tag's SDK built from $(sed -n 's/^commit=//p' "$stamp" | head -n 1), and the tag is locked to $expected; remove it or name another directory"
+    fi
     if [[ -f $stamp ]] && grep -qx "tag=$tag" "$stamp" && grep -qxF "$CONFIGURATION" "$stamp" &&
         grep -qxF "dependencies=$deps" "$stamp" &&
         [[ $(sed -n '/^install-rpath=/p' "$stamp") == "$rpath_stamp" ]] &&
@@ -255,6 +284,17 @@ main() {
         commit=${HGL_HGRAPH_COMMIT:-}
         [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail \
             "HGL_HGRAPH_SOURCE has no .git, and HGL_HGRAPH_COMMIT does not name its 40-hex commit"
+        # Its name for itself is only a claim: its files must be the tag's.
+        if [[ -n $expected_tree ]]; then
+            local tree
+            tree=$(hgraph_source_tree "$source") || fail "the files of $source could not be read"
+            [[ $tree == "$expected_tree" ]] ||
+                fail "$source holds the files of tree $tree, and hgraph $tag's are $expected_tree (HGRAPH_SOURCE_TREE)"
+        fi
+    fi
+    if [[ -n $expected ]]; then
+        require_hgraph_commit "$expected" "$commit" "$source" ||
+            fail "$source is not the commit hgraph $tag is locked to"
     fi
 
     # The date/tz library, staged where one is: hgraph's build fetches its

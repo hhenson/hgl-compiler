@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::process::{Command, Output};
 
-use common::{HGRAPH_TAG, argument, scratch, text, write};
+use common::{HGRAPH_COMMIT, HGRAPH_TAG, argument, scratch, text, write};
 
 /// Runs `hgl` with `arguments`, with `set` in its environment and each
 /// of `unset` taken out of it.
@@ -42,8 +42,11 @@ fn a_compiler_not_of_the_platforms_family_is_named_and_refused() {
     fs::create_dir_all(sdk.join("lib/cmake/hgraph")).expect("the scratch directory is writable");
     fs::write(sdk.join("lib/cmake/hgraph/hgraphConfig.cmake"), "")
         .expect("the scratch directory is writable");
-    fs::write(sdk.join("hgl-sdk.txt"), format!("tag={HGRAPH_TAG}\n"))
-        .expect("the scratch directory is writable");
+    fs::write(
+        sdk.join("hgl-sdk.txt"),
+        format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\n"),
+    )
+    .expect("the scratch directory is writable");
     for part in ["include", "lib"] {
         fs::create_dir_all(root.join("deps").join(part))
             .expect("the scratch directory is writable");
@@ -248,8 +251,35 @@ fn an_sdk_tag_mismatch_stops_until_overridden() {
     assert!(warn_stderr.contains(hgraph_tag), "{warn_stderr}");
     assert!(warn_stderr.contains(&stub_real), "{warn_stderr}");
 
-    // With the pinned tag, nothing is printed to stderr and it proceeds.
-    fs::write(stub.join("hgl-sdk.txt"), format!("tag={hgraph_tag}\n")).unwrap();
+    // The pinned tag at another commit, that of the release before, stops:
+    // the SDK is not the one HGRAPH_COMMIT locks the tag to.
+    let other_commit = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
+    fs::write(
+        stub.join("hgl-sdk.txt"),
+        format!("tag={hgraph_tag}\ncommit={other_commit}\narrow=off\n"),
+    )
+    .unwrap();
+    let wrong_commit = hgl_in(
+        &["test", &test_file, "--target", "hgraph"],
+        &[
+            ("HGL_HGRAPH_SDK", &stub_arg),
+            ("HGL_HGRAPH_DEPS", &deps_arg),
+            ("CXX", "true"),
+        ],
+        &["HGL_HGRAPH_ALLOW_TAG_MISMATCH"],
+    );
+    assert_eq!(wrong_commit.status.code(), Some(2));
+    let said = text(&wrong_commit.stdout);
+    assert!(said.contains(other_commit), "{said}");
+    assert!(said.contains(HGRAPH_COMMIT), "{said}");
+
+    // With the pinned tag and commit, nothing is printed to stderr and it
+    // proceeds.
+    fs::write(
+        stub.join("hgl-sdk.txt"),
+        format!("tag={hgraph_tag}\ncommit={HGRAPH_COMMIT}\n"),
+    )
+    .unwrap();
     let pinned = hgl_in(
         &["test", &rejection_only, "--target", "hgraph"],
         &[

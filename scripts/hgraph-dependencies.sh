@@ -37,3 +37,53 @@ copy_staged_tree() {
     cp -a -- "$1/." "$destination/" || return
     chmod -R -- u+w "$destination"
 }
+
+# Succeeds where the SDK stamp STAMP ($1), the hgl-sdk.txt
+# provision-hgraph-sdk.sh writes, names hgraph TAG ($2) at COMMIT ($3), built
+# without Arrow, as the build type BUILD ($4: Debug, or Release where not
+# given, whose stamp has no build-type line); otherwise says why on standard
+# error.
+require_hgraph_stamp() {
+    local stamp=$1 tag=$2 commit=$3 build=${4:-Release} line
+    if [[ ! -f $stamp ]]; then
+        echo "$stamp does not exist" >&2
+        return 1
+    fi
+    for line in "tag=$tag" "commit=$commit" "arrow=off"; do
+        if ! grep -qxF -- "$line" "$stamp"; then
+            echo "$stamp has no '$line': it is not hgraph $tag at $commit built without Arrow" >&2
+            return 1
+        fi
+    done
+    line=$(sed -n 's/^build-type=//p' "$stamp")
+    if [[ ${line:-Release} != "$build" ]]; then
+        echo "$stamp is a ${line:-Release} build, not a $build one" >&2
+        return 1
+    fi
+}
+
+# Prints the git tree ID of the files under DIR ($1), with those of the
+# submodules its .gitmodules names left out: an archive of a tag holds its
+# files, and its submodules empty. HGRAPH_SOURCE_TREE is this of hgraph's
+# tag, and a staged tree of other contents gives another. Git is run on a
+# scratch repository of its own; DIR is only read.
+hgraph_source_tree() {
+    local dir=$1 scratch status=0
+    local -a excluded=()
+    if [[ -f $dir/.gitmodules ]]; then
+        local path
+        while read -r path; do
+            excluded+=(":(exclude,top)$path")
+        done < <(sed -n 's/^[[:space:]]*path[[:space:]]*=[[:space:]]*//p' "$dir/.gitmodules")
+    fi
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/hgraph-tree.XXXXXX") || return
+    {
+        git init --quiet "$scratch" &&
+            git --git-dir="$scratch/.git" --work-tree="$dir" -c core.autocrlf=false \
+                -c core.fileMode=true -c core.symlinks=true -c core.excludesFile=/dev/null \
+                add --all --force -- . ${excluded[@]+"${excluded[@]}"} &&
+            git --git-dir="$scratch/.git" write-tree
+    } || status=$?
+    rm -rf -- "$scratch"
+    return "$status"
+}

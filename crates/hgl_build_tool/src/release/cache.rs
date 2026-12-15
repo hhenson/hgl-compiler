@@ -30,6 +30,7 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
         "Cargo.toml",
         "HGRAPH_TAG",
         "HGRAPH_COMMIT",
+        "HGRAPH_SOURCE_TREE",
         "rust-toolchain.toml",
         "scripts/hgraph-dependencies.sh",
         "scripts/gather-dsyms.sh",
