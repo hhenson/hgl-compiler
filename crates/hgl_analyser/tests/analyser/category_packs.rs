@@ -1608,3 +1608,14 @@ fn a_matching_tuple_first_still_counts_the_value_pack_it_shares() {
     accepts(&program(", 2.0, 3"));
     rejects(&program(", 2.0"), "type/pack.cardinality");
 }
+
+#[test]
+fn a_matching_tuple_first_reports_the_declared_pack_bound_once() {
+    // GEN-10 and GEN-17: `Ps{1}` holds one type, `scaled` reflects two. The
+    // bound is reported once, where the function is reflected.
+    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps{1}>(given: tuple<Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe() -> bool => sample((2.0, 3), scaled)\n";
+    assert_eq!(
+        sole_finding(source),
+        ("type/pack.cardinality".to_string(), "scaled".to_string())
+    );
+}

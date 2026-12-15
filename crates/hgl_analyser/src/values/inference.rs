@@ -1721,6 +1721,9 @@ impl<'a> Typer<'a> {
                     })
                 })?
             });
+            // True once the reflection has held the pack to its declared
+            // bound, so the call does not report that bound a second time.
+            let mut bound_reported = false;
             if let Some(bound) = reflected {
                 // A function first keeps its reflected pack.
                 if callback.is_some_and(|callback| tuple.is_none_or(|tuple| callback < tuple)) {
@@ -1732,6 +1735,7 @@ impl<'a> Typer<'a> {
                 // it below (FN-8).
                 if pack.forwarded_from.is_none() && pack.types == bound.types {
                     pack = bound.clone();
+                    bound_reported = true;
                 }
             }
             // The tuple bound the pack first: the function given is held
@@ -1764,11 +1768,13 @@ impl<'a> Typer<'a> {
                     "GEN-17",
                 ));
             }
-            self.check_tuple_pack(
-                Location::new(self.env.file, name.span),
-                &generics[pack.parameter],
-                &pack,
-            );
+            if !bound_reported {
+                self.check_tuple_pack(
+                    Location::new(self.env.file, name.span),
+                    &generics[pack.parameter],
+                    &pack,
+                );
+            }
             if pack.forwarded_from.is_none()
                 && written_pack.is_none_or(|(parameter, _)| parameter != pack.parameter)
             {
