@@ -15,13 +15,17 @@ use crate::selection::bind_expression;
 
 /// EXPR-2: sequence even one argument that runs statements (EXPR-3).
 #[derive(Default)]
-struct Order {
-    failing: usize,
+pub(super) struct Order {
+    pub(super) failing: usize,
     changing: bool,
 }
 
 impl Order {
-    fn include(&mut self, value: &Expr) -> bool {
+    pub(super) fn sequenced(&self) -> bool {
+        self.failing > 1 || self.changing
+    }
+
+    pub(super) fn include(&mut self, value: &Expr) -> bool {
         self.failing += usize::from(may_fail(value));
         let mut changing = false;
         value.walk(&mut |inner| {
@@ -98,7 +102,8 @@ impl Builder<'_, '_> {
         };
         // ERR-12, ERR-15: a boundary that already read an input supplies
         // the ordinary variant of the consumer, without another read.
-        let mut reads = (site.reads)(expr);
+        let mut variant = site.readers.at_call(program, site.instances, expr);
+        let reads = variant.map_or(&[][..], |(_, reads)| reads);
         if arguments.iter().enumerate().any(|(pos, arg)| {
             held.given.contains(&pos)
                 && !held.raw.contains(&pos)
@@ -106,8 +111,9 @@ impl Builder<'_, '_> {
                     .iter()
                     .any(|read| Some(read.parameter) == parameter_for(arg))
         }) {
-            reads = &[];
+            variant = None;
         }
+        let reads = variant.map_or(&[][..], |(_, reads)| reads);
         let mut inputs = vec![None; parameters.len()];
         let mut order = Order::default();
         for (position, argument) in runtime_arguments(arguments) {
@@ -117,16 +123,33 @@ impl Builder<'_, '_> {
                 .ok_or_else(|| Unwritten::new(value.at, &reasons::WIRE_PACK))?;
             let parameter = &parameters[index];
             let signal = matches!(parameter.ty.omission_removed(), Type::Signal);
+            let reading = reads.iter().find(|read| read.parameter == index);
             let given = held.given.iter().position(|&p| p == position);
             // Keep a refusal on the input so the target can visit siblings
             // in order and check a native provider before visiting any input.
             let mut from = if let Some(index) = given {
-                Ok(Operand::Input { index })
+                let mut of = Operand::Input { index };
+                // ERR-7: reads without a consuming node belong inside the boundary.
+                if held.raw.contains(&position) && reading.is_none() {
+                    for read in super::reads::reader_chain(value) {
+                        of = self.push(
+                            read.at,
+                            Wired::Read {
+                                of: Ok(of),
+                                reads: vec![read.clone()],
+                                other: None,
+                            },
+                            &read.ty,
+                            false,
+                        );
+                    }
+                }
+                Ok(of)
             } else if parameter.constant {
                 Ok(Operand::Value {
                     value: Box::new(value.clone()),
                 })
-            } else if reads.iter().any(|read| read.parameter == index) {
+            } else if reading.is_some() {
                 self.port(reader_operand(value))
             } else {
                 self.connection(value, if signal { &value.ty } else { &parameter.ty })
@@ -136,7 +159,7 @@ impl Builder<'_, '_> {
                 from = Ok(self.push(
                     value.at,
                     Wired::View {
-                        of,
+                        of: Ok(of),
                         ty: Type::Signal,
                     },
                     &Type::Signal,
@@ -148,6 +171,9 @@ impl Builder<'_, '_> {
                 bind_expression(&mut self.bound, value);
             }
             let mut input = Input::new(index, parameter, from, Some(position));
+            if let Some(reading) = reading {
+                input.reads = reading.reads.clone();
+            }
             // TYPE-10: fixed entries taken as an unsized list, including held captures.
             if parameter.constant
                 && let (
@@ -188,7 +214,8 @@ impl Builder<'_, '_> {
             callee: callee.clone(),
             instance: instance.map(|item| item.position),
             inputs: inputs.into_iter().flatten().collect(),
-            reads: reads.to_vec(),
+            variant: variant.map(|(number, _)| number),
+            publishes: Vec::new(),
         };
         Ok(self.push(
             expr.at,
@@ -196,7 +223,7 @@ impl Builder<'_, '_> {
                 call: Box::new(call),
             },
             &expr.ty,
-            order.failing > 1 || order.changing,
+            order.sequenced(),
         ))
     }
 
@@ -249,7 +276,7 @@ impl Builder<'_, '_> {
 }
 
 impl Input {
-    fn new(
+    pub(super) fn new(
         index: usize,
         parameter: &Parameter,
         from: Result<Operand, Unwritten>,
@@ -259,6 +286,7 @@ impl Input {
             parameter: index,
             from,
             written,
+            reads: Vec::new(),
             entries: None,
             constant: parameter
                 .constant
@@ -267,7 +295,7 @@ impl Input {
     }
 }
 
-fn default_operand(parameter: usize, default: DefaultValue) -> Operand {
+pub(super) fn default_operand(parameter: usize, default: DefaultValue) -> Operand {
     let value: Box<DefaultExpr> = match default {
         DefaultValue::Declared(expr) => Box::new(expr.clone()),
         DefaultValue::Specialized(expr) => expr,

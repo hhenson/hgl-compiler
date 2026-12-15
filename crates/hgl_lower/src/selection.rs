@@ -22,7 +22,7 @@ use std::rc::Rc;
 use crate::{
     instances::Instances,
     reasons::{self, Reason},
-    wire::{Reading, Temp, Wire},
+    wire::{Temp, Wire, readers::Readers},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_statement_nodes};
@@ -50,9 +50,8 @@ pub struct Site<'a> {
     /// For each local, whether it holds a connection there (CTRL-14: "A
     /// `var` keeps the category of its first value").
     pub is_connection: &'a dyn Fn(usize) -> bool,
-    /// ERR-12, ERR-15: the contextual reads available at a consumer,
-    /// until the reader family moves into lowering.
-    pub reads: &'a dyn Fn(&Expr) -> &'a [Reading],
+    /// ERR-12, ERR-15: the contextual reads available at a consuming node.
+    pub readers: &'a Readers,
     /// Whether a composition loop still encloses this selection after pass expansion.
     pub unrolled: bool,
     /// The result of the graph, which a `return` gives.
