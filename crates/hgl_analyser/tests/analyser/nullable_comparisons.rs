@@ -883,3 +883,80 @@ fn a_part_two_compared_types_hold_is_reported_once() {
         checked.report
     );
 }
+
+/// GEN-3, FN-17, OPS-2: a callback whose template leaves its result
+/// open, `R`, has its `requires` tested before its parts, kept by a
+/// reflected receiver's candidate or read by a plain function: `bounded`
+/// reports `requires.unmet` alone, as with a written `bool` result, and
+/// `same`, whose `requires` holds, its crossed `Grade` (#1773, Astra).
+#[test]
+fn an_open_result_callback_tests_its_requires_before_its_parts() {
+    let receivers = concat!(
+        "const fn bounded<U>(a: U, b: U) -> bool requires U == i64 && eq_(U, U) -> bool => true\n",
+        "operator reflect<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> bool\n",
+        "impl const fn reflect<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> bool\n",
+        "    requires each k in arg_keys(As) { As[k] in {Ps[k]} } => true\n",
+        "const fn plain<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> bool => true\n",
+    );
+    let checked = module(&format!(
+        "{}{receivers}{}",
+        callback_grade(true),
+        concat!(
+            "const fn kept(x: tuple<Grade, i64>) -> bool => reflect(bounded, x, x)\n",
+            "const fn read(x: tuple<Grade, i64>) -> bool => plain(bounded, x, x)\n",
+            "const fn kept_same(x: tuple<Grade, i64>) -> bool => reflect(same, x, x)\n",
+            "const fn read_same(x: tuple<Grade, i64>) -> bool => plain(same, x, x)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:13:56 constraint/requires.unmet GEN-3",
+            "m.hgl:14:54 constraint/requires.unmet GEN-3",
+            "m.hgl:15:61 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:16:59 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+    let declared = module(&format!(
+        "{}{receivers}{}",
+        callback_grade(false),
+        concat!(
+            "const fn kept_same(x: tuple<Grade, i64>) -> bool => reflect(same, x, x)\n",
+            "const fn read_same(x: tuple<Grade, i64>) -> bool => plain(same, x, x)\n",
+        ),
+    ));
+    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+}
+
+/// GEN-17, OPS-2: a callback read against a reflected template waits
+/// for the call's shared pack before its parts are checked: given
+/// `(1, 2)`, `same<tuple<Grade, i64>>` reports the pack's
+/// `type.mismatch` alone; given two `tuple<Grade, i64>`, its crossed
+/// `Grade` once (#1773, Astra).
+#[test]
+fn a_reflected_callback_waits_for_the_shared_pack() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn mismatched() -> bool => sample((1, 2), same<tuple<Grade, i64>>)\n",
+            "const fn matching(x: tuple<Grade, i64>) -> bool => sample((x, x), same<tuple<Grade, i64>>)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:9:49 type/type.mismatch GEN-17",
+            "m.hgl:10:67 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}

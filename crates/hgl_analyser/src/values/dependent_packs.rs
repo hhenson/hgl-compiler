@@ -446,15 +446,19 @@ impl Typer<'_> {
     /// whose written types themselves use a pack member (GEN-17). The
     /// flag is true when the arguments of a pack declared for the
     /// callback do not match it (FN-8), which is reported at the call.
+    /// The positions of the callbacks read here whose part check waits
+    /// for the call's shared packs (OPS-2, [`Typer::check_selected_callback`])
+    /// are the third.
     pub(super) fn read_dependent_call(
         &mut self,
         (name, list): (&TokenSite, &SourceUse),
         (callable, dependent): (Candidate<'_>, Option<usize>),
         (slots, map, defaulted): (&[Slot<'_>], &[(Location, &GenericArgument)], &[usize]),
         (assigned, values): (&mut [Assigned], &mut [Option<Expr>]),
-    ) -> (Vec<TypePackArgument>, bool) {
+    ) -> (Vec<TypePackArgument>, bool, Vec<usize>) {
         let program = self.env.program;
         let (module, _, signature) = callable;
+        let mut deferred = Vec::new();
         let declared = &program.modules[module];
         // The computed entries can still fill this callback's inputs.
         // Its written reference can be read against its template.
@@ -555,20 +559,32 @@ impl Typer<'_> {
             // the call reports that exclusion alone.
             let unknown = for_this.is_some_and(|(_, pack)| unknown_exclusion(pack, map));
             let mark = unknown.then(|| self.mark());
-            let mut callback = self.function_argument_with_inputs(
-                &assigned[position].value,
-                &template,
-                &CallbackInputs {
-                    supplied: for_this.is_some().then_some(&arguments),
-                    excluded: &excluded,
-                    evidence: evidence.as_ref().filter(|_| for_this.is_some()),
-                    inferred: None,
-                    result_shapes: &result_shapes,
-                    law_inputs: &law_inputs,
+            // OPS-2, GEN-17: what a structural `==` the callback reaches
+            // compares part by part is checked once the shared packs
+            // have settled, where a mismatch with them is the report.
+            let inputs = CallbackInputs {
+                supplied: for_this.is_some().then_some(&arguments),
+                excluded: &excluded,
+                evidence: evidence.as_ref().filter(|_| for_this.is_some()),
+                inferred: None,
+                result_shapes: &result_shapes,
+                law_inputs: &law_inputs,
+            };
+            let mut callback = self.with_position(
+                |modes| &mut modes.defer_parts,
+                true,
+                |typer| {
+                    typer.function_argument_with_inputs(
+                        &assigned[position].value,
+                        &template,
+                        &inputs,
+                    )
                 },
             );
             if let Some(mark) = mark {
                 self.take_back(mark, false);
+            } else {
+                deferred.push(position);
             }
             let mut reflected = reflect(&template, &callback);
             if let Some((slot, _)) = for_this {
@@ -640,7 +656,7 @@ impl Typer<'_> {
             values[position] = Some(callback);
         }
         packs.sort_by_key(|pack| pack.parameter);
-        (packs, rejected)
+        (packs, rejected, deferred)
     }
 
     /// FN-8 and FN-17: read each function named in a pack declared for a

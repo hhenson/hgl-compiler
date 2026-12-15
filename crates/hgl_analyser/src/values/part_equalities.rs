@@ -163,6 +163,12 @@ impl Typer<'_> {
         }
     }
 
+    /// True where a structural `==` answers one of `answers`, at any
+    /// depth: a call with them compares some type part by part.
+    pub(in crate::values) fn compares_structurally(&self, answers: &[Answer]) -> bool {
+        !structural_answers(self.env.program, answers).is_empty()
+    }
+
     /// [`Typer::check_structural`] of each candidate in `answers`, the
     /// answers of a call's requirements, at the call `at`, in one walk
     /// ([`Typer::check_roots`]): a part that two requirements' answers

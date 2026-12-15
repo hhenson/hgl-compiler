@@ -50,11 +50,12 @@ pub(super) struct Modes {
     pub(super) trying_member: bool,
     /// Reads dependencies from both arms of a parameter default (UNIT-8).
     pub(super) lexical_default_dependencies: bool,
-    /// Reads a named callback under a candidate's template to rank the
-    /// candidates (GEN-5). What a structural `==` the callback reaches
-    /// compares part by part is checked when the selected candidate's
-    /// callback is read, not here (OPS-2): it does not rank.
-    pub(super) ranking_callback: bool,
+    /// Reads a named callback whose structural part check waits (OPS-2):
+    /// under a candidate's template to rank the candidates (GEN-5), where
+    /// the selected candidate's callback is checked; or against a
+    /// reflected template before the call's shared packs settle (GEN-17),
+    /// where it is checked once they have, if the call reported nothing.
+    pub(super) defer_parts: bool,
 }
 
 impl Modes {

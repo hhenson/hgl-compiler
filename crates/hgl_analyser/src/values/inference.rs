@@ -1674,6 +1674,9 @@ impl<'a> Typer<'a> {
         }
         // A resolved callback determines its reflected types before
         // another place can use a keyed member of those types (GEN-17).
+        // Its part check waits for the shared packs (OPS-2).
+        let before_packs = self.results.diagnostics.len();
+        let mut deferred_parts = Vec::new();
         let mut type_packs = callable.map_or_else(Vec::new, |callable| {
             let unresolved = Argument::Type(Type::Unknown);
             let map: Vec<_> = generics
@@ -1682,13 +1685,14 @@ impl<'a> Typer<'a> {
                 .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
                 .map(|(generic, argument)| (generic.at, argument.as_ref().unwrap_or(&unresolved)))
                 .collect();
-            let (packs, rejected) = self.read_dependent_call(
+            let (packs, rejected, deferred) = self.read_dependent_call(
                 (name, list),
                 (callable, dependent),
                 (slots, &map, &defaulted),
                 (&mut assigned, &mut values),
             );
             rejected_dependent |= rejected;
+            deferred_parts = deferred;
             packs
         });
         for (entry, value) in assigned.iter().zip(&values) {
@@ -1764,6 +1768,17 @@ impl<'a> Typer<'a> {
             }
             type_packs.retain(|other| other.parameter != pack.parameter);
             type_packs.push(pack);
+        }
+        // OPS-2, GEN-16: a callback read against its reflected template
+        // is part checked now that the shared packs have settled, where
+        // the call has reported nothing: a callback the packs reject is
+        // reported for that alone (GEN-17).
+        if self.results.diagnostics.len() == before_packs {
+            for position in deferred_parts {
+                if let Some(value) = values[position].clone() {
+                    self.check_selected_callback(&value);
+                }
+            }
         }
         let pack_types = PackTypes::new(generics, &type_packs);
         // Each argument now takes its place with the resolved parameters.

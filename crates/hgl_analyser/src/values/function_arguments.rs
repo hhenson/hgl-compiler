@@ -23,8 +23,8 @@ use super::operands::generic_default;
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{
-    AnonymousFunction, AnonymousSpecialization, Callee, Expr, ExprKind, Form, LocalId, Node, Stmt,
-    TypePackArgument, ValueCategory, walk_statement_nodes,
+    AnonymousFunction, AnonymousSpecialization, Answer, Callee, Expr, ExprKind, Form, LocalId,
+    Node, Stmt, TypePackArgument, ValueCategory, walk_statement_nodes,
 };
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Phase, Role};
 use crate::types::{
@@ -71,21 +71,23 @@ impl<'a> Typer<'a> {
         inputs: &CallbackInputs<'_>,
     ) -> Expr {
         self.with_position(
-            |modes| &mut modes.ranking_callback,
+            |modes| &mut modes.defer_parts,
             true,
             |typer| typer.operator_function_argument(node, template, inputs),
         )
     }
 
-    /// OPS-2, GEN-5, GEN-16: the part check of a callback read on trial
-    /// ([`Typer::ranking_callback`]) and kept for the selected candidate,
-    /// as its reading would have made it had it not been ranking: the
-    /// structural `==` that answers a requirement of the function the
-    /// callback names, or that the operator selects, has an equality for
-    /// each part. A kept callback fits its template and its `requires`
-    /// holds: the trial took no candidate that reported either.
+    /// OPS-2, GEN-5, GEN-16: the part check of a callback read while it
+    /// waited: on trial ([`Typer::ranking_callback`]) and kept for the
+    /// selected candidate, or against a reflected template before the
+    /// call's shared packs settled (GEN-17). As its reading would have
+    /// made it: the structural `==` that answers a requirement of the
+    /// function the callback names, or that the operator selects, has an
+    /// equality for each part. A kept callback fits its template; its
+    /// `requires` is tested first where its reading did not test it
+    /// (`check_function_callback`).
     pub(super) fn check_selected_callback(&mut self, value: &Expr) {
-        if self.modes.ranking_callback {
+        if self.modes.defer_parts {
             return;
         }
         let ExprKind::StaticCallable(callee) = &value.kind else {
@@ -99,15 +101,12 @@ impl<'a> Typer<'a> {
                 type_packs,
                 requirements,
                 ..
-            } => {
-                if type_packs.is_empty() {
-                    self.check_answers(requirements, value.at);
-                } else {
-                    // As where it is read (`declared_target`, #1779).
-                    let scalar = self.answers(*module, *declaration, generics);
-                    self.check_answers(&scalar, value.at);
-                }
-            }
+            } => self.check_function_callback(
+                (*module, *declaration),
+                (generics, type_packs, requirements),
+                false,
+                value.at,
+            ),
             Callee::Candidate {
                 module,
                 declaration,
@@ -117,6 +116,54 @@ impl<'a> Typer<'a> {
             } => self.check_structural((*module, *declaration), generics, requirements, value.at),
             _ => {}
         }
+    }
+
+    /// OPS-2, GEN-16: the part check of the function `(module,
+    /// declaration)` given as a callback at `at`, specialized with
+    /// `generics` and `type_packs`, whose requirements `requirements`
+    /// answer. Not while it waits ([`Modes::defer_parts`]).
+    ///
+    /// GEN-3: where a structural `==` is reached and the callback's
+    /// `requires` was not `tested` where it was read, as where its
+    /// template's result was still open, it is tested first: one that
+    /// does not hold is that report, with no part reported beside it.
+    /// GEN-10: beside a type pack, the scalar requirements are answered
+    /// for this check alone, the pack left unknown; one over the pack's
+    /// members is not answered here (#1779).
+    ///
+    /// [`Modes::defer_parts`]: super::Modes::defer_parts
+    fn check_function_callback(
+        &mut self,
+        (module, declaration): (usize, usize),
+        (generics, type_packs, requirements): (&[Argument], &[TypePackArgument], &[Answer]),
+        tested: bool,
+        at: Location,
+    ) {
+        if self.modes.defer_parts {
+            return;
+        }
+        let packed;
+        let answers = if type_packs.is_empty() {
+            requirements
+        } else {
+            packed = self.answers(module, declaration, generics);
+            &packed
+        };
+        if !self.compares_structurally(answers) {
+            return;
+        }
+        if !tested {
+            let reported = self.results.diagnostics.len();
+            if type_packs.is_empty() {
+                self.requires_met(at, (module, declaration), generics);
+            } else {
+                self.pack_requires_met(at, (module, declaration), generics, type_packs);
+            }
+            if self.results.diagnostics.len() != reported {
+                return;
+            }
+        }
+        self.check_answers(answers, at);
     }
 
     /// FN-17: an operator named at a reflected template selects by the
@@ -282,7 +329,7 @@ impl<'a> Typer<'a> {
             // An anonymous body's own callbacks are not the candidate's
             // being ranked: each is checked where it is read (OPS-2).
             return self.with_position(
-                |modes| &mut modes.ranking_callback,
+                |modes| &mut modes.defer_parts,
                 false,
                 |typer| typer.memoised_callback(node, template),
             );
@@ -460,17 +507,21 @@ impl<'a> Typer<'a> {
         let actual = function_type(&taken, declared.kind.role() == Some(Role::Value));
         let matched = matches_template(template, &actual);
         let reported = self.results.diagnostics.len();
+        // Whether the callback's `requires` was tested here.
+        let mut tested = false;
         if matched {
             let target = (module, declaration);
             let at = node.at();
             if type_packs.is_empty() {
                 if template.types().all(whole) {
                     self.requires_met(at, target, &generics);
+                    tested = true;
                 }
             } else if actual.types().all(whole)
                 && type_packs.iter().flat_map(|pack| &pack.types).all(whole)
             {
                 self.pack_requires_met(at, target, &generics, &type_packs);
+                tested = true;
             }
         }
         let requirements = if type_packs.is_empty() {
@@ -482,20 +533,14 @@ impl<'a> Typer<'a> {
         // the specialized callback has an equality for each part, as at
         // a direct call of it. Only for a callback that fits the
         // template and whose `requires` holds: a mismatch or an unmet
-        // requirement is its report. GEN-5: not while candidates are
-        // ranked; the selected candidate's callback is read again.
-        if matched && self.results.diagnostics.len() == reported && !self.modes.ranking_callback {
-            if type_packs.is_empty() {
-                self.check_answers(&requirements, node.at());
-            } else {
-                // GEN-10, GEN-16: a requirement over the scalar
-                // generics is answered beside a type pack as without
-                // one, the pack left unknown; these answers are for
-                // this check alone. One over the pack's members is not
-                // answered here (#1779).
-                let scalar = self.answers(module, declaration, &generics);
-                self.check_answers(&scalar, node.at());
-            }
+        // requirement is its report.
+        if matched && self.results.diagnostics.len() == reported {
+            self.check_function_callback(
+                (module, declaration),
+                (&generics, &type_packs, &requirements),
+                tested,
+                node.at(),
+            );
         }
         let callee = Callee::Function {
             module,
@@ -704,7 +749,7 @@ impl<'a> Typer<'a> {
             // Only for one that fits the template, whose mismatch is
             // otherwise the report, and not while an enclosing call's
             // candidates are ranked: the selected one's is read again.
-            if matches_template(template, &actual) && !self.modes.ranking_callback {
+            if matches_template(template, &actual) && !self.modes.defer_parts {
                 self.check_structural((module, declaration), &chosen.generics, &requirements, at);
             }
             let operator_generics = explicit.map_or_else(Vec::new, |reference| {
