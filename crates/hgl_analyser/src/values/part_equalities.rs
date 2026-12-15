@@ -157,8 +157,7 @@ impl Typer<'_> {
                 } else if program
                     .reported_parts
                     .borrow()
-                    .iter()
-                    .any(|(declared, site, ty)| *declared == owner && *site == at && ty == part)
+                    .contains(&(owner, at, part.clone()))
                 {
                     continue;
                 }

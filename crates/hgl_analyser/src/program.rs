@@ -32,6 +32,65 @@ pub(crate) struct PendingPattern {
     pub(crate) sites: Box<[Option<Site>]>,
 }
 
+/// The parts reported as having no one `==`, in the order reported
+/// ([`Program::reported_parts`]): a log, so that a reading taken back
+/// drops the suffix it added, and an index by declaration and comparison
+/// site, so that asking whether a part was reported looks at the parts of
+/// that site alone, not at every part reported before it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ReportedParts {
+    /// Each part reported, once, in order.
+    log: Vec<crate::values::ReportedPart>,
+    /// The part types of `log` for each declaration and site.
+    by_site: HashMap<(OwnerId, Location), Vec<Type>>,
+}
+
+impl ReportedParts {
+    /// How many parts are recorded: the position a reading's mark keeps.
+    pub(crate) fn len(&self) -> usize {
+        self.log.len()
+    }
+
+    /// True where `part` was reported at its declaration's site.
+    pub(crate) fn contains(&self, (owner, at, ty): &crate::values::ReportedPart) -> bool {
+        self.by_site
+            .get(&(*owner, *at))
+            .is_some_and(|types| types.contains(ty))
+    }
+
+    /// Records `part`, unless it is recorded.
+    pub(crate) fn record(&mut self, part: crate::values::ReportedPart) {
+        if self.contains(&part) {
+            return;
+        }
+        let (owner, at, ty) = part.clone();
+        self.by_site.entry((owner, at)).or_default().push(ty);
+        self.log.push(part);
+    }
+
+    /// The parts recorded after the first `mark`.
+    pub(crate) fn since(&self, mark: usize) -> Vec<crate::values::ReportedPart> {
+        self.log[mark..].to_vec()
+    }
+
+    /// Drops the parts recorded after the first `mark`, from the index
+    /// too: each is the last of its site's types, as they were added in
+    /// the order of the log.
+    pub(crate) fn truncate(&mut self, mark: usize) {
+        while self.log.len() > mark {
+            let Some((owner, at, _)) = self.log.pop() else {
+                break;
+            };
+            if let Some(types) = self.by_site.get_mut(&(owner, at)) {
+                types.pop();
+                if types.is_empty() {
+                    self.by_site.remove(&(owner, at));
+                }
+            }
+        }
+    }
+}
+
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
@@ -120,7 +179,7 @@ pub struct Program {
     /// reading the declaration again does not report them a second time
     /// at that site (GEN-7), only a part its arguments make newly
     /// invalid, or the same type at another site.
-    pub(crate) reported_parts: std::cell::RefCell<Vec<crate::values::ReportedPart>>,
+    pub(crate) reported_parts: std::cell::RefCell<ReportedParts>,
 }
 
 /// How `==` compares two values of a part's type (OPS-2), as
@@ -174,10 +233,7 @@ impl Program {
 
     /// Records `part` as reported ([`Program::reported_parts`]), once.
     pub(crate) fn record_reported_part(&self, part: crate::values::ReportedPart) {
-        let mut recorded = self.reported_parts.borrow_mut();
-        if !recorded.contains(&part) {
-            recorded.push(part);
-        }
+        self.reported_parts.borrow_mut().record(part);
     }
 
     /// OPS-2: what `==` selects for two values of `ty`, where `ty` is the

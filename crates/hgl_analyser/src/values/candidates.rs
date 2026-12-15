@@ -2810,7 +2810,12 @@ impl<'a> Typer<'a> {
                 self.ranking_callback(source, &template, &CallbackInputs::default())
             };
             let mut errors = self.results.diagnostics.as_slice()[reported..].to_vec();
-            let parts = self.env.program.reported_parts.borrow()[mark.reported_parts..].to_vec();
+            let parts = self
+                .env
+                .program
+                .reported_parts
+                .borrow()
+                .since(mark.reported_parts);
             if !self.take_back(mark, false) {
                 let partial = in_instance(signature, &map);
                 let value_candidate = candidate.kind.role() == Some(Role::Value);
