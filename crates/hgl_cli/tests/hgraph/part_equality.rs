@@ -184,3 +184,51 @@ fn a_part_is_compared_with_the_test_candidates_in_view_on_the_sdk() {
         );
     }
 }
+
+/// OPS-1, OPS-12, GEN-5: `==` of a `Grade` and a `str?` calls the `eq_`
+/// the program declares for the two, and `!=` of them core's `ne_<L, R>`
+/// over it (r22 round 2).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_declared_mixed_nullable_pair_is_called_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("part-equality-mixed");
+    let file = write(
+        &root,
+        "mixed.hgl",
+        concat!(
+            "module mixed\n",
+            "struct Grade {\n",
+            "    label: str\n",
+            "}\n",
+            "impl const fn eq_(lhs: Grade, rhs: str?) -> bool => lhs.label == rhs\n",
+            "const fn declared(lhs: Grade, rhs: str?) -> bool => lhs == rhs\n",
+            "test labels {\n",
+            "    let pass = Grade(label: \"pass\")\n",
+            "    assert declared(pass, \"pass\")\n",
+            "    assert !declared(pass, \"fail\")\n",
+            "    assert !declared(pass, null)\n",
+            "    let held: str? = \"pass\"\n",
+            "    assert pass == held\n",
+            "    let other: str? = \"fail\"\n",
+            "    assert pass != other\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  mixed::labels\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 1 passed, 0 failed, 0 not run\n"
+    );
+}

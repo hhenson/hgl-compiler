@@ -1207,10 +1207,16 @@ fn compared_by_parts(
             left,
             right,
             test_candidates,
-        } => [&left.ty, &right.ty]
+        } if ![left, right]
             .into_iter()
-            .find(|ty| matches!(ty, Type::Nullable(_)))
-            .map(|compared| (compared.clone(), *test_candidates)),
+            .any(|operand| matches!(operand.kind, ExprKind::Literal(crate::hir::Value::Null))) =>
+        {
+            // A test against `null` compares no payloads (TYPE-14).
+            [&left.ty, &right.ty]
+                .into_iter()
+                .find(|ty| matches!(ty, Type::Nullable(_)))
+                .map(|compared| (compared.clone(), *test_candidates))
+        }
         _ => None,
     }
 }

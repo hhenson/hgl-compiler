@@ -4,6 +4,7 @@
 //! (NUM-1, EXPR-6, EXPR-10, GEN-5). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
+use super::written::Written;
 use crate::body::{
     Term,
     origin::TokenRole,
@@ -849,13 +850,28 @@ impl<'a> Typer<'a> {
             let right = self.operand_form(right, &left_type, is_null(&left_node));
             // OPS-2: judged with the operands as they are read, a
             // result's payload included (ERR-15).
-            if equality && !faulty && !is_null(&left_node) && !is_null(&right_node) {
-                self.nullable_pairing(
-                    &symbol,
-                    identity,
-                    (&left_node, &left.ty),
-                    (&right_node, &right.ty),
-                );
+            // A pair that is no values of one type is for the candidates
+            // to take, as any call's is (OPS-1, GEN-5).
+            if equality
+                && !faulty
+                && !is_null(&left_node)
+                && !is_null(&right_node)
+                && !self.nullable_pairing(&symbol, (&left_node, &left.ty), (&right_node, &right.ty))
+            {
+                let mut given = vec![Given::read(0, left_node, left)];
+                given.extend(entries);
+                given.push(Given::read(1, right_node, right));
+                let Some(identity) = identity else {
+                    self.results.diagnostics.emit(error(
+                        Category::Operator,
+                        codes::OPERATOR_NO_CANDIDATE,
+                        symbol.at,
+                        format!("`{}` has no candidates", symbol.text),
+                        "OPS-2",
+                    ));
+                    return (self.unselected(given, symbol.form), symbol.unjudged);
+                };
+                return self.call_symbol(symbol, identity, given);
             }
             if !configured {
                 let kind = ExprKind::Binary {
@@ -992,67 +1008,62 @@ impl<'a> Typer<'a> {
     }
 
     /// OPS-2: "`==` and `!=` compare two values of one type ... Every
-    /// other pairing is a source rejection" (OPS-1). A `T?` beside a
-    /// value that is no `T`, no `T?` and no value of either (TYPE-14) is
-    /// that rejection, `operator.no_candidate`, unless a candidate of
-    /// `eq_`, `ne_` or `compare_` that a program declares takes the two
-    /// (GEN-5). A tuple written out beside a `tuple<...>?` is judged by
-    /// its positions, as its entries take the payload's (EXPR-8); a
-    /// tuple of a type of its own is not fitted to another. The
-    /// operands are judged as they are read, a result's payload included
-    /// (ERR-15); one of no whole type, or a result beside a result, is
-    /// left alone. Where it pairs, what `==` selects for a nullable
-    /// operand's payload is recorded for the target
-    /// ([`Typer::note_equality`]).
+    /// other pairing is a source rejection" (OPS-1). True where `==` of a
+    /// `T?` and a value takes them as values of one type: the other is a
+    /// `T`, a `T?` or a value of either (TYPE-14), and what `==` selects
+    /// for a nullable operand's payload is then recorded for the target
+    /// ([`Typer::note_equality`]). True too where the pair is not judged
+    /// here: no operand is nullable, or one is of no whole type, or a
+    /// result beside a result. The operands are judged as they are read,
+    /// a result's payload included (ERR-15). False for any other pair,
+    /// which the operator's candidates are to take (GEN-5).
     fn nullable_pairing(
         &mut self,
         symbol: &Symbol,
-        identity: Option<OperatorRef>,
         (left_node, left): (&SourceUse, &Type),
         (right_node, right): (&SourceUse, &Type),
-    ) {
+    ) -> bool {
         let nullable = |ty: &Type| matches!(ty, Type::Nullable(_));
         let judged = |ty: &Type| whole(ty) && !matches!(ty, Type::Result { .. });
         if !(nullable(left) || nullable(right)) || !judged(left) || !judged(right) {
-            return;
+            return true;
         }
-        let written =
-            |node: &SourceUse| node.view().ungrouped().aggregate() == Some(Aggregate::Product);
-        let literal = written(left_node) || written(right_node);
-        if self.equal_pair(left, right, literal) {
-            // OPS-2: a `T?` beside a `T` or a `T?` is equal where both
-            // are null or both hold equal values, the payloads compared
-            // by what `==` selects for their type.
-            for ty in [left, right] {
-                if let Type::Nullable(payload) = ty {
-                    self.note_equality((**payload).clone());
-                    self.check_parts(ty, symbol.at);
-                }
-                if left == right {
-                    break;
-                }
+        if !self.equal_pair(
+            (left, Some(left_node.view())),
+            (right, Some(right_node.view())),
+        ) {
+            return false;
+        }
+        // OPS-2: a `T?` beside a `T` or a `T?` is equal where both are
+        // null or both hold equal values, the payloads compared by what
+        // `==` selects for their type.
+        for ty in [left, right] {
+            if let Type::Nullable(payload) = ty {
+                self.note_equality((**payload).clone());
+                self.check_parts(ty, symbol.at);
             }
-            return;
+            if left == right {
+                break;
+            }
         }
-        if self.declares_pairing(identity, left, right) {
-            return;
-        }
-        self.results.diagnostics.emit(error(
-            Category::Operator,
-            codes::OPERATOR_NO_CANDIDATE,
-            symbol.at,
-            format!("`{}` takes no `{left}` and `{right}`", symbol.text),
-            "OPS-2",
-        ));
+        true
     }
 
     /// True where a value of `left` and one of `right` are values of one
     /// type for `==` (OPS-2, TYPE-14): either is a value of the other;
     /// both are numbers, which compare as the numeric contract says, an
-    /// `i64` with an `f64` included (OPS-2); or, where one is a tuple
-    /// written out (`literal`), both are tuples, or nullables of tuples,
-    /// of one length whose positions pair.
-    fn equal_pair(&self, left: &Type, right: &Type, literal: bool) -> bool {
+    /// `i64` with an `f64` included (OPS-2); or both are tuples, or
+    /// nullables of tuples, of one length whose positions pair, where one
+    /// is a tuple written out, as its entries take the other's positions
+    /// (EXPR-8). Each operand comes with what is written for it, where
+    /// that is known: a position of a tuple written out is judged by its
+    /// own entry, and a tuple of a type of its own is not fitted to
+    /// another.
+    fn equal_pair(
+        &self,
+        (left, left_written): (&Type, Option<Written<'_>>),
+        (right, right_written): (&Type, Option<Written<'_>>),
+    ) -> bool {
         if self.admits(left, right) || self.admits(right, left) {
             return true;
         }
@@ -1060,13 +1071,33 @@ impl<'a> Typer<'a> {
             Type::Nullable(inner) => inner.as_ref().clone(),
             other => other.clone(),
         };
+        // The entries of a tuple written out, one for each position.
+        fn entries(
+            written: Option<Written<'_>>,
+            length: usize,
+        ) -> Option<Vec<Option<Written<'_>>>> {
+            let tuple = written
+                .map(Written::ungrouped)
+                .filter(|node| node.aggregate() == Some(Aggregate::Product) && !node.pair())?;
+            let entries: Vec<_> = tuple.entries().map(Some).collect();
+            (entries.len() == length).then_some(entries)
+        }
         match (payload(left), payload(right)) {
-            (Type::Tuple(left), Type::Tuple(right)) if literal => {
-                left.len() == right.len()
-                    && left
-                        .iter()
-                        .zip(&right)
-                        .all(|(left, right)| self.equal_pair(left, right, literal))
+            (Type::Tuple(left), Type::Tuple(right)) if left.len() == right.len() => {
+                let (left_entries, right_entries) = (
+                    entries(left_written, left.len()),
+                    entries(right_written, right.len()),
+                );
+                if left_entries.is_none() && right_entries.is_none() {
+                    return false;
+                }
+                let unwritten = || vec![None; left.len()];
+                let left_entries = left_entries.unwrap_or_else(unwritten);
+                let right_entries = right_entries.unwrap_or_else(unwritten);
+                left.iter()
+                    .zip(left_entries)
+                    .zip(right.iter().zip(right_entries))
+                    .all(|(left, right)| self.equal_pair(left, right))
             }
             (Type::Scalar(left), Type::Scalar(right)) => {
                 let number = |scalar| matches!(scalar, Scalar::I64 | Scalar::F64);
@@ -1074,40 +1105,6 @@ impl<'a> Typer<'a> {
             }
             _ => false,
         }
-    }
-
-    /// True where a value candidate that a program declares, of the
-    /// symbol's operator `identity`, of `eq_` or of `compare_`, whose
-    /// `==` OPS-12 derives, takes a value of `left` and one of `right`
-    /// (GEN-5). Core's candidates are the structural ones OPS-2 judges.
-    fn declares_pairing(
-        &mut self,
-        identity: Option<OperatorRef>,
-        left: &Type,
-        right: &Type,
-    ) -> bool {
-        let program = self.env.program;
-        let operators: Vec<OperatorRef> = identity
-            .into_iter()
-            .chain(self.selection.identity(program, "eq_"))
-            .chain(self.selection.identity(program, "compare_"))
-            .collect();
-        let core = program.core();
-        operators.into_iter().any(|operator| {
-            self.value_candidates(operator)
-                .into_iter()
-                .any(|(module, _, signature)| {
-                    let positional: Vec<&Type> = signature
-                        .parameters
-                        .iter()
-                        .filter(|parameter| !parameter.has_default && !parameter.configuration)
-                        .map(|parameter| &parameter.ty)
-                        .collect();
-                    Some(module) != core
-                        && matches!(positional.as_slice(), [lhs, rhs]
-                            if self.admits(lhs, left) && self.admits(rhs, right))
-                })
-        })
     }
 
     /// An operand `value` of `==` or another symbol recorded as it is

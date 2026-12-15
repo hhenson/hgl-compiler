@@ -177,3 +177,125 @@ fn a_part_whose_equality_is_ambiguous_is_rejected() {
         checked.report
     );
 }
+
+/// OPS-1, OPS-12, GEN-5: a pair that is no values of one type is taken
+/// by the candidates, as any call's is: `Grade == str?` selects the
+/// program's `eq_` for the two and is its call, which the target writes.
+/// `!=` of the two selects core's `ne_<L, R>`, which requires that
+/// `eq_` (OPS-12). Two candidates that tie on the pair are reported as
+/// any call's are (r22 round 2).
+#[test]
+fn a_mixed_nullable_pair_selects_a_candidate_as_a_call() {
+    let checked = module(concat!(
+        "struct Grade {\n",
+        "    label: str\n",
+        "}\n",
+        "impl const fn eq_(lhs: Grade, rhs: str?) -> bool => lhs.label == rhs\n",
+        "const fn declared(lhs: Grade, rhs: str?) -> bool => lhs == rhs\n",
+        "const fn complement(lhs: Grade, rhs: str?) -> bool => lhs != rhs\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(common::selected(&checked, "declared"), ["eq_(Grade, str?)"]);
+    assert_eq!(common::selected(&checked, "complement"), ["ne_(L, R)"]);
+    let tied = module(concat!(
+        "struct Grade {\n",
+        "    label: str\n",
+        "}\n",
+        "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: T, rhs: str?) -> bool => true\n",
+        "const fn tied(lhs: Grade, rhs: str?) -> bool => lhs == rhs\n",
+    ));
+    assert_eq!(
+        tied.summary(),
+        ["m.hgl:7:53 operator/operator.ambiguous GEN-5"],
+        "{}",
+        tied.report
+    );
+}
+
+/// OPS-2, OPS-12, GEN-5: `!=` selects core's `ne_<T>`, whose `eq_(T, T)`
+/// is answered by the structural `==`: a part whose `==` selects no one
+/// candidate is reported at the `!=` as at an `==` (r22 round 2).
+#[test]
+fn a_part_reached_through_the_complement_is_checked() {
+    let checked = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+        "const fn both(a: tuple<Grade, i64>, b: tuple<Grade, i64>) -> bool => a != b\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:7:72 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-2, TYPE-14, EXPR-8: a position of a tuple written out is judged
+/// by its own entry. `typed`, a `tuple<f64, str>` already, is no value
+/// of `tuple<i64, str>`, so it does not pair with the first position of
+/// `held` though the tuple around it is written out (r22 round 2).
+#[test]
+fn a_typed_tuple_inside_a_written_one_is_not_fitted() {
+    let checked = module(concat!(
+        "const fn typed(typed: tuple<f64, str>, held: tuple<tuple<i64, str>, i64>?) -> bool =>\n",
+        "    held != (typed, 1)\n",
+        "const fn written(held: tuple<tuple<f64, str>, i64>?) -> bool => held != ((1, \"x\"), 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:10 operator/operator.no_candidate OPS-2"],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-14, TST-1: a test of presence compares no payloads, so it asks
+/// for no instance of the equality a test view records for the payload's
+/// type (r22 round 2).
+#[test]
+fn a_test_against_null_asks_for_no_part_equality() {
+    let checked = module(concat!(
+        "struct Grade {\n",
+        "    label: str\n",
+        "    rank: i64\n",
+        "}\n",
+        "operator rank_key<T>(value: T) -> i64\n",
+        "impl const fn rank_key<T>(value: T) -> i64 => 0\n",
+        "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => rank_key(lhs) == rank_key(rhs)\n",
+        "test keyed {\n",
+        "    impl const fn rank_key(value: Grade) -> i64 => value.rank\n",
+        "    let a: Grade? = Grade(label: \"a\", rank: 1)\n",
+        "    assert a != Grade(label: \"a\", rank: 2)\n",
+        "}\n",
+        "test absent {\n",
+        "    let g: Grade? = null\n",
+        "    assert g == null\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let limits = hgl_analyser::CallableLimits {
+        size: 200_000,
+        depth: 512,
+        growth: 64,
+    };
+    let made = hgl_analyser::monomorphise(
+        &checked.program,
+        limits,
+        &mut hgl_diagnostics::Diagnostics::new(),
+    );
+    let lines: Vec<usize> = made
+        .roots()
+        .iter()
+        .map(|(at, _)| checked.sources.file(at.file).line_col(at.span.start).line as usize)
+        .collect();
+    assert!(lines.contains(&12), "{lines:?}");
+    assert!(!lines.contains(&16), "{lines:?}");
+}

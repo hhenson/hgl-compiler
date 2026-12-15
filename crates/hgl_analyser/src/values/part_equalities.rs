@@ -122,19 +122,51 @@ impl Typer<'_> {
 
     /// Where `(module, declaration)` is core's structural `eq_<T>`, with
     /// a whole `T` in `generics`, check its parts ([`Typer::check_parts`]).
+    /// Where it is another of core's candidates, as `ne_<T>` (OPS-12),
+    /// check the structural `eq_<T>` that answers its `requirements`, at
+    /// any depth: that comparison is this one's (OPS-2, GEN-5).
     pub(in crate::values) fn check_structural(
         &mut self,
         (module, declaration): (usize, usize),
         generics: &[Argument],
+        requirements: &[Answer],
         at: Location,
     ) {
-        if structural_equality(self.env.program) != Some((module, declaration)) {
-            return;
+        let program = self.env.program;
+        if structural_equality(program) == Some((module, declaration)) {
+            if let [Argument::Type(ty)] = generics
+                && whole(ty)
+            {
+                self.check_parts(ty, at);
+            }
+        } else if Some(module) == program.core() {
+            self.check_answers(requirements, at);
         }
-        if let [Argument::Type(ty)] = generics
-            && whole(ty)
-        {
-            self.check_parts(ty, at);
+    }
+
+    /// [`Typer::check_structural`] of each candidate in `answers`.
+    fn check_answers(&mut self, answers: &[Answer], at: Location) {
+        let program = self.env.program;
+        for answer in answers {
+            let Answer::Candidate {
+                module,
+                declaration,
+                generics,
+                requirements,
+                ..
+            } = answer
+            else {
+                continue;
+            };
+            if structural_equality(program) == Some((*module, *declaration)) {
+                if let [Argument::Type(ty)] = generics.as_slice()
+                    && whole(ty)
+                {
+                    self.check_parts(ty, at);
+                }
+            } else if Some(*module) == program.core() {
+                self.check_answers(requirements, at);
+            }
         }
     }
 }
