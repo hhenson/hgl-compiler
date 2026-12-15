@@ -114,12 +114,13 @@ pub struct Program {
     /// ([`Program::equality`]). A `RefCell` lets the typer, which holds the
     /// program by shared reference, record one.
     pub(crate) equalities: std::cell::RefCell<Vec<Equality>>,
-    /// The part types, by declaration, that a structural `==` compared
-    /// where the declaration was read was reported to have no one `==`
-    /// (OPS-2, GEN-5). An instance reading the declaration again does not
-    /// report them a second time (GEN-7), only a part its arguments make
-    /// newly invalid.
-    pub(crate) reported_parts: std::cell::RefCell<Vec<(crate::body::OwnerId, Type)>>,
+    /// The part types, by declaration and by the comparison site in its
+    /// body, that a structural `==` compared where the declaration was
+    /// read was reported to have no one `==` (OPS-2, GEN-5). An instance
+    /// reading the declaration again does not report them a second time
+    /// at that site (GEN-7), only a part its arguments make newly
+    /// invalid, or the same type at another site.
+    pub(crate) reported_parts: std::cell::RefCell<Vec<(crate::body::OwnerId, Location, Type)>>,
 }
 
 /// How `==` compares two values of a part's type (OPS-2), as

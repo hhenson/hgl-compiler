@@ -136,19 +136,19 @@ impl Typer<'_> {
             let before = unselected.len();
             unselected_parts(program, compared, scope, &mut seen, &mut unselected);
             for part in &unselected[before..] {
-                // GEN-7: a part the declaration reported where it was
-                // read is not reported again by each instance.
+                // GEN-7: a part the declaration reported at this site where
+                // it was read is not reported again by each instance.
                 let owner = self.env.declaration.typing_owner();
                 if self.env.instance().is_empty() {
                     program
                         .reported_parts
                         .borrow_mut()
-                        .push((owner, part.clone()));
+                        .push((owner, at, part.clone()));
                 } else if program
                     .reported_parts
                     .borrow()
                     .iter()
-                    .any(|(declared, ty)| *declared == owner && ty == part)
+                    .any(|(declared, site, ty)| *declared == owner && *site == at && ty == part)
                 {
                     continue;
                 }

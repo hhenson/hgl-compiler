@@ -716,7 +716,10 @@ fn a_generic_wrapper_has_its_part_equality_selected_in_the_instance() {
 /// reported where the declaration is read and not again by each instance
 /// that reads it; a part its arguments make newly invalid, the `Other`
 /// of `inner(Other, ...)` whose `==` is crossed too, is reported once for
-/// that instance (#1783, Sol 10174).
+/// that instance (#1783, Sol 10174). The declaration's report stands for
+/// its own comparison site only: a second comparison in the body, of
+/// `tuple<T, i64>`, makes the same `Grade` newly invalid where `T` is
+/// `Grade`, and is reported once for that instance (Sol 10179).
 #[test]
 fn an_instance_does_not_repeat_a_part_its_declaration_reported() {
     let root = scratch("part-equality-wrapper-repeat");
@@ -726,9 +729,24 @@ fn an_instance_does_not_repeat_a_part_its_declaration_reported() {
              impl const fn eq_<T>(lhs: {name}, rhs: T) -> bool => false\n"
         )
     };
-    for (name, wrapped) in [
-        ("direct", "same((x, g), (x, g))"),
-        ("callback", "apply(same, (x, g))"),
+    // Each body with the `Grade` and `Other` reports expected: the
+    // declaration's `Grade`, once, and `k`'s `Other` for each site that
+    // holds `T`; and `j`'s `Grade` for a site that does not hold it.
+    for (name, wrapped, grades, others) in [
+        ("direct", "same((x, g), (x, g))", 1, 1),
+        ("callback", "apply(same, (x, g))", 1, 1),
+        (
+            "direct-two-sites",
+            "same((x, g), (x, g)) && same((x, 1), (x, 1))",
+            2,
+            2,
+        ),
+        (
+            "callback-two-sites",
+            "apply(same, (x, g)) && apply(same, (x, 1))",
+            2,
+            2,
+        ),
     ] {
         let source = format!(
             "module repeat\n\
@@ -764,12 +782,10 @@ fn an_instance_does_not_repeat_a_part_its_declaration_reported() {
             .lines()
             .filter(|line| line.starts_with("error[operator/operator.no_candidate]"))
             .collect();
-        // The declaration's `Grade`, once, and the `Other` of `k`'s
-        // instance, once.
         let each = |part: &str| reports.iter().filter(|line| line.contains(part)).count();
-        assert_eq!(each("part of `Grade`"), 1, "{name}: {stderr}");
-        assert_eq!(each("part of `Other`"), 1, "{name}: {stderr}");
-        assert_eq!(reports.len(), 2, "{name}: {stderr}");
+        assert_eq!(each("part of `Grade`"), grades, "{name}: {stderr}");
+        assert_eq!(each("part of `Other`"), others, "{name}: {stderr}");
+        assert_eq!(reports.len(), grades + others, "{name}: {stderr}");
         assert!(
             reports
                 .iter()
