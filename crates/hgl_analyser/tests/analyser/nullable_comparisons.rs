@@ -213,6 +213,29 @@ fn a_mixed_nullable_pair_selects_a_candidate_as_a_call() {
     );
 }
 
+/// OPS-1, GEN-5: the candidates take a mixed pair with its operands as
+/// they are written. ERR-15: a result is taken whole where a candidate
+/// takes one. EXPR-8: a tuple written out is read as the candidate's
+/// parameter, `(1, true)` as a `tuple<f64, bool>` (r22 round 3).
+#[test]
+fn a_mixed_nullable_pair_reads_its_operands_as_the_candidate_takes_them() {
+    let checked = module(concat!(
+        "impl const fn eq_(lhs: result<i64, error>, rhs: str?) -> bool => rhs == \"ok\"\n",
+        "impl const fn eq_(lhs: tuple<f64, bool>, rhs: str?) -> bool => lhs[1] && rhs == \"yes\"\n",
+        "const fn whole(lhs: result<i64, error>, rhs: str?) -> bool => lhs == rhs\n",
+        "const fn fitted(rhs: str?) -> bool => (1, true) == rhs\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        common::selected(&checked, "whole"),
+        ["eq_(result<i64, error>, str?)"]
+    );
+    assert_eq!(
+        common::selected(&checked, "fitted"),
+        ["eq_(tuple<f64, bool>, str?)"]
+    );
+}
+
 /// OPS-2, OPS-12, GEN-5: `!=` selects core's `ne_<T>`, whose `eq_(T, T)`
 /// is answered by the structural `==`: a part whose `==` selects no one
 /// candidate is reported at the `!=` as at an `==` (r22 round 2).

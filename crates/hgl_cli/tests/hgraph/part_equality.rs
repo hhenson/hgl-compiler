@@ -187,7 +187,8 @@ fn a_part_is_compared_with_the_test_candidates_in_view_on_the_sdk() {
 
 /// OPS-1, OPS-12, GEN-5: `==` of a `Grade` and a `str?` calls the `eq_`
 /// the program declares for the two, and `!=` of them core's `ne_<L, R>`
-/// over it (r22 round 2).
+/// over it (r22 round 2). A result is taken whole (ERR-15) and a tuple
+/// written out is read as the candidate's parameter (EXPR-8) (round 3).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_declared_mixed_nullable_pair_is_called_on_the_sdk() {
@@ -205,6 +206,11 @@ fn a_declared_mixed_nullable_pair_is_called_on_the_sdk() {
             "}\n",
             "impl const fn eq_(lhs: Grade, rhs: str?) -> bool => lhs.label == rhs\n",
             "const fn declared(lhs: Grade, rhs: str?) -> bool => lhs == rhs\n",
+            "impl const fn eq_(lhs: result<i64, error>, rhs: str?) -> bool => rhs == \"ok\"\n",
+            "impl const fn eq_(lhs: tuple<f64, bool>, rhs: str?) -> bool => lhs[1] && rhs == \"yes\"\n",
+            "const fn attempt() -> result<i64, error> => ok(7)\n",
+            "const fn whole(lhs: result<i64, error>, rhs: str?) -> bool => lhs == rhs\n",
+            "const fn fitted(rhs: str?) -> bool => (1, true) == rhs\n",
             "test labels {\n",
             "    let pass = Grade(label: \"pass\")\n",
             "    assert declared(pass, \"pass\")\n",
@@ -214,6 +220,10 @@ fn a_declared_mixed_nullable_pair_is_called_on_the_sdk() {
             "    assert pass == held\n",
             "    let other: str? = \"fail\"\n",
             "    assert pass != other\n",
+            "    assert whole(attempt(), \"ok\")\n",
+            "    assert !whole(attempt(), null)\n",
+            "    assert fitted(\"yes\")\n",
+            "    assert !fitted(null)\n",
             "}\n",
         ),
     );

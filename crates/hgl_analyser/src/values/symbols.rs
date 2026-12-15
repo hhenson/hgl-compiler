@@ -841,6 +841,8 @@ impl<'a> Typer<'a> {
         }
         let Some(identity) = identity.filter(|_| !blocked) else {
             let (left_node, right_node) = (left.source().clone(), right.source().clone());
+            // The operands as the symbol was given them, for selection.
+            let given = [left.clone(), right.clone()];
             let (left, right) = self.operands_as_written(left, right);
             // ERR-15: a result "compared with `null`, where T is not
             // nullable, ... expects the `T?`", and where T is nullable
@@ -849,18 +851,22 @@ impl<'a> Typer<'a> {
             let left = self.operand_form(left, &right_type, is_null(&right_node));
             let right = self.operand_form(right, &left_type, is_null(&left_node));
             // OPS-2: judged with the operands as they are read, a
-            // result's payload included (ERR-15).
-            // A pair that is no values of one type is for the candidates
-            // to take, as any call's is (OPS-1, GEN-5).
+            // result's payload included (ERR-15). A pair that is no
+            // values of one type is for the candidates to take, as any
+            // call's is (OPS-1, GEN-5): with its operands as they were
+            // given, so that a result is taken whole where a candidate
+            // takes one (ERR-15) and a written operand is read as the
+            // candidate's parameter (EXPR-8).
             if equality
                 && !faulty
                 && !is_null(&left_node)
                 && !is_null(&right_node)
                 && !self.nullable_pairing(&symbol, (&left_node, &left.ty), (&right_node, &right.ty))
             {
-                let mut given = vec![Given::read(0, left_node, left)];
+                let [left, right] = given;
+                let mut given = vec![left];
                 given.extend(entries);
-                given.push(Given::read(1, right_node, right));
+                given.push(right);
                 let Some(identity) = identity else {
                     self.results.diagnostics.emit(error(
                         Category::Operator,
