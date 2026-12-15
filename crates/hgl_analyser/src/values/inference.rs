@@ -1707,6 +1707,11 @@ impl<'a> Typer<'a> {
             .collect::<Vec<_>>();
         settle_tuple_inputs(&tuple_inputs, generics, &mut found);
         let captures = tuple_pack_bindings(generics, &mut found, &self.env.signature.generics);
+        let captures_width: Vec<(Location, usize)> = captures
+            .iter()
+            .filter(|pack| pack.forwarded_from.is_none())
+            .map(|pack| (generics[pack.parameter].at, pack.types.len()))
+            .collect();
         let shared = SharedPack {
             generics,
             patterns,
@@ -1718,6 +1723,7 @@ impl<'a> Typer<'a> {
             assigned: &assigned,
             values: &values,
             reflections: &type_packs,
+            widths: captures_width,
         };
         let shared_packs: Vec<_> = captures
             .into_iter()

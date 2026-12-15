@@ -567,3 +567,132 @@ fn bounds_that_admit_no_length_are_described_as_such() {
     );
     assert!(!checked.findings[0].message.contains("2 to 1"));
 }
+
+#[test]
+fn another_packs_settled_width_is_left_out_of_the_first_whole_tuple() {
+    // GEN-2, GEN-10: `b` writes `Ps` beside `Qs`, which took two types, in
+    // either order, and the rest is the pack.
+    let source = |pattern: &str, last: &str, count: &str| {
+        format!(
+            "module m\nconst fn lists(scale: list<i64>, count: {count}) -> f64 => 1.0\nconst fn sample<R, ...Ps, ...Qs>(a: tuple<...Ps>, q: tuple<...Qs>, b: tuple<{pattern}>, f: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn probe() -> bool => sample(([], 2), (true, false), {last}, lists)\n"
+        )
+    };
+    for (pattern, last) in [
+        ("...Ps, ...Qs", "([1], 2, true, false)"),
+        ("...Qs, ...Ps", "(true, false, [1], 2)"),
+    ] {
+        accepts(&source(pattern, last, "i64"));
+        expect(
+            &source(pattern, last, "f64"),
+            &[("type/type.mismatch", "lists")],
+        );
+    }
+}
+
+#[test]
+fn every_function_forwarding_a_pack_settles_the_types_the_tuple_is_fitted_to() {
+    // FN-17, GEN-17, EXPR-5: `h` settles a `str` at the start, whichever of
+    // the two functions comes first.
+    let source = |arguments: &str| {
+        format!(
+            "module m\nconst fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, g: const fn(...{{Ps}}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap<...Us{{1}}, ...Vs{{0}}>(g: const fn(...{{Us}}) -> f64, h: const fn(str, ...{{Vs}}) -> f64) -> bool => sample({arguments})\n"
+        )
+    };
+    expect(&source("g, h, (2,)"), &[("type/type.mismatch", "2")]);
+    expect(&source("h, g, (2,)"), &[("type/type.mismatch", "2")]);
+    accepts(&source("g, h, (\"ok\",)"));
+    accepts(&source("h, g, (\"ok\",)"));
+}
+
+#[test]
+fn a_function_forwarding_an_empty_pack_binds_the_pack_with_its_names() {
+    // GEN-2, GEN-17, EXPR-5: `Us{0}` leaves `(scale: f64, count: i64)`.
+    let source = |parameters: &str, arguments: &str| {
+        format!(
+            "{SCALED}const fn sample<R, ...Ps>({parameters}) -> bool requires any key in arg_keys(Ps) {{ key == \"scale\" }} => true\nconst fn wrap<...Us{{0}}>(g: const fn(scale: f64, count: i64, ...{{Us}}) -> f64) -> bool => sample({arguments})\n"
+        )
+    };
+    let middle = "f: const fn(...{Ps}) -> R, given: tuple<Ps>, h: const fn(...{Ps}) -> R";
+    // The tuple fits `g`, and `scaled` agrees with it.
+    accepts(&source(middle, "g, (2, 3), scaled"));
+    accepts(&source(middle, "g, (2.0, 3), scaled"));
+    accepts(&source(middle, "f: g, h: scaled, given: (2, 3)"));
+    accepts(&source(middle, "h: scaled, given: (2, 3), f: g"));
+    expect(
+        &source(middle, "g, (2, \"a\"), scaled"),
+        &[("type/type.mismatch", "\"a\"")],
+    );
+    // The names are kept without a later function.
+    let last = "f: const fn(...{Ps}) -> R, given: tuple<Ps>";
+    accepts(&source(last, "g, (2, 3)"));
+}
+
+#[test]
+fn a_position_both_sources_settle_is_the_same_type() {
+    // GEN-7, GEN-10, FN-17: `Us{0}` and `Vs{0}` leave one position, `i64` in
+    // the function and `str` after the splice in the tuple.
+    let source = |tuple: &str, order: &str| {
+        let (parameters, arguments) = if order == "function" {
+            ("f: const fn(...{Ps}) -> R, given: tuple<Ps>", "g, xs")
+        } else {
+            ("given: tuple<Ps>, f: const fn(...{Ps}) -> R", "xs, g")
+        };
+        format!(
+            "module m\nconst fn sample<R, ...Ps>({parameters}) -> bool => true\nconst fn wrap<...Us{{0}}, ...Vs{{0}}>(g: const fn(i64, ...{{Us}}) -> f64, xs: tuple<...Vs, {tuple}>) -> bool => sample({arguments})\n"
+        )
+    };
+    for order in ["function", "tuple"] {
+        let at = if order == "function" { "xs" } else { "g" };
+        expect(&source("str", order), &[("type/type.mismatch", at)]);
+        accepts(&source("i64", order));
+    }
+}
+
+#[test]
+fn an_ordinary_parameter_in_a_tuple_is_fitted_to_the_function_before_it() {
+    // GEN-7, FN-17: `T` is unconstrained, and `g` takes an `f64` first.
+    let source = |first: &str, order: &str| {
+        let (parameters, arguments) = if order == "function" {
+            ("f: const fn(...{Ps}) -> R, given: tuple<Ps>", "g, xs")
+        } else {
+            ("given: tuple<Ps>, f: const fn(...{Ps}) -> R", "xs, g")
+        };
+        format!(
+            "module m\nconst fn sample<R, ...Ps>({parameters}) -> bool => true\nconst fn wrap<T, ...Us{{0}}>(xs: tuple<{first}, i64>, g: const fn(f64, i64, ...{{Us}}) -> f64) -> bool => sample({arguments})\n"
+        )
+    };
+    for order in ["function", "tuple"] {
+        let at = if order == "function" { "xs" } else { "g" };
+        expect(&source("T", order), &[("type/type.mismatch", at)]);
+        accepts(&source("f64", order));
+    }
+}
+
+#[test]
+fn a_written_pack_and_a_result_place_survive_the_first_mismatch() {
+    // GEN-2, GEN-8: the callback is the one reported, once.
+    let written = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap(x: i64) -> bool => sample<f64, i64, i64>(scaled, (x, 3))\n";
+    expect(written, &[("type/type.mismatch", "scaled")]);
+    let place = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<Ps>) -> tuple<Ps> => given\nconst fn wrap(x: i64) -> tuple<i64, i64> => sample(scaled, (x, 3))\n";
+    expect(place, &[("type/type.mismatch", "scaled")]);
+    // A function forwarding a pack leaves the written one alone.
+    let forwarded = written.replace(
+        "const fn wrap(x: i64) -> bool => sample<f64, i64, i64>(scaled, (x, 3))",
+        "const fn wrap<...Us>(g: const fn(...{Us}) -> f64, x: i64) -> bool => sample<f64, i64, i64>(g, (x, 3))",
+    );
+    accepts(&forwarded);
+}
+
+#[test]
+fn a_mismatch_with_a_forwarded_pack_names_what_follows_it() {
+    // GEN-10: the tuple ends in a `str` after a pack of one, and `scaled`
+    // ends in an `i64`; the message says so.
+    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn wrap<...Vs{1}>(xs: tuple<...Vs, str>) -> bool => sample(xs, scaled)\n";
+    let checked = check(&[("m.hgl", source)]);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert!(
+        checked.findings[0].message.contains("ending in `str`"),
+        "{}",
+        checked.report
+    );
+}

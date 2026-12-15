@@ -31,6 +31,8 @@ pub(super) struct SharedPack<'a> {
     pub(super) values: &'a [Option<Expr>],
     /// What each function argument reflected, in declared order.
     pub(super) reflections: &'a [TypePackArgument],
+    /// The width each other pack of the call settled on.
+    pub(super) widths: Vec<(Location, usize)>,
 }
 
 /// A function argument whose type reflects the pack.
@@ -41,15 +43,30 @@ struct Callback<'a> {
     at: Location,
     /// What it reflected, when it read as a function.
     reflected: Option<&'a TypePackArgument>,
-    /// The members its own pack admits, when it forwards one.
-    admits: Option<(u64, Option<u64>)>,
+    /// The lengths the pack can have for it, its forwarded pack included.
+    range: (u64, Option<u64>),
+    /// It forwards a pack that is empty, so what it reflected is all there is.
+    zero_tail: bool,
 }
 
 impl Callback<'_> {
     /// The types it reflected, when the call settles all of them.
     fn exact(&self) -> Option<&TypePackArgument> {
         self.reflected.filter(|reflected| {
-            reflected.forwarded_from.is_none() && reflected.types.iter().all(whole)
+            (reflected.forwarded_from.is_none() || self.zero_tail)
+                && reflected.types.iter().all(whole)
+        })
+    }
+
+    /// What it binds the pack to, names included, when it settles all of it.
+    fn bound(&self) -> Option<TypePackArgument> {
+        self.exact().map(|reflected| {
+            let mut bound = reflected.clone();
+            if self.zero_tail {
+                bound.forwarded_from = None;
+                bound.tuple_sources.clear();
+            }
+            bound
         })
     }
 }
@@ -79,18 +96,31 @@ impl Shape {
 
     /// Whether the two can be one pack: some length is admitted by both,
     /// and the types both settle at a position, counted from the start or
-    /// from the end, are the same (GEN-7, GEN-10, GEN-17). A type not yet
+    /// from the end, are the same (GEN-7, GEN-10, GEN-17). Where the only
+    /// length they share is one, a position counted from the start in one
+    /// and from the end in the other is the same position. A type not yet
     /// whole is left to its place.
     fn meets(&self, other: &Shape) -> bool {
         let same = |left: &Type, right: &Type| !whole(left) || !whole(right) || left == right;
-        let from_end = self
-            .suffix
+        if !self.lengths_meet(other) {
+            return false;
+        }
+        let low = self.range.0.max(other.range.0);
+        let high = self.range.1.into_iter().chain(other.range.1).min();
+        if high == Some(low) {
+            let length = low as usize;
+            return (0..length).all(|position| {
+                match (self.known(position, length), other.known(position, length)) {
+                    (Some(left), Some(right)) => same(left, right),
+                    _ => true,
+                }
+            });
+        }
+        self.suffix
             .iter()
             .rev()
             .zip(other.suffix.iter().rev())
-            .all(|(left, right)| same(left, right));
-        self.lengths_meet(other)
-            && from_end
+            .all(|(left, right)| same(left, right))
             && self
                 .prefix
                 .iter()
@@ -98,16 +128,28 @@ impl Shape {
                 .all(|(left, right)| same(left, right))
     }
 
+    /// The type this source settles at `position` of a pack of `length`.
+    fn known(&self, position: usize, length: usize) -> Option<&Type> {
+        self.prefix.get(position).or_else(|| {
+            let from_end = length.checked_sub(position + 1)?;
+            self.suffix
+                .len()
+                .checked_sub(from_end + 1)
+                .and_then(|index| self.suffix.get(index))
+        })
+    }
+
     /// How the source reads in a message.
     fn describe(&self) -> String {
-        let types = self
-            .prefix
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let list = |types: &[Type]| {
+            types
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         if !self.open {
-            return format!("`{types}`");
+            return format!("`{}`", list(&self.prefix));
         }
         let (low, high) = self.range;
         let lengths = match high {
@@ -118,7 +160,15 @@ impl Shape {
             Some(high) => format!("{low} to {high}"),
             None => format!("at least {low}"),
         };
-        format!("a forwarded pack of {lengths} types, led by `{types}`")
+        let ending = if self.suffix.is_empty() {
+            String::new()
+        } else {
+            format!(" and ending in `{}`", list(&self.suffix))
+        };
+        format!(
+            "a forwarded pack of {lengths} types, led by `{}`{ending}",
+            list(&self.prefix)
+        )
     }
 }
 
@@ -150,19 +200,19 @@ impl Typer<'_> {
         let callbacks = self.callbacks_of(shared, at, pack.parameter);
         // ERR-9: a function argument that did not read as one reflects
         // nothing, and its own error stands alone.
-        let Some(first) = callbacks
+        if !callbacks
             .iter()
-            .find(|callback| callback.reflected.is_some())
-        else {
+            .any(|callback| callback.reflected.is_some())
+        {
             return (pack, false);
-        };
+        }
         let evidence: Vec<_> = shared
             .tuples
             .iter()
             .filter(|(_, pattern, _)| mentions(pattern, &[at]))
             .collect();
         let tuple = evidence.iter().map(|(slot, ..)| *slot).min();
-        let (pack, tuple) = self.first_whole_tuple(&evidence, pack, at, tuple);
+        let (pack, tuple) = self.first_whole_tuple(shared, &evidence, pack, at, tuple);
         let sources = self.sources_of(shared, &callbacks, &pack, tuple);
         self.hold_sources(&sources, &name);
         let lead = callbacks.iter().find(|callback| callback.exact().is_some());
@@ -171,48 +221,68 @@ impl Typer<'_> {
             (Some(tuple), Some(lead)) => tuple < lead.slot,
             _ => true,
         };
-        // A function forwarding a pack settles its own leading types, and a
-        // tuple after it is fitted to them (EXPR-5).
-        let leading = lead.is_none() && tuple.is_none_or(|tuple| first.slot < tuple);
-        if complete && tuple_first && !leading {
+        // Functions forwarding a pack settle their own leading types, and a
+        // tuple after them is fitted to those types (EXPR-5). A pack the
+        // call wrote, or a result place gave, has no tuple to fit.
+        let leading: Vec<&TypePackArgument> = match (lead, tuple) {
+            (None, Some(tuple)) => callbacks
+                .iter()
+                .filter(|callback| callback.slot < tuple)
+                .filter_map(|callback| callback.reflected)
+                .collect(),
+            _ => Vec::new(),
+        };
+        if complete && tuple_first && leading.is_empty() {
             // The tuple binds the pack; a function that matches gives it
             // its names.
             let equal = callbacks
                 .iter()
-                .filter_map(Callback::exact)
-                .find(|exact| exact.types == pack.types);
+                .filter_map(Callback::bound)
+                .find(|bound| bound.types == pack.types);
             let bounded = callbacks
                 .iter()
                 .filter_map(Callback::exact)
                 .any(|exact| exact.types.len() == pack.types.len());
-            return (equal.cloned().unwrap_or(pack), bounded);
+            return (equal.unwrap_or(pack), bounded);
         }
-        if let Some(lead) = lead.and_then(Callback::exact) {
-            // A forwarded tuple is not known to be these types, and a
-            // tuple first stays what it is.
-            if pack.forwarded_from.is_some() && tuple_first {
+        if let Some(lead) = lead.and_then(Callback::bound) {
+            // A forwarded tuple is not known to be these types; the
+            // sources have been held to one another above.
+            if pack.forwarded_from.is_some() {
                 return (pack, false);
             }
             // A function binds the pack, and the tuple is fitted to it,
             // completing what the tuple left open.
-            return (lead.clone(), true);
+            return (lead, true);
         }
-        let pack = match first.reflected {
-            Some(reflected) if leading => Self::fit_leading(pack, &reflected.types),
-            _ => pack,
-        };
-        (pack, false)
+        (self.fit_leading(pack, &leading), false)
     }
 
-    /// The types a function settles before its own forwarded pack take the
-    /// place of the tuple's at those positions.
-    fn fit_leading(mut pack: TypePackArgument, leading: &[Type]) -> TypePackArgument {
-        for (position, settled) in leading.iter().enumerate() {
-            match pack.types.get_mut(position) {
-                Some(slot) if whole(settled) && !matches!(slot, Type::Parameter { .. }) => {
+    /// Whether `ty` stands for several types: a pack, not an ordinary parameter.
+    fn is_pack_marker(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Parameter { at, .. }
+            if self.env.signature.generics.iter().any(|generic| generic.at == *at
+                && matches!(generic.kind, GenericKind::Pack { .. })))
+    }
+
+    /// The types functions settle before their own forwarded packs take the
+    /// place of the tuple's at those positions, the first function to settle
+    /// a position deciding it.
+    fn fit_leading(
+        &self,
+        mut pack: TypePackArgument,
+        leading: &[&TypePackArgument],
+    ) -> TypePackArgument {
+        let mut claimed = vec![false; pack.types.len()];
+        for reflected in leading {
+            for (position, settled) in reflected.types.iter().enumerate() {
+                let Some(slot) = pack.types.get_mut(position) else {
+                    break;
+                };
+                if !claimed[position] && whole(settled) && !self.is_pack_marker(slot) {
                     *slot = settled.clone();
+                    claimed[position] = true;
                 }
-                _ => {}
             }
         }
         pack
@@ -223,6 +293,7 @@ impl Typer<'_> {
     /// parameter of the tuple it came from.
     fn first_whole_tuple(
         &self,
+        shared: &SharedPack<'_>,
         evidence: &[&(usize, &Type, &Type)],
         pack: TypePackArgument,
         at: Location,
@@ -234,7 +305,7 @@ impl Typer<'_> {
         evidence
             .iter()
             .find_map(|(slot, pattern, actual)| {
-                let types = pack_of(pattern, actual, at)?;
+                let types = pack_of(shared, pattern, actual, at)?;
                 Some((
                     TypePackArgument::positional(pack.parameter, types),
                     Some(*slot),
@@ -253,11 +324,7 @@ impl Typer<'_> {
     ) -> Vec<Source> {
         let enclosing = &self.env.signature.generics;
         // Only a pack stands for several types; an ordinary parameter is one.
-        let markers = |ty: &Type| {
-            matches!(ty, Type::Parameter { at, .. }
-            if enclosing.iter().any(|generic| generic.at == *at
-                && matches!(generic.kind, GenericKind::Pack { .. })))
-        };
+        let markers = |ty: &Type| self.is_pack_marker(ty);
         let settled = pack
             .types
             .iter()
@@ -290,36 +357,20 @@ impl Typer<'_> {
             let Some(reflected) = callback.reflected else {
                 continue;
             };
-            let range = match reflected.forwarded_from {
-                None => (
-                    reflected.types.len() as u64,
-                    Some(reflected.types.len() as u64),
-                ),
-                Some(forwarded) => {
-                    let (low, high) = self.pack_range(&reflected.types, Some(forwarded));
-                    let (own_low, own_high) = callback.admits.unwrap_or((0, None));
-                    let fixed = reflected.types.len() as u64;
-                    (
-                        low.max(own_low.saturating_add(fixed)),
-                        high.into_iter()
-                            .chain(own_high.map(|high| high.saturating_add(fixed)))
-                            .min(),
-                    )
-                }
-            };
+            let open = reflected.forwarded_from.is_some() && !callback.zero_tail;
             sources.push(Source {
                 order: Some(callback.slot),
                 at: Some(callback.at),
                 tuple: false,
                 shape: Shape {
                     prefix: reflected.types.clone(),
-                    suffix: if reflected.forwarded_from.is_some() {
+                    suffix: if open {
                         Vec::new()
                     } else {
                         reflected.types.clone()
                     },
-                    range,
-                    open: reflected.forwarded_from.is_some(),
+                    range: callback.range,
+                    open,
                 },
             });
         }
@@ -337,7 +388,10 @@ impl Typer<'_> {
             let Some(at) = later.at else {
                 continue;
             };
+            // A tuple whose types are written out is fitted to the function
+            // that binds the pack before it, which reports there.
             let led = later.tuple
+                && !later.shape.open
                 && sources[..index]
                     .iter()
                     .any(|earlier| !earlier.tuple && earlier.shape.exact());
@@ -348,14 +402,21 @@ impl Typer<'_> {
                     && !earlier.shape.open
                     && !earlier.shape.exact()
                     && later.shape.exact();
+                // A tuple after the function that binds the pack is fitted
+                // to it, so a function after both is held to that function.
+                let fitted = earlier.tuple
+                    && !earlier.shape.open
+                    && sources[..index].iter().any(|binder| {
+                        !binder.tuple && binder.shape.exact() && binder.order < earlier.order
+                    });
                 // A source already reported is not the cause of another's.
                 let blamed = earlier
                     .at
                     .is_some_and(|earlier| reported.contains(&earlier));
-                if led || completes || blamed || reported.contains(&at) {
+                if led || completes || fitted || blamed || reported.contains(&at) {
                     continue;
                 }
-                let meets = if later.tuple && !earlier.tuple {
+                let meets = if later.tuple && !earlier.tuple && !later.shape.open {
                     earlier.shape.lengths_meet(&later.shape)
                 } else {
                     earlier.shape.meets(&later.shape)
@@ -441,11 +502,30 @@ impl Typer<'_> {
                         }
                         _ => None,
                     });
+                let own = admits.unwrap_or((0, None));
+                let (range, zero_tail) = match reflected.forwarded_from {
+                    None => {
+                        let count = reflected.types.len() as u64;
+                        ((count, Some(count)), false)
+                    }
+                    Some(forwarded) => {
+                        let (low, high) = self.pack_range(&reflected.types, Some(forwarded));
+                        let fixed = reflected.types.len() as u64;
+                        let range = (
+                            low.max(own.0.saturating_add(fixed)),
+                            high.into_iter()
+                                .chain(own.1.map(|high| high.saturating_add(fixed)))
+                                .min(),
+                        );
+                        (range, range == (fixed, Some(fixed)))
+                    }
+                };
                 Callback {
                     slot,
                     at: shared.assigned[position].value.at(),
                     reflected: read.then_some(reflected),
-                    admits,
+                    range,
+                    zero_tail: read && zero_tail,
                 }
             })
             .collect()
@@ -453,24 +533,55 @@ impl Typer<'_> {
 }
 
 /// The types `pattern` leaves for the pack `at` in the tuple `actual`, when
-/// the pattern writes the pack once beside types that do not name it, and
-/// the types the pack takes are whole (GEN-10).
-fn pack_of(pattern: &Type, actual: &Type, at: Location) -> Option<Vec<Type>> {
+/// the pattern writes the pack once, beside types that do not name it and
+/// packs whose width the call settled, and the types it takes are whole
+/// (GEN-10).
+fn pack_of(
+    shared: &SharedPack<'_>,
+    pattern: &Type,
+    actual: &Type,
+    at: Location,
+) -> Option<Vec<Type>> {
     let (Type::Tuple(elements), Type::Tuple(types)) = (pattern, actual) else {
         return None;
     };
-    let bare = elements
-        .iter()
-        .position(|element| matches!(element, Type::Parameter { at: named, .. } if *named == at))?;
-    if elements
-        .iter()
-        .enumerate()
-        .any(|(index, element)| index != bare && mentions(element, &[at]))
-        || types.len() < elements.len() - 1
-    {
+    let width = |element: &Type| -> Option<usize> {
+        match element {
+            Type::Parameter { at: named, .. } => {
+                let pack = shared.generics.iter().any(|generic| {
+                    generic.at == *named && matches!(generic.kind, GenericKind::Pack { .. })
+                });
+                if pack {
+                    shared
+                        .widths
+                        .iter()
+                        .find(|(pack, _)| pack == named)
+                        .map(|(_, width)| *width)
+                } else {
+                    Some(1)
+                }
+            }
+            other => (!mentions(other, &[at])).then_some(1),
+        }
+    };
+    let mut before = 0;
+    let mut after = 0;
+    let mut found = false;
+    for element in elements {
+        if matches!(element, Type::Parameter { at: named, .. } if *named == at) {
+            if found {
+                return None;
+            }
+            found = true;
+        } else if found {
+            after += width(element)?;
+        } else {
+            before += width(element)?;
+        }
+    }
+    if !found || types.len() < before + after {
         return None;
     }
-    let count = types.len() - (elements.len() - 1);
-    let taken = types[bare..bare + count].to_vec();
+    let taken = types[before..types.len() - after].to_vec();
     taken.iter().all(whole).then_some(taken)
 }
