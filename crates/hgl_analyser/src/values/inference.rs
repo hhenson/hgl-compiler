@@ -1706,27 +1706,39 @@ impl<'a> Typer<'a> {
                 .filter(|(_, (pattern, _))| mentions(pattern, &[at]))
                 .map(|(slot, _)| *slot)
                 .min();
-            if callback.is_some_and(|callback| tuple.is_none_or(|tuple| callback < tuple))
-                && type_packs.iter().any(|bound| {
-                    bound.parameter == pack.parameter
-                        && bound.forwarded_from.is_none()
-                        && bound.types.iter().all(whole)
-                })
-            {
-                continue;
+            // ERR-9: a callback that did not read as a function has no
+            // reflection to bind or compare; its own error stands alone.
+            let reflected = callback.and_then(|callback| {
+                let position = assigned
+                    .iter()
+                    .position(|entry| entry.slot == Some(callback))?;
+                let read = values[position].as_ref()?;
+                matches!(read.ty, Type::Function(_)).then(|| {
+                    type_packs.iter().find(|bound| {
+                        bound.parameter == pack.parameter
+                            && bound.forwarded_from.is_none()
+                            && bound.types.iter().all(whole)
+                    })
+                })?
+            });
+            if let Some(bound) = reflected {
+                // A function first keeps its reflected pack.
+                if callback.is_some_and(|callback| tuple.is_none_or(|tuple| callback < tuple)) {
+                    continue;
+                }
+                // A tuple first whose types the function matches: the tuple
+                // checked out, and the function's names are kept (GEN-17).
+                if pack.forwarded_from.is_none() && pack.types == bound.types {
+                    continue;
+                }
             }
             // The tuple bound the pack first: the function given is held
             // to the types the tuple wrote, and is not read again to fit
             // them, so `2` stays an `i64` (GEN-2, FN-17).
-            if let Some(callback) = callback
+            if let Some(bound) = reflected
+                && let Some(callback) = callback
                 && pack.forwarded_from.is_none()
                 && pack.types.iter().all(whole)
-                && let Some(bound) = type_packs.iter().find(|bound| {
-                    bound.parameter == pack.parameter
-                        && bound.forwarded_from.is_none()
-                        && bound.types.iter().all(whole)
-                })
-                && bound.types != pack.types
                 && let Some(entry) = assigned.iter().find(|entry| entry.slot == Some(callback))
             {
                 let types = |types: &[Type]| {

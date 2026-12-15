@@ -1568,3 +1568,30 @@ fn a_forwarded_tuple_cannot_replace_the_pack_a_function_type_bound() {
         ("type/type.mismatch".to_string(), "xs".to_string())
     );
 }
+
+#[test]
+fn a_matching_tuple_first_keeps_the_names_the_function_gave_the_pack() {
+    // GEN-17 and GEN-10: the tuple's types are checked, and the pack keeps
+    // the keys of the function given, not the positions of the tuple.
+    let program = |key: &str, arguments: &str| {
+        format!(
+            "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{{Ps}}) -> R) -> bool requires any key in arg_keys(Ps) {{ key == \"{key}\" }} => true\nconst fn probe() -> bool => sample({arguments})\n"
+        )
+    };
+    accepts(&program("scale", "(2.0, 3), scaled"));
+    rejects(
+        &program("other", "(2.0, 3), scaled"),
+        "constraint/requires.unmet",
+    );
+}
+
+#[test]
+fn a_function_argument_that_is_no_function_gives_the_tuple_first_no_second_report() {
+    // ERR-9: the callback read fails and reports `function.argument`;
+    // it reflects no empty pack for the tuple to disagree with.
+    let source = "module m\nconst fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe() -> bool => sample((2.0, 3), true)\n";
+    assert_eq!(
+        sole_finding(source),
+        ("type/function.argument".to_string(), "true".to_string())
+    );
+}
