@@ -54,21 +54,25 @@ git clone --recurse-submodules https://github.com/hhenson/hgl-compiler
 cd hgl-compiler
 cargo test --workspace
 HGL_HGRAPH_DEPS=DEPS scripts/provision-hgraph-sdk.sh "$(cat HGRAPH_TAG)" SDK
-export HGL_HGRAPH_SDK=SDK HGL_HGRAPH_DEPS=DEPS
+export HGL_HGRAPH_SDK=SDK HGL_HGRAPH_DEPS=DEPS PATH="DEPS/bin:$PATH"
 cargo run --bin hgl -- tokens examples/pricing/pricing.hgl
 cargo run --bin hgl -- tree examples/pricing/pricing.hgl
 cargo run --bin hgl -- check examples/pricing --modules
 cargo run --bin hgl -- check --json examples/pricing
 cargo run --bin hgl -- test examples/generic-stats --rejections-only
 cargo run --bin hgl -- test examples/pricing --target hgraph
-cargo run --bin hgl -- test examples/pricing --target hgraph --integration
+cargo run --bin hgl -- test examples/backtest-and-live --target hgraph --integration
 cargo run --bin hgl -- run examples/pricing --application examples.pricing.backtest
 cargo run --bin hgl -- run examples/pricing --arg skew_bps=50.0 --config length=10s
 cargo doc --workspace --no-deps --open
 ```
 
-`DEPS` and `SDK` are directories of your choice. The commands after the SDK's
-need it; the [pricing example](examples/pricing/README.md) shows their output.
+`DEPS` and `SDK` are absolute directories of your choice. Where `DEPS` does
+not exist, provisioning makes it with micromamba, and its `bin` holds the
+CMake and Ninja the native commands use, so it goes on `PATH`. The commands
+after the SDK's need it; the [pricing](examples/pricing/README.md) and
+[backtest and live](examples/backtest-and-live/README.md) examples show their
+output. `--integration` adds a test that runs on the host clock.
 
 ### Test tiers
 
@@ -134,8 +138,9 @@ provides both prefixes. A debug build (`hgl run --debug-build DIR`) links
 hgraph's libraries built for debugging where `HGL_HGRAPH_DEBUG` names
 them or the optional `hgl-debug` package is installed beside `hgl`, and
 the optimised ones otherwise. `hgl build`, `hgl test` and `hgl run`
-check `tag=` in the resolved SDK's `hgl-sdk.txt` against the hgraph tag
-this `hgl` writes for and stop if it is missing or differs; set
+check `tag=` and `commit=` in the resolved SDK's `hgl-sdk.txt` against the
+hgraph tag this `hgl` writes for and the commit it is locked to, and stop if
+either is missing or differs; set
 `HGL_HGRAPH_ALLOW_TAG_MISMATCH=1` to continue with a warning. The target
 builds with GCC 15 or later on Linux or Apple clang 21 or later on macOS,
 and uses CMake and Ninja. See
@@ -145,10 +150,11 @@ before anything is read, with `error: invalid value 'unknown' for
 '--target <TARGET>'` and the values it takes, and status 2.
 
 This source tree writes for hgraph 0.9.36 (`HGRAPH_TAG`), locked to public
-commit `d920dd2b313c6c44e782cc6f1a13cc845b8560c0` (`HGRAPH_COMMIT`), which a
-release's SDK stamps and bundled source must match. `scripts/provision-hgraph-sdk.sh`
-builds its C++ SDK without Arrow, and records the tag and commit in the SDK's
-`hgl-sdk.txt`; `DEPS` holds fmt, spdlog, simdjson, CMake and Ninja and is
+commit `d920dd2b313c6c44e782cc6f1a13cc845b8560c0` (`HGRAPH_COMMIT`), whose
+files' tree is `HGRAPH_SOURCE_TREE`. `scripts/provision-hgraph-sdk.sh` builds
+its C++ SDK without Arrow from that commit, and records the tag and commit in
+the SDK's `hgl-sdk.txt`; `hgl`, the runtime library's build and a release
+take only an SDK so stamped; `DEPS` holds fmt, spdlog, simdjson, CMake and Ninja and is
 made with micromamba where it does not exist. hgraph's scheduler excludes the
 current delivery from pending wakes and withdraws a cancelled wake.
 
