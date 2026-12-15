@@ -1691,7 +1691,7 @@ impl<'a> Typer<'a> {
             .map(|(pattern, actual)| (pattern, actual))
             .collect::<Vec<_>>();
         settle_tuple_inputs(&tuple_inputs, generics, &mut found);
-        for pack in tuple_pack_bindings(generics, &mut found, &self.env.signature.generics) {
+        for mut pack in tuple_pack_bindings(generics, &mut found, &self.env.signature.generics) {
             // GEN-2, GEN-17 and GEN-10: the first parameter in declared
             // order to bind a pack binds it whole. A function given
             // before the tuple keeps the pack it reflected, forwarded or
@@ -1728,8 +1728,10 @@ impl<'a> Typer<'a> {
                 }
                 // A tuple first whose types the function matches: the tuple
                 // checked out, and the function's names are kept (GEN-17).
+                // The count of the value pack that follows is still held to
+                // it below (FN-8).
                 if pack.forwarded_from.is_none() && pack.types == bound.types {
-                    continue;
+                    pack = bound.clone();
                 }
             }
             // The tuple bound the pack first: the function given is held
@@ -1739,6 +1741,7 @@ impl<'a> Typer<'a> {
                 && let Some(callback) = callback
                 && pack.forwarded_from.is_none()
                 && pack.types.iter().all(whole)
+                && bound.types != pack.types
                 && let Some(entry) = assigned.iter().find(|entry| entry.slot == Some(callback))
             {
                 let types = |types: &[Type]| {

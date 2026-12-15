@@ -1595,3 +1595,16 @@ fn a_function_argument_that_is_no_function_gives_the_tuple_first_no_second_repor
         ("type/function.argument".to_string(), "true".to_string())
     );
 }
+
+#[test]
+fn a_matching_tuple_first_still_counts_the_value_pack_it_shares() {
+    // FN-8, GEN-10 and GEN-2: the tuple binds two types and `scaled`
+    // matches both, so the value pack that follows takes exactly two.
+    let program = |values: &str| {
+        format!(
+            "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{{Ps}}) -> R, values: ...Ps) -> bool => true\nconst fn probe() -> bool => sample((2.0, 3), scaled{values})\n"
+        )
+    };
+    accepts(&program(", 2.0, 3"));
+    rejects(&program(", 2.0"), "type/pack.cardinality");
+}
