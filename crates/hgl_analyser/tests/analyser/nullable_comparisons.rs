@@ -990,3 +990,40 @@ fn a_rejected_sibling_callback_leaves_the_fitting_one_checked() {
         checked.report
     );
 }
+
+/// GEN-10, GEN-17, OPS-2: a callback its reflected pack's count rejects
+/// reports `pack.cardinality` alone, wherever that is placed: too few
+/// inputs, at the call's closing parenthesis, for a bound on the
+/// callback's pack or on `Ps` itself; too many, at the callback. A
+/// sibling that fits still reports its crossed `Grade` once (#1773, Sol).
+#[test]
+fn a_callback_its_pack_count_rejects_reports_that_alone() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const fn sibling<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}{3}) -> bool, g: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn few<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}{3}) -> bool) -> bool => true\n",
+            "const fn bound<...Ps{3}>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn many<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}{1}) -> bool) -> bool => true\n",
+            "const fn a(x: tuple<Grade, i64>) -> bool => sibling((x, x), same<tuple<Grade, i64>>, same<tuple<Grade, i64>>)\n",
+            "const fn b(x: tuple<Grade, i64>) -> bool => few((x, x), same<tuple<Grade, i64>>)\n",
+            "const fn c(x: tuple<Grade, i64>) -> bool => bound((x, x), same<tuple<Grade, i64>>)\n",
+            "const fn d(x: tuple<Grade, i64>) -> bool => many((x, x), same<tuple<Grade, i64>>)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:12:86 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:12:109 type/pack.cardinality GEN-10",
+            "m.hgl:13:80 type/pack.cardinality GEN-10",
+            "m.hgl:14:82 type/pack.cardinality GEN-10",
+            "m.hgl:15:58 type/pack.cardinality GEN-10",
+        ],
+        "{}",
+        checked.report
+    );
+}

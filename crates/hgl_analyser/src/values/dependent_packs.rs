@@ -581,10 +581,13 @@ impl Typer<'_> {
                     )
                 },
             );
+            // Whether the callback's part check waits for the shared
+            // packs: not where its reading was taken back, nor where its
+            // reflected pack's count rejects it below, wherever that is
+            // reported (GEN-10).
+            let mut defer = mark.is_none();
             if let Some(mark) = mark {
                 self.take_back(mark, false);
-            } else {
-                deferred.push(position);
             }
             let mut reflected = reflect(&template, &callback);
             if let Some((slot, _)) = for_this {
@@ -644,14 +647,19 @@ impl Typer<'_> {
                 // callback can appear as an empty reflected pack. GEN-10's
                 // cardinality check waits for the resolved reflection.
                 if reflected.forwarded_from.is_none() && !unknown {
+                    let counted = self.results.diagnostics.len();
                     self.check_pack_count(
                         list,
                         &reflects.name,
                         bounds,
                         &vec![callback.at; reflected.types.len()],
                     );
+                    defer &= self.results.diagnostics.len() == counted;
                 }
                 packs.push(reflected);
+            }
+            if defer {
+                deferred.push(position);
             }
             values[position] = Some(callback);
         }
