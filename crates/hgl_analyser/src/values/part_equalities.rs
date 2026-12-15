@@ -224,7 +224,11 @@ pub(crate) fn part_equality(
 
 /// True where the candidate is core's, and so is each that answers its
 /// requirements.
-fn of_core(program: &Program, module: usize, requirements: &[Answer]) -> bool {
+pub(in crate::values) fn of_core(
+    program: &Program,
+    module: usize,
+    requirements: &[Answer],
+) -> bool {
     Some(module) == program.core()
         && requirements.iter().all(|answer| match answer {
             Answer::Candidate {
