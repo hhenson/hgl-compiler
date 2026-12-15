@@ -1362,9 +1362,23 @@ impl<'a> Typer<'a> {
                                     .contextual_type_reports_of(key.owner, key.used)
                                     .is_some()
                         }));
+            // GEN-2: a tuple that left a type of its pack open is not the
+            // last word on it, and a later tuple that settles it is read.
+            let open_packs: Vec<Location> = generics
+                .iter()
+                .zip(&found)
+                .filter(|(generic, found)| {
+                    matches!(generic.kind, GenericKind::Pack { .. })
+                        && matches!(found, Some(Argument::Type(Type::Tuple(types)))
+                            if !types.iter().all(whole))
+                })
+                .map(|(generic, _)| generic.at)
+                .collect();
             if takes_its_type(node)
                 || waits_for_schema
-                || !(mentions(pattern, &unfound) || widenable.is_some())
+                || !(mentions(pattern, &unfound)
+                    || mentions(pattern, &open_packs)
+                    || widenable.is_some())
             {
                 continue;
             }
@@ -1698,8 +1712,8 @@ impl<'a> Typer<'a> {
             patterns,
             tuples: tuple_slots
                 .iter()
-                .copied()
-                .zip(tuple_evidence.iter().map(|(pattern, _)| pattern))
+                .zip(&tuple_evidence)
+                .map(|(slot, (pattern, actual))| (*slot, pattern, actual))
                 .collect(),
             assigned: &assigned,
             values: &values,

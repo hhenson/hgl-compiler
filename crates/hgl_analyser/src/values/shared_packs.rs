@@ -23,8 +23,8 @@ pub(super) struct SharedPack<'a> {
     pub(super) generics: &'a [GenericParameter],
     /// The type each parameter is written as.
     pub(super) patterns: &'a [&'a Type],
-    /// The parameter and written type of each tuple equation.
-    pub(super) tuples: Vec<(usize, &'a Type)>,
+    /// The parameter, written type and given type of each tuple equation.
+    pub(super) tuples: Vec<(usize, &'a Type, &'a Type)>,
     /// The arguments, each with its parameter.
     pub(super) assigned: &'a [Assigned],
     /// The reading each argument has so far.
@@ -41,6 +41,8 @@ struct Callback<'a> {
     at: Location,
     /// What it reflected, when it read as a function.
     reflected: Option<&'a TypePackArgument>,
+    /// The members its own pack admits, when it forwards one.
+    admits: Option<(u64, Option<u64>)>,
 }
 
 impl Callback<'_> {
@@ -52,11 +54,73 @@ impl Callback<'_> {
     }
 }
 
+/// What one source says of the pack: the types it settles from the start,
+/// and the lengths it admits. A forwarded pack ends the settled types.
+struct Shape {
+    prefix: Vec<Type>,
+    range: (u64, Option<u64>),
+    open: bool,
+}
+
+impl Shape {
+    /// Every type and the length are settled.
+    fn exact(&self) -> bool {
+        !self.open && self.prefix.iter().all(whole)
+    }
+
+    /// Whether the two can be one pack: some length is admitted by both,
+    /// and the types both settle at a position are the same (GEN-7,
+    /// GEN-10, GEN-17). A type not yet whole is left to its place.
+    fn meets(&self, other: &Shape) -> bool {
+        let low = self.range.0.max(other.range.0);
+        let high = self.range.1.into_iter().chain(other.range.1).min();
+        high.is_none_or(|high| low <= high)
+            && self
+                .prefix
+                .iter()
+                .zip(&other.prefix)
+                .all(|(left, right)| !whole(left) || !whole(right) || left == right)
+    }
+
+    /// How the source reads in a message.
+    fn describe(&self) -> String {
+        let types = self
+            .prefix
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !self.open {
+            return format!("`{types}`");
+        }
+        let (low, high) = self.range;
+        let lengths = match high {
+            Some(high) if high == low => format!("{low}"),
+            Some(high) => format!("{low} to {high}"),
+            None => format!("at least {low}"),
+        };
+        format!("a forwarded pack of {lengths} types, led by `{types}`")
+    }
+}
+
+/// An argument that says what the pack is, in declared order.
+struct Source {
+    /// Its parameter; a source written before the arguments has none.
+    order: Option<usize>,
+    /// Where it is written; none for a source the call wrote earlier.
+    at: Option<Location>,
+    /// It is the tuple.
+    tuple: bool,
+    shape: Shape,
+}
+
 impl Typer<'_> {
     /// Hold the tuple capture `pack` and every function argument that
-    /// reflects the same pack to the first of them in declared order
-    /// (GEN-2, GEN-17, GEN-10). Gives the pack the call settles, and
-    /// whether the reflection has already held it to its declared bound.
+    /// reflects the same pack to one another (GEN-2, GEN-17, GEN-10). The
+    /// first source in declared order binds the pack and the rest are held
+    /// to it, each reported once at its own argument. Gives the pack the
+    /// call settles, and whether the reflection has already held it to
+    /// its declared bound.
     pub(super) fn settle_shared_pack(
         &mut self,
         shared: &SharedPack<'_>,
@@ -65,12 +129,6 @@ impl Typer<'_> {
         let at = shared.generics[pack.parameter].at;
         let name = shared.generics[pack.parameter].name.clone();
         let callbacks = self.callbacks_of(shared, at, pack.parameter);
-        let tuple = shared
-            .tuples
-            .iter()
-            .filter(|(_, pattern)| mentions(pattern, &[at]))
-            .map(|(slot, _)| *slot)
-            .min();
         // ERR-9: a function argument that did not read as one reflects
         // nothing, and its own error stands alone.
         let Some(first) = callbacks
@@ -79,83 +137,181 @@ impl Typer<'_> {
         else {
             return (pack, false);
         };
+        let evidence: Vec<_> = shared
+            .tuples
+            .iter()
+            .filter(|(_, pattern, _)| mentions(pattern, &[at]))
+            .collect();
+        let tuple = evidence.iter().map(|(slot, ..)| *slot).min();
+        let pack = self.first_whole_tuple(&evidence, pack, at);
         let tuple_first = tuple.is_none_or(|tuple| tuple < first.slot);
+        let sources = self.sources_of(shared, &callbacks, &pack, tuple);
+        self.hold_sources(&sources, &name);
+        let exact = callbacks.iter().find(|callback| callback.exact().is_some());
         let complete = pack.forwarded_from.is_none() && pack.types.iter().all(whole);
-        let forwarded = pack.forwarded_from.is_some();
-        if let Some(lead) = first.exact()
-            && (!tuple_first || !complete && !forwarded)
-        {
-            // The function binds the pack, and what the tuple left open it
-            // completes: the argument that disagrees is the one reported.
-            let lead = lead.clone();
-            for callback in &callbacks {
-                self.hold_callback(callback, &lead.types, &name);
-            }
-            return (lead, true);
-        }
-        if tuple_first && complete {
-            let mut settled = None;
-            let mut reflected_bound = false;
-            for callback in &callbacks {
-                let Some(exact) = callback.exact() else {
-                    continue;
-                };
-                self.hold_callback(callback, &pack.types, &name);
-                reflected_bound |= exact.types.len() == pack.types.len();
-                if exact.types == pack.types && settled.is_none() {
-                    settled = Some(exact.clone());
-                }
-            }
-            self.hold_forwarded_callbacks(shared, &callbacks, tuple, &pack, &name);
-            return (settled.unwrap_or(pack), reflected_bound);
+        if !tuple_first {
+            // A function first binds the pack, and the tuple is fitted to it.
+            return match first.exact() {
+                Some(lead) => (lead.clone(), true),
+                None => (pack, false),
+            };
         }
         if complete {
-            self.hold_forwarded_callbacks(shared, &callbacks, tuple, &pack, &name);
+            let equal = callbacks
+                .iter()
+                .filter_map(Callback::exact)
+                .find(|exact| exact.types == pack.types);
+            let bounded = callbacks
+                .iter()
+                .filter_map(Callback::exact)
+                .any(|exact| exact.types.len() == pack.types.len());
+            return (equal.cloned().unwrap_or(pack), bounded);
         }
-        if forwarded {
-            // A forwarded tuple is not known to be these types, but its
-            // admitted lengths can rule the function out (GEN-7, GEN-10).
-            for callback in &callbacks {
-                let Some(exact) = callback.exact() else {
-                    continue;
-                };
-                let range = self.pack_range(&pack.types, None);
-                if !within(exact.types.len(), range) {
-                    self.length_mismatch(callback.at, range, exact.types.len(), &name, true);
-                }
-            }
+        match exact.and_then(Callback::exact) {
+            // What the tuple left open the function completes.
+            Some(lead) if pack.forwarded_from.is_none() => (lead.clone(), true),
+            _ => (pack, false),
         }
-        (pack, false)
     }
 
-    /// A function argument that forwards its own pack, against a pack the
-    /// call writes out: the lengths its pack admits must include it.
-    fn hold_forwarded_callbacks(
-        &mut self,
+    /// The first tuple the call gives that is whole binds the pack, where
+    /// an earlier one still left types open (GEN-2).
+    fn first_whole_tuple(
+        &self,
+        evidence: &[&(usize, &Type, &Type)],
+        pack: TypePackArgument,
+        at: Location,
+    ) -> TypePackArgument {
+        if pack.forwarded_from.is_some() || pack.types.iter().all(whole) {
+            return pack;
+        }
+        let bare = |pattern: &Type| {
+            matches!(pattern, Type::Tuple(elements) if elements.len() == 1
+                && matches!(&elements[0], Type::Parameter { at: element, .. } if *element == at))
+        };
+        evidence
+            .iter()
+            .find_map(|(_, pattern, actual)| match actual {
+                Type::Tuple(types) if bare(pattern) && types.iter().all(whole) => {
+                    Some(TypePackArgument::positional(pack.parameter, types.clone()))
+                }
+                _ => None,
+            })
+            .unwrap_or(pack)
+    }
+
+    /// What each argument that names the pack says of it, in declared order.
+    fn sources_of(
+        &self,
         shared: &SharedPack<'_>,
         callbacks: &[Callback<'_>],
-        tuple: Option<usize>,
         pack: &TypePackArgument,
-        name: &str,
-    ) {
+        tuple: Option<usize>,
+    ) -> Vec<Source> {
+        let enclosing = &self.env.signature.generics;
+        let markers = |ty: &Type| {
+            matches!(ty, Type::Parameter { at, .. }
+            if enclosing.iter().any(|generic| generic.at == *at))
+        };
+        let settled = pack
+            .types
+            .iter()
+            .position(markers)
+            .unwrap_or(pack.types.len());
+        let tuple_at = tuple.and_then(|slot| {
+            shared
+                .assigned
+                .iter()
+                .find(|entry| entry.slot == Some(slot))
+                .map(|entry| entry.value.at())
+        });
+        let mut sources = vec![Source {
+            order: tuple,
+            at: tuple_at,
+            tuple: true,
+            shape: Shape {
+                prefix: pack.types[..settled].to_vec(),
+                range: tuple_pack_cardinality(pack, enclosing, self.env.program),
+                open: settled != pack.types.len(),
+            },
+        }];
         for callback in callbacks {
-            let Some(reflected) = callback.reflected.filter(|r| r.forwarded_from.is_some()) else {
+            let Some(reflected) = callback.reflected else {
                 continue;
             };
-            let range = self.pack_range(&reflected.types, reflected.forwarded_from);
-            if within(pack.types.len(), range) {
+            let range = match reflected.forwarded_from {
+                None => (
+                    reflected.types.len() as u64,
+                    Some(reflected.types.len() as u64),
+                ),
+                Some(forwarded) => {
+                    let (low, high) = self.pack_range(&reflected.types, Some(forwarded));
+                    let (own_low, own_high) = callback.admits.unwrap_or((0, None));
+                    let fixed = reflected.types.len() as u64;
+                    (
+                        low.max(own_low.saturating_add(fixed)),
+                        high.into_iter()
+                            .chain(own_high.map(|high| high.saturating_add(fixed)))
+                            .min(),
+                    )
+                }
+            };
+            sources.push(Source {
+                order: Some(callback.slot),
+                at: Some(callback.at),
+                tuple: false,
+                shape: Shape {
+                    prefix: reflected.types.clone(),
+                    range,
+                    open: reflected.forwarded_from.is_some(),
+                },
+            });
+        }
+        sources.sort_by_key(|source| source.order);
+        sources
+    }
+
+    /// Hold each source to the ones before it, reporting a source once, at
+    /// its own argument (GEN-7, GEN-10, GEN-17). The tuple is fitted to the
+    /// types of a function before it, which reports there.
+    fn hold_sources(&mut self, sources: &[Source], name: &str) {
+        let mut reported: Vec<Location> = Vec::new();
+        for (index, later) in sources.iter().enumerate() {
+            let Some(at) = later.at else {
                 continue;
+            };
+            for earlier in &sources[..index] {
+                // The tuple is fitted to the types of a function before it,
+                // and a function completes a tuple that left types open;
+                // the fit reports the element that disagrees.
+                let fitted = later.tuple && !earlier.tuple && earlier.shape.exact()
+                    || earlier.tuple
+                        && !earlier.shape.open
+                        && !earlier.shape.exact()
+                        && later.shape.exact();
+                // A source already reported is not the cause of another's report.
+                let blamed = earlier
+                    .at
+                    .is_some_and(|earlier| reported.contains(&earlier));
+                if fitted || blamed {
+                    continue;
+                }
+                if earlier.shape.meets(&later.shape) || reported.contains(&at) {
+                    continue;
+                }
+                reported.push(at);
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::TYPE_MISMATCH,
+                    at,
+                    format!(
+                        "this makes the pack `{name}` {}, and an earlier argument makes it {}",
+                        later.shape.describe(),
+                        earlier.shape.describe()
+                    ),
+                    "GEN-17",
+                ));
             }
-            // The later of the two is the one reported.
-            let at = match tuple {
-                Some(tuple) if tuple > callback.slot => shared
-                    .assigned
-                    .iter()
-                    .find(|entry| entry.slot == Some(tuple))
-                    .map_or(callback.at, |entry| entry.value.at()),
-                _ => callback.at,
-            };
-            self.length_mismatch(at, range, pack.types.len(), name, false);
         }
     }
 
@@ -171,36 +327,6 @@ impl Typer<'_> {
             });
         }
         tuple_pack_cardinality(&shape, enclosing, self.env.program)
-    }
-
-    /// Two sources of one pack that no admitted length can reconcile.
-    fn length_mismatch(
-        &mut self,
-        at: Location,
-        range: (u64, Option<u64>),
-        other: usize,
-        name: &str,
-        callback_given: bool,
-    ) {
-        let admits = match range {
-            (low, Some(high)) if low == high => format!("exactly {low}"),
-            (low, Some(high)) => format!("{low} to {high}"),
-            (low, None) => format!("at least {low}"),
-        };
-        let message = if callback_given {
-            format!("this function takes {other} types, and the pack `{name}` admits {admits}")
-        } else {
-            format!(
-                "this function's pack admits {admits} types, and the tuple given for `{name}` has {other}"
-            )
-        };
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
-            at,
-            message,
-            "GEN-10",
-        ));
     }
 
     /// The function arguments of the call that name the pack, with what
@@ -243,46 +369,21 @@ impl Typer<'_> {
                 let read = shared.values[position]
                     .as_ref()
                     .is_some_and(|value| matches!(value.ty, Type::Function(_)));
+                let admits = shared.values[position]
+                    .as_ref()
+                    .and_then(|value| match &value.ty {
+                        Type::Function(function) => {
+                            function.named_pack.as_ref().map(|pack| pack.bounds)
+                        }
+                        _ => None,
+                    });
                 Callback {
                     slot,
                     at: shared.assigned[position].value.at(),
                     reflected: read.then_some(reflected),
+                    admits,
                 }
             })
             .collect()
     }
-
-    /// The function takes other types than the pack stands for (GEN-17).
-    fn hold_callback(&mut self, callback: &Callback<'_>, types: &[Type], name: &str) {
-        let Some(exact) = callback.exact() else {
-            return;
-        };
-        if exact.types == types {
-            return;
-        }
-        let list = |types: &[Type]| {
-            types
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
-            callback.at,
-            format!(
-                "this function takes `{}`, and the pack `{name}` is `{}`",
-                list(&exact.types),
-                list(types)
-            ),
-            "GEN-17",
-        ));
-    }
-}
-
-/// Whether `count` is a length of `range`.
-fn within(count: usize, (low, high): (u64, Option<u64>)) -> bool {
-    let count = count as u64;
-    count >= low && high.is_none_or(|high| count <= high)
 }
