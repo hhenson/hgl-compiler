@@ -256,8 +256,9 @@ fn a_declared_equality_binds_options_and_holds_arguments_exactly_on_the_sdk() {
 }
 
 /// OPS-2, OPS-12, GEN-2d, GEN-3c, GEN-5: an option a `requires` equality
-/// fixes is bound from a module constant on its left, and two unresolved
-/// options equal to each other keep their defaults (#1742, #1748).
+/// fixes is bound from a module constant on its left, two unresolved
+/// options equal to each other keep their defaults, and a symbolic equality
+/// does not hide a concrete one (#1742, #1748).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_declared_equality_binds_an_option_beside_a_constant_on_the_sdk() {
@@ -281,12 +282,18 @@ fn a_declared_equality_binds_an_option_beside_a_constant_on_the_sdk() {
     );
     assert!(
         stdout.contains(
+            "not run  executable  demo.declared_equality_symbols::a_symbolic_equality_does_not_hide_a_concrete_one\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
             "passed   executable  demo.declared_equality_symbols::two_unresolved_options_keep_their_defaults\n"
         ),
         "{stdout}"
     );
     assert!(
-        stdout.ends_with("executable cases: 1 passed, 0 failed, 1 not run\n"),
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 2 not run\n"),
         "{stdout}"
     );
 }

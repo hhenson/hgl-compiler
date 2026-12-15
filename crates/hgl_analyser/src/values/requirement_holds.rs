@@ -99,8 +99,9 @@ impl Program {
                 let found = equalities
                     .iter()
                     .filter(|(name, _)| *name == generic.name)
-                    .find_map(|(_, other)| read(&arguments, other, ty))
-                    .filter(|found| !found.value.names_one_of(&own));
+                    .find_map(|(_, other)| {
+                        read(&arguments, other, ty).filter(|found| !found.value.names_one_of(&own))
+                    });
                 if let Some(found) = found {
                     arguments[index] = Argument::Constant(found);
                     changed = true;
