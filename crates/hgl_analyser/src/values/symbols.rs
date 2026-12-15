@@ -9,7 +9,7 @@ use crate::body::{
     origin::TokenRole,
     terms::{Aggregate, CoreName, Head, Operand},
 };
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
 
 use super::candidates::{Given, Key, Settled, Wanted, typed_by_place};
@@ -1037,11 +1037,13 @@ impl<'a> Typer<'a> {
 
     /// OPS-12, GEN-5: `==` or `!=` of a pair, selected as any call is,
     /// where that selects, at any depth, a candidate a program declares:
-    /// `eq_(Grade?, Grade?)`, or core's `ne_<T>` answered by it. The
-    /// selection is tentative and is taken back where it selects only
-    /// core's candidates, or reports anything: the pair is then compared
-    /// as OPS-2 has it, by its payloads. Only where the program declares
-    /// a value candidate of the symbol's operator, `eq_` or `compare_`.
+    /// `eq_(Grade?, Grade?)`, or core's `ne_<T>` answered by it. Where
+    /// candidates tie on the pair, that is reported as for any call
+    /// (`operator.ambiguous`). The selection is tentative and is taken
+    /// back where it selects only core's candidates, or reports anything
+    /// else: the pair is then compared as OPS-2 has it, by its payloads.
+    /// Only where the program declares a value candidate of the symbol's
+    /// operator, `eq_` or `compare_`.
     fn declared_selection(
         &mut self,
         symbol: &Symbol,
@@ -1077,7 +1079,11 @@ impl<'a> Typer<'a> {
                 ..
             } if !super::part_equalities::of_core(program, *module, requirements)
         );
-        if selected && self.results.diagnostics.len() == reported {
+        let reports = &self.results.diagnostics.as_slice()[reported..];
+        let tied = reports
+            .iter()
+            .any(|diagnostic| diagnostic.code == Code::Catalogued(codes::OPERATOR_AMBIGUOUS));
+        if tied || selected && reports.is_empty() {
             return Some((kind, ty));
         }
         self.take_back(mark, false);
@@ -1118,6 +1124,17 @@ impl<'a> Typer<'a> {
         // `==` selects for their type.
         for ty in [left, right] {
             if let Type::Nullable(payload) = ty {
+                if crate::declared::names_parameter(payload) {
+                    // GEN-7 (I1): the payload's `==` is selected with
+                    // the instance's types, and each instance reads this
+                    // comparison again to record it.
+                    self.env.program.defer_to_instances(
+                        self.env.declaration.typing_owner(),
+                        (left_node.owner, left_node.used),
+                        crate::obligations::Entry::Select,
+                        symbol.at,
+                    );
+                }
                 self.note_equality((**payload).clone());
                 self.check_parts(ty, symbol.at);
             }

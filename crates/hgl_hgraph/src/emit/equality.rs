@@ -59,6 +59,10 @@ struct Comparison {
     declares: Vec<(Type, bool)>,
     /// The types whose parts are being looked at.
     looking: Vec<Type>,
+    /// How many times a type met again while its parts were being
+    /// looked at has ended the walk: a negative found since depends on
+    /// that type's other parts, not yet looked at.
+    cut: usize,
     /// Each helper written: the type it compares, its name and its
     /// definition, a part's helper before the helper that calls it.
     helpers: Vec<(Type, String, String)>,
@@ -73,6 +77,7 @@ impl Comparison {
             at,
             declares: Vec::new(),
             looking: Vec::new(),
+            cut: 0,
             helpers: Vec::new(),
             writing: Vec::new(),
         }
@@ -148,14 +153,19 @@ impl Emitter<'_> {
 
     /// True where a part of `ty`, at any depth, has an equality the
     /// program declares, or none that is selected. Each type is looked
-    /// at once; a type that holds itself ends the walk.
+    /// at once; a type that holds itself ends the walk. A negative found
+    /// where the walk was ended so is not kept: the type met again may
+    /// have a part, not yet looked at, that declares one (a `Link` whose
+    /// `tail: Link?` comes before its `grade: Grade`).
     fn declares_part(&self, ty: &Type, comparison: &mut Comparison) -> bool {
         if let Some((_, found)) = comparison.declares.iter().find(|(seen, _)| seen == ty) {
             return *found;
         }
         if comparison.looking.contains(ty) {
+            comparison.cut += 1;
             return false;
         }
+        let cut = comparison.cut;
         comparison.looking.push(ty.clone());
         let program = self.program;
         let scope = comparison.scope;
@@ -167,7 +177,9 @@ impl Emitter<'_> {
             }
         });
         comparison.looking.pop();
-        comparison.declares.push((ty.clone(), found));
+        if found || comparison.cut == cut {
+            comparison.declares.push((ty.clone(), found));
+        }
         found
     }
 

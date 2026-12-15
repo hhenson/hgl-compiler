@@ -465,3 +465,69 @@ fn a_type_held_in_many_places_is_judged_once() {
     let checked = module(&text);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// GEN-5, EXPR-19: `a != b` of two `Grade?` is the call of `ne_`, and
+/// the two candidates that tie on the pair are reported as for the named
+/// call, not passed over for the payloads' comparison. TYPE-14: `a !=
+/// null` stays a test of presence (r18 1).
+#[test]
+fn a_tie_on_a_whole_nullable_pair_is_reported() {
+    let checked = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn ne_<T>(lhs: T, rhs: Grade?) -> bool => true\n",
+        "impl const fn ne_<T>(lhs: T?, rhs: T?) -> bool => false\n",
+        "const fn differ(a: Grade?, b: Grade?) -> bool => a != b\n",
+        "const fn present(a: Grade?) -> bool => a != null\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:52 operator/operator.ambiguous GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-2, GEN-16: a declared equality whose requirement a structural
+/// `==` answers reaches that `==`'s parts: `Box<tuple<Grade, i64>>`'s
+/// `eq_` requires `tuple<Grade, i64>`'s, whose crossed `Grade` has no
+/// one candidate, inside a tuple as on its own. GEN-7: a call settled
+/// in a graph's instance is judged as one read with its types (r18 3, 4).
+#[test]
+fn a_part_reached_through_a_declared_requirement_is_judged() {
+    let checked = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+        "struct Box<T> {\n",
+        "    value: T\n",
+        "}\n",
+        "impl const fn eq_<T>(lhs: Box<T>, rhs: Box<T>) -> bool requires eq_(T, T) -> bool => lhs.value == rhs.value\n",
+        "const fn whole(a: Box<tuple<Grade, i64>>) -> bool => a == a\n",
+        "const fn inside(a: Box<tuple<Grade, i64>>) -> bool => (a, 1) == (a, 1)\n",
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n",
+        "fn wrapper<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { (Grade(rank: 1), 1) }\n",
+        "    return same(chosen, chosen)\n",
+        "}\n",
+        "fn admitted() -> bool => wrapper(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:11:56 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:12:62 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:21:26 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}

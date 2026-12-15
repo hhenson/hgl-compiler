@@ -201,9 +201,45 @@ fn unselected_parts(
         match part_equality(program, &part, scope) {
             PartEquality::Unselected if whole(&part) && !found.contains(&part) => found.push(part),
             PartEquality::Structural => unselected_parts(program, &part, scope, seen, found),
+            // GEN-16: a declared equality's requirements may be answered
+            // by the structural `==` of another type, whose parts this
+            // comparison compares as well.
+            PartEquality::Declared(Answer::Candidate { requirements, .. }) => {
+                for compared in structural_answers(program, &requirements) {
+                    unselected_parts(program, &compared, scope, seen, found);
+                }
+            }
             _ => {}
         }
     }
+}
+
+/// The types `T` of each structural `eq_<T>` among `answers` and the
+/// answers of their candidates' requirements, at any depth.
+fn structural_answers(program: &Program, answers: &[Answer]) -> Vec<Type> {
+    let mut found = Vec::new();
+    for answer in answers {
+        let Answer::Candidate {
+            module,
+            declaration,
+            generics,
+            requirements,
+            ..
+        } = answer
+        else {
+            continue;
+        };
+        if structural_equality(program) == Some((*module, *declaration)) {
+            if let [Argument::Type(ty)] = generics.as_slice()
+                && whole(ty)
+            {
+                found.push(ty.clone());
+            }
+        } else {
+            found.extend(structural_answers(program, requirements));
+        }
+    }
+    found
 }
 
 /// How `==` compares two values of the part's type `ty` (OPS-2), as
