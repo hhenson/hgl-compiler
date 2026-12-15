@@ -259,7 +259,7 @@ comparison, so their nodes use unique wiring.
 | [2083](https://github.com/hhenson/hgraph/issues/2083) | A cancelled or replaced wake is withdrawn from the node's schedule | The generated code still runs a timer's handlers only where a wake is due (CAP-4, TIME-3) |
 | [2000](https://github.com/hhenson/hgraph/issues/2000) | Standard C++ containers as typed scalar values; a `native_bundle` member matches its field by a canonical schema | `libhglrt` gives its own lists, sets, dictionaries and nullables their canonical schemas (`hglrt/structs.h`). An ordered fold's captures are an `hglrt::captures`, not a `std::tuple`, as they hold connections (RED-5). The library's containers are not standard ones, so the store's `Stored<V>` and `configured<T>` stay |
 | [2189](https://github.com/hhenson/hgraph/issues/2189) | Open: a switch refuses a branch terminal widened from `TS<T>` to `TS<Optional<T>>` | A branch's widened result goes through `hglrt::selected_child_result`, which owns a `TS<Optional<T>>` terminal (TYPE-14, CTRL-2) |
-| [2007](https://github.com/hhenson/hgraph/issues/2007) | `map_` children composed against the live global state | Not used: store timing in a mapping operator is proposed under FN-9, so store access there is still declined |
+| [2007](https://github.com/hhenson/hgraph/issues/2007) | `map_` children composed against the live global state | Not used yet: store access and fallible work in a mapping child are still declined, pending the emitter's live composition (FN-9, MAP-7, hgl-compiler#1775) |
 
 Nothing is asked on references: a `REF` output holds the reference it
 was given, which is the specification's rule for a returned `ref`
