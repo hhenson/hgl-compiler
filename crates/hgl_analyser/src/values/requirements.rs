@@ -6308,6 +6308,46 @@ pub(super) fn declared_requirement(
     )
 }
 
+impl Program {
+    /// GEN-3, GEN-6: whether the `requires` of the callable at `module`,
+    /// `declaration` holds with `generics` for its generic parameters, in
+    /// their order. `Some(true)` for one with no condition; `None` where it
+    /// cannot be told: a generic argument is not known, or the condition
+    /// asks for a fact only a call site has. For a stage after the
+    /// analyser that must tell whether a candidate applies to types it
+    /// already knows.
+    pub fn requirement_holds(
+        &self,
+        module: usize,
+        declaration: usize,
+        generics: &[Argument],
+    ) -> Option<bool> {
+        let declared = self.modules.get(module)?.declarations.get(declaration)?;
+        if declared.written_condition(self).is_none() {
+            return Some(true);
+        }
+        let Detail::Callable(signature) = self.modules[module].details.get(declaration)? else {
+            return None;
+        };
+        let bindings: Vec<_> = signature
+            .generics
+            .iter()
+            .zip(generics)
+            .map(|(parameter, argument)| (parameter.at, argument))
+            .collect();
+        let constants = crate::constant::Constants::default();
+        let scope = Scope {
+            program: self,
+            file: self.modules[module].files[declared.file].file,
+            parameter: &|_| None,
+            arguments: &bindings,
+            type_packs: &[],
+            constants: &constants,
+        };
+        declared_requirement(&scope, (module, declaration), generics)
+    }
+}
+
 /// Whether `condition`, the `requires` of `declaration` of `module`,
 /// holds with `generics` for the declaration's generic parameters
 /// (GEN-3). `None` when it cannot be told: a generic argument is not

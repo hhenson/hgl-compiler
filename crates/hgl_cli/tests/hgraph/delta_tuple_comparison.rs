@@ -118,3 +118,46 @@ fn a_declared_equality_is_judged_with_its_parameters_bound_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// OPS-2, OPS-12, GEN-5: a candidate of a list, one over `Wrapper<list<T>>`
+/// and one whose `requires` fails are judged by their parameters' shape and
+/// condition with the generic parameters bound (#1742, #1748).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_declared_equality_is_judged_by_shape_and_requirement_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("declared-equality-shapes");
+    let file = write(
+        &root,
+        "demo.declared_equality_shapes.hgl",
+        include_str!("../../../hgl_hgraph/tests/fixtures/demo.declared_equality_shapes.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    for case in [
+        "a_list_position_is_declined_equal",
+        "a_list_position_is_declined_not_equal",
+        "a_wrapper_of_a_list_is_declined_equal",
+        "a_wrapper_of_a_list_is_declined_not_equal",
+    ] {
+        assert!(
+            stdout.contains(&format!(
+                "not run  executable  demo.declared_equality_shapes::{case}\n"
+            )),
+            "{stdout}"
+        );
+    }
+    assert!(
+        stdout.contains(
+            "passed   executable  demo.declared_equality_shapes::a_failed_requirement_is_written\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 4 not run\n"),
+        "{stdout}"
+    );
+}

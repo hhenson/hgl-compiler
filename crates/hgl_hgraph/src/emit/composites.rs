@@ -248,24 +248,24 @@ impl Emitter<'_> {
     }
 
     /// True where `ty` holds, at any depth, through tuples, collections and
-    /// the fields of structs, a struct, an enum or a native type for which
-    /// a program declares a candidate of `eq_`, `ne_` or `compare_` that
-    /// applies to two values of it (OPS-2, OPS-12, GEN-5): its two
-    /// parameters, with their generic parameters bound to the type's own
-    /// arguments, name that type. C++'s equality of what holds it does not
-    /// call the candidate (#1748).
+    /// the fields of structs, a type for which a program declares a
+    /// candidate of `eq_`, `ne_` or `compare_` that applies to two values
+    /// of it (OPS-2, OPS-12, GEN-5): its two parameters take the type with
+    /// their generic parameters bound, and its `requires` holds for what
+    /// they are bound to. C++'s equality of what holds it does not call
+    /// the candidate (#1748).
     pub(super) fn declares_equality(&self, ty: &Type) -> bool {
         let program = self.program;
-        // The named types `ty` reaches, each once, with the arguments it
-        // is given. A `RefCell` lets the visiting closure, which
-        // `any_part` takes by `&dyn Fn`, add to them.
+        // Every type `ty` reaches, itself and each part of it, each once,
+        // with the arguments it is given. A `RefCell` lets the visiting
+        // closure, which `any_part` takes by `&dyn Fn`, add to them.
         let reached: std::cell::RefCell<Vec<Type>> = Default::default();
         let mut pending = vec![ty.clone()];
         while let Some(next) = pending.pop() {
             let found: std::cell::RefCell<Vec<Type>> = Default::default();
             next.any_part(
                 &|part| {
-                    if matches!(part, Type::Named { .. }) && !reached.borrow().contains(part) {
+                    if !reached.borrow().contains(part) {
                         reached.borrow_mut().push(part.clone());
                         found
                             .borrow_mut()
@@ -281,24 +281,43 @@ impl Emitter<'_> {
         let has_named = |candidate: &Type| {
             candidate.any_part(&|part| matches!(part, Type::Named { .. }), &|_| false)
         };
-        program.modules.iter().any(|module| {
-            module.declarations.iter().enumerate().any(|(at, declaration)| {
-                matches!(declaration.name.as_str(), "eq_" | "ne_" | "compare_")
-                    && matches!(
-                        &module.details[at],
-                        // Two values of one type, at least one of the two
-                        // named: core's `eq_<T>(T, T)` is for any.
-                        Detail::Callable(signature)
-                            if signature.parameters.len() >= 2
-                                && (has_named(&signature.parameters[0].ty)
-                                    || has_named(&signature.parameters[1].ty))
-                                && reached.iter().any(|held| {
-                                    let mut bound = Vec::new();
-                                    applies(&signature.parameters[0].ty, held, &mut bound)
-                                        && applies(&signature.parameters[1].ty, held, &mut bound)
-                                })
-                    )
-            })
+        program.modules.iter().enumerate().any(|(index, module)| {
+            module
+                .declarations
+                .iter()
+                .enumerate()
+                .any(|(at, declaration)| {
+                    // Two values of one type, at least one of the two named:
+                    // core's `eq_<T>(T, T)` is for any.
+                    let Some(Detail::Callable(signature)) = module.details.get(at) else {
+                        return false;
+                    };
+                    matches!(declaration.name.as_str(), "eq_" | "ne_" | "compare_")
+                        && signature.parameters.len() >= 2
+                        && (has_named(&signature.parameters[0].ty)
+                            || has_named(&signature.parameters[1].ty))
+                        && reached.iter().any(|held| {
+                            let mut bound = Vec::new();
+                            applies(&signature.parameters[0].ty, held, &mut bound)
+                                && applies(&signature.parameters[1].ty, held, &mut bound)
+                                && {
+                                    let generics: Vec<Argument> = signature
+                                        .generics
+                                        .iter()
+                                        .map(|generic| {
+                                            bound
+                                                .iter()
+                                                .find(|(place, _)| *place == generic.at)
+                                                .map_or(Argument::NoResult, |(_, ty)| {
+                                                    Argument::Type(ty.clone())
+                                                })
+                                        })
+                                        .collect();
+                                    // Where it cannot be told, it applies.
+                                    program.requirement_holds(index, at, &generics) != Some(false)
+                                }
+                        })
+                })
         })
     }
 
@@ -390,7 +409,40 @@ fn applies(
                     .zip(have)
                     .all(|(given, have)| applies(given, have, bound))
         }
-        (Type::Nullable(given), Type::Nullable(have)) => applies(given, have, bound),
+        (
+            Type::List {
+                element: given,
+                size: given_size,
+            },
+            Type::List {
+                element: have,
+                size: have_size,
+            },
+        ) => given_size == have_size && applies(given, have, bound),
+        (Type::Set(given), Type::Set(have))
+        | (Type::Nullable(given), Type::Nullable(have))
+        | (Type::Atomic(given), Type::Atomic(have))
+        | (Type::Delta(given), Type::Delta(have)) => applies(given, have, bound),
+        (
+            Type::Dict {
+                key: given_key,
+                value: given_value,
+            },
+            Type::Dict {
+                key: have_key,
+                value: have_value,
+            },
+        ) => applies(given_key, have_key, bound) && applies(given_value, have_value, bound),
+        (
+            Type::Result {
+                value: given_value,
+                error: given_error,
+            },
+            Type::Result {
+                value: have_value,
+                error: have_error,
+            },
+        ) => applies(given_value, have_value, bound) && applies(given_error, have_error, bound),
         (declared, held) => declared == held,
     }
 }
