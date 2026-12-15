@@ -119,7 +119,7 @@ impl<'a> Typer<'a> {
             // error where it is written was rejected there, or checked:
             // it is not checked again.
             Callee::Anonymous(function) => {
-                for callback in self.body_callbacks(&function.body.statements) {
+                for callback in self.body_callbacks(value.at, &function.body.statements) {
                     let reported = self.results.diagnostics.as_slice().iter().any(|report| {
                         report.severity == hgl_diagnostics::Severity::Error
                             && super::inference::overlaps(report.primary, callback.at)
@@ -133,30 +133,37 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// The functions given as values in `statements`, and in each body of
-    /// each direct anonymous call there whose part checks waited (FN-10),
-    /// and in each `type(...)` query's operand (TYPE-18):
-    /// every typed reading of the call, as a field loop's for each field
-    /// (CTRL-12). The bodies are taken; a callback already reported is
-    /// not checked again ([`Typer::check_selected_callback`]).
-    fn body_callbacks(&mut self, statements: &[crate::hir::Stmt]) -> Vec<Expr> {
+    /// The functions given as values in the lambda written at `lambda`
+    /// with `statements` for its body: those its body keeps, and those
+    /// in each reading kept within it while part checks waited
+    /// ([`Typer::keep_deferred_body`]), wherever its own site went: a
+    /// direct anonymous call's body (FN-10), every typed reading of it,
+    /// as a field loop's for each field (CTRL-12), and a `type(...)`
+    /// query's operand (TYPE-18), a folded guard's included (CTRL-16).
+    /// The readings are taken; a callback already reported is not
+    /// checked again ([`Typer::check_selected_callback`]).
+    fn body_callbacks(&mut self, lambda: Location, statements: &[crate::hir::Stmt]) -> Vec<Expr> {
         let mut callbacks = Vec::new();
-        let mut calls = Vec::new();
-        crate::hir::walk_statements(statements, &mut |expression| match &expression.kind {
-            ExprKind::StaticCallable(_) => callbacks.push(expression.clone()),
-            ExprKind::Call {
-                callee: Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall,
-                ..
-            } => calls.push(expression.at),
-            // TYPE-18: a query's operand is read into its type.
-            ExprKind::Literal(crate::hir::Value::Type(_)) => calls.push(expression.at),
-            _ => {}
-        });
-        for at in calls {
+        let mut collect = |expression: &Expr| {
+            if matches!(expression.kind, ExprKind::StaticCallable(_)) {
+                callbacks.push(expression.clone());
+            }
+        };
+        crate::hir::walk_statements(statements, &mut collect);
+        let mut sites: Vec<Location> = Vec::new();
+        for (at, _) in &self.deferred_bodies {
+            let within = at.file == lambda.file
+                && lambda.span.start <= at.span.start
+                && at.span.end <= lambda.span.end;
+            if within && !sites.contains(at) {
+                sites.push(*at);
+            }
+        }
+        for at in sites {
             let taken = self.deferred_bodies(at);
             self.deferred_bodies.push((at, None));
             for body in taken {
-                callbacks.extend(self.body_callbacks(&body));
+                crate::hir::walk_statements(&body, &mut collect);
             }
         }
         callbacks

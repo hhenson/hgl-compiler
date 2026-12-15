@@ -2097,3 +2097,87 @@ fn a_kept_lambda_checks_its_type_query_operand() {
         }
     }
 }
+
+/// CTRL-12, CTRL-16, TYPE-18, OPS-2: a field loop's `if` whose guard is a
+/// `type(...)` query folds to its chosen branch, and in a lambda kept
+/// against a reflected template the callbacks read in the guard keep
+/// their part checks: `same` in the query, in a direct anonymous call
+/// inside it, with an `else`, and as an assignment. The crossed `Grade`
+/// is reported once at the callback in both field orders for a keyed
+/// function, a keyed public operator and a fixed receiver; with one
+/// equality all are accepted (#1773, Astra 10115).
+#[test]
+fn a_folded_field_loop_guard_keeps_its_query_checks() {
+    for crossed in [true, false] {
+        let equality = if crossed {
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+        } else {
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+        };
+        for fields in [
+            "    a: tuple<Grade, i64>\n    b: i64\n",
+            "    b: i64\n    a: tuple<Grade, i64>\n",
+        ] {
+            for (statement, column) in [
+                (
+                    "if type(twice(same, item)) == type(true) { hit = true }",
+                    23,
+                ),
+                (
+                    "if type((fn(b) -> bool => twice(same, b))(item)) == type(true) { hit = true }",
+                    41,
+                ),
+                (
+                    "if type(twice(same, item)) != type(true) { hit = true } else { hit = false }",
+                    23,
+                ),
+                ("hit = type(twice(same, item)) == type(true)", 26),
+            ] {
+                for (receiver, line) in [
+                    (
+                        "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                        16,
+                    ),
+                    (
+                        "operator keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool\n\
+                         impl const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                        17,
+                    ),
+                    (
+                        "const fn keep(f: const fn(Mixed) -> bool, x: Mixed) -> bool => f(x)\n",
+                        16,
+                    ),
+                ] {
+                    let source = format!(
+                        "struct Grade {{ rank: i64 }}\n\
+                         {equality}\
+                         const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                         const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+                         struct Mixed {{\n{fields}}}\n\
+                         const key: str = \"p\"\n\
+                         {receiver}\
+                         const fn probe(x: Mixed) -> bool => keep(fn(p: Mixed) -> bool {{\n    \
+                         var hit = false\n    \
+                         for k, item in p {{\n        \
+                         {statement}\n    \
+                         }}\n    \
+                         return hit\n\
+                         }}, x)\n"
+                    );
+                    let checked = module(&source);
+                    let mut summary = checked.summary();
+                    summary.retain(|line| !line.contains("candidates_tie"));
+                    let expected = if crossed {
+                        vec![format!(
+                            "m.hgl:{line}:{column} operator/operator.no_candidate OPS-2, GEN-5"
+                        )]
+                    } else {
+                        vec![]
+                    };
+                    assert_eq!(summary, expected, "{source}\n{}", checked.report);
+                }
+            }
+        }
+    }
+}

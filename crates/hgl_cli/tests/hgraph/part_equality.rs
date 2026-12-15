@@ -700,6 +700,71 @@ fn a_discarded_overload_reading_is_not_a_fault_at_emit() {
     }
 }
 
+/// CTRL-12, CTRL-16, TYPE-18, OPS-2: a field loop's `if` guarded by
+/// `type(twice(same, item))` folds to its chosen branch; in a lambda the
+/// keyed `keep` keeps, `hgl emit` rejects the crossed `Grade` once in
+/// analysis whichever field is declared first, for a keyed function and
+/// a keyed public operator, and writes it with one equality (#1773,
+/// Astra 10115).
+#[test]
+fn a_folded_guard_query_is_checked_at_emit() {
+    let root = scratch("part-equality-folded-guard");
+    for crossed in [true, false] {
+        for (order, fields) in [
+            ("ab", "    a: tuple<Grade, i64>\n    b: i64\n"),
+            ("ba", "    b: i64\n    a: tuple<Grade, i64>\n"),
+        ] {
+            for (receiver, call) in [("operator", "keep"), ("function", "kept")] {
+                let name = format!("{crossed}-{order}-{receiver}");
+                let file = write(
+                    &root,
+                    &format!("{name}/callback.hgl"),
+                    &callback_module(
+                        crossed,
+                        &format!(
+                            "struct Mixed {{\n{fields}}}\n\
+                             const fn kept<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
+                             export const fn use_it(x: Mixed) -> bool => {call}(fn(a: Mixed) -> bool {{\n    \
+                             var hit = false\n    \
+                             for k, item in a {{\n        \
+                             if type(twice(same, item)) == type(true) {{ hit = true }}\n    \
+                             }}\n    \
+                             return hit\n\
+                             }}, x)\n"
+                        ),
+                    ),
+                );
+                let out = root.join(&name).join("out");
+                let output = hgl_in(
+                    &[
+                        "emit",
+                        &file,
+                        "--target",
+                        "hgraph",
+                        "--out",
+                        &argument(&out),
+                    ],
+                    &[],
+                    &[],
+                );
+                let stderr = text(&output.stderr);
+                if crossed {
+                    assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+                    assert_eq!(
+                        stderr
+                            .matches("error[operator/operator.no_candidate]")
+                            .count(),
+                        1,
+                        "{name}: {stderr}"
+                    );
+                } else {
+                    assert_eq!(output.status.code(), Some(0), "{name}: {stderr}");
+                }
+            }
+        }
+    }
+}
+
 /// OPS-2, GEN-16: a structural `==` reached through a callback, a
 /// generic function's requirement or a bare `eq_` or `ne_`, compares
 /// `Grade` by its declared `eq_`, ranks alone. GEN-5: `pick` selects its
