@@ -19,6 +19,8 @@
 //!
 //! Other expression families still print the HIR operands they own.
 
+mod children;
+
 use hgl_analyser::hir::{Body, Callee, Expr, Stmt, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
@@ -488,6 +490,10 @@ impl<'a> Printer<'a> {
                 let schema = emitter.temporal_schema(ty, at)?;
                 Some(format!("({port}).as<{schema}>()"))
             }
+            Wired::Child { parent, of, by, .. } => {
+                Some(self.child(emitter, scope, wire, parent, of, by))
+            }
+            Wired::Made { ty, parts, .. } => Some(self.made(emitter, scope, at, ty, parts)),
             Wired::Read {
                 of, reads, other, ..
             } => emitter.read_step(scope, self, of, reads, other.as_ref()),

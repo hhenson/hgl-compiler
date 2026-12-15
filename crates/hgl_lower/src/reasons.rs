@@ -228,6 +228,30 @@ pub const CAPTURE_READ: Reason = Reason {
     issue: None,
 };
 
+/// EXPR-15: an assignment to this part of a connection.
+pub const WIRE_PLACE: Reason = Reason {
+    name: "WIRE_PLACE",
+    text: "an assignment to this part of a connection",
+    rule: Some("EXPR-15"),
+    issue: None,
+};
+
+/// EXPR-7: a child of a connection.
+pub const WIRE_CHILD: Reason = Reason {
+    name: "WIRE_CHILD",
+    text: "a child of a connection",
+    rule: Some("EXPR-7"),
+    issue: None,
+};
+
+/// EXPR-9: a value made of connections.
+pub const WIRE_SEQUENCE: Reason = Reason {
+    name: "WIRE_SEQUENCE",
+    text: "a value made of connections",
+    rule: Some("EXPR-9"),
+    issue: None,
+};
+
 /// Refusals for wiring a graph in lowering.
 pub const WIRE: &[&Reason] = &[
     &LIFT_CALL,
@@ -238,6 +262,9 @@ pub const WIRE: &[&Reason] = &[
     &CAPTURE_CALL,
     &CAPTURE_INSTANCE,
     &CAPTURE_READ,
+    &WIRE_PLACE,
+    &WIRE_CHILD,
+    &WIRE_SEQUENCE,
     &WIRE_CALL,
     &WIRE_CAPTURE,
     &WIRE_INSTANCE,

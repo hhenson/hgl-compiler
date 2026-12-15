@@ -8,11 +8,11 @@ use proc_macro2::{Spacing, TokenStream, TokenTree};
 const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("graphs.rs", 16, 1),
     ("lifting.rs", 53, 1),
-    ("references.rs", 9, 9),
+    ("references.rs", 9, 8),
     ("mapping.rs", 4, 4),
     ("reduction.rs", 4, 4),
-    ("lists.rs", 20, 20),
-    ("structs.rs", 24, 24),
+    ("lists.rs", 20, 16),
+    ("structs.rs", 24, 17),
     ("nullables.rs", 8, 4),
 ];
 

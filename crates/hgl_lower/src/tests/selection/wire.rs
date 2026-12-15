@@ -6,6 +6,8 @@ use crate::tests::returned;
 use crate::wire::{self, Held, Operand, Statement, Temp, Wire, Wired};
 use hgl_analyser::{LocalKind, Type};
 
+mod children;
+
 const SOURCE: &str = r#"module m
 fn echo(x: i64) -> i64 => x
 fn identity<T>(x: T) -> T => x

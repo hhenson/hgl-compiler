@@ -1,0 +1,135 @@
+//! Print the child selections and structural ports in a graph run.
+//! Lowering chose the selector and put each conversion before its use.
+
+use hgl_analyser::Type;
+use hgl_diagnostics::Location;
+use hgl_lower::reasons::{WIRE_CHILD, WIRE_PLACE};
+use hgl_lower::types::fixed_list_size;
+use hgl_lower::wire::{Follow, Operand, Parts, Selector, Unwritten, Wire};
+
+use super::{Emitter, Printer, ResultForm, Scope, WIRING, names, reasons, runtime};
+
+impl Printer<'_> {
+    /// EXPR-7, TYPE-9: check the target's parent form before taking the
+    /// inputs. An unsupported child is diagnosed at the selection.
+    pub(super) fn child(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        wire: &Wire,
+        parent: &Type,
+        of: &Result<Operand, Unwritten>,
+        by: &Selector,
+    ) -> String {
+        let at = wire.at;
+        if matches!(parent, Type::List { .. }) && !emitter.list_parent(parent) {
+            return emitter.missing_reason(at, &WIRE_CHILD);
+        }
+        let ns = runtime::NAMESPACE;
+        let (key, node, label) = match by {
+            Selector::Member { index, ty } => {
+                return emitter
+                    .member_port(scope, self, parent, of, *index, ty, at)
+                    .unwrap_or_else(|| {
+                        let reason = if matches!(parent, Type::Tuple(_)) {
+                            &WIRE_CHILD
+                        } else {
+                            &reasons::FIELD_PORT
+                        };
+                        emitter.missing_reason(at, reason)
+                    });
+            }
+            Selector::At(index) => {
+                let port = self.supply(emitter, scope, of);
+                if wire.sequenced {
+                    let held = names::temporary("list", emitter.temporary());
+                    let at = names::temporary("index", emitter.temporary());
+                    let index = emitter.expression(scope, index);
+                    return format!(
+                        "[&]() {{ const auto {held} = {port}; const ::hgraph::Int {at} = {index}; return ::{ns}::element_port({held}, {at}); }}()"
+                    );
+                }
+                let index = emitter.expression(scope, index);
+                return format!("::{ns}::element_port({port}, {index})");
+            }
+            Selector::Followed {
+                key,
+                at: key_at,
+                by,
+            } => match by {
+                Follow::Position => {
+                    // The runtime only supports a live index into a fixed list.
+                    if let Type::List { size, .. } = parent
+                        && fixed_list_size(size.as_ref()).is_none()
+                    {
+                        return emitter.missing_reason(*key_at, &reasons::LIVE_LIST_INDEX);
+                    }
+                    (key, None, "list")
+                }
+                Follow::Offset(index) => {
+                    let Some(node) = emitter.selected_element(at, parent, index, *key_at) else {
+                        return emitter.missing_reason(at, &WIRE_CHILD);
+                    };
+                    (key, Some(node), "list")
+                }
+                Follow::Key => {
+                    let Some(node) = emitter.selected_entry(at, parent, *key_at) else {
+                        return emitter.missing_reason(at, &WIRE_CHILD);
+                    };
+                    (key, Some(node), "dictionary")
+                }
+            },
+        };
+        // EXPR-2: hold the parent before evaluating a dependent selector.
+        let port = self.supply(emitter, scope, of);
+        let (steps, port) = if wire.sequenced {
+            let kept = names::temporary(label, emitter.temporary());
+            (format!("const auto {kept} = {port}; "), kept)
+        } else {
+            (String::new(), port)
+        };
+        let key = self.supply(emitter, scope, key);
+        let wired = match node {
+            Some((name, element)) => {
+                format!("::hgraph::wire<{name}>({WIRING}, {port}, {key}).as<{element}>()")
+            }
+            None => format!("::{ns}::element_port({port}, {key})"),
+        };
+        if steps.is_empty() {
+            wired
+        } else {
+            format!("[&]() {{ {steps}return {wired}; }}()")
+        }
+    }
+
+    /// EXPR-9, EXPR-15: each entry or changed member owns one producer.
+    pub(super) fn made(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        at: Location,
+        ty: &Type,
+        parts: &Parts,
+    ) -> String {
+        match parts {
+            Parts::Entries(entries) => emitter.list_literal_port(scope, self, at, ty, entries),
+            Parts::Replaced { member, part } => {
+                let part = self.supply(emitter, scope, part);
+                let (whole, index) = match member {
+                    Ok(member) => member,
+                    Err(error) => return emitter.unwritten_wire(error),
+                };
+                if !emitter.structural_parent(ty) {
+                    return emitter.missing_reason(at, &WIRE_PLACE);
+                }
+                let whole = self
+                    .operand(emitter, scope, whole, ResultForm::Whole)
+                    .unwrap_or_else(|| "0".into());
+                format!(
+                    "::{}::replaced_field<{index}>({whole}, {part})",
+                    runtime::NAMESPACE
+                )
+            }
+        }
+    }
+}
