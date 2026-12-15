@@ -1335,19 +1335,28 @@ impl<'a> Typer<'a> {
                 }
                 continue;
             }
-            match packs.project(&parameter.ty, &map) {
-                Ok(ty) => {
-                    if whole(&ty) && !self.input_fits(argument, &ty, &parameter.name) {
-                        failed.extend(named_packs(&parameter.ty));
+            // Each member a pack has not fails that pack; the members
+            // known are still fitted, the missing ones left unknown.
+            let (ty, faults) = packs.project_known(&parameter.ty, &map);
+            let mut missing = 0;
+            for fault in &faults {
+                let generic = match fault {
+                    MemberFault::Missing { pack, .. } => {
+                        public.generics.iter().find(|generic| generic.name == *pack)
                     }
-                }
-                Err(MemberFault::Missing { pack, .. }) => {
-                    match public.generics.iter().find(|generic| generic.name == pack) {
-                        Some(generic) => failed.push(generic.at),
-                        None => failed.extend(named_packs(&parameter.ty)),
+                    MemberFault::KeyKind { .. } => None,
+                };
+                match generic {
+                    Some(generic) => {
+                        failed.push(generic.at);
+                        missing += 1;
                     }
+                    None => failed.extend(named_packs(&parameter.ty)),
                 }
-                Err(MemberFault::KeyKind { .. }) => failed.extend(named_packs(&parameter.ty)),
+            }
+            let known = whole(&ty) || (missing > 0 && missing == faults.len() && !open(&ty));
+            if known && !self.input_fits(argument, &ty, &parameter.name) {
+                failed.extend(named_packs(&parameter.ty));
             }
         }
         for (slot, parameter) in public.parameters.iter().enumerate() {

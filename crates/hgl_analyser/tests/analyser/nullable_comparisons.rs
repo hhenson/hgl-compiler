@@ -1448,7 +1448,10 @@ fn a_recovered_sibling_is_held_to_its_pack_members_and_entries() {
 /// `pack.cardinality` alone and two fitting ones keep one `Grade`. With
 /// `given: tuple<Ps[p], Rs[r]>`, an `Rs[r]` naming no member leaves the
 /// `Grade` of the callback reflecting `Ps`, as a member that is there
-/// does; with no bound it is `pack.name` alone. Both callback orders.
+/// does; with no bound it is `pack.name` alone. With both members
+/// missing, in either written order, `pack.cardinality` is alone; the
+/// known `Ps[p]` is still fitted, so `(1, 1)` leaves `pack.cardinality`
+/// alone and `(x, 1)` keeps one `Grade` (Sol 10075). Both callback orders.
 #[test]
 fn a_recovered_sibling_counts_an_empty_pack_and_its_own_member() {
     let same = "same<tuple<Grade, i64>>";
@@ -1492,34 +1495,52 @@ fn a_recovered_sibling_counts_an_empty_pack_and_its_own_member() {
                 cases.push((body, expected));
             }
         }
-        for (bound, r) in [
-            ("{1}", "z"),
-            ("{3}", "z"),
-            ("{3}", "a"),
-            ("", "z"),
-            ("", "a"),
-        ] {
+        // GEN-17, Sol 10075: every member missing fails its own pack, in
+        // either written order, and the known members are still fitted.
+        let keyed = [
+            ("z", "z", "tuple<Ps[p], Rs[r]>", same, "(x, x)"),
+            ("z", "z", "tuple<Rs[r], Ps[p]>", same, "(x, x)"),
+            ("a", "z", "tuple<Ps[p], Rs[r]>", "scalar", "(1, 1)"),
+            ("a", "z", "tuple<Ps[p], Rs[r]>", "scalar", "(x, 1)"),
+            ("a", "a", "tuple<Ps[p], Rs[r]>", "scalar", "(1, 1)"),
+            ("a", "a", "tuple<Ps[p], Rs[r]>", "scalar", "(x, 1)"),
+        ];
+        for bound in ["{1}", "{3}", ""] {
             let g = format!("g: const fn(...{{Qs}}{bound}) -> bool");
             let fg = if first {
                 format!("{f}, {g}")
             } else {
                 format!("{g}, {f}")
             };
-            let parameters = format!("{fg}, {h}, given: tuple<Ps[p], Rs[r]>");
-            let body = format!(
-                "const fn scalar(a: i64, b: i64) -> bool => true\n\
-                 const p: str = \"a\"\n\
-                 const r: str = \"{r}\"\n\
-                 operator sample<...Ps, ...Qs, ...Rs>({parameters}) -> bool\n\
-                 impl const fn sample<...Ps, ...Qs, ...Rs>({parameters}) -> bool => true\n\
-                 const fn probe(x: tuple<Grade, i64>) -> bool => sample({callbacks}, scalar, (x, 1))\n"
-            );
-            let expected = match (bound, r) {
-                ("", "z") => vec!["m.hgl:13:49 type/pack.name GEN-17".to_string()],
-                ("", _) => vec![grade(&format!("m.hgl:13:{at}"))],
-                _ => vec![grade(&format!("m.hgl:13:{at}")), count("m.hgl:13:103")],
-            };
-            cases.push((body, expected));
+            for (p, r, input, h_given, given) in keyed {
+                let parameters = format!("{fg}, {h}, given: {input}");
+                let body = format!(
+                    "const fn scalar(a: i64, b: i64) -> bool => true\n\
+                     const p: str = \"{p}\"\n\
+                     const r: str = \"{r}\"\n\
+                     operator sample<...Ps, ...Qs, ...Rs>({parameters}) -> bool\n\
+                     impl const fn sample<...Ps, ...Qs, ...Rs>({parameters}) -> bool => true\n\
+                     const fn probe(x: tuple<Grade, i64>) -> bool => sample({callbacks}, {h_given}, {given})\n"
+                );
+                let close = if h_given == same { "120" } else { "103" };
+                let fits = given == "(x, 1)";
+                let missing = p == "z" || r == "z";
+                let expected = match (bound.is_empty(), missing, fits) {
+                    (true, true, _) => vec!["m.hgl:13:49 type/pack.name GEN-17".to_string()],
+                    (true, false, true) => vec![grade(&format!("m.hgl:13:{at}"))],
+                    (true, false, false) => {
+                        vec!["m.hgl:13:49 operator/operator.no_candidate GEN-5".to_string()]
+                    }
+                    (false, _, true) => {
+                        vec![
+                            grade(&format!("m.hgl:13:{at}")),
+                            count(&format!("m.hgl:13:{close}")),
+                        ]
+                    }
+                    (false, _, false) => vec![count(&format!("m.hgl:13:{close}"))],
+                };
+                cases.push((body, expected));
+            }
         }
     }
     for (body, expected) in cases {

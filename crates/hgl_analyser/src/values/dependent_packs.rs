@@ -134,7 +134,19 @@ impl<'p> PackTypes<'p> {
         ty: &Type,
         map: &[(Location, &GenericArgument)],
     ) -> Result<Type, MemberFault> {
-        let fault = RefCell::new(None);
+        let (ty, faults) = self.project_known(ty, map);
+        faults.into_iter().next().map_or(Ok(ty), Err)
+    }
+
+    /// Specialize a written type as [`PackTypes::project`] does, with
+    /// each member its pack has not left unknown, and every such fault,
+    /// in written order (GEN-17).
+    pub(crate) fn project_known(
+        &self,
+        ty: &Type,
+        map: &[(Location, &GenericArgument)],
+    ) -> (Type, Vec<MemberFault>) {
+        let faults = RefCell::new(Vec::new());
         let member = |at, name: &str, key: &Constant| {
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let fault_here = match &key.value {
@@ -159,7 +171,7 @@ impl<'p> PackTypes<'p> {
                 | ConstantValue::Binary(..) => return None,
                 _ => MemberFault::KeyKind { key: key.clone() },
             };
-            fault.borrow_mut().get_or_insert(fault_here);
+            faults.borrow_mut().push(fault_here);
             Some(Type::Unknown)
         };
         let untold_sequence = Cell::new(false);
@@ -194,14 +206,12 @@ impl<'p> PackTypes<'p> {
             self.heaviest
         };
         let ty = substitute_with_packs(ty, map, &member, &sequence, bound);
-        fault.into_inner().map_or(
-            Ok(if untold_sequence.get() {
-                Type::Unknown
-            } else {
-                ty
-            }),
-            Err,
-        )
+        let ty = if untold_sequence.get() {
+            Type::Unknown
+        } else {
+            ty
+        };
+        (ty, faults.into_inner())
     }
 
     /// A known key must exist when a declaration writes its member type.
