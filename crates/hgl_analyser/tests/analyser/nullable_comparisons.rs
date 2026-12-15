@@ -960,3 +960,33 @@ fn a_reflected_callback_waits_for_the_shared_pack() {
         checked.report
     );
 }
+
+/// GEN-17, OPS-2: a sibling callback the shared pack rejects leaves the
+/// one that fits to its part check: in `paired`, `scalar` reports the
+/// pack's `type.mismatch` and `same` its crossed `Grade`; in `alone`,
+/// `same` reports the mismatch alone and `scalar` fits (#1773, Sol).
+#[test]
+fn a_rejected_sibling_callback_leaves_the_fitting_one_checked() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const fn scalar(a: i64, b: i64) -> bool => true\n",
+            "const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn paired(x: tuple<Grade, i64>) -> bool => sample((x, x), same<tuple<Grade, i64>>, scalar)\n",
+            "const fn alone() -> bool => sample((1, 2), same<tuple<Grade, i64>>, scalar)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:10:65 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:10:90 type/type.mismatch GEN-17",
+            "m.hgl:11:44 type/type.mismatch GEN-17",
+        ],
+        "{}",
+        checked.report
+    );
+}

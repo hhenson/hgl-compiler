@@ -1770,12 +1770,24 @@ impl<'a> Typer<'a> {
             type_packs.push(pack);
         }
         // OPS-2, GEN-16: a callback read against its reflected template
-        // is part checked now that the shared packs have settled, where
-        // the call has reported nothing: a callback the packs reject is
-        // reported for that alone (GEN-17).
-        if self.results.diagnostics.len() == before_packs {
+        // is part checked now that the shared packs have settled. One
+        // with an error reported where it is written since it was read,
+        // as a shared pack it does not fit (GEN-17), is reported for that
+        // alone; a sibling that fits is still checked. Where the pack
+        // declared for a callback did not match its arguments (FN-8),
+        // the call reports that alone.
+        if !rejected_dependent {
             for position in deferred_parts {
-                if let Some(value) = values[position].clone() {
+                let Some(value) = values[position].clone() else {
+                    continue;
+                };
+                let rejected = self.results.diagnostics.as_slice()[before_packs..]
+                    .iter()
+                    .any(|diagnostic| {
+                        diagnostic.severity == Severity::Error
+                            && overlaps(diagnostic.primary, value.at)
+                    });
+                if !rejected {
                     self.check_selected_callback(&value);
                 }
             }
@@ -2824,4 +2836,11 @@ pub(super) fn defaulted_argument(
         .collect();
     constant.value = program.specialize_constant(&constant.value, &map);
     Some(Argument::Constant(constant))
+}
+
+/// True where the places `a` and `b` share a file and some of its text,
+/// or are both empty at one offset.
+fn overlaps(a: Location, b: Location) -> bool {
+    a.file == b.file
+        && (a.span.start < b.span.end && b.span.start < a.span.end || a.span.start == b.span.start)
 }
