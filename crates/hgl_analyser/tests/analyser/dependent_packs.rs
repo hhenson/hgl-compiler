@@ -448,3 +448,37 @@ fn a_valid_exclusion_checks_the_reflected_pack_against_its_bound() {
         checked.report
     );
 }
+
+/// ERR-9, GEN-10: a callback argument that fails to read reports
+/// `function.argument` alone; its unknown type is no empty reflected pack,
+/// so the pack's bound is not checked against it (#1762).
+#[test]
+fn a_failed_callback_argument_leaves_the_reflected_pack_unchecked() {
+    let checked = module(concat!(
+        "const fn sample<R, ...Ps{2}>(given: tuple<Ps>, f: const fn(...{Ps}) -> R) -> bool => true\n",
+        "const fn probe() -> bool => sample((2.0, 3), true)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:46 type/function.argument FN-17"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10: a callback that reads and reflects no parameter gives an empty
+/// reflected pack, which a bound of two entries rejects (#1762).
+#[test]
+fn an_empty_reflection_is_checked_against_the_pack_bound() {
+    let checked = module(concat!(
+        "const fn none() -> bool => true\n",
+        "const fn sample<R, ...Ps{2}>(f: const fn(...{Ps}) -> R) -> bool => true\n",
+        "const fn probe() -> bool => sample(none)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:40 type/pack.cardinality GEN-10"],
+        "{}",
+        checked.report
+    );
+}
