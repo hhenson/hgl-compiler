@@ -41,6 +41,7 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
 /// CTRL-5: a refused selection keeps its place between sibling views.
 /// CTRL-5, TYPE-14: it also precedes a view of its own result.
 /// NATIVE-7: an unavailable candidate is diagnosed before its arguments.
+/// GEN-21e.3: skipping the left operand does not itself refuse writeback.
 #[test]
 fn graph_calls_report_each_refused_view_and_the_unwired_native() {
     let directory = scratch("calls");
@@ -65,6 +66,13 @@ native impl fn tripled(value: i64) -> i64
 fn chosen(flag: bool, n: i64) -> i64 {
     return tripled(if flag { return n } else { n })
 }
+struct Holding { price: Quote }
+native impl fn add_(lhs: Quote, rhs: i64) -> Quote
+fn change(first: Holding, by: i64) -> Holding {
+    var next = first
+    next.price += by
+    return next
+}
 ",
     );
     let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
@@ -82,6 +90,7 @@ fn chosen(flag: bool, n: i64) -> i64 {
         ("a `return` in an `if` over a connection", "m.hgl:12:19"),
         (view, "m.hgl:12:55"),
         ("this call of connections", "m.hgl:17:12"),
+        ("this call of connections", "m.hgl:23:5"),
     ] {
         let message = messages.next().expect(&errors);
         assert!(
@@ -272,4 +281,36 @@ fn unsupported_projections_identify_the_result_read() {
 fn a_refused_native_call_stops_the_nullable_view() {
     check_input("39:28", &["this call of connections"]);
     check_input("39:9", &["a temporal value of `list<i64>?`"]);
+}
+
+/// GEN-21e.2, Core IDX-7, EXPR-7: an atomic intermediate parent stops
+/// writeback before the live index is needed. A structural one reaches it.
+#[test]
+fn a_plain_replacement_checks_its_parents_before_the_selected_root() {
+    let out = scratch("graph_replacements").join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.graph_replacements.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    let write = "an assignment to this part of a connection";
+    let mut messages = errors.split("error[build/target.unsupported]").skip(1);
+    for (place, reason) in [
+        ("graph_replacements.hgl:10:5", write),
+        ("graph_replacements.hgl:17:5", write),
+        (
+            "graph_replacements.hgl:17:9",
+            "a child of a connection at a connection",
+        ),
+    ] {
+        let message = messages.next().expect(&errors);
+        assert!(
+            message.contains(place) && message.contains(reason),
+            "{errors}"
+        );
+    }
+    assert!(messages.next().is_none(), "{errors}");
 }

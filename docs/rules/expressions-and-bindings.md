@@ -136,15 +136,13 @@ transpiler: partial
 - A child of a fixed list at a connection-valued index in a graph is a node
   of its own that designates the child, which its reader follows as the index
   ticks (TIME-10).
-- A constant index below zero on a growing list connection is counted from the
-  list's current end, as the current specification's GEN-21 reads it: a node
-  of its own designates the child it names and follows it as the list changes,
-  none while the list does not reach the position (TIME-10, TIME-1), and a
-  nonnegative constant stays a direct child selection, `element_port` of the
-  position. An index whose value is no constant the emitter can read, a
-  `const` parameter among them, is the selection too: its sign is not known
-  where the graph is written, and the node counts from the end where it is
-  below zero, wired a constant connection (FN-3).
+- For a growing list connection, lowering recognizes a nonnegative constant
+  index and selects the child directly. The transpiler emits `element_port`.
+  For a negative index or one whose sign lowering cannot establish, including
+  a `const` parameter, lowering supplies a constant connection (FN-3).
+  The emitted node counts negative positions from the current end and follows
+  the child as the list changes. It designates no child while the list does
+  not reach the position (GEN-21, TIME-10, TIME-1).
 - Left: Reports a child of a growing list at a connection-valued index in a
   graph and other unsupported endpoint operations and projection forms.
   Compile-time rejection of an out-of-range constant fixed-list index is
@@ -309,6 +307,13 @@ analyser: partial
 
 - A compound assignment to a place that is never written rejects: a module `const` (`binding.immutable`, EXPR-3) and `out` of a `ref` result (`binding.immutable`, FN-16); one outside a `when` reports what a write of `out` does (`out.lifecycle`, TIME-7).
 - Left: compound assignment operator identity binding, `var` endpoint calls, and evaluation order (`#1051`).
+
+transpiler: partial
+
+- For graph compound assignments to fields and tuple positions, lowering
+  saves the left operand's parents for writeback even when the right operand
+  rebinds the root (GEN-21e.3, Core IDX-7). Ordering the emitted C++
+  and supporting other graph places remain open (`#1656`).
 
 ## EXPR-19
 

@@ -30,6 +30,8 @@ catalogue! {
     STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;
+    FIELD_PORT = "a field of a connection", Some("EXPR-7"), None;
+    LIVE_LIST_INDEX = "a child of a connection at a connection", Some("EXPR-7"), None;
     CHILD_CAPABILITY = "a `{name}` read as configuration of a selected branch", Some("CAP-1"), Some(1042);
     VALUE_FUNCTION_BODY = "a value function with no body", Some("FN-1"), None;
     WHOLE_PACK_READ = "a read of a pack as a whole", Some("GEN-10"), None;
@@ -168,6 +170,7 @@ mod tests {
         let value_and_type_writers = [
             include_str!("values.rs"),
             include_str!("graphs.rs"),
+            include_str!("graphs/children.rs"),
             include_str!("lifting.rs"),
             include_str!("types.rs"),
             include_str!("forms.rs"),
@@ -193,6 +196,7 @@ mod tests {
                 include_str!("../../../hgl_lower/src/wire/calls.rs"),
                 include_str!("../../../hgl_lower/src/wire/lifting.rs"),
                 include_str!("../../../hgl_lower/src/wire/capture.rs"),
+                include_str!("../../../hgl_lower/src/wire/children.rs"),
             ],
         );
         check_sites(

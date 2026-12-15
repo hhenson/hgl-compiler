@@ -185,41 +185,6 @@ impl Family for Control {
         true
     }
 
-    fn statement(
-        &self,
-        emitter: &mut Emitter<'_>,
-        scope: &mut Scope<'_>,
-        statement: &Stmt,
-        depth: usize,
-        text: &mut String,
-    ) -> bool {
-        if emitter.kind() != Some(Kind::Graph) {
-            return false;
-        }
-        let indent = INDENT.repeat(depth);
-        match statement {
-            // EXPR-15: "In a graph, an assignment into a place of a `var`
-            // is copy on write ... `point.x = price` rebinds `point` to a
-            // new connection". The `var` is given that new port; a `let`
-            // that took it before keeps the one it took.
-            Stmt::AssignPlace {
-                place, value, at, ..
-            } if connection_root(emitter, place).is_some() => {
-                let Some(local) = connection_root(emitter, place) else {
-                    return false;
-                };
-                let name = scope.local(local);
-                let part = emitter.connection(scope, value, &place.ty);
-                match emitter.rebound_place(scope, place, part) {
-                    Some(port) => text.push_str(&format!("{indent}{name} = {port};\n")),
-                    None => emitter.unsupported(*at, "an assignment to this part of a connection"),
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-
     fn wiring(
         &self,
         emitter: &mut Emitter<'_>,
@@ -237,15 +202,6 @@ impl Family for Control {
         };
         // CTRL-13: temporal conditions already produced Step::Selection.
         Some(emitter.composed_if(scope, value, condition, then, otherwise.as_deref()))
-    }
-}
-
-/// The `var` connection a place of a graph is inside, where its root is
-/// one (EXPR-15).
-fn connection_root(emitter: &Emitter, place: &Expr) -> Option<usize> {
-    match place.place_root().kind {
-        ExprKind::Local(local) if emitter.role(local) == Role::Connection => Some(local),
-        _ => None,
     }
 }
 

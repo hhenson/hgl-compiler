@@ -1287,11 +1287,7 @@ fn list_code_runs_on_the_sdk() {
         return;
     }
     let root = scratch("lists");
-    let file = write(
-        &root,
-        "src/demo.lists.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.lists.hgl"),
-    );
+    let file = write(&root, "src/demo.lists.hgl", list_indices::LIST_CASES);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert_eq!(
@@ -1301,7 +1297,7 @@ fn list_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
