@@ -592,3 +592,67 @@ fn outer(const n: i64, x: i64) -> list<i64, 2> => by_type(n, x)
         checked.report
     );
 }
+
+/// EXPR-17, EXPR-9, GEN-7 I6: a generic key can coincide with another
+/// key only in some instances. TYPE-10 still checks each result size.
+#[test]
+fn composition_checks_literal_keys_in_the_instance_that_supplies_them() {
+    let checked = module(
+        r#"
+fn f<const n: i64>(x: i64) -> list<i64, 2> => [for k, v in {n: 10, 20: 20}: v + x]
+fn s<const n: i64>(x: i64) -> list<i64, 2> => [for v in {n + 1, 20}: v + x]
+fn triple<const n: i64>(x: i64) -> list<i64, 3> => [for k, v in {n: 10, 20: 20}: v + x]
+fn good(x: i64) -> list<i64, 2> => f<1>(x)
+fn distinct(x: i64) -> list<i64, 2> => s<1>(x)
+fn clash(x: i64) -> list<i64, 2> => f<20>(x)
+fn repeated(x: i64) -> list<i64, 2> => s<19>(x)
+fn wrong(x: i64) -> list<i64, 3> => triple<1>(x)
+"#,
+    );
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|f| (f.primary.as_str(), f.code.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("f<20>(x)", "type/dict.duplicate_key"),
+            ("s<19>(x)", "type/set.duplicate_member"),
+            ("triple<1>(x)", "type/type.mismatch")
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-17, GEN-8c: a generic key cannot postpone rejection of a
+/// different key that is known only when building the graph.
+#[test]
+fn literal_members_and_keys_must_be_compile_time_constants() {
+    let checked = module(
+        r#"
+fn mixed<const n: i64>(const a: i64, x: i64) -> list<i64, 2> => [for k, v in {n: 10, a: 20}: v + x]
+fn runtime(const a: i64, x: i64) -> list<i64, 2> => [for i in {10, a}: i + x]
+fn wrong(x: i64) -> list<i64, 3> => [for i in {10, 20}: i + x]
+"#,
+    );
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|f| (f.primary.as_str(), f.code.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("{n: 10, a: 20}", "type/list.size"),
+            ("{10, a}", "type/list.size"),
+            ("[for i in {10, 20}: i + x]", "type/type.mismatch")
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("not known at compile time"),
+        "{}",
+        checked.report
+    );
+}

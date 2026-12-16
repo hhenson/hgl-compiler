@@ -78,7 +78,7 @@ pub(super) fn comprehension_extent_error(at: Location) -> Diagnostic {
         Category::Type,
         codes::LIST_SIZE,
         at,
-        "a list comprehension in composition takes a range with constant bounds or a fixed-size list connection".to_string(),
+        "the number of passes of this list comprehension is not known at compile time".to_string(),
         "EXPR-17",
     )
 }
@@ -1521,16 +1521,7 @@ impl<'a> Typer<'a> {
             // A module constant held by name still has its own initializer.
             let Some((_, given)) = self.env.instance().iter().find(|(param, _)| *param == at)
             else {
-                self.env.program.defer_to_instances(
-                    self.env.declaration.typing_owner(),
-                    (node.owner, node.used),
-                    crate::obligations::Entry::Pass,
-                    sequence.at,
-                );
-                return Some(Constant {
-                    text: node.text().to_string(),
-                    value: ConstantValue::Unknown,
-                });
+                return Some(self.deferred_collection_extent(node));
             };
             let Argument::Constant(Constant {
                 value:
@@ -1549,26 +1540,33 @@ impl<'a> Typer<'a> {
             };
         }
 
-        let count = match (&sequence.kind, &sequence.ty) {
+        match (&sequence.kind, &sequence.ty) {
             (
                 ExprKind::Constant {
                     module,
                     declaration,
                 },
                 _,
-            ) => self.module_collection_count(*module, *declaration)?,
+            ) => self.module_collection_extent(*module, *declaration),
+            // A set written here has individual members to read. A
+            // substituted set argument instead has the parameter's spelling.
+            (ExprKind::Sequence(items), ty @ Type::Set(_))
+                if node.view().ungrouped().aggregate().is_some() =>
+            {
+                self.literal_key_extent(node, ty, items.len())
+            }
             (ExprKind::Sequence(_), ty) => {
                 let constant = self.given_constant(node, Some(ty)).ok()?;
                 if !crate::constant::worked_out(&constant) {
                     return None;
                 }
                 match constant {
-                    ConstantValue::List(items) => items.len(),
-                    ConstantValue::StringSet(items) => items.len(),
-                    _ => return None,
+                    ConstantValue::List(items) => Self::pass_count(items.len()),
+                    ConstantValue::StringSet(items) => Self::pass_count(items.len()),
+                    _ => None,
                 }
             }
-            (ExprKind::Pairs(_), Type::Dict { key, value }) => {
+            (ExprKind::Pairs(items), ty @ Type::Dict { value, .. }) => {
                 for pair in node.view().ungrouped().entries() {
                     let read = self
                         .read_value(pair.operand(Operand::Value)?, Some(value))
@@ -1577,10 +1575,65 @@ impl<'a> Typer<'a> {
                         return None;
                     }
                 }
-                self.written_entry_count(node, key)?
+                self.literal_key_extent(node, ty, items.len())
             }
-            _ => return None,
-        };
+            _ => None,
+        }
+    }
+
+    /// EXPR-9, EXPR-17: the duplicate check guarantees one pass per entry
+    /// only when every set member or dictionary key has a known identity.
+    /// A generic key defers that check without hiding a runtime key.
+    fn literal_key_extent(
+        &self,
+        node: &SourceUse,
+        collection: &Type,
+        entries: usize,
+    ) -> Option<Constant> {
+        let mut deferred = false;
+        let mut count = 0;
+        for entry in node.view().ungrouped().entries() {
+            let (key, ty) = match collection {
+                Type::Set(element) => (entry, element),
+                Type::Dict { key, .. } => (entry.operand(Operand::Key)?, key),
+                _ => return None,
+            };
+            let value = self.read_value(key, Some(ty)).ok()?;
+            if value.key().is_none() {
+                if !self.env.signature.generics.iter().any(|generic| {
+                    value.names_one_of(&[generic.at])
+                        && !self.env.instance().iter().any(|(at, _)| *at == generic.at)
+                }) {
+                    return None;
+                }
+                deferred = true;
+            }
+            count += 1;
+        }
+        if count != entries {
+            return None;
+        }
+        if deferred {
+            return Some(self.deferred_collection_extent(node));
+        }
+        Self::pass_count(count)
+    }
+
+    /// GEN-7 I6: read the loop again with the collection or key supplied.
+    fn deferred_collection_extent(&self, node: &SourceUse) -> Constant {
+        self.env.program.defer_to_instances(
+            self.env.declaration.typing_owner(),
+            (node.owner, node.used),
+            crate::obligations::Entry::Pass,
+            node.at(),
+        );
+        Constant {
+            text: node.text().to_string(),
+            value: ConstantValue::Unknown,
+        }
+    }
+
+    fn pass_count(count: usize) -> Option<Constant> {
         Some(Constant {
             text: count.to_string(),
             value: ConstantValue::Int(i64::try_from(count).ok()?),
@@ -1590,7 +1643,11 @@ impl<'a> Typer<'a> {
     /// UNIT-13, EXPR-9: a list keeps every position. Set members and
     /// dictionary keys can coalesce unless their identities are known.
     /// Only then does the duplicate check guarantee one pass per entry.
-    fn module_collection_count(&self, mut module: usize, mut declaration: usize) -> Option<usize> {
+    fn module_collection_extent(
+        &self,
+        mut module: usize,
+        mut declaration: usize,
+    ) -> Option<Constant> {
         let program = self.env.program;
         let mut seen = std::collections::HashSet::new();
         while seen.insert((module, declaration)) {
@@ -1606,18 +1663,13 @@ impl<'a> Typer<'a> {
                 continue;
             }
             return match (&value.kind, &value.ty) {
-                (ExprKind::Sequence(entries), Type::List { .. }) => Some(entries.len()),
-                (ExprKind::Sequence(entries), Type::Set(element)) => {
-                    let mut count = 0;
-                    for member in source()?.view().ungrouped().entries() {
-                        self.read_value(member, Some(element)).ok()?.key()?;
-                        count += 1;
-                    }
-                    (count == entries.len()).then_some(count)
+                (ExprKind::Sequence(entries), Type::List { .. }) => Self::pass_count(entries.len()),
+                (ExprKind::Sequence(entries), Type::Set(_)) => {
+                    self.literal_key_extent(&source()?, &value.ty, entries.len())
                 }
-                (ExprKind::Pairs(entries), Type::Dict { key, .. }) => self
-                    .written_entry_count(&source()?, key)
-                    .filter(|&count| count == entries.len()),
+                (ExprKind::Pairs(entries), Type::Dict { .. }) => {
+                    self.literal_key_extent(&source()?, &value.ty, entries.len())
+                }
                 _ => None,
             };
         }
