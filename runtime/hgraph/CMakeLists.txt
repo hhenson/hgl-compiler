@@ -288,6 +288,7 @@ include(CMakePackageConfigHelpers)
 configure_package_config_file(cmake/hglrtConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/hglrtConfig.cmake"
     INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hglrt"
 )
+configure_file(cmake/hglrtImports.cmake "${CMAKE_CURRENT_BINARY_DIR}/hglrtImports.cmake" COPYONLY)
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/hglrtConfigVersion.cmake"
     COMPATIBILITY ExactVersion
 )
@@ -298,6 +299,7 @@ install(EXPORT hglrtTargets NAMESPACE hglrt:: DESTINATION "${CMAKE_INSTALL_LIBDI
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/hglrtConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/hglrtConfigVersion.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/hglrtImports.cmake"
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hglrt"
 )
 

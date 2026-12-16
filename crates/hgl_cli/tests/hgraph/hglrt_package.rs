@@ -19,9 +19,12 @@ use super::{scratch, sdk_named, text};
 /// dependencies have lost a package or its files, or now lead through a
 /// link to others, or no longer hold a dependency at its recorded version,
 /// whether the consumer had found that dependency already or not. An
-/// optional lookup of it, offline, leaves the consumer the targets it had:
-/// where a package redirect leads elsewhere, and where the refusal is at a
-/// later dependency or at a library known only once it is imported.
+/// optional lookup of it, offline, leaves the consumer what it had: its
+/// targets, global ones among them, and the properties of those it brought.
+/// That holds where a package redirect leads elsewhere, and where the
+/// refusal is at a later dependency or at a library known only once it is
+/// imported. A redirect to the recorded package is taken, one that may be
+/// included only once included.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn the_exported_package_takes_only_its_recorded_sdk() {
@@ -146,7 +149,8 @@ fn the_exported_package_takes_only_its_recorded_sdk() {
     // to. With `FIND_HGRAPH_FIRST` it finds hgraph itself, before hglrt, and
     // then includes `AFTER_HGRAPH`. With `OPTIONAL_HGLRT` it does without
     // hglrt where it is not found, after including `BEFORE_HGLRT`, and
-    // writes which targets it had before the lookup and which after.
+    // writes what it had before the lookup and what after: its targets, a
+    // property hgraph's package sets on one, and its prefix path.
     let source = root.join("consumer");
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("use.cpp"), "int main() { return 0; }\n").unwrap();
@@ -173,6 +177,13 @@ if(OPTIONAL_HGLRT)
                 string(APPEND said "${when} ${target}\n")
             endif()
         endforeach()
+        if(TARGET simdjson::simdjson)
+            get_property(version TARGET simdjson::simdjson PROPERTY _HGRAPH_SIMDJSON_VERSION)
+            string(APPEND said "${when} simdjson-version-property [${version}]\n")
+        endif()
+        if(NOT hglrt_FOUND)
+            string(APPEND said "${when} prefix-path [${CMAKE_PREFIX_PATH}]\n")
+        endif()
     endmacro()
     note_targets(before)
     find_package(hglrt CONFIG QUIET)
@@ -388,15 +399,28 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         said.contains("found\n") && said.contains("defined hglrt::hglrt\n"),
         "{said}"
     );
+    // The consumer is refused, and is left exactly what it had: after
+    // `before`, a script of its own, or with nothing of its own at all.
+    let left_as = |what: &str, fallback: bool, before: Option<&str>, because: &str| {
+        let said = optional_after(fallback, before);
+        let line = format!("{what}, fallback {fallback}: {said}");
+        let had = |when: &str| -> Vec<String> {
+            said.lines()
+                .filter_map(|line| line.strip_prefix(when))
+                .map(str::to_string)
+                .collect()
+        };
+        assert!(!said.contains("found\n"), "{line}");
+        assert_eq!(had("defined "), had("before "), "{line}");
+        assert!(said.contains(because), "{line}");
+    };
     let left_nothing = |what: &str, because: &str| {
         for fallback in [false, true] {
-            let said = optional(fallback);
-            let line = format!("{what}, fallback {fallback}: {said}");
-            assert!(!said.contains("found\n"), "{line}");
-            assert!(!said.contains("defined "), "{line}");
-            assert!(said.contains(because), "{line}");
+            left_as(what, fallback, None, because);
         }
     };
+    let left_unchanged =
+        |what: &str, before: &str, because: &str| left_as(what, false, Some(before), because);
 
     for (name, prefix) in [
         ("hgraph", &guarded),
@@ -451,21 +475,6 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         std::fs::rename(&away, prefix.join("lib")).unwrap();
     }
 
-    // The consumer is refused after `before`, a script of its own, and is
-    // left exactly the targets that gave it.
-    let left_unchanged = |what: &str, before: &str, because: &str| {
-        let said = optional_after(false, Some(before));
-        let line = format!("{what}: {said}");
-        let targets = |when: &str| -> Vec<String> {
-            said.lines()
-                .filter_map(|line| line.strip_prefix(when))
-                .map(str::to_string)
-                .collect()
-        };
-        assert!(!said.contains("found\n"), "{line}");
-        assert_eq!(targets("defined "), targets("before "), "{line}");
-        assert!(said.contains(because), "{line}");
-    };
     // A consumer's own lookups of the recorded dependencies.
     let preload = |packages: &[&str]| -> String {
         packages
@@ -517,6 +526,8 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         std::fs::write(&version, recorded).unwrap();
     }
 
+    let fmt_library = Path::new("lib").join(format!("libfmt{}", std::env::consts::DLL_SUFFIX));
+
     // A package redirect is taken ahead of any path, `NO_DEFAULT_PATH` or
     // not. One to the recorded package is taken, and one to other
     // dependencies is refused with their target nowhere to be seen.
@@ -559,6 +570,118 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     );
     std::fs::write(&config, recorded).unwrap();
 
+    // A redirect may import for the whole project. Refused, it has not.
+    let global = format!(
+        "file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config.cmake\" [=[\n\
+         add_library(fmt::fmt SHARED IMPORTED GLOBAL)\n\
+         set_target_properties(fmt::fmt PROPERTIES IMPORTED_LOCATION \"{}\")\n\
+         ]=])\n\
+         file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config-version.cmake\" [=[\n\
+         set(PACKAGE_VERSION \"${{PACKAGE_FIND_VERSION}}\")\n\
+         set(PACKAGE_VERSION_COMPATIBLE TRUE)\n\
+         set(PACKAGE_VERSION_EXACT TRUE)\n\
+         ]=])\n",
+        other_deps.join(&fmt_library).display()
+    );
+    left_unchanged(
+        "redirect importing fmt globally",
+        &global,
+        "fmt::fmt is imported as",
+    );
+
+    // A redirect to the recorded package that may be included once in a
+    // project is included by the consumer's lookup, for the first time.
+    let once = format!(
+        "file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config.cmake\" [=[\n\
+         include_guard(GLOBAL)\n\
+         include(\"{0}/lib/cmake/fmt/fmt-config.cmake\")\n\
+         ]=])\n\
+         file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config-version.cmake\"\n\
+         \x20   [=[include(\"{0}/lib/cmake/fmt/fmt-config-version.cmake\")]=])\n",
+        own_deps.display()
+    );
+    let said = optional_after(false, Some(&once));
+    assert!(
+        said.contains("found\n") && said.contains("defined fmt::fmt\n"),
+        "guarded redirect: {said}"
+    );
+
+    // A version file is given what CMake gives one. This one is at the
+    // version asked for, where it is told the package and the major version.
+    let version = own_deps.join("lib/cmake/fmt/fmt-config-version.cmake");
+    let recorded = std::fs::read(&version).unwrap();
+    std::fs::write(
+        &version,
+        "if(PACKAGE_FIND_NAME STREQUAL \"fmt\" AND PACKAGE_FIND_VERSION_MAJOR MATCHES \"^[0-9]+$\")\n\
+         set(PACKAGE_VERSION \"${PACKAGE_FIND_VERSION}\")\n\
+         set(PACKAGE_VERSION_COMPATIBLE TRUE)\n\
+         set(PACKAGE_VERSION_EXACT TRUE)\n\
+         else()\n\
+         set(PACKAGE_VERSION_COMPATIBLE FALSE)\n\
+         endif()\n",
+    )
+    .unwrap();
+    let said = optional(false);
+    assert!(said.contains("found\n"), "standard version inputs: {said}");
+    std::fs::write(&version, recorded).unwrap();
+
+    // fmt the consumer found for itself, from a package since gone, its
+    // library in the recorded `lib` and the recorded version file as it was.
+    // It is refused by the version the consumer was given, and, where the
+    // consumer found it in a function and was given none here, by its
+    // library not being the recorded package's.
+    let another = own_deps.join(format!(
+        "lib/libfmt-another{}",
+        std::env::consts::DLL_SUFFIX
+    ));
+    std::fs::copy(own_deps.join(&fmt_library), &another).unwrap();
+    let found_as = |library: &Path, version: &str| {
+        format!(
+            "file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config.cmake\" [=[\n\
+             add_library(fmt::fmt SHARED IMPORTED)\n\
+             set_target_properties(fmt::fmt PROPERTIES IMPORTED_LOCATION \"{}\")\n\
+             ]=])\n\
+             file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config-version.cmake\" [=[\n\
+             set(PACKAGE_VERSION {version})\n\
+             set(PACKAGE_VERSION_COMPATIBLE TRUE)\n\
+             ]=])\n\
+             find_package(fmt CONFIG REQUIRED)\n\
+             file(REMOVE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config.cmake\"\n\
+             \x20   \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config-version.cmake\")\n",
+            library.display()
+        )
+    };
+    let in_a_function =
+        |script: &str| format!("function(find_it)\n{script}endfunction()\nfind_it()\n");
+    left_unchanged(
+        "fmt preloaded as 11.0.0, the recorded library",
+        &found_as(&own_deps.join(&fmt_library), "11.0.0"),
+        "fmt_VERSION is 11.0.0",
+    );
+    left_unchanged(
+        "fmt preloaded as 11.0.0, another library",
+        &found_as(&another, "11.0.0"),
+        "fmt_VERSION is 11.0.0",
+    );
+    left_unchanged(
+        "fmt preloaded in a function, another library",
+        &in_a_function(&found_as(&another, "11.0.0")),
+        "not the library the recorded package gives",
+    );
+    // The recorded packages found in a function are taken, though none of
+    // the versions they gave is known here.
+    let said = optional_after(
+        false,
+        Some(&in_a_function(&preload(&["fmt", "spdlog", "simdjson"]))),
+    );
+    assert!(
+        said.contains("found\n"),
+        "recorded dependencies preloaded in a function: {said}"
+    );
+
+    // What hgraph's package sets on a simdjson the consumer brought is not
+    // set where hgraph's library turns out to be another SDK's. (The
+    // library stays relinked from here on.)
     // One library replaced by a link to another SDK's, its package in place,
     // is known once the package names it, and refused then.
     let library = format!("lib/libhgraph_runtime{}", std::env::consts::DLL_SUFFIX);
@@ -571,4 +694,14 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         "hgraph::runtime is imported as",
     );
     left_nothing("library relinked", "hgraph::runtime is imported as");
+    left_unchanged(
+        "library relinked, simdjson preloaded",
+        &preload(&["simdjson"]),
+        "hgraph::runtime is imported as",
+    );
+
+    // With that library gone altogether, hgraph's package stops the
+    // configure that loads it, which is not the consumer's.
+    std::fs::remove_file(guarded.join(&library)).unwrap();
+    left_nothing("library gone", "its packages do not load");
 }
