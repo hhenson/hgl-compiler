@@ -622,10 +622,12 @@ std::string member_name() {
 /// composition that is any ordinary value"), where hgraph has no scalar or
 /// native value of the value's own type to hold it as, and the library
 /// registers no scalar of it: a set, a dictionary, a struct hgraph does not
-/// hold as a bundle, and a tuple or a fixed list with such a part. (A list
-/// or a nullable of a set or a dictionary is a registered scalar.) A bundled struct
-/// (`hgraph::native_bundle`, hgraph#1834) and a tuple or a fixed list of
-/// parts hgraph holds (hgraph#2000) are held directly, as their native values.
+/// hold as a bundle, and a tuple or a fixed list that is empty or has a part
+/// the compiler does not support natively, a `timezone` among them. A bundled
+/// struct (`hgraph::native_bundle`, hgraph#1834) and a tuple or a fixed list
+/// of supported parts (hgraph#2000) are held directly, as their native values.
+/// The compiler decides which (emit/configuration.rs); the store's boundary
+/// is another (capabilities.h, `store_as_container`).
 /// hgraph holds a node's configuration as `hgraph::Scalar<"name", T>`, and
 /// asks of T a scalar of its type registry, with `std::hash` and `==`, for
 /// its interning of identical nodes; this holds the value whole, and is

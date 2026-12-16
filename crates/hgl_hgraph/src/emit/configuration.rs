@@ -7,24 +7,37 @@
 //! node's configuration as `hgraph::Scalar<"name", T>`, and needs a scalar
 //! of its type registry for T, with `std::hash` and `==`, which its
 //! interning of identical nodes asks of it. It has one for its own
-//! scalars, `error` (`hgraph::CanonicalError`), any struct hgraph holds
-//! as a nominal bundle (`hgraph::native_bundle`, `structs::bundled`), and a
-//! tuple or a fixed list of parts it holds (`native`, hgraph#2000); the
-//! runtime library registers an enum, an unsized list and a nullable of a
-//! value it names, and maps a nullable of a native tuple or fixed list to
-//! hgraph's `Optional` (`direct`). A list or a nullable the library names may
-//! hold sets and dictionaries: it is an opaque scalar, and can itself be a
-//! part of a native tuple or fixed list, as in `tuple<set<i64>?, i64>`. Every
-//! other value, a set or a dictionary on its own, a struct hgraph does not
-//! hold as a bundle, and a tuple or a fixed list with a part that is not
-//! direct, is held as `::hglrt::configured<T>` (`values.h`): the value whole, an atomic
-//! of hgraph's under the name of its C++ type, with the hash and the
+//! scalars, `error` (`hgraph::CanonicalError`), and any struct hgraph holds
+//! as a nominal bundle (`hgraph::native_bundle`, `structs::bundled`); the
+//! runtime library registers an enum, and an unsized list and a nullable of
+//! a value it names. These are held as they are (`direct`).
+//!
+//! So is a non-empty tuple or fixed list whose every part is a supported
+//! native part (`native`, `part`, hgraph#2000), and a nullable of one, as
+//! hgraph's `Optional`. A supported part is a scalar other than `any`,
+//! `timezone` and `zoned_time`, `error`, an enum, a bundled struct, such a
+//! tuple or fixed list, or an unsized list or a nullable that is itself held
+//! as it is. A part is judged more narrowly than a whole configuration: a
+//! `timezone` is held as it is, but `tuple<timezone, i64>` and
+//! `list<timezone, 2>` are not. A list or a nullable the library names may
+//! hold sets and dictionaries: it is an opaque scalar and a supported part,
+//! as in `tuple<set<i64>?, i64>`.
+//!
+//! Every other value, a set or a dictionary on its own, a struct hgraph does
+//! not hold as a bundle, an empty tuple or fixed list and one with an
+//! unsupported part among them, is held as `::hglrt::configured<T>`
+//! (`values.h`): the value whole, an atomic of hgraph's under the name of its
+//! C++ type, with the hash and the
 //! equality of the value. So two nodes whose configurations differ stay two,
 //! and two whose configurations are equal are one, as for any other
 //! configuration. hgraph compares native Float zero signs when interning
 //! nodes, directly and inside nominal bundles, tuples, fixed lists and their
 //! nullables. The compiler uses `nodes::unique` when an opaque HGL
 //! configuration may hide an `f64` from that comparison (NUM-2).
+//!
+//! This is the boundary for configuration only. What the run's store holds
+//! natively is decided by the runtime library (`store_as_container`,
+//! `capabilities.h`): it takes a `timezone` part, and no list or nullable one.
 //!
 //! | Held | The `Scalar`'s type | Given where the node is wired | Read in a hook |
 //! | --- | --- | --- | --- |
@@ -62,7 +75,7 @@ pub(super) fn direct(program: &Program, ty: &Type) -> bool {
 
 /// True where `ty` is a tuple or a fixed list that hgraph holds as its
 /// native value (`FixedTuple`, or a fixed `List`, hgraph#2000): one with a
-/// position, each part of which hgraph holds (`part`). An atomic of one is
+/// position, each a supported native part (`part`). An atomic of one is
 /// the same C++ value.
 pub(super) fn native(program: &Program, ty: &Type) -> bool {
     match ty {
