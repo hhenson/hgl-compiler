@@ -286,9 +286,9 @@ analyser: partial
 - In an operator's public input pattern, a comprehension entry can keep a fixed list extent where the pattern omits it. The candidate still checks its own extent (TYPE-10, GEN-8).
 - A range in a forwarded body uses its enclosing instance's fitted bounds when the body is read again (GEN-7).
 - In composition, a range, an ordinary fixed-size list or a constant collection binds ordinary values. Ordinary entries then make an ordinary list, fixed where its place asks for one. A connection in the entries or a fixed-list connection as the iterable makes a fixed list connection.
-- Takes the pass count from a fixed list type, a constant range, a list literal or a module constant with written list, set or dictionary entries (UNIT-13). A generic list argument supplies the count in each instance (GEN-7 I6).
+- Takes the pass count from a fixed list type, a constant range, a constant literal or a module constant with written entries (UNIT-13). Counts set members and dictionary keys only where EXPR-9 can establish their identities. Keeps the count through graph instance selection and rechecking (GEN-7 I6).
 - Binds one name over a list, a set or a range, and two over a dictionary, as a `for` statement does. The wrong number of names is `type.mismatch` (CTRL-12) at the iterable.
-- A dictionary literal whose keys are constants, read as EXPR-9 reads them, gives the loop form its fixed extent.
+- In value code, a dictionary literal with constant keys gives the loop form its fixed extent. In composition the values must also be compile-time constants (GEN-8c).
 - Left: counts known only when building the graph and rejection at a sized consumer (`#1637`), and constants the constant reader cannot evaluate.
 
 transpiler: partial

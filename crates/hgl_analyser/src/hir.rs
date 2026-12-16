@@ -1132,6 +1132,10 @@ pub enum ExprKind {
         /// The size expected of an ordinary list while the iterable
         /// or entry still awaits its category (EXPR-17).
         ordinary_size: Option<Constant>,
+        /// EXPR-17: a constant collection's count when its type omits it.
+        /// A generic collection carries a placeholder until its instance
+        /// reads the loop again (GEN-7 I6).
+        collection_size: Option<Box<Constant>>,
     },
     /// `[a, b]`: a sequence of values. Its type says what it makes.
     Sequence(Vec<Expr>),

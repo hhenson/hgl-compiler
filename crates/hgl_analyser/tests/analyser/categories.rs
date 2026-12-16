@@ -484,3 +484,111 @@ fn a_generic_collection_sizes_each_composition_loop_instance() {
         assert_eq!(local("items").ty.to_string(), ty);
     }
 }
+
+/// EXPR-9, UNIT-13, EXPR-17: only known member and key identities
+/// justify counting the written entries. A list keeps both positions.
+#[test]
+fn a_module_collection_counts_positions_or_distinct_keys() {
+    let checked = module(
+        r#"
+const fn one() -> i64 => 1
+const fn k() -> str => "a"
+const ONE: i64 = one()
+const S: set<i64> = [one(), 1]
+const ALIAS: set<i64> = S
+const INDIRECT: set<i64> = [ONE, 1]
+const D: dict<str, i64> = {k(): 1, "a": 2}
+const L: list<i64> = [one(), 1]
+const DISTINCT: set<i64> = [1, 2]
+const KNOWN: set<i64> = DISTINCT
+fn shifted(x: i64) -> list<i64, 2> => [for item in L: item + x]
+fn known(x: i64) -> list<i64, 2> => [for item in KNOWN: item + x]
+fn members(x: i64) -> list<i64, 2> => [for item in ALIAS: item + x]
+fn indirect(x: i64) -> list<i64, 2> => [for item in INDIRECT: item + x]
+fn pairs(x: i64) -> list<i64, 2> => [for key, item in D: item + x]
+"#,
+    );
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|f| (f.primary.as_str(), f.code.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("ALIAS", "type/list.size"),
+            ("INDIRECT", "type/list.size"),
+            ("D", "type/list.size")
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7 I6, EXPR-17, TYPE-10: a generic argument held by name has
+/// to supply the instance's count before it can meet a fixed destination.
+#[test]
+fn a_named_argument_cannot_defer_the_instances_size_check() {
+    let checked = module(
+        r#"
+const D: dict<str, i64> = {"a": 1, "b": 2}
+const fn make() -> list<i64> => [10, 20]
+const L: list<i64> = make()
+fn pairs<const d: dict<str, i64>>(x: i64) -> list<i64, 2> => [for k, v in d: v + x]
+fn triple<const d: dict<str, i64>>(x: i64) -> list<i64, 3> => [for k, v in d: v + x]
+fn items<const xs: list<i64>>(x: i64) -> list<i64, 3> => [for v in xs: v + x]
+fn fits(x: i64) -> list<i64, 2> => pairs<D>(x)
+fn wrong(x: i64) -> list<i64, 3> => triple<D>(x)
+fn unknown(x: i64) -> list<i64, 3> => items<L>(x)
+"#,
+    );
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|f| (f.primary.as_str(), f.code.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("triple<D>(x)", "type/type.mismatch"),
+            ("items<L>(x)", "type/list.size")
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8c, EXPR-17: a runtime const parameter does not prove a
+/// constant literal, including inside another collection or a generic.
+/// EXPR-9 distinguishes a block `{a}` from a singleton set `{a,}`.
+#[test]
+fn graph_build_values_do_not_supply_constant_pass_counts() {
+    let checked = module(
+        r#"
+fn nested(const a: i64, x: i64) -> list<i64, 2> => [for v in [{a}, {2}]: x]
+fn pairs(const a: i64, x: i64) -> list<i64, 2> => [for k, v in {"a": {a}, "b": {2}}: x]
+fn sets(const a: i64, x: i64) -> list<i64, 2> => [for v in [{a,}, {2,}]: x]
+fn values(const a: i64, x: i64) -> list<i64, 2> => [for k, v in {"a": {a,}, "b": {2,}}: x]
+fn by_type<T>(const a: T, x: i64) -> list<i64, 2> {
+    let items = [for item in [a, a]: x]
+    return items
+}
+fn outer(const n: i64, x: i64) -> list<i64, 2> => by_type(n, x)
+"#,
+    );
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|f| (f.primary.as_str(), f.code.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("[{a}, {2}]", "type/list.size"),
+            (r#"{"a": {a}, "b": {2}}"#, "type/list.size"),
+            ("[{a,}, {2,}]", "type/list.size"),
+            (r#"{"a": {a,}, "b": {2,}}"#, "type/list.size"),
+            ("[a, a]", "type/list.size"),
+            ("items", "type/type.mismatch")
+        ],
+        "{}",
+        checked.report
+    );
+}
