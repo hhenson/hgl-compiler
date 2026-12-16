@@ -51,12 +51,16 @@ install one, check it, unpack it where you choose and put its `bin` on
 one off `PATH`.
 
 ```text
-VERSION=2026.12.4 PLATFORM=linux-x86_64   # or macos-arm64
+VERSION=2026.12.4
+case "$(uname -s)" in
+  Darwin) PLATFORM=macos-arm64; sha() { shasum -a 256 "$@"; } ;;
+  *) PLATFORM=linux-x86_64; sha() { sha256sum "$@"; } ;;
+esac
 BASE=https://github.com/hhenson/hgl-compiler/releases/download/$VERSION
 A="hgl-$VERSION-$PLATFORM.tar.gz"
 curl -fLO "$BASE/$A"
 curl -fLO "$BASE/$A.sha256"
-if [ -s "$A.sha256" ] && [ "$(sha256sum "$A")" = "$(cat "$A.sha256")" ]; then   # macOS: shasum -a 256
+if sha "$A" > "$A.computed" && cmp -s "$A.computed" "$A.sha256"; then
   echo "$A: OK" &&
     tar -xzf "$A" &&
     export PATH="$PWD/hgl-$VERSION-$PLATFORM/bin:$PATH" &&
@@ -67,9 +71,11 @@ else
 fi
 ```
 
-The check compares the whole `.sha256` line, digest and archive name,
-with the one computed for the archive named, so a checksum file for
-another archive does not pass. Unpack nothing whose check fails.
+It runs in Bash or zsh. The check needs the checksum tool to succeed, and
+then the `.sha256` file to be, byte for byte, the line the tool prints
+for the archive named: its digest, two spaces, its name and a newline. A
+checksum file for another archive, or with anything more or less, does not
+pass. Unpack nothing whose check fails.
 
 On Apple silicon, `brew install hhenson/hgraph/hgl` installs the macOS
 bundle and `brew upgrade hhenson/hgraph/hgl` upgrades it. The optional
