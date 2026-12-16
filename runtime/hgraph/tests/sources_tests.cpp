@@ -557,3 +557,49 @@ TEST_CASE("a bundled struct configuration uses native_bundle and preserves float
     CHECK(recorded_once<hglrt::str>(ran, "bias") == "+++-");
     CHECK(recorded_once<hglrt::str>(ran, "null") == "+++n");
 }
+
+TEST_CASE("a constant with a bundled part is interned and keeps its zero signs (NUM-2, FN-3, hgraph#2000)") {
+    using hglrt::f64;
+    using hglrt_sources_bundle::NestedScale;
+    using hglrt_sources_bundle::Scale;
+    // The schemas the compiler emits for `tuple<Scale, f64>` and `list<Scale, 2>`.
+    using pair = std::tuple<Scale, f64>;
+    using pair_schema = hgraph::UnNamedTSB<hgraph::Field<"0", hgraph::NativeTSB<Scale>>,
+                                           hgraph::Field<"1", hgraph::TS<f64>>>;
+    using fixed = std::array<Scale, 2>;
+    using fixed_schema = hgraph::TSL<hgraph::NativeTSB<Scale>, 2>;
+
+    const auto ran = hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto pair_node = [&](f64 first, f64 second) {
+            return hglrt::constant<pair, pair_schema>(wiring, pair{Scale{first, 1}, second}).erased().peered_node();
+        };
+        const auto fixed_node = [&](f64 first, f64 second) {
+            return hglrt::constant<fixed, fixed_schema>(wiring, fixed{Scale{first, 1}, Scale{second, 1}})
+                .erased()
+                .peered_node();
+        };
+        const std::array<std::array<f64, 2>, 4> zeros{{{0.0, 0.0}, {0.0, -0.0}, {-0.0, 0.0}, {-0.0, -0.0}}};
+        for (std::size_t mine = 0; mine < zeros.size(); ++mine) {
+            CAPTURE(mine);
+            const auto [first, second] = zeros[mine];
+            CHECK(pair_node(first, second) == pair_node(first, second));
+            CHECK(fixed_node(first, second) == fixed_node(first, second));
+            for (std::size_t other = 0; other < mine; ++other) {
+                CAPTURE(other);
+                CHECK(pair_node(first, second) != pair_node(zeros[other][0], zeros[other][1]));
+                CHECK(fixed_node(first, second) != fixed_node(zeros[other][0], zeros[other][1]));
+            }
+        }
+    });
+
+    static_assert(hglrt::detail::native_constant<pair>);
+    static_assert(hglrt::detail::native_constant<fixed>);
+    static_assert(hglrt::detail::native_constant<std::tuple<std::array<std::tuple<NestedScale, i64>, 1>, i64>>);
+    static_assert(hglrt::detail::native_constant<std::tuple<i64, std::optional<pair>>>);
+    static_assert(std::is_same_v<hglrt::Constant<pair, pair_schema>::Storage, pair>);
+    static_assert(std::is_same_v<hglrt::Constant<fixed, fixed_schema>::Storage, fixed>);
+    // A nullable of a bundled struct is an atomic, which hides the float's sign.
+    static_assert(!hglrt::detail::native_constant<std::tuple<std::optional<Scale>, f64>>);
+    static_assert(!hglrt::detail::native_constant<std::tuple<hglrt::list<Scale>, f64>>);
+    static_assert(!hglrt::detail::native_constant<std::array<std::optional<Scale>, 2>>);
+}

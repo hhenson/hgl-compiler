@@ -200,6 +200,16 @@ V put_and_got(const V& value) {
 
 } // namespace
 
+TEST_CASE("a constant admits a packable bundled part and no unsupported specialization (NUM-2, FN-3)") {
+    using hglrt::f64;
+    static_assert(hglrt::detail::native_constant<std::tuple<st::Box<i64>, f64>>);
+    static_assert(hglrt::detail::native_constant<std::array<st::RichBundle, 2>>);
+    static_assert(!hglrt::detail::native_constant<std::tuple<st::Box<hglrt::set<i64>>, f64>>);
+    static_assert(!hglrt::detail::native_constant<std::array<st::Box<hglrt::set<i64>>, 2>>);
+    static_assert(!hglrt::detail::native_constant<std::tuple<st::Phantom<hglrt::set<i64>>, f64>>);
+    static_assert(!hglrt::detail::native_constant<std::tuple<st::Tagged, f64>>);
+}
+
 TEST_CASE("a bundled struct is stored as its own nominal bundle value, not Stored<V> (CAP-6)") {
     CHECK(put_and_got(st::Quote{1, 2}) == st::Quote{1, 2});
 

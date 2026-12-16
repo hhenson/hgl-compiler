@@ -650,28 +650,6 @@ namespace detail {
 template <class T>
 concept native_leaf = requires { hgraph::static_schema_detail::scalar_name<T>::value; } || named_enum<T>;
 
-template <class T>
-struct native_constant_impl : std::false_type {};
-
-/// True where `T` is a tuple or a fixed list that hgraph holds natively
-/// (hgraph#2000) and that is made of leaves, of such tuples and fixed lists
-/// and of nullables of them (nullables.h): a constant of it is configured
-/// as itself, and hgraph's interning reads the sign of every `f64` in it
-/// (NUM-2). An empty one stays opaque.
-template <class T>
-inline constexpr bool native_constant = native_constant_impl<T>::value;
-
-template <class T>
-struct native_constant_part : std::bool_constant<native_leaf<T> || native_constant<T>> {};
-template <class T>
-struct native_constant_part<std::optional<T>> : native_constant_impl<T> {};
-
-template <class First, class... Rest>
-struct native_constant_impl<std::tuple<First, Rest...>>
-    : std::bool_constant<(native_constant_part<First>::value && ... && native_constant_part<Rest>::value)> {};
-template <class T, std::size_t N>
-struct native_constant_impl<std::array<T, N>> : std::bool_constant<(N > 0) && native_constant_part<T>::value> {};
-
 } // namespace detail
 
 } // namespace hglrt

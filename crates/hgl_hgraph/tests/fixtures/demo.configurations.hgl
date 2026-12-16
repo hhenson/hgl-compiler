@@ -263,6 +263,43 @@ const fn pair_over(x: f64, by: tuple<f64, f64>) -> bool => x /{zero: .ieee} by[1
 
 fn lifted_pair_signs(x: f64) -> bool => differ(pair_over(x, (1.0, -0.0)), pair_over(x, (1.0, 0.0)))
 
+# Constants of a tuple and of a fixed list with bundled parts, wired as
+# hgraph's native values (FN-3, hgraph#1834, hgraph#2000): each of the four
+# combinations of zero signs is told from the other three (NUM-2).
+fn scale_pair_weight(x: f64, of: tuple<Scale, f64>) -> i64 {
+    when valid(of[0].factor) && valid(of[1]) {
+        var n = 0
+        if x /{zero: .ieee} of[0].factor > 0.0 { n += 1 }
+        if x /{zero: .ieee} of[1] > 0.0 { n += 2 }
+        return n
+    }
+}
+
+fn scale_list_weight(x: f64, of: list<Scale, 2>) -> i64 {
+    when valid(of[0].factor) && valid(of[1].factor) {
+        var n = 0
+        if x /{zero: .ieee} of[0].factor > 0.0 { n += 1 }
+        if x /{zero: .ieee} of[1].factor > 0.0 { n += 2 }
+        return n
+    }
+}
+
+fn scale_pair_signs(x: f64) -> i64 =>
+    digits(
+        scale_pair_weight(x, (Scale(factor: 0.0, label: "z"), 0.0)),
+        scale_pair_weight(x, (Scale(factor: 0.0, label: "z"), -0.0)),
+        scale_pair_weight(x, (Scale(factor: -0.0, label: "z"), 0.0)),
+        scale_pair_weight(x, (Scale(factor: -0.0, label: "z"), -0.0)),
+    )
+
+fn scale_list_signs(x: f64) -> i64 =>
+    digits(
+        scale_list_weight(x, [Scale(factor: 0.0, label: "z"), Scale(factor: 0.0, label: "z")]),
+        scale_list_weight(x, [Scale(factor: 0.0, label: "z"), Scale(factor: -0.0, label: "z")]),
+        scale_list_weight(x, [Scale(factor: -0.0, label: "z"), Scale(factor: 0.0, label: "z")]),
+        scale_list_weight(x, [Scale(factor: -0.0, label: "z"), Scale(factor: -0.0, label: "z")]),
+    )
+
 # Configurations that differ by the sign of a zero alone, with the zero
 # where hgraph cannot see it (NUM-2): in a tuple held whole for its set, and
 # in a list that is a part of a native tuple.
@@ -415,6 +452,8 @@ test configurations_that_differ_are_two_nodes {
     assert eval nullable_signs(x: [1.0]) == [213]
     assert eval nested_signs(x: [1.0]) == [213]
     assert eval lifted_pair_signs(x: [1.0]) == [true]
+    assert eval scale_pair_signs(x: [1.0]) == [213]
+    assert eval scale_list_signs(x: [1.0]) == [213]
     assert eval native_signs(x: [1.0]) == [true]
     assert eval bundle_signs(x: [1.0]) == [true]
     assert eval nested_bundle_signs(x: [1.0]) == [true]

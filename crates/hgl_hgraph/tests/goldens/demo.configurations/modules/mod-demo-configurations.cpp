@@ -1060,4 +1060,59 @@ namespace w_
 }
 }  // namespace w_
 
+namespace n_::nested_weight_hgl
+{
+// nested_weight(x: f64, const by: tuple<list<tuple<f64, f64>, 1>, i64>) -> i64 (node), module demo.configurations, line 244
+struct impl_
+{
+    static constexpr auto name = "demo.configurations::nested_weight";
+
+    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+    {
+        // when, line 245 (TIME-3)
+        {
+            [[maybe_unused]] ::hgraph::Int n_hgl = 0;
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::std::get<0>(::hglrt::item(::std::get<0>(by_hgl.value()), 0))), 0.0))
+            {
+                n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
+            }
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::std::get<1>(::hglrt::item(::std::get<0>(by_hgl.value()), 0))), 0.0))
+            {
+                n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
+            }
+            out_.set(n_hgl);
+            return;
+        }
+    }
+};
+}  // namespace n_::nested_weight_hgl
+namespace w_
+{
+// nested_weight(x: f64, const by: tuple<list<tuple<f64, f64>, 1>, i64>) -> i64 (node), module demo.configurations, line 244
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_weight_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>& by_hgl)
+{
+    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::nested_weight_hgl::impl_>(wiring_, x_hgl, by_hgl);
+}
+}  // namespace w_
+
+namespace n_::nested_signs_hgl
+{
+// nested_signs(x: f64) -> i64 (graph), module demo.configurations, line 253
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl)
+    {
+        return [&] { const auto argument_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, 0.0}}, 1}); const auto argument_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, ::hglrt::neg__f64(0.0)}}, 1}); const auto argument_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), 0.0}}, 1}); const auto argument_03_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), ::hglrt::neg__f64(0.0)}}, 1}); return ::hgl::demo_hgl::configurations_hgl::m_::w_::digits_hgl(wiring_, argument_00_, argument_01_, argument_02_, argument_03_); }();
+    }
+};
+}  // namespace n_::nested_signs_hgl
+namespace w_
+{
+// nested_signs(x: f64) -> i64 (graph), module demo.configurations, line 253
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl)
+{
+    return ::hgl::demo_hgl::configurations_hgl::m_::n_::nested_signs_hgl::impl_::compose(wiring_, x_hgl);
+}
+}  // namespace w_
+
 }  // namespace hgl::demo_hgl::configurations_hgl::m_
