@@ -78,6 +78,13 @@
 # libc++abi, so a process has one runtime of exceptions and type
 # information, and an exception thrown in one library is caught in another.
 #
+# Where TAG is the HGRAPH_TAG of the checkout this script is in, the tag is
+# locked to that checkout's HGRAPH_COMMIT, and the files built must be the
+# git tree HGRAPH_SOURCE_TREE: an SDK in DIR of another commit, a checkout or
+# a staged tree of another commit, and a source whose files differ from the
+# tag's (a changed, added or removed file, other than in a submodule) are
+# refused, before anything is built.
+#
 # DIR/hgl-sdk.txt says what was built: the tag, its commit, how it was
 # configured (`arrow=off`, and `build-type=Debug` for a debug build), the
 # compiler and the dependency prefix. It is
@@ -169,11 +176,40 @@ main() {
     local build_stamp=
     [[ $build_type == Release ]] || build_stamp="build-type=$build_type"
 
-    # An SDK this script installed for the tag, configured as it configures
-    # one, is kept; anything else in the way is not replaced.
+    # The commit the tag is locked to, and the git tree of its files, where
+    # this checkout pins the tag.
+    local expected= expected_tree= pinned_tag
+    if [[ -f $here/../HGRAPH_TAG ]]; then
+        read -r pinned_tag <"$here/../HGRAPH_TAG"
+        if [[ $pinned_tag == "$tag" ]]; then
+            [[ -f $here/../HGRAPH_COMMIT && -f $here/../HGRAPH_SOURCE_TREE ]] ||
+                fail "this checkout pins hgraph $tag without HGRAPH_COMMIT and HGRAPH_SOURCE_TREE"
+            read -r expected <"$here/../HGRAPH_COMMIT"
+            read -r expected_tree <"$here/../HGRAPH_SOURCE_TREE"
+            require_hgraph_commit "$expected" "$expected" HGRAPH_COMMIT ||
+                fail "HGRAPH_COMMIT does not lock hgraph $tag"
+            [[ $expected_tree =~ ^[0-9a-f]{40}$ ]] ||
+                fail "HGRAPH_SOURCE_TREE must hold the 40-hex tree of hgraph $tag's files, not '$expected_tree'"
+            say "hgraph $tag is locked to $expected, tree $expected_tree"
+        fi
+    fi
+
+    # An SDK this script installed for the tag, at the expected commit,
+    # configured as it configures one, is kept; anything else in the way is
+    # not replaced.
     local rpath_stamp="${HGL_HGRAPH_INSTALL_RPATH:+install-rpath=$HGL_HGRAPH_INSTALL_RPATH}"
-    if [[ -f $stamp ]] && grep -qx "tag=$tag" "$stamp" && grep -qxF "$CONFIGURATION" "$stamp" &&
-        grep -qxF "dependencies=$deps" "$stamp" &&
+    # Each field is read as the stamp's one line of it, compared as text.
+    local stamped_tag= stamped_commit=
+    if [[ -f $stamp ]]; then
+        stamped_tag=$(stamp_field "$stamp" tag) || stamped_tag=
+        stamped_commit=$(stamp_field "$stamp" commit) || stamped_commit=
+    fi
+    if [[ -n $expected && $stamped_tag == "$tag" && $stamped_commit != "$expected" ]]; then
+        fail "$dir holds hgraph $tag's SDK built from ${stamped_commit:-no one commit}, and the tag is locked to $expected; remove it or name another directory"
+    fi
+    if [[ -f $stamp && $stamped_tag == "$tag" ]] &&
+        [[ $(stamp_field "$stamp" arrow || true) == "${CONFIGURATION#arrow=}" ]] &&
+        [[ $(stamp_field "$stamp" dependencies || true) == "$deps" ]] &&
         [[ $(sed -n '/^install-rpath=/p' "$stamp") == "$rpath_stamp" ]] &&
         [[ $(sed -n '/^build-type=/p' "$stamp") == "$build_stamp" ]]; then
         say "$dir already holds hgraph $tag's SDK"
@@ -255,6 +291,16 @@ main() {
         commit=${HGL_HGRAPH_COMMIT:-}
         [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail \
             "HGL_HGRAPH_SOURCE has no .git, and HGL_HGRAPH_COMMIT does not name its 40-hex commit"
+    fi
+    # A commit, a checkout's or a staged tree's, names the source; the files
+    # CMake builds must be its, unchanged, checked out or staged alike.
+    if [[ -n $expected ]]; then
+        require_hgraph_commit "$expected" "$commit" "$source" ||
+            fail "$source is not the commit hgraph $tag is locked to"
+        local tree
+        tree=$(hgraph_source_tree "$source") || fail "the files of $source could not be read"
+        [[ $tree == "$expected_tree" ]] ||
+            fail "$source holds the files of tree $tree, and hgraph $tag's are $expected_tree (HGRAPH_SOURCE_TREE): a file was changed, added or removed"
     fi
 
     # The date/tz library, staged where one is: hgraph's build fetches its

@@ -2,8 +2,8 @@
 // run-wide store of ordinary values under string keys"): a bundled struct is
 // stored as its own nominal bundle `hgraph::Value` (hgraph#1834), and every
 // other ordinary value — tuples, sets, dictionaries, deltas, non-bundled
-// structs, and generic structs instantiated with non-bundle types
-// (hgraph#2000) — is kept whole in `Stored<V>`.
+// structs, and generic structs instantiated with non-bundle types — is kept
+// whole in `Stored<V>`.
 #include <hglrt/collections.h>
 #include <hglrt/hglrt.h>
 #include <hglrt/keyed.h>

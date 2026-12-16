@@ -159,7 +159,7 @@ call of its wiring function (`graphs::temporal_call`), so no other
 unit instantiates hgraph's templates of a node, and a node's struct and
 state never leave its unit. A generic one is written for each instance
 `hgl_lower::instances` collects, `n_::i_::f::of_i64::impl_` and
-`w_::i_::f::of_i64`. hgraph 0.9.35 compares native Float zero signs directly
+`w_::i_::f::of_i64`. hgraph 0.9.36 compares native Float zero signs directly
 and inside nominal bundles when it interns nodes. When an opaque HGL
 configuration can hide an `f64`, `nodes::opaque_float_configuration` selects
 `Wiring::add_unique_node` to preserve the zero signs (NUM-2).
@@ -348,7 +348,7 @@ toolchain, workspace, and processes for native builds and runs.
 | `HGL_HGRAPH_SDK` | hgraph's C++ SDK prefix. Defaults to `../libexec/hgraph-sdk` beside the resolved executable |
 | `HGL_HGRAPH_DEPS` | The SDK's dependency prefix. Defaults to `../libexec/hgraph-deps` beside the resolved executable |
 | `HGL_HGRAPH_DEBUG` | hgraph's libraries built for debugging, which a debug build links: a directory laid out as a release's `libexec`, with the SDK in `hgraph-sdk` and its dependency prefix in `hgraph-deps`. Defaults to `../libexec/hgraph-debug` beside the resolved executable, where the `hgl-debug` package installs them |
-| `HGL_HGRAPH_ALLOW_TAG_MISMATCH` | Allows `build`, `test` and `run` to continue with a warning when set (to a value other than `0`) and the resolved SDK's `hgl-sdk.txt` `tag` is missing or differs from `HGRAPH_TAG` |
+| `HGL_HGRAPH_ALLOW_TAG_MISMATCH` | Allows `build`, `test` and `run` to continue with a warning when set (to a value other than `0`) and the resolved SDK's `hgl-sdk.txt` `tag` or `commit` is missing or differs from `HGRAPH_TAG` or `HGRAPH_COMMIT` |
 | `CXX` | The compiler, of the platform's family: GCC 15 or later on Linux, Apple clang 21 or later on macOS. Otherwise, on Linux, the first of `g++-17`, `g++-16`, `g++-15`, `g++` on the `PATH` that is GCC 15 or later, and on macOS `clang++`. A compiler is known by the macros it defines (`-dM -E`), not by its name |
 | `HGL_CPP_FLAGS` | Flags added to every compile and link, the runtime library's too: `-O2`, `-g`, the sanitizers |
 | `HGL_NATIVE_CACHE` | Where builds are kept; otherwise `hgl/native` in the user's cache directory |
@@ -356,10 +356,12 @@ toolchain, workspace, and processes for native builds and runs.
 
 Every SDK resolved for `build`, `test` or `run` (named by
 `HGL_HGRAPH_SDK`, `HGL_HGRAPH_DEBUG`, or `../libexec/hgraph-sdk` beside
-the resolved executable) is checked before anything is built: `tag=` in
-its `hgl-sdk.txt` must match the compiler's `HGRAPH_TAG`. A missing
-`hgl-sdk.txt`, missing `tag`, or different tag stops the command, naming
-the SDK path, both tags where present, and
+the resolved executable) is checked before anything is built: `tag=` and
+`commit=` in its `hgl-sdk.txt` must match the compiler's `HGRAPH_TAG` and
+`HGRAPH_COMMIT`, each the one line of its field, compared untrimmed. A
+missing `hgl-sdk.txt`, one holding a NUL or CR byte, no one `tag` or
+`commit` line, or a different value stops the command, naming the SDK path,
+both identities where present, and
 `HGL_HGRAPH_ALLOW_TAG_MISMATCH`. Setting `HGL_HGRAPH_ALLOW_TAG_MISMATCH`
 to a non-empty value other than `0` lets the command run and prints a
 single warning line to standard error.
@@ -734,9 +736,9 @@ names by its statement, is no place of the program's and is not said.
 The run's store holds a bundled struct whose schema and fields hgraph
 packs whole as its own nominal bundle `hgraph::Value` (hgraph#1834),
 and every other ordinary value in the library's own `detail::Stored<V>`,
-which hgraph keeps whole as an atomic, one for each type: a tuple, a
-set, a dictionary and a delta still have no native C++ scalar schema in
-hgraph (hgraph#2000). hgraph keeps that place
+which hgraph keeps whole as an atomic, one for each type. hgraph maps
+only standard C++ containers to its native kinds (hgraph#2000); the
+library's sets, dictionaries and lists are its own. hgraph keeps that place
 for a failure of `start` or `stop`, which it nests; one of an evaluation
 it throws again as a new `ExecutionFailure`, which has none. A zoned
 datetime moved by a duration takes its zone's offset from hgraph's
@@ -752,10 +754,10 @@ injects it, once, from the view hgraph gives that hook:
 `NodeScheduler` has a wake it delivers due and no longer pending in the
 evaluation it brings about, so that what is pending is what is still to
 come and `is_scheduled_now` stays true after `un_schedule` or `reset`
-(CAP-4); a tag goes to hgraph after a mark,
-since hgraph keeps no wake under the empty tag. An evaluation with no wake
-due and no input modified is no wake: hgraph evaluates the node at a
-wake that was cancelled. The alarm keeps its one wake, the earliest asked
+(CAP-4); a tag goes to hgraph as it is, the empty one included
+(hgraph#2001). hgraph withdraws a
+cancelled wake from the node's schedule (hgraph#2083), and an evaluation
+with no wake due and no input modified runs no handler. The alarm keeps its one wake, the earliest asked
 for (CAP-5), under a tag of its own in the same `NodeScheduler`, which
 arms the node for it again after an evaluation at an input's tick before
 it is due; the alarm made in an evaluation takes the wake due then.
@@ -832,10 +834,35 @@ which ends `chmod`'s options before the mode, as macOS's BSD `chmod` reads them;
 `HGL_HGRAPH_BUILD_TYPE=Debug` builds it with
 no optimisation and with debug information, as CMake's `Debug` does
 (169 MB on Linux with GCC 15.2, built in 26 s with 16 jobs).
+For this checkout's own tag (`HGRAPH_TAG`), the script takes only the
+locked commit (`HGRAPH_COMMIT`) and its files: an SDK already in `DIR`, a
+checkout and a staged commit of the tag at another commit are refused, and
+the files it builds, checked out or staged, must give `HGRAPH_SOURCE_TREE`,
+so a changed, added or removed file is refused before CMake runs. `hgl` refuses an SDK, Release or Debug, whose stamp
+names another tag or commit unless `HGL_HGRAPH_ALLOW_TAG_MISMATCH` is set,
+and gives `runtime/hgraph` the tag and commit, whose CMake refuses an SDK
+not stamped with them and `arrow=off`, each on one line, and finds hgraph's
+package, fmt, spdlog and simdjson only in each checked prefix's own
+`lib/cmake/NAME`: a package directory cached for another SDK, given, or of
+another SDK below the checked one is replaced by it. What is found is
+compared, resolved, with those exact directories under the canonical
+prefix, so a `lib` that is a symlink to another SDK's refuses. Every
+library the runtime's imported targets name, for any build configuration
+CMake could take or map one to, whatever its name (NOCONFIG where no
+build type is given),
+must be a file in the prefix's own `lib`, where a versioned library's link
+may lead; and each one the configuration being built resolves to is
+checked again as part of every link of the runtime, so a library linked
+since to another, even an older one, is refused.
 `DIR/hgl-sdk.txt` says the tag, its commit,
 `arrow=off`, the compiler and the prefix, and `build-type=Debug` for a
 debug build; an SDK of the tag built
-otherwise is not taken for one. The SDK is 14 MB (54 MB with Arrow), and
+otherwise is not taken for one. Every reader of the stamp (`hgl`, the
+runtime CMake, the provisioner's reuse, packaging and the release audit)
+keeps one rule: the stamp is lines ended by LF, with no NUL or CR byte
+anywhere, so a CRLF stamp is refused whole; each field it reads is exactly
+one line, a blank one counted, whose value is compared as it is. They are
+all tested against the cases of `scripts/tests/sdk-stamps.txt`. The SDK is 14 MB (54 MB with Arrow), and
 its runtime and wiring libraries need fmt and spdlog alone; it builds in
 28 to 33 s with 12 jobs here (77 s with Arrow). On a macOS machine (Apple
 Silicon, Apple clang 21) it is 12 MB and builds in 34 s with 12 jobs, 56 s

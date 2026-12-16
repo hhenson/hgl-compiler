@@ -1237,27 +1237,42 @@ struct list_tsl<Element, 0> {
 
 namespace hgraph::static_schema_detail {
 
-/// An ordinary keyed member's value schema (TYPE-9). The emitter guards
-/// structural keyed children separately, in `structs.rs::part_schema`.
+// hgraph matches a `native_bundle` member to its declared field by one
+// canonical spelling of each side (`canonical_scalar_schema`, hgraph 0.9.36):
+// a standard container and the schema marker it maps to compare equal. The
+// runtime's own containers and list schema are not standard ones, so their
+// canonical spellings are given here (TYPE-9). The emitter guards structural
+// keyed children separately, in `structs.rs::part_schema`.
+
+/// An ordinary keyed member: hgraph's Set or Map of its parts.
 template <class K>
-struct native_field_schema<::hglrt::set<K>> {
-    using type = ::hglrt::bundle_value<::hglrt::set<K>>;
+struct canonical_scalar_schema<::hglrt::set<K>> {
+    using type = Set<canonical_scalar_schema_t<K>>;
 };
 template <class K, class V>
-struct native_field_schema<::hglrt::dict<K, V>> {
-    using type = ::hglrt::bundle_value<::hglrt::dict<K, V>>;
+struct canonical_scalar_schema<::hglrt::dict<K, V>> {
+    using type = Map<canonical_scalar_schema_t<K>, canonical_scalar_schema_t<V>>;
 };
 
-/// A fixed list field's value schema (TYPE-9): `list_value` of the element's.
-template <class T, std::size_t N>
-struct native_field_schema<std::array<T, N>> {
-    using type = ::hglrt::list_value<::hglrt::bundle_value<T>, N>;
-};
-
-/// A growing list field's value schema (TYPE-9).
+/// A nullable member inside a list or a map: `bundle_value` writes its
+/// schema as hgraph's `Optional`.
 template <class T>
-struct native_field_schema<::hglrt::list<T>> {
-    using type = ::hglrt::list_value<::hglrt::bundle_value<T>>;
+struct canonical_scalar_schema<std::optional<T>> {
+    using type = Optional<canonical_scalar_schema_t<T>>;
+};
+
+/// A list field. hgraph spells a `std::array<T, N>` member as its fixed list
+/// of `N`; the `list_value<E, N>` schema is spelled the same, and so are a
+/// growing `list<T>` and the `list_value<E, 0>` schema a zero-size fixed list
+/// is written as (structs.rs, hgl-compiler#829), with an extent of 0. This is
+/// only the key the member and the field are matched by.
+template <class E, std::size_t N>
+struct canonical_scalar_schema<::hglrt::list_value<E, N>> {
+    using type = fixed_list_schema<canonical_scalar_schema_t<E>, N>;
+};
+template <class T>
+struct canonical_scalar_schema<::hglrt::list<T>> {
+    using type = fixed_list_schema<canonical_scalar_schema_t<T>, 0>;
 };
 
 /// A list field's temporal form: the `lists` family's `TSL` of the element's

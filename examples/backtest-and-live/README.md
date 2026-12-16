@@ -39,6 +39,9 @@ editing the application file.
   `eval{length: ...}`, and an expected start failure with `assert raises`
   ([TST-3][tests], [TST-5][tests], [TST-6][tests], [TST-7][tests],
   [TST-10][tests]).
+- An integration test that runs the session on the host clock with
+  `run{length: ...}` and counts its trace in value code, run only when
+  asked for with `--integration` ([TST-16][tests], [TST-17][tests]).
 
 ## How it works
 
@@ -203,6 +206,37 @@ test an_empty_store_fails_at_start {
 }
 ```
 
+A simulation cannot show the session on the host clock. An integration test
+can: it writes `run` where a test writes `eval`, and runs in real time
+([TST-17][tests], [RUN-3][execution]). A trace given to a value function is
+a list of the times and values published ([TST-16][tests]):
+
+```hgl
+const fn published(seen: list<tuple<datetime, str>>) -> i64 {
+    var count = 0
+    for tick in seen { count += 1 }
+    return count
+}
+```
+
+The test runs a second of the host clock, ticking every `100ms`, and has
+failed if it is still running after five. Its times change with the time of
+day, so it counts the lines rather than comparing them. A run of the
+module's tests leaves it out; `--integration` asks for it:
+
+```hgl
+@timeout(5s)
+integration_test the_session_quotes_on_the_host_clock {
+    fn live_desk(const prices: list<f64>) -> str {
+        inject global_state
+        put(global_state, "venue", "LIVE")
+        return session(prices, every: 100ms)
+    }
+    let seen = run{length: 1s} live_desk(prices: [100.0, 101.0, 102.0])
+    assert published(seen) == 3
+}
+```
+
 An application is a file headed `application` with one run statement
 ([UNIT-14][units]). Before that statement it may set defaults for
 `run_config` ([RUN-6][execution]) and populate `global_state` with `put`
@@ -267,6 +301,22 @@ passed   executable  examples.backtest_and_live::an_empty_store_fails_at_start
 passed   executable  examples.backtest_and_live::a_selected_quote_reads_the_run_store
 rejection cases: 0 passed, 0 failed
 executable cases: 6 passed, 0 failed, 0 not run
+```
+
+`--integration` adds the integration test, which takes about a second of
+the host clock:
+
+```console
+$ hgl test . --target hgraph --integration
+passed   executable  examples.backtest_and_live::a_skew_moves_a_price
+passed   executable  examples.backtest_and_live::the_blotter_stamps_each_price_with_venue_and_time
+passed   executable  examples.backtest_and_live::a_run_length_cuts_off_ticks_at_the_end
+passed   executable  examples.backtest_and_live::a_heartbeat_lasts_as_long_as_the_run
+passed   executable  examples.backtest_and_live::an_empty_store_fails_at_start
+passed   executable  examples.backtest_and_live::a_selected_quote_reads_the_run_store
+passed   executable  examples.backtest_and_live::the_session_quotes_on_the_host_clock
+rejection cases: 0 passed, 0 failed
+executable cases: 7 passed, 0 failed, 0 not run
 ```
 
 Because this directory contains two applications, pass `--application` to
