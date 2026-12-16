@@ -554,14 +554,19 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
 
     // A versioned library's relative link in the checked SDK's own `lib`
     // is taken, and the link is what is linked.
-    let versioned = private_sdk(&root.join("versioned"), &pinned);
     let suffix = std::env::consts::DLL_SUFFIX;
-    for library in ["libhgraph_runtime", "libhgraph_wiring"] {
-        let file = versioned.join(format!("lib/{library}{suffix}"));
-        let real = format!("{library}.0.9.36{suffix}");
-        std::fs::rename(&file, versioned.join("lib").join(&real)).unwrap();
-        std::os::unix::fs::symlink(&real, &file).unwrap();
-    }
+    // Each of hgraph's two libraries in `sdk`'s `lib` made a relative link
+    // to a versioned file beside it.
+    let version_links = |sdk: &std::path::Path| {
+        for library in ["libhgraph_runtime", "libhgraph_wiring"] {
+            let file = sdk.join(format!("lib/{library}{suffix}"));
+            let real = format!("{library}.0.9.36{suffix}");
+            std::fs::rename(&file, sdk.join("lib").join(&real)).unwrap();
+            std::os::unix::fs::symlink(&real, &file).unwrap();
+        }
+    };
+    let versioned = private_sdk(&root.join("versioned"), &pinned);
+    version_links(&versioned);
     for (name, extra, config) in [
         ("versioned-none", vec![], None),
         (
@@ -591,18 +596,76 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         assert!(output.status.success(), "{name}: {}", text(&output.stdout));
     }
 
+    // A NOCONFIG mapping to a configuration whose name CMake's `if` takes as
+    // false is followed as any other, with no build type: one of hgraph's
+    // libraries imported for it from another SDK below the checked one is
+    // refused, and both imported for it from the checked SDK's own `lib`,
+    // each through its versioned link, are taken and linked.
+    let false_like = private_sdk(&root.join("false-like"), &pinned);
+    private_sdk(&false_like.join("old"), &pinned);
+    version_links(&false_like);
+    let targets = false_like.join("lib/cmake/hgraph/hgraphTargets.cmake");
+    let original = std::fs::read_to_string(&targets).unwrap();
+    let mapped_to = |configuration: &str, libraries: &[(&str, std::path::PathBuf)]| {
+        let mut config = original.clone();
+        for (target, location) in libraries {
+            config.push_str(&format!(
+                "set_target_properties(hgraph::{target} PROPERTIES\n\
+                 \x20   MAP_IMPORTED_CONFIG_NOCONFIG {configuration}\n\
+                 \x20   IMPORTED_LOCATION_{configuration} \"{}\")\n",
+                location.display()
+            ));
+        }
+        std::fs::write(&targets, config).unwrap();
+    };
+    for configuration in ["OFF", "FALSE", "NO", "N", "IGNORE", "NOTFOUND", "0"] {
+        let name = format!("false-like-{configuration}");
+        mapped_to(
+            configuration,
+            &[(
+                "runtime",
+                false_like.join(format!("old/lib/libhgraph_runtime{suffix}")),
+            )],
+        );
+        refused(&name, &false_like, &[]);
+        mapped_to(
+            configuration,
+            &[
+                (
+                    "runtime",
+                    false_like.join(format!("lib/libhgraph_runtime{suffix}")),
+                ),
+                (
+                    "wiring",
+                    false_like.join(format!("lib/libhgraph_wiring{suffix}")),
+                ),
+            ],
+        );
+        let output = configure(&name, &false_like, &deps, &[]);
+        assert!(output.status.success(), "{name}: {}", text(&output.stderr));
+        assert_eq!(
+            std::fs::read_to_string(root.join(format!("build-{name}/hgraph-linked-.txt"))).unwrap(),
+            format!(
+                "{}\n{}\n",
+                false_like
+                    .join(format!("lib/libhgraph_runtime{suffix}"))
+                    .display(),
+                false_like
+                    .join(format!("lib/libhgraph_wiring{suffix}"))
+                    .display()
+            ),
+            "{name}"
+        );
+    }
+    std::fs::write(&targets, &original).unwrap();
+
     // Built, then built again once its library is gone, the runtime links;
     // with a library linked since to an older one in another SDK below the
     // checked one, the runtime, linked again, is refused: the library is
     // checked each time it is linked, not only when it changes.
     let relinked = private_sdk(&root.join("relinked"), &pinned);
     private_sdk(&relinked.join("old"), &pinned);
-    for library in ["libhgraph_runtime", "libhgraph_wiring"] {
-        let file = relinked.join(format!("lib/{library}{suffix}"));
-        let real = format!("{library}.0.9.36{suffix}");
-        std::fs::rename(&file, relinked.join("lib").join(&real)).unwrap();
-        std::os::unix::fs::symlink(&real, &file).unwrap();
-    }
+    version_links(&relinked);
     let debug = ["-DCMAKE_BUILD_TYPE=Debug".to_string()];
     let output = configure("relinked", &relinked, &deps, &debug);
     assert!(output.status.success(), "{}", text(&output.stderr));

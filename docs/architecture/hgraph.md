@@ -848,7 +848,8 @@ another SDK below the checked one is replaced by it. What is found is
 compared, resolved, with those exact directories under the canonical
 prefix, so a `lib` that is a symlink to another SDK's refuses. Every
 library the runtime's imported targets name, for any build configuration
-CMake could take or map one to (NOCONFIG where no build type is given),
+CMake could take or map one to, whatever its name (NOCONFIG where no
+build type is given),
 must be a file in the prefix's own `lib`, where a versioned library's link
 may lead; and each one the configuration being built resolves to is
 checked again as part of every link of the runtime, so a library linked
