@@ -801,7 +801,11 @@ Built with CMake, once for each SDK. A build is given:
 | `HGLRT_SANITIZE` | The library and its tests under the address and undefined-behaviour sanitizers, which what links it inherits (default off) |
 
 and gives `libhglrt.so` (`libhglrt.dylib` on macOS), the target `hglrt::hglrt`, and a CMake package of
-it (`-Dhglrt_DIR=` the build directory, or its install prefix). The unit
+it (`-Dhglrt_DIR=` the build directory, or its install prefix). The package
+takes hgraph's package, fmt, spdlog and simdjson from the SDK and dependency
+prefix the library was configured with: it replaces a consumer's cached or
+given `NAME_DIR`, and is not found where a recorded package has gone or the
+consumer already imports one of their libraries from elsewhere. The unit
 tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
 Catch2, which its SDK does not install, and doctest is the smallest
 established framework, one header. An installed doctest is used, or its

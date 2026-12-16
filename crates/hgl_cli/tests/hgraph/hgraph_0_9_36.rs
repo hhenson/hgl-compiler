@@ -989,7 +989,7 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
 /// bytes. Only `path` is followed: links elsewhere in `root` are left as
 /// they are, used or not (hgl-compiler#1775).
 #[cfg(unix)]
-fn private_file(root: &std::path::Path, path: &str) -> std::path::PathBuf {
+pub(super) fn private_file(root: &std::path::Path, path: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let mut at = root.to_path_buf();
     for part in std::path::Path::new(path).components() {
@@ -1026,7 +1026,7 @@ fn private_file(root: &std::path::Path, path: &str) -> std::path::PathBuf {
 /// `cp -a FROM INTO/`: `from`, which is not followed where it is a
 /// symlink, copied into the directory `into`.
 #[cfg(unix)]
-fn copy(from: &std::path::Path, into: &std::path::Path) {
+pub(super) fn copy(from: &std::path::Path, into: &std::path::Path) {
     let status = std::process::Command::new("cp")
         .arg("-a")
         .arg(from)

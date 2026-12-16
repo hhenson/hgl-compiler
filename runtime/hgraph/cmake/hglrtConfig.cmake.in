@@ -1,10 +1,102 @@
 # The CMake package of libhglrt: the target `hglrt::hglrt`, which brings
-# hgraph's runtime and wiring libraries with it. The SDK and the dependency
-# prefix the library was built against are where they are looked for.
+# hgraph's runtime and wiring libraries with it. hgraph's package and its
+# dependencies' are those the library was configured with, in the SDK and
+# the dependency prefix recorded here, and no other: a package directory
+# the consumer has cached or was given is replaced, and targets it already
+# imports from elsewhere refuse the package (hgl-compiler#1805).
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
 list(APPEND CMAKE_PREFIX_PATH "@HGL_HGRAPH_SDK@" "@HGL_HGRAPH_DEPS@")
-find_dependency(hgraph CONFIG)
+
+# Sets `result` to what is wrong where `target` is defined and does not
+# import its libraries from `directory`, and to nothing otherwise.
+function(_hglrt_check_imported target directory result)
+    set(${result} "" PARENT_SCOPE)
+    if(NOT TARGET ${target})
+        return()
+    endif()
+    file(REAL_PATH "${directory}" wanted)
+    get_property(configurations TARGET ${target} PROPERTY IMPORTED_CONFIGURATIONS)
+    set(properties IMPORTED_LOCATION)
+    foreach(configuration IN LISTS configurations)
+        list(APPEND properties "IMPORTED_LOCATION_${configuration}")
+    endforeach()
+    set(imports FALSE)
+    foreach(property IN LISTS properties)
+        get_property(location TARGET ${target} PROPERTY ${property})
+        if("${location}" STREQUAL "")
+            continue()
+        endif()
+        set(imports TRUE)
+        file(REAL_PATH "${location}" library)
+        get_filename_component(found "${library}" DIRECTORY)
+        if(NOT found STREQUAL wanted)
+            set(${result} "${target} is already imported as ${library}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+    if(NOT imports)
+        set(${result} "${target} is already defined, and imports no library" PARENT_SCOPE)
+    endif()
+endfunction()
+
+set(_hglrt_sdk "@sdk_prefix@")
+set(_hglrt_deps "@deps_prefix@")
+set(_hglrt_packages hgraph fmt spdlog simdjson)
+set(_hglrt_prefix_hgraph "${_hglrt_sdk}")
+foreach(_hglrt_package fmt spdlog simdjson)
+    set(_hglrt_prefix_${_hglrt_package} "${_hglrt_deps}")
+endforeach()
+
+# Every package is looked for before any cache entry is changed: where one
+# is gone, another SDK's would otherwise be found in its place.
+foreach(_hglrt_package IN LISTS _hglrt_packages)
+    set(_hglrt_dir "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
+    if(NOT IS_DIRECTORY "${_hglrt_dir}")
+        set(hglrt_FOUND FALSE)
+        set(hglrt_NOT_FOUND_MESSAGE "hglrt was built against the ${_hglrt_package} package in ${_hglrt_dir}, which \
+is not there. Build hglrt again for the SDK and dependencies to use.")
+        return()
+    endif()
+endforeach()
+
+# Targets of a package found before this one stay as they are whatever
+# `find_package` finds now, so they are checked: here, before hgraph's
+# package would add to them, and again for what it defines.
+macro(_hglrt_check_imports)
+    foreach(_hglrt_import
+            "hgraph::runtime=${_hglrt_sdk}" "hgraph::wiring=${_hglrt_sdk}" "fmt::fmt=${_hglrt_deps}"
+            "spdlog::spdlog=${_hglrt_deps}" "simdjson::simdjson=${_hglrt_deps}")
+        # The target's name holds no `=`, so the first one ends it; a prefix may.
+        string(FIND "${_hglrt_import}" "=" _hglrt_at)
+        string(SUBSTRING "${_hglrt_import}" 0 ${_hglrt_at} _hglrt_target)
+        math(EXPR _hglrt_at "${_hglrt_at} + 1")
+        string(SUBSTRING "${_hglrt_import}" ${_hglrt_at} -1 _hglrt_prefix)
+        _hglrt_check_imported(${_hglrt_target} "${_hglrt_prefix}/lib" _hglrt_wrong)
+        if(NOT _hglrt_wrong STREQUAL "")
+            set(hglrt_FOUND FALSE)
+            set(hglrt_NOT_FOUND_MESSAGE "hglrt was built against the hgraph SDK in ${_hglrt_sdk} and the dependencies \
+in ${_hglrt_deps}, but ${_hglrt_wrong}, not from ${_hglrt_prefix}/lib. Find hglrt before any other package that \
+defines it, or find that package there.")
+            return()
+        endif()
+    endforeach()
+endmacro()
+_hglrt_check_imports()
+
+foreach(_hglrt_package IN LISTS _hglrt_packages)
+    set(_hglrt_dir "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
+    if(NOT hglrt_FIND_QUIETLY AND DEFINED CACHE{${_hglrt_package}_DIR}
+            AND NOT "$CACHE{${_hglrt_package}_DIR}" STREQUAL "${_hglrt_dir}")
+        message(STATUS "${_hglrt_package}_DIR $CACHE{${_hglrt_package}_DIR} is not hglrt's: ${_hglrt_dir} is taken")
+    endif()
+    set(${_hglrt_package}_DIR "${_hglrt_dir}" CACHE PATH "The ${_hglrt_package} package hglrt was built against" FORCE)
+    # A variable of the consumer's own would shadow the cache entry.
+    set(${_hglrt_package}_DIR "${_hglrt_dir}")
+endforeach()
+
+find_dependency(hgraph CONFIG PATHS "${_hglrt_sdk}/lib/cmake/hgraph" NO_DEFAULT_PATH)
+_hglrt_check_imports()
 include("${CMAKE_CURRENT_LIST_DIR}/hglrtTargets.cmake")
 check_required_components(hglrt)
