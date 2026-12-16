@@ -232,6 +232,7 @@ fn tool(path: &Path, body: &str) {
 }
 
 /// `git ARGUMENTS` in `directory`, which must succeed, as its output.
+#[cfg(unix)]
 fn git_in(directory: &Path, arguments: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
@@ -347,12 +348,14 @@ fn a_cached_sdk_of_the_tag_at_another_commit_is_refused() {
 }
 
 /// The tag a pinned stand-in of this checkout pins.
+#[cfg(unix)]
 const FIXTURE_TAG: &str = "9.9.9";
 
 /// A repository of hgraph's shape, a submodule left out, tagged
 /// [`FIXTURE_TAG`], and a copy of this checkout's scripts beside pins of
 /// that tag, its commit and its tree, as the checkout pins hgraph's: the
 /// scripts, the checkout and its commit.
+#[cfg(unix)]
 fn pinned(root: &Path) -> (PathBuf, PathBuf, String) {
     let checkout = archive(root, "checkout", "the tag's node\n");
     let checkout = {
