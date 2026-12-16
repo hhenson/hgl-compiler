@@ -27,7 +27,7 @@ transpiler: partial
 - At branch entry a valid window counts as modified and has no delta,
   even with a simultaneous arrival. The value includes that arrival,
   and a later arrival supplies a delta again (TYPE-11, ERR-14).
-- Left: The proposed mapping-child lifetime is tracked in #370.
+- Mapping children start on entry (CTRL-7, MAP-7). Several split growing lists remain in #370.
 
 ## CTRL-3
 
@@ -131,8 +131,9 @@ transpiler: partial
 - `Step::Each` gives the enclosing graph one pass over fixed connection positions,
   ordinary range bounds, or ordinary collection values. Changing membership stays
   on the HIR path pending #1290.
-- A graph unrolls an ordinary collection or a fixed-list connection. The current
-  growing-list and dictionary forms use hgraph child graphs.
+- A graph unrolls an ordinary collection or a fixed-list connection.
+  Core mapping operators build live children on the shared run store at
+  entry and re-entry, keeping the child across updates (FN-9, MAP-7).
 - The legacy dynamic list and dictionary loops run. A set connection or a dynamic loop
   key used as an ordinary value is reported.
 - Left: Struct-field loops and rejection of changing membership await #373. The

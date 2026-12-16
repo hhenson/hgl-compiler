@@ -956,3 +956,122 @@ fn map_and_capture_boundaries_run_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// FN-9, MAP-7, CRUN-7: exercise both DeferredSubGraph overloads. The
+/// legacy map_sink_ path still takes a changing-membership loop pending
+/// CTRL-7/CTRL-15 rejection in #1290.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn live_map_composition_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("live-map");
+    let file = write(
+        &root,
+        "demo.live_map.hgl",
+        r#"module demo.live_map
+
+fn at_start(item: i64) -> i64 {
+    inject global_state
+    state seen: i64 = 0
+    start { seen = get<i64>(global_state, "visits") }
+    when { return seen + item }
+}
+
+fn visit(item: i64, const step: i64) -> i64 {
+    inject global_state
+    let previous: i64 = get(global_state, "visits")
+    put(global_state, "visits", previous + step)
+    # A store read can select a pass-through instead of a local terminal.
+    if previous == 15 { return item }
+    return at_start(item)
+}
+
+fn mapped(items: dict<str, i64>, const step: i64) -> dict<str, i64> {
+    inject global_state
+    put(global_state, "visits", 10)
+    return map(visit, items, step)
+}
+
+# FN-9, MAP-7: composition precedes start, update keeps the child,
+# removal stops it and re-entry sees the previous composition's write.
+test visits_at_entry {
+    assert eval mapped(items: [
+        {:}, ["a": 1], ["a": 2], delta<dict<str, i64>>(removed: ["a"]),
+        ["b": 7], ["b": 7, "a": 3],
+    ], step: 5) == [
+        {:}, ["a": 16], ["a": 17], delta<dict<str, i64>>(removed: ["a"]),
+        ["b": 7], ["b": 7, "a": 28],
+    ]
+}
+
+fn read_now(pulse: i64) -> i64 {
+    inject global_state
+    when { return get<i64>(global_state, "visits") }
+}
+
+fn sink(items: list<i64>, pulse: i64, const step: i64) -> i64 {
+    inject global_state
+    put(global_state, "visits", 10)
+    let store = global_state
+    for item in items {
+        let previous: i64 = get(store, "visits")
+        put(global_state, "visits", previous + step)
+    }
+    return read_now(pulse)
+}
+
+# CRUN-7: sample on later cycles to avoid ordering sibling nodes.
+test sink_writes_the_same_store {
+    assert eval sink(items: [[], _, [1], _, [2], _, [], _, [3], _],
+        pulse: [_, 1, _, 2, _, 3, _, 4, _, 5], step: 5) ==
+        [_, 10, _, 15, _, 15, _, 15, _, 20]
+}
+
+fn fail(item: i64) -> i64 {
+    let n = 1 // 0
+    return item
+}
+fn fallible(items: list<i64>) -> list<i64> => map(fail, items)
+fn fallible_sink(items: list<i64>, pulse: i64, const divisor: i64) -> i64 {
+    for item in items { let n = 1 // divisor }
+    return pulse
+}
+
+# FN-9, ERR-5: no child is built for the empty collection.
+test failure_waits_for_membership {
+    assert eval fallible(items: [[], _]) == [[], _]
+    assert raises("numeric.division_by_zero") {
+        eval fallible(items: [[], [1]])
+    }
+    assert eval fallible_sink(items: [[], _], pulse: [1, 2], divisor: 0) == [1, 2]
+    assert raises("numeric.division_by_zero") {
+        eval fallible_sink(items: [[], [1]], pulse: [1, 2], divisor: 0)
+    }
+}
+
+fn fixed_visit(item: i64) -> i64 => visit(item, 5)
+
+# MAP-7, CTRL-15: both fixed positions compose before this graph reads back.
+fn fixed(items: list<i64, 2>, pulse: i64) -> i64 {
+    inject global_state
+    put(global_state, "visits", 10)
+    let children = map(fixed_visit, items)
+    let count: i64 = get(global_state, "visits")
+    return pulse + count
+}
+
+test fixed_children_compose_at_wiring {
+    assert eval fixed(items: [_], pulse: [1]) == [21]
+}
+"#,
+    );
+    let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert!(tested.status.success(), "{stdout}{}", text(&tested.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}

@@ -88,6 +88,8 @@ transpiler: partial
   failure is raised in that phase and an unselected child never evaluates it (CTRL-2,
   FN-9, #896). This includes `switch.unmatched` from a wiring-time switch (CTRL-6,
   #1501). A pass-through or forwarding result is given a child-owned terminal.
+- A live map evaluates fallible ordinary work at member entry. An empty
+  collection with no members evaluates none (FN-9, MAP-7).
 
 ## ERR-6
 

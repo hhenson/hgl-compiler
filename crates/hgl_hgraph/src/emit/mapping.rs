@@ -52,21 +52,6 @@ impl Emitter<'_> {
         }
 
         let mut callback = map.callback;
-        // CAP-6, CRUN-7: map's compiled child cannot use the run store yet.
-        if matches!(&callback.kind, ExprKind::Call { lifted: false, .. })
-            && hgl_lower::graphs::composes_store(
-                self.program,
-                self.instances,
-                &scope.body.locals,
-                &[],
-                &[&callback],
-            )
-        {
-            return self.missing(
-                value.at,
-                "the store in a mapping callback built on a separate wiring",
-            );
-        }
         let ExprKind::Call {
             callee,
             arguments: bound,
@@ -207,7 +192,8 @@ impl Emitter<'_> {
         };
         // MAP-8, MAP-10: a child can outlive a split entry or a position's value.
         // TYPE-16c: native list pass-through loses in-place removals (hgraph#2194).
-        let call = if map.keys.is_some() || split.len() > 1 || map.positional {
+        let forward = map.keys.is_some() || split.len() > 1 || map.positional;
+        let call = if forward {
             format!("::hglrt::keyed_map_child_result({WIRING}, {call})")
         } else {
             call
@@ -295,14 +281,23 @@ impl Emitter<'_> {
                 "const {written_type} map_argument_{source}_ = {expression}; "
             ));
         }
-        let mut compile = vec![WIRING.to_string()];
-        compile.extend(scalars);
+        // FN-9, MAP-7: a member may compose a different graph on each
+        // activation. Without our own writer its result can be a boundary
+        // input or projection, so hgraph must preserve the actual terminal.
+        let compose = super::control::composer(&name, scalars.into_iter());
+        let signature = names::string(&format!(
+            "{}:map on line {}:{name}",
+            self.program.modules[self.module].path,
+            self.line_of(value.at)
+        ));
+        let preserve = !forward;
         format!(
             "[&] {{ {wiring}{captures}\
              const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}}; \
              constexpr ::std::array<::std::size_t, {}> split_{{{}}}; \
+             auto boundary_ = ::hgraph::boundary_of<{name}>(); boundary_.preserve_terminal = {preserve}; \
              const ::hgraph::Port<{result}> children_{{{WIRING}, ::hgraph::compiled::map_(\
-             {WIRING}, inputs_, split_, ::hgraph::compile_subgraph<{name}>({}), \
+             {WIRING}, inputs_, split_, ::hgraph::DeferredSubGraph{{::std::move(boundary_), {compose}, {signature}}}, \
              ::hgraph::MapKeyArg::{key_policy}, {keys})}}; \
              return {publish}; }}()",
             input_ports.len(),
@@ -313,7 +308,6 @@ impl Emitter<'_> {
                 .map(usize::to_string)
                 .collect::<Vec<_>>()
                 .join(", "),
-            compile.join(", "),
         )
     }
 
