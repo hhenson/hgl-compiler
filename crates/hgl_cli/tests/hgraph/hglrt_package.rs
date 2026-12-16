@@ -25,8 +25,9 @@ use super::{scratch, sdk_named, text};
 /// refusal is at a later dependency or at a library known only once it is
 /// imported. A redirect to the recorded package is taken, one that may be
 /// included only once included. The lookup is judged as the consumer will
-/// make it: with the consumer's languages, its variables and a copy of its
-/// redirects. A search the consumer has disabled refuses it only where the
+/// make it: with the consumer's languages, its variables, its cache entries
+/// as cache entries and a copy of its redirects that shares no file with
+/// them. A search the consumer has disabled refuses it only where the
 /// search would be made, and Threads is found or not as it is for them. A
 /// dependency that says it is at another version once loaded is refused, as
 /// are headers from anywhere but the recorded packages', and a component.
@@ -192,9 +193,14 @@ if(OPTIONAL_HGLRT)
             foreach(package hgraph fmt spdlog simdjson)
                 string(APPEND said "${when} ${package}_DIR [$CACHE{${package}_DIR}]\n")
             endforeach()
-            file(GLOB redirects RELATIVE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}"
+            file(GLOB_RECURSE redirects FOLLOW_SYMLINKS RELATIVE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}"
                 "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/*")
-            string(APPEND said "${when} redirects [${redirects}]\n")
+            set(contents "")
+            foreach(file IN LISTS redirects)
+                file(SHA256 "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/${file}" hash)
+                string(APPEND contents " ${file}=${hash}")
+            endforeach()
+            string(APPEND said "${when} redirects [${contents}]\n")
         endif()
     endmacro()
     note_targets(before)
@@ -922,6 +928,139 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         Some("set(HGLRT_ARGUMENTS OPTIONAL_COMPONENTS nonesuch)\n"),
     );
     assert!(said.contains("found\n"), "an optional component: {said}");
+
+    // A cache entry of the consumer's is one to a redirect, and a variable
+    // of its is not.
+    let cached = "set(CONSUMER_HAS_SDK ON CACHE BOOL \"\")\n";
+    let without_entry = "if(NOT DEFINED CACHE{CONSUMER_HAS_SDK})\n@\nendif()";
+    left_unchanged(
+        "simdjson redirect for a consumer without the cache entry",
+        &format!("{cached}{}", redirected("simdjson", without_entry)),
+        "does not give simdjson::simdjson",
+    );
+    for (what, script) in [
+        (
+            "fmt redirect for a consumer with the cache entry",
+            format!(
+                "{cached}{}",
+                redirected("fmt", "if(DEFINED CACHE{CONSUMER_HAS_SDK})\n@\nendif()")
+            ),
+        ),
+        (
+            "simdjson redirect, the setting a normal variable",
+            format!(
+                "set(CONSUMER_HAS_SDK ON)\n{}",
+                redirected("simdjson", without_entry)
+            ),
+        ),
+        (
+            "fmt redirect for a variable over a cache entry",
+            format!(
+                "{cached}set(CONSUMER_HAS_SDK OFF)\n{}",
+                redirected(
+                    "fmt",
+                    "if(NOT CONSUMER_HAS_SDK AND \"$CACHE{CONSUMER_HAS_SDK}\")\n@\nendif()"
+                )
+            ),
+        ),
+    ] {
+        let said = optional_after(false, Some(&script));
+        assert!(said.contains("found\n"), "{what}: {said}");
+    }
+
+    // The consumer's preference between modules and config files is its own.
+    let prefers = "set(CMAKE_FIND_PACKAGE_PREFER_CONFIG TRUE)\n";
+    let said = optional_after(
+        false,
+        Some(&format!(
+            "{prefers}{}",
+            redirected("fmt", "if(CMAKE_FIND_PACKAGE_PREFER_CONFIG)\n@\nendif()")
+        )),
+    );
+    assert!(
+        said.contains("found\n"),
+        "fmt redirect on the preference: {said}"
+    );
+    left_unchanged(
+        "simdjson redirect without the preference",
+        &format!(
+            "{prefers}{}",
+            redirected(
+                "simdjson",
+                "if(NOT CMAKE_FIND_PACKAGE_PREFER_CONFIG)\n@\nendif()"
+            )
+        ),
+        "does not give simdjson::simdjson",
+    );
+
+    // A redirect for Threads answers ahead of any module, so it is asked as
+    // often and in the same order in the rehearsal as here. One that finds
+    // Threads and then fails a lookup that requires it, as spdlog's does,
+    // refuses, with nothing loaded.
+    let threads_redirect = |config: &str| {
+        format!(
+            "file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/threads-config.cmake\" [=[\n\
+             {config}\
+             ]=])\n"
+        )
+    };
+    let gives_threads = "if(NOT TARGET Threads::Threads)\n\
+                         add_library(Threads::Threads INTERFACE IMPORTED)\nendif()\n\
+                         set(Threads_FOUND TRUE)\n";
+    left_unchanged(
+        "Threads redirect refusing a second lookup",
+        &threads_redirect(&format!(
+            "get_property(asked GLOBAL PROPERTY consumer_asked_for_threads)\n\
+             set_property(GLOBAL PROPERTY consumer_asked_for_threads TRUE)\n\
+             if(asked AND Threads_FIND_REQUIRED)\nset(Threads_FOUND FALSE)\nelse()\n{gives_threads}endif()\n"
+        )),
+        "Threads",
+    );
+    left_unchanged(
+        "Threads redirect finding none",
+        &threads_redirect("set(Threads_FOUND FALSE)\n"),
+        "Threads",
+    );
+    let said = optional_after(false, Some(&threads_redirect(gives_threads)));
+    assert!(said.contains("found\n"), "Threads redirect: {said}");
+
+    // A rehearsed redirect writes to its copy, also where the consumer's
+    // file or directory beside it is a link.
+    for (what, links, written) in [
+        (
+            "a linked file",
+            "file(WRITE \"${kept}/sidecar.txt\" original)\n\
+             file(CREATE_LINK \"${kept}/sidecar.txt\" \"${redirects}/linked.txt\" SYMBOLIC)\n",
+            "linked.txt",
+        ),
+        (
+            "a relatively linked file",
+            "file(WRITE \"${redirects}/sidecar.txt\" original)\n\
+             file(CREATE_LINK sidecar.txt \"${redirects}/linked.txt\" SYMBOLIC)\n",
+            "linked.txt",
+        ),
+        (
+            "a file in a linked directory",
+            "file(WRITE \"${kept}/sidecar.txt\" original)\n\
+             file(CREATE_LINK \"${kept}\" \"${redirects}/linked\" SYMBOLIC)\n",
+            "linked/sidecar.txt",
+        ),
+    ] {
+        let appends = format!(
+            "file(APPEND \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/{written}\" rehearsed)\n@"
+        );
+        left_unchanged(
+            &format!("fmt redirect writing to {what}"),
+            &format!(
+                "set(redirects \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}\")\n\
+                 set(kept \"${{CMAKE_BINARY_DIR}}/kept\")\n\
+                 {links}{}{}",
+                redirected("fmt", &appends),
+                redirected("simdjson", "set(simdjson_FOUND FALSE)")
+            ),
+            "does not give simdjson::simdjson",
+        );
+    }
 
     // What hgraph's package sets on a simdjson the consumer brought is not
     // set where hgraph's library turns out to be another SDK's. (The

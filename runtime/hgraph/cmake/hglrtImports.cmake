@@ -36,14 +36,16 @@ function(_hglrt_imported_libraries target result)
         list(APPEND configurations NOCONFIG)
     endif()
     string(TOUPPER "${configurations}" configurations)
-    get_property(imported TARGET ${target} PROPERTY IMPORTED_CONFIGURATIONS)
-    list(APPEND configurations DEBUG RELEASE RELWITHDEBINFO MINSIZEREL NOCONFIG ${imported})
+    # A property is read into a name of this package's own: an unset one
+    # leaves its variable unset, which would read a cache entry of that name.
+    get_property(_hglrt_imported TARGET ${target} PROPERTY IMPORTED_CONFIGURATIONS)
+    list(APPEND configurations DEBUG RELEASE RELWITHDEBINFO MINSIZEREL NOCONFIG ${_hglrt_imported})
     list(REMOVE_DUPLICATES configurations)
     # A property is tested as a string, never with `if(VALUE)`: a
     # configuration may be named `OFF`, which `if` takes as false.
     foreach(configuration IN LISTS configurations)
-        get_property(mapped TARGET ${target} PROPERTY MAP_IMPORTED_CONFIG_${configuration})
-        string(TOUPPER "${mapped}" mapped)
+        get_property(_hglrt_mapped TARGET ${target} PROPERTY MAP_IMPORTED_CONFIG_${configuration})
+        string(TOUPPER "${_hglrt_mapped}" mapped)
         list(APPEND configurations ${mapped})
     endforeach()
     list(REMOVE_DUPLICATES configurations)
@@ -51,11 +53,11 @@ function(_hglrt_imported_libraries target result)
     foreach(configuration IN LISTS configurations)
         list(APPEND properties "IMPORTED_LOCATION_${configuration}")
     endforeach()
-    set(libraries)
+    set(libraries "")
     foreach(property IN LISTS properties)
-        get_property(location TARGET ${target} PROPERTY ${property})
-        if(NOT "${location}" STREQUAL "")
-            file(REAL_PATH "${location}" library)
+        get_property(_hglrt_location TARGET ${target} PROPERTY ${property})
+        if(NOT "${_hglrt_location}" STREQUAL "")
+            file(REAL_PATH "${_hglrt_location}" library)
             list(APPEND libraries "${library}")
         endif()
     endforeach()
@@ -67,9 +69,9 @@ endfunction()
 # `property`, each that is a path resolved: two ways to one directory are the
 # same.
 function(_hglrt_imported_headers target property result)
-    get_property(given TARGET ${target} PROPERTY ${property})
-    set(directories)
-    foreach(directory IN LISTS given)
+    get_property(_hglrt_given TARGET ${target} PROPERTY ${property})
+    set(directories "")
+    foreach(directory IN LISTS _hglrt_given)
         if(IS_ABSOLUTE "${directory}" AND NOT directory MATCHES "\\$<")
             file(REAL_PATH "${directory}" directory)
         endif()
@@ -126,15 +128,13 @@ function(_hglrt_check_versions result)
             continue()
         endif()
         set(name ${package}_VERSION)
-        set(given "${${name}}")
-        if(("${given}" STREQUAL "" OR "${given}" STREQUAL "${recorded}") AND package STREQUAL "simdjson")
+        set(_hglrt_given "${${name}}")
+        if(("${_hglrt_given}" STREQUAL "" OR "${_hglrt_given}" STREQUAL "${recorded}") AND package STREQUAL "simdjson")
             set(name _HGRAPH_SIMDJSON_VERSION)
-            get_property(given TARGET ${target} PROPERTY ${name})
+            get_property(_hglrt_given TARGET ${target} PROPERTY ${name})
         endif()
-        # An unset property leaves `given` unset, which only a quoted
-        # reference reads as empty.
-        if(NOT "${given}" STREQUAL "" AND NOT "${given}" STREQUAL "${recorded}")
-            set(${result} "${target} is defined, and ${name} is ${given}, not ${recorded}. Find that package in \
+        if(NOT "${_hglrt_given}" STREQUAL "" AND NOT "${_hglrt_given}" STREQUAL "${recorded}")
+            set(${result} "${target} is defined, and ${name} is ${_hglrt_given}, not ${recorded}. Find that package in \
 the recorded prefix." PARENT_SCOPE)
             return()
         endif()
@@ -259,19 +259,22 @@ ${hgraph_NOT_FOUND_MESSAGE}")
 endmacro()
 
 # Run in a project of its own, whose targets, properties and include guards
-# end with it: takes the packages there, with `modules` holding its module for
-# Threads, and writes to `_hglrt_result` what is wrong (`_hglrt_wrong`, empty
-# where nothing is). `_hglrt_mode` says which of two questions is asked.
+# end with it: takes the packages there as the consumer's project does, Threads
+# first, with `modules` holding its module for Threads, and writes to
+# `_hglrt_result` what is wrong (`_hglrt_wrong`, empty where nothing is).
+# `_hglrt_mode` says which of two questions is asked.
 #
 # `recorded`: are the recorded packages as they should be? They are taken
-# with nothing of the consumer's but its languages: no target, variable or
-# redirect. The libraries and the headers each target gives are written too.
+# with nothing of the consumer's but its languages: no target, variable, cache
+# entry or redirect. The libraries and the headers each target gives are
+# written too.
 #
 # `rehearsal`: will the consumer's own lookup succeed? They are taken with
 # what the consumer has: a stand-in for each of its targets
-# (`_hglrt_consumer_targets`), its variables (`_hglrt_consumer_variables`, each
-# as `_hglrt_value_<name>`), the version kept on its simdjson and a copy of
-# its package redirects (`_hglrt_consumer_redirects`).
+# (`_hglrt_consumer_targets`), its variables (the script
+# `_hglrt_consumer_variables`; its cache entries are here already), the version
+# kept on its simdjson and a copy of its package redirects
+# (`_hglrt_consumer_redirects`).
 function(_hglrt_check_packages modules)
     # Before any variable of the consumer's is set here, `modules` included.
     set(_hglrt_modules "${modules}")
@@ -292,17 +295,19 @@ function(_hglrt_check_packages modules)
         if(TARGET simdjson::simdjson AND NOT "${_hglrt_consumer_kept}" STREQUAL "")
             set_property(TARGET simdjson::simdjson PROPERTY _HGRAPH_SIMDJSON_VERSION "${_hglrt_consumer_kept}")
         endif()
-        foreach(variable IN LISTS _hglrt_consumer_variables)
-            set(${variable} "${_hglrt_value_${variable}}")
-        endforeach()
+        include("${_hglrt_consumer_variables}")
         set(CMAKE_FIND_PACKAGE_REDIRECTS_DIR "${_hglrt_consumer_redirects}")
     endif()
     list(PREPEND CMAKE_MODULE_PATH "${_hglrt_modules}")
-    set(CMAKE_FIND_PACKAGE_PREFER_CONFIG FALSE)
-    foreach(package IN LISTS _hglrt_packages)
-        set(${package}_DIR "${_hglrt_prefix_${package}}/lib/cmake/${package}")
-    endforeach()
-    _hglrt_take(wrong)
+    find_package(Threads QUIET)
+    if(NOT Threads_FOUND OR NOT TARGET Threads::Threads)
+        set(wrong "Threads, which hgraph's package asks for, is not found here.")
+    else()
+        foreach(package IN LISTS _hglrt_packages)
+            set(${package}_DIR "${_hglrt_prefix_${package}}/lib/cmake/${package}")
+        endforeach()
+        _hglrt_take(wrong)
+    endif()
     set(found "set(_hglrt_wrong [====[${wrong}]====])\n")
     if(wrong STREQUAL "" AND _hglrt_mode STREQUAL "recorded")
         foreach(target IN LISTS _hglrt_described)
