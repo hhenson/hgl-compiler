@@ -25,7 +25,7 @@ touching the front end. The target, `hgraph`, writes C++ against the
 | Stage | State |
 | --- | --- |
 | Lexer | implemented: tokens and literal values under `LEX-1` to `LEX-29`, less the six rules left to the parser; catalogued diagnostic codes |
-| Parser | implemented: every production of the pinned grammar to a lossless syntax tree; the parser's part of 75 rules, 53 done, 9 partial and 13 planned |
+| Parser | implemented: a lossless syntax tree for the supported syntax of the pinned grammar; the parser's part of 75 rules, 53 done, 9 partial and 13 planned |
 | Formatter | planned |
 | Analyser, error reporting | partial: modules, parts, declarations, imports, names, written and declared types, the typed bodies of value functions, nodes, sources, graphs and tests, phases, constants and generic selection (`hgl check`); what each pass leaves is in [docs/architecture/analyser.md](docs/architecture/analyser.md) |
 | Test runner | rejection cases: `# expect-error` annotations matched one to one against diagnostics, for every catalogued code the compiler reports (`hgl test`); tests built and run on hgraph (`hgl test --target hgraph`), where the target writes what they need |
@@ -55,11 +55,17 @@ VERSION=2026.12.4 PLATFORM=linux-x86_64   # or macos-arm64
 BASE=https://github.com/hhenson/hgl-compiler/releases/download/$VERSION
 curl -fLO "$BASE/hgl-$VERSION-$PLATFORM.tar.gz"
 curl -fLO "$BASE/hgl-$VERSION-$PLATFORM.tar.gz.sha256"
-sha256sum -c "hgl-$VERSION-$PLATFORM.tar.gz.sha256"   # macOS: shasum -a 256 -c
-tar -xzf "hgl-$VERSION-$PLATFORM.tar.gz"
-export PATH="$PWD/hgl-$VERSION-$PLATFORM/bin:$PATH"
-hgl --version
+if sha256sum -c "hgl-$VERSION-$PLATFORM.tar.gz.sha256"; then   # macOS: shasum -a 256 -c
+  tar -xzf "hgl-$VERSION-$PLATFORM.tar.gz" &&
+    export PATH="$PWD/hgl-$VERSION-$PLATFORM/bin:$PATH" &&
+    hgl --version
+else
+  echo "checksum mismatch: not unpacked" >&2
+  false
+fi
 ```
+
+Unpack nothing whose checksum fails.
 
 On Apple silicon, `brew install hhenson/hgraph/hgl` installs the macOS
 bundle and `brew upgrade hhenson/hgraph/hgl` upgrades it. The optional
