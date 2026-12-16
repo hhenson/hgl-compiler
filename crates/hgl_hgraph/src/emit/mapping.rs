@@ -205,10 +205,9 @@ impl Emitter<'_> {
         let Some(child_result) = self.temporal_schema(&callback.ty, callback.at) else {
             return "0".to_string();
         };
-        // MAP-8: a lifecycle key can outlive one of its split inputs.
-        // MAP-10: hgraph's list map takes no pass-through child result, so a
-        // positional child that gives its input is forwarded by a node.
-        let call = if map.keys.is_some() || split.len() > 1 || map.positional {
+        // MAP-8, MAP-10: forward a split entry that can withdraw while
+        // its child lives. A positional child can return its input directly.
+        let call = if map.keys.is_some() || split.len() > 1 {
             format!("::hglrt::keyed_map_child_result({WIRING}, {call})")
         } else {
             call

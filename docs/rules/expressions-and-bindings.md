@@ -137,7 +137,8 @@ transpiler: partial
   of its own that designates the child, which its reader follows as the index
   ticks (TIME-10).
 - For a growing list connection, lowering recognizes a nonnegative constant
-  index and selects the child directly. The transpiler emits `element_port`.
+  index and selects the child directly. The emitted `element_port` uses
+  `hgraph::tsl_element` to follow the position across size changes and rebinding.
   For a negative index or one whose sign lowering cannot establish, including
   a `const` parameter, lowering supplies a constant connection (FN-3).
   The emitted node counts negative positions from the current end and follows

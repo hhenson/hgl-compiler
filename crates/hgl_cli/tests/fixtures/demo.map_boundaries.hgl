@@ -1,0 +1,76 @@
+module demo.map_boundaries
+
+# MAP-6, MAP-7, MAP-10: a positional child returns its input directly.
+fn echo(member: i64) -> i64 => member
+fn echoed(items: list<i64>) -> list<i64> => map(echo, items)
+
+test positional_identity {
+    assert eval echoed(items: [[], [1, 2], [3], [4, 5], _]) == [
+        [],
+        [1, 2],
+        delta<list<i64>>(updated: [0: 3], removed: [1], size_modified: 1),
+        [4, 5],
+        _,
+    ]
+}
+
+# MAP-7, MAP-8, MAP-10, SET-1: the key outlives the split entry.
+fn selected(items: dict<i64, i64>) -> dict<i64, i64> => map{keys: [1, 2]}(echo, items)
+fn published(items: dict<i64, i64>) -> set<i64> => keys(selected(items))
+
+test explicit_keys_keep_the_child_alive {
+    assert eval selected(items: [
+        [1: 5, 2: 6], delta<dict<i64, i64>>(removed: [2]), delta<dict<i64, i64>>(updated: [2: 8]),
+    ]) == [
+        [1: 5, 2: 6],
+        delta<dict<i64, i64>>(removed: [2]),
+        delta<dict<i64, i64>>(updated: [2: 8]),
+    ]
+}
+
+test explicit_keys_track_published_membership {
+    assert eval published(items: [
+        [1: 5, 2: 6], delta<dict<i64, i64>>(removed: [2]), delta<dict<i64, i64>>(updated: [2: 8]),
+    ]) == [
+        [1, 2], delta<set<i64>>(removed: [2]), delta<set<i64>>(added: [2]),
+    ]
+}
+
+# MAP-5, MAP-8, MAP-10: the other split keeps the outer child alive.
+fn first(a: i64, b: i64) -> i64 => a
+fn outer_keys(a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> =>
+    keys(map{join: .outer}(first, a, b))
+
+test an_outer_child_withdraws_and_republishes {
+    assert eval outer_keys(a: [
+        [1: 5, 2: 6], delta<dict<i64, i64>>(removed: [2]), delta<dict<i64, i64>>(updated: [2: 8]),
+    ], b: [[2: 9]]) == [
+        [1, 2], delta<set<i64>>(removed: [2]), delta<set<i64>>(added: [2]),
+    ]
+}
+
+# MAP-5, MAP-9: the callback key observes the lifecycle set.
+fn label(key: i64, x: i64, y: i64) -> i64 => key
+fn common(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map(label, a, b)
+fn either(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .outer}(label, a, b)
+fn left_keys(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map{join: .left}(label, y: b, x: a)
+
+test joins_follow_callback_order {
+    assert eval common(a: [[1: 5, 2: 6]], b: [[2: 7, 3: 8]]) == [[2: 2]]
+    assert eval either(a: [[1: 5, 2: 6]], b: [[2: 7, 3: 8]]) == [[1: 1, 2: 2, 3: 3]]
+    assert eval left_keys(a: [[1: 5, 2: 6]], b: [[2: 7, 3: 8]]) == [[1: 1, 2: 2]]
+}
+
+# ERR-7, SET-1: the nested graph returns the dictionary's key-set projection.
+fn membership(items: dict<i64, i64>) -> set<i64> => keys(items)
+fn observed(items: dict<i64, i64>) -> set<i64> {
+    let caught = capture(membership, items)
+    return caught.value
+}
+
+test captured_keys_ignore_value_updates {
+    assert eval observed(items: [[1: 5], [1: 6], [1: 6, 2: 8]]) == [
+        [1], _, delta<set<i64>>(added: [2]),
+    ]
+}

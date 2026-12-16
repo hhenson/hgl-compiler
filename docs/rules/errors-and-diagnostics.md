@@ -116,9 +116,8 @@ transpiler: partial
 - Wires an error boundary around a resolved temporal function, a temporal
   HGL operator candidate, a temporal native candidate whose wiring the runtime
   provides, or a lifted helper and exposes its value and error connections.
-- A child whose output is a dictionary's key set, direct `capture(keys, rows)`
-  or an HGL graph returning `keys(rows)`, publishes it from a node of its own,
-  so the child starts (#897).
+- hgraph forwards a dictionary's key-set projection through the boundary for
+  direct `capture(keys, rows)` and an HGL graph returning `keys(rows)` (SET-1, #897).
 - Captures calls with fixed packs or inferred heterogeneous packs, and emits
   direct reads of the capture's fields.
 - Left: Capturing an unsupported target or unemitted callable instance (for
