@@ -37,6 +37,15 @@ pub(super) fn holds_nullable(ty: &Type) -> bool {
     ty.any_part(&|part| matches!(part, Type::Nullable(_)), &|_| false)
 }
 
+/// The generic parameters named by the operands the requirement at `node`
+/// supplies. Its result arrow supplies none: a parameter named only there
+/// is no operand of a tie.
+fn operand_reads(program: &Program, node: &SourceUse) -> Vec<Location> {
+    node.requirement_operands()
+        .flat_map(|operand| operand.generic_reads(program).collect::<Vec<_>>())
+        .collect()
+}
+
 fn nullable_argument(argument: &Argument) -> bool {
     matches!(argument, Argument::Type(ty) if holds_nullable(ty))
 }
@@ -48,15 +57,15 @@ enum Asking {
     /// requirement that does not hold.
     #[default]
     Call,
-    /// The conditions of a candidate for a requirement. A tie of one that
-    /// names a parameter in `nullable`, each bound to a type that holds a
+    /// The conditions of a candidate for a requirement. A tie of one with
+    /// an operand that names a parameter in `nullable`, each bound to a type that holds a
     /// `T?`, is a tie on the outer requirement's operand. A tie on a `T?`
     /// the candidate writes itself is not.
     Requirement { nullable: Vec<Location> },
     /// The same conditions at another reading, asked whether they could
-    /// hold. One that ties and names a parameter in `nullable` is taken
-    /// to hold. One that does not hold and names a parameter in `read`
-    /// is not told: the reading under judgement gives it other types.
+    /// hold. One that ties with an operand that names a parameter in
+    /// `nullable` is taken to hold. One that does not hold and names a
+    /// parameter in `read`, in an operand or its arrow, is not told: the reading under judgement gives it other types.
     Proof {
         nullable: Vec<Location>,
         read: Vec<Location>,
@@ -132,17 +141,22 @@ impl NullableTies {
             node.generic_reads(program)
                 .any(|at| parameters.contains(&at))
         };
+        let supplies = |parameters: &[Location]| {
+            operand_reads(program, node)
+                .iter()
+                .any(|at| parameters.contains(at))
+        };
         match &self.frame.asking {
             Asking::Call => verdict,
             Asking::Requirement { nullable } => {
-                if tied && names(nullable) {
+                if tied && supplies(nullable) {
                     self.count += 1;
                     self.frame.tied.push(node.site());
                 }
                 verdict
             }
             Asking::Proof { nullable, read } => {
-                if tied && names(nullable) {
+                if tied && supplies(nullable) {
                     self.frame.tied.push(node.site());
                     Some(true)
                 } else if verdict == Some(false) && names(read) {
@@ -313,7 +327,9 @@ struct Truth {
 /// The search would take more evaluations than one proof is given.
 struct TooLong;
 
-/// The most evaluations of atoms one proof makes.
+/// The most times one proof asks what an atom comes to at a reading. An
+/// answer kept from before counts too: the branches of a search can ask
+/// for those alone, without end.
 const MOST_EVALUATIONS: usize = 1 << 16;
 
 /// The conditions of one candidate trial, ready to be judged at other
@@ -423,7 +439,8 @@ impl<'t> Proof<'t> {
             }
             _ => {}
         }
-        let names = self.names(program, writer, &node);
+        let reads: Vec<Location> = node.generic_reads(program).collect();
+        let names = self.names(writer, &reads);
         self.atoms.push(Atom {
             writer,
             node,
@@ -433,10 +450,9 @@ impl<'t> Proof<'t> {
         Formula::Atom(self.atoms.len() - 1)
     }
 
-    /// The candidate's generic parameters that can change what `node`,
-    /// written by `writer`, comes to.
-    fn names(&self, program: &Program, writer: Writer, node: &SourceUse) -> Vec<usize> {
-        let reads: Vec<Location> = node.generic_reads(program).collect();
+    /// The candidate's generic parameters that can change what is written
+    /// by `writer` with the generic parameters `reads`.
+    fn names(&self, writer: Writer, reads: &[Location]) -> Vec<usize> {
         let mut names = Vec::new();
         match writer {
             Writer::Candidate => {
@@ -595,10 +611,10 @@ impl<'t> Proof<'t> {
                 chosen[name] = form;
             }
             let key = (index, key);
+            self.left = self.left.checked_sub(1).ok_or(TooLong)?;
             let one = match self.told.get(&key) {
                 Some(&told) => told,
                 None => {
-                    self.left = self.left.checked_sub(1).ok_or(TooLong)?;
                     let told = self.evaluate(typer, &atom, &chosen);
                     self.told.insert(key, told);
                     told
@@ -826,7 +842,7 @@ impl Typer<'_> {
                 ..atom.clone()
             });
             let asked = proof.atoms.len() - 1;
-            for name in proof.names(program, writer, &node) {
+            for name in proof.names(writer, &operand_reads(program, &node)) {
                 let binding = &proof.readings[name];
                 let mut allowed = every.clone();
                 allowed[name].retain(|&form| binding.nullable[form]);
@@ -869,6 +885,9 @@ impl Typer<'_> {
         let mut proof = Proof::new(self, trial, readings);
         let count = self.nullable_ties.count;
         let possible = proof.possible(self, None, &mut fixed, &allowed);
+        if possible.is_err() {
+            self.report_tie_search();
+        }
         self.nullable_ties.count = if matches!(possible, Ok(false)) {
             before
         } else {

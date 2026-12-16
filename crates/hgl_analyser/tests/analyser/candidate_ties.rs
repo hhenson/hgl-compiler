@@ -2031,3 +2031,74 @@ fn a_nullable_tie_takes_a_read_called_for_beside_false_alternatives() {
         }
     }
 }
+
+/// GEN-5, GEN-16: a tie is on the operands a requirement supplies. A
+/// parameter that only its result arrow names takes its read, at a call
+/// and below a requirement. With the parameter as the operand, the tie
+/// holds.
+#[test]
+fn a_result_arrow_is_no_tied_operand() {
+    for (condition, value, tied) in [
+        ("marked(Grade, str?) -> A", "str?", false),
+        ("marked(Grade, str?) -> A", "str", false),
+        ("marked(Grade, i64) -> A", "str?", false),
+        ("via(A)", "str?", false),
+        ("marked(Grade, A) -> str?", "str?", true),
+    ] {
+        let checked = module(&format!(
+            "{GRADE}operator marked<X, Y, R>(a: X, b: Y) -> R\n\
+             impl const fn marked<T>(a: Grade, b: T) -> str? => \"left\"\n\
+             impl const fn marked<T>(a: T, b: str?) -> str? => null\n\
+             impl const fn marked<T>(a: Grade, b: T) -> str => \"plain\"\n\
+             operator via<T>(arg: T) -> bool\n\
+             impl const fn via<T>(arg: T) -> bool requires marked(Grade, str?) -> T => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires {condition} => 31\n\
+             const fn use_it(a: {value}) -> i64 => describe(a)\n"
+        ));
+        if tied {
+            assert!(no_candidate(&checked), "{condition}: {}", checked.report);
+        } else {
+            assert!(
+                !checked.rejected,
+                "{condition}, {value}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-5: the search for a reading is bounded in the branches it tries,
+/// also where each part of the condition has been told before. Each
+/// tautology written twice is a parameter two parts name, to be decided
+/// in turn beside a contradiction; written once, it is not.
+#[test]
+fn a_search_for_a_tied_reading_is_bounded_in_its_branches() {
+    for (times, limited) in [(1, false), (2, true)] {
+        let join = |each: &dyn Fn(usize) -> String| (0..20).map(each).collect::<String>();
+        let generics = join(&|i| format!(", B{i}"));
+        let parameters = join(&|i| format!(", b{i}: B{i}"));
+        let tautologies = join(&|i| format!(" && B{i} == B{i}").repeat(times));
+        let given = join(&|i| format!(", b{i}: i64?"));
+        let passed = join(&|i| format!(", b{i}"));
+        let signature =
+            format!("describe<A, D, X, Y{generics}>(a: A, d: D, x: X, y: Y{parameters}) -> i64");
+        let checked = module(&format!(
+            "{GRADE}{TIED_PAIR}\
+             operator {signature}\n\
+             impl const fn {signature}\n    \
+                 requires marked(Grade, A) && (A == D || (X == Y && X != Y{tautologies})) => 31\n\
+             const fn use_it(d: str, a: str?, x: i64?, y: i64?{given}) -> i64 => \
+             describe(a, d, x, y{passed})\n"
+        ));
+        if limited {
+            assert!(
+                rejected_with(&checked, "type/reading.limit") && !no_candidate(&checked),
+                "{}",
+                checked.report
+            );
+        } else {
+            assert!(!checked.rejected, "{}", checked.report);
+        }
+    }
+}

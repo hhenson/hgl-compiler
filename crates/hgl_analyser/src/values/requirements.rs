@@ -165,7 +165,7 @@ impl SourceUse {
     }
 
     /// GEN-16: the written argument types, excluding the callee and result.
-    fn requirement_operands(&self) -> impl Iterator<Item = Self> {
+    pub(super) fn requirement_operands(&self) -> impl Iterator<Item = Self> {
         self.view()
             .inputs()
             .iter()
