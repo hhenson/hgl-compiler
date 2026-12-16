@@ -177,6 +177,23 @@ fn a_stamp_of_another_tag_arrow_or_commit_is_refused() {
         let output = sourced("require_hgraph_stamp", &[&path, &tag, &locked, build]);
         assert!(!output.status.success(), "{text}");
     }
+    // A NUL byte, which a command substitution would drop, in a value or in
+    // another line before a second tag line, leaves no stamp to read.
+    for text in [
+        format!("tag={tag}\0\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
+        format!("tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug\0\n"),
+        format!(
+            "tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug\ncomment=x\0y\ntag=0.9.35\n"
+        ),
+    ] {
+        let path = stamp(directory.path(), &text);
+        let output = sourced("require_hgraph_stamp", &[&path, &tag, &locked, "Debug"]);
+        assert!(!output.status.success(), "{text:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("NUL byte"),
+            "{output:?}"
+        );
+    }
 }
 
 /// A tree of files as an archive of a tag lays them out, with a submodule
@@ -353,6 +370,10 @@ fn a_cached_sdk_of_the_tag_at_another_commit_is_refused() {
         format!("tag={tag}\ncommit={locked}\n{tail}arrow=\n"),
         // A field inside another line's value is no line of its own.
         format!("comment=x;tag={tag}\ncommit={locked}\n{tail}"),
+        // A NUL byte, which a command substitution would drop, anywhere.
+        format!("tag={tag}\0\ncommit={locked}\n{tail}"),
+        format!("tag={tag}\ncommit={locked}\n{tail}build-type=Debug\0\n"),
+        format!("tag={tag}\ncommit={locked}\n{tail}comment=x\0y\ntag=0.9.35\n"),
     ] {
         std::fs::write(sdk.join("hgl-sdk.txt"), &text).unwrap();
         let output = provision(&scripts, &tag, root.path(), &sdk, &[]);

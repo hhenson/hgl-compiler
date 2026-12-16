@@ -375,6 +375,15 @@ mod tests {
         // A second build type, blank or not, leaves the build unknown.
         assert!(pinned_stamp(&format!("{debug}build-type=\n"), "Debug", "the SDK").is_err());
         assert!(pinned_stamp(&format!("{release}build-type=\n"), "Release", "the SDK").is_err());
+        // A NUL byte in the build type is part of its value.
+        assert!(
+            pinned_stamp(
+                &format!("{release}build-type=Debug\0\n"),
+                "Debug",
+                "the SDK"
+            )
+            .is_err()
+        );
     }
 
     /// A Debug stamp of the right commit, as a release reused from a cache
@@ -411,6 +420,11 @@ mod tests {
             // A field inside another line's value is no line of its own.
             format!(
                 "comment=x;tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n"
+            ),
+            // A NUL byte is part of a value, and ends no line.
+            format!("tag={HGRAPH_TAG}\0\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n"),
+            format!(
+                "tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\ncomment=x\0y\ntag=0.9.35\n"
             ),
         ] {
             let error = pinned_stamp(&stamp, "Debug", "the debug SDK").unwrap_err();

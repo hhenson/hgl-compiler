@@ -38,13 +38,24 @@ copy_staged_tree() {
     chmod -R -- u+w "$destination"
 }
 
+# Succeeds where the file STAMP ($1) holds no NUL byte. A command
+# substitution drops NUL bytes (with or without a warning, by Bash version),
+# so a stamp's bytes are checked before any value is read from it.
+stamp_is_text() {
+    local size text_size
+    size=$(wc -c <"$1") && text_size=$(tr -d '\000' <"$1" | wc -c) || return 1
+    ((size == text_size))
+}
+
 # Prints the value of the one FIELD ($2) line of the SDK stamp STAMP ($1),
 # `FIELD=VALUE`, and fails where it has none or more than one, a blank one
 # counted, or an empty one: a field of a stamp has one value, compared as
 # text. The lines are counted before any is read, as a command substitution
-# drops the blank values a trailing line would give.
+# drops the blank values a trailing line would give. A stamp with a NUL
+# byte anywhere has no field.
 stamp_field() {
     local count value
+    stamp_is_text "$1" || return 1
     count=$(grep -c -- "^$2=" "$1") || true
     [[ $count == 1 ]] || return 1
     value=$(sed -n "s/^$2=//p" "$1")
@@ -61,6 +72,10 @@ require_hgraph_stamp() {
     local stamp=$1 tag=$2 commit=$3 build=${4:-Release} field wanted value
     if [[ ! -f $stamp ]]; then
         echo "$stamp does not exist" >&2
+        return 1
+    fi
+    if ! stamp_is_text "$stamp"; then
+        echo "$stamp has a NUL byte: it is no stamp of hgraph $tag at $commit" >&2
         return 1
     fi
     for field in tag commit arrow; do

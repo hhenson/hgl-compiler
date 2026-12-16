@@ -302,6 +302,16 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
             "tag-in-comment",
             format!("comment=x;tag={tag}\ncommit={commit}\narrow=off\n"),
         ),
+        // A NUL byte, where CMake's matching would stop, after the identity
+        // and before a second tag line.
+        (
+            "nul-then-tag",
+            format!("{pinned}comment=x\0y\ntag=0.9.35\n"),
+        ),
+        (
+            "nul-in-tag",
+            format!("tag={tag}\0\ncommit={commit}\narrow=off\n"),
+        ),
     ] {
         let stub = root.join(name);
         std::fs::create_dir_all(&stub).unwrap();
