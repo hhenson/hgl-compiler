@@ -525,6 +525,11 @@ impl<'a> Typer<'a> {
         result: Option<&Type>,
         site: &SourceUse,
     ) -> Option<bool> {
+        // GEN-5, GEN-16: one that tied with a `T?` operand is not answered
+        // by reading it.
+        if self.nullable_ties.blocks(site, &supplied.1) {
+            return Some(false);
+        }
         // Where no test is underway, this requirement begins the whole
         // test, and a cycle found under it reports here (GEN-16), not at
         // a requirement tested on the way. A call that began the test
@@ -560,9 +565,16 @@ impl<'a> Typer<'a> {
             Step::Test => {}
         }
         let negated = testing.negated;
+        let nullable = supplied
+            .1
+            .iter()
+            .any(|(_, ty)| matches!(ty, Type::Nullable(_)));
+        let asked = (nullable && !negated).then(|| supplied.1.clone());
+        let ties = self.nullable_ties.begin_requirement();
         self.solver.push_test(testing);
         let answered = self.answered(operator, supplied, result, true, negated);
         self.solver.pop_test();
+        self.nullable_ties.end_requirement(ties, site, asked);
         if rooted {
             self.solver.leave_root(None);
             // GEN-10, GEN-16: a repeat met on the way that flips a
@@ -1142,15 +1154,10 @@ impl<'a> Typer<'a> {
             .as_ref()
             .and_then(|key| self.solver.known_answer(key, negated))
         {
-            if key
-                .as_ref()
-                .is_some_and(|key| self.tied_requirements.contains(key))
-            {
-                self.nullable_ties += 1;
-            }
+            self.nullable_ties.kept(key.as_ref());
             return answer;
         }
-        let ties_before = self.nullable_ties;
+        let ties_before = self.nullable_ties.count();
         let nullable_operand = operands
             .iter()
             .any(|(_, ty)| matches!(ty, Type::Nullable(_)));
@@ -1198,22 +1205,8 @@ impl<'a> Typer<'a> {
         if untold {
             return None;
         }
-        // GEN-5, GEN-16: candidates that tie on a nullable operand give the
-        // requirement no one answer, and so does a tie below it that left
-        // no candidate. A tie below a requirement that is answered is not
-        // counted (`Typer::nullable_ties`).
-        let tied = match selected.len() {
-            0 => self.nullable_ties > ties_before,
-            1 => false,
-            _ => nullable_operand,
-        };
-        self.nullable_ties = ties_before + u32::from(tied);
-        if tied
-            && let Some(key) = &key
-            && !self.tied_requirements.contains(key)
-        {
-            self.tied_requirements.push(key.clone());
-        }
+        self.nullable_ties
+            .answered(ties_before, selected.len(), nullable_operand, key.as_ref());
         // GEN-5: "Select exactly one most-specific admitted candidate."
         let answered = match (selected.pop(), selected.is_empty()) {
             (Some(chosen), true) if !chosen.ambiguous_reads => Answered::Selected {

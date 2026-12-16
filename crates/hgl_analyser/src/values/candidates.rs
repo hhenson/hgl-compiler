@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::program::Program;
 mod sequence_readings;
+use super::nullable_ties::CandidateTie;
 use sequence_readings::CandidateGroup;
 pub(super) use sequence_readings::contains_sequence;
 
@@ -113,9 +114,9 @@ struct Admissions<'s> {
     possible: Vec<(usize, Chosen<'s>)>,
     untold: bool,
     fits: bool,
-    /// The candidates, by module and declaration, that were not admitted
-    /// and whose test found a requirement tied on a nullable operand.
-    tied: Vec<(usize, usize)>,
+    /// The requirements that had no answer for a tie on a nullable
+    /// operand, of the candidates that were not admitted.
+    tied: Vec<CandidateTie>,
 }
 
 #[derive(Default)]
@@ -137,9 +138,9 @@ struct AdmissionOptions<'a> {
     pending_default: Option<&'a ReflectedCall>,
     requirement_probe: bool,
     frame: Option<AdmissionFrame>,
-    /// The candidates an earlier form of this call found tied
+    /// What the earlier forms of this call found tied
     /// ([`Admissions::tied`]).
-    tied: &'a [(usize, usize)],
+    tied: &'a [CandidateTie],
 }
 
 impl<'s> Admissions<'s> {
@@ -332,7 +333,7 @@ impl<'a> Typer<'a> {
             &[ArgumentForms::Whole][..]
         };
         let mut untold = false;
-        let mut tied: Vec<(usize, usize)> = Vec::new();
+        let mut tied: Vec<CandidateTie> = Vec::new();
         for widening in [false, true] {
             let mut fits = false;
             let mut result_forms = Admissions::default();
@@ -376,7 +377,7 @@ impl<'a> Typer<'a> {
                         (widening, form, form_options),
                     )
                 };
-                tied.extend(admitted.tied.iter().copied());
+                tied.extend(admitted.tied.iter().cloned());
                 fits |= admitted.fits;
                 if has_checked_children || has_results && form != ArgumentForms::Whole {
                     // A more general inference pass can find an admitted
@@ -657,18 +658,14 @@ impl<'a> Typer<'a> {
         let mut admitted = Admissions::default();
         let converting = forms != ArgumentForms::Whole;
         for &(module, declaration, signature) in group.candidates {
-            // GEN-5, GEN-16: a requirement whose candidates tie on a
-            // nullable operand has no one answer, and reading the T of
-            // that operand does not choose between them. So the
-            // candidate that asks it is not retried with a payload
-            // inferred. Each candidate is judged on its own: another is
-            // retried, and so is this one where its condition rules out
-            // the whole operand without the requirement
-            // (`ConstrainedPayload`).
-            if forms == ArgumentForms::Payload && options.tied.contains(&(module, declaration)) {
-                continue;
-            }
-            let ties_before = self.nullable_ties;
+            // GEN-5, GEN-16: a requirement of this candidate that tied
+            // with a `T?` stays unanswered where the payload form reads
+            // that operand. Its other reads are tried as any.
+            let held: &[CandidateTie] = if forms == ArgumentForms::Payload {
+                options.tied
+            } else {
+                &[]
+            };
             let declared_in = &program.modules[module];
             let candidate = &declared_in.declarations[declaration];
             let Some(bound) = bound(
@@ -926,7 +923,12 @@ impl<'a> Typer<'a> {
                 // requirement demonstrably fails with this call's
                 // resolved inputs is no candidate for it; one the
                 // requirement cannot be told of stays admitted.
-                if !self.public_requirement_holds(operator, public, &taken, wanted.place, given) {
+                let (holds, tied) = self.with_nullable_ties((module, declaration), held, |typer| {
+                    typer.public_requirement_holds(operator, public, &taken, wanted.place, given)
+                });
+                if !holds {
+                    let tied = tied.into_iter().map(|site| ((module, declaration), site));
+                    admitted.tied.extend(tied);
                     continue;
                 }
                 if let Some(result) = success
@@ -989,15 +991,29 @@ impl<'a> Typer<'a> {
                     Some(false) => continue,
                     None => {}
                 }
-                let admits = self.admits_call(
-                    (candidate, &taken),
-                    (operator_declaration, public),
-                    ((module, declaration), &generics, &type_packs),
-                    (given, &bound, wanted),
-                    (widening, converting, options),
-                );
+                let (admits, tied) =
+                    self.with_nullable_ties((module, declaration), held, |typer| {
+                        typer.admits_call(
+                            (candidate, &taken),
+                            (operator_declaration, public),
+                            ((module, declaration), &generics, &type_packs),
+                            (given, &bound, wanted),
+                            (widening, converting, options),
+                        )
+                    });
                 admitted.fits |= !matches!(admits, Admits::Misfit | Admits::No);
                 if !matches!(admits, Admits::Yes | Admits::Unknown) {
+                    if !tied.is_empty() {
+                        let tied = super::nullable_ties::held_for_reading(
+                            program,
+                            condition.as_ref(),
+                            &signature.generics,
+                            &generics,
+                            tied,
+                        );
+                        let tied = tied.into_iter().map(|site| ((module, declaration), site));
+                        admitted.tied.extend(tied);
+                    }
                     continue;
                 }
                 let reads: Vec<usize> = given
@@ -1083,8 +1099,6 @@ impl<'a> Typer<'a> {
             }
             if let Some((reads, chosen)) = best {
                 admitted.known.push((reads, chosen));
-            } else if self.nullable_ties > ties_before {
-                admitted.tied.push((module, declaration));
             }
         }
         admitted

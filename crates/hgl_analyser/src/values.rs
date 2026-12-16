@@ -144,6 +144,8 @@ mod operator_defaults;
 pub(crate) use operator_defaults::{
     fit_operator_default, fit_required_configuration, operator_default_answers,
 };
+// A requirement whose candidates tie on a nullable operand (GEN-5, GEN-16).
+mod nullable_ties;
 // A call of an operator: its requested output, arguments and candidates (GEN-5, GEN-6).
 mod operators;
 // What `==` selects for each part a structural `==` compares (OPS-2).
@@ -897,14 +899,9 @@ struct Typer<'a> {
     spent: bool,
     /// The active requirement tests and their rollback state.
     solver: Solver,
-    /// How many tests of a requirement so far have no answer because
-    /// its candidates tie on a nullable operand, or a requirement they
-    /// ask does (GEN-5, GEN-16). Not rolled back: a call compares it
-    /// before and after it tests one candidate.
-    nullable_ties: u32,
-    /// The requirements counted in `nullable_ties`, so that a kept answer
-    /// is counted again for the next candidate that asks it.
-    tied_requirements: Vec<requirement_solver::Tested>,
+    /// The requirements found to have no answer for a tie on a nullable
+    /// operand (GEN-5, GEN-16).
+    nullable_ties: nullable_ties::NullableTies,
     /// The readings of the construct being read, kept to be used again
     /// where their node is read in the same context (#1039).
     readings: readings::Readings<'a>,
@@ -1051,8 +1048,7 @@ impl<'a> Typer<'a> {
             modes: Modes::default(),
             flow: Flow::default(),
             solver: Solver::default(),
-            nullable_ties: 0,
-            tied_requirements: Vec::new(),
+            nullable_ties: nullable_ties::NullableTies::default(),
             readings: readings::Readings::default(),
             selection: Selector::default(),
             constants: Default::default(),

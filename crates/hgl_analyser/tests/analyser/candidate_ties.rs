@@ -1407,3 +1407,91 @@ fn a_nullable_tie_below_a_requirement_is_not_read_past() {
     ));
     assert!(no_candidate(&checked), "{}", checked.report);
 }
+
+/// Two `marked` candidates that tie on a `Grade` beside a `str?`, for the
+/// tests that declare a `describe` of their own.
+const TIED_PAIR: &str = "operator marked<A, B>(a: A, b: B) -> bool\n\
+     impl const fn marked<T>(a: Grade, b: T) -> bool => true\n\
+     impl const fn marked<T>(a: T, b: str?) -> bool => false\n";
+
+/// GEN-5, GEN-16, ERR-15: the requirement ties with the result whole, on
+/// a `str?` that is whole throughout. Reading the result is no way round
+/// the tie, and the requirement of what is read has one answer.
+#[test]
+fn a_nullable_tie_leaves_the_read_of_another_operand() {
+    let checked = module(&format!(
+        "{GRADE}operator marked<A, R, B>(a: A, r: R, b: B) -> bool\n\
+         impl const fn marked<T>(a: Grade, r: result<i64, error>, b: T) -> bool => true\n\
+         impl const fn marked<T>(a: T, r: result<i64, error>, b: str?) -> bool => false\n\
+         impl const fn marked<T>(a: Grade, r: i64, b: T) -> bool => true\n\
+         operator describe<R, T>(value: R, fixed: T) -> i64\n\
+         impl const fn describe<R>(value: R, fixed: str?) -> i64\n    \
+             requires marked(Grade, R, str?) => 31\n\
+         const fn use_it(value: result<i64, error>, fixed: str?) -> i64 => \
+         describe(value, fixed)\n"
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// GEN-5, GEN-15: a disjunct that needs the read still has it, beside
+/// one that ties on an operand the read does not touch. The control
+/// states that disjunct alone.
+#[test]
+fn a_nullable_tie_leaves_a_disjunct_its_read() {
+    for condition in ["marked(Grade, str?) || fallback(T)", "fallback(T)"] {
+        let checked = module(&format!(
+            "{GRADE}{TIED_PAIR}\
+             operator fallback<T>(value: T) -> bool\n\
+             impl const fn fallback(value: i64) -> bool => true\n\
+             operator describe<T>(value: T) -> i64\n\
+             impl const fn describe<T>(value: T) -> i64 requires {condition} => 31\n\
+             const fn use_it(value: i64?) -> i64 => describe(value)\n"
+        ));
+        assert!(!checked.rejected, "{condition}: {}", checked.report);
+    }
+}
+
+/// GEN-3, GEN-5, ERR-12: `A == B` rules out a `str?` beside a `str` with
+/// no requirement answered, so the read it calls for is taken and the
+/// tied requirement is asked of the `str`. The control states the
+/// equality alone.
+#[test]
+fn a_nullable_tie_leaves_a_read_that_an_equality_calls_for() {
+    for condition in ["marked(Grade, A) && A == B", "A == B"] {
+        let checked = module(&format!(
+            "{GRADE}{TIED_PAIR}\
+             operator describe<A, B>(left: A, right: B) -> i64\n\
+             impl const fn describe<A, B>(left: A, right: B) -> i64 requires {condition} => 31\n\
+             const fn use_it(right: str, left: str?) -> i64 => describe(left, right)\n"
+        ));
+        assert!(!checked.rejected, "{condition}: {}", checked.report);
+    }
+}
+
+/// GEN-5, GEN-16: an equality that holds of the two `str?` whole calls
+/// for no read, so neither tied requirement is answered by reading both.
+#[test]
+fn a_nullable_tie_holds_where_an_equality_takes_both_whole() {
+    let checked = module(&format!(
+        "{GRADE}{TIED_PAIR}\
+         operator describe<A, B>(left: A, right: B) -> i64\n\
+         impl const fn describe<A, B>(left: A, right: B) -> i64\n    \
+             requires marked(Grade, A) && marked(Grade, B) && A == B => 31\n\
+         const fn use_it(left: str?, right: str?) -> i64 => describe(left, right)\n"
+    ));
+    assert!(no_candidate(&checked), "{}", checked.report);
+}
+
+/// GEN-5, GEN-16: a condition that calls for the read of another binding
+/// calls for none of the tied one.
+#[test]
+fn a_nullable_tie_holds_beside_a_read_of_another_binding() {
+    let checked = module(&format!(
+        "{GRADE}{TIED_PAIR}\
+         operator describe<A, B>(left: A, right: B) -> i64\n\
+         impl const fn describe<A, B>(left: A, right: B) -> i64\n    \
+             requires marked(Grade, A) && B == i64 => 31\n\
+         const fn use_it(left: str?, right: i64?) -> i64 => describe(left, right)\n"
+    ));
+    assert!(no_candidate(&checked), "{}", checked.report);
+}
