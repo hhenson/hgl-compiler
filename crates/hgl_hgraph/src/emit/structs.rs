@@ -123,8 +123,16 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
     }
     // GEN-10: bundle traits are written for a struct with a type pack only
     // where it has no generic value (`bundle_generics`).
+    // TYPE-11: a generic struct's bundle traits are written in its
+    // template, so a window extent the template cannot write declines
+    // each application, as `bundle_traits` declines the template.
     if let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
-        && !bundle_generics(&read.generics)
+        && (!bundle_generics(&read.generics)
+            || !read.generics.is_empty()
+                && !read
+                    .members
+                    .iter()
+                    .all(|member| generic_extents(&member.ty)))
     {
         return false;
     }
@@ -313,16 +321,42 @@ fn generic_window_field(
     let ns = runtime::NAMESPACE;
     let element = cpp_type_in(program, value, Some(queries))?;
     let element = format!("::{ns}::bundle_value<{element}>");
-    let positions = match &maximum.value {
-        ConstantValue::Int(count) if *count > 0 => count.to_string(),
-        ConstantValue::Duration(_) => return Some(format!("::{ns}::list_value<{element}>")),
-        ConstantValue::Parameter { name, .. } => format!(
-            "::{ns}::window_positions<{}>",
+    Some(match generic_extent(&maximum.value)? {
+        Some(positions) => format!("::{ns}::list_value<{element}, {positions}>"),
+        None => format!("::{ns}::list_value<{element}>"),
+    })
+}
+
+/// TYPE-11: the tick count a generic struct's window of `maximum` keeps
+/// in the struct's template: a count, or the library's
+/// `window_positions` of a value parameter (a count, or growing for a
+/// duration), and `Some(None)` for a duration, which grows. `None` for a
+/// maximum computed from a parameter (`N + 1`, `N * 1us`), which has no
+/// C++ spelling here yet.
+fn generic_extent(maximum: &ConstantValue) -> Option<Option<String>> {
+    match maximum {
+        ConstantValue::Int(count) if *count > 0 => Some(Some(count.to_string())),
+        ConstantValue::Duration(_) => Some(None),
+        ConstantValue::Parameter { name, .. } => Some(Some(format!(
+            "::{}::window_positions<{}>",
+            runtime::NAMESPACE,
             names::template_parameter(name)
-        ),
-        _ => return None,
-    };
-    Some(format!("::{ns}::list_value<{element}, {positions}>"))
+        ))),
+        _ => None,
+    }
+}
+
+/// True where each window of a generic struct's field of type `ty`, its
+/// own or a tuple position's, has an extent its template writes
+/// ([`generic_extent`]). An application of a struct with any other is
+/// not bundled (`bundles`), so no containing schema names the bundle
+/// trait its template lacks.
+fn generic_extents(ty: &Type) -> bool {
+    match ty {
+        Type::RollingWindow { maximum, .. } => generic_extent(&maximum.value).is_some(),
+        Type::Tuple(positions) => positions.iter().all(generic_extents),
+        _ => true,
+    }
 }
 
 /// Native collection keys with scalar storage. TYPE-1 excludes float keys.

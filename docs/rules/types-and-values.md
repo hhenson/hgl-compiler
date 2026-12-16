@@ -285,7 +285,10 @@ transpiler: partial
   parameter of the struct writes its bundle schema in the struct's template,
   so a struct that holds an instance names it (#1504).
 - Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
-  bundle is declined (an empty tuple field, #1173, say) are declined.
+  bundle is declined (an empty tuple field, #1173, say) are declined. A generic
+  struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
+  field or a tuple position, has no extent in its template: each application,
+  and a struct that holds one, is declined as a temporal value (#1815).
   Endpoint restrictions are under END-9.
 
 ## TYPE-12

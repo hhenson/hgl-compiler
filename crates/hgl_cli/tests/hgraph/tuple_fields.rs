@@ -7,8 +7,10 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// read by position and whole, an atomic struct's whole value, a pack
 /// struct's nested tuple with a present and a null position packed and read
 /// back whole, a window's held value, and a window position of a generic
-/// struct's tuple, of a pack and of a type parameter, beside a concrete one;
-/// its ordinary value is unchanged.
+/// struct's tuple, of a pack and of a type parameter, beside a concrete one,
+/// held in another struct (TYPE-11); its ordinary value is unchanged. A
+/// struct holding a computed window maximum, which is no temporal value,
+/// still compiles.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn tuple_fields_run_on_the_sdk() {
@@ -36,6 +38,7 @@ fn tuple_fields_run_on_the_sdk() {
         "a_pack_struct_whose_fields_hold_no_pack_is_published",
         "an_empty_pack_struct_is_published",
         "a_window_position_keeps_its_extent",
+        "a_held_struct_keeps_its_window_extents",
         "tuple_fields_are_read_by_position_and_whole",
         "an_atomic_struct_with_a_tuple_field",
         "a_pack_struct_with_a_nested_tuple_round_trips_whole",
@@ -48,7 +51,7 @@ fn tuple_fields_run_on_the_sdk() {
         );
     }
     assert!(
-        stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 12 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

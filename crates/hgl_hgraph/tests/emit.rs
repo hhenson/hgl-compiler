@@ -698,6 +698,57 @@ fn structs_with_tuple_fields_are_temporal_values() {
         ),
         "{types}"
     );
+    // TYPE-11: a computed maximum has no extent in the template, so no
+    // schema names a bundle of its struct; a parameter keeps its own.
+    for computed in ["TickBound_hgl", "TimeBound_hgl", "DirectBound_hgl"] {
+        assert!(
+            !types.contains(&format!(
+                "::hgraph::native_bundle<::hgl::demo_hgl::tuple_fields_hgl::m_::{computed}"
+            )),
+            "{types}"
+        );
+    }
+    assert!(
+        types.contains("::hglrt::list_value<::hglrt::bundle_value<::hgraph::Int>, ::hglrt::window_positions<N_p_>>"),
+        "{types}"
+    );
+}
+
+/// TYPE-11, TYPE-9: a generic struct whose window maximum is computed
+/// from its parameter, a tick count or a duration, in a tuple or not, is
+/// declined as a temporal value where it is published, as is a struct
+/// holding it, and no bundle names its missing trait.
+#[test]
+fn computed_window_extents_are_declined() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m\n\
+         struct Ticks<N> { cells: tuple<i64, rolling_window<i64, N + 1, 1>> }\n\
+         struct Times<N> { cells: tuple<i64, rolling_window<i64, N * 1us, 0us>> }\n\
+         struct Outer { ticks: Ticks<2> }\n\
+         fn ticks(x: i64) -> Ticks<2> { when { return delta<Ticks<2>>(cells: (x, x)) } }\n\
+         fn times(x: i64) -> Times<2> { when { return delta<Times<2>>(cells: (x, x)) } }\n\
+         fn outer(x: Outer) -> Outer { when all_valid(x) { return x } }\n",
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:5:4 the hgraph target does not write a temporal value of `Ticks<2>` yet",
+            "m.hgl:6:4 the hgraph target does not write a temporal value of `Times<2>` yet",
+            "m.hgl:7:10 the hgraph target does not write a temporal value of `Outer` yet",
+        ]
+    );
+    let types = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-m.h")
+        .expect("generated file")
+        .text;
+    assert!(
+        !types.contains("::hgraph::native_bundle<::hgl::m_hgl::m_::"),
+        "{types}"
+    );
 }
 
 /// FN-1: "a `const` parameter takes what is fixed when the graph is

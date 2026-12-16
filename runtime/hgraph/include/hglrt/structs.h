@@ -1016,8 +1016,10 @@ inline constexpr auto nominal_struct_name = detail::make_nominal_struct_name<Nam
 template <class... Args>
 std::string applied_struct_name(std::string_view name) {
     std::string result{name};
-    // GEN-10: a type pack that takes no type, as the analyser writes the
-    // application, is the bare name: `Tagged`, not `Tagged<>`.
+    // GEN-10: an application with no type argument at all, an empty
+    // pack and nothing else, is the bare name, as the analyser writes it:
+    // `Tagged`, not `Tagged<>`. A fixed argument beside an empty pack
+    // stays: `Fixed<i64>`.
     if constexpr (sizeof...(Args) == 0) {
         return result;
     }

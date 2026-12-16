@@ -18,6 +18,24 @@ struct Book<...Ts> { cells: tuple<...Ts, rolling_window<i64, 3>> }
 struct GenericBook<T> { cells: tuple<T, rolling_window<i64, 3>> }
 struct ConcreteBook { cells: tuple<i64, rolling_window<i64, 3>> }
 
+# TYPE-11: a maximum computed from a parameter has no extent in the
+# struct's template, so no application of it is a temporal value, and a
+# struct holding one is an ordinary value only. A parameter and a count
+# keep theirs, in a struct holding them too.
+struct TickBound<N> { cells: tuple<i64, rolling_window<i64, N + 1, 1>> }
+struct TimeBound<N> { cells: tuple<i64, rolling_window<i64, N * 1us, 0us>> }
+struct DirectBound<N> { window: rolling_window<i64, N + 1, 1> }
+struct Computed {
+    ticks: TickBound<2>
+    times: TimeBound<2>
+    direct: DirectBound<2>
+}
+struct Bound<N> { cells: tuple<i64, rolling_window<i64, N, 1>> }
+struct Bounds {
+    bound: Bound<2>
+    literal: ConcreteBook
+}
+
 fn plain(size: i64) -> Plain {
     when { return Plain(cells: ("AAPL", size)) }
 }
@@ -69,6 +87,21 @@ fn concrete_book_bid(x: ConcreteBook) -> i64 {
 }
 
 fn concrete_books(price: i64) -> i64 => concrete_book_bid(concrete_book(price))
+
+fn bounds(price: i64) -> Bounds {
+    when modified(price) {
+        return delta<Bounds>(
+            bound: delta<Bound<2>>(cells: (-price, price)),
+            literal: delta<ConcreteBook>(cells: (price, price)),
+        )
+    }
+}
+
+fn bounds_bid(x: Bounds) -> i64 {
+    when valid(x.bound.cells[0]) { return x.bound.cells[0] }
+}
+
+fn held_bounds(price: i64) -> i64 => bounds_bid(bounds(price))
 
 fn plain_size(value: Plain) -> i64 {
     when all_valid(value.cells) { return value.cells[1] }
@@ -134,6 +167,10 @@ test a_window_position_keeps_its_extent {
     assert eval books(price: [1, 2]) == [-1, -2]
     assert eval generic_books(price: [1, 2]) == [-1, -2]
     assert eval concrete_books(price: [1, 2]) == [-1, -2]
+}
+
+test a_held_struct_keeps_its_window_extents {
+    assert eval held_bounds(price: [1, 2]) == [-1, -2]
 }
 
 test tuple_fields_are_read_by_position_and_whole {
