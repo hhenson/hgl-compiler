@@ -1796,3 +1796,238 @@ fn a_query_with_strip_null_of_a_binding_takes_only_its_resolved_evidence() {
         }
     }
 }
+
+/// `describe` of an `A` and a `D` with the condition and parameters
+/// given, over [`TIED_PAIR`] and a `fallback` that takes only an `i64`.
+fn describe_requiring(condition: &str, parameters: &str) -> Checked {
+    module(&format!(
+        "{GRADE}{TIED_PAIR}\
+         operator fallback<T>(x: T) -> bool\n\
+         impl const fn fallback(x: i64) -> bool => true\n\
+         operator describe<A, D>(a: A, d: D) -> i64\n\
+         impl const fn describe<A, D>(a: A, d: D) -> i64 requires {condition} => 31\n\
+         const fn use_it({parameters}) -> i64 => describe(a, d)\n"
+    ))
+}
+
+/// GEN-5, GEN-15, GEN-16: a requirement that the condition comes to only
+/// once another operand is read is still asked with its own operand
+/// whole, in either order of the conjuncts.
+#[test]
+fn a_nullable_tie_holds_behind_a_requirement_that_needs_another_read() {
+    for condition in [
+        "marked(Grade, A)",
+        "fallback(D) && marked(Grade, A)",
+        "marked(Grade, A) && fallback(D)",
+    ] {
+        let checked = describe_requiring(condition, "d: i64?, a: str?");
+        assert!(no_candidate(&checked), "{condition}: {}", checked.report);
+    }
+    let control = describe_requiring("fallback(D)", "d: i64?, a: str?");
+    assert!(!control.rejected, "{}", control.report);
+}
+
+/// GEN-5, GEN-15, GEN-16: two negations leave the requirement positive.
+#[test]
+fn a_nullable_tie_holds_under_a_double_negation() {
+    for (value, tied) in [("str?", true), ("str", false)] {
+        let checked = describe_requiring("!(!marked(Grade, A))", &format!("d: str, a: {value}"));
+        if tied {
+            assert!(no_candidate(&checked), "{}", checked.report);
+        } else {
+            assert!(!checked.rejected, "{}", checked.report);
+        }
+    }
+    let negated = describe_requiring("!marked(Grade, A)", "d: str, a: str?");
+    assert!(!negated.rejected, "{}", negated.report);
+}
+
+/// GEN-5, ERR-15: a result read in the same operand does not hide the
+/// read of the tied `str?`.
+#[test]
+fn a_nullable_tie_holds_beside_a_result_read_in_its_operand() {
+    for (value, tied) in [("str?", true), ("str", false)] {
+        let checked = module(&format!(
+            "{GRADE}operator marked<A, B>(a: A, b: B) -> bool\n\
+             impl const fn marked<T>(a: Grade, b: T) -> bool => true\n\
+             impl const fn marked<T, U>(a: T, b: tuple<str?, U>) -> bool => false\n\
+             operator describe<A, D>(a: A, d: D) -> i64\n\
+             impl const fn describe<A, D>(a: A, d: D) -> i64\n    \
+                 requires marked(Grade, tuple<A, D>) => 31\n\
+             const fn use_it(d: result<i64, error>, a: {value}) -> i64 => describe(a, d)\n"
+        ));
+        if tied {
+            assert!(no_candidate(&checked), "{}", checked.report);
+        } else {
+            assert!(!checked.rejected, "{}", checked.report);
+        }
+    }
+}
+
+/// GEN-5, ERR-12, ERR-15: another binding can satisfy a disjunction by
+/// being read through its result to the required value, which leaves
+/// the tied binding no read that the condition calls for.
+#[test]
+fn a_nullable_tie_holds_where_a_result_reads_to_its_required_value() {
+    for (condition, result) in [
+        (
+            "marked(Grade, A) && (A == str || D == i64) && fallback(D)",
+            "result<i64?, error>",
+        ),
+        ("marked(Grade, A) && fallback(D)", "result<i64?, error>"),
+        (
+            "marked(Grade, A) && (A == str || D == i64) && fallback(D)",
+            "result<i64, error>",
+        ),
+    ] {
+        let checked = describe_requiring(condition, &format!("d: {result}, a: str?"));
+        assert!(
+            no_candidate(&checked),
+            "{condition}, {result}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-5, GEN-16: a tie below a requirement, on a `str?` that the
+/// candidate there writes itself, is no tie on the requirement's operand.
+#[test]
+fn a_fixed_nullable_tie_below_a_requirement_leaves_the_operand_its_read() {
+    for via in [
+        "impl const fn via<T>(arg: T) -> bool requires marked(Grade, str?) || fallback(T) => true\n",
+        "impl const fn via<T>(arg: T) -> bool requires marked(Grade, str?) => true\n\
+         impl const fn via(arg: i64) -> bool => true\n",
+    ] {
+        let checked = module(&format!(
+            "{GRADE}{TIED_PAIR}\
+             operator fallback<T>(x: T) -> bool\n\
+             impl const fn fallback(x: i64) -> bool => true\n\
+             operator via<T>(arg: T) -> bool\n{via}\
+             operator describe<A, D>(a: A, d: D) -> i64\n\
+             impl const fn describe<A, D>(a: A, d: D) -> i64 requires via(D) => 31\n\
+             const fn use_it(a: str, d: i64?) -> i64 => describe(a, d)\n"
+        ));
+        assert!(!checked.rejected, "{via}: {}", checked.report);
+    }
+}
+
+/// GEN-4, GEN-5: the operator's and the candidate's conditions are one
+/// proof. `A == D` calls for the read of `A` wherever either writes it.
+#[test]
+fn a_nullable_tie_in_a_public_requirement_takes_a_read_called_for() {
+    for (public, candidate, tied) in [
+        ("marked(Grade, A) && A == D", "A != i64", false),
+        ("A == D && marked(Grade, A)", "A != i64", false),
+        ("marked(Grade, A)", "A == D", false),
+        ("A == D", "marked(Grade, A)", false),
+        ("marked(Grade, A)", "A != i64", true),
+        ("A != i64", "marked(Grade, A)", true),
+    ] {
+        let checked = module(&format!(
+            "{GRADE}{TIED_PAIR}\
+             operator describe<A, D>(a: A, d: D) -> i64 requires {public}\n\
+             impl const fn describe<A, D>(a: A, d: D) -> i64 requires {candidate} => 31\n\
+             const fn use_it(d: str, a: str?) -> i64 => describe(a, d)\n"
+        ));
+        if tied {
+            assert!(
+                no_candidate(&checked),
+                "{public} / {candidate}: {}",
+                checked.report
+            );
+        } else {
+            assert!(
+                !checked.rejected,
+                "{public} / {candidate}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-5, GEN-13: an option the call gives takes part in the proof.
+#[test]
+fn a_nullable_tie_respects_an_option_of_the_call() {
+    for (condition, flag, tied) in [
+        ("marked(Grade, A) && (A == D || flag)", "false", false),
+        ("(A == D || flag) && marked(Grade, A)", "false", false),
+        ("marked(Grade, A) && (A == D || flag)", "true", true),
+    ] {
+        let checked = module(&format!(
+            "{GRADE}{TIED_PAIR}\
+             operator describe<A, D, const flag: bool>(a: A, d: D) -> i64\n\
+             impl const fn describe<A, D, const flag: bool>(a: A, d: D) -> i64\n    \
+                 requires {condition} => 31\n\
+             const fn use_it(d: str, a: str?) -> i64 => describe{{flag: {flag}}}(a, d)\n"
+        ));
+        if tied {
+            assert!(
+                no_candidate(&checked),
+                "{condition}, {flag}: {}",
+                checked.report
+            );
+        } else {
+            assert!(!checked.rejected, "{condition}, {flag}: {}", checked.report);
+        }
+    }
+}
+
+/// GEN-5, GEN-10: a quantifier over the fields of `Grade` calls for the
+/// read of `A` as the equality with its one field type does.
+#[test]
+fn a_nullable_tie_takes_a_read_that_a_quantifier_calls_for() {
+    for (condition, tied) in [
+        (
+            "marked(Grade, A) && each F in field_types(Grade) { A == F }",
+            false,
+        ),
+        (
+            "each F in field_types(Grade) { A == F } && marked(Grade, A)",
+            false,
+        ),
+        (
+            "each F in field_types(Grade) { marked(Grade, A) && A == F }",
+            false,
+        ),
+        ("each F in field_types(Grade) { A == F }", false),
+        (
+            "marked(Grade, A) && each F in field_types(Grade) { F == str }",
+            true,
+        ),
+    ] {
+        let checked = describe_requiring(condition, "d: str, a: str?");
+        if tied {
+            assert!(no_candidate(&checked), "{condition}: {}", checked.report);
+        } else {
+            assert!(!checked.rejected, "{condition}: {}", checked.report);
+        }
+    }
+}
+
+/// GEN-3, GEN-5: alternatives that are false however their bindings are
+/// read change nothing, however many there are.
+#[test]
+fn a_nullable_tie_takes_a_read_called_for_beside_false_alternatives() {
+    for count in [15, 16, 20] {
+        for (relation, tied) in [("A == D", false), ("D == D", true)] {
+            let join = |each: &dyn Fn(usize) -> String| (0..count).map(each).collect::<String>();
+            let generics = join(&|i| format!(", B{i}"));
+            let parameters = join(&|i| format!(", b{i}: B{i}"));
+            let alternatives = join(&|i| format!(" || B{i} != B{i}"));
+            let given = join(&|i| format!(", b{i}: i64?"));
+            let passed = join(&|i| format!(", b{i}"));
+            let checked = module(&format!(
+                "{GRADE}{TIED_PAIR}\
+                 operator describe<A, D{generics}>(a: A, d: D{parameters}) -> i64\n\
+                 impl const fn describe<A, D{generics}>(a: A, d: D{parameters}) -> i64\n    \
+                     requires marked(Grade, A) && ({relation}{alternatives}) => 31\n\
+                 const fn use_it(d: str, a: str?{given}) -> i64 => describe(a, d{passed})\n"
+            ));
+            if tied {
+                assert!(no_candidate(&checked), "{count}: {}", checked.report);
+            } else {
+                assert!(!checked.rejected, "{count}: {}", checked.report);
+            }
+        }
+    }
+}

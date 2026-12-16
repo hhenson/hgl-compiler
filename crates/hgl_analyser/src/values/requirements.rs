@@ -6745,7 +6745,7 @@ fn queried_type(
 
 /// GEN-3: a disjunction of category memberships of one operand, written
 /// the same in each, as that operand and the categories it names.
-fn category_disjunction(node: &SourceUse) -> Option<(SourceUse, Categories)> {
+pub(super) fn category_disjunction(node: &SourceUse) -> Option<(SourceUse, Categories)> {
     let node = &node.condition_term();
     match node.predicate() {
         Some(Predicate::Or) => {
