@@ -237,6 +237,11 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
 /// and a fresh one given another package directory, find it there, as one
 /// does an SDK and dependencies whose paths hold `=`, and the libraries it
 /// links are the checked SDK's own, even where another SDK is below it.
+/// A library another configuration imports or maps to, NOCONFIG's where no
+/// build type is given among them, is refused at configure, and a library
+/// linked to another SDK's since the last build is refused when the runtime
+/// links again; a versioned library's link in its own `lib` is taken, built
+/// with a build type, without one, and by a multi-config generator.
 /// Each SDK it configures from is a private copy, and the caller's SDK,
 /// named through a symlink, is left as it was. Ninja is the dependency
 /// prefix's, or else the one CMake finds (hgl-compiler#1775).
@@ -260,17 +265,22 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         .unwrap_or_else(|| "cmake".into());
     let ninja = Some(deps.join("bin/ninja")).filter(|own| own.exists());
     let root = scratch("runtime-sdk-identity");
-    // Each configure also writes, by a project include, the library file
-    // each hgraph target the runtime links resolves to for its build type,
-    // one path a line, as CMake resolves it: `$<TARGET_FILE:...>`.
+    // Each configure also writes, by a project include, for each build
+    // configuration, the library file each hgraph target the runtime links
+    // resolves to, one path a line, as CMake resolves it:
+    // `$<TARGET_FILE:...>`; and the runtime library's own file.
     let probe = root.join("linked-probe.cmake");
     std::fs::write(
         &probe,
         "cmake_language(DEFER DIRECTORY \"${CMAKE_SOURCE_DIR}\" CALL file GENERATE\n\
-         \x20   OUTPUT \"${CMAKE_BINARY_DIR}/hgraph-linked.txt\"\n\
-         \x20   CONTENT \"$<TARGET_FILE:hgraph::runtime>\\n$<TARGET_FILE:hgraph::wiring>\\n\")\n",
+         \x20   OUTPUT \"${CMAKE_BINARY_DIR}/hgraph-linked-$<CONFIG>.txt\"\n\
+         \x20   CONTENT \"$<TARGET_FILE:hgraph::runtime>\\n$<TARGET_FILE:hgraph::wiring>\\n\")\n\
+         cmake_language(DEFER DIRECTORY \"${CMAKE_SOURCE_DIR}\" CALL file GENERATE\n\
+         \x20   OUTPUT \"${CMAKE_BINARY_DIR}/hglrt-file-$<CONFIG>.txt\"\n\
+         \x20   CONTENT \"$<TARGET_FILE:hglrt>\")\n",
     )
     .unwrap();
+    // A `-G` in `extra` takes the place of Ninja.
     let configure =
         |name: &str, sdk: &std::path::Path, deps: &std::path::Path, extra: &[String]| {
             std::process::Command::new(&cmake)
@@ -278,7 +288,13 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
                 .arg(crate::common::workspace().join("runtime/hgraph"))
                 .arg("-B")
                 .arg(root.join(format!("build-{name}")))
-                .args(["-G", "Ninja", "-DBUILD_TESTING=OFF"])
+                .args(
+                    (!extra.iter().any(|arg| arg.starts_with("-G")))
+                        .then_some(["-G", "Ninja"])
+                        .into_iter()
+                        .flatten(),
+                )
+                .arg("-DBUILD_TESTING=OFF")
                 .args(
                     ninja
                         .iter()
@@ -385,13 +401,42 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         std::fs::canonicalize(&line).unwrap_or_else(|_| std::path::PathBuf::from(line))
     };
     // The directories of the hgraph library files a build directory links,
-    // as CMake resolved them (each path whole, spaces and all).
+    // in any of its configurations, as CMake resolved them (each path
+    // whole, spaces and all).
     let linked = |name: &str| {
-        std::fs::read_to_string(root.join(format!("build-{name}/hgraph-linked.txt")))
-            .unwrap()
-            .lines()
-            .map(|line| std::path::Path::new(line).parent().unwrap().to_path_buf())
-            .collect::<std::collections::BTreeSet<_>>()
+        let mut directories = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(root.join(format!("build-{name}"))).unwrap() {
+            let entry = entry.unwrap().path();
+            let file = entry.file_name().unwrap().to_string_lossy().into_owned();
+            if file.starts_with("hgraph-linked-") && file.ends_with(".txt") {
+                directories.extend(
+                    std::fs::read_to_string(&entry)
+                        .unwrap()
+                        .lines()
+                        .map(|line| std::path::Path::new(line).parent().unwrap().to_path_buf()),
+                );
+            }
+        }
+        assert!(!directories.is_empty(), "{name} links no hgraph library");
+        directories
+    };
+    // Builds the runtime library in a configured build directory, in
+    // `config` where the generator is multi-config.
+    let build = |name: &str, config: Option<&str>| {
+        std::process::Command::new(&cmake)
+            .arg("--build")
+            .arg(root.join(format!("build-{name}")))
+            .args(["--target", "hglrt", "--parallel"])
+            .args(config.iter().flat_map(|config| ["--config", config]))
+            .output()
+            .expect("CMake runs")
+    };
+    // The runtime library a single-config build directory builds.
+    let hglrt_file = |name: &str, build_type: &str| {
+        std::path::PathBuf::from(
+            std::fs::read_to_string(root.join(format!("build-{name}/hglrt-file-{build_type}.txt")))
+                .unwrap(),
+        )
     };
 
     // The checked SDK, and two others stamped as it is, as a build
@@ -490,6 +535,22 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         &listed_elsewhere,
         &["-DCMAKE_BUILD_TYPE=Debug".to_string()],
     );
+    // So is one NOCONFIG maps to, from a configuration the package does
+    // not list, when no build type is given: CMake takes NOCONFIG then.
+    let mapped_elsewhere = private_sdk(&root.join("noconfig-elsewhere"), &pinned);
+    private_sdk(&mapped_elsewhere.join("old"), &pinned);
+    let targets = mapped_elsewhere.join("lib/cmake/hgraph/hgraphTargets.cmake");
+    let mut config = std::fs::read_to_string(&targets).unwrap();
+    config.push_str(&format!(
+        "set_target_properties(hgraph::runtime PROPERTIES MAP_IMPORTED_CONFIG_NOCONFIG SIDE\n\
+         \x20   IMPORTED_LOCATION_SIDE \"{}\")\n",
+        mapped_elsewhere
+            .join("old/lib")
+            .join(format!("libhgraph_runtime{}", std::env::consts::DLL_SUFFIX))
+            .display()
+    ));
+    std::fs::write(&targets, config).unwrap();
+    refused("noconfig-elsewhere", &mapped_elsewhere, &[]);
 
     // A versioned library's relative link in the checked SDK's own `lib`
     // is taken, and the link is what is linked.
@@ -501,21 +562,76 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         std::fs::rename(&file, versioned.join("lib").join(&real)).unwrap();
         std::os::unix::fs::symlink(&real, &file).unwrap();
     }
-    for build_type in ["Release", "Debug"] {
-        let name = format!("versioned-{build_type}");
-        let output = configure(
-            &name,
-            &versioned,
-            &deps,
-            &[format!("-DCMAKE_BUILD_TYPE={build_type}")],
-        );
+    for (name, extra, config) in [
+        ("versioned-none", vec![], None),
+        (
+            "versioned-Release",
+            vec!["-DCMAKE_BUILD_TYPE=Release".to_string()],
+            None,
+        ),
+        (
+            "versioned-Debug",
+            vec!["-DCMAKE_BUILD_TYPE=Debug".to_string()],
+            None,
+        ),
+        (
+            "versioned-multi",
+            vec!["-GNinja Multi-Config".to_string()],
+            Some("Release"),
+        ),
+    ] {
+        let output = configure(name, &versioned, &deps, &extra);
         assert!(output.status.success(), "{name}: {}", text(&output.stderr));
         assert_eq!(
-            linked(&name),
+            linked(name),
             std::collections::BTreeSet::from([versioned.join("lib")]),
             "{name}"
         );
+        let output = build(name, config);
+        assert!(output.status.success(), "{name}: {}", text(&output.stdout));
     }
+
+    // Built, then built again once its library is gone, the runtime links;
+    // with a library linked since to an older one in another SDK below the
+    // checked one, the runtime, linked again, is refused: the library is
+    // checked each time it is linked, not only when it changes.
+    let relinked = private_sdk(&root.join("relinked"), &pinned);
+    private_sdk(&relinked.join("old"), &pinned);
+    for library in ["libhgraph_runtime", "libhgraph_wiring"] {
+        let file = relinked.join(format!("lib/{library}{suffix}"));
+        let real = format!("{library}.0.9.36{suffix}");
+        std::fs::rename(&file, relinked.join("lib").join(&real)).unwrap();
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+    }
+    let debug = ["-DCMAKE_BUILD_TYPE=Debug".to_string()];
+    let output = configure("relinked", &relinked, &deps, &debug);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let output = build("relinked", None);
+    assert!(output.status.success(), "{}", text(&output.stdout));
+    let runtime = hglrt_file("relinked", "Debug");
+    std::fs::remove_file(&runtime).unwrap();
+    let output = build("relinked", None);
+    assert!(output.status.success(), "again: {}", text(&output.stdout));
+    let library = relinked.join(format!("lib/libhgraph_runtime{suffix}"));
+    std::fs::remove_file(&library).unwrap();
+    std::os::unix::fs::symlink(format!("../old/lib/libhgraph_runtime{suffix}"), &library).unwrap();
+    let older = std::process::Command::new("touch")
+        .args(["-t", "200001010000"])
+        .arg(relinked.join(format!("old/lib/libhgraph_runtime{suffix}")))
+        .status()
+        .unwrap();
+    assert!(older.success());
+    std::fs::remove_file(&runtime).unwrap();
+    let output = build("relinked", None);
+    let said = text(&output.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(!output.status.success(), "relinked: {said}");
+    assert!(
+        said.contains("the runtime links") && said.contains("not a library in"),
+        "relinked: {said}"
+    );
 
     // An SDK and dependencies under paths holding `=` are found there, whole,
     // configured fresh and again.

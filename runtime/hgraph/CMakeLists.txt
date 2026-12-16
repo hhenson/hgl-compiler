@@ -159,11 +159,17 @@ endforeach()
 # `IMPORTED_LOCATION_<CONFIG>` of the configuration itself, of one its
 # `MAP_IMPORTED_CONFIG_<CONFIG>` names, or of one the target imports, or
 # from `IMPORTED_LOCATION`: every one of these, for every configuration
-# this build may take and the usual ones, is looked at. The libraries each
-# configuration resolves to are looked at again when it is built, below.
+# this build may take and the usual ones, is looked at. A single-config
+# build with no build type takes the configuration NOCONFIG, and every
+# configuration's mapping is followed, so an implicit one is too. The
+# libraries are looked at again each time the runtime is linked, below.
 set(hglrt_library_dir_hgraph "${sdk_prefix}/lib")
 set(hglrt_library_dir_fmt "${deps_prefix}/lib")
 set(hglrt_active_configurations ${CMAKE_CONFIGURATION_TYPES} ${CMAKE_BUILD_TYPE})
+get_property(hglrt_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT hglrt_multi_config AND "${CMAKE_BUILD_TYPE}" STREQUAL "")
+    list(APPEND hglrt_active_configurations NOCONFIG)
+endif()
 string(TOUPPER "${hglrt_active_configurations}" hglrt_active_configurations)
 foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
     string(REGEX REPLACE "::.*" "" package "${target}")
@@ -173,7 +179,8 @@ foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
     if(imported)
         list(APPEND configurations ${imported})
     endif()
-    foreach(configuration IN LISTS hglrt_active_configurations)
+    list(REMOVE_DUPLICATES configurations)
+    foreach(configuration IN LISTS configurations)
         get_target_property(mapped ${target} MAP_IMPORTED_CONFIG_${configuration})
         if(mapped)
             string(TOUPPER "${mapped}" mapped)
@@ -234,9 +241,10 @@ target_compile_features(hglrt PUBLIC cxx_std_23)
 # Only hgraph's runtime and wiring: `hgraph::core` would bring its standard
 # library, which generated code does not use (docs/hgraph-target.md).
 target_link_libraries(hglrt PUBLIC hgraph::runtime hgraph::wiring fmt::fmt)
-# The library files each built configuration resolves the linked targets
-# to, `$<TARGET_FILE:...>`, are checked as above before the runtime links
-# them: each a file in its prefix's own `lib`.
+# The library files the linked targets resolve to for the configuration
+# being built, `$<TARGET_FILE:...>`, are checked as above as part of every
+# link of a target that links them (PRE_LINK): a library's link changed
+# since the last build, even to an older file, is followed again.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake" [=[
 foreach(library IN LISTS LIBRARIES)
     file(REAL_PATH "${library}" resolved)
@@ -246,20 +254,17 @@ foreach(library IN LISTS LIBRARIES)
     endif()
 endforeach()
 ]=])
-set(hglrt_linked "${CMAKE_CURRENT_BINARY_DIR}/hglrt-linked-$<CONFIG>.checked")
-add_custom_command(
-    OUTPUT "${hglrt_linked}"
-    COMMAND "${CMAKE_COMMAND}"
-        "-DLIBRARIES=$<TARGET_FILE:hgraph::runtime>$<SEMICOLON>$<TARGET_FILE:hgraph::wiring>"
-        "-DDIRECTORY=${sdk_prefix}/lib"
-        -P "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake"
-    COMMAND "${CMAKE_COMMAND}" "-DLIBRARIES=$<TARGET_FILE:fmt::fmt>" "-DDIRECTORY=${deps_prefix}/lib"
-        -P "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake"
-    COMMAND "${CMAKE_COMMAND}" -E touch "${hglrt_linked}"
-    DEPENDS "$<TARGET_FILE:hgraph::runtime>" "$<TARGET_FILE:hgraph::wiring>" "$<TARGET_FILE:fmt::fmt>"
-    VERBATIM)
-add_custom_target(hglrt_linked DEPENDS "${hglrt_linked}")
-add_dependencies(hglrt hglrt_linked)
+function(hglrt_check_linked target)
+    add_custom_command(TARGET ${target} PRE_LINK
+        COMMAND "${CMAKE_COMMAND}"
+            "-DLIBRARIES=$<TARGET_FILE:hgraph::runtime>$<SEMICOLON>$<TARGET_FILE:hgraph::wiring>"
+            "-DDIRECTORY=${sdk_prefix}/lib"
+            -P "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake"
+        COMMAND "${CMAKE_COMMAND}" "-DLIBRARIES=$<TARGET_FILE:fmt::fmt>" "-DDIRECTORY=${deps_prefix}/lib"
+            -P "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake"
+        VERBATIM)
+endfunction()
+hglrt_check_linked(hglrt)
 # Installed, the library finds the SDK and its dependencies where it was
 # built against them. (The SDK's own libraries find theirs in the
 # dependency prefix: the provisioning script gives them that path.)
@@ -348,6 +353,7 @@ if(BUILD_TESTING)
     # as HGL does (tests/hgraph_window_read.cpp).
     add_executable(hgraph_window_read tests/hgraph_window_read.cpp)
     target_link_libraries(hgraph_window_read PRIVATE hgraph::runtime hgraph::wiring)
+    hglrt_check_linked(hgraph_window_read)
     target_compile_features(hgraph_window_read PRIVATE cxx_std_23)
     target_compile_options(hgraph_window_read PRIVATE ${HGLRT_WARNINGS})
     if(HGLRT_SANITIZE)

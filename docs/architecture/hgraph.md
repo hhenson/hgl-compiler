@@ -848,9 +848,11 @@ another SDK below the checked one is replaced by it. What is found is
 compared, resolved, with those exact directories under the canonical
 prefix, so a `lib` that is a symlink to another SDK's refuses. Every
 library the runtime's imported targets name, for any build configuration
-CMake could take, and each one a built configuration resolves to, must be
-a file in the prefix's own `lib`, where a versioned library's link may
-lead.
+CMake could take or map one to (NOCONFIG where no build type is given),
+must be a file in the prefix's own `lib`, where a versioned library's link
+may lead; and each one the configuration being built resolves to is
+checked again as part of every link of the runtime, so a library linked
+since to another, even an older one, is refused.
 `DIR/hgl-sdk.txt` says the tag, its commit,
 `arrow=off`, the compiler and the prefix, and `build-type=Debug` for a
 debug build; an SDK of the tag built
