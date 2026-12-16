@@ -112,10 +112,13 @@ endif()
 
 # hgraph's package finds fmt, spdlog and simdjson in the dependency
 # prefix, and would fetch a missing one: none may be missing. Each package
-# is found in the prefix checked above and no other: a package directory
-# cached by an earlier configure of another SDK, or given on the command
-# line, that is not in its prefix is dropped first, and one found outside
-# it refuses.
+# is the checked prefix's own, `PREFIX/lib/cmake/NAME`, as the provisioner
+# installs it, and no other: not one cached by an earlier configure of
+# another SDK, not one given on the command line, and not another SDK's
+# below the checked one. Each `NAME_DIR` is set to that directory before
+# `find_package`, and what it found is checked after it, as are the
+# libraries the linked targets import, each of which must be in its
+# prefix's own `lib`.
 file(REAL_PATH "${HGL_HGRAPH_SDK}" sdk_prefix)
 file(REAL_PATH "${HGL_HGRAPH_DEPS}" deps_prefix)
 # Each package's prefix, kept whole beside its name: a prefix may hold `=`.
@@ -125,31 +128,56 @@ foreach(package fmt spdlog simdjson)
     set(hglrt_prefix_${package} "${deps_prefix}")
 endforeach()
 foreach(package IN LISTS hglrt_packages)
-    set(package_prefix "${hglrt_prefix_${package}}")
-    if(DEFINED CACHE{${package}_DIR})
-        set(cached "$CACHE{${package}_DIR}")
-        if(EXISTS "${cached}")
-            file(REAL_PATH "${cached}" cached)
-        endif()
-        cmake_path(IS_PREFIX package_prefix "${cached}" NORMALIZE inside)
-        if(NOT inside)
-            message(STATUS "${package}_DIR ${cached} is not in ${package_prefix}: it is looked for again")
-            unset(${package}_DIR CACHE)
-        endif()
+    set(package_dir "${hglrt_prefix_${package}}/lib/cmake/${package}")
+    if(NOT IS_DIRECTORY "${package_dir}")
+        message(FATAL_ERROR "${hglrt_prefix_${package}} holds no ${package} package in lib/cmake/${package}")
     endif()
+    if(DEFINED CACHE{${package}_DIR} AND NOT "$CACHE{${package}_DIR}" STREQUAL "${package_dir}")
+        message(STATUS "${package}_DIR $CACHE{${package}_DIR} is not ${package_dir}: that is taken")
+    endif()
+    # FORCE: a cached or given value is replaced, not kept.
+    set(${package}_DIR "${package_dir}" CACHE PATH "The ${package} package of the checked prefix" FORCE)
 endforeach()
 list(PREPEND CMAKE_PREFIX_PATH "${HGL_HGRAPH_SDK}" "${HGL_HGRAPH_DEPS}")
 set(HGRAPH_FETCH_MISSING_DEPENDENCIES OFF CACHE BOOL "hgraph's dependencies come from HGL_HGRAPH_DEPS")
 find_package(hgraph CONFIG REQUIRED PATHS "${HGL_HGRAPH_SDK}" NO_DEFAULT_PATH)
 foreach(package IN LISTS hglrt_packages)
-    set(package_prefix "${hglrt_prefix_${package}}")
     if(${package}_DIR)
         file(REAL_PATH "${${package}_DIR}" found)
-        cmake_path(IS_PREFIX package_prefix "${found}" NORMALIZE inside)
-        if(NOT inside)
-            message(FATAL_ERROR "${package} was found in ${found}, not in ${package_prefix}")
+        file(REAL_PATH "${hglrt_prefix_${package}}/lib/cmake/${package}" wanted)
+        if(NOT found STREQUAL wanted)
+            message(FATAL_ERROR "${package} was found in ${found}, not in ${wanted}")
         endif()
     endif()
+endforeach()
+# The libraries the runtime links, each imported for one or more build
+# configurations: every one is a file in its prefix's own `lib`.
+set(hglrt_library_dir_hgraph "${sdk_prefix}/lib")
+set(hglrt_library_dir_fmt "${deps_prefix}/lib")
+foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
+    string(REGEX REPLACE "::.*" "" package "${target}")
+    file(REAL_PATH "${hglrt_library_dir_${package}}" library_dir)
+    get_target_property(configurations ${target} IMPORTED_CONFIGURATIONS)
+    set(locations)
+    foreach(suffix "" ${configurations})
+        if(NOT suffix STREQUAL "")
+            set(suffix "_${suffix}")
+        endif()
+        get_target_property(location ${target} IMPORTED_LOCATION${suffix})
+        if(location)
+            list(APPEND locations "${location}")
+        endif()
+    endforeach()
+    if(NOT locations)
+        message(FATAL_ERROR "${target} imports no library from ${library_dir}")
+    endif()
+    foreach(location IN LISTS locations)
+        file(REAL_PATH "${location}" library)
+        cmake_path(GET library PARENT_PATH directory)
+        if(NOT directory STREQUAL library_dir)
+            message(FATAL_ERROR "${target} imports ${library}, not a library in ${library_dir}")
+        endif()
+    endforeach()
 endforeach()
 
 include(GNUInstallDirs)

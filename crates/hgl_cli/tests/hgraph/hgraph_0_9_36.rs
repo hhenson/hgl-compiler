@@ -235,8 +235,12 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
 /// a NUL or CR byte. The package is the checked SDK's:
 /// a build directory configured for another SDK, reconfigured for this one,
 /// and a fresh one given another package directory, find it there, as one
-/// does an SDK and dependencies whose paths hold `=`. Ninja is the
-/// dependency prefix's, or else the one CMake finds (hgl-compiler#1775).
+/// does an SDK and dependencies whose paths hold `=`, and the libraries it
+/// links are the checked SDK's own, even where another SDK is below it.
+/// Each SDK it configures from is a private copy, and the caller's SDK,
+/// named through a symlink, is left as it was. Ninja is the dependency
+/// prefix's, or else the one CMake finds (hgl-compiler#1775).
+#[cfg(unix)]
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
@@ -279,22 +283,43 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     let commit = crate::common::HGRAPH_COMMIT;
     let other = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
     let pinned = format!("tag={tag}\ncommit={commit}\narrow=off\n");
+
+    // The caller's SDK is only read. It is named here through a symlink, as
+    // a caller may name it, and must be byte for byte as it was at the end.
+    let caller = root.join("caller-sdk");
+    std::os::unix::fs::symlink(std::fs::canonicalize(&sdk).unwrap(), &caller).unwrap();
+    let before = tree_contents(&caller);
+    // A private SDK in `to`, a new directory: a copy of each of the caller's
+    // SDK's entries but its stamp, and a stamp of `stamp` of its own, a new
+    // regular file, which the test may write again.
+    let private_sdk = |to: &std::path::Path, stamp: &str| {
+        let from = std::fs::canonicalize(&caller).unwrap();
+        std::fs::create_dir(to).unwrap();
+        for entry in std::fs::read_dir(&from).unwrap() {
+            let entry = entry.unwrap().path();
+            if entry.file_name() == Some(std::ffi::OsStr::new("hgl-sdk.txt")) {
+                continue;
+            }
+            copy(&entry, to);
+        }
+        std::fs::write(to.join("hgl-sdk.txt"), stamp).unwrap();
+        assert!(
+            std::fs::symlink_metadata(to.join("hgl-sdk.txt"))
+                .unwrap()
+                .is_file()
+        );
+        std::fs::canonicalize(to).unwrap()
+    };
+
     // Of the shared cases (`scripts/tests/sdk-stamps.txt`), the project
     // refuses those that break the tag, the commit, Arrow or the bytes
     // before it looks for a package, and takes the others, whatever their
-    // build type, which it does not read: those are put in a copy of the
-    // SDK, which it configures from.
+    // build type, which it does not read: those are put in a private SDK,
+    // which it configures from.
     let cases =
         std::fs::read_to_string(crate::common::workspace().join("scripts/tests/sdk-stamps.txt"))
             .unwrap();
-    let stamped = root.join("stamped-sdk");
-    let status = std::process::Command::new("cp")
-        .arg("-a")
-        .arg(&sdk)
-        .arg(&stamped)
-        .status()
-        .expect("cp runs");
-    assert!(status.success());
+    let stamped = private_sdk(&root.join("stamped-sdk"), &pinned);
     let mut counted = 0;
     for line in cases
         .lines()
@@ -335,21 +360,7 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     }
     assert!(counted > 30, "{counted} cases");
 
-    // Another SDK, stamped as this one but holding a package of its own
-    // that links nothing, as a build directory may have been configured for.
-    let stale = root.join("stale-sdk");
-    let package = stale.join("lib/cmake/hgraph");
-    std::fs::create_dir_all(&package).unwrap();
-    std::fs::write(stale.join("hgl-sdk.txt"), &pinned).unwrap();
-    std::fs::write(
-        package.join("hgraphConfig.cmake"),
-        "foreach(target hgraph::runtime hgraph::wiring fmt::fmt)\n\
-         \x20   if(NOT TARGET ${target})\n\
-         \x20       add_library(${target} INTERFACE IMPORTED)\n\
-         \x20   endif()\n\
-         endforeach()\n",
-    )
-    .unwrap();
+    // The package a build directory's cache names, as its real path.
     let found_package = |name: &str, package: &str| {
         let cache =
             std::fs::read_to_string(root.join(format!("build-{name}/CMakeCache.txt"))).unwrap();
@@ -361,66 +372,150 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
             .to_string();
         std::fs::canonicalize(&line).unwrap_or_else(|_| std::path::PathBuf::from(line))
     };
-    let found = |name: &str| found_package(name, "hgraph");
-    let real_sdk = std::fs::canonicalize(&sdk).unwrap();
-    let output = configure("reconfigured", &stale, &deps, &[]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(found("reconfigured").starts_with(std::fs::canonicalize(&stale).unwrap()));
-    let output = configure("reconfigured", &sdk, &deps, &[]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(
-        found("reconfigured").starts_with(&real_sdk),
-        "{}",
-        found("reconfigured").display()
-    );
-    let output = configure(
-        "fresh-stale-package",
-        &sdk,
-        &deps,
-        &[format!("-Dhgraph_DIR={}", package.display())],
-    );
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(
-        found("fresh-stale-package").starts_with(&real_sdk),
-        "{}",
-        found("fresh-stale-package").display()
-    );
+    // The directories of the hgraph libraries a build directory links.
+    let linked = |name: &str| {
+        let ninja =
+            std::fs::read_to_string(root.join(format!("build-{name}/build.ninja"))).unwrap();
+        let mut directories = std::collections::BTreeSet::new();
+        for word in ninja.split(|c: char| c.is_whitespace() || c == '"') {
+            let path = std::path::Path::new(word);
+            let library = path
+                .file_name()
+                .and_then(|file| file.to_str())
+                .unwrap_or("");
+            if path.is_absolute() && library.starts_with("libhgraph_") {
+                directories.insert(path.parent().unwrap().to_path_buf());
+            }
+        }
+        directories
+    };
 
-    let output = configure("pinned", &sdk, &deps, &[]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    // The checked SDK, and two others stamped as it is, as a build
+    // directory may have been configured for or a package directory named:
+    // one beside it and one below it. Each is found where it is named, and,
+    // configured again for the checked SDK or given to a fresh configure of
+    // it, gives way to the checked SDK's own package and libraries.
+    let checked = private_sdk(&root.join("checked"), &pinned);
+    let own_package = checked.join("lib/cmake/hgraph");
+    let own_libraries = std::collections::BTreeSet::from([checked.join("lib")]);
+    for (name, stale) in [
+        ("beside", private_sdk(&root.join("stale-sdk"), &pinned)),
+        ("nested", private_sdk(&checked.join("old"), &pinned)),
+    ] {
+        let reconfigured = format!("{name}-reconfigured");
+        let output = configure(&reconfigured, &stale, &deps, &[]);
+        assert!(output.status.success(), "{name}: {}", text(&output.stderr));
+        assert_eq!(
+            found_package(&reconfigured, "hgraph"),
+            stale.join("lib/cmake/hgraph")
+        );
+        assert_eq!(
+            linked(&reconfigured),
+            std::collections::BTreeSet::from([stale.join("lib")])
+        );
+        let output = configure(&reconfigured, &checked, &deps, &[]);
+        assert!(output.status.success(), "{name}: {}", text(&output.stderr));
+        assert_eq!(
+            found_package(&reconfigured, "hgraph"),
+            own_package,
+            "{name}"
+        );
+        assert_eq!(linked(&reconfigured), own_libraries, "{name}");
+
+        let given = format!("{name}-given");
+        let output = configure(
+            &given,
+            &checked,
+            &deps,
+            &[format!(
+                "-Dhgraph_DIR={}",
+                stale.join("lib/cmake/hgraph").display()
+            )],
+        );
+        assert!(output.status.success(), "{name}: {}", text(&output.stderr));
+        assert_eq!(found_package(&given, "hgraph"), own_package, "{name}");
+        assert_eq!(linked(&given), own_libraries, "{name}");
+    }
 
     // An SDK and dependencies under paths holding `=` are found there, whole,
     // configured fresh and again.
-    let copy = |from: &std::path::Path, to: &std::path::Path| {
-        let status = std::process::Command::new("cp")
-            .arg("-a")
-            .arg(from)
-            .arg(to)
-            .status()
-            .expect("cp runs");
-        assert!(status.success(), "{} to {}", from.display(), to.display());
-    };
-    let equals_sdk = root.join("sdk=0.9.36");
-    copy(&sdk, &equals_sdk);
+    let equals_sdk = private_sdk(&root.join("sdk=0.9.36"), &pinned);
     let equals_deps = root.join("deps=v1");
     std::fs::create_dir_all(&equals_deps).unwrap();
     for part in ["include", "lib"] {
-        copy(&deps.join(part), &equals_deps.join(part));
+        copy(
+            &std::fs::canonicalize(deps.join(part)).unwrap(),
+            &equals_deps,
+        );
     }
-    let (equals_sdk, equals_deps) = (
-        std::fs::canonicalize(&equals_sdk).unwrap(),
-        std::fs::canonicalize(&equals_deps).unwrap(),
-    );
+    let equals_deps = std::fs::canonicalize(&equals_deps).unwrap();
     for round in ["fresh", "again"] {
         let output = configure("equals", &equals_sdk, &equals_deps, &[]);
         assert!(output.status.success(), "{round}: {}", text(&output.stderr));
-        let hgraph = found_package("equals", "hgraph");
-        assert!(
-            hgraph.starts_with(&equals_sdk),
-            "{round}: {}",
-            hgraph.display()
+        assert_eq!(
+            found_package("equals", "hgraph"),
+            equals_sdk.join("lib/cmake/hgraph"),
+            "{round}"
         );
-        let fmt = found_package("equals", "fmt");
-        assert!(fmt.starts_with(&equals_deps), "{round}: {}", fmt.display());
+        assert_eq!(
+            found_package("equals", "fmt"),
+            equals_deps.join("lib/cmake/fmt"),
+            "{round}"
+        );
+        assert_eq!(
+            linked("equals"),
+            std::collections::BTreeSet::from([equals_sdk.join("lib")]),
+            "{round}"
+        );
     }
+
+    assert!(tree_contents(&caller) == before, "the caller's SDK changed");
+}
+
+/// `cp -a FROM INTO/`: `from`, which is not followed where it is a
+/// symlink, copied into the directory `into`.
+#[cfg(unix)]
+fn copy(from: &std::path::Path, into: &std::path::Path) {
+    let status = std::process::Command::new("cp")
+        .arg("-a")
+        .arg(from)
+        .arg(format!("{}/", into.display()))
+        .status()
+        .expect("cp runs");
+    assert!(
+        status.success(),
+        "{} into {}",
+        from.display(),
+        into.display()
+    );
+}
+
+/// Every entry below `directory`, which is followed where it is a symlink,
+/// with its contents: a file's bytes, a symlink's target, or nothing for a
+/// directory.
+#[cfg(unix)]
+fn tree_contents(directory: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let root = std::fs::canonicalize(directory).unwrap();
+    let mut entries = Vec::new();
+    let mut pending = vec![root.clone()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+            let contents = if kind.is_symlink() {
+                std::fs::read_link(&path)
+                    .unwrap()
+                    .into_os_string()
+                    .into_encoded_bytes()
+            } else if kind.is_dir() {
+                pending.push(path.clone());
+                Vec::new()
+            } else {
+                std::fs::read(&path).unwrap()
+            };
+            entries.push((path.strip_prefix(&root).unwrap().to_path_buf(), contents));
+        }
+    }
+    entries.sort();
+    entries
 }
