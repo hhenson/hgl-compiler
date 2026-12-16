@@ -280,7 +280,10 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
          \x20   CONTENT \"$<TARGET_FILE:hglrt>\")\n",
     )
     .unwrap();
-    // A `-G` in `extra` takes the place of Ninja.
+    // A `-G` in `extra` takes the place of Ninja. The build type and the
+    // configurations are those `extra` gives, none where it gives none:
+    // CMake's own variables of those names in the environment, which it
+    // would otherwise take, are not passed on.
     let configure =
         |name: &str, sdk: &std::path::Path, deps: &std::path::Path, extra: &[String]| {
             std::process::Command::new(&cmake)
@@ -304,6 +307,8 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
                 .arg(format!("-DHGL_HGRAPH_DEPS={}", deps.display()))
                 .arg(format!("-DCMAKE_PROJECT_INCLUDE={}", probe.display()))
                 .args(extra)
+                .env_remove("CMAKE_BUILD_TYPE")
+                .env_remove("CMAKE_CONFIGURATION_TYPES")
                 .output()
                 .expect("CMake runs")
         };
@@ -312,23 +317,57 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     let other = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
     let pinned = format!("tag={tag}\ncommit={commit}\narrow=off\n");
 
-    // The caller's SDK is only read. It is named here through a symlink, as
-    // a caller may name it, and must be byte for byte as it was at the end.
+    // The caller's SDK is only read. It is named here, as a caller may name
+    // it, through a symlink to a tree of symlinks: each of its entries an
+    // absolute symlink to the SDK's own, its stamp and hgraph's package
+    // files included, but the directories down to that package, `lib`,
+    // `lib/cmake` and `lib/cmake/hgraph`, which are directories of such
+    // symlinks. The links, and the files they lead to, must be byte for
+    // byte as they were at the end.
+    let referent = std::fs::canonicalize(&sdk).unwrap();
+    let linked_tree = root.join("caller-links");
+    let mut levels = vec![(referent.clone(), linked_tree.clone())];
+    for part in ["lib", "cmake", "hgraph", ""] {
+        let (from, to) = levels.pop().unwrap();
+        std::fs::create_dir(&to).unwrap();
+        for entry in std::fs::read_dir(&from).unwrap() {
+            let entry = entry.unwrap().path();
+            let name = entry.file_name().unwrap();
+            if name == part {
+                levels.push((entry.clone(), to.join(name)));
+            } else {
+                std::os::unix::fs::symlink(&entry, to.join(name)).unwrap();
+            }
+        }
+        if part.is_empty() {
+            break;
+        }
+    }
+    for linked in [
+        "hgl-sdk.txt",
+        "lib/cmake/hgraph/hgraphTargets.cmake",
+        "lib/cmake/hgraph/hgraphTargets-release.cmake",
+    ] {
+        let link = std::fs::read_link(linked_tree.join(linked)).unwrap();
+        assert!(link.is_absolute(), "{linked}");
+    }
     let caller = root.join("caller-sdk");
-    std::os::unix::fs::symlink(std::fs::canonicalize(&sdk).unwrap(), &caller).unwrap();
-    let before = tree_contents(&caller);
-    // A private SDK in `to`, a new directory: a copy of each of the caller's
-    // SDK's entries but its stamp, and a stamp of `stamp` of its own, a new
-    // regular file, which the test may write again.
+    std::os::unix::fs::symlink(&linked_tree, &caller).unwrap();
+    let before = (tree_contents(&caller), tree_contents(&referent));
+    // A private SDK in `to`, a new directory: a private copy (`private_copy`)
+    // of each of the caller's SDK's entries but its stamp, in which the test
+    // may write anything without writing the caller's, and a stamp of
+    // `stamp` of its own, a new regular file.
     let private_sdk = |to: &std::path::Path, stamp: &str| {
         let from = std::fs::canonicalize(&caller).unwrap();
         std::fs::create_dir(to).unwrap();
         for entry in std::fs::read_dir(&from).unwrap() {
             let entry = entry.unwrap().path();
-            if entry.file_name() == Some(std::ffi::OsStr::new("hgl-sdk.txt")) {
+            let name = entry.file_name().unwrap();
+            if name == "hgl-sdk.txt" {
                 continue;
             }
-            copy(&entry, to);
+            private_copy(&entry, &to.join(name), &from);
         }
         std::fs::write(to.join("hgl-sdk.txt"), stamp).unwrap();
         assert!(
@@ -388,6 +427,16 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     }
     assert!(counted > 30, "{counted} cases");
 
+    // A build directory's cached build type.
+    let cached_build_type = |name: &str| {
+        let cache =
+            std::fs::read_to_string(root.join(format!("build-{name}/CMakeCache.txt"))).unwrap();
+        cache
+            .lines()
+            .find_map(|line| line.strip_prefix("CMAKE_BUILD_TYPE:STRING="))
+            .expect("a cached build type")
+            .to_string()
+    };
     // The package a build directory's cache names, as its real path.
     let found_package = |name: &str, package: &str| {
         let cache =
@@ -520,7 +569,7 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     // configuration is configured, as it would be linked.
     let listed_elsewhere = private_sdk(&root.join("debug-elsewhere"), &pinned);
     private_sdk(&listed_elsewhere.join("old"), &pinned);
-    let targets = listed_elsewhere.join("lib/cmake/hgraph/hgraphTargets.cmake");
+    let targets = private_file(&listed_elsewhere, "lib/cmake/hgraph/hgraphTargets.cmake");
     let mut config = std::fs::read_to_string(&targets).unwrap();
     config.push_str(&format!(
         "set_target_properties(hgraph::runtime PROPERTIES IMPORTED_LOCATION_DEBUG \"{}\")\n",
@@ -539,7 +588,7 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     // not list, when no build type is given: CMake takes NOCONFIG then.
     let mapped_elsewhere = private_sdk(&root.join("noconfig-elsewhere"), &pinned);
     private_sdk(&mapped_elsewhere.join("old"), &pinned);
-    let targets = mapped_elsewhere.join("lib/cmake/hgraph/hgraphTargets.cmake");
+    let targets = private_file(&mapped_elsewhere, "lib/cmake/hgraph/hgraphTargets.cmake");
     let mut config = std::fs::read_to_string(&targets).unwrap();
     config.push_str(&format!(
         "set_target_properties(hgraph::runtime PROPERTIES MAP_IMPORTED_CONFIG_NOCONFIG SIDE\n\
@@ -559,7 +608,7 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     // to a versioned file beside it.
     let version_links = |sdk: &std::path::Path| {
         for library in ["libhgraph_runtime", "libhgraph_wiring"] {
-            let file = sdk.join(format!("lib/{library}{suffix}"));
+            let file = private_file(sdk, &format!("lib/{library}{suffix}"));
             let real = format!("{library}.0.9.36{suffix}");
             std::fs::rename(&file, sdk.join("lib").join(&real)).unwrap();
             std::os::unix::fs::symlink(&real, &file).unwrap();
@@ -587,6 +636,9 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     ] {
         let output = configure(name, &versioned, &deps, &extra);
         assert!(output.status.success(), "{name}: {}", text(&output.stderr));
+        if extra.is_empty() {
+            assert_eq!(cached_build_type(name), "", "{name}");
+        }
         assert_eq!(
             linked(name),
             std::collections::BTreeSet::from([versioned.join("lib")]),
@@ -604,7 +656,7 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     let false_like = private_sdk(&root.join("false-like"), &pinned);
     private_sdk(&false_like.join("old"), &pinned);
     version_links(&false_like);
-    let targets = false_like.join("lib/cmake/hgraph/hgraphTargets.cmake");
+    let targets = private_file(&false_like, "lib/cmake/hgraph/hgraphTargets.cmake");
     let original = std::fs::read_to_string(&targets).unwrap();
     let mapped_to = |configuration: &str, libraries: &[(&str, std::path::PathBuf)]| {
         let mut config = original.clone();
@@ -643,6 +695,7 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         );
         let output = configure(&name, &false_like, &deps, &[]);
         assert!(output.status.success(), "{name}: {}", text(&output.stderr));
+        assert_eq!(cached_build_type(&name), "", "{name}");
         assert_eq!(
             std::fs::read_to_string(root.join(format!("build-{name}/hgraph-linked-.txt"))).unwrap(),
             format!(
@@ -680,7 +733,10 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     std::os::unix::fs::symlink(format!("../old/lib/libhgraph_runtime{suffix}"), &library).unwrap();
     let older = std::process::Command::new("touch")
         .args(["-t", "200001010000"])
-        .arg(relinked.join(format!("old/lib/libhgraph_runtime{suffix}")))
+        .arg(private_file(
+            &relinked,
+            &format!("old/lib/libhgraph_runtime{suffix}"),
+        ))
         .status()
         .unwrap();
     assert!(older.success());
@@ -728,7 +784,60 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         );
     }
 
-    assert!(tree_contents(&caller) == before, "the caller's SDK changed");
+    assert!(
+        (tree_contents(&caller), tree_contents(&referent)) == before,
+        "the caller's SDK changed"
+    );
+}
+
+/// `from` copied to `to`, a new path, as a tree of the test's own, which
+/// leads nowhere outside itself: each directory a new directory, and each
+/// file a new regular file, of the same bytes, that its owner may write.
+/// A symlink is kept only where it is relative and leads to a path in
+/// `within`, the tree being copied, whose copy it then leads to; any other
+/// is replaced by a copy of what it leads to (hgl-compiler#1775).
+#[cfg(unix)]
+fn private_copy(from: &std::path::Path, to: &std::path::Path, within: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let kind = std::fs::symlink_metadata(from).unwrap().file_type();
+    if kind.is_symlink() {
+        let target = std::fs::read_link(from).unwrap();
+        let resolved = std::fs::canonicalize(from).unwrap();
+        if target.is_relative() && resolved.starts_with(within) {
+            std::os::unix::fs::symlink(&target, to).unwrap();
+        } else {
+            private_copy(&resolved, to, within);
+        }
+    } else if kind.is_dir() {
+        std::fs::create_dir(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap().path();
+            private_copy(&entry, &to.join(entry.file_name().unwrap()), within);
+        }
+        let mut permissions = std::fs::metadata(to).unwrap().permissions();
+        permissions.set_mode(permissions.mode() | 0o700);
+        std::fs::set_permissions(to, permissions).unwrap();
+    } else {
+        std::fs::copy(from, to).unwrap();
+        let mut permissions = std::fs::metadata(to).unwrap().permissions();
+        permissions.set_mode(permissions.mode() | 0o200);
+        std::fs::set_permissions(to, permissions).unwrap();
+    }
+}
+
+/// `path` in `root`, checked to be a regular file in directories of
+/// `root`'s own: no part of it below `root` a symlink, so that writing it
+/// writes nothing else.
+#[cfg(unix)]
+fn private_file(root: &std::path::Path, path: &str) -> std::path::PathBuf {
+    let mut at = root.to_path_buf();
+    for part in std::path::Path::new(path).components() {
+        at.push(part);
+        let kind = std::fs::symlink_metadata(&at).unwrap().file_type();
+        assert!(!kind.is_symlink(), "{} is a symlink", at.display());
+    }
+    assert!(std::fs::symlink_metadata(&at).unwrap().is_file());
+    at
 }
 
 /// `cp -a FROM INTO/`: `from`, which is not followed where it is a
