@@ -66,56 +66,62 @@ pub(super) fn version_matches(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// What reading an SDK's `hgl-sdk.txt` gave for its `tag` line.
+/// Why an SDK's `hgl-sdk.txt` gave no [`Stamp`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum StampTag {
-    /// The `tag=<value>` line, with a non-empty value.
-    Tag(String),
+pub(super) enum StampError {
     /// `hgl-sdk.txt` was not found in the SDK directory.
     MissingFile,
-    /// `hgl-sdk.txt` exists, but holds no non-empty `tag=` line.
-    MissingTag,
     /// `hgl-sdk.txt` could not be read.
     Unreadable(String),
+    /// `hgl-sdk.txt` holds a NUL or CR byte: a stamp is lines ended by LF,
+    /// and one with either byte is refused whole, as every reader of it
+    /// refuses one (`scripts/tests/sdk-stamps.txt`).
+    NotText,
 }
 
 /// The lines of an SDK's `hgl-sdk.txt` (the provisioning script's stamp,
-/// `scripts/provision-hgraph-sdk.sh`) that a debug build reads.
+/// `scripts/provision-hgraph-sdk.sh`) that `hgl` reads, each the value of
+/// the field's one line, as it is: `None` where the stamp has no line of
+/// the field, more than one (a blank one counted), or an empty one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Stamp {
     /// The hgraph tag it was built from.
     pub(super) tag: Option<String>,
+    /// The hgraph commit it was built from.
+    pub(super) commit: Option<String>,
     /// CMake's build type, which a Release build's stamp leaves out.
     pub(super) build_type: Option<String>,
 }
 
-/// Returns the non-empty trimmed value of `key=<value>` in `text`.
+/// The value of the one `key=<value>` line of `text`, untrimmed; `None`
+/// where `text` has no such line, more than one, or an empty one.
 fn parse_value(text: &str, key: &str) -> Option<String> {
-    text.lines()
-        .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
+    let mut values = text
+        .lines()
+        .filter_map(|line| line.strip_prefix(key)?.strip_prefix('='));
+    let value = values.next()?;
+    (values.next().is_none() && !value.is_empty()).then(|| value.to_string())
 }
 
-/// Reads the `tag=` line from `sdk`'s `hgl-sdk.txt`.
-pub(super) fn read_tag(sdk: &Path) -> StampTag {
-    match fs::read_to_string(sdk.join("hgl-sdk.txt")) {
-        Ok(text) => parse_value(&text, "tag")
-            .map(StampTag::Tag)
-            .unwrap_or(StampTag::MissingTag),
-        Err(error) if error.kind() == ErrorKind::NotFound => StampTag::MissingFile,
-        Err(error) => StampTag::Unreadable(error.to_string()),
+/// The stamp `text`, an SDK's `hgl-sdk.txt`, gives.
+pub(super) fn parse_stamp(text: &str) -> Result<Stamp, StampError> {
+    if text.contains(['\0', '\r']) {
+        return Err(StampError::NotText);
     }
+    Ok(Stamp {
+        tag: parse_value(text, "tag"),
+        commit: parse_value(text, "commit"),
+        build_type: parse_value(text, "build-type"),
+    })
 }
 
-/// The stamp of the SDK in `sdk`, where it has one.
-pub(super) fn stamp(sdk: &Path) -> Option<Stamp> {
-    let text = fs::read_to_string(sdk.join("hgl-sdk.txt")).ok()?;
-    Some(Stamp {
-        tag: parse_value(&text, "tag"),
-        build_type: parse_value(&text, "build-type"),
-    })
+/// The stamp of the SDK in `sdk`.
+pub(super) fn stamp(sdk: &Path) -> Result<Stamp, StampError> {
+    match fs::read_to_string(sdk.join("hgl-sdk.txt")) {
+        Ok(text) => parse_stamp(&text),
+        Err(error) if error.kind() == ErrorKind::NotFound => Err(StampError::MissingFile),
+        Err(error) => Err(StampError::Unreadable(error.to_string())),
+    }
 }
 
 /// Whether a debug build can take `directory` as hgraph's libraries built
@@ -130,16 +136,26 @@ pub(super) fn usable(directory: &Path) -> Result<Vec<String>, String> {
     {
         return Err(format!("holds no `{part}`"));
     }
-    let Some(stamp) = stamp(&directory.join("hgraph-sdk")) else {
-        return Err(
-            "holds no `hgraph-sdk/hgl-sdk.txt`, which says how the SDK was built".to_string(),
-        );
+    let stamp = match stamp(&directory.join("hgraph-sdk")) {
+        Ok(stamp) => stamp,
+        Err(StampError::NotText) => {
+            return Err(
+                "has a NUL or CR byte in its `hgraph-sdk/hgl-sdk.txt`, which is lines ended by LF"
+                    .to_string(),
+            );
+        }
+        Err(_) => {
+            return Err(
+                "holds no `hgraph-sdk/hgl-sdk.txt`, which says how the SDK was built".to_string(),
+            );
+        }
     };
     match stamp.build_type.as_deref() {
         Some("Debug") => {}
         Some(other) => {
             return Err(format!(
-                "is not built for debugging: its `hgraph-sdk/hgl-sdk.txt` says `build-type={other}`"
+                "is not built for debugging: its `hgraph-sdk/hgl-sdk.txt` says `build-type={}`",
+                other.escape_debug()
             ));
         }
         None => {

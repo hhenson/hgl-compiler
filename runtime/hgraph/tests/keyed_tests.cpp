@@ -923,7 +923,7 @@ TEST_CASE("KeyedEvaluation commit matches staged_delta() after invalidate(out) w
           });
 }
 
-// ---- Direct replay vs KeyedEvaluation on hgraph 0.9.33 (TIME-7, END-3) -----
+// ---- Direct replay vs KeyedEvaluation on hgraph 0.9.36 (TIME-7, END-3) -----
 
 using IntBook = hglrt::dict<i64, i64>;
 using IntBookDelta = hglrt::dict_delta<i64, i64>;
@@ -1147,11 +1147,13 @@ TEST_CASE("Direct scalar dictionary replay matches KeyedEvaluation on restored k
                      });
 }
 
-TEST_CASE("KeyedEvaluation stays silent on scalar dictionary cancellation where direct replay ticks an empty "
-          "delta (TIME-7)") {
-    // Remaining SDK difference on hgraph 0.9.33: direct replay still marks the
-    // dictionary modified and wakes direct subscribers with an empty delta when
-    // same-cycle writes cancel, so KeyedEvaluation net staging stays required.
+TEST_CASE("direct replay and KeyedEvaluation both stay silent on scalar dictionary cancellation (TIME-7)") {
+    // hgraph 0.9.33 to 0.9.35 marked the dictionary modified and woke direct
+    // subscribers with an empty delta when same-cycle writes cancelled.
+    // hgraph 0.9.36 leaves it quiet (hgraph#2005), so direct replay is checked against the
+    // SDK here. KeyedEvaluation still stages a dictionary's writes for the
+    // reads within an evaluation (END-3, END-4), and a set's for the empty
+    // tick below.
     {
         const auto direct = run_scalar_replay<DirectScalarReplayWriter>(ScalarReplayCase::CancelValid,
                                                                         Dense<i64>{1, 2});
@@ -1162,11 +1164,7 @@ TEST_CASE("KeyedEvaluation stays silent on scalar dictionary cancellation where 
         };
         CHECK(staged.direct == silent);
         CHECK(staged.relay == silent);
-        CHECK(direct.direct ==
-              std::vector<Seen<IntBook, IntBookDelta>>{
-                  {start, true, true, IntBook{{5, 1}}, IntBookDelta{{{5, 1}}, {}}},
-                  {start + 1us, true, true, IntBook{{5, 1}}, IntBookDelta{}},
-              });
+        CHECK(direct.direct == silent);
         CHECK(direct.relay == silent);
     }
     {
@@ -1179,11 +1177,7 @@ TEST_CASE("KeyedEvaluation stays silent on scalar dictionary cancellation where 
         };
         CHECK(staged.direct == valid_empty_once);
         CHECK(staged.relay == valid_empty_once);
-        CHECK(direct.direct ==
-              std::vector<Seen<IntBook, IntBookDelta>>{
-                  {start, true, true, IntBook{}, IntBookDelta{}},
-                  {start + 1us, true, true, IntBook{}, IntBookDelta{}},
-              });
+        CHECK(direct.direct == valid_empty_once);
         CHECK(direct.relay == valid_empty_once);
     }
     {
@@ -1196,11 +1190,7 @@ TEST_CASE("KeyedEvaluation stays silent on scalar dictionary cancellation where 
         };
         CHECK(staged.direct == valid_empty_once);
         CHECK(staged.relay == valid_empty_once);
-        CHECK(direct.direct ==
-              std::vector<Seen<IntBook, IntBookDelta>>{
-                  {start, true, true, IntBook{}, IntBookDelta{}},
-                  {start + 1us, true, true, IntBook{}, IntBookDelta{}},
-              });
+        CHECK(direct.direct == valid_empty_once);
         CHECK(direct.relay == valid_empty_once);
     }
 }
@@ -1375,9 +1365,10 @@ TEST_CASE("KeyedEvaluation keeps a set whose evaluation leaves it unchanged sile
 
 TEST_CASE("KeyedEvaluation stays silent on set cancellation where direct replay ticks an empty "
           "delta (TIME-7)") {
-    // Remaining SDK difference on hgraph 0.9.34: direct replay still marks
-    // the set modified and wakes direct subscribers with an empty delta when
-    // same-cycle writes cancel, so KeyedEvaluation net staging stays required.
+    // Remaining SDK difference on hgraph 0.9.36 (hgraph#2188): direct replay
+    // still marks the set modified and wakes direct subscribers with an empty
+    // delta when same-cycle writes cancel, so KeyedEvaluation net staging
+    // stays required. hgraph#2005 fixed the dictionary's (above).
     const auto expect_silent_staged = [](SetReplayCase scenario, const Dense<i64>& steps,
                                          const std::vector<Seen<Members, MembersDelta>>& silent,
                                          const std::vector<Seen<Members, MembersDelta>>& direct_ticks) {

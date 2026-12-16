@@ -141,8 +141,18 @@ transpiler: partial
   The first read of retained data after each write copies the samples in time
   and space proportional to their count. A later read reuses that copy until
   another write or withdrawal.
-- A multiply written set or dictionary result stages whole and delta assignments,
-  `invalidate(out)`, and a final return. Cancellation leaves an already valid result silent, including
+- A multiply written dictionary of scalars, `dict<K, S>` at the top, writes each
+  assignment, `invalidate(out)` and the final return to its output directly: hgraph
+  0.9.36 leaves it silent where the evaluation's writes cancel and lets the evaluation
+  read its own writes (hgraph#2005, hgl-compiler#1775).
+- Written directly too: a dictionary of other values (nullable, list or tuple values among
+  them), a `ref` result, a result no evaluation writes twice, and one a handler reads other
+  than through `valid`, `all_valid`, `modified`, `last_modified`, `delta_value` and
+  `invalidate`, such as the whole output.
+- Otherwise a multiply written set, or a dictionary of sets, atomic structs or dictionaries
+  (each in turn of scalars, sets, atomic structs or dictionaries), stages whole and delta
+  assignments, `invalidate(out)`, and a final return; a set's cancelled writes still tick
+  when written directly (hgraph#2188). Cancellation leaves an already valid result silent, including
   when the change cancels inside a nested keyed entry. Deltas visit only the keys they name.
   A whole assignment replaces earlier writes and commits its net change against the previously
   published collection; direct whole publications of already-valid nested keyed dictionaries do

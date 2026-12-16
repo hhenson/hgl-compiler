@@ -979,9 +979,7 @@ impl<'a> Typer<'a> {
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
             if selected.is_empty() && !function_errors.is_empty() {
-                for diagnostic in function_errors {
-                    self.results.diagnostics.emit(diagnostic);
-                }
+                self.report_failure(function_errors);
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
             let diagnostic = self.no_one_candidate(

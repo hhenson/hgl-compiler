@@ -20,9 +20,9 @@
 //! | A source's `eval` | each capability the body reads lent to it while it runs, `::hglrt::Lending` |
 //! | A source's `stop` (SOURCE-1: it "always runs when the node ends, whatever state the generator is in") | the body destroyed, then the hook's statements |
 //!
-//! hgraph evaluates a node with a scheduler at a wake that was cancelled:
-//! no wake is due in that evaluation and, but where an input ticks then
-//! too, none ticked, so it runs no handler. An alarm keeps its one wake in
+//! hgraph withdraws a cancelled wake from the node's schedule (hgraph#2083),
+//! and an evaluation with no wake due and no input modified still runs no
+//! handler. An alarm keeps its one wake in
 //! the node's scheduler too (`capabilities.h`), so that an evaluation at an
 //! input's tick before it is due takes nothing from it (CAP-5: "asking
 //! again keeps the earliest").

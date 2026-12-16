@@ -89,3 +89,22 @@ test a_selected_quote_reads_the_run_store {
     }
     assert eval configured(enabled: [false, true, false], price: [100.0, 100.0, 100.0]) == [100.0, 100.5, 100.0]
 }
+
+/** How many lines a run's blotter trace holds. */
+const fn published(seen: list<tuple<datetime, str>>) -> i64 {
+    var count = 0
+    for tick in seen { count += 1 }
+    return count
+}
+
+/** The session on the host clock, asked for with `--integration`. */
+@timeout(5s)
+integration_test the_session_quotes_on_the_host_clock {
+    fn live_desk(const prices: list<f64>) -> str {
+        inject global_state
+        put(global_state, "venue", "LIVE")
+        return session(prices, every: 100ms)
+    }
+    let seen = run{length: 1s} live_desk(prices: [100.0, 101.0, 102.0])
+    assert published(seen) == 3
+}

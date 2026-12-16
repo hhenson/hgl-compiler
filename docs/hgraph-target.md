@@ -231,7 +231,7 @@ failure from old results.
 
 ## What hgraph is asked for
 
-The SDK is hgraph 0.9.35. It compares native Float zero signs during
+The SDK is hgraph 0.9.36. It compares native Float zero signs during
 interning, directly and inside nominal bundles
 ([hgraph 1866](https://github.com/hhenson/hgraph/issues/1866)).
 Opaque HGL configurations such as tuples, lists, sets, dictionaries,
@@ -242,7 +242,7 @@ comparison, so their nodes use unique wiring.
 | --- | --- | --- |
 | [1833](https://github.com/hhenson/hgraph/issues/1833) | `switch_` and `map_` wiring of compiled children with no operator registration (`types/subgraph_wiring.h`) | The control-flow work wires with them; `libhglrt` carries no glue |
 | [1822](https://github.com/hhenson/hgraph/issues/1822), [1827](https://github.com/hhenson/hgraph/issues/1827) | The growing list's first empty publication and its validity, a shrink under a map or an index, invalidation emptying a collection, and tuple deltas | The temporal list and tuple are built on hgraph as it is: core's list and tuple cases need no adaptation |
-| [1848](https://github.com/hhenson/hgraph/issues/1848) | A generator that yields a time already past skips it and goes on | That is hgraph's Python generator; a C++ node's `NodeScheduler` drops a wake at a past time, so the source driver of `libhglrt` keeps its own skip (SOURCE-3) |
+| [1848](https://github.com/hhenson/hgraph/issues/1848) | A generator that yields a time already past skips it and goes on | That is hgraph's Python generator. A C++ node's `NodeScheduler` refuses a past wake and says so (hgraph#2001); the source driver of `libhglrt` still skips the target and goes on to the next `yield` (SOURCE-3) |
 | [1834](https://github.com/hhenson/hgraph/issues/1834) | A C++ aggregate as a nominal bundle's whole value | A bundled struct is written, read, stored (`hglrt/capabilities.h`) and configured directly as its `native_bundle` value (`emit/configuration.rs`, `emit/nodes.rs`) |
 | [1838](https://github.com/hhenson/hgraph/issues/1838) | A lighter front end for generated code (`types/generated.h`) | `libhglrt`'s headers, and so generated units, include it; the precompiled header still pays |
 | [1839](https://github.com/hhenson/hgraph/issues/1839) | A runtime and wiring library without Arrow (`HGRAPH_WITH_ARROW=OFF`) | The SDK is built so: 14 MB where it was 54, its prefix fmt, spdlog and simdjson; a test of `libhglrt` fails where Arrow or hgraph's standard library is included or linked |
@@ -254,7 +254,12 @@ comparison, so their nodes use unique wiring.
 | [1884](https://github.com/hhenson/hgraph/issues/1884) | In the evaluation a wake brings about, that wake is no longer pending | `libhglrt`'s scheduler is hgraph's, with no adaptation (CAP-4) |
 | [1885](https://github.com/hhenson/hgraph/issues/1885) | A switch's output is withdrawn when the selected branch has published nothing | Nothing here adapted it |
 | [1911](https://github.com/hhenson/hgraph/issues/1911) | A switch's window history starts fresh when its selected branch changes | Temporal `if` and `switch` use the SDK's window result directly (CTRL-2) |
-| [1922](https://github.com/hhenson/hgraph/issues/1922) | A dictionary key erased and restored in one evaluation stays in `modified_items` | No scalar-only last-write filter remains in `KeyedWrites`; `KeyedEvaluation` still stages net per-key deltas because direct replay ticks an empty delta on net cancellation and retains nested child slots (TIME-7) |
+| [1922](https://github.com/hhenson/hgraph/issues/1922) | A dictionary key erased and restored in one evaluation stays in `modified_items` | No scalar-only last-write filter remains in `KeyedWrites` |
+| [2005](https://github.com/hhenson/hgraph/issues/2005) | A dictionary whose writes cancel in one evaluation does not tick | `KeyedEvaluation` still stages net per-key deltas: a set's direct replay still ticks an empty delta ([2188](https://github.com/hhenson/hgraph/issues/2188)), and an evaluation reads its own staged writes (TIME-7, END-3, END-4) |
+| [2083](https://github.com/hhenson/hgraph/issues/2083) | A cancelled or replaced wake is withdrawn from the node's schedule | The generated code still runs a timer's handlers only where a wake is due (CAP-4, TIME-3) |
+| [2000](https://github.com/hhenson/hgraph/issues/2000) | Standard C++ containers as typed scalar values; a `native_bundle` member matches its field by a canonical schema | `libhglrt` gives its own lists, sets, dictionaries and nullables their canonical schemas (`hglrt/structs.h`). An ordered fold's captures are an `hglrt::captures`, not a `std::tuple`, as they hold connections (RED-5). The library's containers are not standard ones, so the store's `Stored<V>` and `configured<T>` stay |
+| [2189](https://github.com/hhenson/hgraph/issues/2189) | Open: a switch refuses a branch terminal widened from `TS<T>` to `TS<Optional<T>>` | A branch's result of a `T?` connection goes through `hglrt::selected_child_result`, which owns a `TS<Optional<T>>` terminal, as the widening may be inside a called graph (TYPE-14, CTRL-2) |
+| [2007](https://github.com/hhenson/hgraph/issues/2007) | `map_` children composed against the live global state | Not used yet: store access and fallible work in a mapping child are still declined, pending the emitter's live composition (FN-9, MAP-7, hgl-compiler#1775) |
 
 Nothing is asked on references: a `REF` output holds the reference it
 was given, which is the specification's rule for a returned `ref`
@@ -264,16 +269,16 @@ specification's issue tracker to be decided there, not here.
 
 Under CAP-4, the scheduler removes a wake from pending wakes when it
 starts its evaluation. `un_schedule()` cancels the next one, and
-`is_scheduled_now` holds after `reset`. hgraph keeps no wake under the
-empty tag, so a tag is given to it after a mark of its own. The
+`is_scheduled_now` holds after `reset`. A tag, the empty one included, is
+given to hgraph as it is (hgraph#2001). The
 wall-clock option is hgraph's own, as CAP-4 has it since the owner's
 ruling: in real time a wake of it already due comes in the next cycle, and
 in simulation the option changes nothing. The alarm keeps its one wake
 under a tag of its own in the same `NodeScheduler`, the earliest asked
 for (CAP-5: "asking again keeps the earliest"): hgraph's
-`SingleShotScheduler` only marks the node, and an evaluation at an
-input's tick before the wake takes the mark away, where the node's
-scheduler arms the node again.
+`SingleShotScheduler` keeps every wake asked of it (hgraph 0.9.36), and the
+node's scheduler keeps the alarm's through an evaluation at an input's tick
+before it.
 
 ## Progress and acceptance
 

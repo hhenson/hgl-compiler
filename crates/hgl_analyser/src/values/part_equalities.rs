@@ -50,7 +50,19 @@ impl Typer<'_> {
         if !whole(ty) {
             return;
         }
-        for part in parts(program, ty) {
+        let parts = parts(program, ty);
+        if parts.iter().any(names_parameter) {
+            // GEN-7 (I1), GEN-16: the equality of a part that names a
+            // generic parameter is selected with the instance's types,
+            // so each instance reads this answer again, to record and
+            // check the parts it then has.
+            program.defer_body_to_instances(
+                self.env.declaration.typing_owner(),
+                crate::obligations::Entry::Select,
+                self.env.declaration.at,
+            );
+        }
+        for part in parts {
             self.note_equality(part);
         }
     }
@@ -100,6 +112,19 @@ impl Typer<'_> {
         }
     }
 
+    /// OPS-2, GEN-7: reports the errors of the one failed callback trial
+    /// of a call, and records once the parts among them as the
+    /// declaration's reports, which the trial's `take_back` dropped
+    /// ([`Typer::take_back`]).
+    pub(in crate::values) fn report_failure(&mut self, failure: super::candidates::Failure) {
+        for part in failure.parts {
+            self.env.program.record_reported_part(part);
+        }
+        for diagnostic in failure.diagnostics {
+            self.results.diagnostics.emit(diagnostic);
+        }
+    }
+
     /// OPS-2, GEN-5: `==` of two values of `compared`, read at `at`,
     /// compares each part by what `==` selects for the part's type. A
     /// part, at any depth, for which no one candidate is selected, none
@@ -124,6 +149,18 @@ impl Typer<'_> {
             let before = unselected.len();
             unselected_parts(program, compared, scope, &mut seen, &mut unselected);
             for part in &unselected[before..] {
+                // GEN-7: a part the declaration reported at this site where
+                // it was read is not reported again by each instance.
+                let owner = self.env.declaration.typing_owner();
+                if self.env.instance().is_empty() {
+                    program.record_reported_part((owner, at, part.clone()));
+                } else if program
+                    .reported_parts
+                    .borrow()
+                    .contains(&(owner, at, part.clone()))
+                {
+                    continue;
+                }
                 self.results.diagnostics.emit(error(
                     Category::Operator,
                     codes::OPERATOR_NO_CANDIDATE,

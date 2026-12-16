@@ -46,7 +46,13 @@ version=$("${build_tool[@]}" version)
     fail "tag $version_tag does not match workspace version $version"
 name=hgl-$version-$platform
 read -r hgraph_tag < HGRAPH_TAG
+read -r hgraph_expected_commit < HGRAPH_COMMIT
+read -r hgraph_expected_tree < HGRAPH_SOURCE_TREE
 source scripts/hgraph-dependencies.sh
+require_hgraph_commit "$hgraph_expected_commit" "$hgraph_expected_commit" HGRAPH_COMMIT ||
+    fail "HGRAPH_COMMIT does not lock hgraph $hgraph_tag"
+[[ $hgraph_expected_tree =~ ^[0-9a-f]{40}$ ]] ||
+    fail "HGRAPH_SOURCE_TREE must hold the 40-hex tree of hgraph $hgraph_tag's files, not '$hgraph_expected_tree'"
 source scripts/gather-dsyms.sh
 
 # All build paths are disposable, including the compiler probe.
@@ -116,7 +122,10 @@ fi
 # versions. The commit of a staged hgraph tree is carried in its directory's
 # name (an archive of a tag carries its commit ID: GitHub names an archive of a
 # commit hgraph-COMMIT), and the SDK stamps are checked against it, as a
-# clone's commit is. Without a variable the library is cloned below, where it
+# clone's commit is. Its contents are checked too: their git tree, without the
+# submodules an archive leaves empty, must be HGRAPH_SOURCE_TREE, so other
+# files under the right name are refused, a cache hit's bundled source among
+# them. Without a variable the library is cloned below, where it
 # is built, as before.
 
 clone() {
@@ -171,8 +180,7 @@ stage_source() {
     [[ $found == "$pinned" ]] ||
         fail "HGL_RELEASE_SOURCE_$upper holds $name ${found:-without its version files}: the release pins $name $pinned"
     mkdir -- "$work/$name"
-    cp -a -- "$staged/." "$work/$name/"
-    chmod -R u+w -- "$work/$name"
+    copy_staged_tree "$staged" "$work/$name"
     echo "Using the staged $name $pinned"
 }
 
@@ -185,9 +193,14 @@ if [[ -n ${HGL_RELEASE_SOURCE_HGRAPH:-} ]]; then
     [[ $(basename -- "${HGL_RELEASE_SOURCE_HGRAPH}") =~ ^(.*-)?([0-9a-f]{40})$ ]] ||
         fail "HGL_RELEASE_SOURCE_HGRAPH must name hgraph's tree in a directory whose name ends with its commit, hgraph-COMMIT (an archive of a tag carries its commit ID): ${HGL_RELEASE_SOURCE_HGRAPH}"
     hgraph_commit=${BASH_REMATCH[2]}
+    require_hgraph_commit "$hgraph_expected_commit" "$hgraph_commit" "HGL_RELEASE_SOURCE_HGRAPH" ||
+        fail "the staged hgraph is not the commit the release locks"
+    hgraph_tree=$(hgraph_source_tree "${HGL_RELEASE_SOURCE_HGRAPH}") ||
+        fail "the files of HGL_RELEASE_SOURCE_HGRAPH could not be read"
+    [[ $hgraph_tree == "$hgraph_expected_tree" ]] ||
+        fail "HGL_RELEASE_SOURCE_HGRAPH holds the files of tree $hgraph_tree, and hgraph $hgraph_tag's are $hgraph_expected_tree (HGRAPH_SOURCE_TREE)"
     mkdir -- "$work/hgraph"
-    cp -a -- "${HGL_RELEASE_SOURCE_HGRAPH}/." "$work/hgraph/"
-    chmod -R u+w -- "$work/hgraph"
+    copy_staged_tree "${HGL_RELEASE_SOURCE_HGRAPH}" "$work/hgraph"
     echo "Using the staged hgraph $hgraph_tag ($hgraph_commit)"
 else
     hgraph_commit=
@@ -300,21 +313,23 @@ build_native() (
 if [[ -z ${HGL_RELEASE_SOURCE_HGRAPH:-} ]]; then
     clone hgraph https://github.com/hhenson/hgraph.git "$hgraph_tag"
     hgraph_commit=$(git -C "$work/hgraph" rev-parse HEAD)
+    require_hgraph_commit "$hgraph_expected_commit" "$hgraph_commit" "the clone of tag $hgraph_tag" ||
+        fail "the tag $hgraph_tag no longer names the commit the release locks"
 fi
 if [[ -n $native_cache && -d $native_cache/libexec && -d $native_cache/debug/libexec ]]; then
     "${build_tool[@]}" copy-native "$native_cache" "$bundle" --debug "$debug_tree"
-    grep -qxF "tag=$hgraph_tag" "$sdk/hgl-sdk.txt" &&
-        grep -qxF "arrow=off" "$sdk/hgl-sdk.txt" ||
-        fail "the cached SDK must be hgraph $hgraph_tag built without Arrow"
     echo "Using the cached hgraph SDK and dependency prefix"
 else
     build_native
 fi
 
-for stamp in "$sdk/hgl-sdk.txt" "$debug/hgraph-sdk/hgl-sdk.txt"; do
-    grep -qxF "commit=$hgraph_commit" "$stamp" ||
-        fail "the SDK and bundled source must be from hgraph $hgraph_tag ($hgraph_commit)"
-done
+# Fresh or cached, each SDK's stamp names the pinned tag and the locked commit
+# (HGRAPH_COMMIT), not only the commit the source claims, built without
+# Arrow, the release's as a Release build and hgl-debug's as a Debug one.
+require_hgraph_stamp "$sdk/hgl-sdk.txt" "$hgraph_tag" "$hgraph_expected_commit" Release ||
+    fail "the release's SDK must be hgraph $hgraph_tag ($hgraph_expected_commit) built without Arrow"
+require_hgraph_stamp "$debug/hgraph-sdk/hgl-sdk.txt" "$hgraph_tag" "$hgraph_expected_commit" Debug ||
+    fail "hgl-debug's SDK must be hgraph $hgraph_tag ($hgraph_expected_commit) built without Arrow, for debugging"
 hgraph_source=$debug/hgraph-source
 rm -rf -- "$hgraph_source"
 mkdir -- "$hgraph_source"

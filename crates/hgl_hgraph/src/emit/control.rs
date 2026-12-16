@@ -31,7 +31,10 @@
 //! signature identifies that branch across activations. A deferred child
 //! gives multiple ports through a structural reference. Its single return goes through `hglrt::selected_child_result`, whose node
 //! owns the terminal even where the result passes a boundary input through
-//! or has forwarding topology. What the result gives while a branch is
+//! or has forwarding topology. So does any branch whose result is a `T?`
+//! connection (TYPE-14): hgraph checks a branch's physical terminal, not a
+//! widened view, and a called graph may give such a view (hgraph#2189).
+//! What the result gives while a branch is
 //! selected is hgraph's.
 //!
 //! Lowering decides the child graphs, their boundaries, continuations and
@@ -1095,6 +1098,7 @@ impl Emitter<'_> {
             context.result = Some(output.ty(locals).clone());
         }
         context.owns_result = branch.body.built.on_activation();
+        context.selection_branch = true;
         let mut branch_scope = Scope::child(self.program, scope);
         let before = std::mem::replace(&mut self.control.bound, bound);
         self.in_context(&mut context, |emitter| {

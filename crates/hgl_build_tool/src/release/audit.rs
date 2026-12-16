@@ -20,6 +20,51 @@ const DEPS: &str = "libexec/hgraph-deps";
 const DEBUG: &str = "libexec/hgraph-debug";
 const DEBUG_SOURCES: &str = "libexec/hgraph-debug/hgraph-source";
 const PREFIX_LAYOUT: [&str; 2] = ["include", "lib"];
+/// The hgraph tag the release's SDKs must be built from (`HGRAPH_TAG`).
+const HGRAPH_TAG: &str = include_str!("../../../../HGRAPH_TAG").trim_ascii();
+/// The commit that tag is locked to (`HGRAPH_COMMIT`).
+const HGRAPH_COMMIT: &str = include_str!("../../../../HGRAPH_COMMIT").trim_ascii();
+
+/// Checks that an SDK's stamp, its `hgl-sdk.txt` `text`, names the pinned
+/// tag and commit, built without Arrow, as the build type `build` (a
+/// Release build's stamp has no `build-type` line), each field on one line
+/// of its own whose value is compared as text. `what` names the SDK in the
+/// error. A stamp is lines ended by LF: one holding a NUL or CR byte
+/// anywhere is refused whole, before any field is read, as every reader of
+/// it refuses one (`scripts/tests/sdk-stamps.txt`).
+fn pinned_stamp(text: &str, build: &str, what: &str) -> Result<()> {
+    if text.contains(['\0', '\r']) {
+        return Err(format!(
+            "{what}'s hgl-sdk.txt has a NUL or CR byte, not one LF-ended line per field: it must \
+             be hgraph {HGRAPH_TAG} at {HGRAPH_COMMIT}, built without Arrow"
+        )
+        .into());
+    }
+    // The values of the stamp's `field=` lines, in order.
+    let values = |field: &str| -> Vec<&str> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix(field)?.strip_prefix('='))
+            .collect()
+    };
+    for (field, wanted) in [
+        ("tag", HGRAPH_TAG),
+        ("commit", HGRAPH_COMMIT),
+        ("arrow", "off"),
+    ] {
+        if values(field) != [wanted] {
+            return Err(format!(
+                "{what} is not stamped with the one line `{field}={wanted}`: it must be hgraph \
+                 {HGRAPH_TAG} at {HGRAPH_COMMIT}, built without Arrow"
+            )
+            .into());
+        }
+    }
+    let stamped = values("build-type");
+    if stamped.len() > 1 || stamped.first().copied().unwrap_or("Release") != build {
+        return Err(format!("{what} is not stamped as one {build} build").into());
+    }
+    Ok(())
+}
 
 static MACOS_DEP_LIBRARY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^lib(?:fmt|spdlog|simdjson)(?:\.[0-9]+)*\.dylib$")
@@ -136,6 +181,11 @@ pub(crate) fn verify(bundle: &Path, forbidden: &[PathBuf], target: Target) -> Re
         .map(|file| licenses.join(file)),
     );
     require_paths(&bundle, &required)?;
+    pinned_stamp(
+        &fs::read_to_string(sdk.join("hgl-sdk.txt"))?,
+        "Release",
+        "the release's SDK",
+    )?;
     notices(&licenses, "")?;
 
     let macos = matches!(target, Target::Macos);
@@ -214,6 +264,7 @@ pub(crate) fn verify_debug(
     ]);
     require_paths(&tree, &required)?;
     let stamp = fs::read_to_string(sdk.join("hgl-sdk.txt"))?;
+    pinned_stamp(&stamp, "Debug", "the debug SDK")?;
     if !["build-type=Debug", "dependencies=../hgraph-deps"]
         .into_iter()
         .all(|required| stamp.lines().any(|line| line == required))
@@ -313,4 +364,55 @@ pub(crate) fn verify_debug(
     }
     println!("Verified the debug tree of {}", name(&tree));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HGRAPH_COMMIT, HGRAPH_TAG, pinned_stamp};
+
+    /// The commit of hgraph's release before, which the tag never names.
+    const OTHER_COMMIT: &str = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
+
+    /// The cases of `scripts/tests/sdk-stamps.txt`, which every reader of a
+    /// stamp shares: what each breaks, the build it is checked as, its name
+    /// and the stamp's text.
+    fn stamp_cases() -> Vec<(&'static str, &'static str, &'static str, String)> {
+        include_str!("../../../../scripts/tests/sdk-stamps.txt")
+            .lines()
+            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                let parts: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
+                let [broken, build, name, stamp] = parts[..] else {
+                    panic!("a stamp case is BROKEN | BUILD | NAME | STAMP: {line}");
+                };
+                let stamp = stamp
+                    .replace("{long}", &"x".repeat(100_000))
+                    .replace("{tag-dashed}", &HGRAPH_TAG.replace('.', "-"))
+                    .replace("{tag}", HGRAPH_TAG)
+                    .replace("{commit}", HGRAPH_COMMIT)
+                    .replace("{other}", OTHER_COMMIT)
+                    .replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\0", "\0");
+                (broken, build, name, stamp)
+            })
+            .collect()
+    }
+
+    /// The audit checks every field and the bytes: it takes only the cases
+    /// that break nothing, and says what it wanted of those it refuses.
+    #[test]
+    fn the_audit_takes_only_the_stamps_that_break_nothing() {
+        let cases = stamp_cases();
+        assert!(cases.len() > 30, "{} cases", cases.len());
+        for (broken, build, name, stamp) in cases {
+            let taken = pinned_stamp(&stamp, build, "the SDK");
+            assert_eq!(taken.is_ok(), broken == "-", "{name}: {taken:?}");
+            if let Err(error) = taken
+                && broken != "build-type"
+            {
+                assert!(error.to_string().contains(HGRAPH_COMMIT), "{name}: {error}");
+            }
+        }
+    }
 }
