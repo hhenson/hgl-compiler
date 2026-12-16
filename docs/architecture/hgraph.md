@@ -844,8 +844,13 @@ and gives `runtime/hgraph` the tag and commit, whose CMake refuses an SDK
 not stamped with them and `arrow=off`, each on one line, and finds hgraph's
 package, fmt, spdlog and simdjson only in each checked prefix's own
 `lib/cmake/NAME`: a package directory cached for another SDK, given, or of
-another SDK below the checked one is replaced by it, and the libraries the
-runtime links must be files in the prefix's own `lib`.
+another SDK below the checked one is replaced by it. What is found is
+compared, resolved, with those exact directories under the canonical
+prefix, so a `lib` that is a symlink to another SDK's refuses. Every
+library the runtime's imported targets name, for any build configuration
+CMake could take, and each one a built configuration resolves to, must be
+a file in the prefix's own `lib`, where a versioned library's link may
+lead.
 `DIR/hgl-sdk.txt` says the tag, its commit,
 `arrow=off`, the compiler and the prefix, and `build-type=Debug` for a
 debug build; an SDK of the tag built

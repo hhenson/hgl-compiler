@@ -141,29 +141,53 @@ endforeach()
 list(PREPEND CMAKE_PREFIX_PATH "${HGL_HGRAPH_SDK}" "${HGL_HGRAPH_DEPS}")
 set(HGRAPH_FETCH_MISSING_DEPENDENCIES OFF CACHE BOOL "hgraph's dependencies come from HGL_HGRAPH_DEPS")
 find_package(hgraph CONFIG REQUIRED PATHS "${HGL_HGRAPH_SDK}" NO_DEFAULT_PATH)
+# What was found is compared, resolved, with the exact directories under
+# each canonical prefix, unresolved: a `lib` or package directory that is a
+# symlink to anywhere else, another SDK's included, refuses.
 foreach(package IN LISTS hglrt_packages)
     if(${package}_DIR)
         file(REAL_PATH "${${package}_DIR}" found)
-        file(REAL_PATH "${hglrt_prefix_${package}}/lib/cmake/${package}" wanted)
+        set(wanted "${hglrt_prefix_${package}}/lib/cmake/${package}")
         if(NOT found STREQUAL wanted)
             message(FATAL_ERROR "${package} was found in ${found}, not in ${wanted}")
         endif()
     endif()
 endforeach()
-# The libraries the runtime links, each imported for one or more build
-# configurations: every one is a file in its prefix's own `lib`.
+# The libraries the runtime links: each must resolve to a file in its
+# prefix's own `lib`, where a versioned library's link may lead. CMake
+# takes a target's library for a build configuration from
+# `IMPORTED_LOCATION_<CONFIG>` of the configuration itself, of one its
+# `MAP_IMPORTED_CONFIG_<CONFIG>` names, or of one the target imports, or
+# from `IMPORTED_LOCATION`: every one of these, for every configuration
+# this build may take and the usual ones, is looked at. The libraries each
+# configuration resolves to are looked at again when it is built, below.
 set(hglrt_library_dir_hgraph "${sdk_prefix}/lib")
 set(hglrt_library_dir_fmt "${deps_prefix}/lib")
+set(hglrt_active_configurations ${CMAKE_CONFIGURATION_TYPES} ${CMAKE_BUILD_TYPE})
+string(TOUPPER "${hglrt_active_configurations}" hglrt_active_configurations)
 foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
     string(REGEX REPLACE "::.*" "" package "${target}")
-    file(REAL_PATH "${hglrt_library_dir_${package}}" library_dir)
-    get_target_property(configurations ${target} IMPORTED_CONFIGURATIONS)
-    set(locations)
-    foreach(suffix "" ${configurations})
-        if(NOT suffix STREQUAL "")
-            set(suffix "_${suffix}")
+    set(library_dir "${hglrt_library_dir_${package}}")
+    get_target_property(imported ${target} IMPORTED_CONFIGURATIONS)
+    set(configurations ${hglrt_active_configurations} DEBUG RELEASE RELWITHDEBINFO MINSIZEREL NOCONFIG)
+    if(imported)
+        list(APPEND configurations ${imported})
+    endif()
+    foreach(configuration IN LISTS hglrt_active_configurations)
+        get_target_property(mapped ${target} MAP_IMPORTED_CONFIG_${configuration})
+        if(mapped)
+            string(TOUPPER "${mapped}" mapped)
+            list(APPEND configurations ${mapped})
         endif()
-        get_target_property(location ${target} IMPORTED_LOCATION${suffix})
+    endforeach()
+    list(REMOVE_DUPLICATES configurations)
+    get_target_property(location ${target} IMPORTED_LOCATION)
+    set(locations)
+    if(location)
+        list(APPEND locations "${location}")
+    endif()
+    foreach(configuration IN LISTS configurations)
+        get_target_property(location ${target} IMPORTED_LOCATION_${configuration})
         if(location)
             list(APPEND locations "${location}")
         endif()
@@ -210,6 +234,32 @@ target_compile_features(hglrt PUBLIC cxx_std_23)
 # Only hgraph's runtime and wiring: `hgraph::core` would bring its standard
 # library, which generated code does not use (docs/hgraph-target.md).
 target_link_libraries(hglrt PUBLIC hgraph::runtime hgraph::wiring fmt::fmt)
+# The library files each built configuration resolves the linked targets
+# to, `$<TARGET_FILE:...>`, are checked as above before the runtime links
+# them: each a file in its prefix's own `lib`.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake" [=[
+foreach(library IN LISTS LIBRARIES)
+    file(REAL_PATH "${library}" resolved)
+    cmake_path(GET resolved PARENT_PATH directory)
+    if(NOT directory STREQUAL DIRECTORY)
+        message(FATAL_ERROR "the runtime links ${resolved}, not a library in ${DIRECTORY}")
+    endif()
+endforeach()
+]=])
+set(hglrt_linked "${CMAKE_CURRENT_BINARY_DIR}/hglrt-linked-$<CONFIG>.checked")
+add_custom_command(
+    OUTPUT "${hglrt_linked}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DLIBRARIES=$<TARGET_FILE:hgraph::runtime>$<SEMICOLON>$<TARGET_FILE:hgraph::wiring>"
+        "-DDIRECTORY=${sdk_prefix}/lib"
+        -P "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake"
+    COMMAND "${CMAKE_COMMAND}" "-DLIBRARIES=$<TARGET_FILE:fmt::fmt>" "-DDIRECTORY=${deps_prefix}/lib"
+        -P "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${hglrt_linked}"
+    DEPENDS "$<TARGET_FILE:hgraph::runtime>" "$<TARGET_FILE:hgraph::wiring>" "$<TARGET_FILE:fmt::fmt>"
+    VERBATIM)
+add_custom_target(hglrt_linked DEPENDS "${hglrt_linked}")
+add_dependencies(hglrt hglrt_linked)
 # Installed, the library finds the SDK and its dependencies where it was
 # built against them. (The SDK's own libraries find theirs in the
 # dependency prefix: the provisioning script gives them that path.)
