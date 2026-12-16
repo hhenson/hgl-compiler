@@ -2955,6 +2955,9 @@ fn a_dictionary_of_atomic_structs_is_written() {
         .find(|file| file.path == "modules/mod-demo-atomic_struct_dict.cpp")
         .unwrap()
         .text;
+    // TIME-7: netted writes repeatedly to a top-level dictionary of atomic
+    // structs. The SDK coalesces those writes directly (hgraph#2009).
+    assert!(!unit.contains("::hglrt::KeyedEvaluation<"), "{unit}");
     let fill = "::hgl::demo_hgl::atomic_struct_dict_hgl::m_::Fill_hgl";
     for written in [
         format!("::hgraph::TSD<::hgraph::Str, ::hgraph::TS<{fill}>>"),
@@ -2962,6 +2965,40 @@ fn a_dictionary_of_atomic_structs_is_written() {
         format!("::hglrt::dict_delta<::hgraph::Str, {fill}, {fill}>"),
     ] {
         assert!(unit.contains(&written), "{written} in\n{unit}");
+    }
+}
+
+/// TIME-7, END-4: the direct dictionary path stops at the first level.
+/// A scalar or atomic leaf deeper in the dictionary still needs staging
+/// for withdraw and restore (#1070, #1812).
+#[test]
+fn nested_dictionary_writes_stay_staged() {
+    for leaf in ["i64", "atomic<Fill>"] {
+        let source = format!(
+            r#"module m
+struct Fill {{
+    quantity: i64
+}}
+
+export fn restore(step: i64) -> dict<i64, dict<i64, {leaf}>> {{
+    inject out
+    when {{
+        invalidate(out)
+        return [1: []]
+    }}
+}}
+"#
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, Vec::<String>::new());
+        let unit = &emitted
+            .output
+            .files
+            .iter()
+            .find(|file| file.path == "modules/mod-m.cpp")
+            .unwrap()
+            .text;
+        assert!(unit.contains("::hglrt::KeyedEvaluation<"), "{unit}");
     }
 }
 

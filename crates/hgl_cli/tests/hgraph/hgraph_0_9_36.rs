@@ -150,10 +150,9 @@ test widened_combiner {
     );
 }
 
-/// TIME-7, END-3: a dictionary of scalars written directly stays quiet where
-/// an evaluation's writes cancel, read through `all_valid`, `delta_value`
-/// and two handlers (hgraph#2005); a set's staged writes stay quiet too
-/// (hgraph#2188).
+/// TIME-7, END-3, END-4: direct scalar and atomic dictionaries (hgraph#2009)
+/// and staged nested dictionaries (#1070) and sets (hgraph#2188) stay quiet
+/// on cancellation. Producer and downstream observations agree on restore.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn cancelled_keyed_writes_stay_quiet_on_the_sdk() {
@@ -208,6 +207,79 @@ fn sequenced(step: i64) -> set<i64> {
     }
 }
 
+# TIME-7, END-3, END-4: cancel inside a held child, then withdraw and
+# replace it. Only the replacement removes 10. Its empty sibling stays quiet.
+fn nested(step: i64) -> dict<i64, dict<i64, i64>> {
+    inject out
+    when {
+        if step == 1 { return [1: [10: 100], 2: []] }
+        let add = delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [12: 200])])
+        if step == 2 {
+            out = add
+            if delta_value(out) == add {
+                out = delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(removed: [12])])
+            }
+        }
+        if step == 3 {
+            out = delta<dict<i64, dict<i64, i64>>>(removed: [1])
+            out = add
+        }
+        if step == 4 {
+            invalidate(out)
+            if valid(out) || modified(out) { return }
+            out = [1: [12: 200], 2: []]
+            if delta_value(out) != add { invalidate(out) }
+        }
+    }
+}
+
+test nested_writes_publish_only_the_net_change {
+    assert eval nested(step: [1, 2, 3, 4]) == [
+        [1: [10: 100], 2: []],
+        _,
+        delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [12: 200], removed: [10])]),
+        delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [12: 200])]),
+    ]
+}
+
+# TYPE-16: an atomic entry's delta is the whole fill. Observe every wake
+# through a scalar because the CLI cannot trace this dictionary (#1429).
+struct Fill {
+    quantity: i64
+}
+
+fn fills(step: i64) -> dict<i64, atomic<Fill>> {
+    inject out
+    when {
+        if step == 1 { return delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 10)]) }
+        if step == 2 {
+            let add = delta<dict<i64, atomic<Fill>>>(updated: [8: Fill(quantity: 80)])
+            out = add
+            if delta_value(out) == add { out = delta<dict<i64, atomic<Fill>>>(removed: [8]) }
+        }
+        if step == 3 {
+            invalidate(out)
+            if valid(out) || modified(out) { return }
+            let change = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 11)])
+            out = change
+            if delta_value(out) != change { invalidate(out) }
+        }
+    }
+}
+
+fn observe(fills: dict<i64, atomic<Fill>>) -> i64 {
+    when {
+        if valid(fills[1]) { return fills[1].quantity + delta_value(fills).updated[1].quantity }
+        return -1
+    }
+}
+
+fn quantities(step: i64) -> i64 => observe(fills(step))
+
+test atomic_entries_cancel_and_republish {
+    assert eval quantities(step: [1, 2, 3]) == [20, _, 22]
+}
+
 test all_valid_reads_a_direct_write { assert eval observes_all_valid(step: [1, 2]) == [[5: 1], _] }
 test delta_value_reads_a_direct_write { assert eval observes_delta(step: [1, 2]) == [[5: 1], _] }
 test two_handlers_cancel_quietly { assert eval two_handlers(step: [1, 2]) == [[5: 1], _] }
@@ -223,7 +295,7 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
         text(&tested.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 6 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
