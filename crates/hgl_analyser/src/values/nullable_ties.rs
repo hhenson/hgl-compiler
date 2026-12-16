@@ -70,6 +70,9 @@ fn supplied_once_read(template: &Type, supplied: &Type, as_read: &AsRead) -> Typ
     if !mentions(template, &changed) {
         return supplied.clone();
     }
+    if let Type::StripNull(inner) = template {
+        return stripped_once_read(inner, supplied, as_read);
+    }
     let part = |template: &Type, supplied: &Type| {
         Box::new(supplied_once_read(template, supplied, as_read))
     };
@@ -149,6 +152,31 @@ fn supplied_once_read(template: &Type, supplied: &Type, as_read: &AsRead) -> Typ
                 read => read,
             }
         }
+    }
+}
+
+/// The same for a type written as `strip_null(inner)`. GEN-3: that is
+/// `inner` without its outer `?`, so where `inner` has a shape of its own,
+/// as `tuple<A, F>` has, it is that shape that the supplied type has, and
+/// the two are walked together.
+fn stripped_once_read(inner: &Type, supplied: &Type, as_read: &AsRead) -> Type {
+    match inner {
+        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => {
+            let map: Vec<(Location, &Argument)> = as_read
+                .iter()
+                .map(|(at, argument)| (*at, argument))
+                .collect();
+            match substitute_within(inner, &map) {
+                Type::Nullable(payload) => *payload,
+                Type::Parameter { .. }
+                | Type::PackMember { .. }
+                | Type::StripNull(_)
+                | Type::Unknown => supplied.clone(),
+                read => read,
+            }
+        }
+        Type::Nullable(payload) => supplied_once_read(payload, supplied, as_read),
+        shaped => supplied_once_read(shaped, supplied, as_read),
     }
 }
 

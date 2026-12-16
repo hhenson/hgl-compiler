@@ -2352,3 +2352,71 @@ fn a_nullable_tie_refuses_only_the_bindings_that_change_its_operands() {
         tied.report
     );
 }
+
+/// GEN-3, GEN-5, GEN-10, GEN-16: `strip_null` of a tuple is that tuple, so
+/// a requirement that ties is the same requirement with the wrapper, in
+/// its result arrow and in an operand, and with a quantifier's name
+/// beside the read binding.
+#[test]
+fn a_nullable_tie_holds_under_strip_null_of_a_quantified_tuple() {
+    let arrow = |fields: &str, condition: &str, argument: &str| {
+        module(&format!(
+            "{GRADE}struct Fields {{\n{fields}}}\n\
+             operator marked<X, Y, R>(x: X, y: Y) -> R\n\
+             impl const fn marked<T>(x: Grade, y: T) -> tuple<str?, i64> => (\"left\", 1)\n\
+             impl const fn marked<T>(x: T, y: str?) -> tuple<str?, i64> => (\"right\", 2)\n\
+             impl const fn marked(x: Grade, y: str) -> tuple<str, i64> => (\"plain\", 3)\n\
+             impl const fn marked(x: Grade, y: str) -> tuple<str, bool> => (\"plain\", true)\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires {condition} => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let operand = |condition: &str, argument: &str| {
+        module(&format!(
+            "{GRADE}struct Fields {{\n    value: i64\n}}\n\
+             operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked<T>(x: Grade, y: T) -> bool => true\n\
+             impl const fn marked<T>(x: T, y: tuple<str?, i64>) -> bool => false\n\
+             impl const fn marked(x: Grade, y: tuple<str, i64>) -> bool => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires {condition} => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let any = |call: &str| format!("any F in field_types(Fields) {{ {call} }}");
+    let value = "    value: i64\n";
+    for written in [
+        "strip_null(tuple<A, F>)",
+        "strip_null(strip_null(tuple<A, F>))",
+        "tuple<A, F>",
+    ] {
+        let condition = any(&format!("marked(Grade, A) -> {written}"));
+        let tied = arrow(value, &condition, "str?");
+        assert!(no_candidate(&tied), "{condition}: {}", tied.report);
+        let plain = arrow(value, &condition, "str");
+        assert!(!plain.rejected, "{condition}: {}", plain.report);
+
+        let condition = any(&format!("marked(Grade, {written})"));
+        let tied = operand(&condition, "str?");
+        assert!(no_candidate(&tied), "{condition}: {}", tied.report);
+        let plain = operand(&condition, "str");
+        assert!(!plain.rejected, "{condition}: {}", plain.report);
+    }
+    let concrete = arrow(
+        value,
+        "marked(Grade, A) -> strip_null(tuple<A, i64>)",
+        "str?",
+    );
+    assert!(no_candidate(&concrete), "{}", concrete.report);
+    // Nothing ties for `tuple<str?, bool>`, so that pass has its read.
+    let condition = any("marked(Grade, A) -> strip_null(tuple<A, F>)");
+    for fields in [
+        "    other: bool\n",
+        "    value: i64\n    other: bool\n",
+        "    other: bool\n    value: i64\n",
+    ] {
+        let checked = arrow(fields, &condition, "str?");
+        assert!(!checked.rejected, "{fields}: {}", checked.report);
+    }
+}
