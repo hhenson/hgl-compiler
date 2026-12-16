@@ -787,9 +787,8 @@ transpiler: partial
   is built, and a node's keys its configuration fixes, its own and those it
   hands helpers, when the SDK attaches it, before any start hook. A key
   that can differ between the calls of a cycle is left to the operation.
-- A selected switch child composes on the live run store, including captured
-  aliases and reads that determine its wiring (FN-9, CRUN-7).
-- Left: store access in a mapping loop child (hgraph#2007).
+- Selected branches and mapping children use the live run store at
+  composition, including reads that determine their wiring (FN-9, CRUN-7).
 
 ## CAP-7
 
@@ -965,13 +964,12 @@ runner: planned
 
 - One store for a run, which holds what its application put there when the graph is built; nothing outside the program puts a value there
 
-transpiler: partial
+transpiler: done
 
 - Creates one store for a run, populated by the application before graph construction,
   and executes its wiring-time store calls in order.
-- Composes each selected switch child on the live run store before its
-  nodes start, including on re-entry (FN-9, CAP-6).
-- Left: store access in a mapping loop child (hgraph#2007).
+- Composes each selected branch and live mapping child on the same run
+  store before its nodes start, including on re-entry (FN-9, CAP-6, MAP-7).
 
 ## CRUN-8
 
@@ -1061,7 +1059,7 @@ transpiler: partial
 
 transpiler: partial
 
-- A fixed-size map composes a child for each position at build time. In the supported keyed map, hgraph keeps a child as its inputs change and starts a new child when a removed key returns.
+- A fixed-size map composes a child for each position at build time. A live map composes each child on entry, including its store calls and fallible ordinary work (FN-9). Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle composes a fresh child.
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
 - Left: child lifetimes for several split growing lists (#370).
 
@@ -1090,6 +1088,7 @@ transpiler: partial
 
 - Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
 - The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
+- A live child can return a field of a local node or the value of a growing-list element (EXPR-7, EXPR-9).
 - Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
 - Left: other native result shapes (#370).
