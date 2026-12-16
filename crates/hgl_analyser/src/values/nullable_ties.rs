@@ -20,6 +20,7 @@ use super::inference::placed;
 use super::operands::SourceUse;
 use super::requirement_solver::Tested;
 use super::requirements::{Condition, category_holds, holds};
+use crate::body::terms::Predicate;
 
 /// One requirement, where a candidate's condition writes it, that had no
 /// answer because of a tie.
@@ -27,11 +28,12 @@ use super::requirements::{Condition, category_holds, holds};
 pub(super) struct TiedSite {
     /// Where the condition writes the requirement.
     site: Site,
-    /// The types it was asked with.
+    /// The types it was asked with, each `T?` read that the candidate's
+    /// condition calls for reading ([`held_for_reading`]).
     operands: Vec<Type>,
-    /// Where each generic parameter its operands name is declared: the
-    /// `T` of `via(list<T>)`.
-    mentioned: Vec<Location>,
+    /// Each operand as the condition writes it, with its generic
+    /// parameters in place: the `list<T>` of `via(list<T>)`.
+    templates: Vec<Option<Type>>,
 }
 
 /// Whether `ty` is a `T?` or holds one, as `list<str?>` does. A read of
@@ -176,7 +178,13 @@ impl NullableTies {
         };
         self.found.push(TiedSite {
             site: node.site(),
-            mentioned: mentioned(program, &asked),
+            templates: asked
+                .iter()
+                .map(|(operand, _)| {
+                    let read = program.written_of(operand.owner, operand.used)?;
+                    Some(read.ty.clone())
+                })
+                .collect(),
             operands: asked.into_iter().map(|(_, ty)| ty).collect(),
         });
     }
@@ -217,33 +225,6 @@ impl NullableTies {
     }
 }
 
-/// Where the generic parameters that `operands` are written with are
-/// declared.
-fn mentioned(program: &Program, operands: &[(SourceUse, Type)]) -> Vec<Location> {
-    // `any_part` takes a `Fn`, which may only change what it captures
-    // through a `RefCell`.
-    let found = std::cell::RefCell::new(Vec::new());
-    for (operand, _) in operands {
-        let Some(read) = program.written_of(operand.owner, operand.used) else {
-            continue;
-        };
-        read.ty.any_part(
-            &|part| {
-                if let Type::Parameter { at, .. } = part {
-                    found.borrow_mut().push(*at);
-                }
-                false
-            },
-            &|_| false,
-        );
-    }
-    found.into_inner()
-}
-
-/// The most other `T?` bindings whose reads are tried in every
-/// combination. A condition with more keeps its tied sites.
-const MOST_OTHER_READS: usize = 12;
-
 impl Typer<'_> {
     /// Run one part of a candidate's trial, holding what `earlier` forms
     /// found tied for that candidate, and give the sites it finds tied.
@@ -269,18 +250,83 @@ impl Typer<'_> {
     }
 }
 
-/// Of the sites a failed trial found tied, those that hold for the
-/// reading trial. `bound` is what the failed trial gave the candidate's
-/// generic parameters.
+/// Whether `ty` is written with one of the generic parameters declared
+/// at `parameters`.
+fn mentions_any(ty: &Type, parameters: &[Location]) -> bool {
+    ty.any_part(
+        &|part| matches!(part, Type::Parameter { at, .. } if parameters.contains(at)),
+        &|_| false,
+    )
+}
+
+/// The parts of `condition` that `&&` joins. One that is false makes the
+/// condition false.
+fn conjuncts(condition: &SourceUse, found: &mut Vec<SourceUse>) {
+    let node = condition.condition_term();
+    match node.predicate_pair() {
+        Some((left, right)) if node.predicate() == Some(Predicate::And) => {
+            conjuncts(&left, found);
+            conjuncts(&right, found);
+        }
+        _ => found.push(node),
+    }
+}
+
+/// How a trial has a generic parameter: `Some(true)` read, `Some(false)`
+/// as it was bound, `None` not decided yet.
+type Reading = Option<bool>;
+
+/// The most evaluations of one condition a search for its reads makes.
+/// A search that would take more shows nothing, and the tie stays.
+const MOST_EVALUATIONS: usize = 1 << 16;
+
+/// Whether `verdict` is false however the parameters `open` are read.
 ///
-/// GEN-5: a site does not hold where the condition calls for the read of
-/// each `T?` binding its operands name: with that binding whole and no
-/// requirement answered, the condition is false whichever of the other
-/// `T?` bindings are read. `A == B` calls for the read of an `A` that is
-/// a `str?` beside a `B` that is a `str`, and the read is then not a way
-/// round the tie. It calls for none beside a `B` that is a `str?` too,
+/// `verdict` gives `None` while it cannot tell, so the search decides a
+/// parameter only where the answer still needs one: a condition that is
+/// false already, as `A == D` of a `str?` and a `str`, takes one
+/// evaluation however many other parameters it names.
+fn false_however_read(
+    verdict: &dyn Fn(&[Reading]) -> Option<bool>,
+    reading: &mut [Reading],
+    open: &[usize],
+    left: &mut usize,
+) -> bool {
+    if *left == 0 {
+        return false;
+    }
+    *left -= 1;
+    match verdict(reading) {
+        Some(held) => !held,
+        None => {
+            // Not told with every parameter decided: it may hold.
+            let Some((&next, rest)) = open.split_first() else {
+                return false;
+            };
+            let ruled_out = [false, true].into_iter().all(|read| {
+                reading[next] = Some(read);
+                false_however_read(verdict, reading, rest, left)
+            });
+            reading[next] = None;
+            ruled_out
+        }
+    }
+}
+
+/// The sites a failed trial found tied, as they hold for the reading
+/// trial. `bound` is what the failed trial gave the candidate's generic
+/// parameters.
+///
+/// GEN-5: a `T?` binding that the condition calls for reading is read
+/// before a site is held, so the site holds only against reads beyond
+/// those. The condition calls for the read of a binding where a part it
+/// joins with `&&`, or the whole of it, is false with that binding whole
+/// and no requirement answered, however the other bindings are read.
+/// `A == B` calls for the read of an `A` that is a `str?` beside a `B`
+/// that is a `str`. It calls for none beside a `B` that is a `str?` too,
 /// and neither does a condition on other bindings, as `B == i64` or
-/// `C == D`: those reads would be a way round it.
+/// `C == D`. Each binding is judged alone: a site that names an `A` and
+/// a `B` can have the read of `A` and still hold against that of `B`.
 pub(super) fn held_for_reading(
     program: &Program,
     condition: Option<&SourceUse>,
@@ -292,24 +338,35 @@ pub(super) fn held_for_reading(
         return sites;
     };
     let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-    // Whether the condition is false with the parameters `read` picks,
-    // by position, read as their `T` and the rest as the trial bound them.
-    let ruled_out = |read: &dyn Fn(usize) -> bool| {
-        let arguments: Vec<Argument> = bound
-            .iter()
-            .enumerate()
-            .map(|(index, argument)| match argument {
-                Argument::Type(Type::Nullable(value)) if read(index) => {
-                    Argument::Type(value.as_ref().clone())
-                }
-                other => other.clone(),
-            })
+    // What a parameter stands for under `reading`; `None` undecided.
+    let argument = |index: usize, reading: &[Reading]| -> Option<Argument> {
+        let as_bound = bound.get(index)?;
+        if !(*reading.get(index)?)? {
+            return Some(as_bound.clone());
+        }
+        Some(match as_bound {
+            Argument::Type(Type::Nullable(value) | Type::Result { value, .. }) => {
+                Argument::Type(value.as_ref().clone())
+            }
+            other => other.clone(),
+        })
+    };
+    // What `part` of the condition says under `reading`, with no
+    // requirement answered.
+    let verdict = |part: &SourceUse, reading: &[Reading]| {
+        let arguments: Vec<Option<Argument>> = (0..generics.len())
+            .map(|index| argument(index, reading))
             .collect();
-        // `zip` pairs each parameter's place with what it stands for here.
-        let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&arguments).collect();
+        // An undecided parameter stays out of the map, so a type written
+        // with it is not whole and what compares it is not told.
+        let map: Vec<(Location, &Argument)> = own
+            .iter()
+            .zip(&arguments)
+            .filter_map(|(at, argument)| Some((*at, argument.as_ref()?)))
+            .collect();
         let named = |name: &str| {
             let index = generics.iter().position(|generic| generic.name == name)?;
-            match arguments.get(index)? {
+            match arguments.get(index)?.as_ref()? {
                 Argument::Type(ty) => Some(ty.clone()),
                 _ => None,
             }
@@ -331,39 +388,74 @@ pub(super) fn held_for_reading(
             },
             unvalued: &std::cell::Cell::new(false),
         };
-        holds(condition, &partial) == Some(false)
+        holds(part, &partial)
     };
-    let nullable: Vec<usize> = (0..bound.len().min(generics.len()))
-        .filter(|&index| matches!(bound[index], Argument::Type(Type::Nullable(_))))
-        .collect();
-    let read_by_condition: Vec<Location> = condition.generic_reads(program).collect();
+    let mut parts = Vec::new();
+    conjuncts(condition, &mut parts);
+    if parts.len() > 1 {
+        parts.push(condition.clone());
+    }
     let called_for = |index: usize| {
-        // Only a binding the condition reads can change what it says.
-        let others: Vec<usize> = nullable
-            .iter()
-            .copied()
-            .filter(|&other| other != index && read_by_condition.contains(&generics[other].at))
-            .collect();
-        others.len() <= MOST_OTHER_READS
-            // Each bit of `chosen` says whether one of `others` is read.
-            && (0..1_usize << others.len()).all(|chosen| {
-                ruled_out(&|at| {
-                    others
-                        .iter()
-                        .position(|&other| other == at)
-                        .is_some_and(|bit| chosen >> bit & 1 == 1)
+        parts.iter().any(|part| {
+            let named: Vec<Location> = part.generic_reads(program).collect();
+            // A part that does not name the binding calls for no read of it.
+            if !named.contains(&generics[index].at) {
+                return false;
+            }
+            // A `T?` or a `result` another parameter is bound to can be read too.
+            let open: Vec<usize> = (0..bound.len().min(generics.len()))
+                .filter(|&other| other != index && named.contains(&generics[other].at))
+                .filter(|&other| {
+                    matches!(
+                        bound[other],
+                        Argument::Type(Type::Nullable(_) | Type::Result { .. })
+                    )
                 })
-            })
+                .collect();
+            let mut reading = vec![Some(false); generics.len()];
+            for &other in &open {
+                reading[other] = None;
+            }
+            let mut left = MOST_EVALUATIONS;
+            false_however_read(&|read| verdict(part, read), &mut reading, &open, &mut left)
+        })
     };
     sites
         .into_iter()
-        .filter(|tied| {
-            let mut on = nullable
+        .map(|mut tied| {
+            let read: Vec<usize> = (0..bound.len().min(generics.len()))
+                .filter(|&index| matches!(bound[index], Argument::Type(Type::Nullable(_))))
+                .filter(|&index| {
+                    let at = [generics[index].at];
+                    tied.templates
+                        .iter()
+                        .flatten()
+                        .any(|ty| mentions_any(ty, &at))
+                })
+                .filter(|&index| called_for(index))
+                .collect();
+            if read.is_empty() {
+                return tied;
+            }
+            let mut reading = vec![Some(false); generics.len()];
+            for &index in &read {
+                reading[index] = Some(true);
+            }
+            let arguments: Vec<Option<Argument>> = (0..generics.len())
+                .map(|index| argument(index, &reading))
+                .collect();
+            let map: Vec<(Location, &Argument)> = own
                 .iter()
-                .copied()
-                .filter(|&index| tied.mentioned.contains(&generics[index].at))
-                .peekable();
-            on.peek().is_none() || !on.all(called_for)
+                .zip(&arguments)
+                .filter_map(|(at, argument)| Some((*at, argument.as_ref()?)))
+                .collect();
+            let read: Vec<Location> = read.iter().map(|&index| generics[index].at).collect();
+            for (operand, written) in tied.operands.iter_mut().zip(&tied.templates) {
+                if let Some(written) = written.as_ref().filter(|ty| mentions_any(ty, &read)) {
+                    *operand = placed(substitute_within(written, &map), &own);
+                }
+            }
+            tied
         })
         .collect()
 }

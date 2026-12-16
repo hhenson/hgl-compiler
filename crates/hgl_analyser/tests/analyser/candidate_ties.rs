@@ -1559,3 +1559,83 @@ fn a_nullable_tie_holds_beside_a_relation_of_other_bindings() {
         }
     }
 }
+
+/// GEN-3, GEN-5, GEN-16: the requirement names `A` and `B`. `A == D` calls
+/// for the read of `A`, and `B` can stay whole, so the requirement is
+/// asked of the `str` and the `i64?`. With no `A == D` nothing calls for
+/// that read and the tie stays; with no requirement there is none.
+#[test]
+fn a_nullable_tie_takes_the_read_of_one_of_its_bindings() {
+    for (condition, tied) in [
+        ("marked(Grade, B, A) && A == D && B == i64?", false),
+        ("marked(Grade, B, A) && A == D && B == i64", false),
+        ("marked(Grade, B, A) && B == i64?", true),
+        ("A == D && B == i64?", false),
+    ] {
+        let checked = module(&format!(
+            "{GRADE}operator marked<X, Y, Z>(x: X, z: Z, y: Y) -> bool\n\
+             impl const fn marked<Y, Z>(x: Grade, z: Z, y: Y) -> bool => true\n\
+             impl const fn marked<X, Z>(x: X, z: Z, y: str?) -> bool => false\n\
+             operator describe<A, B, D>(a: A, b: B, d: D) -> i64\n\
+             impl const fn describe<A, B, D>(a: A, b: B, d: D) -> i64 requires {condition} => 31\n\
+             const fn use_it(d: str, a: str?, b: i64?) -> i64 => describe(a, b, d)\n"
+        ));
+        if tied {
+            assert!(no_candidate(&checked), "{condition}: {}", checked.report);
+        } else {
+            assert!(!checked.rejected, "{condition}: {}", checked.report);
+        }
+    }
+}
+
+/// GEN-3, GEN-5, GEN-16: the same where the two bindings are parts of one
+/// operand.
+#[test]
+fn a_nullable_tie_takes_the_read_of_one_part_of_an_operand() {
+    for (relation, tied) in [("A == D && ", false), ("", true)] {
+        let checked = module(&format!(
+            "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked<T>(x: Grade, y: T) -> bool => true\n\
+             impl const fn marked<T>(x: T, y: tuple<str?, i64?>) -> bool => false\n\
+             operator describe<A, B, D>(a: A, b: B, d: D) -> i64\n\
+             impl const fn describe<A, B, D>(a: A, b: B, d: D) -> i64\n    \
+                 requires marked(Grade, tuple<A, B>) && {relation}B == i64? => 31\n\
+             const fn use_it(d: str, a: str?, b: i64?) -> i64 => describe(a, b, d)\n"
+        ));
+        if tied {
+            assert!(no_candidate(&checked), "{}", checked.report);
+        } else {
+            assert!(!checked.rejected, "{}", checked.report);
+        }
+    }
+}
+
+/// GEN-3, GEN-5: `A == D` calls for the read of `A` however many other
+/// `T?` bindings the condition names. With `D == D` in its place nothing
+/// calls for it, and the tie stays.
+#[test]
+fn a_nullable_tie_takes_a_read_called_for_beside_many_bindings() {
+    for (relation, tied) in [("A == D", false), ("D == D", true)] {
+        // More other bindings than could be tried in every combination
+        // within the search's bound.
+        let others = 0..20;
+        let join = |each: &dyn Fn(usize) -> String| others.clone().map(each).collect::<String>();
+        let generics = join(&|i| format!(", B{i}"));
+        let parameters = join(&|i| format!(", b{i}: B{i}"));
+        let conditions = join(&|i| format!(" && B{i} == B{i}"));
+        let given = join(&|i| format!(", b{i}: i64?"));
+        let passed = join(&|i| format!(", b{i}"));
+        let checked = module(&format!(
+            "{GRADE}{TIED_PAIR}\
+             operator describe<A, D{generics}>(a: A, d: D{parameters}) -> i64\n\
+             impl const fn describe<A, D{generics}>(a: A, d: D{parameters}) -> i64\n    \
+                 requires marked(Grade, A) && {relation}{conditions} => 31\n\
+             const fn use_it(d: str, a: str?{given}) -> i64 => describe(a, d{passed})\n"
+        ));
+        if tied {
+            assert!(no_candidate(&checked), "{}", checked.report);
+        } else {
+            assert!(!checked.rejected, "{}", checked.report);
+        }
+    }
+}
