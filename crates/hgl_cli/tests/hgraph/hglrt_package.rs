@@ -28,7 +28,9 @@ use super::{scratch, sdk_named, text};
 /// make it: with the consumer's languages and policies, each of its names
 /// bound as it is for the consumer, to a variable, a cache entry or both,
 /// and a copy of its redirects that shares no file with them. It runs none
-/// of the consumer's hooks into language setup. A search the consumer has disabled refuses it only where the
+/// of the consumer's hooks into language setup, a redirect's own
+/// `try_compile`, `enable_language` or nested `project` included. A refusal
+/// leaves the captures of the consumer's last regular expression. A search the consumer has disabled refuses it only where the
 /// search would be made, and Threads is found or not as it is for them. A
 /// dependency that says it is at another version once loaded is refused, as
 /// are headers from anywhere but the recorded packages', and a component.
@@ -164,7 +166,10 @@ fn the_exported_package_takes_only_its_recorded_sdk() {
     std::fs::write(source.join("use.cpp"), "int main() { return 0; }\n").unwrap();
     std::fs::write(
         source.join("CMakeLists.txt"),
-        r#"cmake_minimum_required(VERSION 3.25)
+        r#"if(NOT DEFINED CONSUMER_MINIMUM)
+    set(CONSUMER_MINIMUM 3.25)
+endif()
+cmake_minimum_required(VERSION ${CONSUMER_MINIMUM})
 project(consumer LANGUAGES CXX)
 if(FIND_HGRAPH_FIRST)
     find_package(hgraph CONFIG REQUIRED)
@@ -203,6 +208,8 @@ if(OPTIONAL_HGLRT)
             endforeach()
             string(APPEND said "${when} redirects [${contents}]\n")
             string(APPEND said "${when} flag [$CACHE{CONSUMER_FLAG}]\n")
+            string(APPEND said "${when} captures [${CMAKE_MATCH_COUNT}|${CMAKE_MATCH_0}|\
+${CMAKE_MATCH_1}|${CMAKE_MATCH_2}]\n")
         endif()
     endmacro()
     if(DEFINED CONSUMER_OLD_POLICY)
@@ -393,13 +400,14 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     let own_deps = private_deps("own-deps");
     let package = runtime("guarded", &guarded, &own_deps);
     let lookups = std::cell::Cell::new(0);
-    let optional_after = |fallback: bool, before: Option<&str>| {
+    let optional_with = |fallback: bool, given: &[String], before: Option<&str>| {
         lookups.set(lookups.get() + 1);
         let build = format!("optional-{}", lookups.get());
         let mut extra = vec![
             "-DOPTIONAL_HGLRT=ON".to_string(),
             "-DFETCHCONTENT_FULLY_DISCONNECTED=ON".to_string(),
         ];
+        extra.extend_from_slice(given);
         if fallback {
             extra.push(format!(
                 "-DCMAKE_PREFIX_PATH={};{}",
@@ -415,6 +423,8 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         succeeded(&build, consumer(&build, &package, &extra));
         std::fs::read_to_string(root.join(build).join("said.txt")).unwrap()
     };
+    let optional_after =
+        |fallback: bool, before: Option<&str>| optional_with(fallback, &[], before);
     let optional = |fallback: bool| optional_after(fallback, None);
     // Untouched, it is found, so what refuses it below is what was done.
     let said = optional(false);
@@ -424,18 +434,22 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     );
     // The consumer is refused, and is left exactly what it had: after
     // `before`, a script of its own, or with nothing of its own at all.
-    let left_as = |what: &str, fallback: bool, before: Option<&str>, because: &str| {
-        let said = optional_after(fallback, before);
-        let line = format!("{what}, fallback {fallback}: {said}");
-        let had = |when: &str| -> Vec<String> {
-            said.lines()
-                .filter_map(|line| line.strip_prefix(when))
-                .map(str::to_string)
-                .collect()
+    let left_with =
+        |what: &str, fallback: bool, given: &[String], before: Option<&str>, because: &str| {
+            let said = optional_with(fallback, given, before);
+            let line = format!("{what}, fallback {fallback}: {said}");
+            let had = |when: &str| -> Vec<String> {
+                said.lines()
+                    .filter_map(|line| line.strip_prefix(when))
+                    .map(str::to_string)
+                    .collect()
+            };
+            assert!(!said.contains("found\n"), "{line}");
+            assert_eq!(had("defined "), had("before "), "{line}");
+            assert!(said.contains(because), "{line}");
         };
-        assert!(!said.contains("found\n"), "{line}");
-        assert_eq!(had("defined "), had("before "), "{line}");
-        assert!(said.contains(because), "{line}");
+    let left_as = |what: &str, fallback: bool, before: Option<&str>, because: &str| {
+        left_with(what, fallback, &[], before, because);
     };
     let left_nothing = |what: &str, because: &str| {
         for fallback in [false, true] {
@@ -1210,6 +1224,183 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
             "the toolchain file records: {recorded}"
         );
         not_run_by_a_rehearsal("a toolchain file");
+    }
+
+    // A policy the consumer has not set is not set for a redirect either:
+    // under an unset CMP0126, writing a cache entry unbinds the variable.
+    let older = ["-DCONSUMER_MINIMUM=3.20".to_string()];
+    left_with(
+        "simdjson redirect under an unset CMP0126",
+        false,
+        &older,
+        Some(&format!(
+            "{}{}",
+            flag("ON", "ON"),
+            redirected("simdjson", &turns_off("CONSUMER_FLAG"))
+        )),
+        "does not give simdjson::simdjson",
+    );
+    let said = optional_with(
+        false,
+        &older,
+        Some(&format!(
+            "{}{}",
+            flag("ON", "ON"),
+            redirected("fmt", &turns_off("NOT CONSUMER_FLAG"))
+        )),
+    );
+    assert!(
+        said.contains("found\n"),
+        "fmt redirect under an unset CMP0126: {said}"
+    );
+
+    // The captures of the consumer's last match are its own: a redirect reads
+    // them, and a refusal leaves them.
+    let matched = "string(REGEX MATCH \"(review)-(match)\" unused \"review-match\")\n";
+    let said = optional_after(
+        false,
+        Some(&format!(
+            "{matched}{}",
+            redirected(
+                "fmt",
+                "if(\"${CMAKE_MATCH_1}\" STREQUAL \"review\")\n@\nendif()"
+            )
+        )),
+    );
+    assert!(
+        said.contains("found\n"),
+        "fmt redirect on a capture: {said}"
+    );
+    left_unchanged(
+        "captures through a refused rehearsal",
+        &format!(
+            "{matched}{}",
+            redirected("simdjson", "set(simdjson_FOUND FALSE)")
+        ),
+        "does not give simdjson::simdjson",
+    );
+    left_unchanged(
+        "captures through a refusal before any rehearsal",
+        &format!("{matched}set(HGLRT_ARGUMENTS COMPONENTS nonesuch)\n"),
+        "it has no components",
+    );
+
+    // A hook into language setup is bound for the first search for Threads
+    // as for any other.
+    let empty_hook = root.join("empty-hook.cmake");
+    std::fs::write(&empty_hook, "").unwrap();
+    let hooked = format!(
+        "set(CMAKE_USER_MAKE_RULES_OVERRIDE \"{}\")\n",
+        empty_hook.display()
+    );
+    let said = optional_after(
+        false,
+        Some(&format!(
+            "{hooked}{}",
+            threads_redirect(&format!(
+                "if(DEFINED CMAKE_USER_MAKE_RULES_OVERRIDE)\n{gives_threads}\
+                 else()\nset(Threads_FOUND FALSE)\nendif()\n"
+            ))
+        )),
+    );
+    assert!(
+        said.contains("found\n"),
+        "Threads redirect requiring a hook: {said}"
+    );
+    left_unchanged(
+        "simdjson redirect declining what a Threads redirect saw",
+        &format!(
+            "{hooked}{}{}",
+            threads_redirect(&format!(
+                "if(NOT TARGET Threads::Threads AND DEFINED CMAKE_USER_MAKE_RULES_OVERRIDE)\n\
+                 set(CONSUMER_SAW_HOOK TRUE)\nendif()\n\
+                 {gives_threads}"
+            )),
+            redirected("simdjson", "if(NOT CONSUMER_SAW_HOOK)\n@\nendif()")
+        ),
+        "does not give simdjson::simdjson",
+    );
+
+    // What a redirect itself compiles, enables or configures runs the
+    // consumer's hooks in the consumer's project and in no rehearsal. Each
+    // way in is taken twice: by a redirect that then gives the package, so
+    // that the hook is seen to run, and by one that then refuses.
+    let nested = root.join("nested-project");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("CMakeLists.txt"), "project(nested NONE)\n").unwrap();
+    let source_file =
+        "file(WRITE \"${CMAKE_BINARY_DIR}/probe.cpp\" \"int main() { return 0; }\\n\")\n";
+    let make_rules = format!(
+        "set(CMAKE_USER_MAKE_RULES_OVERRIDE \"{}\" CACHE FILEPATH \"\")\n",
+        hook.display()
+    );
+    let project_include = format!("set(CMAKE_PROJECT_INCLUDE \"{}\")\n", hook.display());
+    let toolchain = [format!("-DCMAKE_TOOLCHAIN_FILE={}", hook.display())];
+    let entries: [(&str, &[String], &str, String); 5] = [
+        (
+            "try_compile",
+            &[],
+            &make_rules,
+            format!(
+                "{source_file}try_compile(probed \"${{CMAKE_BINARY_DIR}}/probe\" \"${{CMAKE_BINARY_DIR}}/probe.cpp\"\n\
+                 OUTPUT_VARIABLE said_by_it)\n\
+                 if(NOT probed OR \"${{said_by_it}}\" STREQUAL \"\")\nmessage(FATAL_ERROR \"try_compile\")\nendif()"
+            ),
+        ),
+        (
+            "try_run",
+            &[],
+            &make_rules,
+            format!(
+                "{source_file}try_run(ran built \"${{CMAKE_BINARY_DIR}}/probe\" \"${{CMAKE_BINARY_DIR}}/probe.cpp\")\n\
+                 if(NOT built OR NOT \"${{ran}}\" STREQUAL \"0\")\nmessage(FATAL_ERROR \"try_run\")\nendif()"
+            ),
+        ),
+        (
+            "enable_language",
+            &[],
+            &make_rules,
+            "enable_language(C)\nif(NOT CMAKE_C_COMPILER_LOADED)\nmessage(FATAL_ERROR \"enable_language\")\nendif()"
+                .to_string(),
+        ),
+        (
+            "a nested project",
+            &[],
+            &project_include,
+            format!(
+                "add_subdirectory(\"{}\" \"${{CMAKE_BINARY_DIR}}/nested-project\")",
+                nested.display()
+            ),
+        ),
+        (
+            "check_language",
+            &toolchain,
+            "",
+            "include(CheckLanguage)\ncheck_language(C)\n\
+             if(NOT CMAKE_C_COMPILER)\nmessage(FATAL_ERROR \"check_language\")\nendif()"
+                .to_string(),
+        ),
+    ];
+    for (entry, given, setting, act) in &entries {
+        let _ = std::fs::remove_file(&records);
+        let gives = format!("{setting}{}", redirected("simdjson", &format!("{act}\n@")));
+        let said = optional_with(false, given, Some(&gives));
+        assert!(said.contains("found\n"), "{entry}, then found: {said}");
+        let recorded = std::fs::read_to_string(&records).unwrap_or_default();
+        assert!(!recorded.is_empty(), "{entry}: the hook did not run here");
+        not_run_by_a_rehearsal(&format!("{entry}, then found"));
+        let refuses = format!(
+            "{setting}{}",
+            redirected("simdjson", &format!("{act}\nset(simdjson_FOUND FALSE)"))
+        );
+        left_with(
+            &format!("{entry}, then refused"),
+            false,
+            given,
+            Some(&refuses),
+            "does not give simdjson::simdjson",
+        );
+        not_run_by_a_rehearsal(&format!("{entry}, then refused"));
     }
 
     // What hgraph's package sets on a simdjson the consumer brought is not

@@ -818,8 +818,10 @@ of their own, run as a process of its own with the consumer's languages:
 once alone, and once with the consumer's targets, policies and names, each
 bound to a variable, a cache entry or both as it is for the consumer, and a
 copy of its package redirects that shares no file with them. That project
-sets its languages up without the consumer's toolchain file or other hooks,
-and asks for Threads in the order the consumer's project will. They are
+sets its languages up without the consumer's toolchain file, runs none of
+the consumer's hooks into language or project setup, also where a redirect
+compiles, enables a language or configures a project, and asks for Threads
+in the order the consumer's project will. They are
 loaded in the consumer's project only once both have passed and the consumer
 has found Threads: a refused package leaves none of their targets, and the
 consumer's prefix path, `NAME_DIR` cache entries and package redirects as
