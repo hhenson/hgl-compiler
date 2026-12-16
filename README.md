@@ -24,8 +24,8 @@ touching the front end. The target, `hgraph`, writes C++ against the
 
 | Stage | State |
 | --- | --- |
-| Lexer | implemented: tokens and literal values under `LEX-1` to `LEX-25`, less the five rules left to later stages; catalogued diagnostic codes |
-| Parser | implemented: every production of the pinned grammar to a lossless syntax tree; the parser's part of 31 rules |
+| Lexer | implemented: tokens and literal values under `LEX-1` to `LEX-29`, less the six rules left to the parser; catalogued diagnostic codes |
+| Parser | implemented: a lossless syntax tree for the supported syntax of the pinned grammar; the parser's part of 75 rules, 53 done, 9 partial and 13 planned |
 | Formatter | planned |
 | Analyser, error reporting | partial: modules, parts, declarations, imports, names, written and declared types, the typed bodies of value functions, nodes, sources, graphs and tests, phases, constants and generic selection (`hgl check`); what each pass leaves is in [docs/architecture/analyser.md](docs/architecture/analyser.md) |
 | Test runner | rejection cases: `# expect-error` annotations matched one to one against diagnostics, for every catalogued code the compiler reports (`hgl test`); tests built and run on hgraph (`hgl test --target hgraph`), where the target writes what they need |
@@ -41,11 +41,61 @@ Each rule and the stage that implements it: [docs/rules.md](docs/rules.md).
 
 The compiler supports Linux on x86-64 and macOS on Apple silicon (arm64); Windows is not supported.
 
-On Apple silicon with macOS 26.0 or later, install the [release bundle](docs/releases.md) with `brew install hhenson/hgraph/hgl`,
-and upgrade it with `brew upgrade hhenson/hgraph/hgl`. The optional
-`hhenson/hgraph/hgl-debug` package adds hgraph's libraries built for
-debugging and the release's symbol files. A bundle holds the hgraph SDK of
-the tag `hgl --version` names.
+Each [release](https://github.com/hhenson/hgl-compiler/releases) has a
+[bundle](docs/releases.md) for each platform, with its SHA-256:
+`hgl-VERSION-macos-arm64.tar.gz` for Apple silicon with macOS 26.0 or
+later, and `hgl-VERSION-linux-x86_64.tar.gz` for x86-64 Ubuntu 26.04. A
+bundle holds `hgl` and the hgraph SDK of the tag `hgl --version` names. To
+install one, check it, unpack it where you choose and put its `bin` on
+`PATH`; to upgrade, install the new release the same way and take the old
+one off `PATH`.
+
+```text
+VERSION=2026.12.4
+case "$(uname -s)" in
+  Darwin) PLATFORM=macos-arm64; sha() { shasum -a 256 "$@"; } ;;
+  *) PLATFORM=linux-x86_64; sha() { sha256sum "$@"; } ;;
+esac
+BASE=https://github.com/hhenson/hgl-compiler/releases/download/$VERSION
+A="hgl-$VERSION-$PLATFORM.tar.gz"
+if curl -fLO "$BASE/$A" &&
+  curl -fLO "$BASE/$A.sha256" &&
+  sha "$A" > "$A.computed" &&
+  cmp -s "$A.computed" "$A.sha256"; then
+  echo "$A: OK" &&
+    tar -xzf "$A" &&
+    export PATH="$PWD/hgl-$VERSION-$PLATFORM/bin:$PATH" &&
+    hgl --version
+else
+  echo "$A: download or checksum failed: not unpacked" >&2
+  false
+fi
+```
+
+It runs in Bash or zsh. It unpacks only when both downloads succeed, the
+checksum tool succeeds, and the `.sha256` file is, byte for byte, the line
+the tool prints for the archive named: its digest, two spaces, its name
+and a newline. A failed download stops it even where an earlier copy of
+either file is in the directory. A checksum file for another archive, or
+with anything more or less, does not pass. Unpack nothing whose check
+fails.
+
+On Apple silicon, `brew install hhenson/hgraph/hgl` installs the macOS
+bundle and `brew upgrade hhenson/hgraph/hgl` upgrades it. The optional
+debug archive, `hgl-debug-VERSION-PLATFORM.tar.gz`, checked the same way
+against its own `.sha256` and unpacked in the same directory, or the
+`hhenson/hgraph/hgl-debug` package, adds hgraph's libraries built for
+debugging and the release's symbol files.
+
+Building and running a program on hgraph also needs CMake, Ninja, and GCC
+15 on Linux or Apple clang 21 on macOS. With a bundle's `hgl` on `PATH`,
+in a checkout of this repository:
+
+```text
+hgl check examples/pricing
+hgl test examples/pricing --target hgraph
+hgl run examples/pricing --application examples.pricing.backtest
+```
 
 To build from source, use Cargo.
 
@@ -133,7 +183,7 @@ and prints the publications recorded before it stopped.
 `--target hgraph` is the one target, and what `hgl emit` and `hgl run`
 use when none is named. It builds against hgraph's C++ SDK, whose
 install prefix `HGL_HGRAPH_SDK` names and whose dependency prefix
-`HGL_HGRAPH_DEPS` names. The [macOS release bundle](docs/releases.md)
+`HGL_HGRAPH_DEPS` names. A [release bundle](docs/releases.md)
 provides both prefixes. A debug build (`hgl run --debug-build DIR`) links
 hgraph's libraries built for debugging where `HGL_HGRAPH_DEBUG` names
 them or the optional `hgl-debug` package is installed beside `hgl`, and

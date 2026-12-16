@@ -1,0 +1,21 @@
+application notes.durations
+
+/** How long an order may rest: its timeout and a 30-second grace. */
+fn resting_limit(timeout: duration) -> duration => timeout + 30s
+
+/** Each timeout in turn, one a second. */
+fn timeouts(const values: list<duration>) -> duration {
+    for value in values {
+        yield 1s: value
+    }
+}
+
+/** The resting limit of each replayed timeout. */
+fn limits(const values: list<duration>) -> duration => resting_limit(timeouts(values))
+
+test the_limit_is_written_in_every_unit_it_needs {
+    assert eval resting_limit(timeout: [1m, 1500ms, 2h]) == [1m30s, 31s500ms, 2h30s]
+    assert format("{}", 1m + 30s) == "1m30s"
+}
+
+eval limits(values: [1m, 1500ms, 2h, -2m])

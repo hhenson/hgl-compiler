@@ -1,0 +1,29 @@
+module notes.type_packs
+
+struct Tick<...Ts> { cells: tuple<str, ...Ts> }
+
+const fn symbol<...Ts>(cells: tuple<str, ...Ts>) -> str => cells[0]
+
+const fn notional(price: f64, size: i64) -> f64 {
+    let tick = Tick<f64, i64>(cells: ("AAPL", price, size))
+    return tick.cells[1] * convert<f64>(tick.cells[2])
+}
+
+fn notionals(price: f64, size: i64) -> f64 => notional(price, size)
+
+const fn scaled(price: f64, size: i64) -> f64 => price * convert<f64>(size)
+
+const fn inputs_for<R, ...Ps>(pricer: const fn(...{Ps}) -> R, inputs: tuple<...Ps>) -> tuple<...Ps> => inputs
+
+test a_struct_holds_a_tuple_of_a_pack {
+    let quote = Tick<f64, f64>(cells: ("MSFT", 410.5, 411.0))
+    assert symbol(quote.cells) == "MSFT"
+    assert eval notionals(price: [10.0, 10.5], size: [100, 200]) == [1000.0, 2100.0]
+}
+
+test a_tuple_is_held_to_the_function_given {
+    assert inputs_for(scaled, (10.5, 200)) == (10.5, 200)
+}
+
+# expect-error(type, "type.mismatch")
+const fn misread() -> tuple<f64, i64> => inputs_for(scaled, (10.5, "200"))
