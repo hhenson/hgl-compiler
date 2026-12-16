@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::program::Program;
 mod sequence_readings;
+use super::nullable_ties::{CandidateTrial, TieFrame};
 use sequence_readings::CandidateGroup;
 pub(super) use sequence_readings::contains_sequence;
 
@@ -710,6 +711,9 @@ impl<'a> Typer<'a> {
                 Vec::new()
             };
             let condition = clause;
+            // The parameters whose read a tie refused: a reading that keeps
+            // one whole is tried too.
+            let mut kept_whole = vec![false; signature.generics.len()];
             let rejects_form = |generic: &GenericParameter, ty: &Type| {
                 let Some(condition) = &condition else {
                     return false;
@@ -813,13 +817,33 @@ impl<'a> Typer<'a> {
                     (
                         &widens,
                         &defaults,
-                        converting.then_some((self, forms, &payload_parameters, &rejects_form)),
+                        converting.then_some((
+                            self,
+                            forms,
+                            (&payload_parameters, &kept_whole),
+                            &rejects_form,
+                        )),
                     ),
                     &mut choose,
                 )
                 else {
                     continue;
                 };
+                let whole_generics = (forms == ArgumentForms::Payload
+                    && !options.requirement_probe)
+                    .then(|| {
+                        instance(
+                            self,
+                            signature,
+                            (module, candidate),
+                            (given, &bound),
+                            wanted,
+                            (&widens, &defaults, None),
+                            &mut |_| ResultBinding::Whole,
+                        )
+                    })
+                    .flatten()
+                    .map(|whole| whole.1);
                 let mut callbacks = Vec::new();
                 let mut inferred_inputs = None;
                 let mut ambiguous_literal = None;
@@ -894,7 +918,35 @@ impl<'a> Typer<'a> {
                 // requirement demonstrably fails with this call's
                 // resolved inputs is no candidate for it; one the
                 // requirement cannot be told of stays admitted.
-                if !self.public_requirement_holds(operator, public, &taken, wanted.place, given) {
+                let trial = CandidateTrial {
+                    operator,
+                    public,
+                    candidate: (module, declaration),
+                    declared: signature,
+                    taken: &taken,
+                    generics: &generics,
+                    type_packs: &type_packs,
+                    given,
+                    bound: &bound,
+                    place: wanted.place,
+                };
+                let ties_before = self.nullable_ties.count();
+                let ties = if options.requirement_probe || whole_generics.is_some() {
+                    let readable = whole_generics.as_deref();
+                    let readable = readable.map(|whole| (whole, payload_parameters.as_slice()));
+                    self.tie_frame(&trial, options.requirement_probe, readable)
+                } else {
+                    TieFrame::default()
+                };
+                let (holds, ties) = self.with_tie_frame(ties, |typer| {
+                    typer.public_requirement_holds(operator, public, &taken, wanted.place, given)
+                });
+                if !holds {
+                    self.weigh_nested_ties(&trial, &ties, ties_before);
+                    if ties.keep_refused_whole(&mut kept_whole) {
+                        trials.clear();
+                        initial = Some((0, Vec::new()));
+                    }
                     continue;
                 }
                 if let Some(result) = success
@@ -957,15 +1009,34 @@ impl<'a> Typer<'a> {
                     Some(false) => continue,
                     None => {}
                 }
-                let admits = self.admits_call(
-                    (candidate, &taken),
-                    (operator_declaration, public),
-                    ((module, declaration), &generics, &type_packs),
-                    (given, &bound, wanted),
-                    (widening, converting, options),
-                );
+                let (admits, ties) = self.with_tie_frame(ties, |typer| {
+                    typer.admits_call(
+                        (candidate, &taken),
+                        (operator_declaration, public),
+                        ((module, declaration), &generics, &type_packs),
+                        (given, &bound, wanted),
+                        (widening, converting, options),
+                    )
+                });
                 admitted.fits |= !matches!(admits, Admits::Misfit | Admits::No);
                 if !matches!(admits, Admits::Yes | Admits::Unknown) {
+                    let trial = CandidateTrial {
+                        operator,
+                        public,
+                        candidate: (module, declaration),
+                        declared: signature,
+                        taken: &taken,
+                        generics: &generics,
+                        type_packs: &type_packs,
+                        given,
+                        bound: &bound,
+                        place: wanted.place,
+                    };
+                    self.weigh_nested_ties(&trial, &ties, ties_before);
+                    if ties.keep_refused_whole(&mut kept_whole) {
+                        trials.clear();
+                        initial = Some((0, Vec::new()));
+                    }
                     continue;
                 }
                 let reads: Vec<usize> = given
@@ -1078,6 +1149,35 @@ impl<'a> Typer<'a> {
         if declaration.requirement(self.env.program).is_none() {
             return true;
         }
+        let arguments = self.public_arguments(operator, public, taken, expected, given);
+        let mark = self.mark();
+        // A trial's own reports are not the call's (GEN-6 witnesses try
+        // the same way): only a requirement told false excludes.
+        let fails = matches!(
+            self.requires_told_with_packs(
+                (operator.module, operator.declaration),
+                &arguments,
+                &[],
+                None,
+            ),
+            Some((_, Some(false), _))
+        );
+        self.take_back(mark, false);
+        !fails
+    }
+
+    /// The operator's generic arguments at a call that takes a candidate
+    /// as `taken` (GEN-2, GEN-4). One that nothing decides is unknown.
+    pub(super) fn public_arguments(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        taken: &Signature,
+        expected: Option<&Type>,
+        given: &[Given],
+    ) -> Vec<Argument> {
+        let declaration =
+            &self.env.program.modules[operator.module].declarations[operator.declaration];
         // The public parameter each candidate parameter supplies, taken
         // with its resolved type: the typed argument decides its generic
         // (GEN-2).
@@ -1119,7 +1219,7 @@ impl<'a> Typer<'a> {
                 found[index] = Some(argument);
             }
         }
-        let arguments: Vec<Argument> = public
+        public
             .generics
             .iter()
             .zip(found)
@@ -1129,21 +1229,7 @@ impl<'a> Typer<'a> {
                     _ => Argument::Type(Type::Unknown),
                 })
             })
-            .collect();
-        let mark = self.mark();
-        // A trial's own reports are not the call's (GEN-6 witnesses try
-        // the same way): only a requirement told false excludes.
-        let fails = matches!(
-            self.requires_told_with_packs(
-                (operator.module, operator.declaration),
-                &arguments,
-                &[],
-                None,
-            ),
-            Some((_, Some(false), _))
-        );
-        self.take_back(mark, false);
-        !fails
+            .collect()
     }
 
     /// EXPR-9, GEN-17: a literal captured by a type pack is read as the
@@ -2483,6 +2569,73 @@ impl<'a> Typer<'a> {
             Some(false) => Admits::No,
             None => Admits::Unknown,
         }
+    }
+
+    /// The GEN-18 answers and the option values a candidate's `condition`
+    /// is judged with at `trial`'s call, as [`Typer::admits_call`] has them.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn candidate_condition_facts(
+        &self,
+        trial: &CandidateTrial<'_>,
+        condition: &SourceUse,
+    ) -> (
+        Vec<(crate::body::Site, Option<bool>)>,
+        Vec<super::requirements::CandidateOption>,
+    ) {
+        let program = self.env.program;
+        let (module, declaration) = trial.candidate;
+        let candidate = &program.modules[module].declarations[declaration];
+        let operator =
+            &program.modules[trial.operator.module].declarations[trial.operator.declaration];
+        let laws = super::law_calls::verdicts(condition, &|node| {
+            self.law_call(trial.candidate, trial.taken, node, &|parameter| {
+                let position = trial
+                    .bound
+                    .iter()
+                    .position(|place| place.parameter() == Some(parameter))?;
+                Some(&trial.given[position].value)
+            })
+        });
+        let mut options = Vec::new();
+        for name in condition_option_names(program, condition, &trial.taken.parameters) {
+            let Some(index) = trial
+                .taken
+                .parameters
+                .iter()
+                .position(|parameter| parameter.name == name)
+            else {
+                continue;
+            };
+            let ty = &trial.taken.parameters[index].ty;
+            let argument = trial
+                .bound
+                .iter()
+                .position(|&place| place == Place::Parameter(index));
+            let value = match argument {
+                Some(position) => trial.given[position]
+                    .node
+                    .as_ref()
+                    .and_then(|node| self.given_constant(node, Some(ty)).ok()),
+                None => {
+                    let public = trial
+                        .public
+                        .parameters
+                        .iter()
+                        .zip(trial.public.candidate_parameters(trial.taken))
+                        .find_map(|(parameter, slot)| (slot == Some(index)).then_some(parameter));
+                    let default = default_at(program, candidate, &trial.taken.parameters[index])
+                        .or_else(|| default_at(program, operator, public?));
+                    match default {
+                        Some(default) => self.read_value(default.view(), Some(ty)).ok(),
+                        None => Some(ConstantValue::Null),
+                    }
+                }
+            };
+            if let Some(value) = value {
+                options.push((name, ty.clone(), value));
+            }
+        }
+        (laws, options)
     }
 
     /// GEN-5: compare the known parts of the requested output. A place
@@ -4938,7 +5091,7 @@ fn instance<'s>(
         Option<(
             &Typer<'_>,
             ArgumentForms,
-            &[bool],
+            (&[bool], &[bool]),
             &dyn Fn(&GenericParameter, &Type) -> bool,
         )>,
     ),
@@ -5082,7 +5235,7 @@ fn candidate_bindings(
         Option<(
             &Typer<'_>,
             ArgumentForms,
-            &[bool],
+            (&[bool], &[bool]),
             &dyn Fn(&GenericParameter, &Type) -> bool,
         )>,
     ),
@@ -5193,7 +5346,7 @@ fn candidate_bindings(
         for given in arguments {
             let actual = given.inference_type();
             let actual = match converting {
-                Some((typer, forms, payload_parameters, rejects_form))
+                Some((typer, forms, (payload_parameters, kept_whole), rejects_form))
                     if !given.by_place && given.explicit.is_none() =>
                 {
                     // GEN-2: the first argument decides a bare parameter.
@@ -5205,7 +5358,7 @@ fn candidate_bindings(
                     {
                         infer_payload(
                             actual,
-                            forms,
+                            (forms, kept_whole.get(index) == Some(&true)),
                             |ty| rejects_form(&generics[index], ty),
                             choose,
                         )
@@ -5432,7 +5585,7 @@ fn candidate_bindings(
 /// out one form for this binding independently of its other bindings.
 fn infer_payload<'t>(
     actual: &'t Type,
-    forms: ArgumentForms,
+    (forms, kept_whole): (ArgumentForms, bool),
     rejects: impl Fn(&Type) -> bool,
     choose: &mut dyn FnMut([Option<ResultBinding>; 3]) -> ResultBinding,
 ) -> &'t Type {
@@ -5468,7 +5621,21 @@ fn infer_payload<'t>(
                 },
             }
         }
-        Type::Nullable(value) if !rejects(value) => value,
+        Type::Nullable(value) if !rejects(value) => {
+            // GEN-5: where a tie refused this read, the reading without
+            // it is tried after the one with it.
+            if kept_whole
+                && keep
+                && choose([
+                    Some(ResultBinding::Success),
+                    Some(ResultBinding::Whole),
+                    None,
+                ]) == ResultBinding::Whole
+            {
+                return actual;
+            }
+            value
+        }
         _ => actual,
     }
 }

@@ -7,6 +7,7 @@ mod categories;
 mod fields;
 mod finite;
 mod solving;
+pub(super) use solving::{strip_null, strip_null_where_resolved};
 
 pub(crate) use categories::Categories;
 pub(super) use fields::{field_types, field_view, over_fields};
@@ -164,7 +165,7 @@ impl SourceUse {
     }
 
     /// GEN-16: the written argument types, excluding the callee and result.
-    fn requirement_operands(&self) -> impl Iterator<Item = Self> {
+    pub(super) fn requirement_operands(&self) -> impl Iterator<Item = Self> {
         self.view()
             .inputs()
             .iter()
@@ -174,7 +175,7 @@ impl SourceUse {
 
     /// GEN-16: an absent arrow leaves the result unconstrained. A written
     /// arrow without a readable type makes the entire requirement unreadable.
-    fn requirement_result(
+    pub(super) fn requirement_result(
         &self,
         read: impl FnOnce(&SourceUse) -> Option<Type>,
     ) -> Option<Option<Type>> {
@@ -2287,7 +2288,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|(at, argument)| (*at, argument))
                 .collect();
-            Some(substitute_within(ty, &map))
+            Some(strip_null_where_resolved(substitute_within(ty, &map)))
         };
         let (module, declarations) = self.named_declarations(call)?;
         let declaration = declarations.iter().copied().find(|&declaration| {
@@ -6093,11 +6094,10 @@ fn compared(left: &ConstantValue, right: &ConstantValue, of: &Condition) -> Opti
     told
 }
 
-/// GEN-3: `strip_null(T)` is T without its outer `?`, read from a type
-/// that is resolved, and binds nothing. Where a T is not yet resolved
-/// the type it stands in supplies none. A `?` within a part of T is
-/// untouched: `strip_null(list<i64?>)` is `list<i64?>`.
-pub(super) fn strip_null(ty: Type) -> Option<Type> {
+/// GEN-3: [`strip_null`], or with `keep` [`strip_null_where_resolved`]. A
+/// `?` within a part of T is untouched: `strip_null(list<i64?>)` is
+/// `list<i64?>`.
+fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
     // The common case, a type that names no `strip_null`, is returned
     // whole. The rebuild below then runs only on a type written in a
     // `requires`, whose nesting the parser bounds; it calls itself for
@@ -6105,10 +6105,10 @@ pub(super) fn strip_null(ty: Type) -> Option<Type> {
     if !ty.any_part(&|part| matches!(part, Type::StripNull(_)), &|_| false) {
         return Some(ty);
     }
-    let part = |ty: Type| strip_null(ty).map(Box::new);
+    let part = |ty: Type| without_strip_null(ty, keep).map(Box::new);
     match ty {
         Type::StripNull(inner) => {
-            let inner = strip_null(*inner)?;
+            let inner = without_strip_null(*inner, keep)?;
             let resolved = !inner.any_part(
                 &|part| {
                     matches!(
@@ -6124,7 +6124,7 @@ pub(super) fn strip_null(ty: Type) -> Option<Type> {
                     other => other,
                 })
             } else {
-                None
+                keep.then(|| Type::StripNull(Box::new(inner)))
             }
         }
         Type::Named {
@@ -6141,7 +6141,7 @@ pub(super) fn strip_null(ty: Type) -> Option<Type> {
             arguments: arguments
                 .into_iter()
                 .map(|argument| match argument {
-                    Argument::Type(ty) => strip_null(ty).map(Argument::Type),
+                    Argument::Type(ty) => without_strip_null(ty, keep).map(Argument::Type),
                     argument => Some(argument),
                 })
                 .collect::<Option<Vec<_>>>()?,
@@ -6149,7 +6149,7 @@ pub(super) fn strip_null(ty: Type) -> Option<Type> {
         Type::Tuple(elements) => Some(Type::Tuple(
             elements
                 .into_iter()
-                .map(strip_null)
+                .map(|ty| without_strip_null(ty, keep))
                 .collect::<Option<Vec<_>>>()?,
         )),
         Type::List { element, size } => Some(Type::List {
@@ -6188,7 +6188,7 @@ pub(super) fn strip_null(ty: Type) -> Option<Type> {
                         crate::types::FunctionParameter::Fixed { name, ty } => {
                             crate::types::FunctionParameter::Fixed {
                                 name,
-                                ty: strip_null(ty)?,
+                                ty: without_strip_null(ty, keep)?,
                             }
                         }
                         other => other,
@@ -6200,7 +6200,7 @@ pub(super) fn strip_null(ty: Type) -> Option<Type> {
             // GEN-3: an unresolved T in the result supplies no type
             // for the whole form, as it does in a parameter's type.
             result: match function.result {
-                Some(result) => Some(strip_null(result)?),
+                Some(result) => Some(without_strip_null(result, keep)?),
                 None => None,
             },
             result_admits_none: function.result_admits_none,
@@ -6745,7 +6745,7 @@ fn queried_type(
 
 /// GEN-3: a disjunction of category memberships of one operand, written
 /// the same in each, as that operand and the categories it names.
-fn category_disjunction(node: &SourceUse) -> Option<(SourceUse, Categories)> {
+pub(super) fn category_disjunction(node: &SourceUse) -> Option<(SourceUse, Categories)> {
     let node = &node.condition_term();
     match node.predicate() {
         Some(Predicate::Or) => {
