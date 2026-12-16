@@ -1,0 +1,25 @@
+module notes.field_defaults
+
+abstract struct Quote {
+    symbol: str
+    lot: i64
+}
+
+abstract struct Board { lot: i64 = 100 }
+
+abstract struct OddLot { lot: i64 = 1 }
+
+struct Retail : Quote, Board, OddLot {}
+
+struct Block : Quote, OddLot, Board {}
+
+struct Future : Quote, Board { lot = 50 }
+
+fn lots(order: Block, quantity: i64) -> i64 => quantity // order.lot
+
+test the_last_parent_gives_the_default {
+    assert Retail(symbol: "AAPL").lot == 1
+    assert Block(symbol: "AAPL").lot == 100
+    assert Future(symbol: "ES").lot == 50
+    assert eval lots(order: [Block(symbol: "AAPL"), Block(symbol: "MSFT")], quantity: [300, 1200]) == [3, 12]
+}

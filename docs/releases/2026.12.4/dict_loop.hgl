@@ -1,0 +1,24 @@
+module notes.dict_loop
+
+const fn values(positions: dict<str, i64>, prices: dict<str, i64>) -> list<i64> =>
+    [for instrument, quantity in positions: quantity * get(prices, instrument, 0)]
+
+const fn total(amounts: list<i64>) -> i64 {
+    var sum = 0
+    for amount in amounts { sum += amount }
+    return sum
+}
+
+fn exposure(positions: dict<str, i64>, prices: dict<str, i64>) -> i64 =>
+    total(values(positions, prices))
+
+test a_loop_form_binds_each_key_and_value {
+    assert values(["AAPL": 60], ["AAPL": 190]) == [11400]
+    assert eval exposure(
+        positions: [["AAPL": 60, "MSFT": -50], ["AAPL": 60, "MSFT": 0]],
+        prices: [["AAPL": 190, "MSFT": 420], _],
+    ) == [-9600, 11400]
+}
+
+# expect-error(type, "type.mismatch")
+const fn quantities(positions: dict<str, i64>) -> list<i64> => [for quantity in positions: quantity]
