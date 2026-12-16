@@ -1142,8 +1142,15 @@ impl<'a> Typer<'a> {
             .as_ref()
             .and_then(|key| self.solver.known_answer(key, negated))
         {
+            if key
+                .as_ref()
+                .is_some_and(|key| self.tied_requirements.contains(key))
+            {
+                self.nullable_ties += 1;
+            }
             return answer;
         }
+        let ties_before = self.nullable_ties;
         let nullable_operand = operands
             .iter()
             .any(|(_, ty)| matches!(ty, Type::Nullable(_)));
@@ -1192,10 +1199,20 @@ impl<'a> Typer<'a> {
             return None;
         }
         // GEN-5, GEN-16: candidates that tie on a nullable operand give the
-        // requirement no one answer; the call that asked it is told so
-        // (`Typer::nullable_ties`).
-        if selected.len() > 1 && nullable_operand {
-            self.nullable_ties += 1;
+        // requirement no one answer, and so does a tie below it that left
+        // no candidate. A tie below a requirement that is answered is not
+        // counted (`Typer::nullable_ties`).
+        let tied = match selected.len() {
+            0 => self.nullable_ties > ties_before,
+            1 => false,
+            _ => nullable_operand,
+        };
+        self.nullable_ties = ties_before + u32::from(tied);
+        if tied
+            && let Some(key) = &key
+            && !self.tied_requirements.contains(key)
+        {
+            self.tied_requirements.push(key.clone());
         }
         // GEN-5: "Select exactly one most-specific admitted candidate."
         let answered = match (selected.pop(), selected.is_empty()) {

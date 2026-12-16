@@ -897,11 +897,14 @@ struct Typer<'a> {
     spent: bool,
     /// The active requirement tests and their rollback state.
     solver: Solver,
-    /// How many tests of a requirement have found its candidates tie on
-    /// an operand type that is nullable (GEN-5, GEN-16). It only counts
-    /// up and is not rolled back: a call compares it before and after
-    /// its whole-type candidates, so a tentative read's ties do no harm.
+    /// How many tests of a requirement so far have no answer because
+    /// its candidates tie on a nullable operand, or a requirement they
+    /// ask does (GEN-5, GEN-16). Not rolled back: a call compares it
+    /// before and after it tests one candidate.
     nullable_ties: u32,
+    /// The requirements counted in `nullable_ties`, so that a kept answer
+    /// is counted again for the next candidate that asks it.
+    tied_requirements: Vec<requirement_solver::Tested>,
     /// The readings of the construct being read, kept to be used again
     /// where their node is read in the same context (#1039).
     readings: readings::Readings<'a>,
@@ -1049,6 +1052,7 @@ impl<'a> Typer<'a> {
             flow: Flow::default(),
             solver: Solver::default(),
             nullable_ties: 0,
+            tied_requirements: Vec::new(),
             readings: readings::Readings::default(),
             selection: Selector::default(),
             constants: Default::default(),

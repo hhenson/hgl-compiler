@@ -113,6 +113,9 @@ struct Admissions<'s> {
     possible: Vec<(usize, Chosen<'s>)>,
     untold: bool,
     fits: bool,
+    /// The candidates, by module and declaration, that were not admitted
+    /// and whose test found a requirement tied on a nullable operand.
+    tied: Vec<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -134,6 +137,9 @@ struct AdmissionOptions<'a> {
     pending_default: Option<&'a ReflectedCall>,
     requirement_probe: bool,
     frame: Option<AdmissionFrame>,
+    /// The candidates an earlier form of this call found tied
+    /// ([`Admissions::tied`]).
+    tied: &'a [(usize, usize)],
 }
 
 impl<'s> Admissions<'s> {
@@ -153,6 +159,7 @@ impl<'s> Admissions<'s> {
             }
         }
         self.possible.extend(next.possible);
+        self.tied.extend(next.tied);
         self.untold |= next.untold;
         self.fits |= next.fits;
     }
@@ -325,23 +332,16 @@ impl<'a> Typer<'a> {
             &[ArgumentForms::Whole][..]
         };
         let mut untold = false;
-        let tied_before = self.nullable_ties;
+        let mut tied: Vec<(usize, usize)> = Vec::new();
         for widening in [false, true] {
             let mut fits = false;
             let mut result_forms = Admissions::default();
             for &form in forms {
-                // GEN-5, GEN-16: a requirement whose candidates tie on a
-                // nullable operand has no one answer. Reading the T of
-                // that operand, to bind a generic parameter from it, does
-                // not choose between the tied candidates, so no read
-                // is tried to get one.
-                if matches!(
-                    form,
-                    ArgumentForms::ConstrainedPayload | ArgumentForms::Payload
-                ) && self.nullable_ties > tied_before
-                {
-                    continue;
-                }
+                // `..options` copies the fields not named here.
+                let form_options = AdmissionOptions {
+                    tied: &tied,
+                    ..options
+                };
                 let admitted = if let Some(trials) = &function_trials {
                     let mut admitted = Admissions::default();
                     for trial in &trials.prepared {
@@ -356,7 +356,7 @@ impl<'a> Typer<'a> {
                             group.for_candidate(&trial.candidate),
                             &trial.given,
                             reflected.as_ref().unwrap_or(wanted),
-                            (widening, form, options),
+                            (widening, form, form_options),
                         );
                         if let Some(request) = &trial.request {
                             for chosen in next.known.iter_mut().map(|(_, chosen)| chosen) {
@@ -368,8 +368,15 @@ impl<'a> Typer<'a> {
                     }
                     admitted
                 } else {
-                    self.admitted_as(operator, group, given, wanted, (widening, form, options))
+                    self.admitted_as(
+                        operator,
+                        group,
+                        given,
+                        wanted,
+                        (widening, form, form_options),
+                    )
                 };
+                tied.extend(admitted.tied.iter().copied());
                 fits |= admitted.fits;
                 if has_checked_children || has_results && form != ArgumentForms::Whole {
                     // A more general inference pass can find an admitted
@@ -650,6 +657,18 @@ impl<'a> Typer<'a> {
         let mut admitted = Admissions::default();
         let converting = forms != ArgumentForms::Whole;
         for &(module, declaration, signature) in group.candidates {
+            // GEN-5, GEN-16: a requirement whose candidates tie on a
+            // nullable operand has no one answer, and reading the T of
+            // that operand does not choose between them. So the
+            // candidate that asks it is not retried with a payload
+            // inferred. Each candidate is judged on its own: another is
+            // retried, and so is this one where its condition rules out
+            // the whole operand without the requirement
+            // (`ConstrainedPayload`).
+            if forms == ArgumentForms::Payload && options.tied.contains(&(module, declaration)) {
+                continue;
+            }
+            let ties_before = self.nullable_ties;
             let declared_in = &program.modules[module];
             let candidate = &declared_in.declarations[declaration];
             let Some(bound) = bound(
@@ -1064,6 +1083,8 @@ impl<'a> Typer<'a> {
             }
             if let Some((reads, chosen)) = best {
                 admitted.known.push((reads, chosen));
+            } else if self.nullable_ties > ties_before {
+                admitted.tied.push((module, declaration));
             }
         }
         admitted

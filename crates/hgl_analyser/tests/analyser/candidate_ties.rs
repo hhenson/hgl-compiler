@@ -1265,17 +1265,29 @@ fn ten_defaulted_generic_configuration_slots_preserve_full_minus_one_boundary() 
     );
 }
 
-/// `eq_` candidates that tie on a struct beside a nullable `str`, on
-/// either side, and a function that complements `==` of that pair.
+/// A struct for the pairs below: one candidate takes it first and
+/// anything second, and another takes anything first.
 const GRADE: &str = "struct Grade {\n    label: str\n}\n";
 
-/// Whether `checked` rejected `ne_` for want of a candidate.
+/// Two `eq_` candidates that tie on a `Grade` beside a `str?`.
+const TIED_EQ: &str = "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\n\
+     impl const fn eq_<T>(lhs: T, rhs: str?) -> bool => false\n";
+
+/// An operator of the module's own whose candidates tie on a `Grade`
+/// beside a `str?`, and `describe`, whose candidates each test gives.
+const TIED_MARK: &str = "operator marked<T>(a: T, b: T) -> bool\n\
+     operator describe<T>(value: T) -> bool\n\
+     impl const fn marked<T>(a: Grade, b: T) -> bool => true\n\
+     impl const fn marked<T>(a: T, b: str?) -> bool => false\n";
+
+/// Whether `checked` rejected with `code`.
+fn rejected_with(checked: &Checked, code: &str) -> bool {
+    checked.rejected && checked.findings.iter().any(|finding| finding.code == code)
+}
+
+/// Whether `checked` rejected a call for want of a candidate.
 fn no_candidate(checked: &Checked) -> bool {
-    checked.rejected
-        && checked
-            .findings
-            .iter()
-            .any(|finding| finding.code == "operator/operator.no_candidate")
+    rejected_with(checked, "operator/operator.no_candidate")
 }
 
 /// GEN-5, GEN-16: `ne_`'s `eq_(L, R)` has no one answer where two
@@ -1284,8 +1296,7 @@ fn no_candidate(checked: &Checked) -> bool {
 #[test]
 fn a_requirement_tied_on_a_nullable_argument_has_no_answer() {
     let tied = module(&format!(
-        "{GRADE}impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\n\
-         impl const fn eq_<T>(lhs: T, rhs: str?) -> bool => false\n\
+        "{GRADE}{TIED_EQ}\
          const fn complement(lhs: Grade, rhs: str?) -> bool => ne_(lhs, rhs)\n\
          test t {{\n    assert complement(Grade(label: \"a\"), \"b\")\n}}\n"
     ));
@@ -1311,4 +1322,88 @@ fn a_requirement_one_candidate_answers_on_a_nullable_argument_holds() {
         ));
         assert!(!checked.rejected, "{}", checked.report);
     }
+}
+
+/// GEN-5, GEN-16: a tie with no nullable in it gives no answer either.
+#[test]
+fn a_requirement_tied_on_a_required_argument_has_no_answer() {
+    let checked = module(&format!(
+        "{GRADE}impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\n\
+         impl const fn eq_<T>(lhs: T, rhs: i64) -> bool => false\n\
+         const fn complement(lhs: Grade, rhs: i64) -> bool => ne_(lhs, rhs)\n"
+    ));
+    assert!(no_candidate(&checked), "{}", checked.report);
+}
+
+/// GEN-5: the tied pair is ambiguous called by name and as `==`; `!=`
+/// asks it as a requirement and has no candidate (GEN-16).
+#[test]
+fn a_nullable_tie_is_reported_by_name_and_by_symbol() {
+    for body in ["eq_(lhs, rhs)", "lhs == rhs"] {
+        let checked = module(&format!(
+            "{GRADE}{TIED_EQ}const fn same(lhs: Grade, rhs: str?) -> bool => {body}\n"
+        ));
+        assert!(
+            rejected_with(&checked, "operator/operator.ambiguous"),
+            "{body}: {}",
+            checked.report
+        );
+    }
+    let differs = module(&format!(
+        "{GRADE}{TIED_EQ}const fn differs(lhs: Grade, rhs: str?) -> bool => lhs != rhs\n"
+    ));
+    assert!(no_candidate(&differs), "{}", differs.report);
+}
+
+/// GEN-5, GEN-16: each candidate is judged on its own. One whose
+/// requirement ties on the `str?` is left out, and another is still
+/// admitted by reading it.
+#[test]
+fn a_nullable_tie_in_one_candidate_leaves_another_its_read() {
+    let checked = module(&format!(
+        "{GRADE}{TIED_MARK}\
+         impl const fn describe<T>(value: T) -> bool requires marked(Grade, T) => false\n\
+         impl const fn describe<T>(value: T) -> bool requires T == str => true\n\
+         const fn use_it(value: str?) -> bool => describe(value)\n"
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// GEN-5, ERR-12: where a condition rules out the `str?` without the
+/// tied requirement, the candidate still reads it.
+#[test]
+fn a_nullable_tie_leaves_a_read_the_condition_calls_for() {
+    let checked = module(&format!(
+        "{GRADE}{TIED_MARK}\
+         impl const fn describe<T>(value: T) -> bool requires marked(Grade, T) && T == str => true\n\
+         const fn use_it(value: str?) -> bool => describe(value)\n"
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// GEN-5, GEN-16: two candidates that ask the same tied requirement are
+/// both left out, though the second reads the first's kept answer.
+#[test]
+fn a_nullable_tie_holds_for_each_candidate_that_asks_it() {
+    let checked = module(&format!(
+        "{GRADE}{TIED_MARK}\
+         impl const fn describe<T>(value: T) -> bool requires marked(Grade, T) => false\n\
+         impl const fn describe<T>(value: T) -> bool requires marked(Grade, T) && T != i64 => true\n\
+         const fn use_it(value: str?) -> bool => describe(value)\n"
+    ));
+    assert!(no_candidate(&checked), "{}", checked.report);
+}
+
+/// GEN-5, GEN-16: a requirement with no candidate because of a tie below
+/// it has no answer for the same reason.
+#[test]
+fn a_nullable_tie_below_a_requirement_is_not_read_past() {
+    let checked = module(&format!(
+        "{GRADE}{TIED_MARK}\
+         operator via<T>(value: T) -> bool\n\
+         impl const fn via<T>(value: T) -> bool requires marked(Grade, T) => true\n\
+         impl const fn describe<T>(value: T) -> bool requires via(T) => false\n\
+         const fn use_it(value: str?) -> bool => describe(value)\n"
+    ));
+    assert!(no_candidate(&checked), "{}", checked.report);
 }
