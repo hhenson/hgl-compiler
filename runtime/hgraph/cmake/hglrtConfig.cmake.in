@@ -20,8 +20,9 @@
 # Only then are they loaded here, and the prefix path and the cached package
 # directories changed.
 # The captures of the consumer's last regular expression, before anything
-# here matches one: a rehearsal is given them, the lookup is made with them
-# and a refusal leaves them.
+# here matches one. A rehearsal and the lookup here both start with them, at
+# the search for Threads, and from there they are what CMake leaves. A
+# refusal leaves the consumer's.
 foreach(_hglrt_capture COUNT 0 1 2 3 4 5 6 7 8 9)
     unset(_hglrt_capture_${_hglrt_capture})
     if(DEFINED CMAKE_MATCH_${_hglrt_capture})
@@ -41,6 +42,16 @@ set(_hglrt_version_simdjson "@simdjson_VERSION@")
 set(_hglrt_include_sdk "@sdk_include@")
 set(_hglrt_include_deps "@deps_include@")
 include("${CMAKE_CURRENT_LIST_DIR}/hglrtImports.cmake")
+
+macro(_hglrt_restore_captures)
+    foreach(_hglrt_capture COUNT 0 1 2 3 4 5 6 7 8 9)
+        if(DEFINED _hglrt_capture_${_hglrt_capture})
+            set(CMAKE_MATCH_${_hglrt_capture} "${_hglrt_capture_${_hglrt_capture}}")
+        else()
+            unset(CMAKE_MATCH_${_hglrt_capture})
+        endif()
+    endforeach()
+endmacro()
 
 # Leaves this file, the package not found, where `why` is not empty: `return`
 # in a macro returns from what calls it.
@@ -81,6 +92,26 @@ function(_hglrt_copy_apart from to result)
     endforeach()
 endfunction()
 
+# Sets `result` to the files a rehearsal has in place of `files`, the value of
+# a hook: for each, an empty file under `directory` whose path ends as that
+# one does.
+function(_hglrt_stand_ins files directory result)
+    set(_hglrt_paths "")
+    foreach(_hglrt_file IN LISTS files)
+        cmake_path(SET _hglrt_path NORMALIZE "${_hglrt_file}")
+        string(REPLACE ":" "" _hglrt_path "${_hglrt_path}")
+        string(REPLACE ".." "__" _hglrt_path "${_hglrt_path}")
+        if(_hglrt_path MATCHES "^/")
+            set(_hglrt_path "${directory}${_hglrt_path}")
+        else()
+            set(_hglrt_path "${directory}/relative/${_hglrt_path}")
+        endif()
+        file(WRITE "${_hglrt_path}" "")
+        list(APPEND _hglrt_paths "${_hglrt_path}")
+    endforeach()
+    set(${result} "${_hglrt_paths}" PARENT_SCOPE)
+endfunction()
+
 # Writes what a rehearsal is to have of the consumer's, into `_hglrt_try_dir`:
 #
 # - `policies.cmake`, the policies here: each set as it is set, and each that
@@ -88,8 +119,12 @@ endfunction()
 # - `context.cmake`, every name bound here as it is bound: to a cache entry,
 #   to a variable or to both, the two with the same value or not.
 #
-# A path into the consumer's package redirects is one into their copy. Left
-# out are the names that say which project, directory or command this is, and
+# A path into the consumer's package redirects is one into their copy. A hook,
+# a name of files that CMake runs when it sets up a language or a project, is
+# bound to stand-ins that do nothing: whatever a redirect then compiles,
+# configures or passes the name on to, a rehearsal that is refused has run
+# none of the consumer's. No command of CMake's is changed for it. Left out
+# are the names that say which project, directory or command this is, and
 # FetchContent's directory, which is each project's own.
 #
 # A macro, run where the lookup is made, and every name it uses is the
@@ -136,6 +171,10 @@ PROJECT_HOMEPAGE_URL|ROOT|SCRIPT_MODE_FILE|SOURCE_DIR))$")
     foreach(_hglrt_name IN LISTS _hglrt_names)
         _hglrt_quoted("${_hglrt_name}" _hglrt_quoted_name)
         set(_hglrt_context_of "unset(${_hglrt_quoted_name})\nunset(${_hglrt_quoted_name} CACHE)\n")
+        set(_hglrt_hook FALSE)
+        if("${_hglrt_name}" MATCHES "^CMAKE_(TOOLCHAIN_FILE|USER_MAKE_RULES_OVERRIDE.*|PROJECT_.*INCLUDE.*)$")
+            set(_hglrt_hook TRUE)
+        endif()
         _hglrt_find_variable()
         if(DEFINED CACHE{${_hglrt_name}})
             set(_hglrt_cached "$CACHE{${_hglrt_name}}")
@@ -143,6 +182,9 @@ PROJECT_HOMEPAGE_URL|ROOT|SCRIPT_MODE_FILE|SOURCE_DIR))$")
             if(NOT "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" STREQUAL "")
                 string(REPLACE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" "${_hglrt_consumer_redirects}"
                     _hglrt_cached "${_hglrt_cached}")
+            endif()
+            if(_hglrt_hook)
+                _hglrt_stand_ins("${_hglrt_cached}" "${_hglrt_try_dir}/hooks" _hglrt_cached)
             endif()
             _hglrt_quoted("${_hglrt_cached}" _hglrt_value)
             if("${_hglrt_type}" MATCHES "^(BOOL|FILEPATH|PATH|STRING|INTERNAL|STATIC)$")
@@ -158,6 +200,9 @@ set_property(CACHE ${_hglrt_quoted_name} PROPERTY TYPE UNINITIALIZED)\n")
             if(NOT "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" STREQUAL "")
                 string(REPLACE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" "${_hglrt_consumer_redirects}"
                     _hglrt_value "${_hglrt_value}")
+            endif()
+            if(_hglrt_hook)
+                _hglrt_stand_ins("${_hglrt_value}" "${_hglrt_try_dir}/hooks" _hglrt_value)
             endif()
             _hglrt_quoted("${_hglrt_value}" _hglrt_value)
             string(APPEND _hglrt_context_of "set(${_hglrt_quoted_name} ${_hglrt_value})\n")
@@ -208,12 +253,8 @@ macro(_hglrt_try mode)
         _hglrt_write_consumer()
         # Before the functions and macros of the project are defined: each
         # keeps the policies it was defined under.
-        set(_hglrt_policies "set(_hglrt_contain_hooks TRUE)
-include([====[${_hglrt_try_dir}/policies.cmake]====] NO_POLICY_SCOPE)")
+        set(_hglrt_policies "include([====[${_hglrt_try_dir}/policies.cmake]====] NO_POLICY_SCOPE)")
         list(APPEND _hglrt_told _hglrt_consumer_targets _hglrt_consumer_kept _hglrt_consumer_redirects)
-        foreach(_hglrt_capture COUNT 0 1 2 3 4 5 6 7 8 9)
-            list(APPEND _hglrt_told _hglrt_capture_${_hglrt_capture})
-        endforeach()
         foreach(_hglrt_target IN LISTS _hglrt_described)
             string(MAKE_C_IDENTIFIER "${_hglrt_target}" _hglrt_id)
             list(APPEND _hglrt_told _hglrt_libraries_${_hglrt_id})
@@ -381,9 +422,6 @@ foreach(_hglrt_package IN LISTS _hglrt_packages)
     set(${_hglrt_package}_DIR "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
 endforeach()
 list(PREPEND CMAKE_MODULE_PATH "${_hglrt_modules}")
-# The search for Threads may have matched something; the packages are loaded
-# with the consumer's captures, here as in the rehearsal.
-_hglrt_restore_captures()
 _hglrt_take(_hglrt_wrong)
 list(REMOVE_ITEM CMAKE_MODULE_PATH "${_hglrt_modules}")
 _hglrt_refuse_if("${_hglrt_wrong}")

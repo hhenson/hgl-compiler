@@ -29,8 +29,10 @@ use super::{scratch, sdk_named, text};
 /// bound as it is for the consumer, to a variable, a cache entry or both,
 /// and a copy of its redirects that shares no file with them. It runs none
 /// of the consumer's hooks into language setup, a redirect's own
-/// `try_compile`, `enable_language` or nested `project` included. A refusal
-/// leaves the captures of the consumer's last regular expression. A search the consumer has disabled refuses it only where the
+/// `try_compile`, `enable_language` or nested `project` included, and
+/// changes no command a redirect runs. Captures of a regular expression
+/// flow through the lookup as CMake leaves them, and a refusal leaves the
+/// consumer's. A search the consumer has disabled refuses it only where the
 /// search would be made, and Threads is found or not as it is for them. A
 /// dependency that says it is at another version once loaded is refused, as
 /// are headers from anywhere but the recorded packages', and a component.
@@ -1254,23 +1256,103 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         "fmt redirect under an unset CMP0126: {said}"
     );
 
-    // The captures of the consumer's last match are its own: a redirect reads
-    // them, and a refusal leaves them.
+    // The captures of the consumer's last match are its own. They flow
+    // through the lookup as through any: the first search for Threads reads
+    // them, what it leaves is what fmt's redirect reads, and a refusal leaves
+    // the consumer's.
     let matched = "string(REGEX MATCH \"(review)-(match)\" unused \"review-match\")\n";
-    let said = optional_after(
-        false,
-        Some(&format!(
-            "{matched}{}",
-            redirected(
-                "fmt",
-                "if(\"${CMAKE_MATCH_1}\" STREQUAL \"review\")\n@\nendif()"
-            )
-        )),
+    let reads = |capture: &str| {
+        redirected(
+            "fmt",
+            &format!("if(\"${{CMAKE_MATCH_1}}\" STREQUAL \"{capture}\")\n@\nendif()"),
+        )
+    };
+    let reads_other_than = |capture: &str| {
+        redirected(
+            "fmt",
+            &format!("if(NOT \"${{CMAKE_MATCH_1}}\" STREQUAL \"{capture}\")\n@\nendif()"),
+        )
+    };
+    let threads_matching = threads_redirect(&format!(
+        "if(NOT TARGET Threads::Threads)\nstring(REGEX MATCH \"(threads)\" unused \"threads\")\nendif()\n\
+         {gives_threads}"
+    ));
+    // A module that finds Threads once, fails a second search that requires
+    // it, and leaves a capture.
+    let matching_threads = root.join("matching-threads");
+    std::fs::create_dir(&matching_threads).unwrap();
+    std::fs::write(
+        matching_threads.join("FindThreads.cmake"),
+        "get_property(asked GLOBAL PROPERTY consumer_asked_for_threads)\n\
+         set_property(GLOBAL PROPERTY consumer_asked_for_threads TRUE)\n\
+         if(asked)\nset(threads_again threads_again-NOTFOUND)\nelse()\nset(threads_again TRUE)\n\
+         add_library(Threads::Threads INTERFACE IMPORTED)\nendif()\n\
+         include(FindPackageHandleStandardArgs)\n\
+         find_package_handle_standard_args(Threads REQUIRED_VARS threads_again)\n\
+         string(REGEX MATCH \"(module)\" unused \"module\")\n",
+    )
+    .unwrap();
+    let module_matching = format!(
+        "list(PREPEND CMAKE_MODULE_PATH \"{}\")\n",
+        matching_threads.display()
     );
-    assert!(
-        said.contains("found\n"),
-        "fmt redirect on a capture: {said}"
-    );
+    for (what, script) in [
+        (
+            "a capture through a Threads redirect that matches nothing",
+            format!(
+                "{matched}{}{}",
+                threads_redirect(gives_threads),
+                reads("review")
+            ),
+        ),
+        (
+            "the consumer's capture in the first Threads search",
+            format!(
+                "{matched}{}",
+                threads_redirect(&format!(
+                    "if(TARGET Threads::Threads OR \"${{CMAKE_MATCH_1}}\" STREQUAL \"review\")\n\
+                     {gives_threads}else()\nset(Threads_FOUND FALSE)\nendif()\n"
+                ))
+            ),
+        ),
+        (
+            "a Threads redirect's capture",
+            format!("{matched}{threads_matching}{}", reads("threads")),
+        ),
+        (
+            "a single Threads module's capture",
+            format!("{matched}{module_matching}{}", reads("module")),
+        ),
+        (
+            "a Threads redirect's capture, ahead of a module",
+            format!(
+                "{matched}{module_matching}{threads_matching}{}",
+                reads("threads")
+            ),
+        ),
+    ] {
+        let said = optional_after(false, Some(&script));
+        assert!(said.contains("found\n"), "{what}: {said}");
+    }
+    for (what, script) in [
+        (
+            "fmt declining a Threads redirect's capture",
+            format!("{matched}{threads_matching}{}", reads_other_than("threads")),
+        ),
+        (
+            "fmt declining a single Threads module's capture",
+            format!("{matched}{module_matching}{}", reads_other_than("module")),
+        ),
+        (
+            "fmt declining a Threads redirect's capture, ahead of a module",
+            format!(
+                "{matched}{module_matching}{threads_matching}{}",
+                reads_other_than("threads")
+            ),
+        ),
+    ] {
+        left_unchanged(what, &script, "does not give fmt::fmt");
+    }
     left_unchanged(
         "captures through a refused rehearsal",
         &format!(
@@ -1321,13 +1403,41 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         "does not give simdjson::simdjson",
     );
 
+    // A command a redirect runs is CMake's own, with the arguments it was
+    // given: one that looks like a toolchain file, one holding a list
+    // separator and an empty one among them.
+    let echoed = "execute_process(COMMAND \"${CMAKE_COMMAND}\" -E echo \"-DCMAKE_TOOLCHAIN_FILE=probe\" \"first;second\" \"\" last\n\
+                  OUTPUT_VARIABLE echoed OUTPUT_STRIP_TRAILING_WHITESPACE)\n\
+                  set(expected \"-DCMAKE_TOOLCHAIN_FILE=probe first;second  last\")\n";
+    let said = optional_after(
+        false,
+        Some(&redirected(
+            "simdjson",
+            &format!("{echoed}if(\"${{echoed}}\" STREQUAL \"${{expected}}\")\n@\nendif()"),
+        )),
+    );
+    assert!(said.contains("found\n"), "a redirect's own command: {said}");
+    left_unchanged(
+        "a redirect declining its own command's output",
+        &redirected(
+            "simdjson",
+            &format!("{echoed}if(NOT \"${{echoed}}\" STREQUAL \"${{expected}}\")\n@\nendif()"),
+        ),
+        "does not give simdjson::simdjson",
+    );
+
     // What a redirect itself compiles, enables or configures runs the
     // consumer's hooks in the consumer's project and in no rehearsal. Each
     // way in is taken twice: by a redirect that then gives the package, so
     // that the hook is seen to run, and by one that then refuses.
     let nested = root.join("nested-project");
     std::fs::create_dir(&nested).unwrap();
-    std::fs::write(nested.join("CMakeLists.txt"), "project(nested NONE)\n").unwrap();
+    std::fs::write(
+        nested.join("CMakeLists.txt"),
+        "project(nested DESCRIPTION \"first;second\" LANGUAGES NONE)\n\
+         if(NOT PROJECT_DESCRIPTION STREQUAL \"first;second\")\nmessage(FATAL_ERROR \"description\")\nendif()\n",
+    )
+    .unwrap();
     let source_file =
         "file(WRITE \"${CMAKE_BINARY_DIR}/probe.cpp\" \"int main() { return 0; }\\n\")\n";
     let make_rules = format!(
@@ -1336,7 +1446,29 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     );
     let project_include = format!("set(CMAKE_PROJECT_INCLUDE \"{}\")\n", hook.display());
     let toolchain = [format!("-DCMAKE_TOOLCHAIN_FILE={}", hook.display())];
-    let entries: [(&str, &[String], &str, String); 5] = [
+    let entries: [(&str, &[String], &str, String); 7] = [
+        (
+            "try_compile given the hook in CMAKE_FLAGS",
+            &[],
+            &make_rules,
+            format!(
+                "{source_file}try_compile(probed \"${{CMAKE_BINARY_DIR}}/probe\" \"${{CMAKE_BINARY_DIR}}/probe.cpp\"\n\
+                 CMAKE_FLAGS \"-DCMAKE_USER_MAKE_RULES_OVERRIDE:FILEPATH=${{CMAKE_USER_MAKE_RULES_OVERRIDE}}\")\n\
+                 if(NOT probed)\nmessage(FATAL_ERROR \"try_compile\")\nendif()"
+            ),
+        ),
+        (
+            "a project configured by hand",
+            &[],
+            &project_include,
+            format!(
+                "execute_process(COMMAND \"${{CMAKE_COMMAND}}\" -S \"{}\" -B \"${{CMAKE_BINARY_DIR}}/by-hand\"\n\
+                 -G \"${{CMAKE_GENERATOR}}\" \"-DCMAKE_MAKE_PROGRAM=${{CMAKE_MAKE_PROGRAM}}\"\n\
+                 \"-DCMAKE_PROJECT_INCLUDE=${{CMAKE_PROJECT_INCLUDE}}\" RESULT_VARIABLE configured OUTPUT_QUIET)\n\
+                 if(NOT configured STREQUAL \"0\")\nmessage(FATAL_ERROR \"by hand\")\nendif()",
+                nested.display()
+            ),
+        ),
         (
             "try_compile",
             &[],
@@ -1389,6 +1521,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         let recorded = std::fs::read_to_string(&records).unwrap_or_default();
         assert!(!recorded.is_empty(), "{entry}: the hook did not run here");
         not_run_by_a_rehearsal(&format!("{entry}, then found"));
+        let _ = std::fs::remove_file(&records);
         let refuses = format!(
             "{setting}{}",
             redirected("simdjson", &format!("{act}\nset(simdjson_FOUND FALSE)"))
@@ -1399,6 +1532,11 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
             given,
             Some(&refuses),
             "does not give simdjson::simdjson",
+        );
+        // A toolchain file has run already, for the consumer's own project.
+        assert!(
+            !given.is_empty() || !records.exists(),
+            "{entry}, then refused: the hook ran"
         );
         not_run_by_a_rehearsal(&format!("{entry}, then refused"));
     }
