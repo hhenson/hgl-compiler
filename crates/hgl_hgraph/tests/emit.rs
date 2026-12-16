@@ -656,9 +656,12 @@ fn atomic_struct_collection_fields_are_emitted_independently() {
 /// `::hglrt::configured<T>`, given so where the node is wired and read as
 /// `held` in a hook; one it has, a scalar, `error`, an enum, a bundled
 /// struct (`hgraph::native_bundle`, hgraph#1834), a tuple or a fixed list of
-/// such parts, nested or nullable (hgraph#2000), a list or a nullable of a
-/// value the library names, as it is. A nullable one is tested against null,
-/// and read narrowed, as the optional its `hgraph::Scalar` holds (ERR-12).
+/// such parts, nested or nullable (hgraph#2000), an unsized list of a value
+/// the library names, or a nullable of a named value that `std::hash` also
+/// hashes (`configuration::direct`), as it is. `tuple<set<i64>, i64>?` is
+/// `configured<T>`: its set keeps the tuple from being native, and the tuple
+/// has no `std::hash`. A nullable one is tested against null, and read
+/// narrowed, as the optional its `hgraph::Scalar` holds (ERR-12).
 /// Bundled structs, tuples and fixed lists carrying `f64` use ordinary
 /// `hgraph::wire`, because `ScalarComparison` checks their zero signs, and
 /// one that hides an `f64` in an atomic keeps unique wiring (NUM-2).
