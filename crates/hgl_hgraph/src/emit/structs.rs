@@ -264,6 +264,39 @@ fn bundle_field(
     }
 }
 
+/// TYPE-9: the held schema of a field of type `ty` of a generic struct,
+/// written in the struct's template (`queries` as `cpp_type_in` has them):
+/// the library's `bundle_value` of its C++ type, but for a window, whose
+/// C++ type is the list of its samples and keeps no extent
+/// ([`generic_window_field`]), and a tuple, each of whose positions keeps
+/// its own, a window's among them, and whose position that names a type
+/// pack (GEN-10) stands for each of the pack's types. Each concrete
+/// instance holds the schema [`bundle_field`] writes for the same field.
+fn generic_field(program: &Program, ty: &Type, queries: &[ConstantValue]) -> Option<String> {
+    let ns = runtime::NAMESPACE;
+    match ty {
+        Type::RollingWindow { value, maximum, .. } => {
+            generic_window_field(program, value, maximum, queries)
+        }
+        Type::Tuple(positions) => {
+            let parts = positions
+                .iter()
+                .map(|position| {
+                    if super::composites::names_pack(program, position) {
+                        let written = cpp_type_in(program, position, Some(queries))?;
+                        Some(format!("::{ns}::bundle_value<{written}>..."))
+                    } else {
+                        generic_field(program, position, queries)
+                    }
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!("::{ns}::tuple_value<{}>", parts.join(", ")))
+        }
+        _ => cpp_type_in(program, ty, Some(queries))
+            .map(|written| format!("::{ns}::bundle_value<{written}>")),
+    }
+}
+
 /// TYPE-11, TYPE-9: the held schema of a window field of a generic
 /// struct, written in the struct's template where its value type or its
 /// maximum may be the struct's own parameter (hgl-compiler#1504): a list
@@ -881,10 +914,7 @@ impl Emitter<'_> {
         let mut checked = Vec::new();
         for member in &read.members {
             let field = match &member.ty {
-                Type::RollingWindow { value, maximum, .. } if generic => {
-                    generic_window_field(program, value, maximum, queries)
-                }
-                ty if generic => cpp_type_in(program, ty, Some(queries)).map(|ty| schema_of(&ty)),
+                ty if generic => generic_field(program, ty, queries),
                 ty => bundle_field(program, ty, 0, &mut checked),
             };
             let Some(field) = field else {

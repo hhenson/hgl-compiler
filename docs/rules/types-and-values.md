@@ -191,7 +191,9 @@ transpiler: partial
   nominal bundle as hgraph's structural bundle of its positions
   (`hglrt::tuple_value`), the value of the field's `UnNamedTSB` child. Such a
   struct is a node's result and input, an eval's trace, an atomic struct's
-  whole value and a window's held value (#1815). That is the TYPE-9 part of
+  whole value and a window's held value (#1815). A window position of a
+  generic struct's tuple, of a pack or a type parameter, keeps its extent
+  in the bundle (TYPE-11). That is the TYPE-9 part of
   #1815. Its first repro, which constructs `Plain(cells: ("AAPL", size))`
   directly from a connection in a graph (TYPE-5, EXPR-8), is not written:
   `hgl check` accepts it, as it does the scalar-only `Scalar(size: size)`,
@@ -283,7 +285,7 @@ transpiler: partial
   parameter of the struct writes its bundle schema in the struct's template,
   so a struct that holds an instance names it (#1504).
 - Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
-  bundle is declined (a set field, say) are declined.
+  bundle is declined (an empty tuple field, #1173, say) are declined.
   Endpoint restrictions are under END-9.
 
 ## TYPE-12

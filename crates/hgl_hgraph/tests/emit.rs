@@ -684,8 +684,18 @@ fn structs_with_tuple_fields_are_temporal_values() {
         types.contains("::hgraph::BundleArguments<::hglrt::bundle_value<Ts_p_>...>"),
         "{types}"
     );
+    // TYPE-11: each position keeps its own schema, a window's extent among
+    // them.
     assert!(
-        types.contains("::hglrt::bundle_value<::std::tuple<::hgraph::Str, Ts_p_...>>"),
+        types.contains(
+            "::hglrt::tuple_value<::hglrt::bundle_value<::hgraph::Str>, ::hglrt::bundle_value<Ts_p_>...>"
+        ),
+        "{types}"
+    );
+    assert!(
+        types.contains(
+            "::hglrt::tuple_value<::hglrt::bundle_value<Ts_p_>..., ::hglrt::list_value<::hglrt::bundle_value<::hgraph::Int>, 3>>"
+        ),
         "{types}"
     );
 }

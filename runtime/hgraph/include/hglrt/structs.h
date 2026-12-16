@@ -1016,6 +1016,11 @@ inline constexpr auto nominal_struct_name = detail::make_nominal_struct_name<Nam
 template <class... Args>
 std::string applied_struct_name(std::string_view name) {
     std::string result{name};
+    // GEN-10: a type pack that takes no type, as the analyser writes the
+    // application, is the bare name: `Tagged`, not `Tagged<>`.
+    if constexpr (sizeof...(Args) == 0) {
+        return result;
+    }
     const char* separator = "<";
     ((result += std::exchange(separator, ", "), result += detail::format_applied_arg<Args>()), ...);
     return result + ">";

@@ -14,6 +14,9 @@ struct Inner {
 struct Deep { cells: tuple<Inner, tuple<i64, bool>, f64?> }
 struct Tagged<...Ts> { value: i64 }
 struct Nested<...Ts> { cells: tuple<str, tuple<i64?, ...Ts>> }
+struct Book<...Ts> { cells: tuple<...Ts, rolling_window<i64, 3>> }
+struct GenericBook<T> { cells: tuple<T, rolling_window<i64, 3>> }
+struct ConcreteBook { cells: tuple<i64, rolling_window<i64, 3>> }
 
 fn plain(size: i64) -> Plain {
     when { return Plain(cells: ("AAPL", size)) }
@@ -30,6 +33,42 @@ fn deep(size: i64) -> Deep {
 fn tagged(size: i64) -> Tagged<str, i64> {
     when { return Tagged<str, i64>(value: size) }
 }
+
+fn untagged(size: i64) -> Tagged {
+    when { return Tagged(value: size) }
+}
+
+# TYPE-11: a window position keeps its extent in the bundle of a generic
+# struct, of a pack and of a type parameter, as in a concrete one.
+fn book(price: i64) -> Book<i64> {
+    when modified(price) { return delta<Book<i64>>(cells: (-price, price)) }
+}
+
+fn book_bid(x: Book<i64>) -> i64 {
+    when valid(x.cells[0]) { return x.cells[0] }
+}
+
+fn books(price: i64) -> i64 => book_bid(book(price))
+
+fn generic_book(price: i64) -> GenericBook<i64> {
+    when modified(price) { return delta<GenericBook<i64>>(cells: (-price, price)) }
+}
+
+fn generic_book_bid(x: GenericBook<i64>) -> i64 {
+    when valid(x.cells[0]) { return x.cells[0] }
+}
+
+fn generic_books(price: i64) -> i64 => generic_book_bid(generic_book(price))
+
+fn concrete_book(price: i64) -> ConcreteBook {
+    when modified(price) { return delta<ConcreteBook>(cells: (-price, price)) }
+}
+
+fn concrete_book_bid(x: ConcreteBook) -> i64 {
+    when valid(x.cells[0]) { return x.cells[0] }
+}
+
+fn concrete_books(price: i64) -> i64 => concrete_book_bid(concrete_book(price))
 
 fn plain_size(value: Plain) -> i64 {
     when all_valid(value.cells) { return value.cells[1] }
@@ -85,6 +124,16 @@ test nested_positions_are_published {
 
 test a_pack_struct_whose_fields_hold_no_pack_is_published {
     assert eval tagged(size: [3]) == [Tagged<str, i64>(value: 3)]
+}
+
+test an_empty_pack_struct_is_published {
+    assert eval untagged(size: [4]) == [Tagged(value: 4)]
+}
+
+test a_window_position_keeps_its_extent {
+    assert eval books(price: [1, 2]) == [-1, -2]
+    assert eval generic_books(price: [1, 2]) == [-1, -2]
+    assert eval concrete_books(price: [1, 2]) == [-1, -2]
 }
 
 test tuple_fields_are_read_by_position_and_whole {
