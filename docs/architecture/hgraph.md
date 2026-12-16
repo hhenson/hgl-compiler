@@ -815,13 +815,15 @@ Threads, or where one of their targets gives headers other than the recorded
 package's, or takes a library from elsewhere for any configuration CMake
 could take or map one to. The packages are loaded first in a CMake project
 of their own, run as a process of its own with the consumer's languages:
-once alone, and once with the consumer's targets, its variables as
-variables, its cache entries as cache entries and a copy of its package
-redirects that shares no file with them. Each asks for Threads before the
-packages do, as the consumer's project will. They are loaded in the
-consumer's project only once both have passed and the consumer has found
-Threads: a refused package leaves none of their targets, and the consumer's
-prefix path, `NAME_DIR` cache entries and package redirects as they were. The unit tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
+once alone, and once with the consumer's targets, policies and names, each
+bound to a variable, a cache entry or both as it is for the consumer, and a
+copy of its package redirects that shares no file with them. That project
+sets its languages up without the consumer's toolchain file or other hooks,
+and asks for Threads in the order the consumer's project will. They are
+loaded in the consumer's project only once both have passed and the consumer
+has found Threads: a refused package leaves none of their targets, and the
+consumer's prefix path, `NAME_DIR` cache entries and package redirects as
+they were. The unit tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
 Catch2, which its SDK does not install, and doctest is the smallest
 established framework, one header. An installed doctest is used, or its
 release is fetched. The library's own C++ is built with `-Wall -Wextra

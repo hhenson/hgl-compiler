@@ -260,71 +260,79 @@ endmacro()
 
 # Run in a project of its own, whose targets, properties and include guards
 # end with it: takes the packages there as the consumer's project does, Threads
-# first, with `modules` holding its module for Threads, and writes to
-# `_hglrt_result` what is wrong (`_hglrt_wrong`, empty where nothing is).
-# `_hglrt_mode` says which of two questions is asked.
+# first, and writes to `_hglrt_result` what is wrong (`_hglrt_wrong`, empty
+# where nothing is). `_hglrt_mode` says which of two questions is asked.
 #
 # `recorded`: are the recorded packages as they should be? They are taken
-# with nothing of the consumer's but its languages: no target, variable, cache
-# entry or redirect. The libraries and the headers each target gives are
-# written too.
+# with nothing of the consumer's but its languages, and Threads is answered by
+# the module in `_hglrt_modules`. The libraries and the headers each target
+# gives are written too.
 #
 # `rehearsal`: will the consumer's own lookup succeed? They are taken with
 # what the consumer has: a stand-in for each of its targets
-# (`_hglrt_consumer_targets`), its variables (the script
-# `_hglrt_consumer_variables`; its cache entries are here already), the version
-# kept on its simdjson and a copy of its package redirects
-# (`_hglrt_consumer_redirects`).
-function(_hglrt_check_packages modules)
-    # Before any variable of the consumer's is set here, `modules` included.
-    set(_hglrt_modules "${modules}")
+# (`_hglrt_consumer_targets`), the version kept on its simdjson, a copy of its
+# package redirects (`_hglrt_consumer_redirects`) and its names, from
+# `context.cmake`. The first search for Threads is the consumer's own, and the
+# module answers the ones after it, as in the consumer's project.
+#
+# A macro, and every name it uses is the package's: a package redirect is run
+# from here, and reads each name that is bound.
+macro(_hglrt_check_packages)
+    set(_hglrt_wrong "")
     if(_hglrt_mode STREQUAL "rehearsal")
-        foreach(target IN LISTS _hglrt_consumer_targets)
-            string(MAKE_C_IDENTIFIER "${target}" id)
-            if(DEFINED _hglrt_libraries_${id} AND NOT "${_hglrt_libraries_${id}}" STREQUAL "")
-                list(GET _hglrt_libraries_${id} 0 library)
-                add_library(${target} SHARED IMPORTED)
-                set_property(TARGET ${target} PROPERTY IMPORTED_LOCATION "${library}")
+        foreach(_hglrt_target IN LISTS _hglrt_consumer_targets)
+            string(MAKE_C_IDENTIFIER "${_hglrt_target}" _hglrt_id)
+            if(DEFINED _hglrt_libraries_${_hglrt_id} AND NOT "${_hglrt_libraries_${_hglrt_id}}" STREQUAL "")
+                list(GET _hglrt_libraries_${_hglrt_id} 0 _hglrt_library)
+                add_library(${_hglrt_target} SHARED IMPORTED)
+                set_property(TARGET ${_hglrt_target} PROPERTY IMPORTED_LOCATION "${_hglrt_library}")
             else()
-                add_library(${target} INTERFACE IMPORTED)
+                add_library(${_hglrt_target} INTERFACE IMPORTED)
             endif()
-            foreach(property IN LISTS _hglrt_header_properties)
-                set_property(TARGET ${target} PROPERTY ${property} "${_hglrt_consumer_${id}_${property}}")
+            foreach(_hglrt_property IN LISTS _hglrt_header_properties)
+                set_property(TARGET ${_hglrt_target} PROPERTY ${_hglrt_property}
+                    "${_hglrt_consumer_${_hglrt_id}_${_hglrt_property}}")
             endforeach()
         endforeach()
         if(TARGET simdjson::simdjson AND NOT "${_hglrt_consumer_kept}" STREQUAL "")
             set_property(TARGET simdjson::simdjson PROPERTY _HGRAPH_SIMDJSON_VERSION "${_hglrt_consumer_kept}")
         endif()
-        include("${_hglrt_consumer_variables}")
+        include("${_hglrt_try_dir}/context.cmake")
         set(CMAKE_FIND_PACKAGE_REDIRECTS_DIR "${_hglrt_consumer_redirects}")
+    else()
+        list(PREPEND CMAKE_MODULE_PATH "${_hglrt_modules}")
     endif()
-    list(PREPEND CMAKE_MODULE_PATH "${_hglrt_modules}")
     find_package(Threads QUIET)
     if(NOT Threads_FOUND OR NOT TARGET Threads::Threads)
-        set(wrong "Threads, which hgraph's package asks for, is not found here.")
+        set(_hglrt_wrong "Threads, which hgraph's package asks for, is not found here.")
     else()
-        foreach(package IN LISTS _hglrt_packages)
-            set(${package}_DIR "${_hglrt_prefix_${package}}/lib/cmake/${package}")
+        if(_hglrt_mode STREQUAL "rehearsal")
+            include("${_hglrt_try_dir}/hooks.cmake")
+        endif()
+        list(PREPEND CMAKE_MODULE_PATH "${_hglrt_modules}")
+        foreach(_hglrt_package IN LISTS _hglrt_packages)
+            set(${_hglrt_package}_DIR "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
         endforeach()
-        _hglrt_take(wrong)
+        _hglrt_take(_hglrt_wrong)
     endif()
-    set(found "set(_hglrt_wrong [====[${wrong}]====])\n")
-    if(wrong STREQUAL "" AND _hglrt_mode STREQUAL "recorded")
-        foreach(target IN LISTS _hglrt_described)
-            if(NOT TARGET ${target})
+    set(_hglrt_found "set(_hglrt_wrong [====[${_hglrt_wrong}]====])\n")
+    if(_hglrt_wrong STREQUAL "" AND _hglrt_mode STREQUAL "recorded")
+        foreach(_hglrt_target IN LISTS _hglrt_described)
+            if(NOT TARGET ${_hglrt_target})
                 continue()
             endif()
-            string(MAKE_C_IDENTIFIER "${target}" id)
-            get_target_property(type ${target} TYPE)
-            if(NOT type STREQUAL "INTERFACE_LIBRARY")
-                _hglrt_imported_libraries(${target} libraries)
-                string(APPEND found "set(_hglrt_libraries_${id} [====[${libraries}]====])\n")
+            string(MAKE_C_IDENTIFIER "${_hglrt_target}" _hglrt_id)
+            get_target_property(_hglrt_type ${_hglrt_target} TYPE)
+            if(NOT _hglrt_type STREQUAL "INTERFACE_LIBRARY")
+                _hglrt_imported_libraries(${_hglrt_target} _hglrt_given)
+                string(APPEND _hglrt_found "set(_hglrt_libraries_${_hglrt_id} [====[${_hglrt_given}]====])\n")
             endif()
-            foreach(property IN LISTS _hglrt_header_properties)
-                _hglrt_imported_headers(${target} ${property} headers)
-                string(APPEND found "set(_hglrt_headers_${id}_${property} [====[${headers}]====])\n")
+            foreach(_hglrt_property IN LISTS _hglrt_header_properties)
+                _hglrt_imported_headers(${_hglrt_target} ${_hglrt_property} _hglrt_given)
+                string(APPEND _hglrt_found
+                    "set(_hglrt_headers_${_hglrt_id}_${_hglrt_property} [====[${_hglrt_given}]====])\n")
             endforeach()
         endforeach()
     endif()
-    file(WRITE "${_hglrt_result}" "${found}")
-endfunction()
+    file(WRITE "${_hglrt_result}" "${_hglrt_found}")
+endmacro()

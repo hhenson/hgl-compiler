@@ -25,9 +25,10 @@ use super::{scratch, sdk_named, text};
 /// refusal is at a later dependency or at a library known only once it is
 /// imported. A redirect to the recorded package is taken, one that may be
 /// included only once included. The lookup is judged as the consumer will
-/// make it: with the consumer's languages, its variables, its cache entries
-/// as cache entries and a copy of its redirects that shares no file with
-/// them. A search the consumer has disabled refuses it only where the
+/// make it: with the consumer's languages and policies, each of its names
+/// bound as it is for the consumer, to a variable, a cache entry or both,
+/// and a copy of its redirects that shares no file with them. It runs none
+/// of the consumer's hooks into language setup. A search the consumer has disabled refuses it only where the
 /// search would be made, and Threads is found or not as it is for them. A
 /// dependency that says it is at another version once loaded is refused, as
 /// are headers from anywhere but the recorded packages', and a component.
@@ -201,8 +202,12 @@ if(OPTIONAL_HGLRT)
                 string(APPEND contents " ${file}=${hash}")
             endforeach()
             string(APPEND said "${when} redirects [${contents}]\n")
+            string(APPEND said "${when} flag [$CACHE{CONSUMER_FLAG}]\n")
         endif()
     endmacro()
+    if(DEFINED CONSUMER_OLD_POLICY)
+        cmake_policy(SET ${CONSUMER_OLD_POLICY} OLD)
+    endif()
     note_targets(before)
     find_package(hglrt CONFIG QUIET ${HGLRT_ARGUMENTS})
     note_targets(defined)
@@ -1060,6 +1065,151 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
             ),
             "does not give simdjson::simdjson",
         );
+    }
+
+    // A name may be bound to a variable and a cache entry at once, to the
+    // same value or not. What a redirect then reads, also after it has
+    // written the cache entry, is what it reads in the consumer, under the
+    // consumer's policy.
+    let flag = |cache: &str, variable: &str| {
+        format!("set(CONSUMER_FLAG {cache} CACHE BOOL \"\")\nset(CONSUMER_FLAG {variable})\n")
+    };
+    let turns_off = |condition: &str| {
+        format!("set(CONSUMER_FLAG OFF CACHE BOOL \"\" FORCE)\nif({condition})\n@\nendif()")
+    };
+    left_unchanged(
+        "simdjson redirect behind a variable equal to its cache entry",
+        &format!(
+            "{}{}",
+            flag("ON", "ON"),
+            redirected("simdjson", &turns_off("NOT CONSUMER_FLAG"))
+        ),
+        "does not give simdjson::simdjson",
+    );
+    for (what, script) in [
+        (
+            "fmt redirect behind a variable equal to its cache entry",
+            format!(
+                "{}{}",
+                flag("ON", "ON"),
+                redirected("fmt", &turns_off("CONSUMER_FLAG"))
+            ),
+        ),
+        (
+            "fmt redirect under CMP0126 OLD",
+            format!(
+                "set(CONSUMER_OLD_POLICY CMP0126)\n{}{}",
+                flag("OFF", "ON"),
+                redirected("fmt", &turns_off("NOT CONSUMER_FLAG"))
+            ),
+        ),
+    ] {
+        let said = optional_after(false, Some(&script));
+        assert!(said.contains("found\n"), "{what}: {said}");
+    }
+
+    // No name the package uses for itself is bound to a redirect, and one
+    // the consumer uses is bound to what the consumer bound it to.
+    let names = [
+        "cache",
+        "variables",
+        "from",
+        "to",
+        "modules",
+        "wrong",
+        "found",
+    ];
+    let all_retained = names
+        .map(|name| format!("\"${{{name}}}\" STREQUAL \"retained\""))
+        .join(" AND ");
+    let said = optional_after(
+        false,
+        Some(&format!(
+            "{}{}",
+            names.map(|name| format!("set({name} retained)\n")).concat(),
+            redirected("fmt", &format!("if({all_retained})\n@\nendif()"))
+        )),
+    );
+    assert!(
+        said.contains("found\n"),
+        "fmt redirect on the consumer's names: {said}"
+    );
+    let any_defined = names.map(|name| format!("DEFINED {name}")).join(" OR ");
+    left_unchanged(
+        "simdjson redirect on names the consumer has not bound",
+        &redirected("simdjson", &format!("if({any_defined})\n@\nendif()")),
+        "does not give simdjson::simdjson",
+    );
+
+    // A Threads redirect may answer with CMake's own module, the first time
+    // it is asked as any other.
+    let said = optional_after(
+        false,
+        Some(&threads_redirect(
+            "include(FindThreads)\nif(NOT CMAKE_USE_PTHREADS_INIT)\nset(Threads_FOUND FALSE)\nendif()\n",
+        )),
+    );
+    assert!(
+        said.contains("found\n"),
+        "Threads redirect through FindThreads: {said}"
+    );
+
+    // What the consumer has set to run during language setup, a toolchain
+    // file among it, runs for none of the projects a refused lookup tries.
+    let records = root.join("language-setup.txt");
+    let hook = root.join("language-setup.cmake");
+    std::fs::write(
+        &hook,
+        format!(
+            "file(APPEND \"{}\" \"${{CMAKE_BINARY_DIR}}\\n\")\n",
+            records.display()
+        ),
+    )
+    .unwrap();
+    let not_run_by_a_rehearsal = |what: &str| {
+        let recorded = std::fs::read_to_string(&records).unwrap_or_default();
+        assert!(!recorded.contains("hglrt-check"), "{what}: {recorded}");
+        let _ = std::fs::remove_file(&records);
+    };
+    for setting in [
+        "set(CMAKE_USER_MAKE_RULES_OVERRIDE \"@\" CACHE FILEPATH \"\")",
+        "set(CMAKE_USER_MAKE_RULES_OVERRIDE \"@\")",
+        "set(CMAKE_USER_MAKE_RULES_OVERRIDE_CXX \"@\" CACHE FILEPATH \"\")",
+        "set(CMAKE_PROJECT_INCLUDE \"@\" CACHE FILEPATH \"\")",
+        "set(CMAKE_PROJECT_INCLUDE_BEFORE \"@\" CACHE FILEPATH \"\")",
+        "set(CMAKE_PROJECT_hglrt_check_INCLUDE \"@\" CACHE FILEPATH \"\")",
+    ] {
+        left_unchanged(
+            setting,
+            &format!(
+                "{}\n{}",
+                setting.replace('@', &hook.display().to_string()),
+                redirected("simdjson", "set(simdjson_FOUND FALSE)")
+            ),
+            "does not give simdjson::simdjson",
+        );
+        not_run_by_a_rehearsal(setting);
+    }
+    {
+        lookups.set(lookups.get() + 1);
+        let build = format!("optional-{}", lookups.get());
+        let script = root.join(format!("{build}.cmake"));
+        std::fs::write(&script, redirected("simdjson", "set(simdjson_FOUND FALSE)")).unwrap();
+        let extra = [
+            "-DOPTIONAL_HGLRT=ON".to_string(),
+            "-DFETCHCONTENT_FULLY_DISCONNECTED=ON".to_string(),
+            format!("-DBEFORE_HGLRT={}", script.display()),
+            format!("-DCMAKE_TOOLCHAIN_FILE={}", hook.display()),
+        ];
+        succeeded(&build, consumer(&build, &package, &extra));
+        let said = std::fs::read_to_string(root.join(&build).join("said.txt")).unwrap();
+        assert!(said.contains("does not give simdjson::simdjson"), "{said}");
+        let recorded = std::fs::read_to_string(&records).unwrap_or_default();
+        assert!(
+            recorded.contains(&build),
+            "the toolchain file records: {recorded}"
+        );
+        not_run_by_a_rehearsal("a toolchain file");
     }
 
     // What hgraph's package sets on a simdjson the consumer brought is not
