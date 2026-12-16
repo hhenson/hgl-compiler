@@ -649,6 +649,108 @@ fn atomic_struct_collection_fields_are_emitted_independently() {
     }
 }
 
+/// TYPE-3, TYPE-9, TYPE-14, GEN-10: a struct with a tuple field, and one
+/// with a type pack, is held as a nominal bundle whose tuple field is the
+/// structural bundle of its positions, so each is a temporal value: a
+/// node's result, an eval's trace, an atomic struct's whole (#1815).
+#[test]
+fn structs_with_tuple_fields_are_temporal_values() {
+    let emitted = emit_with(
+        &[(
+            "demo.tuple_fields.hgl",
+            include_str!("fixtures/demo.tuple_fields.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let types = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-demo-tuple_fields.h")
+        .expect("generated file")
+        .text;
+    assert!(
+        types.contains(
+            "::hgraph::Field<\"cells\", ::hglrt::tuple_value<::hgraph::Str, ::hgraph::Int>>"
+        ),
+        "{types}"
+    );
+    // GEN-10: the pack's types each take their own schema.
+    assert!(
+        types.contains("::hgraph::BundleArguments<::hglrt::bundle_value<Ts_p_>...>"),
+        "{types}"
+    );
+    // TYPE-11: each position keeps its own schema, a window's extent among
+    // them.
+    assert!(
+        types.contains(
+            "::hglrt::tuple_value<::hglrt::bundle_value<::hgraph::Str>, ::hglrt::bundle_value<Ts_p_>...>"
+        ),
+        "{types}"
+    );
+    assert!(
+        types.contains(
+            "::hglrt::tuple_value<::hglrt::bundle_value<Ts_p_>..., ::hglrt::list_value<::hglrt::bundle_value<::hgraph::Int>, 3>>"
+        ),
+        "{types}"
+    );
+    // TYPE-11: a computed maximum has no extent in the template, so no
+    // schema names a bundle of its struct; a parameter keeps its own.
+    for computed in ["TickBound_hgl", "TimeBound_hgl", "DirectBound_hgl"] {
+        assert!(
+            !types.contains(&format!(
+                "::hgraph::native_bundle<::hgl::demo_hgl::tuple_fields_hgl::m_::{computed}"
+            )),
+            "{types}"
+        );
+    }
+    assert!(
+        types.contains("::hglrt::list_value<::hglrt::bundle_value<::hgraph::Int>, ::hglrt::window_positions<N_p_>>"),
+        "{types}"
+    );
+}
+
+/// TYPE-11, TYPE-9: a generic struct whose window maximum is computed
+/// from its parameter, a tick count or a duration, in a tuple or not, is
+/// declined as a temporal value where it is published, as is a struct
+/// holding it, and no bundle names its missing trait.
+#[test]
+fn computed_window_extents_are_declined() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m\n\
+         struct Ticks<N> { cells: tuple<i64, rolling_window<i64, N + 1, 1>> }\n\
+         struct Times<N> { cells: tuple<i64, rolling_window<i64, N * 1us, 0us>> }\n\
+         struct Outer { ticks: Ticks<2> }\n\
+         fn ticks(x: i64) -> Ticks<2> { when { return delta<Ticks<2>>(cells: (x, x)) } }\n\
+         fn times(x: i64) -> Times<2> { when { return delta<Times<2>>(cells: (x, x)) } }\n\
+         fn outer(x: Outer) -> Outer { when all_valid(x) { return x } }\n",
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:5:4 the hgraph target does not write a temporal value of `Ticks<2>` yet",
+            "m.hgl:6:4 the hgraph target does not write a temporal value of `Times<2>` yet",
+            "m.hgl:7:10 the hgraph target does not write a temporal value of `Outer` yet",
+        ]
+    );
+    let types = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-m.h")
+        .expect("generated file")
+        .text;
+    assert!(
+        !types.contains("::hgraph::native_bundle<::hgl::m_hgl::m_::"),
+        "{types}"
+    );
+}
+
 /// FN-1: "a `const` parameter takes what is fixed when the graph is
 /// built. In composition that is any ordinary value." A value hgraph has
 /// no scalar or native value of its own type for, a set, a dictionary, a
@@ -5185,8 +5287,6 @@ test concrete {
             "m.hgl:14:31 the hgraph target does not write the type `_` yet".to_string(),
             format!("m.hgl:16:8 {kind}"),
             format!("m.hgl:18:8 {kind}"),
-            "m.hgl:20:11 the hgraph target does not write a temporal value of `Tagged<i64>` yet"
-                .to_string(),
         ]
     );
 }

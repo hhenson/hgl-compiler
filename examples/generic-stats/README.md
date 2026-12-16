@@ -42,7 +42,9 @@ function compares two values of any struct field by field.
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
   over `field_types(S)` ([GEN-10][generics], [GEN-3][generics]).
 - A type pack in an audit row, `tuple<str, ...Ts>`, and a struct that holds
-  it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]).
+  it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]), published
+  by a value function lifted into the graph ([FN-6][functions],
+  [TYPE-9][types]).
 - A generic struct whose `const` argument is a `str`, `Amount<"GBP">`,
   that the compiler tells apart from `Amount<"EUR">`
   ([TYPE-3][types], [GEN-8][generics], [GEN-13][generics],
@@ -333,6 +335,28 @@ test an_audit_row_is_held_in_a_struct {
 }
 ```
 
+`audit_row` makes the row of a change to an amount. Called with
+connections of `Money`, it runs for each change and publishes the row
+as a temporal value, its tuple field a child for each cell
+([FN-6][functions], [TYPE-9][types]).
+
+```hgl
+export const fn audit_row(before: Money, after: Money) -> AuditRow<str, i64> =>
+    AuditRow<str, i64>(cells: (changed_fields(before, after), after.currency, after.minor))
+```
+
+```hgl
+test audit_rows_are_published_for_each_change {
+    let opening = Money(currency: "GBP", minor: 150)
+    let raised = Money(currency: "GBP", minor: 250)
+    let moved = Money(currency: "EUR", minor: 250)
+    assert eval audit_row(before: [opening, raised], after: [raised, moved]) == [
+        AuditRow<str, i64>(cells: ("minor;", "GBP", 250)),
+        AuditRow<str, i64>(cells: ("currency;", "EUR", 250)),
+    ]
+}
+```
+
 ```hgl
 test changed_fields_compares_each_field_by_name {
     let before = Money(currency: "GBP", minor: 150)
@@ -454,7 +478,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:188 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:202 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -462,12 +486,13 @@ passed   executable  examples.generic_stats::mean_of_fixed_size_lists
 passed   executable  examples.generic_stats::batch_totals_accept_missing_readings
 passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
 passed   executable  examples.generic_stats::an_audit_row_is_held_in_a_struct
+passed   executable  examples.generic_stats::audit_rows_are_published_for_each_change
 passed   executable  examples.generic_stats::movement_from_the_first_reading
 passed   executable  examples.generic_stats::amounts_carry_their_currency
 passed   executable  examples.generic_stats::quotes_compare_by_their_own_equality_inside_values
 passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
 rejection cases: 1 passed, 0 failed
-executable cases: 11 passed, 0 failed, 0 not run
+executable cases: 12 passed, 0 failed, 0 not run
 ```
 
 An `eval` application returning `atomic<Summary<Money>>` is left out:

@@ -187,8 +187,23 @@ transpiler: partial
   dictionary too, as hgraph's `TSD` of each entry's `TS<S>`; its delta holds each
   entry's struct whole (TYPE-16), and its writes in one evaluation are one change
   (TIME-7) (#1224). A field of an atomic struct value is the struct's.
+- Holds a struct's tuple field, of a concrete struct or a pack's (GEN-10), in its
+  nominal bundle as hgraph's structural bundle of its positions
+  (`hglrt::tuple_value`), the value of the field's `UnNamedTSB` child. Such a
+  struct is a node's result and input, an eval's trace, an atomic struct's
+  whole value and a window's held value (#1815). A window position of a
+  generic struct's tuple, of a pack or a type parameter, keeps its extent
+  in the bundle (TYPE-11). That is the TYPE-9 part of
+  #1815. Its first repro, which constructs `Plain(cells: ("AAPL", size))`
+  directly from a connection in a graph (TYPE-5, EXPR-8), is not written:
+  `hgl check` accepts it, as it does the scalar-only `Scalar(size: size)`,
+  and `hgl test --target hgraph` exits 2 with the test not run at the
+  constructor, "a value made of connections". Direct graph construction is
+  #1225, and the tuple of a constant and a connection in it #1327.
 - Left: Reports abstract temporal structs, structs with unsupported generic value
-  argument kinds (such as `str`, non-finite `f64`, or packs),
+  argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
+  value), a tuple field with no position (#1173) or an atomic one, a tuple as a
+  bundled list's or window's element,
   bundles with unsupported field or type argument schemas (including dictionary
   fields with composite entries and keyed fields with non-scalar keys), structural
   set and dictionary children of structs and tuples, list parts that are
@@ -270,7 +285,10 @@ transpiler: partial
   parameter of the struct writes its bundle schema in the struct's template,
   so a struct that holds an instance names it (#1504).
 - Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
-  bundle is declined (a set or tuple field, say) are declined.
+  bundle is declined (an empty tuple field, #1173, say) are declined. A generic
+  struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
+  field or a tuple position, has no extent in its template: each application,
+  and a struct that holds one, is declined as a temporal value (#1815).
   Endpoint restrictions are under END-9.
 
 ## TYPE-12

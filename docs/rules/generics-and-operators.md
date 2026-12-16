@@ -250,7 +250,8 @@ transpiler: partial
   parameters, including an empty capture.
 - Quantifier verdicts and bindings are settled in the analyser before C++ emission.
 - A struct whose last generic parameter is a pack is a class template over a C++ parameter pack, and a tuple field that names the pack expands it, in its delta too; a concrete application names the pack's types in order, and a pack beside fixed parameters takes the rest (#1689).
-- Left: reading a pack as a whole and `schemas(pack)`; a struct pack that is not the last parameter, a second one, one named other than as a direct tuple position (`Ts[key]`, or a tuple inside a named type's argument, `Box<tuple<...Ts>>`), or beside a reflected layout query; a struct with a pack that has a parent (a child passing `...Ts` to a generic parent) or is another struct's parent, refused in its declaration and in each application (`Parent<i64>`); the hgraph bundle traits of such a struct, so a temporal value of one is not written.
+- Such a struct with no generic value has hgraph bundle traits, each of the pack's types a bundle argument (`bundle_value<Ts_>...`), so a concrete application is a temporal value (TYPE-9, #1815). An application with no type argument at all is named bare, `Tagged`, as the analyser writes it; a fixed argument stays beside an empty pack, `Fixed<i64>`.
+- Left: reading a pack as a whole and `schemas(pack)`; a struct pack that is not the last parameter, a second one, one named other than as a direct tuple position (`Ts[key]`, or a tuple inside a named type's argument, `Box<tuple<...Ts>>`), or beside a reflected layout query; a struct with a pack that has a parent (a child passing `...Ts` to a generic parent) or is another struct's parent, refused in its declaration and in each application (`Parent<i64>`); the hgraph bundle traits of such a struct, or of a pack struct beside a generic value, so a temporal value of one is not written.
 
 ## GEN-11
 
