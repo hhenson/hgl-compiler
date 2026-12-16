@@ -57,7 +57,7 @@ transpiler: partial
 - An abstract field whose name matches its type can be constructed and read through
   a concrete subtype.
 - Left: Reports self-containing structs (TYPE-6), unsupported fields or bases, and
-  template applications that lose HGL atomic identity or would duplicate nullability.
+  template applications that lose atomic or window identity or would duplicate nullability.
   Value parameters outside the supported constant kinds are not emitted, nor is a
   struct pack other than a last one that fields name as a tuple's position (GEN-10).
 
@@ -289,6 +289,8 @@ transpiler: partial
   struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
   field or a tuple position, has no extent in its template: each application,
   and a struct that holds one, is declined as a temporal value (#1815).
+  The target declines a window in a struct's type argument (`G<rolling_window<i64, 3>>`).
+  Its C++ list type loses the window bounds and the arrival delta (#1831).
   Endpoint restrictions are under END-9.
 
 ## TYPE-12
@@ -416,8 +418,9 @@ transpiler: partial
 - A list's or a dictionary's delta whose members are atomic, at any depth, holds each member's
   delta whole: V for `atomic<V>`, the optional `delta<atomic<W?>>` for `atomic<W?>` (#1137).
 - List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed-list size change alone fails without a code.
-- Left: generic struct applications that substitute a nullable into an `atomic<T>` field
-  are declined, and so is a temporal list or dictionary of composite atomic members (#1396).
+- Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
+  nullable substituted into an `atomic<T>` field are declined, as is a temporal
+  list or dictionary of composite atomic members (#1396).
   Trace and publication support depend on TYPE-9.
 
 ## TYPE-17
