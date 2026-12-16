@@ -571,7 +571,7 @@ impl<'a> Typer<'a> {
         let result = result.as_ref();
         // GEN-5, GEN-16: one that ties on a `T?` operand is not answered by
         // reading it.
-        if self.nullable_ties.blocks(site) {
+        if self.nullable_ties.blocks(site, &supplied.1) {
             return Some(false);
         }
         // Where no test is underway, this requirement begins the whole
@@ -609,11 +609,13 @@ impl<'a> Typer<'a> {
             Step::Test => {}
         }
         let negated = testing.negated;
-        let ties = self.nullable_ties.begin_requirement();
+        let ties = self
+            .nullable_ties
+            .begin_requirement(self.env.program, site, &supplied.1);
         self.solver.push_test(testing);
         let answered = self.answered(operator, supplied, result, true, negated);
         self.solver.pop_test();
-        let tied = self.nullable_ties.end_requirement(ties);
+        let outcome = self.nullable_ties.end_requirement(ties);
         if rooted {
             self.solver.leave_root(None);
             // GEN-10, GEN-16: a repeat met on the way that flips a
@@ -633,7 +635,7 @@ impl<'a> Typer<'a> {
         };
         self.solver.record_verdict(chain, verdict);
         self.nullable_ties
-            .judged(self.env.program, site, tied, verdict)
+            .judged(self.env.program, site, outcome, verdict)
     }
 
     /// GEN-10, GEN-16: where a test of a requirement comes, with no `!`

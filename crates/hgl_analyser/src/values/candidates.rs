@@ -711,6 +711,9 @@ impl<'a> Typer<'a> {
                 Vec::new()
             };
             let condition = clause;
+            // The parameters whose read a tie refused: a reading that keeps
+            // one whole is tried too.
+            let mut kept_whole = vec![false; signature.generics.len()];
             let rejects_form = |generic: &GenericParameter, ty: &Type| {
                 let Some(condition) = &condition else {
                     return false;
@@ -814,7 +817,12 @@ impl<'a> Typer<'a> {
                     (
                         &widens,
                         &defaults,
-                        converting.then_some((self, forms, &payload_parameters, &rejects_form)),
+                        converting.then_some((
+                            self,
+                            forms,
+                            (&payload_parameters, &kept_whole),
+                            &rejects_form,
+                        )),
                     ),
                     &mut choose,
                 )
@@ -935,6 +943,10 @@ impl<'a> Typer<'a> {
                 });
                 if !holds {
                     self.weigh_nested_ties(&trial, &ties, ties_before);
+                    if ties.keep_refused_whole(&mut kept_whole) {
+                        trials.clear();
+                        initial = Some((0, Vec::new()));
+                    }
                     continue;
                 }
                 if let Some(result) = success
@@ -1021,6 +1033,10 @@ impl<'a> Typer<'a> {
                         place: wanted.place,
                     };
                     self.weigh_nested_ties(&trial, &ties, ties_before);
+                    if ties.keep_refused_whole(&mut kept_whole) {
+                        trials.clear();
+                        initial = Some((0, Vec::new()));
+                    }
                     continue;
                 }
                 let reads: Vec<usize> = given
@@ -5075,7 +5091,7 @@ fn instance<'s>(
         Option<(
             &Typer<'_>,
             ArgumentForms,
-            &[bool],
+            (&[bool], &[bool]),
             &dyn Fn(&GenericParameter, &Type) -> bool,
         )>,
     ),
@@ -5219,7 +5235,7 @@ fn candidate_bindings(
         Option<(
             &Typer<'_>,
             ArgumentForms,
-            &[bool],
+            (&[bool], &[bool]),
             &dyn Fn(&GenericParameter, &Type) -> bool,
         )>,
     ),
@@ -5330,7 +5346,7 @@ fn candidate_bindings(
         for given in arguments {
             let actual = given.inference_type();
             let actual = match converting {
-                Some((typer, forms, payload_parameters, rejects_form))
+                Some((typer, forms, (payload_parameters, kept_whole), rejects_form))
                     if !given.by_place && given.explicit.is_none() =>
                 {
                     // GEN-2: the first argument decides a bare parameter.
@@ -5342,7 +5358,7 @@ fn candidate_bindings(
                     {
                         infer_payload(
                             actual,
-                            forms,
+                            (forms, kept_whole.get(index) == Some(&true)),
                             |ty| rejects_form(&generics[index], ty),
                             choose,
                         )
@@ -5569,7 +5585,7 @@ fn candidate_bindings(
 /// out one form for this binding independently of its other bindings.
 fn infer_payload<'t>(
     actual: &'t Type,
-    forms: ArgumentForms,
+    (forms, kept_whole): (ArgumentForms, bool),
     rejects: impl Fn(&Type) -> bool,
     choose: &mut dyn FnMut([Option<ResultBinding>; 3]) -> ResultBinding,
 ) -> &'t Type {
@@ -5605,7 +5621,21 @@ fn infer_payload<'t>(
                 },
             }
         }
-        Type::Nullable(value) if !rejects(value) => value,
+        Type::Nullable(value) if !rejects(value) => {
+            // GEN-5: where a tie refused this read, the reading without
+            // it is tried after the one with it.
+            if kept_whole
+                && keep
+                && choose([
+                    Some(ResultBinding::Success),
+                    Some(ResultBinding::Whole),
+                    None,
+                ]) == ResultBinding::Whole
+            {
+                return actual;
+            }
+            value
+        }
         _ => actual,
     }
 }

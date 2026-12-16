@@ -2102,3 +2102,167 @@ fn a_search_for_a_tied_reading_is_bounded_in_its_branches() {
         }
     }
 }
+
+/// GEN-3, GEN-5, GEN-16: a tie is on an operand as it is supplied.
+/// `strip_null(A)` is the same `str` whether `A` is read or not, so it
+/// takes its read as a written `str` does. An operand that is `A` itself
+/// holds the tie.
+#[test]
+fn a_nullable_tie_is_on_the_operand_as_supplied() {
+    for (condition, tied) in [
+        ("marked(Grade, strip_null(A), str?) -> A", false),
+        ("marked(Grade, str, str?) -> A", false),
+        ("marked(Grade, strip_null(A), A) -> str?", true),
+    ] {
+        let checked = module(&format!(
+            "{GRADE}operator marked<X, Y, Z, R>(a: X, c: Z, b: Y) -> R\n\
+             impl const fn marked<T>(a: Grade, c: str, b: T) -> str? => \"left\"\n\
+             impl const fn marked<T>(a: T, c: str, b: str?) -> str? => null\n\
+             impl const fn marked<T>(a: Grade, c: str, b: T) -> str => \"plain\"\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires {condition} => 31\n\
+             const fn use_it(a: str?) -> i64 => describe(a)\n"
+        ));
+        if tied {
+            assert!(no_candidate(&checked), "{condition}: {}", checked.report);
+        } else {
+            assert!(!checked.rejected, "{condition}: {}", checked.report);
+        }
+    }
+}
+
+/// GEN-5, GEN-16: below a requirement, a `T?` that a candidate infers
+/// from the requested result alone does not come from the operand, and a
+/// tie on it leaves the operand its read.
+#[test]
+fn a_nullable_tie_on_a_type_inferred_from_an_arrow_leaves_the_operand_its_read() {
+    for (inner, value) in [("R", "i64?"), ("str?", "i64?"), ("R", "i64")] {
+        let checked = module(&format!(
+            "{GRADE}{TIED_PAIR}\
+             operator via<T, R>(value: T) -> result<R, error>\n\
+             impl const fn via<T, R>(value: T) -> result<R, error>\n    \
+                 requires marked(Grade, {inner}) => err(error(message: \"unreachable\"))\n\
+             impl const fn via(value: i64) -> result<str?, error> => ok(null)\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64\n    \
+                 requires via(A) -> result<str?, error> => 31\n\
+             const fn use_it(a: {value}) -> i64 => describe(a)\n"
+        ));
+        assert!(!checked.rejected, "{inner}, {value}: {}", checked.report);
+    }
+}
+
+/// GEN-5, GEN-10, GEN-16: each pass of a quantifier asks its own
+/// requirement. The pass over the `str` field ties, and the pass over
+/// the `i64` field takes its read, as the two written out do.
+#[test]
+fn a_nullable_tie_holds_for_the_quantifier_pass_that_ties() {
+    let over = "any F in field_types(Fields) { marked(Grade, tuple<A, F>) }";
+    for (fields, condition, tied) in [
+        ("first: str\n    second: i64", over, false),
+        ("first: i64\n    second: str", over, false),
+        ("second: i64", over, false),
+        ("first: str", over, true),
+        ("first: str\n    second: str", over, true),
+        (
+            "first: str",
+            "marked(Grade, tuple<A, str>) || marked(Grade, tuple<A, i64>)",
+            false,
+        ),
+    ] {
+        let checked = module(&format!(
+            "{GRADE}struct Fields {{\n    {fields}\n}}\n\
+             operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked<T>(x: Grade, y: tuple<T, str>) -> bool => true\n\
+             impl const fn marked<X>(x: X, y: tuple<str?, str>) -> bool => false\n\
+             impl const fn marked(x: Grade, y: tuple<str, i64>) -> bool => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires {condition} => 31\n\
+             const fn use_it(a: str?) -> i64 => describe(a)\n"
+        ));
+        if tied {
+            assert!(no_candidate(&checked), "{fields}: {}", checked.report);
+        } else {
+            assert!(
+                !checked.rejected,
+                "{fields}, {condition}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-5, GEN-15: where the read of a tied binding is refused, the
+/// reading that keeps it whole and reads the others is still tried.
+#[test]
+fn a_nullable_tie_leaves_the_reading_that_keeps_its_binding_whole() {
+    for (condition, parameters, tied) in [
+        (
+            "(marked(Grade, A) && A == str) || (A == str? && fallback(D))",
+            "d: i64?, a: str?",
+            false,
+        ),
+        (
+            "(A == str? && fallback(D)) || (marked(Grade, A) && A == str)",
+            "d: i64?, a: str?",
+            false,
+        ),
+        ("A == str? && fallback(D)", "d: i64?, a: str?", false),
+        (
+            "(marked(Grade, A) && A == str) || (A == str? && fallback(D))",
+            "d: i64, a: str?",
+            false,
+        ),
+        (
+            "marked(Grade, A) && (A == str || (A == str? && fallback(D)))",
+            "d: i64?, a: str?",
+            true,
+        ),
+    ] {
+        let checked = describe_requiring(condition, parameters);
+        if tied {
+            assert!(no_candidate(&checked), "{condition}: {}", checked.report);
+        } else {
+            assert!(
+                !checked.rejected,
+                "{condition}, {parameters}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-5, GEN-10: a conjunct that is false ends the search of its
+/// conjunction, in whichever order the parts are written and however
+/// many bindings the others name.
+#[test]
+fn a_false_conjunct_ends_the_search_for_a_tied_reading() {
+    for count in [4, 17] {
+        for quantifier_first in [false, true] {
+            let join = |each: &dyn Fn(usize) -> String| (0..count).map(each).collect::<String>();
+            let generics = join(&|i| format!(", B{i}"));
+            let parameters = join(&|i| format!(", b{i}: B{i}"));
+            let tautologies = join(&|i| format!(" && B{i} == B{i}"));
+            let given = join(&|i| format!(", b{i}: i64?"));
+            let passed = join(&|i| format!(", b{i}"));
+            let each = format!("each F in field_types(Grade) {{ F == str{tautologies} }}");
+            let inner = if quantifier_first {
+                format!("{each} && A == D")
+            } else {
+                format!("A == D && {each}")
+            };
+            let checked = module(&format!(
+                "{GRADE}{TIED_PAIR}\
+                 operator describe<A, D{generics}>(a: A, d: D{parameters}) -> i64\n\
+                 impl const fn describe<A, D{generics}>(a: A, d: D{parameters}) -> i64\n    \
+                     requires marked(Grade, A) && ({inner}) => 31\n\
+                 const fn use_it(d: str, a: str?{given}) -> i64 => describe(a, d{passed})\n"
+            ));
+            assert!(
+                !checked.rejected,
+                "{count}, {quantifier_first}: {}",
+                checked.report
+            );
+        }
+    }
+}
