@@ -58,24 +58,27 @@ case "$(uname -s)" in
 esac
 BASE=https://github.com/hhenson/hgl-compiler/releases/download/$VERSION
 A="hgl-$VERSION-$PLATFORM.tar.gz"
-curl -fLO "$BASE/$A"
-curl -fLO "$BASE/$A.sha256"
-if sha "$A" > "$A.computed" && cmp -s "$A.computed" "$A.sha256"; then
+if curl -fLO "$BASE/$A" &&
+  curl -fLO "$BASE/$A.sha256" &&
+  sha "$A" > "$A.computed" &&
+  cmp -s "$A.computed" "$A.sha256"; then
   echo "$A: OK" &&
     tar -xzf "$A" &&
     export PATH="$PWD/hgl-$VERSION-$PLATFORM/bin:$PATH" &&
     hgl --version
 else
-  echo "$A: checksum missing or wrong: not unpacked" >&2
+  echo "$A: download or checksum failed: not unpacked" >&2
   false
 fi
 ```
 
-It runs in Bash or zsh. The check needs the checksum tool to succeed, and
-then the `.sha256` file to be, byte for byte, the line the tool prints
-for the archive named: its digest, two spaces, its name and a newline. A
-checksum file for another archive, or with anything more or less, does not
-pass. Unpack nothing whose check fails.
+It runs in Bash or zsh. It unpacks only when both downloads succeed, the
+checksum tool succeeds, and the `.sha256` file is, byte for byte, the line
+the tool prints for the archive named: its digest, two spaces, its name
+and a newline. A failed download stops it even where an earlier copy of
+either file is in the directory. A checksum file for another archive, or
+with anything more or less, does not pass. Unpack nothing whose check
+fails.
 
 On Apple silicon, `brew install hhenson/hgraph/hgl` installs the macOS
 bundle and `brew upgrade hhenson/hgraph/hgl` upgrades it. The optional
