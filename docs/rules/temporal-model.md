@@ -102,10 +102,15 @@ analyser: done
 - A cache's initialiser reads no temporal input (`cache.input_read`, TIME-6).
 - A read in an anonymous function written in any of them is held to the same
 
-transpiler: done
+transpiler: partial
 
 - Builds the node's state, cache and capability members, then emits distinct start,
   evaluation and stop hooks. Initializers and start do not read temporal inputs.
+- Every input is passive in `stop`: `is_active` there is `false`, for an input
+  active by its handler, one activated in evaluation and one passivated, on the
+  SDK (#1794).
+- Left: an endpoint query on a captured input in an anonymous function written
+  in `stop`, `is_active` among them, is reported as not written (#397).
 
 ## TIME-6
 

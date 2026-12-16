@@ -7,6 +7,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | `is_active(data)` (END-5: "the current activity of the receiving node's direct input") | `::hglrt::fn_is_active(data)`, of the input's hgraph view |
+//! | `is_active(data)` in `stop` (TIME-5: "Every input is passive in `stop`") | `::hglrt::fn_is_active_in_stop(data)`, which is `false` |
 //! | `activate(data)`, `passivate(data)` in a `when` (TIME-3, END-5) | `::hglrt::fn_activate(data);`, `::hglrt::fn_passivate(data);`: hgraph's own subscription of that input binding, which the input's declared activity (`nodes`) starts from |
 //! | A temporal value of an enum `E` (TYPE-7) | hgraph's `TS<E>`: the library registers an enum with hgraph as an atomic (`values.h`) |
 //! | A read of its payload, a publication, its `delta_value`, a constant connection, a trace cell | as a scalar's (`scalars`): an enum's delta is the enum itself (TYPE-16) |
@@ -17,9 +18,13 @@
 //! and is a condition of its handler like any other. `activate` and
 //! `passivate` change the binding while the node runs; the handlers'
 //! guards read `modified` of the view as it is, so a passive input that
-//! published in the cycle is modified (TIME-3). `activate` and
-//! `passivate` in `stop` are not written, and are reported: hgraph makes
-//! passive at stop only the inputs a node declares active.
+//! published in the cycle is modified (TIME-3). In `stop` every input is
+//! passive (TIME-5), but hgraph passivates a node's inputs only after its
+//! stop callback returns: the binding's flag there is still the last
+//! evaluation's, so `is_active` in `stop` is the library's `false`, not a
+//! read of the binding. `activate` and `passivate` in `stop` are rejected
+//! by the analyser (`input.lifecycle`); were one to reach here, it is not
+//! written, and is reported.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Stmt};
 use hgl_analyser::{NamedKind, Type};
@@ -136,17 +141,22 @@ impl Family for Activity {
         let ExprKind::Endpoint { operation, inputs } = &value.kind else {
             return None;
         };
-        let native = activity_native(*operation)?;
+        let mut native = activity_native(*operation)?;
         let changes = *operation != EndpointOperation::IsActive;
-        // TIME-5: "`start` ... gives none to an endpoint operation", which
-        // the analyser rejects. A change in `stop` would outlive the node's
-        // run: hgraph makes passive at stop only what the node declares
-        // active.
+        // TIME-5: "`start` ... gives none to an endpoint operation", and
+        // "`activate` and `passivate` there [in `stop`] reject", which the
+        // analyser reports (`input.lifecycle`).
         let admitted = match emitter.kind() {
             Some(Kind::Hook(Hook::When)) => true,
             Some(Kind::Hook(Hook::Stop)) => !changes,
             _ => false,
         };
+        // TIME-5: "Every input is passive in `stop`". hgraph's binding
+        // keeps its flag until the stop callback returns, so the query
+        // there is the library's answer, not the binding's.
+        if emitter.kind() == Some(Kind::Hook(Hook::Stop)) && !changes {
+            native = "fn_is_active_in_stop";
+        }
         if !admitted {
             return Some(emitter.missing(value.at, &format!("`{}` here", operation.name())));
         }

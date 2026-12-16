@@ -163,15 +163,17 @@ fn template_arguments(
     Some(format!("<{}>", written.join(", ")))
 }
 
-/// True where the C++ template of a generic struct, applied to the C++
-/// types of `arguments`, is the struct HGL's application is. Three cases
-/// are not, and such an application is not written yet:
+/// True where the C++ template preserves the HGL struct's identity and
+/// layout for these `arguments`. The target declines these applications:
 ///
 /// * An argument that holds an atomic, `atomic<list<i64>>`, which is
 ///   the value it holds in C++: the two applications would be one C++
 ///   struct, though TYPE-3 tells them apart by their arguments, and an
 ///   atomic's delta is the whole value (TYPE-16), which the template's
 ///   would not be.
+/// * A window in a type argument becomes a list of samples in C++.
+///   This loses the window's bounds (TYPE-3, TYPE-11) and gives the
+///   template a list delta where HGL requires the arrival (TYPE-16).
 /// * A field written `T?`, or one that holds `T` under an `atomic<...>`,
 ///   whose `T` is given a nullable, `i64?` or `list<i64>?`: HGL keeps one
 ///   nullable for `T?` (TYPE-14: the suffix makes no nullable of a
@@ -204,7 +206,7 @@ fn template_keeps(
     seen.push((struct_of, arguments.to_vec()));
     fn erased_in_cpp(ty: &Type) -> bool {
         match ty {
-            Type::Atomic(_) => true,
+            Type::Atomic(_) | Type::RollingWindow { .. } => true,
             Type::Delta(of) => erased_in_cpp(of),
             Type::Named { arguments, .. } => arguments.iter().any(
                 |argument| matches!(argument, GenericArgument::Type(inner) if erased_in_cpp(inner)),

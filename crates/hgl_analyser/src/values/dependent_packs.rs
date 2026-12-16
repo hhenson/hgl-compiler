@@ -685,7 +685,10 @@ impl Typer<'_> {
                 // FN-8d, ERR-9: while an exclusion is unknown, an unresolved
                 // callback can appear as an empty reflected pack. GEN-10's
                 // cardinality check waits for the resolved reflection.
-                if reflected.forwarded_from.is_none() && !unknown {
+                // ERR-9: a callback that failed to read has an unknown type
+                // and reflects nothing; its read reported the failure (#1762).
+                let read = !matches!(callback.ty, Type::Unknown);
+                if reflected.forwarded_from.is_none() && !unknown && read {
                     let counted = self.results.diagnostics.len();
                     self.check_pack_count(
                         list,

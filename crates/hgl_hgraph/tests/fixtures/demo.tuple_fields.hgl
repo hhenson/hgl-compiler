@@ -1,0 +1,206 @@
+module demo.tuple_fields
+
+# TYPE-3, TYPE-9, TYPE-14, GEN-10: structs with a tuple field as temporal
+# values on hgraph (#1815): node results, eval traces, child reads and an
+# atomic struct's whole value, and a window's held value (TYPE-11). The
+# ordinary value is unchanged.
+
+struct Plain { cells: tuple<str, i64> }
+struct Tick<...Ts> { cells: tuple<str, ...Ts> }
+struct Inner {
+    a: i64
+    b: str?
+}
+struct Deep { cells: tuple<Inner, tuple<i64, bool>, f64?> }
+struct Tagged<...Ts> { value: i64 }
+struct Nested<...Ts> { cells: tuple<str, tuple<i64?, ...Ts>> }
+struct Book<...Ts> { cells: tuple<...Ts, rolling_window<i64, 3>> }
+struct GenericBook<T> { cells: tuple<T, rolling_window<i64, 3>> }
+struct ConcreteBook { cells: tuple<i64, rolling_window<i64, 3>> }
+
+# TYPE-11: a maximum computed from a parameter has no extent in the
+# struct's template, so no application of it is a temporal value, and a
+# struct holding one is an ordinary value only. A parameter and a count
+# keep theirs, in a struct holding them too.
+struct TickBound<N> { cells: tuple<i64, rolling_window<i64, N + 1, 1>> }
+struct TimeBound<N> { cells: tuple<i64, rolling_window<i64, N * 1us, 0us>> }
+struct DirectBound<N> { window: rolling_window<i64, N + 1, 1> }
+struct Computed {
+    ticks: TickBound<2>
+    times: TimeBound<2>
+    direct: DirectBound<2>
+}
+struct Bound<N> { cells: tuple<i64, rolling_window<i64, N, 1>> }
+struct Bounds {
+    bound: Bound<2>
+    literal: ConcreteBook
+}
+
+fn plain(size: i64) -> Plain {
+    when { return Plain(cells: ("AAPL", size)) }
+}
+
+fn tick(price: f64, size: i64) -> Tick<f64, i64> {
+    when { return Tick<f64, i64>(cells: ("AAPL", price, size)) }
+}
+
+fn deep(size: i64) -> Deep {
+    when { return Deep(cells: (Inner(a: size, b: null), (size, true), null)) }
+}
+
+fn tagged(size: i64) -> Tagged<str, i64> {
+    when { return Tagged<str, i64>(value: size) }
+}
+
+fn untagged(size: i64) -> Tagged {
+    when { return Tagged(value: size) }
+}
+
+# TYPE-11: a window position keeps its extent in the bundle of a generic
+# struct, of a pack and of a type parameter, as in a concrete one.
+fn book(price: i64) -> Book<i64> {
+    when modified(price) { return delta<Book<i64>>(cells: (-price, price)) }
+}
+
+fn book_bid(x: Book<i64>) -> i64 {
+    when valid(x.cells[0]) { return x.cells[0] }
+}
+
+fn books(price: i64) -> i64 => book_bid(book(price))
+
+fn generic_book(price: i64) -> GenericBook<i64> {
+    when modified(price) { return delta<GenericBook<i64>>(cells: (-price, price)) }
+}
+
+fn generic_book_bid(x: GenericBook<i64>) -> i64 {
+    when valid(x.cells[0]) { return x.cells[0] }
+}
+
+fn generic_books(price: i64) -> i64 => generic_book_bid(generic_book(price))
+
+fn concrete_book(price: i64) -> ConcreteBook {
+    when modified(price) { return delta<ConcreteBook>(cells: (-price, price)) }
+}
+
+fn concrete_book_bid(x: ConcreteBook) -> i64 {
+    when valid(x.cells[0]) { return x.cells[0] }
+}
+
+fn concrete_books(price: i64) -> i64 => concrete_book_bid(concrete_book(price))
+
+fn bounds(price: i64) -> Bounds {
+    when modified(price) {
+        return delta<Bounds>(
+            bound: delta<Bound<2>>(cells: (-price, price)),
+            literal: delta<ConcreteBook>(cells: (price, price)),
+        )
+    }
+}
+
+fn bounds_bid(x: Bounds) -> i64 {
+    when valid(x.bound.cells[0]) { return x.bound.cells[0] }
+}
+
+fn held_bounds(price: i64) -> i64 => bounds_bid(bounds(price))
+
+fn plain_size(value: Plain) -> i64 {
+    when all_valid(value.cells) { return value.cells[1] }
+}
+
+fn tick_price(value: Tick<f64, i64>) -> f64 {
+    when all_valid(value.cells) { return value.cells[1] }
+}
+
+fn plain_whole(value: Plain) -> Plain {
+    when all_valid(value) { return value }
+}
+
+fn atomic_size(value: atomic<Plain>) -> i64 {
+    when { return value.cells[1] }
+}
+
+fn atomic_plain(size: i64) -> atomic<Plain> {
+    when { return Plain(cells: ("Z", size)) }
+}
+
+# The whole value crosses hgraph's value layer and back: each tuple, at
+# any depth, packed and read position by position, a present and a null
+# optional among them.
+fn nested_round_trip(value: atomic<Nested<f64>>) -> atomic<Nested<f64>> {
+    when { return value }
+}
+
+fn collect(reading: Plain) -> rolling_window<Plain, 2> {
+    when all_valid(reading) { return reading }
+}
+
+fn latest_size(readings: rolling_window<Plain, 2>) -> i64 {
+    when all_valid(readings) {
+        let held = readings
+        return held[1].cells[1]
+    }
+}
+
+fn windowed(reading: Plain) -> i64 => latest_size(collect(reading))
+
+test a_struct_with_a_tuple_field_is_published {
+    assert eval plain(size: [1, 2]) == [Plain(cells: ("AAPL", 1)), Plain(cells: ("AAPL", 2))]
+}
+
+test a_pack_struct_with_a_tuple_field_is_published {
+    assert eval tick(price: [1.5], size: [1]) == [Tick<f64, i64>(cells: ("AAPL", 1.5, 1))]
+}
+
+test nested_positions_are_published {
+    assert eval deep(size: [1]) == [Deep(cells: (Inner(a: 1, b: null), (1, true), null))]
+}
+
+test a_pack_struct_whose_fields_hold_no_pack_is_published {
+    assert eval tagged(size: [3]) == [Tagged<str, i64>(value: 3)]
+}
+
+test an_empty_pack_struct_is_published {
+    assert eval untagged(size: [4]) == [Tagged(value: 4)]
+}
+
+test a_window_position_keeps_its_extent {
+    assert eval books(price: [1, 2]) == [-1, -2]
+    assert eval generic_books(price: [1, 2]) == [-1, -2]
+    assert eval concrete_books(price: [1, 2]) == [-1, -2]
+}
+
+test a_held_struct_keeps_its_window_extents {
+    assert eval held_bounds(price: [1, 2]) == [-1, -2]
+}
+
+test tuple_fields_are_read_by_position_and_whole {
+    assert eval plain_size(value: [Plain(cells: ("A", 3))]) == [3]
+    assert eval tick_price(value: [Tick<f64, i64>(cells: ("A", 2.5, 4))]) == [2.5]
+    assert eval plain_whole(value: [Plain(cells: ("B", 5))]) == [Plain(cells: ("B", 5))]
+}
+
+test an_atomic_struct_with_a_tuple_field {
+    assert eval atomic_size(value: [Plain(cells: ("A", 3))]) == [3]
+    assert eval atomic_plain(size: [4]) == [Plain(cells: ("Z", 4))]
+}
+
+test a_pack_struct_with_a_nested_tuple_round_trips_whole {
+    assert eval nested_round_trip(value: [
+        Nested<f64>(cells: ("A", (7, 1.5))),
+        Nested<f64>(cells: ("B", (null, 2.5))),
+    ]) == [
+        Nested<f64>(cells: ("A", (7, 1.5))),
+        Nested<f64>(cells: ("B", (null, 2.5))),
+    ]
+}
+
+test a_window_holds_structs_with_tuple_fields {
+    assert eval windowed(reading: [Plain(cells: ("A", 1)), Plain(cells: ("B", 2))]) == [_, 2]
+}
+
+test ordinary_values_are_unchanged {
+    let p = Plain(cells: ("C", 6))
+    assert p.cells[1] == 6
+    let t = Tick<f64, i64>(cells: ("C", 1.0, 7))
+    assert t.cells == ("C", 1.0, 7)
+}
