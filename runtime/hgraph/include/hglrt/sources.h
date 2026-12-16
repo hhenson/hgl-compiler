@@ -37,12 +37,16 @@ struct Constant {
     static constexpr bool schedule_on_start = true;
 
     static constexpr bool atomic = std::is_same_v<Schema, hgraph::TS<T>>;
-    // A fixed list is stored whole in a configuration (FN-1).
-    using Storage = std::conditional_t<atomic, T, configured<T>>;
+    // A value published through its parts is configured whole (FN-1):
+    // natively where hgraph holds it (`native_constant`, hgraph#2000).
+    static constexpr bool direct = atomic || detail::native_constant<T>;
+    using Storage = std::conditional_t<direct, T, configured<T>>;
 
     static void eval(hgraph::Scalar<"value", Storage> value, hgraph::Out<Schema> out) {
         if constexpr (atomic) {
             out.set(value.value());
+        } else if constexpr (direct) {
+            publish_as_form(out, value.value(), std::source_location::current());
         } else {
             publish_as_form(out, value.value().held, std::source_location::current());
         }
@@ -52,12 +56,13 @@ struct Constant {
 /// FN-3: "An ordinary value of type T is accepted where composition expects
 /// a connection of T, and is wired as a constant, one publication when the
 /// graph starts." hgraph distinguishes native Float zero signs when it
-/// interns nodes (NUM-2). Other constants keep separate nodes because
+/// interns nodes, directly and inside native tuples and fixed lists (NUM-2,
+/// `detail::native_constant`). Other constants keep separate nodes because
 /// opaque values such as HGL lists can hide a signed zero from hgraph.
 template <class T, class Schema = hgraph::TS<T>>
 hgraph::Port<Schema> constant(hgraph::Wiring& wiring, const T& value) {
     using Node = Constant<T, Schema>;
-    if constexpr (Node::atomic && std::is_same_v<T, hgraph::Float>) {
+    if constexpr ((Node::atomic && std::is_same_v<T, hgraph::Float>) || detail::native_constant<T>) {
         return hgraph::wire<Node>(wiring, value);
     } else {
         using Signature = hgraph::StaticNodeSignature<Node>;

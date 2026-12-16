@@ -135,133 +135,232 @@ namespace w_
 
 namespace w_
 {
-// above(x: f64, const by: tuple<f64, f64>) -> bool (node), module demo.configurations, line 162
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> above_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::hgraph::Float, ::hgraph::Float>& by_hgl);
-}  // namespace w_
-
-namespace w_
-{
-// differ(a: bool, b: bool) -> bool (node), module demo.configurations, line 166
+// differ(a: bool, b: bool) -> bool (node), module demo.configurations, line 160
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> differ_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> a_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> b_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// signs(x: f64) -> bool (graph), module demo.configurations, line 170
+// nested_parts(x: i64, const t: tuple<i64, list<tuple<i64, str>, 2>>) -> i64 (node), module demo.configurations, line 166
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_parts_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, const ::std::tuple<::hgraph::Int, ::std::array<::std::tuple<::hgraph::Int, ::hgraph::Str>, 2>>& t_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// nullable_part(x: i64, const t: tuple<tuple<i64, i64>?, i64>) -> i64 (node), module demo.configurations, line 170
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> nullable_part_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, const ::std::tuple<::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Int>>, ::hgraph::Int>& t_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// fixed_or(x: i64, const fs: list<i64, 2>?) -> i64 (node), module demo.configurations, line 174
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> fixed_or_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, const ::std::optional<::std::array<::hgraph::Int, 2>>& fs_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// opaque_part(x: i64, const t: tuple<set<i64>, i64>) -> i64 (node), module demo.configurations, line 181
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> opaque_part_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, const ::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Int>& t_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// pair_weight(x: f64, const by: tuple<f64, f64>) -> i64 (node), module demo.configurations, line 188
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> pair_weight_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::hgraph::Float, ::hgraph::Float>& by_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// list_weight(x: f64, const by: list<f64, 2>) -> i64 (node), module demo.configurations, line 197
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> list_weight_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::array<::hgraph::Float, 2>& by_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// nullable_weight(x: f64, const by: tuple<f64, f64>?) -> i64 (node), module demo.configurations, line 206
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> nullable_weight_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::optional<::std::tuple<::hgraph::Float, ::hgraph::Float>>& by_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// digits(a: i64, b: i64, c: i64, d: i64) -> i64 (node), module demo.configurations, line 216
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> digits_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> c_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> d_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// pair_signs(x: f64) -> i64 (graph), module demo.configurations, line 220
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> pair_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// list_signs(x: f64) -> i64 (graph), module demo.configurations, line 228
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> list_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// nullable_signs(x: f64) -> i64 (graph), module demo.configurations, line 236
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> nullable_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// nested_weight(x: f64, const by: tuple<list<tuple<f64, f64>, 1>, i64>) -> i64 (node), module demo.configurations, line 244
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_weight_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>& by_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// nested_signs(x: f64) -> i64 (graph), module demo.configurations, line 253
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+}  // namespace w_
+
+// pair_over(x: f64, by: tuple<f64, f64>) -> bool (`const fn`), module demo.configurations, line 262
+::hgraph::Bool pair_over_hgl(::hgraph::Float x_hgl, const ::std::tuple<::hgraph::Float, ::hgraph::Float>& by_hgl);
+
+namespace w_
+{
+// lifted_pair_signs(x: f64) -> bool (graph), module demo.configurations, line 264
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> lifted_pair_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// above(x: f64, const by: tuple<set<i64>, f64>) -> bool (node), module demo.configurations, line 269
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> above_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Float>& by_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// above_part(x: f64, const by: tuple<list<f64>, i64>) -> bool (node), module demo.configurations, line 273
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> above_part_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::hglrt::list<::hgraph::Float>, ::hgraph::Int>& by_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// part_signs(x: f64) -> bool (graph), module demo.configurations, line 277
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> part_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// signs(x: f64) -> bool (graph), module demo.configurations, line 279
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// over(x: f64, const by: f64) -> bool (node), module demo.configurations, line 172
+// over(x: f64, const by: f64) -> bool (node), module demo.configurations, line 281
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> over_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::hgraph::Float by_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// native_signs(x: f64) -> bool (graph), module demo.configurations, line 177
+// native_signs(x: f64) -> bool (graph), module demo.configurations, line 286
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> native_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// scaled(x: f64, const s: Scale) -> bool (node), module demo.configurations, line 181
+// scaled(x: f64, const s: Scale) -> bool (node), module demo.configurations, line 290
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl& s_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 185
+// bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 294
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> bundle_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// nested_scaled(x: f64, const s: NestedScale) -> bool (node), module demo.configurations, line 188
+// nested_scaled(x: f64, const s: NestedScale) -> bool (node), module demo.configurations, line 297
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> nested_scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::hgl::demo_hgl::configurations_hgl::m_::NestedScale_hgl& s_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// nested_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 192
+// nested_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 301
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> nested_bundle_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
 }  // namespace w_
 
-// scaled_value(x: f64, s: Scale) -> bool (`const fn`), module demo.configurations, line 198
+// scaled_value(x: f64, s: Scale) -> bool (`const fn`), module demo.configurations, line 307
 ::hgraph::Bool scaled_value_hgl(::hgraph::Float x_hgl, const ::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl& s_hgl);
 
 namespace w_
 {
-// lifted_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 200
+// lifted_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 309
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> lifted_bundle_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// tagged_scaled(x: f64, const s: TaggedScale) -> bool (node), module demo.configurations, line 208
+// tagged_scaled(x: f64, const s: TaggedScale) -> bool (node), module demo.configurations, line 317
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> tagged_scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl& s_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// tagged_signs(x: f64) -> bool (graph), module demo.configurations, line 212
+// tagged_signs(x: f64) -> bool (graph), module demo.configurations, line 321
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> tagged_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
 }  // namespace w_
 
-// over_value(x: f64, by: f64) -> bool (`const fn`), module demo.configurations, line 218
+// over_value(x: f64, by: f64) -> bool (`const fn`), module demo.configurations, line 327
 ::hgraph::Bool over_value_hgl(::hgraph::Float x_hgl, ::hgraph::Float by_hgl);
 
 namespace w_
 {
-// lifted_signs(x: f64) -> bool (graph), module demo.configurations, line 220
+// lifted_signs(x: f64) -> bool (graph), module demo.configurations, line 329
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> lifted_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// captured_over(x: f64, const by: f64) -> bool (graph), module demo.configurations, line 223
+// captured_over(x: f64, const by: f64) -> bool (graph), module demo.configurations, line 332
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> captured_over_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::hgraph::Float by_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// captured_signs(x: f64) -> bool (graph), module demo.configurations, line 225
+// captured_signs(x: f64) -> bool (graph), module demo.configurations, line 334
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> captured_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
 }  // namespace w_
 
-// member_of(x: i64, members: set<i64>) -> bool (`const fn`), module demo.configurations, line 228
+// member_of(x: i64, members: set<i64>) -> bool (`const fn`), module demo.configurations, line 337
 ::hgraph::Bool member_of_hgl(::hgraph::Int x_hgl, const ::hglrt::set<::hgraph::Int>& members_hgl);
 
 namespace w_
 {
-// checked(x: i64) -> bool (graph), module demo.configurations, line 235
+// checked(x: i64) -> bool (graph), module demo.configurations, line 344
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> checked_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl);
 }  // namespace w_
 
-// looked(x: str, book: dict<str, i64>) -> i64 (`const fn`), module demo.configurations, line 237
+// looked(x: str, book: dict<str, i64>) -> i64 (`const fn`), module demo.configurations, line 346
 ::hgraph::Int looked_hgl(const ::hgraph::Str& x_hgl, const ::hglrt::dict<::hgraph::Str, ::hgraph::Int>& book_hgl);
 
 namespace w_
 {
-// booked(x: str) -> i64 (graph), module demo.configurations, line 243
+// booked(x: str) -> i64 (graph), module demo.configurations, line 352
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> booked_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> x_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// summed(key: str, const members: set<i64>) -> i64 (node), module demo.configurations, line 246
+// summed(key: str, const members: set<i64>) -> i64 (node), module demo.configurations, line 355
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> summed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, const ::hglrt::set<::hgraph::Int>& members_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// fallback(key: str, const values: list<i64>) -> i64 (node), module demo.configurations, line 254
+// fallback(key: str, const values: list<i64>) -> i64 (node), module demo.configurations, line 363
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> fallback_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, const ::hglrt::list<::hgraph::Int>& values_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// branch(flag: bool, key: str, const members: set<i64>) -> i64 (graph), module demo.configurations, line 258
+// branch(flag: bool, key: str, const members: set<i64>) -> i64 (graph), module demo.configurations, line 367
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> branch_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, const ::hglrt::set<::hgraph::Int>& members_hgl);
 }  // namespace w_
 

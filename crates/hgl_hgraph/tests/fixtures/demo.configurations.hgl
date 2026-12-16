@@ -157,17 +157,126 @@ fn error_codes(x: i64) -> str {
     )
 }
 
-# Two opaque tuple configurations that differ by the sign of a zero alone
-# (NUM-2). hgraph cannot see the float inside the tuple.
-fn above(x: f64, const by: tuple<f64, f64>) -> bool {
-    when { return x /{zero: .ieee} by[0] > 0.0 }
-}
-
 fn differ(a: bool, b: bool) -> bool {
     when { return a != b }
 }
 
-fn signs(x: f64) -> bool => differ(above(x, (0.0, 1.0)), above(x, (-0.0, 1.0)))
+# Tuples and fixed lists nested in one another and in a nullable, held as
+# hgraph's native values; a tuple with a set stays opaque (FN-1).
+fn nested_parts(x: i64, const t: tuple<i64, list<tuple<i64, str>, 2>>) -> i64 {
+    when { return x + t[0] + t[1][1][0] }
+}
+
+fn nullable_part(x: i64, const t: tuple<tuple<i64, i64>?, i64>) -> i64 {
+    when { return x + t[1] }
+}
+
+fn fixed_or(x: i64, const fs: list<i64, 2>?) -> i64 {
+    when {
+        if fs == null { return x }
+        return x + fs[1]
+    }
+}
+
+fn opaque_part(x: i64, const t: tuple<set<i64>, i64>) -> i64 {
+    when { return x + t[1] }
+}
+
+# The four combinations of zero signs a native pair and a native fixed list
+# can hold (NUM-2): each configuration is told from the other three, in
+# ordinary wiring. A positive zero adds its position's weight.
+fn pair_weight(x: f64, const by: tuple<f64, f64>) -> i64 {
+    when {
+        var n = 0
+        if x /{zero: .ieee} by[0] > 0.0 { n += 1 }
+        if x /{zero: .ieee} by[1] > 0.0 { n += 2 }
+        return n
+    }
+}
+
+fn list_weight(x: f64, const by: list<f64, 2>) -> i64 {
+    when {
+        var n = 0
+        if x /{zero: .ieee} by[0] > 0.0 { n += 1 }
+        if x /{zero: .ieee} by[1] > 0.0 { n += 2 }
+        return n
+    }
+}
+
+fn nullable_weight(x: f64, const by: tuple<f64, f64>?) -> i64 {
+    when {
+        if by == null { return -1 }
+        var n = 0
+        if x /{zero: .ieee} by[0] > 0.0 { n += 1 }
+        if x /{zero: .ieee} by[1] > 0.0 { n += 2 }
+        return n
+    }
+}
+
+fn digits(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    when { return a + 10 * b + 100 * c + 1000 * d }
+}
+
+fn pair_signs(x: f64) -> i64 =>
+    digits(
+        pair_weight(x, (0.0, 0.0)),
+        pair_weight(x, (0.0, -0.0)),
+        pair_weight(x, (-0.0, 0.0)),
+        pair_weight(x, (-0.0, -0.0)),
+    )
+
+fn list_signs(x: f64) -> i64 =>
+    digits(
+        list_weight(x, [0.0, 0.0]),
+        list_weight(x, [0.0, -0.0]),
+        list_weight(x, [-0.0, 0.0]),
+        list_weight(x, [-0.0, -0.0]),
+    )
+
+fn nullable_signs(x: f64) -> i64 =>
+    digits(
+        nullable_weight(x, (0.0, 0.0)),
+        nullable_weight(x, (0.0, -0.0)),
+        nullable_weight(x, (-0.0, 0.0)),
+        nullable_weight(x, (-0.0, -0.0)),
+    )
+
+fn nested_weight(x: f64, const by: tuple<list<tuple<f64, f64>, 1>, i64>) -> i64 {
+    when {
+        var n = 0
+        if x /{zero: .ieee} by[0][0][0] > 0.0 { n += 1 }
+        if x /{zero: .ieee} by[0][0][1] > 0.0 { n += 2 }
+        return n
+    }
+}
+
+fn nested_signs(x: f64) -> i64 =>
+    digits(
+        nested_weight(x, ([(0.0, 0.0)], 1)),
+        nested_weight(x, ([(0.0, -0.0)], 1)),
+        nested_weight(x, ([(-0.0, 0.0)], 1)),
+        nested_weight(x, ([(-0.0, -0.0)], 1)),
+    )
+
+# A lifted call given a pair.
+const fn pair_over(x: f64, by: tuple<f64, f64>) -> bool => x /{zero: .ieee} by[1] > 0.0
+
+fn lifted_pair_signs(x: f64) -> bool => differ(pair_over(x, (1.0, -0.0)), pair_over(x, (1.0, 0.0)))
+
+# Configurations that differ by the sign of a zero alone, with the zero
+# where hgraph cannot see it (NUM-2): in a tuple held whole for its set, and
+# in a list that is a part of a native tuple.
+fn above(x: f64, const by: tuple<set<i64>, f64>) -> bool {
+    when { return x /{zero: .ieee} by[1] > 0.0 }
+}
+
+fn above_part(x: f64, const by: tuple<list<f64>, i64>) -> bool {
+    when { return x /{zero: .ieee} by[0][0] > 0.0 }
+}
+
+fn part_signs(x: f64) -> bool => differ(above_part(x, ([0.0], 1)), above_part(x, ([-0.0], 1)))
+
+fn signs(x: f64) -> bool => differ(above(x, ([1], 0.0)), above(x, ([1], -0.0)))
 
 fn over(x: f64, const by: f64) -> bool {
     when { return x /{zero: .ieee} by > 0.0 }
@@ -282,6 +391,12 @@ test nodes_are_given_any_value {
     assert eval tagged_first(x: [1], tagged: [Tagged(tags: [], n: 4)]) == [5]
     assert eval paired(x: [1], ts: [(5, 6)]) == [7]
     assert eval fixed(x: [1], fs: [5, 6]) == [7]
+    assert eval fixed_or(x: [1], fs: [5, 6]) == [7]
+    assert eval fixed_or(x: [1], fs: null) == [1]
+    assert eval nested_parts(x: [1], t: (10, [(2, "a"), (100, "b")])) == [111]
+    assert eval nullable_part(x: [1], t: ((5, 6), 7)) == [8]
+    assert eval nullable_part(x: [1], t: (null, 9)) == [10]
+    assert eval opaque_part(x: [1], t: ([2], 4)) == [5]
     assert eval failed_label(x: [1], failure: error(message: "bad")) == ["bad"]
     assert eval failed_label(x: [1], failure: error(message: "bad", code: "c")) == ["c:bad"]
     assert eval error_or(x: [1], failure: error(message: "bad")) == ["bad"]
@@ -294,6 +409,12 @@ test configurations_that_differ_are_two_nodes {
     assert eval holders(probe: [true]) == [66]
     assert eval error_codes(x: [1]) == ["a:bad|b:bad"]
     assert eval signs(x: [1.0]) == [true]
+    assert eval part_signs(x: [1.0]) == [true]
+    assert eval pair_signs(x: [1.0]) == [213]
+    assert eval list_signs(x: [1.0]) == [213]
+    assert eval nullable_signs(x: [1.0]) == [213]
+    assert eval nested_signs(x: [1.0]) == [213]
+    assert eval lifted_pair_signs(x: [1.0]) == [true]
     assert eval native_signs(x: [1.0]) == [true]
     assert eval bundle_signs(x: [1.0]) == [true]
     assert eval nested_bundle_signs(x: [1.0]) == [true]

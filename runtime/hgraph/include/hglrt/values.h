@@ -620,25 +620,56 @@ std::string member_name() {
 /// The configuration of a node, a `const` parameter's value (FN-1: "a
 /// `const` parameter takes what is fixed when the graph is built. In
 /// composition that is any ordinary value"), where hgraph has no scalar or
-/// nominal bundle of the value's own type to hold it as: a tuple, a fixed
-/// list, a set, a dictionary, a struct hgraph does not hold as a bundle, a
-/// list or a nullable of such a struct, a nullable of a tuple or of a fixed
-/// list. A bundled struct (`hgraph::native_bundle`) is held directly as its
-/// nominal bundle value (hgraph#1834). hgraph holds a node's configuration
-/// as `hgraph::Scalar<"name", T>`, and asks of T a scalar of its type
-/// registry, with `std::hash` and `==`, for its interning of identical
-/// nodes; this holds the value whole, and is registered as an atomic under
-/// `hgl.config.` and the name of the value's C++ type (below), with the
-/// value's hash (`hash_of`) and equality. Two nodes whose configurations
-/// differ are two. The compiler wires opaque configurations that can hold an
-/// `f64` separately because hgraph cannot inspect their zero signs (NUM-2).
-/// A hook reads the value as `held`.
+/// native value of the value's own type to hold it as: a set, a dictionary,
+/// a struct hgraph does not hold as a bundle, and a tuple, a fixed list, a
+/// list or a nullable with a part of such a type. A bundled struct
+/// (`hgraph::native_bundle`, hgraph#1834) and a tuple or a fixed list of
+/// parts hgraph holds (hgraph#2000) are held directly, as their native values.
+/// hgraph holds a node's configuration as `hgraph::Scalar<"name", T>`, and
+/// asks of T a scalar of its type registry, with `std::hash` and `==`, for
+/// its interning of identical nodes; this holds the value whole, and is
+/// registered as an atomic under `hgl.config.` and the name of the value's
+/// C++ type (below), with the value's hash (`hash_of`) and equality. Two
+/// nodes whose configurations differ are two. The compiler wires opaque
+/// configurations that can hold an `f64` separately because hgraph cannot
+/// inspect their zero signs (NUM-2). A hook reads the value as `held`.
 template <class T>
 struct configured {
     T held;
 
     friend bool operator==(const configured&, const configured&) = default;
 };
+
+namespace detail {
+
+/// A scalar hgraph names itself, or an enum: a part of a native container
+/// that needs nothing more to be packed and read back.
+template <class T>
+concept native_leaf = requires { hgraph::static_schema_detail::scalar_name<T>::value; } || named_enum<T>;
+
+template <class T>
+struct native_constant_impl : std::false_type {};
+
+/// True where `T` is a tuple or a fixed list that hgraph holds natively
+/// (hgraph#2000) and that is made of leaves, of such tuples and fixed lists
+/// and of nullables of them (nullables.h): a constant of it is configured
+/// as itself, and hgraph's interning reads the sign of every `f64` in it
+/// (NUM-2). An empty one stays opaque.
+template <class T>
+inline constexpr bool native_constant = native_constant_impl<T>::value;
+
+template <class T>
+struct native_constant_part : std::bool_constant<native_leaf<T> || native_constant<T>> {};
+template <class T>
+struct native_constant_part<std::optional<T>> : native_constant_impl<T> {};
+
+template <class First, class... Rest>
+struct native_constant_impl<std::tuple<First, Rest...>>
+    : std::bool_constant<(native_constant_part<First>::value && ... && native_constant_part<Rest>::value)> {};
+template <class T, std::size_t N>
+struct native_constant_impl<std::array<T, N>> : std::bool_constant<(N > 0) && native_constant_part<T>::value> {};
+
+} // namespace detail
 
 } // namespace hglrt
 

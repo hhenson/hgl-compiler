@@ -369,17 +369,19 @@ struct list_value;
 
 namespace detail {
 /// What the store holds for a value of `V` that hgraph does not pack and
-/// unpack as a nominal bundle (CAP-6: "a run-wide store of ordinary values
+/// unpack as a native value (CAP-6: "a run-wide store of ordinary values
 /// under string keys"): the value itself, in a type of the library's own,
 /// which hgraph keeps whole as an atomic, one for each `V`.
 ///
 /// A bundled struct (`hgraph::native_bundle<V>`) whose schema and fields
 /// hgraph can pack and unpack whole (`store_as_bundle<V>`) is stored directly
-/// as its own nominal bundle `hgraph::Value` (hgraph#1834). `Stored<V>` stays
-/// for tuples, sets, dictionaries, deltas, scalars and non-bundled structs,
-/// so `get` gives back the exact type that was put. hgraph maps only standard
-/// containers to its native kinds (hgraph#2000), and the library's sets,
-/// dictionaries and lists are its own.
+/// as its own nominal bundle `hgraph::Value` (hgraph#1834), and a tuple or a
+/// fixed list whose parts hgraph packs (`store_as_container<V>`) as its native
+/// value (hgraph#2000). `Stored<V>` stays for sets, dictionaries, deltas,
+/// scalars, non-bundled structs and every other tuple and list, so `get`
+/// gives back the exact type that was put. hgraph maps only standard
+/// containers to its native kinds, and the library's sets, dictionaries and
+/// lists are its own.
 template <class V>
 struct Stored {
     V value{};
@@ -516,9 +518,37 @@ template <class T>
 struct store_as_bundle_impl<T>
     : std::bool_constant<store_bundle_matches<T, typename hgraph::native_bundle<T>::schema>::value> {};
 
-/// True where `held` is a live value of the nominal bundle for `V`.
+template <class T>
+struct store_as_container_impl : std::false_type {};
+
+/// True where `T` is a tuple or a fixed list that the store holds as
+/// hgraph's native value: each part a scalar, an enum, a struct stored as
+/// its bundle, or such a tuple or fixed list itself. A nullable part is not
+/// one, which keeps a tuple's delta, a tuple of nullables (TYPE-16), in
+/// `Stored`; nor is an empty tuple or list.
+template <class T>
+inline constexpr bool store_as_container = store_as_container_impl<T>::value;
+
+template <class T>
+struct store_container_part
+    : std::bool_constant<native_leaf<T> || store_as_bundle<T> || store_as_container<T>> {};
+
+template <class First, class... Rest>
+struct store_as_container_impl<std::tuple<First, Rest...>>
+    : std::bool_constant<(store_container_part<First>::value && ... && store_container_part<Rest>::value)> {};
+template <class T, std::size_t N>
+struct store_as_container_impl<std::array<T, N>> : std::bool_constant<(N > 0) && store_container_part<T>::value> {
+};
+
+/// True where the store holds a `V` as hgraph's native value of it.
 template <class V>
-bool holds_bundle(const hgraph::ValueView& held) {
+inline constexpr bool store_as_native = store_as_bundle<V> || store_as_container<V>;
+
+/// True where `held` is a live value of the native schema of `V`, and so of
+/// no other type: a tuple's and a fixed list's schemas differ, as do their
+/// parts' (CAP-6).
+template <class V>
+bool holds_native(const hgraph::ValueView& held) {
     return held.valid() && held.schema() == hgraph::scalar_descriptor<V>::value_meta();
 }
 
@@ -554,9 +584,9 @@ result<V> get_store_result(const GlobalState& store, std::string_view key) {
     if (!store.view().contains(key)) {
         return std::unexpected(detail::store_missing(key));
     }
-    if constexpr (detail::store_as_bundle<V>) {
+    if constexpr (detail::store_as_native<V>) {
         const hgraph::ValueView held = store.view().get(key);
-        if (!detail::holds_bundle<V>(held)) {
+        if (!detail::holds_native<V>(held)) {
             return std::unexpected(detail::store_type(key));
         }
         return result<V>{std::in_place, held.template checked_as<V>()};
@@ -582,8 +612,8 @@ V get_GlobalState_str(const GlobalState& store, std::string_view key,
 template <class V>
 void put_GlobalState_str_V(const GlobalState& store, std::string_view key, const V& value,
                            std::source_location where = std::source_location::current()) {
-    if constexpr (detail::store_as_bundle<V>) {
-        if (store.view().contains(key) && !detail::holds_bundle<V>(store.view().get(key))) {
+    if constexpr (detail::store_as_native<V>) {
+        if (store.view().contains(key) && !detail::holds_native<V>(store.view().get(key))) {
             raise(detail::store_type(key), where);
         }
         store.view().set(key, hgraph::Value{value});
