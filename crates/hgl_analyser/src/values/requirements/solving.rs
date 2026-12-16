@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::values::fit::fixed_list_for_unsized;
+use crate::values::nullable_ties::holds_nullable;
 use crate::values::requirement_solver::{
     AdmissionFrame, Answered, REQUIRING, ReplayVerdict, SpecRoot, Step, Tested, Testing,
 };
@@ -565,16 +566,14 @@ impl<'a> Typer<'a> {
             Step::Test => {}
         }
         let negated = testing.negated;
-        let nullable = supplied
-            .1
-            .iter()
-            .any(|(_, ty)| matches!(ty, Type::Nullable(_)));
+        let nullable = supplied.1.iter().any(|(_, ty)| holds_nullable(ty));
         let asked = (nullable && !negated).then(|| supplied.1.clone());
         let ties = self.nullable_ties.begin_requirement();
         self.solver.push_test(testing);
         let answered = self.answered(operator, supplied, result, true, negated);
         self.solver.pop_test();
-        self.nullable_ties.end_requirement(ties, site, asked);
+        self.nullable_ties
+            .end_requirement(self.env.program, ties, site, asked);
         if rooted {
             self.solver.leave_root(None);
             // GEN-10, GEN-16: a repeat met on the way that flips a
@@ -1158,9 +1157,7 @@ impl<'a> Typer<'a> {
             return answer;
         }
         let ties_before = self.nullable_ties.count();
-        let nullable_operand = operands
-            .iter()
-            .any(|(_, ty)| matches!(ty, Type::Nullable(_)));
+        let nullable_operand = operands.iter().any(|(_, ty)| holds_nullable(ty));
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
         let given: Vec<Given> = operands

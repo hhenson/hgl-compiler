@@ -29,9 +29,80 @@ pub(super) struct TiedSite {
     site: Site,
     /// The types it was asked with.
     operands: Vec<Type>,
-    /// The operands of a nullable type that are written as a bare name,
-    /// as the `R` of `eq_(L, R)`.
-    names: Vec<String>,
+    /// Where each generic parameter its operands name is declared: the
+    /// `T` of `via(list<T>)`.
+    mentioned: Vec<Location>,
+}
+
+/// Whether `ty` is a `T?` or holds one, as `list<str?>` does. A read of
+/// a `T?` argument can change such an operand of a requirement.
+pub(super) fn holds_nullable(ty: &Type) -> bool {
+    ty.any_part(&|part| matches!(part, Type::Nullable(_)), &|_| false)
+}
+
+/// Whether `now` is `whole`, or `whole` with a `T?` read as its `T` at
+/// any depth.
+fn read_of(whole: &Type, now: &Type) -> bool {
+    let both = |whole: &Type, now: &Type| read_of(whole, now);
+    let all = |whole: &[Type], now: &[Type]| {
+        whole.len() == now.len() && whole.iter().zip(now).all(|(a, b)| read_of(a, b))
+    };
+    if whole == now {
+        return true;
+    }
+    match (whole, now) {
+        (Type::Nullable(value), Type::Nullable(read)) => both(value, read) || both(value, now),
+        (Type::Nullable(value), _) => both(value, now),
+        (Type::Tuple(whole), Type::Tuple(now)) => all(whole, now),
+        (
+            Type::List { element, size },
+            Type::List {
+                element: read,
+                size: same,
+            },
+        ) => size == same && both(element, read),
+        (Type::Set(whole), Type::Set(now))
+        | (Type::Endpoint(whole), Type::Endpoint(now))
+        | (Type::Atomic(whole), Type::Atomic(now))
+        | (Type::Delta(whole), Type::Delta(now))
+        | (Type::StripNull(whole), Type::StripNull(now)) => both(whole, now),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: read_key,
+                value: read,
+            },
+        ) => both(key, read_key) && both(value, read),
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: read,
+                error: read_error,
+            },
+        ) => both(value, read) && both(error, read_error),
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            },
+            Type::Named {
+                module: read_module,
+                declaration: read_declaration,
+                arguments: read,
+                ..
+            },
+        ) => {
+            (module, declaration) == (read_module, read_declaration)
+                && arguments.len() == read.len()
+                && arguments.iter().zip(read).all(|pair| match pair {
+                    (Argument::Type(whole), Argument::Type(now)) => both(whole, now),
+                    (whole, now) => whole == now,
+                })
+        }
+        _ => false,
+    }
 }
 
 /// A [`TiedSite`] with the module and declaration of the candidate whose
@@ -69,9 +140,11 @@ impl NullableTies {
     pub(super) fn blocks(&self, node: &SourceUse, operands: &[(SourceUse, Type)]) -> bool {
         self.held.iter().any(|tied| {
             tied.site == node.site()
-                && tied.operands.iter().zip(operands).any(|(whole, (_, now))| {
-                    matches!(whole, Type::Nullable(value) if value.as_ref() == now)
-                })
+                && tied
+                    .operands
+                    .iter()
+                    .zip(operands)
+                    .any(|(whole, (_, now))| whole != now && read_of(whole, now))
         })
     }
 
@@ -91,6 +164,7 @@ impl NullableTies {
     /// could change, or that stands under a negation.
     pub(super) fn end_requirement(
         &mut self,
+        program: &Program,
         scope: RequirementScope,
         node: &SourceUse,
         asked: Option<Vec<(SourceUse, Type)>>,
@@ -102,11 +176,7 @@ impl NullableTies {
         };
         self.found.push(TiedSite {
             site: node.site(),
-            names: asked
-                .iter()
-                .filter(|(_, ty)| matches!(ty, Type::Nullable(_)))
-                .filter_map(|(operand, _)| operand.bare_name().map(str::to_string))
-                .collect(),
+            mentioned: mentioned(program, &asked),
             operands: asked.into_iter().map(|(_, ty)| ty).collect(),
         });
     }
@@ -147,6 +217,33 @@ impl NullableTies {
     }
 }
 
+/// Where the generic parameters that `operands` are written with are
+/// declared.
+fn mentioned(program: &Program, operands: &[(SourceUse, Type)]) -> Vec<Location> {
+    // `any_part` takes a `Fn`, which may only change what it captures
+    // through a `RefCell`.
+    let found = std::cell::RefCell::new(Vec::new());
+    for (operand, _) in operands {
+        let Some(read) = program.written_of(operand.owner, operand.used) else {
+            continue;
+        };
+        read.ty.any_part(
+            &|part| {
+                if let Type::Parameter { at, .. } = part {
+                    found.borrow_mut().push(*at);
+                }
+                false
+            },
+            &|_| false,
+        );
+    }
+    found.into_inner()
+}
+
+/// The most other `T?` bindings whose reads are tried in every
+/// combination. A condition with more keeps its tied sites.
+const MOST_OTHER_READS: usize = 12;
+
 impl Typer<'_> {
     /// Run one part of a candidate's trial, holding what `earlier` forms
     /// found tied for that candidate, and give the sites it finds tied.
@@ -176,12 +273,14 @@ impl Typer<'_> {
 /// reading trial. `bound` is what the failed trial gave the candidate's
 /// generic parameters.
 ///
-/// GEN-5: a site does not hold where the condition, with no requirement
-/// answered, rules out both the bindings as they are and the site's own
-/// operands whole beside every other `T?` read. `A == B` rules out a
-/// `str?` beside a `str` so, and the read is then not a way round the
-/// tie. It does not rule out two `str?`, and `B == i64` says nothing of
-/// an `A`: those reads would be.
+/// GEN-5: a site does not hold where the condition calls for the read of
+/// each `T?` binding its operands name: with that binding whole and no
+/// requirement answered, the condition is false whichever of the other
+/// `T?` bindings are read. `A == B` calls for the read of an `A` that is
+/// a `str?` beside a `B` that is a `str`, and the read is then not a way
+/// round the tie. It calls for none beside a `B` that is a `str?` too,
+/// and neither does a condition on other bindings, as `B == i64` or
+/// `C == D`: those reads would be a way round it.
 pub(super) fn held_for_reading(
     program: &Program,
     condition: Option<&SourceUse>,
@@ -192,15 +291,15 @@ pub(super) fn held_for_reading(
     let Some(condition) = condition else {
         return sites;
     };
-    // Whether the condition is false with the named parameters as the
-    // trial bound them and every other `T?` read as its `T`.
     let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-    let ruled_out = |whole: &[&String]| {
-        let arguments: Vec<Argument> = generics
+    // Whether the condition is false with the parameters `read` picks,
+    // by position, read as their `T` and the rest as the trial bound them.
+    let ruled_out = |read: &dyn Fn(usize) -> bool| {
+        let arguments: Vec<Argument> = bound
             .iter()
-            .zip(bound)
-            .map(|(generic, argument)| match argument {
-                Argument::Type(Type::Nullable(value)) if !whole.contains(&&generic.name) => {
+            .enumerate()
+            .map(|(index, argument)| match argument {
+                Argument::Type(Type::Nullable(value)) if read(index) => {
                     Argument::Type(value.as_ref().clone())
                 }
                 other => other.clone(),
@@ -234,15 +333,37 @@ pub(super) fn held_for_reading(
         };
         holds(condition, &partial) == Some(false)
     };
-    // Every parameter whole: `&&` can stop before a later tied site is
-    // reached, so the sites found do not name all that would be read.
-    let all: Vec<&String> = generics.iter().map(|generic| &generic.name).collect();
-    let all_ruled_out = ruled_out(&all);
+    let nullable: Vec<usize> = (0..bound.len().min(generics.len()))
+        .filter(|&index| matches!(bound[index], Argument::Type(Type::Nullable(_))))
+        .collect();
+    let read_by_condition: Vec<Location> = condition.generic_reads(program).collect();
+    let called_for = |index: usize| {
+        // Only a binding the condition reads can change what it says.
+        let others: Vec<usize> = nullable
+            .iter()
+            .copied()
+            .filter(|&other| other != index && read_by_condition.contains(&generics[other].at))
+            .collect();
+        others.len() <= MOST_OTHER_READS
+            // Each bit of `chosen` says whether one of `others` is read.
+            && (0..1_usize << others.len()).all(|chosen| {
+                ruled_out(&|at| {
+                    others
+                        .iter()
+                        .position(|&other| other == at)
+                        .is_some_and(|bit| chosen >> bit & 1 == 1)
+                })
+            })
+    };
     sites
         .into_iter()
         .filter(|tied| {
-            tied.names.is_empty()
-                || !(all_ruled_out && ruled_out(&tied.names.iter().collect::<Vec<_>>()))
+            let mut on = nullable
+                .iter()
+                .copied()
+                .filter(|&index| tied.mentioned.contains(&generics[index].at))
+                .peekable();
+            on.peek().is_none() || !on.all(called_for)
         })
         .collect()
 }

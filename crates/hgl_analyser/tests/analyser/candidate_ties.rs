@@ -1495,3 +1495,67 @@ fn a_nullable_tie_holds_beside_a_read_of_another_binding() {
     ));
     assert!(no_candidate(&checked), "{}", checked.report);
 }
+
+/// GEN-5, GEN-16, ERR-12: a tie below a requirement whose operand holds
+/// the `str?`, as `list<str?>` does, is not escaped by reading it. The
+/// control gives a `str`.
+#[test]
+fn a_nullable_tie_below_a_composite_operand_is_not_read_past() {
+    for (value, tied) in [("str?", true), ("str", false)] {
+        let checked = module(&format!(
+            "{GRADE}{TIED_PAIR}\
+             operator via<T>(value: list<T>) -> bool\n\
+             impl const fn via<T>(value: list<T>) -> bool requires marked(Grade, T) => true\n\
+             operator describe<T>(value: T) -> i64\n\
+             impl const fn describe<T>(value: T) -> i64 requires via(list<T>) => 31\n\
+             const fn use_it(value: {value}) -> i64 => describe(value)\n"
+        ));
+        if tied {
+            assert!(no_candidate(&checked), "{}", checked.report);
+        } else {
+            assert!(!checked.rejected, "{}", checked.report);
+        }
+    }
+}
+
+/// GEN-5, GEN-16, ERR-12: the same where the candidates tie on the
+/// composite operand itself.
+#[test]
+fn a_nullable_tie_on_a_composite_operand_is_not_read_past() {
+    for (value, tied) in [("str?", true), ("str", false)] {
+        let checked = module(&format!(
+            "{GRADE}operator marked<A, B>(a: A, b: B) -> bool\n\
+             impl const fn marked<T>(a: Grade, b: T) -> bool => true\n\
+             impl const fn marked<T>(a: T, b: list<str?>) -> bool => false\n\
+             operator describe<T>(value: T) -> i64\n\
+             impl const fn describe<T>(value: T) -> i64 requires marked(Grade, list<T>) => 31\n\
+             const fn use_it(value: {value}) -> i64 => describe(value)\n"
+        ));
+        if tied {
+            assert!(no_candidate(&checked), "{}", checked.report);
+        } else {
+            assert!(!checked.rejected, "{}", checked.report);
+        }
+    }
+}
+
+/// GEN-3, GEN-5, GEN-16: `C == D` calls for the read of `C` alone, which
+/// leaves `A` and `B` whole and the requirement of `A` tied. The control
+/// states the two equalities alone.
+#[test]
+fn a_nullable_tie_holds_beside_a_relation_of_other_bindings() {
+    for (requirement, tied) in [("marked(Grade, A) && ", true), ("", false)] {
+        let checked = module(&format!(
+            "{GRADE}{TIED_PAIR}\
+             operator describe<A, B, C, D>(a: A, b: B, c: C, d: D) -> i64\n\
+             impl const fn describe<A, B, C, D>(a: A, b: B, c: C, d: D) -> i64\n    \
+                 requires {requirement}A == B && C == D => 31\n\
+             const fn use_it(d: i64, a: str?, b: str?, c: i64?) -> i64 => describe(a, b, c, d)\n"
+        ));
+        if tied {
+            assert!(no_candidate(&checked), "{}", checked.report);
+        } else {
+            assert!(!checked.rejected, "{}", checked.report);
+        }
+    }
+}
