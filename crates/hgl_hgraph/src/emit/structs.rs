@@ -197,21 +197,18 @@ fn bundle_field(
         // maximum tick count, or a growing list for a duration window.
         Type::RollingWindow { value, maximum, .. } => {
             let element = bundle_field(program, value, depth, checked)?;
-            let count = match maximum.value {
-                ConstantValue::Int(count) if count > 0 => count,
-                ConstantValue::Duration(_) => 0,
-                _ => return None,
-            };
-            Some(format!(
-                "::{}::list_value<{element}, {count}>",
-                runtime::NAMESPACE
-            ))
+            match maximum.value {
+                ConstantValue::Int(count) if count > 0 => Some(format!(
+                    "::{}::list_value<{element}, {count}>",
+                    runtime::NAMESPACE
+                )),
+                ConstantValue::Duration(_) => {
+                    Some(format!("::{}::list_value<{element}>", runtime::NAMESPACE))
+                }
+                _ => None,
+            }
         }
-        // A list field, whose temporal form is the `lists` family's `TSL`:
-        // the value schema hgraph holds that `TSL` as, of the element's
-        // (structs.h, `list_value`), which the bundle's field must be. A
-        // fixed list of size zero is held as the growing list it is written
-        // as (`list_value<E, 0>`, hgl-compiler#829).
+        // TYPE-10: only a growing field omits the extent. Zero is fixed.
         Type::List { element, size } => {
             let element = bundle_field(program, element, depth, checked)?;
             match fixed_list_size(size.as_ref()) {
@@ -244,18 +241,17 @@ fn generic_window_field(
 ) -> Option<String> {
     let ns = runtime::NAMESPACE;
     let element = cpp_type_in(program, value, Some(queries))?;
+    let element = format!("::{ns}::bundle_value<{element}>");
     let positions = match &maximum.value {
         ConstantValue::Int(count) if *count > 0 => count.to_string(),
-        ConstantValue::Duration(_) => "0".to_string(),
+        ConstantValue::Duration(_) => return Some(format!("::{ns}::list_value<{element}>")),
         ConstantValue::Parameter { name, .. } => format!(
             "::{ns}::window_positions<{}>",
             names::template_parameter(name)
         ),
         _ => return None,
     };
-    Some(format!(
-        "::{ns}::list_value<::{ns}::bundle_value<{element}>, {positions}>"
-    ))
+    Some(format!("::{ns}::list_value<{element}, {positions}>"))
 }
 
 /// Native collection keys with scalar storage. TYPE-1 excludes float keys.

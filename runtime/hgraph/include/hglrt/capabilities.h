@@ -451,7 +451,8 @@ struct store_list_element<std::optional<Payload>, hgraph::Optional<Inner>>
     : store_list_element<Payload, Inner> {};
 
 template <class Elem, class ElemSchema>
-struct store_list_element<list<Elem>, list_value<ElemSchema, 0>> : store_list_element<Elem, ElemSchema> {};
+struct store_list_element<list<Elem>, list_value<ElemSchema, hgraph::unbounded_tsl_size>>
+    : store_list_element<Elem, ElemSchema> {};
 
 template <class Elem, std::size_t N, class ElemSchema>
 struct store_list_element<std::array<Elem, N>, list_value<ElemSchema, N>>
@@ -482,7 +483,8 @@ template <class Payload, class Inner>
 struct store_bundle_field<std::optional<Payload>, hgraph::Optional<Inner>> : store_as_bundle_impl<Payload> {};
 
 template <class Elem, class ElemSchema>
-struct store_bundle_field<list<Elem>, list_value<ElemSchema, 0>> : store_list_element<Elem, ElemSchema> {};
+struct store_bundle_field<list<Elem>, list_value<ElemSchema, hgraph::unbounded_tsl_size>>
+    : store_list_element<Elem, ElemSchema> {};
 
 template <class Elem, std::size_t N, class ElemSchema>
 struct store_bundle_field<std::array<Elem, N>, list_value<ElemSchema, N>>

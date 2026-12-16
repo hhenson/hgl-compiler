@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -415,12 +416,28 @@ TEST_CASE(
 }
 
 // ---- A fixed list of size zero (TYPE-10) ----------------------------------
-//
-// hgraph has no fixed `TSL` of size zero; the target writes one as the
-// growing list that holds no position, whose empty publication is hgraph's
-// (TIME-7) and whose value, delta and whole read are the fixed list's.
 
+// The emitter writes an integer literal. Native bundle fields take the
+// std::size_t extent of their std::array member.
 using Empty = hgraph::TSL<hgraph::TS<i64>, 0>;
+using EmptyField = hgraph::TSL<hgraph::TS<i64>, std::size_t{0}>;
+
+TEST_CASE("fixed zero and growing lists have distinct temporal and value schemas (TYPE-9, TYPE-10)") {
+    const auto* fixed = hgraph::schema_descriptor<Empty>::ts_meta();
+    const auto* growing = hgraph::schema_descriptor<Growing>::ts_meta();
+    REQUIRE(fixed == hgraph::schema_descriptor<EmptyField>::ts_meta());
+    REQUIRE(fixed != growing);
+    CHECK_FALSE(fixed->is_unbounded_tsl());
+    CHECK(fixed->fixed_size() == 0);
+    CHECK(growing->is_unbounded_tsl());
+
+    using FixedValue = hglrt::list_value<i64, 0>;
+    using GrowingValue = hglrt::list_value<i64>;
+    static_assert(!std::is_same_v<FixedValue, GrowingValue>);
+    CHECK(fixed->value_schema != growing->value_schema);
+    CHECK(fixed->value_schema == hgraph::scalar_descriptor<FixedValue>::value_meta());
+    CHECK(growing->value_schema == hgraph::scalar_descriptor<GrowingValue>::value_meta());
+}
 
 /// What a reader saw of a zero-size fixed list at a wake.
 struct EmptySeen {
@@ -437,10 +454,11 @@ std::vector<EmptySeen> empty_seen;
 
 /// 0 publishes the empty list whole, 1 a delta that names no change, and
 /// any other step invalidates it (TIME-7, TYPE-16).
+template <class S>
 struct WriteEmpty {
     static constexpr auto name = "test::write_empty";
 
-    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Empty> out_) {
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<S> out_) {
         switch (step.value()) {
         case 0:
             hglrt::publish(out_, std::array<i64, 0>{});
@@ -454,30 +472,33 @@ struct WriteEmpty {
     }
 };
 
-/// What `ReadingsSeen` sees of a growing list, for the zero-size one.
+/// Observe every wake, including invalidation (TIME-9, END-4).
+template <class S>
 struct ReadEmpty {
     static constexpr auto name = "test::read_empty";
 
-    static void eval(hgraph::In<"values", Empty, hgraph::InputValidity::Unchecked> values,
+    static void eval(hgraph::In<"values", S, hgraph::InputValidity::Unchecked> values,
                      hgraph::DateTime now) {
         empty_seen.push_back(EmptySeen{
             now, hglrt::fn_valid(values), hglrt::fn_all_valid(values),
-            hglrt::whole<Empty>::read(values),
+            hglrt::whole<S>::read(values),
             hglrt::fn_modified(values) ? std::optional{hglrt::fn_delta_value(values)} : std::nullopt});
     }
 };
 
-TEST_CASE("a fixed list of size zero is valid once published, and no tick after (TYPE-10, TIME-7)") {
+TEST_CASE_TEMPLATE("a fixed-zero list ticks only on becoming valid (TYPE-10, TIME-7)", S, Empty, EmptyField) {
     const list_delta<std::array<i64, 0>> none{};
     empty_seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<ReadEmpty>(wiring,
-                                hgraph::wire<WriteEmpty>(wiring, replayed(wiring, Dense<i64>{0, 0, 9, 1})));
+        const auto steps = replayed(wiring, Dense<i64>{0, 0, 9, 1, 1, 9, 0});
+        hgraph::wire<ReadEmpty<S>>(wiring, hgraph::wire<WriteEmpty<S>>(wiring, steps));
     });
     CHECK(empty_seen == std::vector<EmptySeen>{
                            {start, true, true, std::array<i64, 0>{}, none},
                            {start + 2us, false, false, std::nullopt, std::nullopt},
                            {start + 3us, true, true, std::array<i64, 0>{}, none},
+                           {start + 5us, false, false, std::nullopt, std::nullopt},
+                           {start + 6us, true, true, std::array<i64, 0>{}, none},
                        });
 }
 

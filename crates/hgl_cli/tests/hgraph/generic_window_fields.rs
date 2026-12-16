@@ -28,7 +28,8 @@ fn generic_window_fields_write_their_bundle_schema() {
         "struct hgraph::native_bundle<::hgl::demo_hgl::generic_window_fields_hgl::m_::Held_hgl<T_p_, N_p_>>",
         "::hgraph::Field<\"prices\", ::hglrt::list_value<::hglrt::bundle_value<T_p_>, ::hglrt::window_positions<N_p_>>>",
         "struct hgraph::native_bundle<::hgl::demo_hgl::generic_window_fields_hgl::m_::Timed_hgl<T_p_>>",
-        "::hgraph::Field<\"prices\", ::hglrt::list_value<::hglrt::bundle_value<T_p_>, 0>>",
+        "::hgraph::Field<\"prices\", ::hglrt::list_value<::hglrt::bundle_value<T_p_>>>",
+        "::hgraph::Field<\"recent\", ::hglrt::list_value<::hgraph::Int>>",
     ] {
         assert!(
             header.contains(expected),
