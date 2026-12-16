@@ -807,10 +807,13 @@ prefix the library was configured with: it replaces a consumer's cached or
 given `NAME_DIR`, and finds the three dependencies at their recorded
 versions before hgraph's package could search for or fetch them. It is not
 found where a recorded package, its config file or its version file has
-gone, where `lib` has become a link to another prefix's, or where one of
-their targets takes a library from elsewhere for any configuration CMake
-could take or map one to. The unit
-tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
+gone, where a dependency's version file no longer gives its recorded version,
+whether or not the consumer has found it already, where `lib` has become a
+link to another prefix's, or where one of their targets takes a library from
+elsewhere for any configuration CMake could take or map one to. The lookup is
+tried in a subdirectory of the consumer's build first, so a refusal, or a
+package redirect to other packages, leaves the consumer the targets it had.
+The unit tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
 Catch2, which its SDK does not install, and doctest is the smallest
 established framework, one header. An installed doctest is used, or its
 release is fetched. The library's own C++ is built with `-Wall -Wextra

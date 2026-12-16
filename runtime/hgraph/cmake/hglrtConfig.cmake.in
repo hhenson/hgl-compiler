@@ -4,7 +4,9 @@
 # the dependency prefix recorded here, and no other: a package directory
 # the consumer has cached or was given is replaced, the dependencies are
 # found here before hgraph's package could search for or fetch them, and
-# targets imported from elsewhere refuse the package (hgl-compiler#1805).
+# targets imported from elsewhere refuse the package. The whole lookup is
+# tried in a directory of its own first, so that a refused package leaves
+# the consumer the targets it had (hgl-compiler#1805).
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
@@ -92,25 +94,87 @@ ${_hglrt_deps}, but ${why}")
     return()
 endmacro()
 
-# Targets of a package found before stay as they are whatever `find_package`
-# finds now, so the targets of the named packages are checked where they are
-# defined, whoever defined them.
-macro(_hglrt_check_imports)
-    foreach(_hglrt_checked ${ARGN})
-        foreach(_hglrt_target IN LISTS _hglrt_targets_${_hglrt_checked})
-            _hglrt_check_imported(${_hglrt_target} "${_hglrt_prefix_${_hglrt_checked}}/lib" _hglrt_wrong)
-            if(NOT _hglrt_wrong STREQUAL "")
-                _hglrt_refuse("${_hglrt_wrong}. Find hglrt before any other package that defines it, or find that \
-package in the recorded prefix.")
+# Sets `result` to what is wrong with the first target of the named packages
+# that is defined, by whoever, and may import a library from elsewhere, and
+# to nothing where there is none.
+function(_hglrt_check_imports result)
+    set(wrong "")
+    foreach(package IN LISTS ARGN)
+        foreach(target IN LISTS _hglrt_targets_${package})
+            _hglrt_check_imported(${target} "${_hglrt_prefix_${package}}/lib" wrong)
+            if(NOT wrong STREQUAL "")
+                set(${result} "${wrong}. Find hglrt before any other package that defines it, or find that package \
+in the recorded prefix." PARENT_SCOPE)
+                return()
             endif()
         endforeach()
     endforeach()
+    set(${result} "" PARENT_SCOPE)
+endfunction()
+
+# Sets `result` to the version a package's version file says the package
+# is, read as `find_package` reads it, in a scope of its own.
+function(_hglrt_package_version file wanted result)
+    set(PACKAGE_FIND_VERSION "${wanted}")
+    set(PACKAGE_VERSION "")
+    include("${file}")
+    set(${result} "${PACKAGE_VERSION}" PARENT_SCOPE)
+endfunction()
+
+# Finds each dependency whose target is not defined, in its recorded
+# directory and at its recorded version. A macro, so that the targets and
+# the variables `find_package` gives are its caller's; `result` is what is
+# wrong with the first that is not found so, or nothing.
+macro(_hglrt_find_dependencies result)
+    set(${result} "")
+    foreach(_hglrt_package IN LISTS _hglrt_dependencies)
+        if(NOT TARGET ${_hglrt_targets_${_hglrt_package}})
+            set(_hglrt_version)
+            if(NOT "${_hglrt_version_${_hglrt_package}}" STREQUAL "")
+                set(_hglrt_version "${_hglrt_version_${_hglrt_package}}" EXACT)
+            endif()
+            find_package(${_hglrt_package} ${_hglrt_version} CONFIG QUIET
+                PATHS "${_hglrt_deps}/lib/cmake/${_hglrt_package}" NO_DEFAULT_PATH)
+            if(NOT ${_hglrt_package}_FOUND OR NOT TARGET ${_hglrt_targets_${_hglrt_package}})
+                set(${result} "the ${_hglrt_package} package in ${_hglrt_deps}/lib/cmake/${_hglrt_package} does not \
+give ${_hglrt_targets_${_hglrt_package}} at version ${_hglrt_version_${_hglrt_package}}.")
+                break()
+            endif()
+        endif()
+        _hglrt_check_imports(${result} ${_hglrt_package})
+        if(NOT "${${result}}" STREQUAL "")
+            break()
+        endif()
+    endforeach()
 endmacro()
 
-# What can be refused without finding anything is refused first, so that a
-# refused package has imported nothing and changed no cache entry. A package
+# Sets `result` to why the packages cannot be taken, or to nothing. It is
+# called in a directory of its own (below): a target imported there is not
+# the consumer's, so whatever is refused, at any step, leaves nothing. A
+# package redirect (`CMAKE_FIND_PACKAGE_REDIRECTS_DIR`) is taken ahead of any
+# path, so what one gives is known, and refused, here too.
+function(_hglrt_try result)
+    set(CMAKE_FIND_PACKAGE_TARGETS_GLOBAL OFF)
+    foreach(package IN LISTS _hglrt_packages)
+        # A variable: the consumer's cache entries are not yet changed.
+        set(${package}_DIR "${_hglrt_prefix_${package}}/lib/cmake/${package}")
+    endforeach()
+    _hglrt_find_dependencies(wrong)
+    if(wrong STREQUAL "")
+        find_package(hgraph CONFIG QUIET PATHS "${_hglrt_sdk}/lib/cmake/hgraph" NO_DEFAULT_PATH)
+        if(NOT hgraph_FOUND)
+            set(wrong "the hgraph package in ${_hglrt_sdk}/lib/cmake/hgraph is not found. ${hgraph_NOT_FOUND_MESSAGE}")
+        else()
+            _hglrt_check_imports(wrong ${_hglrt_packages})
+        endif()
+    endif()
+    set(${result} "${wrong}" PARENT_SCOPE)
+endfunction()
+
+# What can be refused without finding anything is refused first. A package
 # directory, a config file or its version file that is gone would have
-# `find_package` look elsewhere.
+# `find_package` look elsewhere, and a dependency the consumer has found
+# already is not looked for again, so its version is read here.
 foreach(_hglrt_package IN LISTS _hglrt_packages)
     set(_hglrt_dir "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
     if(NOT IS_DIRECTORY "${_hglrt_dir}")
@@ -125,8 +189,38 @@ foreach(_hglrt_package IN LISTS _hglrt_packages)
             AND NOT (EXISTS "${_hglrt_stem}-config.cmake" AND EXISTS "${_hglrt_stem}-config-version.cmake"))
         _hglrt_refuse("the ${_hglrt_package} package in ${_hglrt_dir} lacks its config file or its version file.")
     endif()
+    set(_hglrt_recorded "${_hglrt_version_${_hglrt_package}}")
+    if(NOT "${_hglrt_recorded}" STREQUAL "")
+        set(_hglrt_file "${_hglrt_stem}ConfigVersion.cmake")
+        if(NOT EXISTS "${_hglrt_file}")
+            set(_hglrt_file "${_hglrt_stem}-config-version.cmake")
+        endif()
+        _hglrt_package_version("${_hglrt_file}" "${_hglrt_recorded}" _hglrt_present)
+        if(NOT "${_hglrt_present}" STREQUAL "${_hglrt_recorded}")
+            _hglrt_refuse("the ${_hglrt_package} package in ${_hglrt_dir} is at version ${_hglrt_present}, not \
+${_hglrt_recorded}.")
+        endif()
+    endif()
 endforeach()
-_hglrt_check_imports(${_hglrt_packages})
+_hglrt_check_imports(_hglrt_wrong ${_hglrt_packages})
+if(NOT _hglrt_wrong STREQUAL "")
+    _hglrt_refuse("${_hglrt_wrong}")
+endif()
+
+# The lookup, tried in a subdirectory of the consumer's build: imported
+# targets belong to the directory that imports them.
+get_property(_hglrt_tries GLOBAL PROPERTY _hglrt_tries)
+math(EXPR _hglrt_tries "0${_hglrt_tries} + 1")
+set_property(GLOBAL PROPERTY _hglrt_tries ${_hglrt_tries})
+set(_hglrt_try_dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hglrt-try-${_hglrt_tries}")
+file(CONFIGURE OUTPUT "${_hglrt_try_dir}/CMakeLists.txt" @ONLY CONTENT [=[
+_hglrt_try(wrong)
+set(_hglrt_wrong "${wrong}" PARENT_SCOPE)
+]=])
+add_subdirectory("${_hglrt_try_dir}" "${_hglrt_try_dir}/build" EXCLUDE_FROM_ALL)
+if(NOT _hglrt_wrong STREQUAL "")
+    _hglrt_refuse("${_hglrt_wrong}")
+endif()
 
 foreach(_hglrt_package IN LISTS _hglrt_packages)
     set(_hglrt_dir "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
@@ -140,25 +234,16 @@ foreach(_hglrt_package IN LISTS _hglrt_packages)
 endforeach()
 
 # hgraph's package searches for each dependency whose target is not defined,
-# wherever CMake looks, and fetches one it does not find. Each is found here
-# first, in its recorded directory only and at its recorded version.
-foreach(_hglrt_package IN LISTS _hglrt_dependencies)
-    if(NOT TARGET ${_hglrt_targets_${_hglrt_package}})
-        set(_hglrt_version)
-        if(NOT "${_hglrt_version_${_hglrt_package}}" STREQUAL "")
-            set(_hglrt_version "${_hglrt_version_${_hglrt_package}}" EXACT)
-        endif()
-        find_package(${_hglrt_package} ${_hglrt_version} CONFIG QUIET
-            PATHS "${_hglrt_deps}/lib/cmake/${_hglrt_package}" NO_DEFAULT_PATH)
-        if(NOT ${_hglrt_package}_FOUND OR NOT TARGET ${_hglrt_targets_${_hglrt_package}})
-            _hglrt_refuse("the ${_hglrt_package} package in ${_hglrt_deps}/lib/cmake/${_hglrt_package} does not give \
-${_hglrt_targets_${_hglrt_package}} at version ${_hglrt_version_${_hglrt_package}}.")
-        endif()
-    endif()
-    _hglrt_check_imports(${_hglrt_package})
-endforeach()
-
+# wherever CMake looks, and fetches one it does not find, so they are found
+# first. All of this has just succeeded in the subdirectory.
+_hglrt_find_dependencies(_hglrt_wrong)
+if(NOT _hglrt_wrong STREQUAL "")
+    _hglrt_refuse("${_hglrt_wrong}")
+endif()
 find_dependency(hgraph CONFIG PATHS "${_hglrt_sdk}/lib/cmake/hgraph" NO_DEFAULT_PATH)
-_hglrt_check_imports(${_hglrt_packages})
+_hglrt_check_imports(_hglrt_wrong ${_hglrt_packages})
+if(NOT _hglrt_wrong STREQUAL "")
+    _hglrt_refuse("${_hglrt_wrong}")
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/hglrtTargets.cmake")
 check_required_components(hglrt)
