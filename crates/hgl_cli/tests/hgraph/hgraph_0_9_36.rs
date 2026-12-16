@@ -909,8 +909,8 @@ fn tree_contents(directory: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8
 
 const MAP_BOUNDARIES: &str = include_str!("../fixtures/demo.map_boundaries.hgl");
 
-/// MAP-8, MAP-10: the same identity callback is direct on a growing list
-/// and forwarded with explicit keys. Multiple splits also need forwarding.
+/// MAP-7, MAP-8, MAP-10, TYPE-16c: a pass-through needs a writer if
+/// the child can survive the loss of its input value.
 #[cfg(feature = "nightly")]
 #[test]
 fn map_child_forwarding_depends_on_the_split() {
@@ -920,7 +920,12 @@ fn map_child_forwarding_depends_on_the_split() {
     let emitted = hgl_in(&["emit", &file, "--out", &super::argument(&out)], &[], &[]);
     assert!(emitted.status.success(), "{}", text(&emitted.stderr));
     let cpp = std::fs::read_to_string(out.join("modules/mod-demo-map_boundaries.cpp")).unwrap();
-    for (graph, forwarded) in [("echoed", false), ("selected", true), ("outer_keys", true)] {
+    for (graph, forwarded) in [
+        ("by_entry", false),
+        ("echoed", true),
+        ("selected", true),
+        ("outer_keys", true),
+    ] {
         let start = format!("namespace n_::{graph}_hgl");
         let (_, body) = cpp.split_once(&start).unwrap();
         let (body, _) = body.split_once("}  // namespace n_::").unwrap();
@@ -933,9 +938,8 @@ fn map_child_forwarding_depends_on_the_split() {
     }
 }
 
-/// MAP-5, MAP-8, MAP-10, ERR-7, SET-1: a positional identity and a
-/// captured key set cross the boundary directly. A split entry can
-/// withdraw while its lifecycle key still keeps the child alive.
+/// MAP-5, MAP-8, MAP-10, TYPE-16c: live children can withdraw and
+/// republish. ERR-7, SET-1: captured key sets cross the boundary directly.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn map_and_capture_boundaries_run_on_the_sdk() {
@@ -948,7 +952,7 @@ fn map_and_capture_boundaries_run_on_the_sdk() {
     let stdout = text(&tested.stdout);
     assert!(tested.status.success(), "{stdout}{}", text(&tested.stderr));
     assert!(
-        stdout.ends_with("executable cases: 6 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

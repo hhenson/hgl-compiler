@@ -205,9 +205,9 @@ impl Emitter<'_> {
         let Some(child_result) = self.temporal_schema(&callback.ty, callback.at) else {
             return "0".to_string();
         };
-        // MAP-8, MAP-10: forward a split entry that can withdraw while
-        // its child lives. A positional child can return its input directly.
-        let call = if map.keys.is_some() || split.len() > 1 {
+        // MAP-8, MAP-10: a child can outlive a split entry or a position's value.
+        // TYPE-16c: native list pass-through loses in-place removals (hgraph#2194).
+        let call = if map.keys.is_some() || split.len() > 1 || map.positional {
             format!("::hglrt::keyed_map_child_result({WIRING}, {call})")
         } else {
             call
