@@ -2595,6 +2595,7 @@ mod tests {
                     panic!("a stamp case is BROKEN | BUILD | NAME | STAMP: {line}");
                 };
                 let stamp = stamp
+                    .replace("{long}", &"x".repeat(100_000))
                     .replace("{tag-dashed}", &HGRAPH_TAG.replace('.', "-"))
                     .replace("{tag}", HGRAPH_TAG)
                     .replace("{commit}", HGRAPH_COMMIT)

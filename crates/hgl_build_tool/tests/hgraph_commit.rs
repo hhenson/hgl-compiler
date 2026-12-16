@@ -122,6 +122,7 @@ fn stamp_cases() -> Vec<(String, String, String, String)> {
                 panic!("a stamp case is BROKEN | BUILD | NAME | STAMP: {line}");
             };
             let stamp = stamp
+                .replace("{long}", &"x".repeat(100_000))
                 .replace("{tag-dashed}", &tag.replace('.', "-"))
                 .replace("{tag}", &tag)
                 .replace("{commit}", &locked)

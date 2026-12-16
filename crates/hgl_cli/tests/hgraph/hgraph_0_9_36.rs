@@ -305,6 +305,7 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
             panic!("a stamp case is BROKEN | BUILD | NAME | STAMP: {line}");
         };
         let stamp = stamp
+            .replace("{long}", &"x".repeat(100_000))
             .replace("{tag-dashed}", &tag.replace('.', "-"))
             .replace("{tag}", tag)
             .replace("{commit}", commit)

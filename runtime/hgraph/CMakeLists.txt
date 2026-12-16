@@ -72,11 +72,16 @@ if(NOT HGL_HGRAPH_TAG STREQUAL "" OR NOT HGL_HGRAPH_COMMIT STREQUAL "")
     # not as a CMake list, so a `;` in a line divides nothing. A stamp is lines
     # ended by LF: one holding a NUL or CR byte is refused whole, as every
     # reader of it refuses one (scripts/tests/sdk-stamps.txt). CMake's string
-    # matching would stop at a NUL, so the bytes are looked at first, as hex
-    # digits, of which each byte is a pair.
+    # matching would stop at a NUL, so the bytes are looked at first: read as
+    # hex digits, split into a list of one pair per byte, and looked up. Each
+    # step is linear in the stamp's length, with no backtracking, so a long
+    # line is read as any other (a whole-text pattern overflowed CMake's
+    # stack on a stamp of some tens of kilobytes).
     file(READ "${sdk_stamp}" stamp_hex HEX)
-    string(REGEX MATCH "^(..)*(00|0d)" stamp_nul "${stamp_hex}")
-    if(NOT stamp_nul STREQUAL "")
+    string(REGEX REPLACE "(..)" "\\1;" stamp_bytes "${stamp_hex}")
+    list(FIND stamp_bytes 00 stamp_nul)
+    list(FIND stamp_bytes 0d stamp_cr)
+    if(NOT stamp_nul EQUAL -1 OR NOT stamp_cr EQUAL -1)
         message(FATAL_ERROR "the hgraph SDK in ${HGL_HGRAPH_SDK} has a NUL or CR byte in hgl-sdk.txt, not one "
             "LF-ended line per field: it is not hgraph ${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}, built without "
             "Arrow")

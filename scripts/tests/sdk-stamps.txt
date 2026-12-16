@@ -16,14 +16,17 @@
 #           checks, and takes any other.
 #   BUILD   Release or Debug: the build the stamp is checked as.
 #   STAMP   the file's bytes, with \n, \r and \0 for LF, CR and NUL, and
-#           {tag}, {tag-dashed}, {commit} and {other} for the pinned tag,
-#           that tag with `-` for each `.`, the pinned commit, and the
-#           commit of hgraph's release before.
+#           {tag}, {tag-dashed}, {commit}, {other} and {long} for the
+#           pinned tag, that tag with `-` for each `.`, the pinned commit,
+#           the commit of hgraph's release before, and 100000 `x`s (a line
+#           longer than any pattern over the whole text could read).
 
 -          | Release | release                  | tag={tag}\ncommit={commit}\narrow=off\n
 -          | Debug   | debug                    | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug\n
 -          | Release | other-lines              | compiler=GCC 15.2.0\ntag={tag}\ncommit={commit}\narrow=off\nnote=a;b= c\n
 -          | Debug   | last-line-unended        | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug
+-          | Release | long-line-last           | tag={tag}\ncommit={commit}\narrow=off\nnote={long}\n
+-          | Debug   | long-line-first          | note={long}\ntag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug\n
 
 bytes      | Release | crlf-release             | tag={tag}\r\ncommit={commit}\r\narrow=off\r\n
 bytes      | Debug   | crlf-debug               | tag={tag}\r\ncommit={commit}\r\narrow=off\r\nbuild-type=Debug\r\n
@@ -32,6 +35,8 @@ bytes      | Release | nul-in-other-line        | tag={tag}\ncommit={commit}\nar
 bytes      | Release | trailing-nul             | tag={tag}\ncommit={commit}\narrow=off\n\0
 bytes      | Debug   | nul-in-tag               | tag={tag}\0\ncommit={commit}\narrow=off\nbuild-type=Debug\n
 bytes      | Debug   | nul-in-build-type        | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug\0\n
+bytes      | Release | nul-after-long-line      | tag={tag}\ncommit={commit}\narrow=off\nnote={long}\n\0
+bytes      | Release | cr-after-long-line       | tag={tag}\ncommit={commit}\narrow=off\nnote={long}\r\n
 bytes      | Release | nul-before-second-tag    | tag={tag}\ncommit={commit}\narrow=off\nnote=a\0b\ntag=0.9.35\n
 
 tag        | Release | other-tag                | tag=0.9.35\ncommit={commit}\narrow=off\n
