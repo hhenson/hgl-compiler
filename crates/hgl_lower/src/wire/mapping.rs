@@ -368,7 +368,7 @@ impl Builder<'_, '_> {
             (0..given.len()).partition(|&i| given[i].1.is_some());
         let mut child = Builder::new(site);
         let target = if lifted {
-            child.lift(&call, &given, &[], Some(&call.ty), None)?
+            child.lift(&call, &given, &[], Some(&call.ty), None)
         } else {
             let positions: Vec<_> = (0..given.len()).collect();
             child.call(
@@ -377,16 +377,29 @@ impl Builder<'_, '_> {
                     given: &positions,
                     ..Held::default()
                 },
-            )?
-        };
-        let Operand::Temp { name } = target else {
-            return Err(Unwritten::new(call.at, &reasons::CALLBACK_NATIVE));
-        };
-        let Step::Wire(last) = &mut child.steps[name.0 as usize] else {
-            unreachable!("callback ends in a wire")
+            )
         };
         let returned = Output::Returned(call.ty.clone());
-        last.gives = Some(returned.clone());
+        // NATIVE-7, EXPR-2: a refused callback has no producer. Keep its
+        // refusal on the child return so the parent still visits its inputs.
+        if let Ok(Operand::Temp { name }) = target {
+            let Step::Wire(last) = &mut child.steps[name.0 as usize] else {
+                unreachable!("callback ends in a wire")
+            };
+            last.gives = Some(returned.clone());
+        } else {
+            let error = target
+                .err()
+                .unwrap_or_else(|| Unwritten::new(call.at, &reasons::CALLBACK_NATIVE));
+            child.steps = vec![Step::Wire(super::Wire {
+                at: call.at,
+                what: Wired::Alias { of: Err(error) },
+                gives: Some(returned.clone()),
+                sequenced: false,
+                declares: None,
+                discarded: false,
+            })];
+        }
         Ok((
             Graph {
                 captures: Rc::new(Captures {

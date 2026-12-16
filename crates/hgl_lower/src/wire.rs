@@ -162,8 +162,8 @@ pub enum Wired {
     /// Bind, rebind or return an existing connection.
     #[non_exhaustive]
     Alias {
-        /// The existing connection.
-        of: Operand,
+        /// The existing connection or a refusal at the child's return.
+        of: Result<Operand, Unwritten>,
     },
     /// A temporal function, candidate or anonymous graph (GEN-5, FN-17).
     #[non_exhaustive]
@@ -414,7 +414,7 @@ pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Stat
     } else {
         builder.steps.push(Step::Wire(Wire {
             at,
-            what: Wired::Alias { of: source },
+            what: Wired::Alias { of: Ok(source) },
             gives,
             sequenced: false,
             declares,

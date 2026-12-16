@@ -314,3 +314,28 @@ fn a_plain_replacement_checks_its_parents_before_the_selected_root() {
     }
     assert!(messages.next().is_none(), "{errors}");
 }
+
+/// MAP-1, RED-5, NATIVE-7, EXPR-2: a refused child call still leaves
+/// each parent argument to report its own refusal in written order.
+#[test]
+fn refused_callbacks_keep_parent_diagnostics() {
+    for (file, places) in [
+        ("demo.map_refusal.hgl", &["6:43", "6:53"][..]),
+        ("demo.reduce_refusal.hgl", &["7:43", "7:58", "7:73"][..]),
+    ] {
+        let out = scratch("callback_refusal").join("out");
+        let output = hgl(&["emit", &fixture(file), "--out", &argument(&out)]);
+        let errors = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{errors}");
+        let mut messages = errors.split("error[build/target.unsupported]").skip(1);
+        for place in places {
+            let message = messages.next().expect(&errors);
+            assert!(
+                message.contains("this call of connections")
+                    && message.contains(&format!("{file}:{place}")),
+                "{errors}"
+            );
+        }
+        assert!(messages.next().is_none(), "{errors}");
+    }
+}

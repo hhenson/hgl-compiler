@@ -475,7 +475,10 @@ impl<'a> Printer<'a> {
     ) -> Option<String> {
         let at = wire.at;
         match &wire.what {
-            Wired::Alias { of, .. } => self.operand(emitter, scope, of, form),
+            Wired::Alias { of, .. } => match of {
+                Ok(from) => self.operand(emitter, scope, from, form),
+                Err(error) => Some(emitter.unwritten_wire(error)),
+            },
             Wired::Constant { value, ty, .. } => {
                 let written = self.operand(emitter, scope, value, ResultForm::Whole)?;
                 Some(emitter.temporal_constant(ty, &written, at))
