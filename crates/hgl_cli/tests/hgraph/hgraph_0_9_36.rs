@@ -322,8 +322,9 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     // absolute symlink to the SDK's own, its stamp and hgraph's package
     // files included, but the directories down to that package, `lib`,
     // `lib/cmake` and `lib/cmake/hgraph`, which are directories of such
-    // symlinks. The links, and the files they lead to, must be byte for
-    // byte as they were at the end.
+    // symlinks; and `unused-links`, a directory of links nothing uses: one
+    // leading nowhere and two to that directory itself. The links, and the files they lead to, must be
+    // byte for byte as they were at the end.
     let referent = std::fs::canonicalize(&sdk).unwrap();
     let linked_tree = root.join("caller-links");
     let mut levels = vec![(referent.clone(), linked_tree.clone())];
@@ -343,21 +344,41 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
             break;
         }
     }
-    for linked in [
-        "hgl-sdk.txt",
-        "lib/cmake/hgraph/hgraphTargets.cmake",
-        "lib/cmake/hgraph/hgraphTargets-release.cmake",
-    ] {
-        let link = std::fs::read_link(linked_tree.join(linked)).unwrap();
-        assert!(link.is_absolute(), "{linked}");
+    let docs = linked_tree.join("unused-links");
+    std::fs::create_dir(&docs).unwrap();
+    std::os::unix::fs::symlink(root.join("no-such-doc"), docs.join("dangling")).unwrap();
+    std::os::unix::fs::symlink(&docs, docs.join("self")).unwrap();
+    std::os::unix::fs::symlink(".", docs.join("here")).unwrap();
+    // The stamp, hgraph's targets file and each build type's part of it the
+    // SDK has (`hgraphTargets-release.cmake`, `-debug`, ...) are links.
+    let package = linked_tree.join("lib/cmake/hgraph");
+    let mut linked = vec![
+        linked_tree.join("hgl-sdk.txt"),
+        package.join("hgraphTargets.cmake"),
+    ];
+    for entry in std::fs::read_dir(&package).unwrap() {
+        let entry = entry.unwrap().path();
+        let name = entry.file_name().unwrap().to_string_lossy().into_owned();
+        if name.starts_with("hgraphTargets-") && name.ends_with(".cmake") {
+            linked.push(entry);
+        }
+    }
+    assert!(
+        linked.len() > 2,
+        "hgraph's package has no build type's targets"
+    );
+    for linked in linked {
+        let link = std::fs::read_link(&linked).unwrap();
+        assert!(link.is_absolute(), "{}", linked.display());
     }
     let caller = root.join("caller-sdk");
     std::os::unix::fs::symlink(&linked_tree, &caller).unwrap();
     let before = (tree_contents(&caller), tree_contents(&referent));
-    // A private SDK in `to`, a new directory: a private copy (`private_copy`)
-    // of each of the caller's SDK's entries but its stamp, in which the test
-    // may write anything without writing the caller's, and a stamp of
-    // `stamp` of its own, a new regular file.
+    // A private SDK in `to`, a new directory: a copy of each of the caller's
+    // SDK's entries but its stamp, its links kept as they are, and a stamp
+    // of `stamp` of its own, a new regular file. hgraph's two libraries the
+    // runtime links are made the copy's own (`private_file`), as is each
+    // file the test later writes, renames or touches, before it does.
     let private_sdk = |to: &std::path::Path, stamp: &str| {
         let from = std::fs::canonicalize(&caller).unwrap();
         std::fs::create_dir(to).unwrap();
@@ -367,7 +388,13 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
             if name == "hgl-sdk.txt" {
                 continue;
             }
-            private_copy(&entry, &to.join(name), &from);
+            copy(&entry, to);
+        }
+        for library in ["libhgraph_runtime", "libhgraph_wiring"] {
+            private_file(
+                to,
+                &format!("lib/{library}{}", std::env::consts::DLL_SUFFIX),
+            );
         }
         std::fs::write(to.join("hgl-sdk.txt"), stamp).unwrap();
         assert!(
@@ -790,51 +817,43 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     );
 }
 
-/// `from` copied to `to`, a new path, as a tree of the test's own, which
-/// leads nowhere outside itself: each directory a new directory, and each
-/// file a new regular file, of the same bytes, that its owner may write.
-/// A symlink is kept only where it is relative and leads to a path in
-/// `within`, the tree being copied, whose copy it then leads to; any other
-/// is replaced by a copy of what it leads to (hgl-compiler#1775).
-#[cfg(unix)]
-fn private_copy(from: &std::path::Path, to: &std::path::Path, within: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let kind = std::fs::symlink_metadata(from).unwrap().file_type();
-    if kind.is_symlink() {
-        let target = std::fs::read_link(from).unwrap();
-        let resolved = std::fs::canonicalize(from).unwrap();
-        if target.is_relative() && resolved.starts_with(within) {
-            std::os::unix::fs::symlink(&target, to).unwrap();
-        } else {
-            private_copy(&resolved, to, within);
-        }
-    } else if kind.is_dir() {
-        std::fs::create_dir(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap().path();
-            private_copy(&entry, &to.join(entry.file_name().unwrap()), within);
-        }
-        let mut permissions = std::fs::metadata(to).unwrap().permissions();
-        permissions.set_mode(permissions.mode() | 0o700);
-        std::fs::set_permissions(to, permissions).unwrap();
-    } else {
-        std::fs::copy(from, to).unwrap();
-        let mut permissions = std::fs::metadata(to).unwrap().permissions();
-        permissions.set_mode(permissions.mode() | 0o200);
-        std::fs::set_permissions(to, permissions).unwrap();
-    }
-}
-
-/// `path` in `root`, checked to be a regular file in directories of
-/// `root`'s own: no part of it below `root` a symlink, so that writing it
-/// writes nothing else.
+/// `path` in `root` made `root`'s own, a regular file in directories of
+/// `root`'s own that its owner may write, so that writing it writes
+/// nothing else: each part of it below `root` that is a symlink is
+/// replaced by a copy of what it leads to, a directory by a new directory
+/// of its entries copied as `copy` does, and a file by a new file of its
+/// bytes. Only `path` is followed: links elsewhere in `root` are left as
+/// they are, used or not (hgl-compiler#1775).
 #[cfg(unix)]
 fn private_file(root: &std::path::Path, path: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
     let mut at = root.to_path_buf();
     for part in std::path::Path::new(path).components() {
         at.push(part);
-        let kind = std::fs::symlink_metadata(&at).unwrap().file_type();
-        assert!(!kind.is_symlink(), "{} is a symlink", at.display());
+        if std::fs::symlink_metadata(&at)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+        {
+            let resolved = std::fs::canonicalize(&at).unwrap();
+            std::fs::remove_file(&at).unwrap();
+            if resolved.is_dir() {
+                std::fs::create_dir(&at).unwrap();
+                for entry in std::fs::read_dir(&resolved).unwrap() {
+                    copy(&entry.unwrap().path(), &at);
+                }
+            } else {
+                std::fs::copy(&resolved, &at).unwrap();
+            }
+        }
+        let metadata = std::fs::metadata(&at).unwrap();
+        let mut permissions = metadata.permissions();
+        permissions.set_mode(permissions.mode() | if metadata.is_dir() { 0o700 } else { 0o600 });
+        std::fs::set_permissions(&at, permissions).unwrap();
+    }
+    for part in at.ancestors().take_while(|part| part.starts_with(root)) {
+        let kind = std::fs::symlink_metadata(part).unwrap().file_type();
+        assert!(!kind.is_symlink(), "{} is a symlink", part.display());
     }
     assert!(std::fs::symlink_metadata(&at).unwrap().is_file());
     at
