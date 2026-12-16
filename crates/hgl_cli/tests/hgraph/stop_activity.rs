@@ -8,7 +8,9 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// input passive (TIME-5), and a `when` sees the binding's own activity
 /// (END-5, TIME-9). `asking` is the issue's naturally active binding;
 /// `sampled` activates its passive binding in evaluation; `released`
-/// passivates its active one, the control that held before the fix.
+/// passivates a binding its second handler makes active, read just before
+/// and after, the control that held before the fix. `released`'s clock
+/// ticks once, so its first read sees the declared activity.
 const SOURCE: &str = r#"module audit.stop_activity
 
 fn asking(value: i64) -> i64 {
@@ -30,10 +32,12 @@ fn sampled(clock: i64, sample: i64) -> i64 {
 
 fn released(clock: i64, sample: i64) -> i64 {
     when modified(clock) {
+        if !is_active(sample) { let n = 1 // 0 }
         passivate(sample)
         if is_active(sample) { let n = 1 // 0 }
         return clock
     }
+    when modified(sample) {}
     stop { if is_active(sample) { let n = 1 // 0 } }
 }
 
@@ -46,7 +50,7 @@ test an_activated_input_is_passive_in_stop {
 }
 
 test a_passivated_input_is_passive_in_stop {
-    assert eval released(clock: [1, 2], sample: [5, _]) == [1, 2]
+    assert eval released(clock: [1], sample: [5]) == [1]
 }
 "#;
 
