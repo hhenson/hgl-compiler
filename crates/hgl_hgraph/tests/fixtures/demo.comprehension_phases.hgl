@@ -129,3 +129,86 @@ test fixed_list_constants_supply_connections {
     assert eval sum_range_constant() == [5]
     assert eval sum_literal_constant() == [5]
 }
+
+# EXPR-17, TYPE-10: shifted from examples.loop_forms, also as the
+# argument that determines first_fixed's N.
+const fn fixed_items() -> list<i64, 2> => [10, 20]
+fn shifted(offset: i64) -> list<i64, 2> => [for item in fixed_items(): item + offset]
+fn first_fixed<N>(items: list<i64, N>) -> i64 => items[0]
+fn first_shifted(offset: i64) -> i64 =>
+    first_fixed([for item in fixed_items(): item + offset])
+
+# expect-error(type, "type.mismatch")
+fn wrong_consumer(offset: i64) -> i64 => first_fixed<3>([for item in fixed_items(): item + offset])
+
+const L: list<i64> = [10, 20]
+fn literal(offset: i64) -> list<i64, 2> => [for item in [10, 20]: item + offset]
+fn named(offset: i64) -> list<i64, 2> => [for item in L: item + offset]
+fn ordinary(x: i64) -> i64 => scaled(x, [for item in fixed_items(): item * 2])
+
+test ordinary_lists_compose_in_order {
+    assert eval shifted([1, 2]) == [[11, 21], [12, 22]]
+    assert eval first_shifted([1, 2]) == [11, 12]
+    assert eval literal([1]) == [[11, 21]]
+    assert eval named([1]) == [[11, 21]]
+    assert eval ordinary([1, 2]) == [800, 1600]
+}
+
+# EXPR-17, UNIT-13: both collections give two entries, in either order.
+const S: set<i64> = [1, 2]
+const D: dict<str, i64> = {"a": 1, "b": 2}
+fn members(offset: i64) -> i64 => summed([for item in S: item + offset])
+fn entries(offset: i64) -> i64 =>
+    summed([for key, value in D: (if key == "a" { -value } else { value }) + offset])
+
+# EXPR-9, EXPR-17, GEN-7 I6: inline sets have the same pass count
+# as named sets. A dictionary key may become known in the instance.
+fn integers(x: i64) -> i64 => summed([for i in {10, 20}: i + x])
+fn strings(x: i64) -> i64 => summed([for s in {"a", "b"}: x])
+fn keyed<const n: i64>(x: i64) -> list<i64, 2> => [for k, v in {n: 10, 20: 20}: v + x]
+fn distinct_keys(x: i64) -> i64 => summed(keyed<1>(x))
+
+# EXPR-17, TIME-7: zero passes publish an empty fixed list once.
+const EMPTY: list<i64> = []
+fn zero(x: i64) -> list<i64, 0> => [for i in EMPTY: i + x]
+
+test ordinary_sets_and_dictionaries_compose_once_per_member {
+    assert eval integers([1, 2]) == [32, 34]
+    assert eval strings([1, 2]) == [2, 4]
+    assert eval distinct_keys([1, 2]) == [32, 34]
+    assert eval zero([1, 2]) == [[], _]
+    assert eval members([10, 20]) == [23, 43]
+    assert eval entries([10, 20]) == [21, 41]
+}
+
+# GEN-7 I6, EXPR-17: each instance supplies the count. Each item is
+# still ordinary, so a const parameter accepts it.
+fn add_item(offset: i64, const item: i64) -> i64 => offset + item
+fn count_items<N>(items: list<i64, N>) -> i64 => N
+fn by_instance<const xs: list<i64>>(offset: i64) -> i64 =>
+    count_items([for item in xs: add_item(offset, item)])
+fn pair<const xs: list<i64>>(offset: i64) -> list<i64, 2> =>
+    [for item in xs: add_item(offset, item)]
+
+# EXPR-17, GEN-7: the literal keeps its count through type substitution
+# and selection of a connection-valued entry.
+fn shifted_generic<T, const a: T>(offset: T) -> list<T, 2> requires T in {i64, f64} =>
+    [for item in [a, a]: item + offset]
+fn from_literal(x: i64) -> list<i64, 2> => shifted_generic<i64, 1>(x)
+fn selected_entries<T>(const tag: T) -> i64 {
+    let items = [for i in [2, 3]: entry(tag, i)]
+    return summed(items)
+}
+
+test the_generic_argument_gives_the_pass_count {
+    assert eval from_literal([1, 2]) == [[2, 2], [3, 3]]
+    assert eval selected_entries<bool>(false) == [7]
+    assert eval by_instance<[10, 20]>([1]) == [2]
+    assert eval by_instance<[30, 40, 50]>([1]) == [3]
+    assert eval pair<[10, 20]>([1]) == [[11, 21]]
+}
+
+test the_instance_must_fit_the_destination {
+    # expect-error(type, "type.mismatch")
+    assert eval pair<[1, 2, 3]>([1]) == [[2, 3]]
+}

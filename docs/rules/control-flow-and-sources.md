@@ -310,7 +310,8 @@ transpiler: partial
 
 - Evaluates the iterable once before the first pass so mutations to the source place during the loop do not affect its iterations.
 - A value function's `for` holds a copy of the place it iterates where its body changes the place. A value loop form (EXPR-17) does the same where its entry changes the place, including in an application's entry arguments (UNIT-14). Otherwise it visits a dictionary place where it is, and holds a copy of a list or set place.
-- Left: a composed loop form over an ordinary list, set or dictionary (`#1634`, `#1637`).
+- A composed loop form evaluates an ordinary list, set or dictionary once when its pass count is known at compile time (EXPR-17).
+- Left: counts known only when building the graph (`#1637`).
 
 ## SOURCE-1
 

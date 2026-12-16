@@ -11,8 +11,8 @@ use crate::{LocalKind, codes, error};
 
 use super::arguments::Takes;
 use super::control::{
-    RANGE_LOWER, RANGE_UPPER, bound_by_loop, comprehension_extent_error, duplicate_switch_label,
-    fixed_list_extent, iterates, range_connection,
+    RANGE_LOWER, RANGE_UPPER, bound_by_loop, composed_extent, comprehension_extent_error,
+    duplicate_switch_label, iterates, range_connection,
 };
 use super::fit::{field_value_type, not_null, open, whole};
 use super::inference::type_pack;
@@ -32,7 +32,7 @@ use crate::hir::{
     UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{Program, Role};
-use crate::types::{Argument, Detail, Scalar, Signature, Type};
+use crate::types::{Argument, Constant, Detail, Scalar, Signature, Type};
 
 /// Source checks awaiting concrete types and categories in a graph instance.
 pub(crate) struct GraphDestinations {
@@ -362,13 +362,20 @@ impl GraphDestinations {
                         composition: true,
                         sequence,
                         entry,
+                        collection_size,
                         ..
                     },
                 ty,
                 at,
                 ..
             }) => {
-                self.fit_comprehension_sequence(typer, sequence, ty, *at);
+                self.fit_comprehension_sequence(
+                    typer,
+                    sequence,
+                    collection_size.as_deref(),
+                    ty,
+                    *at,
+                );
                 let Type::List { element, .. } = ty else {
                     return;
                 };
@@ -623,6 +630,7 @@ impl GraphDestinations {
         &self,
         typer: &mut Typer<'_>,
         sequence: &mut Expr,
+        collection_size: Option<&Constant>,
         expected: &Type,
         at: Location,
     ) {
@@ -636,9 +644,7 @@ impl GraphDestinations {
         if over == ValueCategory::Unsettled || open(&sequence.ty) {
             return;
         }
-        let Some(extent) = fixed_list_extent(&sequence.ty).filter(|extent| {
-            over == ValueCategory::Connection && crate::constant::worked_out(&extent.value)
-        }) else {
+        let Some(extent) = composed_extent(&sequence.ty, over, collection_size) else {
             typer
                 .results
                 .diagnostics

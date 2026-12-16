@@ -11,7 +11,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::calls::pending_function_inference;
 use super::control::{
-    bound_by_loop, fixed_list_extent, iterates, iteration_types, no_else_type, while_connection,
+    bound_by_loop, composed_extent, iterates, iteration_types, no_else_type, while_connection,
 };
 use super::expressions::sequence_element;
 use super::fit::{field_value_type, is_atomic_field, open, whole};
@@ -608,17 +608,14 @@ fn category_with_functions(
         // EXPR-16: a range has ordinary bounds. Its loop variable does
         // not become a connection even when a bound was reported.
         ExprKind::Range { .. } => Value,
-        // EXPR-17: a graph range takes the category of its entries.
-        // Iteration over a list connection always gives a connection.
+        // EXPR-17: either the iterable or an entry can make the
+        // composed list a connection.
         ExprKind::ListComprehension {
             composition: true,
             sequence,
             entry,
             ..
-        } if matches!(sequence.kind, ExprKind::Range { .. }) => category(entry),
-        ExprKind::ListComprehension {
-            composition: true, ..
-        } => Connection,
+        } => join(category(sequence), category(entry)),
         ExprKind::ListComprehension {
             composition: false, ..
         } => Value,
@@ -888,41 +885,35 @@ pub(super) fn record_with(
                             sequence,
                             entry,
                             ordinary_size,
+                            collection_size,
                         },
                     ty,
                     ..
                 }) => {
                     settling |= settle_loop_bindings(program, locals, sequence, names);
                     match ty {
-                        Type::Unknown if matches!(sequence.kind, ExprKind::Range { .. }) => {
-                            let entry_category = category(program, locals, entry);
-                            if entry_category != Unsettled
-                                && let Some(extent) = fixed_list_extent(&sequence.ty)
-                            {
-                                *ty = Type::List {
-                                    element: Box::new(entry.ty.clone()),
-                                    size: if entry_category == ValueCategory::Connection {
-                                        Some(extent.clone())
-                                    } else {
-                                        ordinary_size.clone()
-                                    },
-                                };
-                                settling = true;
+                        Type::Unknown => {
+                            let over = category(program, locals, sequence);
+                            let result = join_categories(over, category(program, locals, entry));
+                            if result == Unsettled {
+                                return;
                             }
-                        }
-                        Type::Unknown
-                            if category(program, locals, sequence) == ValueCategory::Connection =>
-                        {
-                            if let Some(extent) =
-                                fixed_list_extent(received_type(&sequence.ty, iterates))
-                                && crate::constant::worked_out(&extent.value)
-                            {
-                                *ty = Type::List {
-                                    element: Box::new(entry.ty.clone()),
-                                    size: Some(extent.clone()),
+                            let size = if result == ValueCategory::Connection {
+                                let source = received_type(&sequence.ty, iterates);
+                                let Some(extent) =
+                                    composed_extent(source, over, collection_size.as_deref())
+                                else {
+                                    return;
                                 };
-                                settling = true;
-                            }
+                                Some(extent.clone())
+                            } else {
+                                ordinary_size.clone()
+                            };
+                            *ty = Type::List {
+                                element: Box::new(entry.ty.clone()),
+                                size,
+                            };
+                            settling = true;
                         }
                         Type::List { element, .. } if !whole(element) => {
                             settling |= fill_type(element, entry.ty.clone());
