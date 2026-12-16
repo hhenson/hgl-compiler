@@ -9,8 +9,11 @@
 //! interning of identical nodes asks of it. It has one for its own
 //! scalars, `error` (`hgraph::CanonicalError`), and any struct hgraph holds
 //! as a nominal bundle (`hgraph::native_bundle`, `structs::bundled`); the
-//! runtime library registers an enum, and an unsized list and a nullable of
-//! a value it names. These are held as they are (`direct`).
+//! runtime library registers an enum, an unsized list of a value it names,
+//! and a nullable of a value it names that `std::hash` also hashes (`hashed`:
+//! no tuple or fixed list). These are held as they are (`direct`). A name
+//! alone is not enough for a nullable: `tuple<set<i64>, i64>?` has a named
+//! payload that is neither native nor hashed, and is `configured<T>`.
 //!
 //! So is a non-empty tuple or fixed list whose every part is a supported
 //! native part (`native`, `part`, hgraph#2000), and a nullable of one, as
@@ -19,9 +22,9 @@
 //! tuple or fixed list, or an unsized list or a nullable that is itself held
 //! as it is. A part is judged more narrowly than a whole configuration: a
 //! `timezone` is held as it is, but `tuple<timezone, i64>` and
-//! `list<timezone, 2>` are not. A list or a nullable the library names may
-//! hold sets and dictionaries: it is an opaque scalar and a supported part,
-//! as in `tuple<set<i64>?, i64>`.
+//! `list<timezone, 2>` are not. A direct unsized list or nullable may hold
+//! sets and dictionaries: it is an opaque scalar and a supported part, as in
+//! `tuple<set<i64>?, i64>`.
 //!
 //! Every other value, a set or a dictionary on its own, a struct hgraph does
 //! not hold as a bundle, an empty tuple or fixed list and one with an
@@ -37,7 +40,8 @@
 //!
 //! This is the boundary for configuration only. What the run's store holds
 //! natively is decided by the runtime library (`store_as_container`,
-//! `capabilities.h`): it takes a `timezone` part, and no list or nullable one.
+//! `capabilities.h`): it takes a `timezone` part and, recursively, an
+//! eligible fixed-list part, and no unsized list or nullable one.
 //!
 //! | Held | The `Scalar`'s type | Given where the node is wired | Read in a hook |
 //! | --- | --- | --- | --- |

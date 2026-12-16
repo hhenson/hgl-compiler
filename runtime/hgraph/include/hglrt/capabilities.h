@@ -524,9 +524,10 @@ struct store_as_container_impl : std::false_type {};
 /// True where `T` is a tuple or a fixed list that the store holds as
 /// hgraph's native value: each part a scalar hgraph names (`timezone` among
 /// them), an enum, a struct stored as its bundle, or such a tuple or fixed
-/// list itself. A list part is not one, nor a nullable part, which keeps a
-/// tuple's delta, a tuple of nullables (TYPE-16), in `Stored`; nor is an
-/// empty tuple or list. This is not the boundary of a native configuration
+/// list itself. An unsized list part is not one, nor a nullable part, which
+/// keeps a tuple's delta, a tuple of nullables (TYPE-16), in `Stored`; nor is
+/// an empty tuple or fixed list. This is not the boundary of a native
+/// configuration
 /// (emit/configuration.rs).
 template <class T>
 inline constexpr bool store_as_container = store_as_container_impl<T>::value;
