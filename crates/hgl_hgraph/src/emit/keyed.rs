@@ -60,11 +60,6 @@ fn key(emitter: &Emitter, ty: &Type) -> Option<String> {
     }
 }
 
-/// An atomic struct occupies one `TS<S>` entry (TYPE-9, TYPE-16).
-fn atomic_struct(ty: &Type) -> bool {
-    matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Named { kind: NamedKind::Struct, .. }))
-}
-
 /// True where `ty` is a dictionary's value whose form the library
 /// converts (`keyed_form`): a scalar's, a window's, a set's, a
 /// dictionary's, and a tuple's of such positions, whose form is the
@@ -81,7 +76,7 @@ fn entry_form(ty: &Type) -> bool {
         Type::Set(_) | Type::Dict { .. } | Type::RollingWindow { .. }
     ) || matches!(ty, Type::Tuple(positions) if !positions.is_empty() && positions.iter().all(entry_form))
         || super::nullables::entry(ty)
-        || atomic_struct(ty)
+        || matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Named { kind: NamedKind::Struct, .. }))
 }
 
 /// True where `ty` is a dictionary whose value is an atomic struct, or a
@@ -92,7 +87,16 @@ fn entry_form(ty: &Type) -> bool {
 /// (`dict_delta<K, S, S>`) and a trace's cannot yet (hgl-compiler#1429).
 fn atomic_entries(ty: &Type) -> bool {
     match ty {
-        Type::Dict { value, .. } => atomic_struct(value) || atomic_entries(value),
+        Type::Dict { value, .. } => match &**value {
+            Type::Atomic(payload) => matches!(
+                **payload,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            ),
+            other => atomic_entries(other),
+        },
         _ => false,
     }
 }
@@ -385,19 +389,25 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
 
 // Keyed deltas can cancel inside a keyed child. A tuple child has a
 // different delta representation and keeps its existing publication path.
-// At nested positions, scalar and atomic leaves both participate in the
-// enclosing dictionary's net change (TIME-7).
+// An atomic struct's child is one endpoint of the whole struct, `TS<S>`, as
+// a scalar's is, and stages as a scalar's does (TIME-7).
 fn staged_shape(ty: &Type) -> bool {
     match ty {
         Type::Dict { value, .. } => staged_shape(value),
+        Type::Atomic(payload) => matches!(
+            **payload,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        ),
         Type::Set(_) | Type::Scalar(_) => true,
-        _ => atomic_struct(ty),
+        _ => false,
     }
 }
 
-fn stages_writes(ty: &Type, selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
+fn stages_writes(selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
     let mut eligible = true;
-    let mut invalidates = false;
     let mut writes = Writes::NONE;
     for (handler, _) in selected {
         let mut check = |node| match node {
@@ -409,7 +419,6 @@ fn stages_writes(ty: &Type, selected: &[(&Handler<'_>, Location)], out: usize) -
                     },
                 ..
             }) if inputs.contains(&out) => {
-                invalidates |= *operation == EndpointOperation::Invalidate;
                 eligible &= matches!(
                     operation,
                     EndpointOperation::Valid
@@ -433,11 +442,7 @@ fn stages_writes(ty: &Type, selected: &[(&Handler<'_>, Location)], out: usize) -
         let when = statement_writes(handler.body, out);
         writes = writes.followed_by(when.alternative(Writes::NONE));
     }
-    // END-4, END-5, SET-1: an atomic entry publishes whole. Direct writes
-    // coalesce, but invalidation can wake dictionary and key-set subscribers
-    // before the final state is known (hgraph#2198).
-    let atomic_dictionary = matches!(ty, Type::Dict { value, .. } if atomic_struct(value));
-    eligible && writes.maximum >= 2 && (!atomic_dictionary || invalidates)
+    eligible && writes.maximum >= 2
 }
 
 impl Family for Keyed {
@@ -496,16 +501,20 @@ impl Family for Keyed {
         schema(emitter, ty)?;
         let context = emitter.temporal.as_ref()?;
         let out = context.roles.iter().position(|role| *role == Role::Out)?;
-        // TIME-7: keep direct replay for top-level scalar dictionaries
-        // (hgraph#2009). A nested dictionary can retain withdrawn children
-        // on restore (#1070), and a cancelled set still ticks (hgraph#2188).
-        if matches!(ty, Type::Dict { value, .. } if matches!(**value, Type::Scalar(_)))
+        // TIME-7, END-5, SET-1: keep direct replay for top-level scalar
+        // dictionaries. On hgraph 0.9.36 add/remove deltas cancel quietly
+        // (hgraph#2009), but atomic dictionaries need staging for whole
+        // writes and invalidation (hgraph#2199, hgraph#2198). Nested restore
+        // can retain withdrawn children (#1070) and sets can tick on
+        // cancellation (hgraph#2188).
+        let direct = matches!(ty, Type::Dict { value, .. } if matches!(**value, Type::Scalar(_)));
+        if direct
             || !staged_shape(ty)
             || context
                 .signature
                 .as_ref()
                 .is_some_and(|signature| signature.reference)
-            || !stages_writes(ty, selected, out)
+            || !stages_writes(selected, out)
         {
             return None;
         }

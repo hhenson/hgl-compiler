@@ -143,27 +143,25 @@ transpiler: partial
   another write or withdrawal.
 - A whole value or an empty delta makes an invalid `list<V, 0>` valid and
   ticks, including after invalidation. A repeat while valid is quiet.
-- Top-level dictionaries of scalars write directly. So do top-level dictionaries
-  of atomic structs where no selected handler can invalidate the result. On
-  hgraph 0.9.36 a handler reads its own writes and add/remove cancellation
-  on a valid dictionary is silent (hgraph#2009, #1812). An atomic entry
-  publishes the whole struct (TYPE-16). Its dictionary's CLI trace remains
-  unsupported (#1429).
+- Top-level scalar dictionaries write directly. On hgraph 0.9.36 a handler
+  reads its own writes, and adding then removing a new key by delta on a
+  valid dictionary is silent (hgraph#2009). Direct invalidation can wake
+  subscribers before writes settle (hgraph#2198).
 - Written directly too: a dictionary of other values (nullable, list or tuple values among
   them), a `ref` result, a result no evaluation writes twice, and one a handler reads other
   than through `valid`, `all_valid`, `modified`, `last_modified`, `delta_value` and
   `invalidate`, such as the whole output.
-- Otherwise a multiply written dictionary of atomic structs stages all writes
-  if any selected handler can invalidate the result. This keeps an initially
-  invalid output silent on publish/invalidate and its keys silent on
-  invalidate/restore with unchanged membership (END-4, END-5, SET-1).
-  Direct invalidation can leak both wakes, including on scalar dictionaries
-  (hgraph#2198).
-- Otherwise a multiply written set or dictionary of sets or dictionaries
-  (nested leaves of scalars, sets or atomic structs) stages whole and delta
-  assignments, `invalidate(out)`, and a final return. A set's cancelled writes still tick
-  when written directly (hgraph#2188). Direct nested dictionary writes can retain
-  withdrawn inner keys and tick on restoring an empty child (#1070, #1812).
+- Otherwise a multiply written set or dictionary of sets, atomic structs or
+  dictionaries (nested leaves of scalars, sets or atomic structs) stages whole
+  and delta assignments, `invalidate(out)` and the final return. Direct writes
+  can tick on set cancellation (hgraph#2188), retain withdrawn inner keys on
+  nested restore or tick on restoring an empty child (#1070, #1812).
+  For an atomic struct dictionary, a direct whole write followed by removal
+  can tick an empty delta. Clearing then restoring the same keys can wake a
+  key-set subscriber (hgraph#2199, END-5, SET-1). Staging also keeps an unset
+  output quiet on publish/invalidate (END-4, hgraph#2198). An atomic entry
+  publishes the whole struct (TYPE-16). CLI traces of these dictionaries
+  remain unsupported (#1429).
   Staged cancellation leaves an already valid result silent, including
   when the change cancels inside a nested keyed entry. Deltas visit only the keys they name.
   A whole assignment replaces earlier writes and commits its net change against the previously

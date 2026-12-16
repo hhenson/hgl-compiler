@@ -2955,9 +2955,9 @@ fn a_dictionary_of_atomic_structs_is_written() {
         .find(|file| file.path == "modules/mod-demo-atomic_struct_dict.cpp")
         .unwrap()
         .text;
-    // TIME-7: netted writes repeatedly to a top-level dictionary of atomic
-    // structs. The SDK coalesces those writes directly (hgraph#2009).
-    assert!(!unit.contains("::hglrt::KeyedEvaluation<"), "{unit}");
+    // TIME-7: netted writes only deltas. Retain staging for the whole
+    // atomic dictionary shape until all write orders are safe (#1812).
+    assert!(unit.contains("::hglrt::KeyedEvaluation<"), "{unit}");
     let fill = "::hgl::demo_hgl::atomic_struct_dict_hgl::m_::Fill_hgl";
     for written in [
         format!("::hgraph::TSD<::hgraph::Str, ::hgraph::TS<{fill}>>"),
@@ -2969,14 +2969,19 @@ fn a_dictionary_of_atomic_structs_is_written() {
 }
 
 /// TIME-7, END-4, SET-1: nested dictionaries need staging for withdraw
-/// and restore (#1070). Even a top-level atomic dictionary needs it if
-/// an earlier handler can invalidate the result (hgraph#2198).
+/// and restore (#1070). Top-level atomic dictionaries need it across
+/// handlers for invalidation and mixed writes (hgraph#2198, hgraph#2199).
 #[test]
-fn nested_and_invalidating_atomic_dictionary_writes_stay_staged() {
+fn nested_and_atomic_dictionary_writes_stay_staged() {
     for (entry, first, last) in [
         ("dict<i64, i64>", "out = [1: []]", "[2: []]"),
         ("dict<i64, atomic<Fill>>", "out = [1: []]", "[2: []]"),
         ("atomic<Fill>", "invalidate(out)", "{:}"),
+        (
+            "atomic<Fill>",
+            "out = {:}",
+            "delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: step)])",
+        ),
     ] {
         let source = format!(
             r#"module m

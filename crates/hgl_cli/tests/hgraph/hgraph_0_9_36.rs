@@ -150,9 +150,10 @@ test widened_combiner {
     );
 }
 
-/// TIME-7, END-3, END-4: direct and staged keyed writes stay quiet on
-/// cancellation. Atomic dictionaries stage invalidation (hgraph#2198) so
-/// that subscribers see only the completed evaluation (END-5, SET-1).
+/// TIME-7, END-3 through END-5, SET-1: keep direct scalar add/remove
+/// cancellation quiet. Staging protects nested restore (#1070), atomic
+/// dictionary invalidation and whole writes (hgraph#2198, hgraph#2199)
+/// and set cancellation (hgraph#2188).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn cancelled_keyed_writes_stay_quiet_on_the_sdk() {
@@ -317,6 +318,60 @@ test same_keys_stay_quiet {
     assert eval membership_wakes(step: [1, 2, 0]) == [true, _, false]
 }
 
+# TIME-7, END-3, END-5, SET-1: the order of a whole write and a delta
+# matters. Observe every wake of the completed book and of its keys.
+fn seed(step: i64) -> dict<i64, atomic<Fill>> {
+    when { return delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 10)]) }
+}
+
+fn whole_book(step: i64, seed_book: dict<i64, atomic<Fill>>) -> dict<i64, atomic<Fill>> {
+    inject out
+    when {
+        if step == 0 { return {:} }
+        if step == 1 {
+            out = seed_book
+            return delta<dict<i64, atomic<Fill>>>(removed: [1])
+        }
+        if step == 2 { return seed_book }
+        if step == 3 {
+            out = {:}
+            return delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 11)])
+        }
+        if step == 5 {
+            out = delta<dict<i64, atomic<Fill>>>(removed: [1])
+            return seed_book
+        }
+        out = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 12)])
+        return {:}
+    }
+}
+
+fn amount(book: dict<i64, atomic<Fill>>) -> i64 {
+    when valid([]) {
+        if valid(book[1]) { return book[1].quantity }
+        return 0
+    }
+}
+
+fn whole_amount(step: i64) -> i64 => amount(whole_book(step, seed(step)))
+fn whole_keys(step: i64) -> bool => key_wake(keys(whole_book(step, seed(step))))
+
+test whole_then_remove_is_silent {
+    assert eval whole_amount(step: [0, 1, 4, 2]) == [0, _, _, 10]
+}
+
+test cancelled_whole_writes_leave_keys_quiet {
+    assert eval whole_keys(step: [0, 1, 4, 2]) == [true, _, _, true]
+}
+
+test whole_clear_then_restore_updates_the_entry {
+    assert eval whole_amount(step: [2, 3, 5]) == [10, 11, 10]
+}
+
+test whole_clear_then_restore_leaves_keys_quiet {
+    assert eval whole_keys(step: [2, 3, 5]) == [true, _, _]
+}
+
 test all_valid_reads_a_direct_write { assert eval observes_all_valid(step: [1, 2]) == [[5: 1], _] }
 test delta_value_reads_a_direct_write { assert eval observes_delta(step: [1, 2]) == [[5: 1], _] }
 test two_handlers_cancel_quietly { assert eval two_handlers(step: [1, 2]) == [[5: 1], _] }
@@ -332,7 +387,7 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
         text(&tested.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 12 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

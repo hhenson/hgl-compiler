@@ -1324,8 +1324,8 @@ struct DictionaryReplay {
         }
     };
 
-    // Only the direct SDK reproducers for hgraph#2198 supply their own
-    // observed wake times. Staging always checks the published transitions.
+    // Only direct SDK reproducers supply their own observed wake times.
+    // Staging always checks the published transitions.
     struct Wakes {
         std::vector<datetime> dictionary;
         std::vector<datetime> keys;
@@ -1403,6 +1403,26 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     const V seed{{1, {1, 10}}, {2, {2, 20}}};
     const V changed{{1, {1, 11}}, {2, {2, 20}}};
     const D update{{{1, {1, 11}}}, {}};
+    // TIME-7, END-3, END-5, SET-1: a whole assignment followed by
+    // removal cancels on a valid empty dictionary. Clearing a held book
+    // before restoring its key changes only the entry.
+    const V one{{1, {1, 10}}};
+    const V restored{{1, {1, 11}}};
+    const Replay::Step empty{{V{}}, V{}, D{}};
+    const Replay::Step cancel{{one, D{{}, {1}}}, V{}, std::nullopt};
+    const Replay::Step publish{{one}, one, D{one, {}}};
+    const Replay::Step restore{{V{}, update}, restored, update};
+    Replay::check<true>({empty, cancel, publish, restore});
+    // Direct replay records a cancelled publication and wakes keys on
+    // both cancellation and restore without invalidation (hgraph#2199).
+    const std::vector<datetime> whole_wakes{start, start + 1us, start + 2us, start + 3us};
+    Replay::check<false>({empty, {cancel.writes, V{}, D{}}, publish, restore},
+                         Replay::Wakes{whole_wakes, whole_wakes});
+
+
+    // Reverse order: remove by delta, then restore by whole assignment.
+    Replay::both({publish, {{D{{}, {1}}, restored}, restored, update}});
+
     // END-4, END-5, SET-1: publish then invalidate while unset is silent.
     // Restoring the same keys publishes the changed entries alone. Direct
     // replay wakes both subscribers on the first step and keys on restore,
