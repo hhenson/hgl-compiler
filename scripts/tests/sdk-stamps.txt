@@ -1,0 +1,66 @@
+# The SDK stamps every reader of an SDK's hgl-sdk.txt is tested against
+# (hgl-compiler#1775, #1801, #1802): the runtime library's CMake, the
+# packaging guard and provisioning reuse of scripts/hgraph-dependencies.sh,
+# the release audit, and hgl's SDK selection.
+#
+# The rule every reader keeps. A stamp is lines of text, each ended by LF
+# (the last may be unended), with no NUL or CR byte anywhere: a CRLF stamp
+# is refused whole. Each identity field is exactly one line `FIELD=VALUE`,
+# a blank one counted, whose value is compared as it is, untrimmed. A
+# Release build's stamp has no `build-type` line; any other build's has one.
+#
+# One case per line: BROKEN | BUILD | NAME | STAMP
+#   BROKEN  what the stamp gets wrong: `-` for nothing; tag, commit, arrow
+#           or build-type for that field; bytes for a NUL or CR byte. A
+#           reader refuses a case whose BROKEN is bytes or a field it
+#           checks, and takes any other.
+#   BUILD   Release or Debug: the build the stamp is checked as.
+#   STAMP   the file's bytes, with \n, \r and \0 for LF, CR and NUL, and
+#           {tag}, {tag-dashed}, {commit} and {other} for the pinned tag,
+#           that tag with `-` for each `.`, the pinned commit, and the
+#           commit of hgraph's release before.
+
+-          | Release | release                  | tag={tag}\ncommit={commit}\narrow=off\n
+-          | Debug   | debug                    | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug\n
+-          | Release | other-lines              | compiler=GCC 15.2.0\ntag={tag}\ncommit={commit}\narrow=off\nnote=a;b= c\n
+-          | Debug   | last-line-unended        | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug
+
+bytes      | Release | crlf-release             | tag={tag}\r\ncommit={commit}\r\narrow=off\r\n
+bytes      | Debug   | crlf-debug               | tag={tag}\r\ncommit={commit}\r\narrow=off\r\nbuild-type=Debug\r\n
+bytes      | Release | cr-in-other-line         | tag={tag}\ncommit={commit}\narrow=off\nnote=a\rb\n
+bytes      | Release | nul-in-other-line        | tag={tag}\ncommit={commit}\narrow=off\nnote=a\0b\n
+bytes      | Release | trailing-nul             | tag={tag}\ncommit={commit}\narrow=off\n\0
+bytes      | Debug   | nul-in-tag               | tag={tag}\0\ncommit={commit}\narrow=off\nbuild-type=Debug\n
+bytes      | Debug   | nul-in-build-type        | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug\0\n
+bytes      | Release | nul-before-second-tag    | tag={tag}\ncommit={commit}\narrow=off\nnote=a\0b\ntag=0.9.35\n
+
+tag        | Release | other-tag                | tag=0.9.35\ncommit={commit}\narrow=off\n
+tag        | Release | tag-pattern              | tag={tag-dashed}\ncommit={commit}\narrow=off\n
+tag        | Release | tag-padded               | tag= {tag}\ncommit={commit}\narrow=off\n
+tag        | Release | tag-trailing-space       | tag={tag} \ncommit={commit}\narrow=off\n
+tag        | Release | tag-twice-other-later    | tag={tag}\ncommit={commit}\narrow=off\ntag=0.9.35\n
+tag        | Release | tag-twice-other-first    | tag=0.9.35\ntag={tag}\ncommit={commit}\narrow=off\n
+tag        | Release | tag-blank-later          | tag={tag}\ncommit={commit}\narrow=off\ntag=\n
+tag        | Release | tag-only-in-another-line | note=x;tag={tag}\ncommit={commit}\narrow=off\n
+tag        | Release | no-tag                   | commit={commit}\narrow=off\n
+
+commit     | Release | other-commit             | tag={tag}\ncommit={other}\narrow=off\n
+commit     | Release | commit-twice-other-later | tag={tag}\ncommit={commit}\narrow=off\ncommit={other}\n
+commit     | Release | commit-twice-other-first | tag={tag}\ncommit={other}\ncommit={commit}\narrow=off\n
+commit     | Release | commit-blank-later       | tag={tag}\ncommit={commit}\narrow=off\ncommit=\n
+commit     | Release | commit-padded            | tag={tag}\ncommit= {commit}\narrow=off\n
+commit     | Release | commit-trailing-space    | tag={tag}\ncommit={commit} \narrow=off\n
+commit     | Debug   | commit-twice-debug       | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug\ncommit={other}\n
+commit     | Release | no-commit                | tag={tag}\narrow=off\n
+
+arrow      | Release | arrow-on                 | tag={tag}\ncommit={commit}\narrow=on\n
+arrow      | Release | arrow-twice              | tag={tag}\ncommit={commit}\narrow=off\narrow=on\n
+arrow      | Release | arrow-blank-later        | tag={tag}\ncommit={commit}\narrow=off\narrow=\n
+arrow      | Release | no-arrow                 | tag={tag}\ncommit={commit}\n
+
+build-type | Debug   | release-as-debug         | tag={tag}\ncommit={commit}\narrow=off\n
+build-type | Release | debug-as-release         | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug\n
+build-type | Debug   | build-type-twice         | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug\nbuild-type=Release\n
+build-type | Debug   | build-type-blank-later   | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug\nbuild-type=\n
+build-type | Release | build-type-blank         | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=\n
+build-type | Debug   | build-type-padded        | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug \n

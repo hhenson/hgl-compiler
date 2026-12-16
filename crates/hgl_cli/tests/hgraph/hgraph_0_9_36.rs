@@ -230,14 +230,13 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
 
 /// The runtime library's project takes the SDK of the pinned tag and commit
 /// (`HGRAPH_TAG`, `HGRAPH_COMMIT`) built without Arrow, each on one line of
-/// its stamp, and refuses one of the tag at another commit, built with
-/// Arrow, of a tag spelled otherwise, or with a second, conflicting line,
-/// before it looks for hgraph's package. The package is the checked SDK's:
+/// its stamp, and refuses, before it looks for hgraph's package, the shared
+/// cases of `scripts/tests/sdk-stamps.txt` that break any of these or hold
+/// a NUL or CR byte. The package is the checked SDK's:
 /// a build directory configured for another SDK, reconfigured for this one,
 /// and a fresh one given another package directory, find it there, as one
-/// does an SDK and dependencies whose paths hold `=`. A second line of a
-/// field, blank or not, refuses, and a field only inside another line is
-/// missing (hgl-compiler#1775).
+/// does an SDK and dependencies whose paths hold `=`. Ninja is the
+/// dependency prefix's, or else the one CMake finds (hgl-compiler#1775).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
@@ -248,24 +247,28 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     let deps = std::path::PathBuf::from(
         std::env::var_os("HGL_HGRAPH_DEPS").expect("HGL_HGRAPH_DEPS names the SDK's dependencies"),
     );
-    let tool = |name: &str| {
-        let own = deps.join("bin").join(name);
-        if own.exists() {
-            own
-        } else {
-            std::path::PathBuf::from(name)
-        }
-    };
+    // The dependency prefix's own CMake and Ninja where it has them, else
+    // those on `PATH`: CMake is run by name, and finds Ninja itself, as an
+    // absolute path (a bare `CMAKE_MAKE_PROGRAM=ninja` is not run from
+    // `PATH`).
+    let cmake = Some(deps.join("bin/cmake"))
+        .filter(|own| own.exists())
+        .unwrap_or_else(|| "cmake".into());
+    let ninja = Some(deps.join("bin/ninja")).filter(|own| own.exists());
     let root = scratch("runtime-sdk-identity");
     let configure =
         |name: &str, sdk: &std::path::Path, deps: &std::path::Path, extra: &[String]| {
-            std::process::Command::new(tool("cmake"))
+            std::process::Command::new(&cmake)
                 .arg("-S")
                 .arg(crate::common::workspace().join("runtime/hgraph"))
                 .arg("-B")
                 .arg(root.join(format!("build-{name}")))
                 .args(["-G", "Ninja", "-DBUILD_TESTING=OFF"])
-                .arg(format!("-DCMAKE_MAKE_PROGRAM={}", tool("ninja").display()))
+                .args(
+                    ninja
+                        .iter()
+                        .map(|ninja| format!("-DCMAKE_MAKE_PROGRAM={}", ninja.display())),
+                )
                 .arg(format!("-DHGL_HGRAPH_SDK={}", sdk.display()))
                 .arg(format!("-DHGL_HGRAPH_DEPS={}", deps.display()))
                 .args(extra)
@@ -276,47 +279,51 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     let commit = crate::common::HGRAPH_COMMIT;
     let other = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
     let pinned = format!("tag={tag}\ncommit={commit}\narrow=off\n");
-    for (name, stamp) in [
-        (
-            "other-commit",
-            format!("tag={tag}\ncommit={other}\narrow=off\n"),
-        ),
-        ("arrow", format!("tag={tag}\ncommit={commit}\narrow=on\n")),
-        (
-            "tag-typo",
-            format!(
-                "tag={}\ncommit={commit}\narrow=off\n",
-                tag.replace('.', "-")
-            ),
-        ),
-        (
-            "conflicting-commits",
-            format!("tag={tag}\ncommit={other}\ncommit={commit}\narrow=off\n"),
-        ),
-        ("conflicting-arrow", format!("{pinned}arrow=on\n")),
-        // A later blank line of a field is a second line all the same.
-        ("blank-commit", format!("{pinned}commit=\n")),
-        ("blank-tag", format!("{pinned}tag=\n")),
-        // A field inside another line's value is no line of its own.
-        (
-            "tag-in-comment",
-            format!("comment=x;tag={tag}\ncommit={commit}\narrow=off\n"),
-        ),
-        // A NUL byte, where CMake's matching would stop, after the identity
-        // and before a second tag line.
-        (
-            "nul-then-tag",
-            format!("{pinned}comment=x\0y\ntag=0.9.35\n"),
-        ),
-        (
-            "nul-in-tag",
-            format!("tag={tag}\0\ncommit={commit}\narrow=off\n"),
-        ),
-    ] {
-        let stub = root.join(name);
+    // Of the shared cases (`scripts/tests/sdk-stamps.txt`), the project
+    // refuses those that break the tag, the commit, Arrow or the bytes
+    // before it looks for a package, and takes the others, whatever their
+    // build type, which it does not read: those are put in a copy of the
+    // SDK, which it configures from.
+    let cases =
+        std::fs::read_to_string(crate::common::workspace().join("scripts/tests/sdk-stamps.txt"))
+            .unwrap();
+    let stamped = root.join("stamped-sdk");
+    let status = std::process::Command::new("cp")
+        .arg("-a")
+        .arg(&sdk)
+        .arg(&stamped)
+        .status()
+        .expect("cp runs");
+    assert!(status.success());
+    let mut counted = 0;
+    for line in cases
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+    {
+        let parts: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
+        let [broken, _build, name, stamp] = parts[..] else {
+            panic!("a stamp case is BROKEN | BUILD | NAME | STAMP: {line}");
+        };
+        let stamp = stamp
+            .replace("{tag-dashed}", &tag.replace('.', "-"))
+            .replace("{tag}", tag)
+            .replace("{commit}", commit)
+            .replace("{other}", other)
+            .replace("\\n", "\n")
+            .replace("\\r", "\r")
+            .replace("\\0", "\0");
+        counted += 1;
+        let build = format!("case-{name}");
+        if matches!(broken, "-" | "build-type") {
+            std::fs::write(stamped.join("hgl-sdk.txt"), stamp).unwrap();
+            let output = configure(&build, &stamped, &deps, &[]);
+            assert!(output.status.success(), "{name}: {}", text(&output.stderr));
+            continue;
+        }
+        let stub = root.join(&build);
         std::fs::create_dir_all(&stub).unwrap();
         std::fs::write(stub.join("hgl-sdk.txt"), stamp).unwrap();
-        let output = configure(name, &stub, &deps, &[]);
+        let output = configure(&build, &stub, &deps, &[]);
         // CMake wraps a message's lines.
         let said = text(&output.stderr)
             .split_whitespace()
@@ -325,6 +332,7 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         assert!(!output.status.success(), "{name}: {said}");
         assert!(said.contains("in hgl-sdk.txt, not one"), "{name}: {said}");
     }
+    assert!(counted > 30, "{counted} cases");
 
     // Another SDK, stamped as this one but holding a package of its own
     // that links nothing, as a build directory may have been configured for.

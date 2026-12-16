@@ -358,9 +358,10 @@ Every SDK resolved for `build`, `test` or `run` (named by
 `HGL_HGRAPH_SDK`, `HGL_HGRAPH_DEBUG`, or `../libexec/hgraph-sdk` beside
 the resolved executable) is checked before anything is built: `tag=` and
 `commit=` in its `hgl-sdk.txt` must match the compiler's `HGRAPH_TAG` and
-`HGRAPH_COMMIT`. A missing `hgl-sdk.txt`, missing `tag` or `commit`, or a
-different one stops the command, naming the SDK path, both identities where
-present, and
+`HGRAPH_COMMIT`, each the one line of its field, compared untrimmed. A
+missing `hgl-sdk.txt`, one holding a NUL or CR byte, no one `tag` or
+`commit` line, or a different value stops the command, naming the SDK path,
+both identities where present, and
 `HGL_HGRAPH_ALLOW_TAG_MISMATCH`. Setting `HGL_HGRAPH_ALLOW_TAG_MISMATCH`
 to a non-empty value other than `0` lets the command run and prints a
 single warning line to standard error.
@@ -846,7 +847,12 @@ directory cached for another SDK, or given, is looked for again.
 `DIR/hgl-sdk.txt` says the tag, its commit,
 `arrow=off`, the compiler and the prefix, and `build-type=Debug` for a
 debug build; an SDK of the tag built
-otherwise is not taken for one. The SDK is 14 MB (54 MB with Arrow), and
+otherwise is not taken for one. Every reader of the stamp (`hgl`, the
+runtime CMake, the provisioner's reuse, packaging and the release audit)
+keeps one rule: the stamp is lines ended by LF, with no NUL or CR byte
+anywhere, so a CRLF stamp is refused whole; each field it reads is exactly
+one line, a blank one counted, whose value is compared as it is. They are
+all tested against the cases of `scripts/tests/sdk-stamps.txt`. The SDK is 14 MB (54 MB with Arrow), and
 its runtime and wiring libraries need fmt and spdlog alone; it builds in
 28 to 33 s with 12 jobs here (77 s with Arrow). On a macOS machine (Apple
 Silicon, Apple clang 21) it is 12 MB and builds in 34 s with 12 jobs, 56 s

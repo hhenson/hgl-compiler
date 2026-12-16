@@ -177,7 +177,7 @@ fn an_sdk_tag_mismatch_stops_until_overridden() {
     );
     assert_eq!(no_tag.status.code(), Some(2));
     assert!(
-        text(&no_tag.stdout).contains("has no `tag` in `hgl-sdk.txt`"),
+        text(&no_tag.stdout).contains("has no one `tag` line in `hgl-sdk.txt`"),
         "{}",
         text(&no_tag.stdout)
     );

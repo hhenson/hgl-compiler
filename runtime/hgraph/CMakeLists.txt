@@ -69,14 +69,17 @@ if(NOT HGL_HGRAPH_TAG STREQUAL "" OR NOT HGL_HGRAPH_COMMIT STREQUAL "")
     # Each field the identity takes is on one physical line of the stamp, the
     # line `FIELD=VALUE` with the value wanted, compared as text: a second
     # line of the field, blank or not, refuses, and the text is read whole,
-    # not as a CMake list, so a `;` in a line divides nothing. A stamp holding
-    # a NUL byte is no text, and CMake's string matching would stop at it, so
-    # it is refused first, from the file's bytes as hex digits.
+    # not as a CMake list, so a `;` in a line divides nothing. A stamp is lines
+    # ended by LF: one holding a NUL or CR byte is refused whole, as every
+    # reader of it refuses one (scripts/tests/sdk-stamps.txt). CMake's string
+    # matching would stop at a NUL, so the bytes are looked at first, as hex
+    # digits, of which each byte is a pair.
     file(READ "${sdk_stamp}" stamp_hex HEX)
-    string(REGEX MATCH "^(..)*00" stamp_nul "${stamp_hex}")
+    string(REGEX MATCH "^(..)*(00|0d)" stamp_nul "${stamp_hex}")
     if(NOT stamp_nul STREQUAL "")
-        message(FATAL_ERROR "the hgraph SDK in ${HGL_HGRAPH_SDK} has a NUL byte in hgl-sdk.txt, not one line "
-            "per field: it is not hgraph ${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}, built without Arrow")
+        message(FATAL_ERROR "the hgraph SDK in ${HGL_HGRAPH_SDK} has a NUL or CR byte in hgl-sdk.txt, not one "
+            "LF-ended line per field: it is not hgraph ${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}, built without "
+            "Arrow")
     endif()
     file(READ "${sdk_stamp}" stamp_text)
     set(stamp_text "\n${stamp_text}\n")

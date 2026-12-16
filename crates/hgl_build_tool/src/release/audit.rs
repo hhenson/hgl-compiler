@@ -29,8 +29,17 @@ const HGRAPH_COMMIT: &str = include_str!("../../../../HGRAPH_COMMIT").trim_ascii
 /// tag and commit, built without Arrow, as the build type `build` (a
 /// Release build's stamp has no `build-type` line), each field on one line
 /// of its own whose value is compared as text. `what` names the SDK in the
-/// error.
+/// error. A stamp is lines ended by LF: one holding a NUL or CR byte
+/// anywhere is refused whole, before any field is read, as every reader of
+/// it refuses one (`scripts/tests/sdk-stamps.txt`).
 fn pinned_stamp(text: &str, build: &str, what: &str) -> Result<()> {
+    if text.contains(['\0', '\r']) {
+        return Err(format!(
+            "{what}'s hgl-sdk.txt has a NUL or CR byte, not one LF-ended line per field: it must \
+             be hgraph {HGRAPH_TAG} at {HGRAPH_COMMIT}, built without Arrow"
+        )
+        .into());
+    }
     // The values of the stamp's `field=` lines, in order.
     let values = |field: &str| -> Vec<&str> {
         text.lines()
@@ -364,71 +373,45 @@ mod tests {
     /// The commit of hgraph's release before, which the tag never names.
     const OTHER_COMMIT: &str = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
 
-    #[test]
-    fn a_stamp_of_the_pinned_identity_is_taken_for_its_build() {
-        let release = format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\n");
-        pinned_stamp(&release, "Release", "the SDK").unwrap();
-        let debug = format!("{release}build-type=Debug\n");
-        pinned_stamp(&debug, "Debug", "the SDK").unwrap();
-        assert!(pinned_stamp(&debug, "Release", "the SDK").is_err());
-        assert!(pinned_stamp(&release, "Debug", "the SDK").is_err());
-        // A second build type, blank or not, leaves the build unknown.
-        assert!(pinned_stamp(&format!("{debug}build-type=\n"), "Debug", "the SDK").is_err());
-        assert!(pinned_stamp(&format!("{release}build-type=\n"), "Release", "the SDK").is_err());
-        // A NUL byte in the build type is part of its value.
-        assert!(
-            pinned_stamp(
-                &format!("{release}build-type=Debug\0\n"),
-                "Debug",
-                "the SDK"
-            )
-            .is_err()
-        );
+    /// The cases of `scripts/tests/sdk-stamps.txt`, which every reader of a
+    /// stamp shares: what each breaks, the build it is checked as, its name
+    /// and the stamp's text.
+    fn stamp_cases() -> Vec<(&'static str, &'static str, &'static str, String)> {
+        include_str!("../../../../scripts/tests/sdk-stamps.txt")
+            .lines()
+            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                let parts: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
+                let [broken, build, name, stamp] = parts[..] else {
+                    panic!("a stamp case is BROKEN | BUILD | NAME | STAMP: {line}");
+                };
+                let stamp = stamp
+                    .replace("{tag-dashed}", &HGRAPH_TAG.replace('.', "-"))
+                    .replace("{tag}", HGRAPH_TAG)
+                    .replace("{commit}", HGRAPH_COMMIT)
+                    .replace("{other}", OTHER_COMMIT)
+                    .replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\0", "\0");
+                (broken, build, name, stamp)
+            })
+            .collect()
     }
 
-    /// A Debug stamp of the right commit, as a release reused from a cache
-    /// could hold, with another tag or Arrow is refused, as is one of the
-    /// tag at another commit, one with a second line of a field, blank or
-    /// not, and one whose field is only inside another line.
+    /// The audit checks every field and the bytes: it takes only the cases
+    /// that break nothing, and says what it wanted of those it refuses.
     #[test]
-    fn a_stamp_of_another_tag_commit_or_arrow_is_refused() {
-        for stamp in [
-            format!("tag=0.9.35\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n"),
-            format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=on\nbuild-type=Debug\n"),
-            format!("tag={HGRAPH_TAG}\ncommit={OTHER_COMMIT}\narrow=off\nbuild-type=Debug\n"),
-            format!("tag={HGRAPH_TAG}\narrow=off\nbuild-type=Debug\n"),
-            format!(
-                "tag={HGRAPH_TAG}\ncommit={OTHER_COMMIT}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n"
-            ),
-            format!(
-                "tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\narrow=on\nbuild-type=Debug\n"
-            ),
-            format!(
-                "tag={}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n",
-                HGRAPH_TAG.replace('.', "-")
-            ),
-            // A later blank line of a field is a second line all the same.
-            format!(
-                "tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\ncommit=\n"
-            ),
-            format!(
-                "tag={HGRAPH_TAG}\ntag=\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n"
-            ),
-            format!(
-                "tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\narrow=\n"
-            ),
-            // A field inside another line's value is no line of its own.
-            format!(
-                "comment=x;tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n"
-            ),
-            // A NUL byte is part of a value, and ends no line.
-            format!("tag={HGRAPH_TAG}\0\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\n"),
-            format!(
-                "tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\nbuild-type=Debug\ncomment=x\0y\ntag=0.9.35\n"
-            ),
-        ] {
-            let error = pinned_stamp(&stamp, "Debug", "the debug SDK").unwrap_err();
-            assert!(error.to_string().contains(HGRAPH_COMMIT), "{error}");
+    fn the_audit_takes_only_the_stamps_that_break_nothing() {
+        let cases = stamp_cases();
+        assert!(cases.len() > 30, "{} cases", cases.len());
+        for (broken, build, name, stamp) in cases {
+            let taken = pinned_stamp(&stamp, build, "the SDK");
+            assert_eq!(taken.is_ok(), broken == "-", "{name}: {taken:?}");
+            if let Err(error) = taken
+                && broken != "build-type"
+            {
+                assert!(error.to_string().contains(HGRAPH_COMMIT), "{name}: {error}");
+            }
         }
     }
 }

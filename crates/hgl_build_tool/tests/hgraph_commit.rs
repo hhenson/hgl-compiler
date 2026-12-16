@@ -13,11 +13,22 @@ fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The bash the scripts run under: on macOS the system's, `/bin/bash`
+/// (Bash 3.2), which a release is packaged with and the scripts must keep
+/// working under; elsewhere the `bash` on `PATH`.
+fn shell() -> Command {
+    Command::new(if cfg!(target_os = "macos") {
+        "/bin/bash"
+    } else {
+        "bash"
+    })
+}
+
 /// `require_hgraph_commit EXPECTED COMMIT WHAT`, run by bash with the
 /// dependencies script sourced.
 fn require(expected: &str, commit: &str) -> Output {
     let script = workspace().join("scripts/hgraph-dependencies.sh");
-    Command::new("bash")
+    shell()
         .arg("-c")
         .arg(r#"set -euo pipefail; source "$1"; require_hgraph_commit "$2" "$3" "the stamp""#)
         .arg("bash")
@@ -77,7 +88,7 @@ fn tag() -> String {
 /// `FUNCTION ARGUMENTS...` of the dependencies script, run by bash.
 fn sourced(function: &str, arguments: &[&str]) -> Output {
     let script = workspace().join("scripts/hgraph-dependencies.sh");
-    Command::new("bash")
+    shell()
         .arg("-c")
         .arg(format!(
             r#"set -euo pipefail; source "$1"; shift; {function} "$@""#
@@ -96,103 +107,55 @@ fn stamp(directory: &Path, text: &str) -> String {
     path.to_str().unwrap().to_string()
 }
 
-#[test]
-fn a_stamp_of_the_pinned_identity_is_accepted_for_its_build() {
+/// The cases of `scripts/tests/sdk-stamps.txt`, which every reader of a
+/// stamp shares: what each breaks, the build it is checked as, its name
+/// and the stamp's text.
+fn stamp_cases() -> Vec<(String, String, String, String)> {
     let (tag, locked) = (tag(), locked());
-    let directory = tempfile::tempdir().unwrap();
-    let release = format!("tag={tag}\ncommit={locked}\narrow=off\ncompiler=GCC 15.2.0\n");
-    let path = stamp(directory.path(), &release);
-    assert!(
-        sourced("require_hgraph_stamp", &[&path, &tag, &locked])
-            .status
-            .success()
-    );
-    assert!(
-        !sourced("require_hgraph_stamp", &[&path, &tag, &locked, "Debug"])
-            .status
-            .success()
-    );
-    let path = stamp(directory.path(), &format!("{release}build-type=Debug\n"));
-    assert!(
-        sourced("require_hgraph_stamp", &[&path, &tag, &locked, "Debug"])
-            .status
-            .success()
-    );
-    assert!(
-        !sourced("require_hgraph_stamp", &[&path, &tag, &locked, "Release"])
-            .status
-            .success()
-    );
+    std::fs::read_to_string(workspace().join("scripts/tests/sdk-stamps.txt"))
+        .expect("the stamp cases are read")
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let parts: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
+            let [broken, build, name, stamp] = parts[..] else {
+                panic!("a stamp case is BROKEN | BUILD | NAME | STAMP: {line}");
+            };
+            let stamp = stamp
+                .replace("{tag-dashed}", &tag.replace('.', "-"))
+                .replace("{tag}", &tag)
+                .replace("{commit}", &locked)
+                .replace("{other}", OTHER)
+                .replace("\\n", "\n")
+                .replace("\\r", "\r")
+                .replace("\\0", "\0");
+            (broken.into(), build.into(), name.into(), stamp)
+        })
+        .collect()
 }
 
-/// A Debug stamp with the locked commit and another tag or Arrow, as a
-/// cached package could hold, is refused, as is one of another commit, one
-/// whose tag differs only where a pattern would match any character, and
-/// one with a second, conflicting line of a field.
+/// The packaging guard, `require_hgraph_stamp`, checks every field and the
+/// bytes: of the shared cases, it takes only those that break nothing, and
+/// says why it refuses the others.
 #[test]
-fn a_stamp_of_another_tag_arrow_or_commit_is_refused() {
+fn the_packaging_guard_takes_only_the_stamps_that_break_nothing() {
     let (tag, locked) = (tag(), locked());
     let directory = tempfile::tempdir().unwrap();
-    for text in [
-        format!("tag=0.9.35\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
-        format!("tag={tag}\ncommit={locked}\narrow=on\nbuild-type=Debug\n"),
-        format!("tag={tag}\ncommit={OTHER}\narrow=off\nbuild-type=Debug\n"),
-        format!(
-            "tag={}\ncommit={locked}\narrow=off\nbuild-type=Debug\n",
-            tag.replace('.', "-")
-        ),
-        format!("tag={tag}\ncommit={OTHER}\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
-        format!("tag={tag}\ncommit={locked}\ncommit={OTHER}\narrow=off\nbuild-type=Debug\n"),
-        format!("tag={tag}\ncommit={locked}\narrow=off\narrow=on\nbuild-type=Debug\n"),
-        format!("tag={tag}\ntag=0.9.35\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
-        // A later line of a field with no value is a second line all the same.
-        format!("tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug\ncommit=\n"),
-        format!("tag={tag}\ntag=\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
-        format!("tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug\narrow=\n"),
-        // A field inside another line's value is no line of its own.
-        format!("comment=x;tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
-    ] {
+    let cases = stamp_cases();
+    assert!(cases.len() > 30, "{} cases", cases.len());
+    for (broken, build, name, text) in cases {
         let path = stamp(directory.path(), &text);
-        let output = sourced("require_hgraph_stamp", &[&path, &tag, &locked, "Debug"]);
-        assert!(!output.status.success(), "{text}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("has not the one line"),
-            "{output:?}"
-        );
-    }
-    // A second build type, blank or not, leaves the build unknown.
-    let identity = format!("tag={tag}\ncommit={locked}\narrow=off\n");
-    for (text, build) in [
-        (
-            format!("{identity}build-type=Debug\nbuild-type=Release\n"),
-            "Debug",
-        ),
-        (
-            format!("{identity}build-type=Debug\nbuild-type=\n"),
-            "Debug",
-        ),
-        (format!("{identity}build-type=\n"), "Release"),
-    ] {
-        let path = stamp(directory.path(), &text);
-        let output = sourced("require_hgraph_stamp", &[&path, &tag, &locked, build]);
-        assert!(!output.status.success(), "{text}");
-    }
-    // A NUL byte, which a command substitution would drop, in a value or in
-    // another line before a second tag line, leaves no stamp to read.
-    for text in [
-        format!("tag={tag}\0\ncommit={locked}\narrow=off\nbuild-type=Debug\n"),
-        format!("tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug\0\n"),
-        format!(
-            "tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug\ncomment=x\0y\ntag=0.9.35\n"
-        ),
-    ] {
-        let path = stamp(directory.path(), &text);
-        let output = sourced("require_hgraph_stamp", &[&path, &tag, &locked, "Debug"]);
-        assert!(!output.status.success(), "{text:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("NUL byte"),
-            "{output:?}"
-        );
+        let output = sourced("require_hgraph_stamp", &[&path, &tag, &locked, &build]);
+        assert_eq!(output.status.success(), broken == "-", "{name}: {output:?}");
+        if broken != "-" {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let why = match broken.as_str() {
+                "bytes" => "has a NUL or CR byte",
+                "build-type" => "is not stamped as one",
+                _ => "has not the one line",
+            };
+            assert!(said.contains(why), "{name}: {said}");
+        }
     }
 }
 
@@ -305,7 +268,7 @@ fn provision(scripts: &Path, tag: &str, root: &Path, dir: &Path, set: &[(&str, &
             "case \"$*\" in *-dM*) echo '#define __GNUC__ 15';; *) echo 15.2.0;; esac",
         );
     }
-    let mut command = Command::new("bash");
+    let mut command = shell();
     command
         .arg(scripts.join("provision-hgraph-sdk.sh"))
         .arg(tag)
@@ -351,37 +314,26 @@ fn a_cached_sdk_of_the_tag_at_another_commit_is_refused() {
     assert!(!output.status.success(), "{said}");
     assert!(said.contains(OTHER) && said.contains(&locked), "{said}");
 
-    // A second, conflicting commit line, either way round, a tag that
-    // differs only where a pattern would match any character, Arrow, a
-    // second blank line of a field and a field only inside another line
-    // make no SDK of the locked tag and commit to keep.
-    let tail = format!(
-        "arrow=off\ncompiler=GCC 15.2.0\ndependencies={}\n",
-        deps.display()
-    );
-    for text in [
-        format!("tag={tag}\ncommit={OTHER}\ncommit={locked}\n{tail}"),
-        format!("tag={tag}\ncommit={locked}\ncommit={OTHER}\n{tail}"),
-        format!("tag={}\ncommit={locked}\n{tail}", tag.replace('.', "-")),
-        format!("tag={tag}\ncommit={locked}\narrow=on\n{tail}"),
-        // A later blank line of a field is a second line all the same.
-        format!("tag={tag}\ncommit={locked}\n{tail}commit=\n"),
-        format!("tag={tag}\ncommit={locked}\n{tail}tag=\n"),
-        format!("tag={tag}\ncommit={locked}\n{tail}arrow=\n"),
-        // A field inside another line's value is no line of its own.
-        format!("comment=x;tag={tag}\ncommit={locked}\n{tail}"),
-        // A NUL byte, which a command substitution would drop, anywhere.
-        format!("tag={tag}\0\ncommit={locked}\n{tail}"),
-        format!("tag={tag}\ncommit={locked}\n{tail}build-type=Debug\0\n"),
-        format!("tag={tag}\ncommit={locked}\n{tail}comment=x\0y\ntag=0.9.35\n"),
-    ] {
-        std::fs::write(sdk.join("hgl-sdk.txt"), &text).unwrap();
-        let output = provision(&scripts, &tag, root.path(), &sdk, &[]);
-        assert!(!output.status.success(), "{text}: {output:?}");
-        assert!(
-            !String::from_utf8_lossy(&output.stdout).contains("already holds"),
-            "{text}"
+    // Of the shared cases, provisioning reuse keeps an SDK only of those
+    // that break nothing, each checked as the build it names; the stamp's
+    // line naming the dependency prefix, which reuse also wants, is put
+    // first, leaving each case's end as it is.
+    for (broken, build, name, text) in stamp_cases() {
+        std::fs::write(
+            sdk.join("hgl-sdk.txt"),
+            format!("dependencies={}\n{text}", deps.display()),
+        )
+        .unwrap();
+        let output = provision(
+            &scripts,
+            &tag,
+            root.path(),
+            &sdk,
+            &[("HGL_HGRAPH_BUILD_TYPE", &build)],
         );
+        let kept = String::from_utf8_lossy(&output.stdout).contains("already holds");
+        assert_eq!(kept, broken == "-", "{name}: {output:?}");
+        assert_eq!(output.status.success(), kept, "{name}: {output:?}");
     }
 
     written(&locked);

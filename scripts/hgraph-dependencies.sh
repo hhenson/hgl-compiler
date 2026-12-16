@@ -38,12 +38,14 @@ copy_staged_tree() {
     chmod -R -- u+w "$destination"
 }
 
-# Succeeds where the file STAMP ($1) holds no NUL byte. A command
-# substitution drops NUL bytes (with or without a warning, by Bash version),
-# so a stamp's bytes are checked before any value is read from it.
+# Succeeds where the file STAMP ($1) holds no NUL and no CR byte: a stamp
+# is lines ended by LF, so a CRLF stamp is refused whole, as every reader
+# of it refuses one (scripts/tests/sdk-stamps.txt). A command substitution
+# drops NUL bytes (silently in Bash 3.2), so a stamp's bytes are checked,
+# as they are in the file, before any value is read from it.
 stamp_is_text() {
     local size text_size
-    size=$(wc -c <"$1") && text_size=$(tr -d '\000' <"$1" | wc -c) || return 1
+    size=$(wc -c <"$1") && text_size=$(tr -d '\000\015' <"$1" | wc -c) || return 1
     ((size == text_size))
 }
 
@@ -51,8 +53,8 @@ stamp_is_text() {
 # `FIELD=VALUE`, and fails where it has none or more than one, a blank one
 # counted, or an empty one: a field of a stamp has one value, compared as
 # text. The lines are counted before any is read, as a command substitution
-# drops the blank values a trailing line would give. A stamp with a NUL
-# byte anywhere has no field.
+# drops the blank values a trailing line would give. A stamp with a NUL or
+# CR byte anywhere has no field.
 stamp_field() {
     local count value
     stamp_is_text "$1" || return 1
@@ -75,7 +77,7 @@ require_hgraph_stamp() {
         return 1
     fi
     if ! stamp_is_text "$stamp"; then
-        echo "$stamp has a NUL byte: it is no stamp of hgraph $tag at $commit" >&2
+        echo "$stamp has a NUL or CR byte: it is no stamp of hgraph $tag at $commit" >&2
         return 1
     fi
     for field in tag commit arrow; do
