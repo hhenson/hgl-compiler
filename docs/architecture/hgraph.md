@@ -804,8 +804,12 @@ and gives `libhglrt.so` (`libhglrt.dylib` on macOS), the target `hglrt::hglrt`, 
 it (`-Dhglrt_DIR=` the build directory, or its install prefix). The package
 takes hgraph's package, fmt, spdlog and simdjson from the SDK and dependency
 prefix the library was configured with: it replaces a consumer's cached or
-given `NAME_DIR`, and is not found where a recorded package has gone or the
-consumer already imports one of their libraries from elsewhere. The unit
+given `NAME_DIR`, and finds the three dependencies at their recorded
+versions before hgraph's package could search for or fetch them. It is not
+found where a recorded package, its config file or its version file has
+gone, where `lib` has become a link to another prefix's, or where one of
+their targets takes a library from elsewhere for any configuration CMake
+could take or map one to. The unit
 tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
 Catch2, which its SDK does not install, and doctest is the smallest
 established framework, one header. An installed doctest is used, or its

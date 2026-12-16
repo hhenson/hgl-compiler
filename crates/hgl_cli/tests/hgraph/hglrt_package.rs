@@ -14,7 +14,10 @@ use super::{scratch, sdk_named, text};
 /// dependencies', configured again without what it was given, and in a
 /// build directory first configured for a library built against another
 /// SDK. A consumer that has already found another SDK's hgraph is refused,
-/// as is a package whose recorded SDK has gone.
+/// as is one whose hgraph target takes another SDK's library for Release,
+/// directly or through a mapping. So is a package whose recorded SDK or
+/// dependencies have lost a package or its files, or now lead through a
+/// link to others: an optional lookup of it, offline, leaves no target.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn the_exported_package_takes_only_its_recorded_sdk() {
@@ -49,14 +52,15 @@ fn the_exported_package_takes_only_its_recorded_sdk() {
     };
     let current = private_sdk("current-sdk");
     let old = private_sdk("old-sdk");
-    let other_deps = root.join("other-deps");
-    std::fs::create_dir(&other_deps).unwrap();
-    for part in ["include", "lib"] {
-        copy(
-            &std::fs::canonicalize(deps.join(part)).unwrap(),
-            &other_deps,
-        );
-    }
+    let private_deps = |name: &str| {
+        let to = root.join(name);
+        std::fs::create_dir(&to).unwrap();
+        for part in ["include", "lib"] {
+            copy(&std::fs::canonicalize(deps.join(part)).unwrap(), &to);
+        }
+        to
+    };
+    let other_deps = private_deps("other-deps");
 
     // CMake's own variables in the environment are not the test's.
     let run = |command: &mut Command| -> Output {
@@ -97,7 +101,7 @@ fn the_exported_package_takes_only_its_recorded_sdk() {
         );
     };
     // The runtime library's build for `sdk`, in `build-NAME`.
-    let runtime = |name: &str, sdk: &Path| {
+    let runtime = |name: &str, sdk: &Path, deps: &Path| {
         let output = configure(
             &crate::common::workspace().join("runtime/hgraph"),
             &format!("build-{name}"),
@@ -114,12 +118,12 @@ fn the_exported_package_takes_only_its_recorded_sdk() {
     // The library's two packages for `sdk`: its build tree's, and the one
     // it installs.
     let packages = |name: &str, sdk: &Path| {
-        let build = runtime(name, sdk);
-        let output = run(Command::new(&cmake).arg("--build").arg(&build).args([
-            "--target",
-            "hglrt",
-            "--parallel",
-        ]));
+        let build = runtime(name, sdk, &deps);
+        // How many jobs is the caller's to say: `CMAKE_BUILD_PARALLEL_LEVEL`.
+        let output = run(Command::new(&cmake)
+            .arg("--build")
+            .arg(&build)
+            .args(["--target", "hglrt"]));
         succeeded(name, output);
         let prefix = root.join(format!("installed-{name}"));
         let output = run(Command::new(&cmake)
@@ -135,7 +139,9 @@ fn the_exported_package_takes_only_its_recorded_sdk() {
     };
 
     // The consumer writes the library file each imported target resolves
-    // to. With `FIND_HGRAPH_FIRST` it finds hgraph itself, before hglrt.
+    // to. With `FIND_HGRAPH_FIRST` it finds hgraph itself, before hglrt, and
+    // then includes `AFTER_HGRAPH`. With `OPTIONAL_HGLRT` it does without
+    // hglrt where it is not found, and writes what it was left with.
     let source = root.join("consumer");
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("use.cpp"), "int main() { return 0; }\n").unwrap();
@@ -145,6 +151,25 @@ fn the_exported_package_takes_only_its_recorded_sdk() {
 project(consumer LANGUAGES CXX)
 if(FIND_HGRAPH_FIRST)
     find_package(hgraph CONFIG REQUIRED)
+    if(DEFINED AFTER_HGRAPH)
+        include("${AFTER_HGRAPH}")
+    endif()
+endif()
+if(OPTIONAL_HGLRT)
+    find_package(hglrt CONFIG QUIET)
+    set(said "")
+    foreach(target hglrt::hglrt hgraph::runtime hgraph::wiring fmt::fmt spdlog::spdlog simdjson::simdjson)
+        if(TARGET ${target})
+            string(APPEND said "defined ${target}
+")
+        endif()
+    endforeach()
+    if(hglrt_FOUND)
+        string(APPEND said "found
+")
+    endif()
+    file(WRITE "${CMAKE_BINARY_DIR}/said.txt" "${said}${hglrt_NOT_FOUND_MESSAGE}")
+    return()
 endif()
 find_package(hglrt CONFIG REQUIRED)
 add_executable(use use.cpp)
@@ -236,30 +261,184 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         bound(&reused, package, &current, &[]);
         bound(&reused, old_package, &old, &[]);
 
-        let first = "-DFIND_HGRAPH_FIRST=ON".to_string();
+        // hgraph's package finds its dependencies itself when the consumer
+        // finds it, so the consumer says where they are.
+        let first = |sdk: &Path| {
+            vec![
+                "-DFIND_HGRAPH_FIRST=ON".to_string(),
+                format!("-DCMAKE_PREFIX_PATH={}", deps.display()),
+                "-DFETCHCONTENT_FULLY_DISCONNECTED=ON".to_string(),
+                hgraph_dir(sdk),
+            ]
+        };
         bound(
             &format!("{kind}-found-first"),
             package,
             &current,
-            &[first.clone(), hgraph_dir(&current)],
+            &first(&current),
         );
         refused(
             &format!("{kind}-found-other-first"),
             package,
-            &[first, hgraph_dir(&old)],
-            "hgraph::runtime is already imported as",
+            &first(&old),
+            "hgraph::runtime is imported as",
         );
+
+        // The target lists NOCONFIG alone, its library the recorded SDK's,
+        // and a Release build takes its library from a property of a
+        // configuration it does not list: Release's own, or one Release is
+        // mapped to. Both are taken where that is the recorded SDK's too.
+        let runtime_in = |sdk: &Path| {
+            let library = format!("libhgraph_runtime{}", std::env::consts::DLL_SUFFIX);
+            sdk.join("lib").join(library).display().to_string()
+        };
+        for shape in ["direct", "mapped"] {
+            for (whose, sdk) in [("recorded", &current), ("other", &old)] {
+                let taken = runtime_in(sdk);
+                let release = match shape {
+                    "direct" => format!("IMPORTED_LOCATION_RELEASE \"{taken}\""),
+                    _ => format!(
+                        "MAP_IMPORTED_CONFIG_RELEASE OTHER IMPORTED_LOCATION_OTHER \"{taken}\""
+                    ),
+                };
+                let build = format!("{kind}-{shape}-release-{whose}");
+                let after = root.join(format!("{build}.cmake"));
+                let script = format!(
+                    "set_property(TARGET hgraph::runtime PROPERTY IMPORTED_LOCATION_RELEASE)\n\
+                     set_target_properties(hgraph::runtime PROPERTIES\n\
+                     IMPORTED_CONFIGURATIONS NOCONFIG\n\
+                     IMPORTED_LOCATION_NOCONFIG \"{}\"\n\
+                     {release})\n",
+                    runtime_in(&current)
+                );
+                std::fs::write(&after, script).unwrap();
+                let mut extra = first(&current);
+                extra.push("-DCMAKE_BUILD_TYPE=Release".to_string());
+                extra.push(format!("-DAFTER_HGRAPH={}", after.display()));
+                if whose == "recorded" {
+                    bound(&build, package, &current, &extra);
+                } else {
+                    refused(&build, package, &extra, "hgraph::runtime is imported as");
+                }
+            }
+        }
     }
 
     // With the recorded SDK's package gone, another is not taken in its
     // place, though one is where CMake would look.
     let gone = private_sdk("gone-sdk");
-    let package = runtime("gone", &gone);
+    let package = runtime("gone", &gone, &deps);
     std::fs::remove_dir_all(gone.join("lib/cmake/hgraph")).unwrap();
     refused(
         "recorded-gone",
         &package,
         &[format!("-DCMAKE_PREFIX_PATH={}", old.display())],
-        "which is not there",
+        "is not there",
+    );
+
+    // An SDK and dependencies to take things from, and a library configured
+    // against them. Each optional lookup is offline, in a new build
+    // directory, once with nowhere else to find a package and once with
+    // another SDK and other dependencies where CMake would look.
+    let guarded = private_sdk("guarded-sdk");
+    let own_deps = private_deps("own-deps");
+    let package = runtime("guarded", &guarded, &own_deps);
+    let lookups = std::cell::Cell::new(0);
+    let optional = |fallback: bool| {
+        lookups.set(lookups.get() + 1);
+        let build = format!("optional-{}", lookups.get());
+        let mut extra = vec![
+            "-DOPTIONAL_HGLRT=ON".to_string(),
+            "-DFETCHCONTENT_FULLY_DISCONNECTED=ON".to_string(),
+        ];
+        if fallback {
+            extra.push(format!(
+                "-DCMAKE_PREFIX_PATH={};{}",
+                other_deps.display(),
+                old.display()
+            ));
+        }
+        succeeded(&build, consumer(&build, &package, &extra));
+        std::fs::read_to_string(root.join(build).join("said.txt")).unwrap()
+    };
+    // Untouched, it is found, so what refuses it below is what was done.
+    let said = optional(false);
+    assert!(
+        said.contains("found\n") && said.contains("defined hglrt::hglrt\n"),
+        "{said}"
+    );
+    let left_nothing = |what: &str, because: &str| {
+        for fallback in [false, true] {
+            let said = optional(fallback);
+            let line = format!("{what}, fallback {fallback}: {said}");
+            assert!(!said.contains("found\n"), "{line}");
+            assert!(!said.contains("defined "), "{line}");
+            assert!(said.contains(because), "{line}");
+        }
+    };
+
+    for (name, prefix) in [
+        ("hgraph", &guarded),
+        ("fmt", &own_deps),
+        ("spdlog", &own_deps),
+        ("simdjson", &own_deps),
+    ] {
+        let directory = prefix.join("lib/cmake").join(name);
+        for files in [
+            ["Config.cmake", "-config.cmake"],
+            ["ConfigVersion.cmake", "-config-version.cmake"],
+        ] {
+            let file = files
+                .iter()
+                .map(|file| directory.join(format!("{name}{file}")))
+                .find(|file| file.exists())
+                .unwrap();
+            let away = root.join("away");
+            std::fs::rename(&file, &away).unwrap();
+            left_nothing(
+                &file.display().to_string(),
+                "lacks its config file or its version file",
+            );
+            std::fs::rename(&away, &file).unwrap();
+        }
+    }
+
+    // A version file that is there and refuses is no reason to look on.
+    let version = own_deps.join("lib/cmake/fmt/fmt-config-version.cmake");
+    let recorded = std::fs::read(&version).unwrap();
+    std::fs::write(
+        &version,
+        "set(PACKAGE_VERSION 0.0.1)\nset(PACKAGE_VERSION_COMPATIBLE FALSE)\n",
+    )
+    .unwrap();
+    left_nothing(
+        "fmt at another version",
+        "does not give fmt::fmt at version",
+    );
+    std::fs::write(&version, recorded).unwrap();
+
+    // A `lib` replaced by a link to another prefix's.
+    for (name, prefix, other) in [("hgraph", &guarded, &old), ("fmt", &own_deps, &other_deps)] {
+        let away = root.join("lib-away");
+        std::fs::rename(prefix.join("lib"), &away).unwrap();
+        std::os::unix::fs::symlink(other.join("lib"), prefix.join("lib")).unwrap();
+        left_nothing(
+            &format!("{}/lib", prefix.display()),
+            &format!("/lib/cmake/{name} now resolves to"),
+        );
+        std::fs::remove_file(prefix.join("lib")).unwrap();
+        std::fs::rename(&away, prefix.join("lib")).unwrap();
+    }
+
+    // One library replaced by a link to another SDK's, its package in place,
+    // is known once the package names it, and refused then.
+    let library = format!("lib/libhgraph_runtime{}", std::env::consts::DLL_SUFFIX);
+    std::fs::remove_file(guarded.join(&library)).unwrap();
+    std::os::unix::fs::symlink(old.join(&library), guarded.join(&library)).unwrap();
+    refused(
+        "library-relinked",
+        &package,
+        &[],
+        "hgraph::runtime is imported as",
     );
 }

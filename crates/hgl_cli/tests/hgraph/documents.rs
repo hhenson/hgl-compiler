@@ -62,6 +62,15 @@ sdk_tests! {
     the_2026_12_4_release_note_runs_as_shown: "docs/releases/2026.12.4.md";
 }
 
+/// The tests `gate.txt` names that are compiled on Unix alone. The gate
+/// runs on Unix; elsewhere the listing does not have these.
+const UNIX_GATE_TESTS: &[&str] = &[
+    "an_interrupt_of_hgl_alone_stops_a_run_in_real_time",
+    "build_reuse::writes_ninjas_compilation_database_without_rebuilding",
+    "hgraph_0_9_36::the_runtime_takes_only_the_sdk_of_the_locked_commit",
+    "hglrt_package::the_exported_package_takes_only_its_recorded_sdk",
+];
+
 /// Every checked document has a test here that this program lists as
 /// ignored, which is what the SDK job runs. The program is asked itself:
 /// a test program lists its tests for `--list`.
@@ -78,7 +87,16 @@ fn every_checked_document_has_an_ignored_test() {
     // SDK gate's list here so a rename cannot silently narrow coverage.
     let gate = include_str!("gate.txt");
     assert!(!gate.is_empty());
+    for test in UNIX_GATE_TESTS {
+        assert!(
+            gate.lines().any(|line| line == *test),
+            "{test} is not gated"
+        );
+    }
     for test in gate.lines() {
+        if !cfg!(unix) && UNIX_GATE_TESTS.contains(&test) {
+            continue;
+        }
         assert!(
             ignored
                 .lines()
