@@ -1373,8 +1373,11 @@ fn activity_and_enums_are_written() {
     );
 }
 
-/// TIME-5: an activity query remains metadata in stop. Activity
-/// mutations are source rejections, covered by endpoint_hooks.
+/// TIME-5: "Every input is passive in `stop`": an activity query there is
+/// the library's `false`, not a read of hgraph's binding, which is
+/// passivated only after the stop callback returns. The query in a `when`
+/// reads the binding. Activity mutations are source rejections, covered by
+/// endpoint_hooks; the result is checked on the SDK by `stop_activity`.
 #[test]
 fn an_activity_query_in_stop_is_written() {
     let emitted = emit_with(
@@ -1383,7 +1386,7 @@ fn an_activity_query_in_stop_is_written() {
             concat!(
                 "module m\n",
                 "fn asking(value: i64) -> i64 {\n",
-                "    when { return value }\n",
+                "    when { if is_active(value) { return value } }\n",
                 "    stop { let active = is_active(value) }\n",
                 "}\n",
                 "test a_read {\n",
@@ -1394,6 +1397,24 @@ fn an_activity_query_in_stop_is_written() {
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.blocked("a_read"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert_eq!(
+        unit.matches("::hglrt::fn_is_active_in_stop(value_hgl)")
+            .count(),
+        1,
+        "{unit}"
+    );
+    assert_eq!(
+        unit.matches("::hglrt::fn_is_active(value_hgl)").count(),
+        1,
+        "{unit}"
+    );
 }
 
 /// The windows' family (TYPE-11; core's END-9): a window of a tick count

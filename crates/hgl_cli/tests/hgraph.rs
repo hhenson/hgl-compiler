@@ -61,6 +61,8 @@ mod rebind_place;
 mod recursive_nullable;
 #[path = "hgraph/result_only.rs"]
 mod result_only;
+#[path = "hgraph/stop_activity.rs"]
+mod stop_activity;
 #[path = "hgraph/string_append.rs"]
 mod string_append;
 #[path = "hgraph/type_values.rs"]

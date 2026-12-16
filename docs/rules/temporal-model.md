@@ -106,6 +106,8 @@ transpiler: done
 
 - Builds the node's state, cache and capability members, then emits distinct start,
   evaluation and stop hooks. Initializers and start do not read temporal inputs.
+- Every input is passive in `stop`: `is_active` there is `false`, for an input
+  active by its handler and one activated in evaluation, on the SDK (#1794).
 
 ## TIME-6
 
