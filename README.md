@@ -53,25 +53,30 @@ one off `PATH`.
 ```text
 VERSION=2026.12.4 PLATFORM=linux-x86_64   # or macos-arm64
 BASE=https://github.com/hhenson/hgl-compiler/releases/download/$VERSION
-curl -fLO "$BASE/hgl-$VERSION-$PLATFORM.tar.gz"
-curl -fLO "$BASE/hgl-$VERSION-$PLATFORM.tar.gz.sha256"
-if sha256sum -c "hgl-$VERSION-$PLATFORM.tar.gz.sha256"; then   # macOS: shasum -a 256 -c
-  tar -xzf "hgl-$VERSION-$PLATFORM.tar.gz" &&
+A="hgl-$VERSION-$PLATFORM.tar.gz"
+curl -fLO "$BASE/$A"
+curl -fLO "$BASE/$A.sha256"
+if [ -s "$A.sha256" ] && [ "$(sha256sum "$A")" = "$(cat "$A.sha256")" ]; then   # macOS: shasum -a 256
+  echo "$A: OK" &&
+    tar -xzf "$A" &&
     export PATH="$PWD/hgl-$VERSION-$PLATFORM/bin:$PATH" &&
     hgl --version
 else
-  echo "checksum mismatch: not unpacked" >&2
+  echo "$A: checksum missing or wrong: not unpacked" >&2
   false
 fi
 ```
 
-Unpack nothing whose checksum fails.
+The check compares the whole `.sha256` line, digest and archive name,
+with the one computed for the archive named, so a checksum file for
+another archive does not pass. Unpack nothing whose check fails.
 
 On Apple silicon, `brew install hhenson/hgraph/hgl` installs the macOS
 bundle and `brew upgrade hhenson/hgraph/hgl` upgrades it. The optional
-debug archive, `hgl-debug-VERSION-PLATFORM.tar.gz`, unpacked in the same
-directory, or the `hhenson/hgraph/hgl-debug` package, adds hgraph's
-libraries built for debugging and the release's symbol files.
+debug archive, `hgl-debug-VERSION-PLATFORM.tar.gz`, checked the same way
+against its own `.sha256` and unpacked in the same directory, or the
+`hhenson/hgraph/hgl-debug` package, adds hgraph's libraries built for
+debugging and the release's symbol files.
 
 Building and running a program on hgraph also needs CMake, Ninja, and GCC
 15 on Linux or Apple clang 21 on macOS. With a bundle's `hgl` on `PATH`,
