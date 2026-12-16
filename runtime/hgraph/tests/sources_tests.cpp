@@ -73,9 +73,9 @@ struct Reciprocal {
     }
 };
 
-/// `x + by[0] + by[1]`, configured with a tuple, which hgraph has no scalar
-/// of its own for: the node's `const` parameter is held whole as
-/// `hglrt::configured` (values.h, FN-1).
+/// `x + by[0] + by[1]`, configured with a tuple held whole as
+/// `hglrt::configured` (values.h, FN-1), as a configuration with an opaque
+/// part is.
 struct Shifted {
     static constexpr auto name = "test::shifted";
 
@@ -86,6 +86,58 @@ struct Shifted {
         out.set(hglrt::add__i64_i64(hglrt::add__i64_i64(x.value(), std::get<0>(held)), std::get<1>(held)));
     }
 };
+
+/// Whether each `f64` of a configuration has its sign bit set: what a node
+/// configured with a native pair, a native array, or a nullable or a nesting
+/// of them reads (NUM-2, hgraph#2000).
+template <class T>
+void signs_of(const T& value, hglrt::str& text) {
+    if constexpr (std::is_same_v<T, hglrt::f64>) {
+        text += std::signbit(value) ? '-' : '+';
+    } else if constexpr (hglrt::detail::is_optional<T>::value) {
+        if (value.has_value()) {
+            signs_of(*value, text);
+        } else {
+            text += '_';
+        }
+    } else if constexpr (hglrt::detail::is_fixed_list<T>::value) {
+        for (const auto& part : value) {
+            signs_of(part, text);
+        }
+    } else if constexpr (hglrt::detail::is_tuple<T>::value) {
+        std::apply([&](const auto&... part) { (signs_of(part, text), ...); }, value);
+    }
+}
+
+template <class T>
+struct Signs {
+    static constexpr auto name = "test::signs";
+
+    static void eval(hgraph::In<"x", hgraph::TS<i64>>, hgraph::Scalar<"of", T> of,
+                     hgraph::Out<hgraph::TS<hglrt::str>> out) {
+        hglrt::str text;
+        signs_of(of.value(), text);
+        out.set(std::move(text));
+    }
+};
+
+/// What a node configured with `value` reads, wired after nodes configured
+/// with each of `before`, any of which hgraph would share it with were the
+/// two configurations one.
+template <class T>
+hglrt::str signs_after(std::vector<T> before, const T& value) {
+    const auto ran = hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        auto x = hglrt::constant<i64>(wiring, i64{0});
+        for (const T& earlier : before) {
+            static_cast<void>(hgraph::wire<Signs<T>>(wiring, x, earlier));
+        }
+        hgraph::wire<hglrt_test::RecordOf<hglrt::str>>(wiring, hgraph::wire<Signs<T>>(wiring, x, value),
+                                                       hglrt::str{"signs"});
+    });
+    const auto entries = ran.template get<hglrt::testing::Recorded<hglrt::str>>("signs");
+    REQUIRE(entries.size() == 1);
+    return std::get<1>(entries[0]);
+}
 
 /// Configured directly with `hglrt::error` (`hgraph::CanonicalError`, FN-1,
 /// ERR-4, hgraph#1880).
@@ -121,6 +173,72 @@ T recorded_once(const hglrt::testing::Run& ran, std::string_view key) {
 }
 
 } // namespace
+
+TEST_CASE("hgraph tells the four zero-sign combinations of a native pair and array apart (NUM-2, FN-1)") {
+    using pair = std::tuple<hglrt::f64, hglrt::f64>;
+    using fixed = std::array<hglrt::f64, 2>;
+    const std::array<fixed, 4> zeros{fixed{0.0, 0.0}, fixed{0.0, -0.0}, fixed{-0.0, 0.0}, fixed{-0.0, -0.0}};
+    const std::array<const char*, 4> signs{"++", "+-", "-+", "--"};
+    for (std::size_t mine = 0; mine < zeros.size(); ++mine) {
+        std::vector<fixed> arrays;
+        std::vector<pair> pairs;
+        std::vector<std::optional<pair>> nullables{std::nullopt};
+        std::vector<std::tuple<i64, std::array<pair, 1>>> nested;
+        for (std::size_t other = 0; other < zeros.size(); ++other) {
+            if (other != mine) {
+                const pair value{zeros[other][0], zeros[other][1]};
+                arrays.push_back(zeros[other]);
+                pairs.push_back(value);
+                nullables.emplace_back(value);
+                nested.push_back({1, {value}});
+            }
+        }
+        const pair value{zeros[mine][0], zeros[mine][1]};
+        CAPTURE(mine);
+        CHECK(signs_after<fixed>(arrays, zeros[mine]) == signs[mine]);
+        CHECK(signs_after<pair>(pairs, value) == signs[mine]);
+        CHECK(signs_after<std::optional<pair>>(nullables, value) == signs[mine]);
+        CHECK(signs_after<std::tuple<i64, std::array<pair, 1>>>(nested, {1, {value}}) == signs[mine]);
+    }
+    CHECK(signs_after<std::optional<pair>>({pair{0.0, 0.0}}, std::nullopt) == "_");
+}
+
+TEST_CASE("a native pair and array constant is interned and keeps its zero signs (NUM-2, FN-3)") {
+    using pair = std::tuple<hglrt::f64, hglrt::f64>;
+    using fixed = std::array<hglrt::f64, 2>;
+    static_assert(hglrt::detail::native_constant<pair>);
+    static_assert(hglrt::detail::native_constant<fixed>);
+    static_assert(hglrt::detail::native_constant<std::tuple<i64, std::optional<pair>>>);
+    static_assert(std::is_same_v<hglrt::Constant<pair>::Storage, pair>);
+    static_assert(std::is_same_v<hglrt::Constant<fixed, hgraph::TSL<hgraph::TS<hglrt::f64>, 2>>::Storage, fixed>);
+    // Opaque parts and empty values stay held whole, and wired on their own.
+    static_assert(!hglrt::detail::native_constant<std::tuple<>>);
+    static_assert(!hglrt::detail::native_constant<std::array<i64, 0>>);
+    static_assert(!hglrt::detail::native_constant<std::tuple<hglrt::list<hglrt::f64>>>);
+    static_assert(!hglrt::detail::native_constant<std::tuple<std::optional<hglrt::f64>>>);
+    static_assert(!hglrt::detail::native_constant<hglrt::list<hglrt::f64>>);
+
+    const std::array<pair, 4> pairs{pair{0.0, 0.0}, pair{0.0, -0.0}, pair{-0.0, 0.0}, pair{-0.0, -0.0}};
+    const auto ran = hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        for (std::size_t mine = 0; mine < pairs.size(); ++mine) {
+            const auto first = hglrt::constant<pair>(wiring, pairs[mine]);
+            const auto again = hglrt::constant<pair>(wiring, pairs[mine]);
+            CHECK(first.erased().peered_node() == again.erased().peered_node());
+            const fixed values{std::get<0>(pairs[mine]), std::get<1>(pairs[mine])};
+            const auto list = hglrt::constant<fixed>(wiring, values);
+            CHECK(list.erased().peered_node() == hglrt::constant<fixed>(wiring, values).erased().peered_node());
+            for (std::size_t other = 0; other < mine; ++other) {
+                CHECK(first.erased().peered_node() != hglrt::constant<pair>(wiring, pairs[other]).erased().peered_node());
+                const fixed earlier{std::get<0>(pairs[other]), std::get<1>(pairs[other])};
+                CHECK(list.erased().peered_node() != hglrt::constant<fixed>(wiring, earlier).erased().peered_node());
+            }
+        }
+        // A list can hide a zero's sign, so its constants are two nodes.
+        using opaque = hglrt::list<hglrt::f64>;
+        CHECK(hglrt::constant<opaque>(wiring, opaque{0.0}).erased().peered_node() !=
+              hglrt::constant<opaque>(wiring, opaque{0.0}).erased().peered_node());
+    });
+}
 
 TEST_CASE("a source publishes a current target and suspends at one to come (SOURCE-2, SOURCE-3)") {
     hglrt::Source<i64> source;
@@ -438,4 +556,50 @@ TEST_CASE("a bundled struct configuration uses native_bundle and preserves float
     CHECK(recorded_once<hglrt::str>(ran, "fixed") == "++-+");
     CHECK(recorded_once<hglrt::str>(ran, "bias") == "+++-");
     CHECK(recorded_once<hglrt::str>(ran, "null") == "+++n");
+}
+
+TEST_CASE("a constant with a bundled part is interned and keeps its zero signs (NUM-2, FN-3, hgraph#2000)") {
+    using hglrt::f64;
+    using hglrt_sources_bundle::NestedScale;
+    using hglrt_sources_bundle::Scale;
+    // The schemas the compiler emits for `tuple<Scale, f64>` and `list<Scale, 2>`.
+    using pair = std::tuple<Scale, f64>;
+    using pair_schema = hgraph::UnNamedTSB<hgraph::Field<"0", hgraph::NativeTSB<Scale>>,
+                                           hgraph::Field<"1", hgraph::TS<f64>>>;
+    using fixed = std::array<Scale, 2>;
+    using fixed_schema = hgraph::TSL<hgraph::NativeTSB<Scale>, 2>;
+
+    const auto ran = hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto pair_node = [&](f64 first, f64 second) {
+            return hglrt::constant<pair, pair_schema>(wiring, pair{Scale{first, 1}, second}).erased().peered_node();
+        };
+        const auto fixed_node = [&](f64 first, f64 second) {
+            return hglrt::constant<fixed, fixed_schema>(wiring, fixed{Scale{first, 1}, Scale{second, 1}})
+                .erased()
+                .peered_node();
+        };
+        const std::array<std::array<f64, 2>, 4> zeros{{{0.0, 0.0}, {0.0, -0.0}, {-0.0, 0.0}, {-0.0, -0.0}}};
+        for (std::size_t mine = 0; mine < zeros.size(); ++mine) {
+            CAPTURE(mine);
+            const auto [first, second] = zeros[mine];
+            CHECK(pair_node(first, second) == pair_node(first, second));
+            CHECK(fixed_node(first, second) == fixed_node(first, second));
+            for (std::size_t other = 0; other < mine; ++other) {
+                CAPTURE(other);
+                CHECK(pair_node(first, second) != pair_node(zeros[other][0], zeros[other][1]));
+                CHECK(fixed_node(first, second) != fixed_node(zeros[other][0], zeros[other][1]));
+            }
+        }
+    });
+
+    static_assert(hglrt::detail::native_constant<pair>);
+    static_assert(hglrt::detail::native_constant<fixed>);
+    static_assert(hglrt::detail::native_constant<std::tuple<std::array<std::tuple<NestedScale, i64>, 1>, i64>>);
+    static_assert(hglrt::detail::native_constant<std::tuple<i64, std::optional<pair>>>);
+    static_assert(std::is_same_v<hglrt::Constant<pair, pair_schema>::Storage, pair>);
+    static_assert(std::is_same_v<hglrt::Constant<fixed, fixed_schema>::Storage, fixed>);
+    // A nullable of a bundled struct is an atomic, which hides the float's sign.
+    static_assert(!hglrt::detail::native_constant<std::tuple<std::optional<Scale>, f64>>);
+    static_assert(!hglrt::detail::native_constant<std::tuple<hglrt::list<Scale>, f64>>);
+    static_assert(!hglrt::detail::native_constant<std::array<std::optional<Scale>, 2>>);
 }

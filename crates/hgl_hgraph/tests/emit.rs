@@ -651,16 +651,21 @@ fn atomic_struct_collection_fields_are_emitted_independently() {
 
 /// FN-1: "a `const` parameter takes what is fixed when the graph is
 /// built. In composition that is any ordinary value." A value hgraph has
-/// no scalar or nominal bundle of its own type for, a tuple, a fixed list,
-/// a set, a dictionary, a non-bundled struct, is held as
+/// no scalar or native value of its own type for, a set, a dictionary, a
+/// non-bundled struct, a tuple with a part of such a type, is held as
 /// `::hglrt::configured<T>`, given so where the node is wired and read as
 /// `held` in a hook; one it has, a scalar, `error`, an enum, a bundled
-/// struct (`hgraph::native_bundle`, hgraph#1834), a list or a nullable of a
-/// value the library names, as it is. A nullable one is tested against null,
-/// and read narrowed, as the optional its `hgraph::Scalar` holds (ERR-12).
-/// Bundled structs carrying `f64` use ordinary `hgraph::wire`, because
-/// `ScalarComparison` checks bundle zero signs (NUM-2). Everything is
-/// written, and each test can be run.
+/// struct (`hgraph::native_bundle`, hgraph#1834), a tuple or a fixed list of
+/// such parts, nested or nullable (hgraph#2000), an unsized list of a value
+/// the library names, or a nullable of a named value that `std::hash` also
+/// hashes (`configuration::direct`), as it is. `tuple<set<i64>, i64>?` is
+/// `configured<T>`: its set keeps the tuple from being native, and the tuple
+/// has no `std::hash`. A nullable one is tested against null, and read
+/// narrowed, as the optional its `hgraph::Scalar` holds (ERR-12).
+/// Bundled structs, tuples and fixed lists carrying `f64` use ordinary
+/// `hgraph::wire`, because `ScalarComparison` checks their zero signs, and
+/// one that hides an `f64` in an atomic keeps unique wiring (NUM-2).
+/// Everything is written, and each test can be run.
 #[test]
 fn configurations_are_written() {
     let emitted = emit_with(
@@ -675,22 +680,38 @@ fn configurations_are_written() {
     for test in &emitted.output.tests {
         assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
     }
-    let unit = &emitted
+    // The module is long enough to be written as more than one unit.
+    let unit: String = emitted
         .output
         .files
         .iter()
-        .find(|file| file.path == "modules/mod-demo-configurations.cpp")
-        .unwrap()
-        .text;
+        .filter(|file| {
+            file.path.starts_with("modules/mod-demo-configurations.") && file.path.ends_with(".cpp")
+        })
+        .map(|file| file.text.as_str())
+        .collect();
     for written in [
-        "::hgraph::Scalar<\"by\", ::hglrt::configured<::std::tuple<::hgraph::Int, ::hgraph::Int>>> by_hgl",
+        "::hgraph::Scalar<\"by\", ::std::tuple<::hgraph::Int, ::hgraph::Int>> by_hgl",
         "::hgraph::Scalar<\"members\", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members_hgl",
         "::hgraph::Scalar<\"book\", ::hglrt::configured<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>> book_hgl",
-        "::hgraph::Scalar<\"fs\", ::hglrt::configured<::std::array<::hgraph::Int, 2>>> fs_hgl",
+        "::hgraph::Scalar<\"fs\", ::std::array<::hgraph::Int, 2>> fs_hgl",
+        "::hgraph::Scalar<\"fs\", ::std::optional<::std::array<::hgraph::Int, 2>>> fs_hgl",
+        "::hgraph::Scalar<\"t\", ::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Int>>> t_hgl",
+        "::hgraph::Scalar<\"t\", ::std::tuple<::hgraph::Int, ::std::array<::std::tuple<::hgraph::Int, ::hgraph::Str>, 2>>> t_hgl",
+        "::hgraph::Scalar<\"t\", ::std::tuple<::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Int>>, ::hgraph::Int>> t_hgl",
+        "::hgraph::Scalar<\"t\", ::hglrt::configured<::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Int>>> t_hgl",
+        "::hgraph::Scalar<\"by\", ::std::tuple<::hgraph::Float, ::hgraph::Float>> by_hgl",
+        "::hgraph::Scalar<\"by\", ::std::array<::hgraph::Float, 2>> by_hgl",
+        "::hgraph::Scalar<\"by\", ::std::optional<::std::tuple<::hgraph::Float, ::hgraph::Float>>> by_hgl",
+        "::hgraph::Scalar<\"by\", ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>> by_hgl",
+        "::hgraph::Scalar<\"by\", ::std::tuple<::hglrt::list<::hgraph::Float>, ::hgraph::Int>> by_hgl",
+        "::hgraph::Scalar<\"by\", ::hglrt::configured<::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Float>>> by_hgl",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_part_hgl::impl_)",
         "::hgraph::Scalar<\"by\", ::std::optional<::hgraph::Int>> by_hgl",
         "(!by_hgl.value().has_value())",
         "(*by_hgl.value())",
-        "::std::get<0>(by_hgl.value().held)",
+        "::std::get<0>(by_hgl.value())",
+        "::std::get<1>(by_hgl.value().held)",
         // Bundled structs (TYPE-9, hgraph#1834) are held directly as their
         // `native_bundle` value, and a nullable or list of one as it is.
         "::hgraph::Scalar<\"h\", ::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl> h_hgl",
@@ -728,6 +749,11 @@ fn configurations_are_written() {
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::NestedScale_hgl>",
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::scaled_hgl::impl_)",
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::nested_scaled_hgl::impl_)",
+        // No unique wiring for a native pair or fixed list (NUM-2, hgraph#2000).
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::pair_weight_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::list_weight_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::nullable_weight_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::nested_weight_hgl::impl_)",
     ] {
         assert!(!unit.contains(absent), "unexpected {absent} in\n{unit}");
     }
