@@ -143,18 +143,26 @@ transpiler: partial
   another write or withdrawal.
 - A whole value or an empty delta makes an invalid `list<V, 0>` valid and
   ticks, including after invalidation. A repeat while valid is quiet.
-- A multiply written dictionary of scalars, `dict<K, S>` at the top, writes each
-  assignment, `invalidate(out)` and the final return to its output directly: hgraph
-  0.9.36 leaves it silent where the evaluation's writes cancel and lets the evaluation
-  read its own writes (hgraph#2005, hgl-compiler#1775).
+- Top-level scalar dictionaries write directly. On hgraph 0.9.36 a handler
+  reads its own writes, and adding then removing a new key by delta on a
+  valid dictionary is silent (hgraph#2009). Direct invalidation can wake
+  subscribers before writes settle (hgraph#2198).
 - Written directly too: a dictionary of other values (nullable, list or tuple values among
   them), a `ref` result, a result no evaluation writes twice, and one a handler reads other
   than through `valid`, `all_valid`, `modified`, `last_modified`, `delta_value` and
   `invalidate`, such as the whole output.
-- Otherwise a multiply written set, or a dictionary of sets, atomic structs or dictionaries
-  (each in turn of scalars, sets, atomic structs or dictionaries), stages whole and delta
-  assignments, `invalidate(out)`, and a final return; a set's cancelled writes still tick
-  when written directly (hgraph#2188). Cancellation leaves an already valid result silent, including
+- Otherwise a multiply written set or dictionary of sets, atomic structs or
+  dictionaries (nested leaves of scalars, sets or atomic structs) stages whole
+  and delta assignments, `invalidate(out)` and the final return. Direct writes
+  can tick on set cancellation (hgraph#2188), retain withdrawn inner keys on
+  nested restore or tick on restoring an empty child (#1070, #1812).
+  For an atomic struct dictionary, a direct whole write followed by removal
+  can tick an empty delta. Clearing then restoring the same keys can wake a
+  key-set subscriber (hgraph#2199, END-5, SET-1). Staging also keeps an unset
+  output quiet on publish/invalidate (END-4, hgraph#2198). An atomic entry
+  publishes the whole struct (TYPE-16). CLI traces of these dictionaries
+  remain unsupported (#1429).
+  Staged cancellation leaves an already valid result silent, including
   when the change cancels inside a nested keyed entry. Deltas visit only the keys they name.
   A whole assignment replaces earlier writes and commits its net change against the previously
   published collection; direct whole publications of already-valid nested keyed dictionaries do
