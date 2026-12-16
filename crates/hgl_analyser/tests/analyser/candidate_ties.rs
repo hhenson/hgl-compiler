@@ -2266,3 +2266,89 @@ fn a_false_conjunct_ends_the_search_for_a_tied_reading() {
         }
     }
 }
+
+/// GEN-5, GEN-10, GEN-16: a quantifier's passes can differ in the result
+/// arrow alone. The tie with `-> str?` is no tie with `-> i64`, in either
+/// order of the fields.
+#[test]
+fn a_nullable_tie_holds_for_the_result_arrow_that_ties() {
+    let check = |fields: &str, condition: &str| {
+        module(&format!(
+            "{GRADE}struct Fields {{\n{fields}}}\n\
+             operator marked<X, Y, R>(x: X, y: Y) -> R\n\
+             impl const fn marked<T>(x: Grade, y: T) -> str? => \"left\"\n\
+             impl const fn marked<T>(x: T, y: str?) -> str? => null\n\
+             impl const fn marked(x: Grade, y: str) -> i64 => 7\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires {condition} => 31\n\
+             const fn use_it(a: str?) -> i64 => describe(a)\n"
+        ))
+    };
+    let any = "any F in field_types(Fields) { marked(Grade, A) -> F }";
+    for (fields, condition) in [
+        ("    first: str?\n    second: i64\n", any),
+        ("    first: i64\n    second: str?\n", any),
+        ("    second: i64\n", any),
+        (
+            "    second: i64\n",
+            "marked(Grade, A) -> str? || marked(Grade, A) -> i64",
+        ),
+        (
+            "    second: i64\n",
+            "marked(Grade, A) -> i64 || marked(Grade, A) -> str?",
+        ),
+    ] {
+        let checked = check(fields, condition);
+        assert!(!checked.rejected, "{fields}{condition}: {}", checked.report);
+    }
+    let tied = check("    first: str?\n", any);
+    assert!(no_candidate(&tied), "{}", tied.report);
+}
+
+/// GEN-3, GEN-5: a binding that a tied requirement names only under
+/// `strip_null` supplies it the same type read or whole, so it is none of
+/// the bindings a refusal keeps whole, however many there are.
+#[test]
+fn a_nullable_tie_refuses_only_the_bindings_that_change_its_operands() {
+    let check = |count: usize, part: &dyn Fn(usize) -> String, condition: &str| {
+        let join = |each: &dyn Fn(usize) -> String| (0..count).map(each).collect::<String>();
+        let parts = (0..count).map(part).collect::<Vec<_>>().join(", ");
+        let fixed = vec!["i64"; count].join(", ");
+        let generics = join(&|i| format!(", B{i}"));
+        let parameters = join(&|i| format!(", b{i}: B{i}"));
+        let given = join(&|i| format!(", b{i}: i64?"));
+        let passed = join(&|i| format!(", b{i}"));
+        let condition = condition.replace("MARKED", &format!("marked(Grade, tuple<{parts}>, A)"));
+        module(&format!(
+            "{GRADE}operator marked<X, Y, Z>(x: X, z: Z, y: Y) -> bool\n\
+             impl const fn marked<T>(x: Grade, z: tuple<{fixed}>, y: T) -> bool => true\n\
+             impl const fn marked<T>(x: T, z: tuple<{fixed}>, y: str?) -> bool => false\n\
+             operator fallback<T>(x: T) -> bool\n\
+             impl const fn fallback(x: i64) -> bool => true\n\
+             operator describe<A, D{generics}>(a: A, d: D{parameters}) -> i64\n\
+             impl const fn describe<A, D{generics}>(a: A, d: D{parameters}) -> i64\n    \
+                 requires {condition} => 31\n\
+             const fn use_it(d: i64?, a: str?{given}) -> i64 => describe(a, d{passed})\n"
+        ))
+    };
+    let stripped = |i: usize| format!("strip_null(B{i})");
+    let concrete = |_: usize| "i64".to_string();
+    let alternative = "(MARKED && A == str) || (A == str? && fallback(D))";
+    let parts: [(usize, &dyn Fn(usize) -> String); 3] =
+        [(7, &stripped), (8, &stripped), (8, &concrete)];
+    for (count, part) in parts {
+        let checked = check(count, part, alternative);
+        assert!(!checked.rejected, "{count}: {}", checked.report);
+    }
+    let tied = check(
+        8,
+        &stripped,
+        "MARKED && (A == str || (A == str? && fallback(D)))",
+    );
+    assert!(no_candidate(&tied), "{}", tied.report);
+    assert!(
+        !rejected_with(&tied, "type/reading.limit"),
+        "{}",
+        tied.report
+    );
+}

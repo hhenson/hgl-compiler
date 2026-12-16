@@ -175,7 +175,7 @@ impl SourceUse {
 
     /// GEN-16: an absent arrow leaves the result unconstrained. A written
     /// arrow without a readable type makes the entire requirement unreadable.
-    fn requirement_result(
+    pub(super) fn requirement_result(
         &self,
         read: impl FnOnce(&SourceUse) -> Option<Type>,
     ) -> Option<Option<Type>> {

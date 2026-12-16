@@ -8,10 +8,11 @@
 //! requirements those reads may not answer.
 //!
 //! The question is answered with the conditions themselves. A requirement,
-//! as it is asked with some operand types, does not hold for a reading
-//! where there is another reading of the same call at which it ties, its
-//! operands become those types once a `T?` in them is read, and the
-//! operator's and the candidate's conditions could hold but for the tie.
+//! as it is asked with some operand types and result arrow, does not hold
+//! for a reading where there is another reading of the same call at which
+//! it ties, a read of a `T?` changes its operands, the operands and the
+//! arrow are then those asked, and the operator's and the candidate's
+//! conditions could hold but for the tie.
 
 use std::collections::HashMap;
 
@@ -38,9 +39,15 @@ pub(super) fn holds_nullable(ty: &Type) -> bool {
 }
 
 /// One requirement as it is asked: where it is written, and the types it
-/// is supplied with. A quantifier asks one that is written once with other
-/// types on each pass (GEN-10).
-type Ask = (Site, Vec<Type>);
+/// is supplied with and asked to give. A quantifier asks one that is
+/// written once with other types on each pass, in its operands or in its
+/// result arrow alone (GEN-10).
+#[derive(Clone, PartialEq)]
+struct Ask {
+    site: Site,
+    operands: Vec<Type>,
+    result: Option<Type>,
+}
 
 /// Generic parameters with what each is bound to once the reads under
 /// judgement are made, for those a read changes.
@@ -145,9 +152,9 @@ fn supplied_once_read(template: &Type, supplied: &Type, as_read: &AsRead) -> Typ
     }
 }
 
-/// The types the requirement at `node`, supplied with `supplied`, is asked
-/// with once the parameters in `as_read` are bound so. `None` where that
-/// changes none of them: a tie of it is on no read.
+/// The types the requirement at `node`, supplied with `supplied`, is
+/// supplied with once the parameters in `as_read` are bound so. `None`
+/// where that changes none of them: a tie of it is on no read.
 fn operands_once_read(
     program: &Program,
     node: &SourceUse,
@@ -165,6 +172,23 @@ fn operands_once_read(
         )
         .collect();
     (read != supplied).then_some(read)
+}
+
+/// The result the requirement at `node`, asked to give `result`, is asked
+/// to give once the parameters in `as_read` are bound so.
+fn result_once_read(
+    program: &Program,
+    node: &SourceUse,
+    result: Option<&Type>,
+    as_read: &AsRead,
+) -> Option<Type> {
+    let asked = result?;
+    let written =
+        node.requirement_result(|part| Some(program.written_of(part.owner, part.used)?.ty.clone()));
+    Some(match written.flatten() {
+        Some(template) => supplied_once_read(&template, asked, as_read),
+        None => asked.clone(),
+    })
 }
 
 /// What the requirements of the conditions being judged do about ties.
@@ -244,40 +268,58 @@ pub(super) struct NullableTies {
 pub(super) struct RequirementScope {
     frame: TieFrame,
     count: u32,
-    supplied: Vec<Type>,
+    asked: Ask,
+    /// The result it is asked to give once the outer reads are made.
+    result_read: Option<Type>,
 }
 
 /// How one requirement's test went, for [`NullableTies::judged`].
 pub(super) struct RequirementOutcome {
     tied: bool,
-    supplied: Vec<Type>,
-    read: Option<Vec<Type>>,
+    asked: Ask,
+    /// The requirement as it is asked once the outer reads are made,
+    /// where those give it other operands.
+    read: Option<Ask>,
 }
 
 impl NullableTies {
-    /// Whether the requirement at `node`, supplied with `operands`, may
-    /// not be answered for the reading being judged.
-    pub(super) fn blocks(&self, node: &SourceUse, operands: &[(SourceUse, Type)]) -> bool {
-        self.frame.blocked.iter().any(|(site, types)| {
-            *site == node.site() && types.iter().eq(operands.iter().map(|(_, ty)| ty))
+    /// Whether the requirement at `node`, supplied with `operands` and
+    /// asked to give `result`, may not be answered for the reading being
+    /// judged.
+    pub(super) fn blocks(
+        &self,
+        node: &SourceUse,
+        operands: &[(SourceUse, Type)],
+        result: Option<&Type>,
+    ) -> bool {
+        self.frame.blocked.iter().any(|ask| {
+            ask.site == node.site()
+                && ask.result.as_ref() == result
+                && ask.operands.iter().eq(operands.iter().map(|(_, ty)| ty))
         })
     }
 
     /// Begin the test of the requirement at `node`, supplied with
-    /// `operands`. The candidates it tries have conditions of their own,
-    /// so this trial's frame is set aside.
+    /// `operands` and asked to give `result`. The candidates it tries have
+    /// conditions of their own, so this trial's frame is set aside.
     pub(super) fn begin_requirement(
         &mut self,
         program: &Program,
         node: &SourceUse,
         operands: &[(SourceUse, Type)],
+        result: Option<&Type>,
     ) -> RequirementScope {
-        let supplied: Vec<Type> = operands.iter().map(|(_, ty)| ty.clone()).collect();
-        let supplied_read = match &self.frame.asking {
-            Asking::Requirement { as_read } | Asking::Proof { as_read, .. } => {
-                operands_once_read(program, node, &supplied, as_read)
-            }
-            Asking::Call | Asking::Noting => None,
+        let asked = Ask {
+            site: node.site(),
+            operands: operands.iter().map(|(_, ty)| ty.clone()).collect(),
+            result: result.cloned(),
+        };
+        let (supplied_read, result_read) = match &self.frame.asking {
+            Asking::Requirement { as_read } | Asking::Proof { as_read, .. } => (
+                operands_once_read(program, node, &asked.operands, as_read),
+                result_once_read(program, node, result, as_read),
+            ),
+            Asking::Call | Asking::Noting => (None, None),
         };
         let below = TieFrame {
             supplied_read,
@@ -286,7 +328,8 @@ impl NullableTies {
         RequirementScope {
             frame: std::mem::replace(&mut self.frame, below),
             count: self.count,
-            supplied,
+            asked,
+            result_read,
         }
     }
 
@@ -295,10 +338,15 @@ impl NullableTies {
         let below = std::mem::replace(&mut self.frame, scope.frame);
         let tied = self.count > scope.count;
         self.count = scope.count;
+        let read = below.supplied_read.map(|operands| Ask {
+            site: scope.asked.site,
+            operands,
+            result: scope.result_read,
+        });
         RequirementOutcome {
             tied,
-            supplied: scope.supplied,
-            read: below.supplied_read,
+            asked: scope.asked,
+            read,
         }
     }
 
@@ -315,13 +363,13 @@ impl NullableTies {
         match &self.frame.asking {
             Asking::Call => verdict,
             Asking::Noting => {
-                self.frame.noted.push((node.site(), outcome.supplied));
+                self.frame.noted.push(outcome.asked);
                 verdict
             }
             Asking::Requirement { .. } => {
                 if let Some(read) = tied {
                     self.count += 1;
-                    self.frame.noted.push((node.site(), read));
+                    self.frame.noted.push(read);
                 }
                 verdict
             }
@@ -331,7 +379,7 @@ impl NullableTies {
                 let searching = *searching;
                 let changes = node.generic_reads(program).any(|at| read.contains(&at));
                 let holds = if let Some(read) = tied {
-                    self.frame.noted.push((node.site(), read));
+                    self.frame.noted.push(read);
                     Some(true)
                 } else if verdict == Some(false) && changes {
                     None
@@ -765,6 +813,40 @@ impl<'t> Proof<'t> {
         asked
     }
 
+    /// Whether keeping the candidate's parameter `name` whole, with the
+    /// others as the trial binds them, supplies the requirement at `node`
+    /// other types than it is `asked` with. A parameter named only under
+    /// `strip_null` does not (GEN-3).
+    fn changes_operands(
+        &self,
+        typer: &Typer<'_>,
+        writer: Writer,
+        node: &SourceUse,
+        asked: &Ask,
+        name: usize,
+    ) -> bool {
+        let binding = &self.readings[name];
+        let generics = match writer {
+            Writer::Candidate => &self.trial.declared.generics,
+            Writer::Operator => &self.trial.public.generics,
+        };
+        let mut wholes = binding
+            .forms
+            .iter()
+            .zip(&binding.as_read)
+            .filter(|(whole, read)| whole != read);
+        wholes.any(|(whole, _)| {
+            let mut arguments = self.trial.generics.to_vec();
+            arguments[name] = whole.clone();
+            let kept: AsRead = generics
+                .iter()
+                .map(|generic| generic.at)
+                .zip(self.written_with(typer, writer, &arguments))
+                .collect();
+            operands_once_read(typer.env.program, node, &asked.operands, &kept).is_some()
+        })
+    }
+
     fn evaluate(&self, typer: &mut Typer<'_>, atom: &Atom, chosen: &[usize]) -> Truth {
         let of = |forms: fn(&Binding) -> &Vec<Argument>| -> Vec<Argument> {
             self.readings
@@ -1162,8 +1244,9 @@ impl Typer<'_> {
                     continue;
                 }
                 judged.push(ask.clone());
-                let Some((index, node)) =
-                    requirements.iter().find(|(_, node)| node.site() == ask.0)
+                let Some((index, node)) = requirements
+                    .iter()
+                    .find(|(_, node)| node.site() == ask.site)
                 else {
                     continue;
                 };
@@ -1188,12 +1271,14 @@ impl Typer<'_> {
                 match proof.possible(self, (asking, &supplying), &mut fixed, &every) {
                     Ok(false) => {}
                     Ok(true) => {
-                        frame.blocked.push(ask);
                         for name in nullable {
-                            if !frame.refused.contains(&name) {
+                            if !frame.refused.contains(&name)
+                                && proof.changes_operands(self, writer, node, &ask, name)
+                            {
                                 frame.refused.push(name);
                             }
                         }
+                        frame.blocked.push(ask);
                     }
                     Err(TooLong) => {
                         self.report_tie_search();

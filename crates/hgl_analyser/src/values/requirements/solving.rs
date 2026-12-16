@@ -571,7 +571,7 @@ impl<'a> Typer<'a> {
         let result = result.as_ref();
         // GEN-5, GEN-16: one that ties on a `T?` operand is not answered by
         // reading it.
-        if self.nullable_ties.blocks(site, &supplied.1) {
+        if self.nullable_ties.blocks(site, &supplied.1, result) {
             return Some(false);
         }
         // Where no test is underway, this requirement begins the whole
@@ -609,9 +609,9 @@ impl<'a> Typer<'a> {
             Step::Test => {}
         }
         let negated = testing.negated;
-        let ties = self
-            .nullable_ties
-            .begin_requirement(self.env.program, site, &supplied.1);
+        let ties =
+            self.nullable_ties
+                .begin_requirement(self.env.program, site, &supplied.1, result);
         self.solver.push_test(testing);
         let answered = self.answered(operator, supplied, result, true, negated);
         self.solver.pop_test();
