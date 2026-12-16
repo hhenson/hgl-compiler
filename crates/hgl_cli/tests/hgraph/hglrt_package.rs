@@ -25,8 +25,11 @@ use super::{scratch, sdk_named, text};
 /// refusal is at a later dependency or at a library known only once it is
 /// imported. A redirect to the recorded package is taken, one that may be
 /// included only once included. The lookup is judged as the consumer will
-/// make it: a search the consumer has disabled refuses it only where the
-/// search would be made, and Threads is found or not as it is for them.
+/// make it: with the consumer's languages, its variables and a copy of its
+/// redirects. A search the consumer has disabled refuses it only where the
+/// search would be made, and Threads is found or not as it is for them. A
+/// dependency that says it is at another version once loaded is refused, as
+/// are headers from anywhere but the recorded packages', and a component.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn the_exported_package_takes_only_its_recorded_sdk() {
@@ -189,10 +192,13 @@ if(OPTIONAL_HGLRT)
             foreach(package hgraph fmt spdlog simdjson)
                 string(APPEND said "${when} ${package}_DIR [$CACHE{${package}_DIR}]\n")
             endforeach()
+            file(GLOB redirects RELATIVE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}"
+                "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/*")
+            string(APPEND said "${when} redirects [${redirects}]\n")
         endif()
     endmacro()
     note_targets(before)
-    find_package(hglrt CONFIG QUIET)
+    find_package(hglrt CONFIG QUIET ${HGLRT_ARGUMENTS})
     note_targets(defined)
     if(hglrt_FOUND)
         string(APPEND said "found
@@ -766,6 +772,156 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         said.contains("found\n"),
         "simdjson kept by hgraph at its recorded version: {said}"
     );
+
+    // The consumer's redirect for `package`, with the recorded version file:
+    // `config` is what its config file does, `@` standing for the recorded
+    // one's inclusion.
+    let redirected = |package: &str, config: &str| {
+        let stem = own_deps.join(format!("lib/cmake/{package}/{package}-config"));
+        let recorded = format!("include(\"{}.cmake\")", stem.display());
+        format!(
+            "file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/{package}-config.cmake\" [=[\n\
+             {0}\n\
+             ]=])\n\
+             file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/{package}-config-version.cmake\"\n\
+             \x20   [=[include(\"{1}-version.cmake\")]=])\n",
+            config.replace('@', &recorded),
+            stem.display()
+        )
+    };
+
+    // A redirect may ask which languages the consumer builds, or anything
+    // else of the consumer's. One that gives the recorded package in this
+    // consumer is taken, and one that gives nothing in it refuses with
+    // nothing loaded and no cache entry written.
+    for (what, condition) in [
+        ("C++ compiler", "CMAKE_CXX_COMPILER_LOADED"),
+        ("variable", "CONSUMER_TAKES_FMT"),
+    ] {
+        let script = format!(
+            "set(CONSUMER_TAKES_FMT ON)\n{}",
+            redirected("fmt", &format!("if({condition})\n@\nendif()"))
+        );
+        let said = optional_after(false, Some(&script));
+        assert!(
+            said.contains("found\n"),
+            "fmt redirect on the {what}: {said}"
+        );
+    }
+    left_unchanged(
+        "simdjson redirect for a consumer without C++",
+        &redirected("simdjson", "if(NOT CMAKE_CXX_COMPILER_LOADED)\n@\nendif()"),
+        "does not give simdjson::simdjson",
+    );
+    left_unchanged(
+        "simdjson redirect for a consumer without the C++ language",
+        &redirected(
+            "simdjson",
+            "get_property(languages GLOBAL PROPERTY ENABLED_LANGUAGES)\n\
+             if(NOT \"CXX\" IN_LIST languages)\n@\nendif()",
+        ),
+        "does not give simdjson::simdjson",
+    );
+
+    // Threads is asked for once. The consumer's module here finds it the
+    // first time and stops a configure that requires it again, as spdlog's
+    // package does.
+    let once_threads = root.join("once-threads");
+    std::fs::create_dir(&once_threads).unwrap();
+    std::fs::write(
+        once_threads.join("FindThreads.cmake"),
+        "get_property(asked GLOBAL PROPERTY consumer_asked_for_threads)\n\
+         set_property(GLOBAL PROPERTY consumer_asked_for_threads TRUE)\n\
+         if(asked)\nset(threads_again threads_again-NOTFOUND)\nelse()\nset(threads_again TRUE)\n\
+         add_library(Threads::Threads INTERFACE IMPORTED)\nendif()\n\
+         include(FindPackageHandleStandardArgs)\n\
+         find_package_handle_standard_args(Threads REQUIRED_VARS threads_again)\n",
+    )
+    .unwrap();
+    let said = optional_after(
+        false,
+        Some(&format!(
+            "list(PREPEND CMAKE_MODULE_PATH \"{}\")\n",
+            once_threads.display()
+        )),
+    );
+    assert!(said.contains("found\n"), "Threads required again: {said}");
+
+    // The recorded simdjson, saying it is another once it is loaded.
+    left_unchanged(
+        "simdjson redirect saying 99.0.0",
+        &redirected("simdjson", "@\nset(simdjson_VERSION 99.0.0)"),
+        "simdjson_VERSION is 99.0.0",
+    );
+
+    // What a rehearsed redirect declares to FetchContent is redirected for
+    // the rehearsal only, where simdjson then refuses.
+    let helper = root.join("helper");
+    std::fs::create_dir(&helper).unwrap();
+    std::fs::write(helper.join("CMakeLists.txt"), "").unwrap();
+    let declares = format!(
+        "include(FetchContent)\n\
+         FetchContent_Declare(helper SOURCE_DIR \"{}\" OVERRIDE_FIND_PACKAGE)\n\
+         FetchContent_MakeAvailable(helper)\n@",
+        helper.display()
+    );
+    left_unchanged(
+        "fmt redirect declaring to FetchContent",
+        &format!(
+            "{}{}",
+            redirected("fmt", &declares),
+            redirected("simdjson", "set(simdjson_FOUND FALSE)")
+        ),
+        "does not give simdjson::simdjson",
+    );
+
+    // The recorded hgraph, its libraries as they are and its headers another
+    // SDK's: redirected so, or with the recorded `include` now a link.
+    let hgraph_config = guarded.join("lib/cmake/hgraph/hgraphConfig.cmake");
+    let other_headers = |property: &str| {
+        format!(
+            "file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/hgraph-config.cmake\" [=[\n\
+             include(\"{}\")\n\
+             set_property(TARGET hgraph::options PROPERTY {property} \"{}\")\n\
+             ]=])\n",
+            hgraph_config.display(),
+            old.join("include").display()
+        )
+    };
+    left_unchanged(
+        "hgraph redirect with other headers",
+        &other_headers("INTERFACE_INCLUDE_DIRECTORIES"),
+        "hgraph::options gives headers",
+    );
+    left_unchanged(
+        "hgraph redirect with other system headers",
+        &other_headers("INTERFACE_SYSTEM_INCLUDE_DIRECTORIES"),
+        "hgraph::options gives headers",
+    );
+    for (prefix, other) in [(&guarded, &old), (&own_deps, &other_deps)] {
+        let away = root.join("include-away");
+        std::fs::rename(prefix.join("include"), &away).unwrap();
+        std::os::unix::fs::symlink(other.join("include"), prefix.join("include")).unwrap();
+        left_nothing(
+            &format!("{}/include", prefix.display()),
+            "/include now resolves to",
+        );
+        std::fs::remove_file(prefix.join("include")).unwrap();
+        std::fs::rename(&away, prefix.join("include")).unwrap();
+    }
+
+    // hglrt has no components. One that is required refuses it before
+    // anything is loaded or written, and one that is optional does not.
+    left_unchanged(
+        "a required component",
+        "set(HGLRT_ARGUMENTS COMPONENTS nonesuch)\n",
+        "it has no components, and nonesuch is required",
+    );
+    let said = optional_after(
+        false,
+        Some("set(HGLRT_ARGUMENTS OPTIONAL_COMPONENTS nonesuch)\n"),
+    );
+    assert!(said.contains("found\n"), "an optional component: {said}");
 
     // What hgraph's package sets on a simdjson the consumer brought is not
     // set where hgraph's library turns out to be another SDK's. (The

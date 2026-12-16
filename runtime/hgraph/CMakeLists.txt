@@ -121,6 +121,9 @@ endif()
 # prefix's own `lib`.
 file(REAL_PATH "${HGL_HGRAPH_SDK}" sdk_prefix)
 file(REAL_PATH "${HGL_HGRAPH_DEPS}" deps_prefix)
+# Where each prefix's headers are, which the CMake package holds them to.
+file(REAL_PATH "${sdk_prefix}/include" sdk_include)
+file(REAL_PATH "${deps_prefix}/include" deps_include)
 # Each package's prefix, kept whole beside its name: a prefix may hold `=`.
 set(hglrt_packages hgraph fmt spdlog simdjson)
 set(hglrt_prefix_hgraph "${sdk_prefix}")

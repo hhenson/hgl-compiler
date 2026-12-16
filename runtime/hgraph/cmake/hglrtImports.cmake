@@ -15,6 +15,12 @@ set(_hglrt_targets_hgraph hgraph::runtime hgraph::wiring)
 set(_hglrt_targets_fmt fmt::fmt)
 set(_hglrt_targets_spdlog spdlog::spdlog)
 set(_hglrt_targets_simdjson simdjson::simdjson)
+# The targets whose headers a user of hglrt may compile against, and the
+# properties that say where those are.
+set(_hglrt_described
+    hgraph::options hgraph::runtime hgraph::wiring hgraph::core
+    fmt::fmt spdlog::spdlog spdlog::spdlog_header_only simdjson::simdjson)
+set(_hglrt_header_properties INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES)
 
 # Sets `result` to the files, resolved, that the defined target `target` may
 # take its library from. CMake takes a target's library for a configuration
@@ -55,6 +61,85 @@ function(_hglrt_imported_libraries target result)
     endforeach()
     list(REMOVE_DUPLICATES libraries)
     set(${result} "${libraries}" PARENT_SCOPE)
+endfunction()
+
+# Sets `result` to the directories the defined target `target` gives in its
+# `property`, each that is a path resolved: two ways to one directory are the
+# same.
+function(_hglrt_imported_headers target property result)
+    get_property(given TARGET ${target} PROPERTY ${property})
+    set(directories)
+    foreach(directory IN LISTS given)
+        if(IS_ABSOLUTE "${directory}" AND NOT directory MATCHES "\\$<")
+            file(REAL_PATH "${directory}" directory)
+        endif()
+        list(APPEND directories "${directory}")
+    endforeach()
+    set(${result} "${directories}" PARENT_SCOPE)
+endfunction()
+
+# Sets `result` to what is wrong with the first defined target that gives
+# headers other than the recorded package's, once those are known
+# (`_hglrt_headers_<target>_<property>`), and to nothing where there is none.
+# A consumer may mark any of them as system headers.
+function(_hglrt_check_headers result)
+    foreach(target IN LISTS _hglrt_described)
+        string(MAKE_C_IDENTIFIER "${target}" id)
+        set(recorded "${_hglrt_headers_${id}_INTERFACE_INCLUDE_DIRECTORIES}")
+        if(NOT TARGET ${target} OR NOT DEFINED _hglrt_headers_${id}_INTERFACE_INCLUDE_DIRECTORIES)
+            continue()
+        endif()
+        _hglrt_imported_headers(${target} INTERFACE_INCLUDE_DIRECTORIES given)
+        set(wrong "")
+        if(NOT "${given}" STREQUAL "${recorded}")
+            set(wrong "${target} gives headers from [${given}], where the recorded package gives [${recorded}]")
+        else()
+            _hglrt_imported_headers(${target} INTERFACE_SYSTEM_INCLUDE_DIRECTORIES system)
+            set(known ${recorded} ${_hglrt_headers_${id}_INTERFACE_SYSTEM_INCLUDE_DIRECTORIES})
+            foreach(directory IN LISTS system)
+                list(FIND known "${directory}" at)
+                if(at EQUAL -1)
+                    set(wrong "${target} gives headers from ${directory}, which the recorded package does not")
+                    break()
+                endif()
+            endforeach()
+        endif()
+        if(NOT wrong STREQUAL "")
+            set(${result} "${wrong}. Find hglrt before any other package that defines it, or find that package \
+in the recorded prefix." PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+    set(${result} "" PARENT_SCOPE)
+endfunction()
+
+# Sets `result` to what is wrong with the first dependency that is defined and
+# known to be at another version than the recorded one, and to nothing where
+# there is none. A version is known from `<package>_VERSION`, which a config
+# file may set to what it likes once its version file has passed, and, of
+# simdjson, from what hgraph's package keeps on the target.
+function(_hglrt_check_versions result)
+    foreach(package IN LISTS _hglrt_dependencies)
+        set(target ${_hglrt_targets_${package}})
+        set(recorded "${_hglrt_version_${package}}")
+        if(NOT TARGET ${target} OR recorded STREQUAL "")
+            continue()
+        endif()
+        set(name ${package}_VERSION)
+        set(given "${${name}}")
+        if(("${given}" STREQUAL "" OR "${given}" STREQUAL "${recorded}") AND package STREQUAL "simdjson")
+            set(name _HGRAPH_SIMDJSON_VERSION)
+            get_property(given TARGET ${target} PROPERTY ${name})
+        endif()
+        # An unset property leaves `given` unset, which only a quoted
+        # reference reads as empty.
+        if(NOT "${given}" STREQUAL "" AND NOT "${given}" STREQUAL "${recorded}")
+            set(${result} "${target} is defined, and ${name} is ${given}, not ${recorded}. Find that package in \
+the recorded prefix." PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+    set(${result} "" PARENT_SCOPE)
 endfunction()
 
 # Sets `result` to what is wrong with the first target of hgraph or of a
@@ -100,7 +185,8 @@ in the recorded prefix." PARENT_SCOPE)
             endif()
         endforeach()
     endforeach()
-    set(${result} "" PARENT_SCOPE)
+    _hglrt_check_headers(wrong)
+    set(${result} "${wrong}" PARENT_SCOPE)
 endfunction()
 
 # Finds a dependency in its recorded directory and at its recorded version.
@@ -138,8 +224,11 @@ macro(_hglrt_take result)
     foreach(_hglrt_package IN LISTS _hglrt_dependencies)
         if(NOT TARGET ${_hglrt_targets_${_hglrt_package}})
             _hglrt_find_dependency(${_hglrt_package} ${result})
-            # What one imported is checked before the next is looked for,
-            # which may find it again.
+            # What one gave is checked before the next is looked for, which
+            # may find it again, and before hgraph's package keeps a version.
+            if("${${result}}" STREQUAL "")
+                _hglrt_check_versions(${result})
+            endif()
             if("${${result}}" STREQUAL "")
                 _hglrt_check_imports(${result})
             endif()
@@ -161,56 +250,74 @@ macro(_hglrt_take result)
             set(${result} "the hgraph package in ${_hglrt_sdk}/lib/cmake/hgraph is not found. \
 ${hgraph_NOT_FOUND_MESSAGE}")
         else()
-            _hglrt_check_imports(${result})
+            _hglrt_check_versions(${result})
+            if("${${result}}" STREQUAL "")
+                _hglrt_check_imports(${result})
+            endif()
         endif()
     endif()
 endmacro()
 
 # Run in a project of its own, whose targets, properties and include guards
-# end with it: takes the packages there and writes to `_hglrt_result` what is
-# wrong (`_hglrt_wrong`, empty where nothing is). `_hglrt_mode` says which of
-# two questions is asked.
+# end with it: takes the packages there, with `modules` holding its module for
+# Threads, and writes to `_hglrt_result` what is wrong (`_hglrt_wrong`, empty
+# where nothing is). `_hglrt_mode` says which of two questions is asked.
 #
 # `recorded`: are the recorded packages as they should be? They are taken
-# with nothing of the consumer's: no target, redirect or disabled search. The
-# libraries each target imports are written too.
+# with nothing of the consumer's but its languages: no target, variable or
+# redirect. The libraries and the headers each target gives are written too.
 #
 # `rehearsal`: will the consumer's own lookup succeed? They are taken with
 # what the consumer has: a stand-in for each of its targets
-# (`_hglrt_consumer_targets`), its variables that decide a search
-# (`_hglrt_consumer_variables`, each as `_hglrt_consumer_<name>`), the version
-# kept on its simdjson and its package redirects.
-function(_hglrt_check_packages)
-    foreach(package IN LISTS _hglrt_packages)
-        set(${package}_DIR "${_hglrt_prefix_${package}}/lib/cmake/${package}")
-    endforeach()
+# (`_hglrt_consumer_targets`), its variables (`_hglrt_consumer_variables`, each
+# as `_hglrt_value_<name>`), the version kept on its simdjson and a copy of
+# its package redirects (`_hglrt_consumer_redirects`).
+function(_hglrt_check_packages modules)
+    # Before any variable of the consumer's is set here, `modules` included.
+    set(_hglrt_modules "${modules}")
     if(_hglrt_mode STREQUAL "rehearsal")
         foreach(target IN LISTS _hglrt_consumer_targets)
             string(MAKE_C_IDENTIFIER "${target}" id)
-            if(DEFINED _hglrt_libraries_${id})
+            if(DEFINED _hglrt_libraries_${id} AND NOT "${_hglrt_libraries_${id}}" STREQUAL "")
                 list(GET _hglrt_libraries_${id} 0 library)
                 add_library(${target} SHARED IMPORTED)
                 set_property(TARGET ${target} PROPERTY IMPORTED_LOCATION "${library}")
             else()
                 add_library(${target} INTERFACE IMPORTED)
             endif()
+            foreach(property IN LISTS _hglrt_header_properties)
+                set_property(TARGET ${target} PROPERTY ${property} "${_hglrt_consumer_${id}_${property}}")
+            endforeach()
         endforeach()
         if(TARGET simdjson::simdjson AND NOT "${_hglrt_consumer_kept}" STREQUAL "")
             set_property(TARGET simdjson::simdjson PROPERTY _HGRAPH_SIMDJSON_VERSION "${_hglrt_consumer_kept}")
         endif()
         foreach(variable IN LISTS _hglrt_consumer_variables)
-            set(${variable} "${_hglrt_consumer_${variable}}")
+            set(${variable} "${_hglrt_value_${variable}}")
         endforeach()
         set(CMAKE_FIND_PACKAGE_REDIRECTS_DIR "${_hglrt_consumer_redirects}")
     endif()
+    list(PREPEND CMAKE_MODULE_PATH "${_hglrt_modules}")
+    set(CMAKE_FIND_PACKAGE_PREFER_CONFIG FALSE)
+    foreach(package IN LISTS _hglrt_packages)
+        set(${package}_DIR "${_hglrt_prefix_${package}}/lib/cmake/${package}")
+    endforeach()
     _hglrt_take(wrong)
     set(found "set(_hglrt_wrong [====[${wrong}]====])\n")
     if(wrong STREQUAL "" AND _hglrt_mode STREQUAL "recorded")
-        foreach(package IN LISTS _hglrt_packages)
-            foreach(target IN LISTS _hglrt_targets_${package})
+        foreach(target IN LISTS _hglrt_described)
+            if(NOT TARGET ${target})
+                continue()
+            endif()
+            string(MAKE_C_IDENTIFIER "${target}" id)
+            get_target_property(type ${target} TYPE)
+            if(NOT type STREQUAL "INTERFACE_LIBRARY")
                 _hglrt_imported_libraries(${target} libraries)
-                string(MAKE_C_IDENTIFIER "${target}" id)
                 string(APPEND found "set(_hglrt_libraries_${id} [====[${libraries}]====])\n")
+            endif()
+            foreach(property IN LISTS _hglrt_header_properties)
+                _hglrt_imported_headers(${target} ${property} headers)
+                string(APPEND found "set(_hglrt_headers_${id}_${property} [====[${headers}]====])\n")
             endforeach()
         endforeach()
     endif()
