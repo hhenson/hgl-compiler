@@ -118,6 +118,8 @@ mod graph_instance;
 pub(crate) use graph_instance::{GraphDestinations, GraphReturnCheck};
 // What a call's generic parameters stand for (GEN-2, GEN-8, GEN-12).
 mod inference;
+// One pack a call's function arguments and its tuple both name (GEN-17, GEN-10).
+mod shared_packs;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
 mod instantiations;
 pub(crate) use instantiations::materialize as materialize_instantiations;
@@ -144,6 +146,8 @@ pub(crate) use operator_defaults::{
 };
 // A call of an operator: its requested output, arguments and candidates (GEN-5, GEN-6).
 mod operators;
+// What `==` selects for each part a structural `==` compares (OPS-2).
+pub(crate) mod part_equalities;
 // Core's private `at_position`, selected by the compiler (MAP-2, FN-17).
 mod position_selection;
 // `requires`, and what a generic body may call by it (GEN-3, GEN-7, GEN-16).
@@ -902,6 +906,15 @@ struct Typer<'a> {
     /// Log of `type(...)` cache insertions in `constants`, with their previous
     /// value, so speculative rollbacks (`take_back`) restore the cache cleanly.
     type_query_locations: Vec<(Location, Option<crate::constant::QueryType>)>,
+    /// OPS-2, FN-17: a journal of the checked bodies of direct anonymous
+    /// calls, by where each is called, one for each typed reading made
+    /// while part checks waited ([`Modes::defer_parts`]); `None` drops
+    /// those before it for that call. The call keeps no body of its own,
+    /// so a lambda kept against a reflected template finds its body's
+    /// callbacks here ([`Typer::check_selected_callback`]). Only added
+    /// to, so a reading taken back, as an overload's trial (GEN-5), is
+    /// cut from it ([`Typer::take_back`]).
+    deferred_bodies: Vec<(Location, Option<Vec<hir::Stmt>>)>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -1022,6 +1035,7 @@ impl<'a> Typer<'a> {
             results: Results::new(selecting, diagnostics),
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
+            deferred_bodies: Vec::new(),
             rereads,
             expressing: 0,
             construct: declaration.at,
@@ -1172,8 +1186,10 @@ impl<'a> Typer<'a> {
         Mark {
             results: self.results.mark(),
             patterns: self.env.program.pattern_mark(),
+            reported_parts: self.env.program.reported_parts.borrow().len(),
             flow: self.flow.clone(),
             type_queries: self.type_query_locations.len(),
+            deferred_bodies: self.deferred_bodies.len(),
             immediate_calls: self
                 .anonymous_flow
                 .as_ref()
@@ -1197,8 +1213,16 @@ impl<'a> Typer<'a> {
     fn take_back(&mut self, mut mark: Mark, keep_flow: bool) -> bool {
         self.selection.restore_unsettled(mark.selection);
         self.env.program.restore_patterns(mark.patterns);
+        // OPS-2, GEN-7: a part a taken-back reading reported is no
+        // report the declaration made.
+        self.env
+            .program
+            .reported_parts
+            .borrow_mut()
+            .truncate(mark.reported_parts);
         let clean = self.results.take_back(&mark.results);
         self.restore_type_queries(mark.type_queries);
+        self.deferred_bodies.truncate(mark.deferred_bodies);
         self.restore_read(&mut mark, keep_flow);
         #[cfg(debug_assertions)]
         mark.rollback.check(self, keep_flow);
@@ -1343,16 +1367,25 @@ fn allowance(nodes: u32) -> u32 {
 /// `bool`.
 const BOOL: Type = Type::Scalar(Scalar::Bool);
 
+/// A part reported as having no one `==`, by declaration and comparison
+/// site ([`Program::reported_parts`]).
+pub(crate) type ReportedPart = (crate::body::OwnerId, Location, Type);
+
 /// What a reading may change, at one moment: see [`Typer::take_back`].
 struct Mark {
     /// The reading's result and diagnostic checkpoint.
     results: ResultsMark,
     /// Deferred module patterns before the reading (FMT-3).
     patterns: usize,
+    /// How many parts the declaration's readings have reported
+    /// ([`Program::reported_parts`]).
+    reported_parts: usize,
     /// The flow state when the reading started.
     flow: Flow,
     /// How many `type(...)` cache insertions have been logged.
     type_queries: usize,
+    /// How long the journal of deferred direct-call bodies was.
+    deferred_bodies: usize,
     /// Number of direct-call bodies kept by the enclosing immediate read.
     immediate_calls: usize,
     /// Selection observations that a tentative read can change.

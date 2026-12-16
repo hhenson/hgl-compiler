@@ -1,0 +1,561 @@
+//! Writes core's structural `==` of a value whose part has an equality
+//! the program declares, part by part, as C++. Part of the transpiler,
+//! the last stage.
+//!
+//! OPS-2: "Two lists, and two tuples, are equal when they are of one
+//! length and each position is equal; two dictionaries when they have
+//! the same keys and each value is equal ... A field, a position, and a
+//! value is equal as `==` of its own type has it, at every depth: by the
+//! candidate selected for that type". C++'s `==` of a tuple, an
+//! optional, a vector, a map and a struct the target writes compares
+//! each part by the part's C++ `==`, which is not a candidate a program
+//! declares. So where a part's type has one, the analyser's record of
+//! what `==` selects for it ([`Program::equality`]) says what to call, and
+//! the comparison is written here as a lambda over the two values:
+//!
+//! ```text
+//! (Grade, i64)       [](const auto& lhs_0, const auto& rhs_0) -> bool {
+//!                        const auto equal_0 = [&](const auto& lhs, const auto& rhs) -> bool {
+//!                            return (eq_..Grade..(::std::get<0>(lhs), ::std::get<0>(rhs))
+//!                                && (::std::get<1>(lhs) == ::std::get<1>(rhs))); };
+//!                        return equal_0(lhs_0, rhs_0); }
+//! ```
+//!
+//! Each type compared part by part has one helper lambda, defined once
+//! before the comparison and called wherever a value of that type is a
+//! part, so a type met at many places is written once.
+//!
+//! Where no part at any depth has one, C++'s `==` is OPS-2's, and the
+//! comparison is written as before.
+
+use hgl_analyser::hir::{Answer, Callee, ExprKind};
+use hgl_analyser::{
+    DeclarationKind, Detail, PartEquality, Program, Role, TestCandidateScope, Type,
+};
+use hgl_diagnostics::Location;
+
+use super::Emitter;
+use super::names;
+use super::reasons;
+
+/// What [`Emitter::structural_equality`] writes.
+pub(super) enum Written {
+    /// No part has an equality the program declares: C++'s `==` is
+    /// OPS-2's, and the caller writes it.
+    Same,
+    /// The lambda that compares two values.
+    Lambda(String),
+    /// The comparison is not written; the reason has been reported.
+    Refused,
+}
+
+/// One comparison being written: the test candidates in view (TST-1),
+/// where it is, and what has been found and written for it so far.
+struct Comparison {
+    /// The test candidates in view.
+    scope: Option<TestCandidateScope>,
+    /// The comparison, where a refusal is reported.
+    at: Location,
+    /// Each type whose parts have been looked at, with whether a part
+    /// of it, at any depth, has an equality the program declares.
+    declares: Vec<(Type, bool)>,
+    /// Each helper written: the type it compares, its name and its
+    /// definition, a part's helper before the helper that calls it.
+    helpers: Vec<(Type, String, String)>,
+    /// The types whose helpers are being written.
+    writing: Vec<Type>,
+}
+
+impl Comparison {
+    fn new(scope: Option<TestCandidateScope>, at: Location) -> Self {
+        Self {
+            scope,
+            at,
+            declares: Vec::new(),
+            helpers: Vec::new(),
+            writing: Vec::new(),
+        }
+    }
+
+    /// A lambda of two values, `lhs_0` and `rhs_0`, that defines the
+    /// helpers and gives `body`.
+    fn lambda(&self, body: &str) -> String {
+        let helpers: String = self
+            .helpers
+            .iter()
+            .map(|(_, _, definition)| format!("{definition} "))
+            .collect();
+        format!("[](const auto& lhs_0, const auto& rhs_0) -> bool {{ {helpers}return {body}; }}")
+    }
+}
+
+impl Emitter<'_> {
+    /// Core's structural `==` of two values of `ty`, where a part of
+    /// `ty` at some depth has an equality the program declares
+    /// (module docs), as a lambda of the two; `scope` is the test
+    /// candidates in view (TST-1), and `at` the comparison.
+    pub(super) fn structural_equality(
+        &mut self,
+        ty: &Type,
+        scope: Option<TestCandidateScope>,
+        at: Location,
+    ) -> Written {
+        let mut comparison = Comparison::new(scope, at);
+        if !self.declares_part(ty, &mut comparison) {
+            return Written::Same;
+        }
+        match self.helper(ty, &mut comparison) {
+            Some(helper) => Written::Lambda(comparison.lambda(&format!("{helper}(lhs_0, rhs_0)"))),
+            None => Written::Refused,
+        }
+    }
+
+    /// `left == right` where one is a `T?` and the other a `T` or a `T?`
+    /// (TYPE-14, OPS-2): equal where both are null or both hold equal
+    /// values, the payloads compared by what `==` selects for `T` with
+    /// `scope`'s test candidates in view (TST-1). A lambda of the two
+    /// where `T`'s `==` is, or reaches, one the program declares;
+    /// [`Written::Same`] where C++'s comparison of optionals is OPS-2's.
+    pub(super) fn nullable_structural_equality(
+        &mut self,
+        (left, right): (&Type, &Type),
+        payload: &Type,
+        (scope, at): (Option<TestCandidateScope>, Location),
+    ) -> Written {
+        let nullable = |ty: &Type| matches!(ty, Type::Nullable(_));
+        let compared = Type::Nullable(Box::new(payload.clone()));
+        let mut comparison = Comparison::new(scope, at);
+        if !self.declares_part(&compared, &mut comparison) {
+            return Written::Same;
+        }
+        let body = match (nullable(left), nullable(right)) {
+            (true, true) => self
+                .helper(&compared, &mut comparison)
+                .map(|helper| format!("{helper}(lhs_0, rhs_0)")),
+            (true, false) => self
+                .part_equal(payload, ("(*lhs_0)", "rhs_0"), &mut comparison)
+                .map(|equal| format!("(lhs_0.has_value() && {equal})")),
+            _ => self
+                .part_equal(payload, ("lhs_0", "(*rhs_0)"), &mut comparison)
+                .map(|equal| format!("(rhs_0.has_value() && {equal})")),
+        };
+        match body {
+            Some(body) => Written::Lambda(comparison.lambda(&body)),
+            None => Written::Refused,
+        }
+    }
+
+    /// True where a part of `ty`, at any depth, has an equality the
+    /// program declares, or none that is selected. One walk visits each
+    /// type reachable from `ty` once, a type that holds itself included
+    /// (a `Link` whose `tail: Link?` comes before its `grade: Grade`).
+    /// Where none is found, none is reachable from any type visited, so
+    /// each is kept as a negative; a positive is kept for `ty` alone.
+    fn declares_part(&self, ty: &Type, comparison: &mut Comparison) -> bool {
+        let mut reads = 0;
+        parts_declare(
+            self.program,
+            comparison.scope,
+            ty,
+            &mut comparison.declares,
+            &mut reads,
+        )
+    }
+
+    /// `==` of the values `left` and `right` of the part's type `ty`, as
+    /// C++: by the candidate its type selects (OPS-2). `None` where none
+    /// is selected, or it is not written, reported at the comparison.
+    fn part_equal(
+        &mut self,
+        ty: &Type,
+        (left, right): (&str, &str),
+        comparison: &mut Comparison,
+    ) -> Option<String> {
+        match self.program.part_equality(ty, comparison.scope) {
+            PartEquality::Structural if self.declares_part(ty, comparison) => {
+                let helper = self.helper(ty, comparison)?;
+                Some(format!("{helper}({left}, {right})"))
+            }
+            PartEquality::Plain | PartEquality::Structural => Some(format!("({left} == {right})")),
+            PartEquality::Declared(answer) => {
+                self.declared_call(&answer, ty, (left, right), comparison)
+            }
+            PartEquality::Unselected => {
+                self.refuse(
+                    comparison.at,
+                    reasons::with(&reasons::UNSELECTED_PART_EQUALITY, &[ty]),
+                );
+                None
+            }
+        }
+    }
+
+    /// The name of the helper that compares two values of `ty` part by
+    /// part, written once for the comparison. `None` where it is not
+    /// written, reported at the comparison: a type that holds itself.
+    fn helper(&mut self, ty: &Type, comparison: &mut Comparison) -> Option<String> {
+        if let Some((_, name, _)) = comparison.helpers.iter().find(|(seen, ..)| seen == ty) {
+            return Some(name.clone());
+        }
+        if comparison.writing.contains(ty) {
+            self.refuse(
+                comparison.at,
+                reasons::with(&reasons::RECURSIVE_EQUALITY, &[ty]),
+            );
+            return None;
+        }
+        comparison.writing.push(ty.clone());
+        let body = self.by_parts(ty, comparison);
+        comparison.writing.pop();
+        let body = body?;
+        let name = format!("equal_{}", comparison.helpers.len());
+        let definition = format!(
+            "const auto {name} = [&](const auto& lhs, const auto& rhs) -> bool {{ return {body}; }};"
+        );
+        comparison
+            .helpers
+            .push((ty.clone(), name.clone(), definition));
+        Some(name)
+    }
+
+    /// Core's structural `==` of `lhs` and `rhs`, values of `ty`, part by
+    /// part (OPS-2): the body of its helper. `None` where a part is not
+    /// written, reported at the comparison.
+    fn by_parts(&mut self, ty: &Type, comparison: &mut Comparison) -> Option<String> {
+        let written = match ty {
+            Type::Tuple(positions) => {
+                let mut each = Vec::new();
+                for (index, position) in positions.iter().enumerate() {
+                    let left = format!("::std::get<{index}>(lhs)");
+                    let right = format!("::std::get<{index}>(rhs)");
+                    each.push(self.part_equal(position, (&left, &right), comparison)?);
+                }
+                all(&each)
+            }
+            // TYPE-14: both null, or both hold equal values.
+            Type::Nullable(payload) => {
+                let equal = self.part_equal(payload, ("(*lhs)", "(*rhs)"), comparison)?;
+                format!("(lhs.has_value() ? (rhs.has_value() && {equal}) : !rhs.has_value())")
+            }
+            // ERR-2: both successes with equal values, or both failures
+            // with equal errors, each by its own type's `==`.
+            Type::Result { value, error } => {
+                let held = self.part_equal(value, ("(*lhs)", "(*rhs)"), comparison)?;
+                let failed = self.part_equal(error, ("lhs.error()", "rhs.error()"), comparison)?;
+                format!(
+                    "(lhs.has_value() == rhs.has_value() && (lhs.has_value() ? {held} : {failed}))"
+                )
+            }
+            // Of one length, each position equal.
+            Type::List { element, .. } => {
+                let equal = self.part_equal(element, ("lhs_each", "rhs_each"), comparison)?;
+                format!(
+                    "::std::ranges::equal(lhs, rhs, [&](const auto& lhs_each, const auto& rhs_each) {{ return {equal}; }})"
+                )
+            }
+            // The same keys, each value equal.
+            Type::Dict { value, .. } => {
+                let equal =
+                    self.part_equal(value, ("entry.second", "found->second"), comparison)?;
+                format!(
+                    "(lhs.size() == rhs.size() && ::std::ranges::all_of(lhs, [&](const auto& entry) {{ const auto found = rhs.find(entry.first); return found != rhs.end() && {equal}; }}))"
+                )
+            }
+            // Each field equal.
+            Type::Named { .. } => {
+                let fields = hgl_analyser::call_inputs::fields_of(self.program, ty)?;
+                let mut each = Vec::new();
+                for (member, field) in fields {
+                    let name = names::identifier(&member.name);
+                    let (left, right) = (format!("lhs.{name}"), format!("rhs.{name}"));
+                    each.push(self.part_equal(&field, (&left, &right), comparison)?);
+                }
+                all(&each)
+            }
+            _ => "(lhs == rhs)".to_string(),
+        };
+        Some(written)
+    }
+
+    /// A call of the part's equality `answer`, with `left` and `right`,
+    /// values of `ty`: of the candidate the program declares, or of the
+    /// `compare_` core's default `==` reads (OPS-12), in the instance
+    /// the comparison's test candidates make of it (TST-1). Each value is
+    /// given as the candidate's parameter takes it: a fixed-size list's
+    /// entries as a list (TYPE-10). `None` where the target does not
+    /// write it, reported at the comparison: a generic candidate, or one
+    /// with options.
+    fn declared_call(
+        &mut self,
+        answer: &Answer,
+        ty: &Type,
+        (left, right): (&str, &str),
+        comparison: &mut Comparison,
+    ) -> Option<String> {
+        let program = self.program;
+        let at = comparison.at;
+        let Answer::Candidate {
+            module,
+            declaration,
+            ..
+        } = answer
+        else {
+            return None;
+        };
+        let Some(call) = program.part_call(answer, ty, comparison.scope, at) else {
+            return self.declined_part(*module, *declaration, at);
+        };
+        let ExprKind::Call {
+            callee, arguments, ..
+        } = &call.kind
+        else {
+            return None;
+        };
+        let called = self.part_candidate(callee, arguments, at)?;
+        let (called_module, called_declaration) = callee.declaration()?;
+        let Some(Detail::Callable(signature)) = program.modules[called_module]
+            .details
+            .get(called_declaration)
+        else {
+            return None;
+        };
+        let mut given = Vec::new();
+        for (parameter, value) in signature.parameters.iter().zip([left, right]) {
+            given.push(match self.entries_list(&parameter.ty, ty) {
+                None => value.to_string(),
+                Some(Ok(list)) => from_entries(&list, value),
+                Some(Err(list)) => {
+                    self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[&list]));
+                    return None;
+                }
+            });
+        }
+        let [left, right] = [&given[0], &given[1]];
+        if Some(*module) == program.core() {
+            // OPS-12: core's default `==` "reads the outcome" of the
+            // `compare_` it requires, here one the program declares.
+            return Some(format!(
+                "({called}({left}, {right}) == ::hglrt::CmpResult::equivalent)"
+            ));
+        }
+        Some(format!("{called}({left}, {right})"))
+    }
+
+    /// The C++ name of the value candidate `callee` calls, which takes
+    /// two values and nothing more and has no generic parameters: its
+    /// instance where the call's test candidates make one (TST-1).
+    /// `None` for any other, reported at `at`.
+    fn part_candidate(
+        &mut self,
+        callee: &Callee,
+        arguments: &[hgl_analyser::hir::Argument],
+        at: Location,
+    ) -> Option<String> {
+        let program = self.program;
+        let (module, declaration) = callee.declaration()?;
+        let declared = &program.modules[module].declarations[declaration];
+        let two = matches!(
+            program.modules[module].details.get(declaration),
+            Some(Detail::Callable(signature)) if signature.parameters.len() == 2
+        );
+        if !callee.generics().is_empty()
+            || !two
+            || !matches!(
+                declared.kind,
+                DeclarationKind::Implementation(Role::Value, _)
+            )
+        {
+            return self.declined_part(module, declaration, at);
+        }
+        if !self.instances.instanced_call(program, callee) {
+            self.piece.reach.uses.insert((module, declaration, None));
+            return Some(names::function(program, module, declaration, None));
+        }
+        let instances = self.instances;
+        let Some(instance) = instances.find_call(program, callee, arguments) else {
+            self.refuse(at, &reasons::VALUE_CALL_INSTANCE);
+            return None;
+        };
+        self.piece
+            .reach
+            .uses
+            .insert((module, declaration, Some(instance.suffix.clone())));
+        Some(names::function(
+            program,
+            module,
+            declaration,
+            Some(&instance.suffix),
+        ))
+    }
+
+    /// Reports that the part's equality `(module, declaration)` is not
+    /// written yet.
+    fn declined_part(&mut self, module: usize, declaration: usize, at: Location) -> Option<String> {
+        let name = &self.program.modules[module].declarations[declaration].name;
+        self.refuse(at, reasons::with(&reasons::PART_EQUALITY, &[name]));
+        None
+    }
+}
+
+/// The comparisons `each`, all of which hold.
+fn all(each: &[String]) -> String {
+    if each.is_empty() {
+        "true".to_string()
+    } else {
+        format!("({})", each.join(" && "))
+    }
+}
+
+/// A value of an unsized list's C++ type `list`, built from the
+/// entries of `value`, a fixed-size list (TYPE-10).
+pub(super) fn from_entries(list: &str, value: &str) -> String {
+    format!(
+        "[](const auto& entries_) {{ return {list}(entries_.begin(), entries_.end()); }}({value})"
+    )
+}
+
+/// [`Emitter::declares_part`]'s walk: whether a part of `ty`, at any
+/// depth, has an equality the program declares, or none that is
+/// selected, with the candidates of `scope` in view. `declares` keeps
+/// each answer found for a type, and `reads` counts the types whose
+/// parts are read: each type `ty` reaches at most once, however many
+/// paths reach it and whether or not it holds itself.
+fn parts_declare(
+    program: &Program,
+    scope: Option<TestCandidateScope>,
+    ty: &Type,
+    declares: &mut Vec<(Type, bool)>,
+    reads: &mut usize,
+) -> bool {
+    if let Some((_, found)) = declares.iter().find(|(seen, _)| seen == ty) {
+        return *found;
+    }
+    let mut visited = vec![ty.clone()];
+    let mut waiting = vec![ty.clone()];
+    let mut found = false;
+    // `'walk:` labels the loop, so `break 'walk` leaves it from inside the `for`.
+    'walk: while let Some(next) = waiting.pop() {
+        *reads += 1;
+        for part in program.equality_parts(&next) {
+            match program.part_equality(&part, scope) {
+                PartEquality::Plain => {}
+                PartEquality::Declared(_) | PartEquality::Unselected => {
+                    found = true;
+                    break 'walk;
+                }
+                PartEquality::Structural => match declares.iter().find(|(seen, _)| *seen == part) {
+                    Some((_, true)) => {
+                        found = true;
+                        break 'walk;
+                    }
+                    Some((_, false)) => {}
+                    None if visited.contains(&part) => {}
+                    None => {
+                        visited.push(part.clone());
+                        waiting.push(part);
+                    }
+                },
+            }
+        }
+    }
+    if found {
+        declares.push((ty.clone(), true));
+    } else {
+        declares.extend(visited.into_iter().map(|seen| (seen, false)));
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_analyser::{CORE_FILES, NamedKind, ParsedFile, Type, analyse};
+    use hgl_diagnostics::{Diagnostics, render};
+    use hgl_lexer::lex;
+    use hgl_parser::{Entry, Limits, parse};
+    use hgl_source::SourceMap;
+
+    use super::parts_declare;
+
+    /// OPS-2: `S21`'s shared `list<S20>` parts reach `S0`, whose `tail`
+    /// holds `S0`, by 2^21 paths. No part declares an equality, and the
+    /// walk reads each type once: `S21` to `S1`, each `list<S0>` to
+    /// `list<S20>`, `S0` and `S0?`, 44 in all. Asked again, of any type
+    /// it read, it reads none (r23 3).
+    #[test]
+    fn a_shared_part_that_holds_itself_is_read_once() {
+        let mut source =
+            String::from("module m\nstruct S0 {\n    v: i64\n    tail: S0? = null\n}\n");
+        for level in 1..=21 {
+            let below = level - 1;
+            source.push_str(&format!(
+                "struct S{level} {{\n    a: list<S{below}>\n    b: list<S{below}>\n}}\n"
+            ));
+        }
+        source.push_str("const fn same(x: S21, y: S21) -> bool => x == y\n");
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let mut trees = Vec::new();
+        for (name, text) in std::iter::once(("m.hgl", source.as_str())).chain(CORE_FILES) {
+            let file = sources.add(name, text).expect("add a file");
+            let tokens = lex(&sources, file, &mut diagnostics);
+            let tree = parse(
+                &sources,
+                file,
+                &tokens,
+                Entry::SourceFile,
+                Limits::default(),
+                &mut diagnostics,
+            );
+            trees.push((file, tree));
+        }
+        let parsed: Vec<ParsedFile> = trees
+            .iter()
+            .map(|(file, tree)| {
+                ParsedFile::new(*file, tree).with_source(sources.file(*file).clone())
+            })
+            .collect();
+        let program = analyse(&parsed, &mut diagnostics);
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            render::to_string(&sources, &diagnostics)
+        );
+        let (module, found) = program
+            .modules
+            .iter()
+            .enumerate()
+            .find(|(_, module)| module.path == "m")
+            .expect("module m");
+        let named = |name: &str| Type::Named {
+            module,
+            declaration: found
+                .declarations
+                .iter()
+                .position(|declaration| declaration.name == name)
+                .expect("a struct"),
+            name: name.to_string(),
+            arguments: Vec::new(),
+            kind: NamedKind::Struct,
+        };
+        let mut declares = Vec::new();
+        let mut reads = 0;
+        assert!(!parts_declare(
+            &program,
+            None,
+            &named("S21"),
+            &mut declares,
+            &mut reads
+        ));
+        assert_eq!(reads, 44);
+        for name in ["S20", "S1", "S0"] {
+            assert!(!parts_declare(
+                &program,
+                None,
+                &named(name),
+                &mut declares,
+                &mut reads
+            ));
+        }
+        assert_eq!(reads, 44);
+    }
+}

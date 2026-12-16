@@ -1,0 +1,7 @@
+module demo.reduce_refusal
+
+# NATIVE-7, RED-5, EXPR-2: report the combiner, then the seed and list in written order.
+native fn combine(acc: i64, member: i64) -> i64
+native fn seed() -> i64
+native fn entries() -> list<i64>
+export fn reduce_mixed() -> i64 => reduce(combine, zero: seed(), items: entries())

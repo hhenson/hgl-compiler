@@ -193,13 +193,24 @@ analyser: partial
 - Selects Core's unsigned-octet ordering candidates when both operands are `bytes`.
 - An operand that is a generic parameter is compared as its declaration's requirements state (GEN-7)
 - Two zoned datetimes, in a value function, a hook and a graph: `==` and `!=` select core's candidates for them. The ordinary `utc` parameter can be a lifted input (EXPR-14). A zoned type has no ordering.
-- Left: a comparison with a nullable operand; other types in temporal bodies
+- A tuple written out beside a `T?` operand of `==` or `!=` is read as its `T`, so its entries are fitted to `T`'s positions, a `null` among them; a sequence written out there stays #1756 (TYPE-14, EXPR-5, #1742)
+- `==` or `!=` with a nullable operand, where a program declares a candidate of the operator, `eq_` or `compare_`, is first selected as any call is, tentatively; a selection that reaches a declared candidate taking a `T?` as a `T?`, or a result whole, stands with what its call reports (GEN-16), as does a tie (`operator.ambiguous`, GEN-6), with contextual operands read as its parameters (OPS-12, GEN-5, ERR-15). Otherwise it is recorded as written, with its test candidates (TST-1). Judged with a result operand's payload read (ERR-15), a pair that is no values of one type (an unrelated type, a tuple of another length, or one written out whose entries do not read as the other's positions, a nullable of another payload, two numbers of different types, a nested result) is selected as any call is, its operands as written: with no candidate it is `operator.no_candidate` (#1749). A test against `null` stays one.
+- Where core's structural `eq_<T>` is answered, and where a `T?` is compared with a `T`, records what `==` selects for each part's type, a tuple's positions, a nullable's payload, a result's value and error, a list's element, a dictionary's value and a concrete struct's fields, at every depth, per test-candidate view (`Program::equality`, #1748). A part whose `==` selects no one candidate is `operator.no_candidate` at the comparison, `!=` included through core's `ne_<T>`, and at a call whose requirement a structural `==` answers, at any depth of a declared candidate's answers, where the call settles late too, and at a callback specialized where its types are known: a generic function whose requirement a structural `==` answers, or a bare `eq_` or `ne_`, given for a function parameter (GEN-16, #1773): only for one that fits its template and whose `requires` holds, each failed part once per call however many requirements or compared types reach it, not while an enclosing call's candidates are ranked, a lambda's body included, but on the selected candidate's callback, and in the body of a lambda kept against a reflected template once that holds, a direct anonymous call's body in it included, each typed reading of it, as a field loop's (FN-10, FN-17, CTRL-12), and a `type(...)` query's operand, which its type replaces (TYPE-18), a folded `if` guard's included (CTRL-16), all kept within the lambda wherever their own site went, but none an enclosing call's discarded candidate made (GEN-5), a kept reflected one included (GEN-5, FN-17), after its `requires` is tested where its open result left it untested (GEN-3), after the call's shared packs settle and its inputs take their places for one read against a reflected template, unless an input naming its pack, or the call, is rejected (GEN-17), and once its own reflected pack holds and a candidate is selected for one read against a reflected public template, a fitting sibling still checked beside another callback's pack fault unless an input whose type names its bound pack, `Ps[key]` included, does not fit it in context, names a member that pack has not (each such pack, the known members still fitted), or, as an entry of a value pack of it, does not fit its own entry type, or where that value pack's entries, none included, are not as many as its types (GEN-10, GEN-17, EXPR-5), and for a scalar requirement beside a type pack. Left: a requirement over a pack's members, and a direct call of a function with a type pack (#1779). A part naming a generic parameter is judged where its instance is read (GEN-7, GEN-16): a generic body where a structural `==` answers a requirement or callback over such a part, `tuple<T, i64>`, is read again in each instance, which records and checks the parts it then has, and does not report again a part the declaration reported (#1783). Each type is judged once however many parts hold it. Monomorphisation makes the instance of each part's declared candidate in the comparison's view; a test against `null` asks for none.
+- Left: other types in temporal bodies
 
-transpiler: done
+transpiler: partial
 
 - Writes core's ordered comparison and value equality, including zoned equality and the
   `utc` option.
 - Compares `bytes` lexicographically as unsigned octets (TYPE-1).
+- A tuple, list, dictionary, struct, nullable or result whose part has a program's `eq_`,
+  or core's default `==` over a program's `compare_`, compares that part by it at every
+  depth, `==` and `!=` alike, calling the instance its test candidates make (#1748). A
+  result compares its tags, then the active value or error. Each compared type is one
+  helper, written once, and whether its parts declare one is found in one walk; a fixed-size list part is given to an unsized list parameter as a
+  list (TYPE-10). Example: `examples/generic-stats` (`Quote`).
+- Left: a generic part candidate, one with options, and a type that holds itself (in
+  either field order), each declined with a reason.
 
 ## OPS-3
 
@@ -522,6 +533,8 @@ transpiler: partial
 
 - Emits result invalidation, including clearing collection results and reference
   designations, and permits observation of the transition without a modified guard.
+- Eligible multiply written dictionaries of atomic structs stage invalidation so that publishing
+  then invalidating an unset output wakes no subscriber (TIME-7, #1812).
 - Left: unsupported output shapes follow TYPE-9.
 
 ## END-5
@@ -776,9 +789,8 @@ transpiler: partial
   is built, and a node's keys its configuration fixes, its own and those it
   hands helpers, when the SDK attaches it, before any start hook. A key
   that can differ between the calls of a cycle is left to the operation.
-- A selected switch child composes on the live run store, including captured
-  aliases and reads that determine its wiring (FN-9, CRUN-7).
-- Left: store access in a mapping loop child (hgraph#2007).
+- Selected branches and mapping children use the live run store at
+  composition, including reads that determine their wiring (FN-9, CRUN-7).
 
 ## CAP-7
 
@@ -954,13 +966,12 @@ runner: planned
 
 - One store for a run, which holds what its application put there when the graph is built; nothing outside the program puts a value there
 
-transpiler: partial
+transpiler: done
 
 - Creates one store for a run, populated by the application before graph construction,
   and executes its wiring-time store calls in order.
-- Composes each selected switch child on the live run store before its
-  nodes start, including on re-entry (FN-9, CAP-6).
-- Left: store access in a mapping loop child (hgraph#2007).
+- Composes each selected branch and live mapping child on the same run
+  store before its nodes start, including on re-entry (FN-9, CAP-6, MAP-7).
 
 ## CRUN-8
 
@@ -1050,7 +1061,7 @@ transpiler: partial
 
 transpiler: partial
 
-- A fixed-size map composes a child for each position at build time. In the supported keyed map, hgraph keeps a child as its inputs change and starts a new child when a removed key returns.
+- A fixed-size map composes a child for each position at build time. A live map composes each child on entry, including its store calls and fallible ordinary work (FN-9). Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle composes a fresh child.
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
 - Left: child lifetimes for several split growing lists (#370).
 
@@ -1079,8 +1090,9 @@ transpiler: partial
 
 - Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
 - The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
+- A live child can return a field of a local node or the value of a growing-list element (EXPR-7, EXPR-9).
 - Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
-- The positional map over one split growing list gives a list entry for each child. A child that gives its input is forwarded by a node, as hgraph's list map takes no pass-through result. The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element (hgraph 0.9.35). The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
+- The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
 - Left: other native result shapes (#370).
 
 ## RED-1
@@ -1138,10 +1150,14 @@ transpiler: planned
 
 ## SET-1
 
-transpiler: done
+transpiler: partial
 
 - The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update.
 - Core's private `_dict_keys` binds to the value candidate's provider.
+- Staged dictionaries of atomic structs keep keys silent when a whole write
+  cancels or a clear or invalidation restores the same membership (#1812).
+- Left: direct invalidation and restoration of a scalar dictionary with the same
+  keys can wake a key-set subscriber (hgraph#2198).
 - Boolean-keyed dictionary cases cover both membership changes and silent value-only updates on the SDK.
 - A captured key set, direct or through an HGL graph, publishes the same changes and is silent on a value-only update (ERR-7, #897).
 

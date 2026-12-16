@@ -1,0 +1,8 @@
+module demo.map_nullable_keys
+native fn entries() -> dict<i64,any>
+native fn selected() -> set<i64>?
+native fn callback(member: any) -> any
+export fn go(x: i64) -> i64 {
+    let mapped: dict<i64,any> = map{keys: selected()}(callback, entries())
+    return x
+}

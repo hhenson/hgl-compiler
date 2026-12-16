@@ -1066,13 +1066,24 @@ struct PublishedMapEntries {
 };
 } // namespace keyed_detail
 
-/// MAP-8 and MAP-10: materialize a boundary result whose input can withdraw independently.
-template <class V>
+/// MAP-8, MAP-10: a child that can outlive its input needs a writer for
+/// boundary inputs, projections and structural results. A plain local node
+/// can write the element directly unless it owns its own endpoint topology.
+template <bool OwnTerminal, class V>
 hgraph::Port<V> keyed_map_child_result(hgraph::Wiring& wiring, hgraph::Port<V> source) {
-    if (source.erased().is_boundary_source()) {
-        return hgraph::wire<keyed_detail::MapChildForward<V>>(wiring, source).template as<V>();
+    const auto* node = source.node();
+    if (node && source.path().empty()) {
+        // A logical Port<V> can hide a REF<V> terminal (e.g. tsl_element).
+        // Deferred maps require the declared schema even for a single split.
+        const auto* type = node->builder.type().schema();
+        if (type && hgraph::time_series_schema_equivalent(type->output_schema, keyed_detail::ts_meta<V>()) &&
+            (!OwnTerminal || (node->builder.output_endpoint().empty() && type->output_endpoint_schema.empty()))) {
+            return source;
+        }
+    } else if (!OwnTerminal) {
+        return source;
     }
-    return source;
+    return hgraph::wire<keyed_detail::MapChildForward<V>>(wiring, source).template as<V>();
 }
 
 /// MAP-10, SET-1: expose the keys and ticks of published map entries.

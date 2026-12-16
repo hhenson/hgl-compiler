@@ -1,0 +1,7 @@
+module demo.map_function_argument
+native fn callback(member: i64, f: fn(i64) -> i64) -> any
+const fn twice(x: i64) -> i64 => x * 2
+export fn go(items: dict<i64, i64>) -> i64 {
+    let mapped: dict<i64,any> = map(callback, items, twice)
+    return 1
+}

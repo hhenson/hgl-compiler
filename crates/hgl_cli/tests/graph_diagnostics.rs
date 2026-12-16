@@ -41,6 +41,7 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
 /// CTRL-5: a refused selection keeps its place between sibling views.
 /// CTRL-5, TYPE-14: it also precedes a view of its own result.
 /// NATIVE-7: an unavailable candidate is diagnosed before its arguments.
+/// GEN-21e.3: skipping the left operand does not itself refuse writeback.
 #[test]
 fn graph_calls_report_each_refused_view_and_the_unwired_native() {
     let directory = scratch("calls");
@@ -65,6 +66,13 @@ native impl fn tripled(value: i64) -> i64
 fn chosen(flag: bool, n: i64) -> i64 {
     return tripled(if flag { return n } else { n })
 }
+struct Holding { price: Quote }
+native impl fn add_(lhs: Quote, rhs: i64) -> Quote
+fn change(first: Holding, by: i64) -> Holding {
+    var next = first
+    next.price += by
+    return next
+}
 ",
     );
     let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
@@ -82,6 +90,7 @@ fn chosen(flag: bool, n: i64) -> i64 {
         ("a `return` in an `if` over a connection", "m.hgl:12:19"),
         (view, "m.hgl:12:55"),
         ("this call of connections", "m.hgl:17:12"),
+        ("this call of connections", "m.hgl:23:5"),
     ] {
         let message = messages.next().expect(&errors);
         assert!(
@@ -272,4 +281,98 @@ fn unsupported_projections_identify_the_result_read() {
 fn a_refused_native_call_stops_the_nullable_view() {
     check_input("39:28", &["this call of connections"]);
     check_input("39:9", &["a temporal value of `list<i64>?`"]);
+}
+
+/// GEN-21e.2, Core IDX-7, EXPR-7: an atomic intermediate parent stops
+/// writeback before the live index is needed. A structural one reaches it.
+#[test]
+fn a_plain_replacement_checks_its_parents_before_the_selected_root() {
+    let out = scratch("graph_replacements").join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.graph_replacements.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    let write = "an assignment to this part of a connection";
+    let mut messages = errors.split("error[build/target.unsupported]").skip(1);
+    for (place, reason) in [
+        ("graph_replacements.hgl:10:5", write),
+        ("graph_replacements.hgl:17:5", write),
+        (
+            "graph_replacements.hgl:17:9",
+            "a child of a connection at a connection",
+        ),
+    ] {
+        let message = messages.next().expect(&errors);
+        assert!(
+            message.contains(place) && message.contains(reason),
+            "{errors}"
+        );
+    }
+    assert!(messages.next().is_none(), "{errors}");
+}
+
+/// MAP-1, RED-5, NATIVE-7, EXPR-2: a refused child call still leaves
+/// each parent argument to report its own refusal in written order.
+#[test]
+fn refused_callbacks_keep_parent_diagnostics() {
+    for (file, places) in [
+        ("demo.map_refusal.hgl", &["6:43", "6:53"][..]),
+        ("demo.reduce_refusal.hgl", &["7:43", "7:58", "7:73"][..]),
+    ] {
+        let out = scratch("callback_refusal").join("out");
+        let output = hgl(&["emit", &fixture(file), "--out", &argument(&out)]);
+        let errors = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{errors}");
+        let mut messages = errors.split("error[build/target.unsupported]").skip(1);
+        for place in places {
+            let message = messages.next().expect(&errors);
+            assert!(
+                message.contains("this call of connections")
+                    && message.contains(&format!("{file}:{place}")),
+                "{errors}"
+            );
+        }
+        assert!(messages.next().is_none(), "{errors}");
+    }
+}
+
+/// MAP-1, MAP-5, EXPR-15: a refused initializer still leaves the
+/// declaration's temporal type to check. Diagnostics follow source order.
+#[test]
+fn refused_maps_keep_the_declaration_diagnostic() {
+    for (file, declaration, initializer, reason) in [
+        (
+            "demo.map_nullable_keys.hgl",
+            "6:9",
+            "6:43",
+            "a keyed map with a nullable keys connection",
+        ),
+        (
+            "demo.map_function_argument.hgl",
+            "5:9",
+            "5:54",
+            "a keyed map passing a function argument to its child",
+        ),
+    ] {
+        let out = scratch("map_declaration").join("out");
+        let output = hgl(&["emit", &fixture(file), "--out", &argument(&out)]);
+        let errors = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{errors}");
+        let mut messages = errors.split("error[build/target.unsupported]").skip(1);
+        for (place, reason) in [
+            (declaration, "a temporal value of `dict<i64, any>`"),
+            (initializer, reason),
+        ] {
+            let message = messages.next().expect(&errors);
+            assert!(
+                message.contains(&format!("{file}:{place}")) && message.contains(reason),
+                "{errors}"
+            );
+        }
+        assert!(messages.next().is_none(), "{errors}");
+    }
 }

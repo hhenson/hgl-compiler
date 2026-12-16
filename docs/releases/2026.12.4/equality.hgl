@@ -1,0 +1,29 @@
+module notes.equality
+
+struct Price {
+    cents: i64
+    venue: str
+}
+
+impl const fn eq_(lhs: Price, rhs: Price) -> bool => lhs.cents == rhs.cents
+
+struct Quote {
+    bid: Price
+    size: i64
+}
+
+fn same_quote(a: Quote, b: Quote) -> bool => a == b
+
+test each_part_compares_by_its_own_equality {
+    let lse = Price(cents: 10050, venue: "XLON")
+    let nyse = Price(cents: 10050, venue: "XNYS")
+    let higher = Price(cents: 10051, venue: "XLON")
+    assert eval same_quote(a: [Quote(bid: lse, size: 100), Quote(bid: lse, size: 100)],
+        b: [Quote(bid: nyse, size: 100), Quote(bid: higher, size: 100)]) == [true, false]
+    let last: tuple<Price, i64?>? = (lse, null)
+    assert last == (nyse, null)
+    assert last != (higher, null)
+}
+
+# expect-error(operator, "operator.no_candidate")
+const fn mismatched(size: i64?) -> bool => size == "100"

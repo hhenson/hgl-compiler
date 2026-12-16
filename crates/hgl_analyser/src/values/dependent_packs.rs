@@ -134,8 +134,25 @@ impl<'p> PackTypes<'p> {
         ty: &Type,
         map: &[(Location, &GenericArgument)],
     ) -> Result<Type, MemberFault> {
-        let fault = RefCell::new(None);
+        let (ty, faults) = self.project_known(ty, map, &[]);
+        faults.into_iter().next().map_or(Ok(ty), Err)
+    }
+
+    /// Specialize a written type as [`PackTypes::project`] does, with
+    /// each member its pack has not left unknown, and every such fault,
+    /// in written order (GEN-17). A member of a pack in `unresolved` is
+    /// unknown too, and a type that spreads one is not known at all.
+    pub(crate) fn project_known(
+        &self,
+        ty: &Type,
+        map: &[(Location, &GenericArgument)],
+        unresolved: &[Location],
+    ) -> (Type, Vec<MemberFault>) {
+        let faults = RefCell::new(Vec::new());
         let member = |at, name: &str, key: &Constant| {
+            if unresolved.contains(&at) {
+                return Some(Type::Unknown);
+            }
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let fault_here = match &key.value {
                 ConstantValue::Str(_) | ConstantValue::Int(_) => {
@@ -159,11 +176,15 @@ impl<'p> PackTypes<'p> {
                 | ConstantValue::Binary(..) => return None,
                 _ => MemberFault::KeyKind { key: key.clone() },
             };
-            fault.borrow_mut().get_or_insert(fault_here);
+            faults.borrow_mut().push(fault_here);
             Some(Type::Unknown)
         };
         let untold_sequence = Cell::new(false);
         let sequence = |at| {
+            if unresolved.contains(&at) {
+                untold_sequence.set(true);
+                return Some(Vec::new());
+            }
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let types = pack.types.clone();
             if let Some(source) = pack.forwarded_from
@@ -194,14 +215,12 @@ impl<'p> PackTypes<'p> {
             self.heaviest
         };
         let ty = substitute_with_packs(ty, map, &member, &sequence, bound);
-        fault.into_inner().map_or(
-            Ok(if untold_sequence.get() {
-                Type::Unknown
-            } else {
-                ty
-            }),
-            Err,
-        )
+        let ty = if untold_sequence.get() {
+            Type::Unknown
+        } else {
+            ty
+        };
+        (ty, faults.into_inner())
     }
 
     /// A known key must exist when a declaration writes its member type.
@@ -426,8 +445,25 @@ pub(super) fn operator_packs(
     Ok(result)
 }
 
+/// The packs a written type names, by their generic parameters: each
+/// `Ps` and each `Ps[key]` in it (GEN-17).
+pub(super) fn named_packs(ty: &Type) -> Vec<Location> {
+    // `any_part` takes a shared closure: the cell lets it collect.
+    let named = std::cell::RefCell::new(Vec::new());
+    ty.any_part(
+        &|part| {
+            if let Type::Parameter { at, .. } | Type::PackMember { pack: at, .. } = part {
+                named.borrow_mut().push(*at);
+            }
+            false
+        },
+        &|_| false,
+    );
+    named.into_inner()
+}
+
 /// The bounds from both the declared generic and the reflecting function type.
-fn reflected_bounds(
+pub(super) fn reflected_bounds(
     reflects: &crate::ReflectedPack,
     generic: &GenericParameter,
 ) -> (u64, Option<u64>) {
@@ -446,15 +482,22 @@ impl Typer<'_> {
     /// whose written types themselves use a pack member (GEN-17). The
     /// flag is true when the arguments of a pack declared for the
     /// callback do not match it (FN-8), which is reported at the call.
+    /// The positions of the callbacks read here whose part check waits
+    /// for the call's shared packs (OPS-2, [`Typer::check_selected_callback`])
+    /// are the third, with the index among the reports of each count
+    /// fault of a callback's own reflected pack: that fault is the
+    /// callback's, wherever it is placed.
     pub(super) fn read_dependent_call(
         &mut self,
         (name, list): (&TokenSite, &SourceUse),
         (callable, dependent): (Candidate<'_>, Option<usize>),
         (slots, map, defaulted): (&[Slot<'_>], &[(Location, &GenericArgument)], &[usize]),
         (assigned, values): (&mut [Assigned], &mut [Option<Expr>]),
-    ) -> (Vec<TypePackArgument>, bool) {
+    ) -> (Vec<TypePackArgument>, bool, (Vec<usize>, Vec<usize>)) {
         let program = self.env.program;
         let (module, _, signature) = callable;
+        let mut deferred = Vec::new();
+        let mut owned = Vec::new();
         let declared = &program.modules[module];
         // The computed entries can still fill this callback's inputs.
         // Its written reference can be read against its template.
@@ -555,18 +598,33 @@ impl Typer<'_> {
             // the call reports that exclusion alone.
             let unknown = for_this.is_some_and(|(_, pack)| unknown_exclusion(pack, map));
             let mark = unknown.then(|| self.mark());
-            let mut callback = self.function_argument_with_inputs(
-                &assigned[position].value,
-                &template,
-                &CallbackInputs {
-                    supplied: for_this.is_some().then_some(&arguments),
-                    excluded: &excluded,
-                    evidence: evidence.as_ref().filter(|_| for_this.is_some()),
-                    inferred: None,
-                    result_shapes: &result_shapes,
-                    law_inputs: &law_inputs,
+            // OPS-2, GEN-17: what a structural `==` the callback reaches
+            // compares part by part is checked once the shared packs
+            // have settled, where a mismatch with them is the report.
+            let inputs = CallbackInputs {
+                supplied: for_this.is_some().then_some(&arguments),
+                excluded: &excluded,
+                evidence: evidence.as_ref().filter(|_| for_this.is_some()),
+                inferred: None,
+                result_shapes: &result_shapes,
+                law_inputs: &law_inputs,
+            };
+            let mut callback = self.with_position(
+                |modes| &mut modes.defer_parts,
+                true,
+                |typer| {
+                    typer.function_argument_with_inputs(
+                        &assigned[position].value,
+                        &template,
+                        &inputs,
+                    )
                 },
             );
+            // Whether the callback's part check waits for the shared
+            // packs: not where its reading was taken back, nor where its
+            // reflected pack's count rejects it below, wherever that is
+            // reported (GEN-10).
+            let mut defer = mark.is_none();
             if let Some(mark) = mark {
                 self.take_back(mark, false);
             }
@@ -631,19 +689,26 @@ impl Typer<'_> {
                 // and reflects nothing; its read reported the failure (#1762).
                 let read = !matches!(callback.ty, Type::Unknown);
                 if reflected.forwarded_from.is_none() && !unknown && read {
+                    let counted = self.results.diagnostics.len();
                     self.check_pack_count(
                         list,
                         &reflects.name,
                         bounds,
                         &vec![callback.at; reflected.types.len()],
                     );
+                    let reported = self.results.diagnostics.len();
+                    defer &= reported == counted;
+                    owned.extend(counted..reported);
                 }
                 packs.push(reflected);
+            }
+            if defer {
+                deferred.push(position);
             }
             values[position] = Some(callback);
         }
         packs.sort_by_key(|pack| pack.parameter);
-        (packs, rejected)
+        (packs, rejected, (deferred, owned))
     }
 
     /// FN-8 and FN-17: read each function named in a pack declared for a
@@ -1037,7 +1102,15 @@ pub(super) fn reflect(template: &FunctionType, callback: &Expr) -> Vec<(PackKey,
                 .declared()
                 .is_none_or(|parameter| parameter.pack.is_none())
         })
-        .filter_map(|input| Some((PackKey::Name(input.name()?.to_string()), input.ty().clone())))
+        // An input the function type did not name is reached by its position
+        // in the reflection, as a `tuple<Ps>` gives it (FN-17, GEN-17).
+        .enumerate()
+        .map(|(position, input)| {
+            let key = input.name().map_or(PackKey::Position(position), |name| {
+                PackKey::Name(name.to_string())
+            });
+            (key, input.ty().clone())
+        })
         .collect()
 }
 

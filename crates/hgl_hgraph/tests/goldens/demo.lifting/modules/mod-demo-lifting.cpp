@@ -1127,7 +1127,7 @@ struct impl_
             static constexpr auto name = "demo.lifting:if on line 279";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> y_hgl)
             {
-                return (x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
+                return ::hglrt::selected_child_result(wiring_, (x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>());
             }
         };
     
@@ -1137,7 +1137,7 @@ struct impl_
             static constexpr auto name = "demo.lifting:if on line 279";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> y_hgl)
             {
-                return (y_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
+                return ::hglrt::selected_child_result(wiring_, (y_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>());
             }
         };
     

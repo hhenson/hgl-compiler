@@ -230,11 +230,9 @@ transpiler: partial
 
 - Writes growing lists (`list<T>` and `list<T, unbounded>`) and fixed-size
   lists from size zero up, in value code and as connections. A zero-size fixed
-  list's temporal form is hgraph's growing `TSL`, which holds no position: its
-  value is the empty `std::array`, and its whole and delta publications are
-  the fixed list's (hgraph's own `TSL` registry refuses a fixed size of zero;
-  #829). A comprehension or map whose fixed result has no position is wired as
-  a constant.
+  list uses hgraph's native `TSL<S, 0>` and an empty `std::array`. Its bundle
+  field keeps the zero extent. A comprehension or map whose fixed result has
+  no position is wired as a constant.
 - A fixed-size list given to an unsized parameter is copied into a growing
   list (`emit::calls`), in a lifted call with a default too (`emit::lifting`).
 - Left: A zero-size fixed list in a form the target does not write yet follows
@@ -331,6 +329,8 @@ transpiler: partial
   compares a nullable value with its T. Writes nullable scalar and enum connections and
   lifts T to a supported `T?` connection. A refined read in a temporal branch
   uses a connection of the payload's type (ERR-12).
+- A live map child can widen an input or a local node field from `T` to
+  `T?` on entry. Its output has the declared nullable schema (FN-9, MAP-10).
 - Writes a nullable of a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs as
   one endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against

@@ -421,10 +421,12 @@ fn project(
             operator,
             left,
             right,
+            test_candidates,
         } => ExprKind::Binary {
             operator: *operator,
             left: Box::new(read(left)?),
             right: Box::new(read(right)?),
+            test_candidates: *test_candidates,
         },
         ExprKind::Call {
             callee,

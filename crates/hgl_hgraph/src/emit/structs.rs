@@ -21,7 +21,7 @@
 //! | `out.bid = value` in a `when` (TIME-7: "admitted piecewise mutation") | the publication of the field's child, as its form publishes |
 //! | `delta_value(quote)` (END-3, TYPE-16) | `::hglrt::fn_delta_value(quote)`: each field that published in the cycle, with its delta |
 //! | `update(quote).bid` in a graph (EXPR-7) | `::hglrt::field_port<0>(port)`, the child's own connection |
-//! | `quote.bid = price` in a graph, `quote` a `var` connection (EXPR-15) | `quote = ::hglrt::replaced_field<0>(quote, price);`, a new structural port (`control` writes the statement) |
+//! | `quote.bid = price` in a graph, `quote` a `var` connection (EXPR-15) | `quote = ::hglrt::replaced_field<0>(quote, price);`, a new structural port (`graphs` writes the statement) |
 //! | `whole(quote).bid` of an atomic struct in a graph | `::hglrt::atomic_field<0, S>(wiring_, port)`, a node that publishes the field at each whole publication |
 //! | A cell of a trace of one (TST-5) | a `hglrt::testing::Cell<T>`: its delta, or its whole value (`Whole<T>`); a trace of an atomic struct one of `hglrt::atomic_trace<S>`, whose cell, the whole struct, is its delta |
 //! | A list field, `counts: list<i64>`, a list position (TYPE-9) | the list's own form, the `lists` family's `TSL`, asked of the dispatch point; the struct's nominal bundle holds the field as the value hgraph holds that `TSL` as, `::hglrt::list_value<::hgraph::Int>`; read and published through the list's own form (endpoints.h, `whole` and `publisher`) |
@@ -52,13 +52,15 @@ use hgl_lower::types::{fields_of, fixed_list_size, inherited};
 
 use super::Emitter;
 use super::forms::Family;
-use super::graphs::WIRING;
+use super::graphs::{Printer, WIRING};
 use super::names;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
 use super::types::{cpp_type, cpp_type_in};
 use super::values::INDENT;
 use crate::runtime;
+use hgl_diagnostics::Location;
+use hgl_lower::wire::{Operand, Unwritten};
 
 /// The structs' family: structs, tuples and atomic structs.
 pub(super) struct Structs;
@@ -195,21 +197,18 @@ fn bundle_field(
         // maximum tick count, or a growing list for a duration window.
         Type::RollingWindow { value, maximum, .. } => {
             let element = bundle_field(program, value, depth, checked)?;
-            let count = match maximum.value {
-                ConstantValue::Int(count) if count > 0 => count,
-                ConstantValue::Duration(_) => 0,
-                _ => return None,
-            };
-            Some(format!(
-                "::{}::list_value<{element}, {count}>",
-                runtime::NAMESPACE
-            ))
+            match maximum.value {
+                ConstantValue::Int(count) if count > 0 => Some(format!(
+                    "::{}::list_value<{element}, {count}>",
+                    runtime::NAMESPACE
+                )),
+                ConstantValue::Duration(_) => {
+                    Some(format!("::{}::list_value<{element}>", runtime::NAMESPACE))
+                }
+                _ => None,
+            }
         }
-        // A list field, whose temporal form is the `lists` family's `TSL`:
-        // the value schema hgraph holds that `TSL` as, of the element's
-        // (structs.h, `list_value`), which the bundle's field must be. A
-        // fixed list of size zero is held as the growing list it is written
-        // as (`list_value<E, 0>`, hgl-compiler#829).
+        // TYPE-10: only a growing field omits the extent. Zero is fixed.
         Type::List { element, size } => {
             let element = bundle_field(program, element, depth, checked)?;
             match fixed_list_size(size.as_ref()) {
@@ -242,18 +241,17 @@ fn generic_window_field(
 ) -> Option<String> {
     let ns = runtime::NAMESPACE;
     let element = cpp_type_in(program, value, Some(queries))?;
+    let element = format!("::{ns}::bundle_value<{element}>");
     let positions = match &maximum.value {
         ConstantValue::Int(count) if *count > 0 => count.to_string(),
-        ConstantValue::Duration(_) => "0".to_string(),
+        ConstantValue::Duration(_) => return Some(format!("::{ns}::list_value<{element}>")),
         ConstantValue::Parameter { name, .. } => format!(
             "::{ns}::window_positions<{}>",
             names::template_parameter(name)
         ),
         _ => return None,
     };
-    Some(format!(
-        "::{ns}::list_value<::{ns}::bundle_value<{element}>, {positions}>"
-    ))
+    Some(format!("::{ns}::list_value<{element}, {positions}>"))
 }
 
 /// Native collection keys with scalar storage. TYPE-1 excludes float keys.
@@ -655,43 +653,6 @@ impl Family for Structs {
         text.push_str(&format!("{}{published}\n", INDENT.repeat(depth)));
         true
     }
-
-    // EXPR-7, TYPE-9: a field of a struct's connection, or a position of a
-    // tuple's, is that child's own connection; a field of an atomic
-    // struct's is a node that reads the whole value.
-    fn wiring(
-        &self,
-        emitter: &mut Emitter<'_>,
-        scope: &mut Scope<'_>,
-        value: &Expr,
-    ) -> Option<String> {
-        let (base, index) = match &value.kind {
-            ExprKind::Field { base, member } => (base, *member),
-            ExprKind::Index { base, index } if matches!(base.ty, Type::Tuple(_)) => {
-                let ExprKind::Literal(Value::Int(position)) = index.kind else {
-                    return None;
-                };
-                (base, usize::try_from(position).ok()?)
-            }
-            _ => return None,
-        };
-        let atomic = match form(emitter, &base.ty)? {
-            Form::Struct(_) | Form::Tuple(_) => false,
-            Form::Atomic(_) => true,
-        };
-        let port = emitter.wiring_form(scope, base);
-        if atomic {
-            let schema = emitter.temporal_schema(&value.ty, value.at)?;
-            return Some(format!(
-                "::{}::atomic_field<{index}, {schema}>({WIRING}, {port})",
-                runtime::NAMESPACE
-            ));
-        }
-        Some(format!(
-            "::{}::field_port<{index}>({port})",
-            runtime::NAMESPACE
-        ))
-    }
 }
 
 /// The type of the endpoint `local` of `locals`: a temporal input's own,
@@ -803,40 +764,41 @@ fn child_operation(
 }
 
 impl Emitter<'_> {
-    /// The connection the root of `place` becomes where `part`, a port of
-    /// the place's own form, is assigned to it in a graph (EXPR-15:
-    /// "`point.x = price` rebinds `point` to a new connection, which is
-    /// `point` with its `x` from `price`"). Each field of a struct, or
-    /// constant position of a tuple, on the way down is replaced in a new
-    /// structural port (`::hglrt::replaced_field`), the innermost first; the
-    /// root's other children are its own. `None` where the place is no
-    /// such chain: a part of an atomic struct, or a list's element.
-    pub(super) fn rebound_place(
+    /// TYPE-9: an atomic parent publishes a whole payload. Other parents
+    /// expose the selected member as a port of its own.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn member_port(
         &mut self,
         scope: &mut Scope,
-        place: &Expr,
-        part: String,
+        printer: &mut Printer,
+        parent: &Type,
+        of: &Result<Operand, Unwritten>,
+        index: usize,
+        ty: &Type,
+        at: Location,
+        save_parent: bool,
     ) -> Option<String> {
-        let (base, index) = match &place.kind {
-            ExprKind::Local(_) => return Some(part),
-            ExprKind::Field { base, member } => (base, *member),
-            ExprKind::Index { base, index } if matches!(base.ty, Type::Tuple(_)) => {
-                let ExprKind::Literal(Value::Int(position)) = index.kind else {
-                    return None;
-                };
-                (base, usize::try_from(position).ok()?)
+        let form = form(self, parent)?;
+        let port = printer.supply(self, scope, of);
+        let ns = runtime::NAMESPACE;
+        Some(match form {
+            Form::Atomic(_) => {
+                let schema = self.temporal_schema(ty, at)?;
+                format!("::{ns}::atomic_field<{index}, {schema}>({WIRING}, {port})")
             }
-            _ => return None,
-        };
-        if !matches!(form(self, &base.ty)?, Form::Struct(_) | Form::Tuple(_)) {
-            return None;
-        }
-        let whole = self.wiring_form(scope, base);
-        let replaced = format!(
-            "::{}::replaced_field<{index}>({whole}, {part})",
-            runtime::NAMESPACE
-        );
-        self.rebound_place(scope, base, replaced)
+            Form::Struct(_) | Form::Tuple(_) => {
+                let child = format!("::{ns}::field_port<{index}>({port})");
+                if save_parent {
+                    printer.saved.save(port, index);
+                }
+                child
+            }
+        })
+    }
+
+    /// EXPR-15: only structural parents support replacement of a single member.
+    pub(super) fn structural_parent(&mut self, ty: &Type) -> bool {
+        matches!(form(self, ty), Some(Form::Struct(_) | Form::Tuple(_)))
     }
 
     /// What the struct `index` of the module tells hgraph and the library

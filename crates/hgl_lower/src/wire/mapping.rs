@@ -1,0 +1,425 @@
+//! MAP-1, RED-5: turn the analyser's selected callback into a child graph.
+//! Written arguments belong to the parent. The child sees only its boundary
+//! positions, including the enclosing values an anonymous function captures.
+
+use std::rc::Rc;
+
+use hgl_analyser::Type;
+use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, ValueCategory};
+use hgl_diagnostics::Location;
+
+use super::{Builder, Held, Operand, Unwritten, Wired, anonymous_arguments, widened_from};
+use crate::calls::{self, KeyedMapInput, KeyedMapProblem, keyed_map_call, ordered_list_reduction};
+use crate::graphs::callback_built;
+use crate::reasons;
+use crate::selection::{Captures, Graph, Output, Step, bind_expression};
+
+/// A value or connection supplied by the enclosing graph (FN-3, FN-14).
+#[derive(Clone, Debug)]
+pub struct Binding {
+    /// Where the input is supplied.
+    pub at: Location,
+    /// Its type at the boundary.
+    pub ty: Type,
+    /// A refusal stays beside its siblings in evaluation order (EXPR-2).
+    pub from: Result<Operand, Unwritten>,
+}
+
+/// A written map or reduction argument (EXPR-2).
+#[derive(Clone, Debug)]
+pub struct Parent {
+    /// Position in the source argument list, including static arguments.
+    pub position: usize,
+    /// The parent's operand.
+    pub binding: Binding,
+}
+
+/// How one child obtains its argument (MAP-5, MAP-9, FN-14).
+#[derive(Clone, Debug)]
+pub enum MapSource {
+    /// The current key or position.
+    Key,
+    /// One entry of this connection.
+    Split(Parent),
+    /// The entire connection.
+    Whole(Parent),
+    /// A written ordinary argument.
+    Configured(Parent),
+    /// A local captured by an anonymous callback.
+    Captured(Result<Operand, Unwritten>),
+}
+
+/// The input of one map child after splitting (MAP-5, MAP-6).
+#[derive(Clone, Debug)]
+pub struct MapInput {
+    /// Its parent operand or injected key.
+    pub source: MapSource,
+    /// Where the callback takes this input.
+    pub at: Location,
+    /// The type the child sees.
+    pub ty: Type,
+}
+
+/// A result-bearing map and its one graph per member (MAP-1, MAP-2).
+#[derive(Clone, Debug)]
+pub struct KeyedMap {
+    /// The map call.
+    pub at: Location,
+    /// Whether the children correspond to list positions (MAP-6).
+    pub positional: bool,
+    /// The supplied lifecycle keys, if any (MAP-5).
+    pub keys: Option<Parent>,
+    /// An explicit join for several splits without explicit keys (MAP-5).
+    pub join: Option<Parent>,
+    /// Callback slots, in parameter order (MAP-9).
+    pub inputs: Vec<MapInput>,
+    /// The graph applied to each member.
+    pub child: Graph,
+    /// The resulting list or dictionary.
+    pub gives: Output,
+}
+
+/// A growing-list ordered fold over a child graph (RED-5).
+#[derive(Clone, Debug)]
+pub struct Reduction {
+    /// The reduction call.
+    pub at: Location,
+    /// The list to visit.
+    pub list: Parent,
+    /// The initial accumulator, including any TYPE-14 view.
+    pub seed: Parent,
+    /// The type of one list member.
+    pub member: Type,
+    /// Enclosing inputs after the accumulator and member (FN-14).
+    pub captures: Vec<Binding>,
+    /// The graph combining the accumulator and member.
+    pub child: Graph,
+    /// The final accumulator.
+    pub gives: Output,
+}
+
+fn problem(issue: KeyedMapProblem) -> Unwritten {
+    match issue {
+        KeyedMapProblem::ConstantKey(at) => Unwritten::new(at, &reasons::MAP_CONST_KEY),
+        KeyedMapProblem::FunctionArgument(at) => Unwritten::new(at, &reasons::MAP_FUNCTION),
+    }
+}
+
+impl Builder<'_, '_> {
+    pub(super) fn mapping(
+        &mut self,
+        value: &Expr,
+        held: &Held,
+    ) -> Option<Result<Operand, Unwritten>> {
+        let ExprKind::Call {
+            callee, arguments, ..
+        } = &value.kind
+        else {
+            return None;
+        };
+        let program = self.site.program;
+        if let Some(map) = keyed_map_call(program, value) {
+            return Some(match map {
+                Ok(map) => self.keyed_map(value, arguments, map, held),
+                Err(issue) => Ok(self.refused_map(value, problem(issue))),
+            });
+        }
+        if matches!(callee, Callee::DeferredOperator(_)) {
+            let issue = arguments
+                .iter()
+                .find_map(|arg| keyed_map_call(program, &arg.value)?.err())?;
+            return Some(Ok(self.refused_map(value, problem(issue))));
+        }
+        ordered_list_reduction(program, value)
+            .map(|fold| self.reduction(value, arguments, fold, held))
+    }
+
+    // MAP-1, EXPR-15: keep an early refusal on the initializer so its
+    // declaration still reaches the target for a separate type check.
+    fn refused_map(&mut self, value: &Expr, error: Unwritten) -> Operand {
+        self.push(value.at, Wired::Alias { of: Err(error) }, &value.ty, false)
+    }
+
+    // EXPR-2: held positions apply only to this call, never to its operands.
+    fn parent(
+        &mut self,
+        position: usize,
+        value: &Expr,
+        port: Option<&Type>,
+        held: &Held,
+    ) -> Parent {
+        let ty = port.unwrap_or(&value.ty);
+        let from = if let Some(index) = held.given.iter().position(|&p| p == position) {
+            let input = Operand::Input { index };
+            if widened_from(&value.ty, ty).is_some() {
+                Ok(self.push(
+                    value.at,
+                    Wired::View {
+                        of: Ok(input),
+                        ty: ty.clone(),
+                    },
+                    ty,
+                    false,
+                ))
+            } else {
+                Ok(input)
+            }
+        } else {
+            let from = self.binding(value, port);
+            if from.is_ok() {
+                bind_expression(&mut self.bound, value);
+            }
+            from
+        };
+        Parent {
+            position,
+            binding: Binding {
+                at: value.at,
+                ty: ty.clone(),
+                from,
+            },
+        }
+    }
+
+    fn binding(&mut self, value: &Expr, port: Option<&Type>) -> Result<Operand, Unwritten> {
+        match port {
+            Some(ty) => self.connection(value, ty),
+            None => Ok(Operand::Value {
+                value: Box::new(value.clone()),
+            }),
+        }
+    }
+
+    fn keyed_map(
+        &mut self,
+        value: &Expr,
+        arguments: &[Argument],
+        map: calls::KeyedMap,
+        held: &Held,
+    ) -> Result<Operand, Unwritten> {
+        if let Some(keys) = map.keys
+            && !matches!(arguments[keys].value.ty, Type::Set(_))
+        {
+            let error = Unwritten::new(arguments[keys].value.at, &reasons::MAP_KEYS);
+            return Ok(self.refused_map(value, error));
+        }
+        let ExprKind::Call {
+            arguments: bound, ..
+        } = &map.callback.kind
+        else {
+            unreachable!("MAP-1 binds a call")
+        };
+        let mut ports = vec![None; arguments.len()];
+        let mut splits = 0;
+        for &source in &map.inputs {
+            match source {
+                KeyedMapInput::Key => {}
+                KeyedMapInput::Split(i) => {
+                    splits += 1;
+                    ports[i] = Some(true);
+                }
+                KeyedMapInput::Whole(i) => ports[i] = Some(true),
+                KeyedMapInput::Configuration(i) => ports[i] = Some(false),
+            }
+        }
+        // EXPR-2: lower before reordering. Each supplied slot takes its
+        // operand once, including when the key is in the middle (MAP-9).
+        let mut keys = None;
+        let mut join = None;
+        let mut parents = vec![None; arguments.len()];
+        for (i, arg) in arguments.iter().enumerate() {
+            let v = &arg.value;
+            if Some(i) == map.keys {
+                keys = Some(self.parent(i, v, Some(&v.ty), held));
+            } else if Some(i) == map.join && map.keys.is_none() && splits > 1 {
+                join = Some(self.parent(i, v, None, held));
+            } else if let Some(port) = ports[i] {
+                parents[i] = Some(self.parent(i, v, port.then_some(&v.ty), held));
+            }
+        }
+        let mut take = |i: usize| parents[i].take().expect("one argument per map slot");
+        let mut inputs = Vec::new();
+        let mut given = Vec::new();
+        for (position, (source, arg)) in map.inputs.into_iter().zip(bound).enumerate() {
+            let source = match source {
+                KeyedMapInput::Key => MapSource::Key,
+                KeyedMapInput::Split(i) => MapSource::Split(take(i)),
+                KeyedMapInput::Whole(i) => MapSource::Whole(take(i)),
+                KeyedMapInput::Configuration(i) => MapSource::Configured(take(i)),
+            };
+            let ty = &arg.value.ty;
+            given.push((
+                position,
+                (!matches!(source, MapSource::Configured(_))).then(|| ty.clone()),
+            ));
+            inputs.push(MapInput {
+                source,
+                at: arg.value.at,
+                ty: ty.clone(),
+            });
+        }
+        let (child, captures) = self.callback(map.callback, given, false)?;
+        inputs.extend(captures.into_iter().map(|binding| MapInput {
+            at: binding.at,
+            ty: binding.ty,
+            source: MapSource::Captured(binding.from),
+        }));
+        let name = self.next();
+        self.steps.push(Step::KeyedMap(Box::new(KeyedMap {
+            at: value.at,
+            positional: map.positional,
+            keys,
+            join,
+            inputs,
+            child,
+            gives: Output::Value {
+                name,
+                ty: value.ty.clone(),
+            },
+        })));
+        Ok(Operand::Temp { name })
+    }
+
+    fn reduction(
+        &mut self,
+        value: &Expr,
+        arguments: &[Argument],
+        fold: calls::OrderedReduction,
+        held: &Held,
+    ) -> Result<Operand, Unwritten> {
+        let ExprKind::Call {
+            arguments: bound, ..
+        } = &fold.combiner.kind
+        else {
+            unreachable!("RED-5 binds a call")
+        };
+        let accumulator = &bound[0].value.ty;
+        let member = bound[1].value.ty.clone();
+        let [items, zero] = fold.inputs;
+        let mut supply = |i: usize| {
+            let v = &arguments[i].value;
+            self.parent(
+                i,
+                v,
+                Some(if i == items { &v.ty } else { accumulator }),
+                held,
+            )
+        };
+        let (list, seed) = if items < zero {
+            (supply(items), supply(zero))
+        } else {
+            let seed = supply(zero);
+            (supply(items), seed)
+        };
+        let given = vec![(0, Some(accumulator.clone())), (1, Some(member.clone()))];
+        let (child, captures) = self.callback(fold.combiner, given, true)?;
+        let name = self.next();
+        self.steps.push(Step::Reduction(Box::new(Reduction {
+            at: value.at,
+            list,
+            seed,
+            member,
+            captures,
+            child,
+            gives: Output::Value {
+                name,
+                ty: value.ty.clone(),
+            },
+        })));
+        Ok(Operand::Temp { name })
+    }
+
+    // FN-14: close over the enclosing locals before entering the child's
+    // independent run. A temporal combiner takes its declared capture types.
+    fn callback(
+        &mut self,
+        mut call: Expr,
+        mut given: Vec<(usize, Option<Type>)>,
+        reduction: bool,
+    ) -> Result<(Graph, Vec<Binding>), Unwritten> {
+        let site = self.site;
+        let mut captures = Vec::new();
+        let lifted = call.is_lifted();
+        let ExprKind::Call {
+            callee, arguments, ..
+        } = &mut call.kind
+        else {
+            unreachable!("bound callback")
+        };
+        if let Callee::Anonymous(function) = callee {
+            let bound = anonymous_arguments(site.locals, function, arguments).ok_or_else(|| {
+                if reduction {
+                    Unwritten::new(call.at, &reasons::REDUCTION_CAPTURE)
+                } else {
+                    Unwritten::new(function.at, &reasons::MAP_CAPTURE)
+                }
+            })?;
+            for (position, argument) in bound.iter().enumerate().skip(arguments.len()) {
+                let value = &argument.value;
+                let (ty, port) = if reduction && !lifted {
+                    let local = &function.body.locals[position];
+                    (&local.ty, local.category != ValueCategory::Value)
+                } else {
+                    (&value.ty, value.is_connection())
+                };
+                let from = self.binding(value, port.then_some(ty));
+                captures.push(Binding {
+                    at: value.at,
+                    ty: ty.clone(),
+                    from,
+                });
+                given.push((position, port.then(|| ty.clone())));
+            }
+            *arguments = bound;
+        }
+        let (inputs, configured): (Vec<_>, Vec<_>) =
+            (0..given.len()).partition(|&i| given[i].1.is_some());
+        let mut child = Builder::new(site);
+        let target = if lifted {
+            child.lift(&call, &given, &[], Some(&call.ty), None)
+        } else {
+            let positions: Vec<_> = (0..given.len()).collect();
+            child.call(
+                &call,
+                Held {
+                    given: &positions,
+                    ..Held::default()
+                },
+            )
+        };
+        let returned = Output::Returned(call.ty.clone());
+        // NATIVE-7, EXPR-2: a refused callback has no producer. Keep its
+        // refusal on the child return so the parent still visits its inputs.
+        if let Ok(Operand::Temp { name }) = target {
+            let Step::Wire(last) = &mut child.steps[name.0 as usize] else {
+                unreachable!("callback ends in a wire")
+            };
+            last.gives = Some(returned.clone());
+        } else {
+            let error = target
+                .err()
+                .unwrap_or_else(|| Unwritten::new(call.at, &reasons::CALLBACK_NATIVE));
+            child.steps = vec![Step::Wire(super::Wire {
+                at: call.at,
+                what: Wired::Alias { of: Err(error) },
+                gives: Some(returned.clone()),
+                sequenced: false,
+                declares: None,
+                discarded: false,
+            })];
+        }
+        Ok((
+            Graph {
+                captures: Rc::new(Captures {
+                    inputs,
+                    configured,
+                    stores: vec![],
+                }),
+                built: callback_built(site.program, site.instances, &call),
+                steps: child.steps,
+                gives: vec![returned],
+            },
+            captures,
+        ))
+    }
+}

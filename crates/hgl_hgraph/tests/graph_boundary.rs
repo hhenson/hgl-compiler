@@ -7,12 +7,13 @@ use proc_macro2::{Spacing, TokenStream, TokenTree};
 /// count with the change that removes a read, even when it reaches zero.
 const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("graphs.rs", 16, 1),
+    ("graphs/children.rs", 0, 0),
     ("lifting.rs", 53, 1),
-    ("references.rs", 9, 9),
-    ("mapping.rs", 4, 4),
-    ("reduction.rs", 4, 4),
-    ("lists.rs", 20, 20),
-    ("structs.rs", 24, 24),
+    ("references.rs", 9, 8),
+    ("mapping.rs", 4, 0),
+    ("reduction.rs", 4, 0),
+    ("lists.rs", 20, 16),
+    ("structs.rs", 24, 17),
     ("nullables.rs", 8, 4),
 ];
 

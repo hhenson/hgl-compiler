@@ -1,0 +1,6 @@
+module demo.map_refusal
+
+# NATIVE-7, MAP-1: both the callback and the split input lack a provider.
+native fn callback(member: i64) -> i64
+native fn entries() -> list<i64>
+export fn map_mixed() -> list<i64> => map(callback, entries())

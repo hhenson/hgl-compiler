@@ -82,3 +82,85 @@ test invalid_fields {{
         );
     }
 }
+
+/// TYPE-14, EXPR-5, EXPR-8, OPS-2: a tuple written out beside a `T?` is read
+/// as its `T`, on either side: a `null` and a nested tuple among its entries
+/// are fitted, and a position of another type is rejected (#1742).
+#[test]
+fn a_tuple_literal_beside_a_nullable_tuple_is_read_as_its_payload() {
+    let checked = module(
+        r#"
+struct Row { cells: tuple<tuple<str, i64>, i64> }
+test fitted {
+    let changed = delta<Row>(cells: (("a", 3), 4))
+    assert changed.cells == (("a", 3), 4)
+    assert (("a", 3), 4) != changed.cells
+    assert changed.cells != (null, 4)
+}
+test collection_entry {
+    let t: tuple<list<i64>, i64?>? = ([1], null)
+    assert t == ([1], null)
+}
+test fixed_collection_entry {
+    let t: tuple<list<i64, 1>, i64?>? = ([1], null)
+    assert t == ([1], null)
+}
+test widened_collection_entry {
+    let t: tuple<list<f64>, i64?>? = ([1], null)
+    assert t == ([1], null)
+    assert t != ([2.5], null)
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let checked = module(
+        r#"
+struct Row { cells: tuple<str, i64> }
+test mismatch {
+    let changed = delta<Row>(cells: ("a", 3))
+    assert changed.cells == ("a", "b")
+}
+"#,
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "operator/operator.no_candidate"),
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-14, EXPR-8, EXPR-9, OPS-2: a literal that cannot take the shape of the
+/// payload beside it is read as written, so its own rejection stands (#1742).
+#[test]
+fn a_literal_that_cannot_take_the_payloads_shape_keeps_its_rejection() {
+    for (body, code) in [
+        (
+            "let changed = delta<Row>(cells: (\"a\", 3))\n    assert changed.cells == (null, 3, 4)",
+            "type/null.context_type",
+        ),
+        (
+            "let changed = delta<Row>(cells: (\"a\", 3))\n    assert changed.cells == ((null, 3, 4), 4)",
+            "type/null.context_type",
+        ),
+        (
+            "let t: tuple<dict<str, i64>, i64>? = ([\"a\": 1], 4)\n    assert t == ([null], 4)",
+            "type/sequence.context_type",
+        ),
+        (
+            "let x: i64? = 3\n    assert x == []",
+            "type/sequence.context_type",
+        ),
+    ] {
+        let source =
+            format!("struct Row {{ cells: tuple<str, i64> }}\ntest rejected {{\n    {body}\n}}\n");
+        let checked = module(&source);
+        assert!(
+            checked.findings.iter().any(|finding| finding.code == code),
+            "{body}\n{}",
+            checked.report
+        );
+    }
+}

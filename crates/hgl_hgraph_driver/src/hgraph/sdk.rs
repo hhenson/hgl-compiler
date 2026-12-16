@@ -80,9 +80,13 @@ const DEBUG_HOLDS: [&str; 3] = [
 /// The hgraph tag this `hgl` writes C++ for (`HGRAPH_TAG`).
 const HGRAPH_TAG: &str = env!("HGL_HGRAPH_TAG");
 
+/// The commit [`HGRAPH_TAG`] is locked to (`HGRAPH_COMMIT`): an SDK of the
+/// tag built from another commit is not this `hgl`'s.
+const HGRAPH_COMMIT: &str = env!("HGL_HGRAPH_COMMIT");
+
 /// The variable that allows `build`, `test` and `run` to continue when
 /// the resolved SDK's `hgl-sdk.txt` tag is missing or differs from
-/// [`HGRAPH_TAG`].
+/// [`HGRAPH_TAG`], or its commit from [`HGRAPH_COMMIT`].
 pub(super) const ALLOW_TAG_MISMATCH: &str = "HGL_HGRAPH_ALLOW_TAG_MISMATCH";
 
 /// The variable whose flags are added to every compile and link.
@@ -689,6 +693,13 @@ impl Toolchain {
             format!("-D{SDK}={}", self.hgraph.sdk.display()),
             format!("-D{DEPS}={}", self.hgraph.deps.display()),
         ];
+        // The runtime's project refuses an SDK of another tag or commit
+        // (`runtime/hgraph/CMakeLists.txt`), unless ALLOW_TAG_MISMATCH
+        // allowed one.
+        if self.hgraph.tag_mismatch.is_none() {
+            flags.push(format!("-DHGL_HGRAPH_TAG={HGRAPH_TAG}"));
+            flags.push(format!("-DHGL_HGRAPH_COMMIT={HGRAPH_COMMIT}"));
+        }
         flags.extend(CONFINED.iter().map(|flag| flag.to_string()));
         Ok(flags)
     }
@@ -935,28 +946,54 @@ fn allows_tag_mismatch(variables: Variables) -> bool {
     variables(ALLOW_TAG_MISMATCH).is_some_and(|value| !value.is_empty() && value != "0")
 }
 
-/// Verifies that `sdk/hgl-sdk.txt` names [`HGRAPH_TAG`]. When
-/// `allow_mismatch` is false, a missing file, missing `tag`, or other
-/// tag returns an error naming the SDK path, both tags where present,
-/// and [`ALLOW_TAG_MISMATCH`]. When `allow_mismatch` is true, it
-/// returns a single-line warning instead.
+/// Verifies that `sdk/hgl-sdk.txt` names [`HGRAPH_TAG`] and
+/// [`HGRAPH_COMMIT`], each on the one line of its field, compared as it is
+/// (`package::parse_stamp`). When `allow_mismatch` is false, a missing or
+/// unreadable file, one with a NUL or CR byte, no one `tag` line, another
+/// tag, or no one `commit` line or another commit returns an error naming
+/// the SDK path, both identities where present, and
+/// [`ALLOW_TAG_MISMATCH`]. When `allow_mismatch` is true, it returns a
+/// single-line warning instead.
 fn check_sdk_tag(sdk: &Path, allow_mismatch: bool) -> Result<Option<String>, String> {
-    let reason = match package::read_tag(sdk) {
-        package::StampTag::Tag(tag) if tag == HGRAPH_TAG => return Ok(None),
-        package::StampTag::Tag(tag) => format!(
-            "the hgraph SDK in {} is hgraph {tag}'s, and this hgl writes for hgraph {HGRAPH_TAG}",
+    use package::StampError;
+    let reason = match package::stamp(sdk) {
+        Ok(package::Stamp {
+            tag: Some(tag),
+            commit,
+            ..
+        }) if tag == HGRAPH_TAG => match commit {
+            Some(commit) if commit == HGRAPH_COMMIT => return Ok(None),
+            commit => format!(
+                "the hgraph SDK in {} is hgraph {tag} at {}, and this hgl writes for hgraph \
+                 {HGRAPH_TAG} at {HGRAPH_COMMIT}",
+                sdk.display(),
+                commit.map_or_else(
+                    || "no one commit".to_string(),
+                    |commit| commit.escape_debug().to_string()
+                )
+            ),
+        },
+        Ok(package::Stamp { tag: Some(tag), .. }) => format!(
+            "the hgraph SDK in {} is hgraph {}'s, and this hgl writes for hgraph {HGRAPH_TAG}",
+            sdk.display(),
+            tag.escape_debug()
+        ),
+        Ok(package::Stamp { tag: None, .. }) => format!(
+            "the hgraph SDK in {} has no one `tag` line in `hgl-sdk.txt`, and this hgl writes for \
+             hgraph {HGRAPH_TAG}",
             sdk.display()
         ),
-        package::StampTag::MissingFile => format!(
+        Err(StampError::MissingFile) => format!(
             "the hgraph SDK in {} holds no `hgl-sdk.txt`, and this hgl writes for hgraph {HGRAPH_TAG}",
             sdk.display()
         ),
-        package::StampTag::MissingTag => format!(
-            "the hgraph SDK in {} has no `tag` in `hgl-sdk.txt`, and this hgl writes for hgraph {HGRAPH_TAG}",
+        Err(StampError::Unreadable(error)) => format!(
+            "cannot read `hgl-sdk.txt` in the hgraph SDK in {} ({error}), and this hgl writes for hgraph {HGRAPH_TAG}",
             sdk.display()
         ),
-        package::StampTag::Unreadable(error) => format!(
-            "cannot read `hgl-sdk.txt` in the hgraph SDK in {} ({error}), and this hgl writes for hgraph {HGRAPH_TAG}",
+        Err(StampError::NotText) => format!(
+            "the hgraph SDK in {} has a NUL or CR byte in `hgl-sdk.txt`, which is lines ended by \
+             LF, and this hgl writes for hgraph {HGRAPH_TAG} at {HGRAPH_COMMIT}",
             sdk.display()
         ),
     };
@@ -984,12 +1021,12 @@ fn check_sdk_tag(sdk: &Path, allow_mismatch: bool) -> Result<Option<String>, Str
 /// 2. else, where neither `HGL_HGRAPH_SDK` nor `HGL_HGRAPH_DEPS` names
 ///    libraries of the user's own, those the `hgl-debug` package
 ///    installs in the release's `libexec/hgraph-debug`, where they are
-///    whole, built for debugging and of the hgraph tag this `hgl` writes
+///    whole, built for debugging and of the hgraph tag and commit this `hgl` writes
 ///    for;
 /// 3. else the optimised ones, saying why.
 ///
-/// Every selected SDK must also match [`HGRAPH_TAG`] in its
-/// `hgl-sdk.txt`, unless [`ALLOW_TAG_MISMATCH`] is set.
+/// Every selected SDK must also match [`HGRAPH_TAG`] and [`HGRAPH_COMMIT`]
+/// in its `hgl-sdk.txt`, unless [`ALLOW_TAG_MISMATCH`] is set.
 ///
 /// Both forms of debug package must name this hgl version in their version
 /// stamp. A version problem uses the optimised libraries, with its reason.
@@ -1095,13 +1132,16 @@ fn choose(debug: bool, variables: Variables, bundle: Option<&Path>) -> Result<Hg
             beside.display()
         ));
     }
-    let tag = package::stamp(&beside.join("hgraph-sdk")).and_then(|stamp| stamp.tag);
-    if tag.as_deref() != Some(HGRAPH_TAG) {
+    let stamp = package::stamp(&beside.join("hgraph-sdk")).ok();
+    let tag = stamp.as_ref().and_then(|stamp| stamp.tag.as_deref());
+    let commit = stamp.as_ref().and_then(|stamp| stamp.commit.as_deref());
+    if tag != Some(HGRAPH_TAG) || commit != Some(HGRAPH_COMMIT) {
         return optimised(format!(
-            ": those installed beside hgl, in {}, are hgraph {}'s, and this hgl writes for hgraph \
-             {HGRAPH_TAG}",
+            ": those installed beside hgl, in {}, are hgraph {} at {}, and this hgl writes for \
+             hgraph {HGRAPH_TAG} at {HGRAPH_COMMIT}",
             beside.display(),
-            tag.as_deref().unwrap_or("no tag")
+            tag.unwrap_or("no one tag").escape_debug(),
+            commit.unwrap_or("no one commit").escape_debug()
         ));
     }
     debug_libraries(&beside, "installed beside hgl", &notes)
@@ -1488,8 +1528,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        Build, CONFINED, Family, HGRAPH_TAG, Hgraph, Toolchain, choose, cmake_command,
-        read_description,
+        Build, CONFINED, Family, HGRAPH_COMMIT, HGRAPH_TAG, Hgraph, Toolchain, choose,
+        cmake_command, read_description,
     };
 
     /// The suffix of a shared library on this platform.
@@ -1505,7 +1545,7 @@ mod tests {
         fs::write(package.join("hgraphConfig.cmake"), "").unwrap();
         fs::write(
             directory.join("hgraph-sdk/hgl-sdk.txt"),
-            format!("tag={tag}\n"),
+            format!("tag={tag}\ncommit={HGRAPH_COMMIT}\n"),
         )
         .unwrap();
         for part in ["include", "lib"] {
@@ -1540,7 +1580,7 @@ mod tests {
         .unwrap();
         fs::write(
             directory.join("hgraph-sdk/hgl-sdk.txt"),
-            format!("tag={tag}\nbuild-type=Debug\n"),
+            format!("tag={tag}\ncommit={HGRAPH_COMMIT}\nbuild-type=Debug\n"),
         )
         .unwrap();
         let packages: [(&str, &str, &str, &[&str]); 4] = [
@@ -1740,7 +1780,10 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert!(no_tag.contains("has no `tag` in `hgl-sdk.txt`"), "{no_tag}");
+        assert!(
+            no_tag.contains("has no one `tag` line in `hgl-sdk.txt`"),
+            "{no_tag}"
+        );
         assert!(no_tag.contains(HGRAPH_TAG), "{no_tag}");
         assert!(no_tag.contains(super::ALLOW_TAG_MISMATCH), "{no_tag}");
 
@@ -1893,7 +1936,7 @@ mod tests {
             named(&|directory| {
                 fs::write(
                     directory.join("hgraph-sdk/hgl-sdk.txt"),
-                    format!("tag={HGRAPH_TAG}\n"),
+                    format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\n"),
                 )
                 .unwrap()
             }),
@@ -2000,7 +2043,7 @@ mod tests {
             passed_over(|beside| {
                 fs::write(
                     beside.join("hgraph-sdk/hgl-sdk.txt"),
-                    format!("tag={HGRAPH_TAG}\nbuild-type=Release\n"),
+                    format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\nbuild-type=Release\n"),
                 )
                 .unwrap()
             }),
@@ -2096,11 +2139,102 @@ mod tests {
         assert_eq!(hgraph.build, Build::Optimised);
         assert!(
             hgraph.said().ends_with(&format!(
-                "are hgraph 0.0.1's, and this hgl writes for hgraph {HGRAPH_TAG}"
+                "are hgraph 0.0.1 at {HGRAPH_COMMIT}, and this hgl writes for hgraph {HGRAPH_TAG} \
+                 at {HGRAPH_COMMIT}"
             )),
             "{}",
             hgraph.said()
         );
+    }
+
+    /// A commit of hgraph's tag other than the one `HGRAPH_COMMIT` locks it
+    /// to: that of the release before, which an SDK cached under the tag
+    /// may have been built from.
+    #[cfg(unix)]
+    const OTHER_COMMIT: &str = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_package_of_the_tag_at_another_commit_is_not_taken() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let stamp = bundle
+            .path()
+            .join("libexec/hgraph-debug/hgraph-sdk/hgl-sdk.txt");
+        fs::write(
+            &stamp,
+            format!("tag={HGRAPH_TAG}\ncommit={OTHER_COMMIT}\nbuild-type=Debug\n"),
+        )
+        .unwrap();
+        let hgraph = chosen_with(true, &[], Some(bundle.path())).unwrap();
+        assert_eq!(hgraph.build, Build::Optimised);
+        assert!(
+            hgraph.said().ends_with(&format!(
+                "are hgraph {HGRAPH_TAG} at {OTHER_COMMIT}, and this hgl writes for hgraph \
+                 {HGRAPH_TAG} at {HGRAPH_COMMIT}"
+            )),
+            "{}",
+            hgraph.said()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_sdk_of_the_tag_at_another_or_no_commit_is_refused_unless_overridden() {
+        let bundle = release(None);
+        let own = release(None);
+        let sdk = own.path().join("libexec/hgraph-sdk");
+        let deps = own.path().join("libexec/hgraph-deps");
+        let named = [
+            ("HGL_HGRAPH_SDK", sdk.as_path()),
+            ("HGL_HGRAPH_DEPS", deps.as_path()),
+        ];
+
+        // HGL_HGRAPH_SDK of the tag at another commit, or at none, stops and
+        // names both identities and the override variable.
+        for (stamp, said) in [
+            (
+                format!("tag={HGRAPH_TAG}\ncommit={OTHER_COMMIT}\narrow=off\n"),
+                OTHER_COMMIT,
+            ),
+            (format!("tag={HGRAPH_TAG}\narrow=off\n"), "no one commit"),
+        ] {
+            fs::write(sdk.join("hgl-sdk.txt"), stamp).unwrap();
+            let error = chosen_with(false, &named, None).unwrap_err();
+            assert!(
+                error.contains(&format!("is hgraph {HGRAPH_TAG} at {said}")),
+                "{error}"
+            );
+            assert!(error.contains(HGRAPH_COMMIT), "{error}");
+            assert!(error.contains(super::ALLOW_TAG_MISMATCH), "{error}");
+        }
+        let mut allowed = named.to_vec();
+        allowed.push((super::ALLOW_TAG_MISMATCH, Path::new("1")));
+        let warning = chosen_with(false, &allowed, None)
+            .unwrap()
+            .tag_mismatch
+            .unwrap();
+        assert!(warning.contains(HGRAPH_COMMIT), "{warning}");
+
+        // The bundled SDK at another commit stops the same way.
+        fs::write(
+            bundle.path().join("libexec/hgraph-sdk/hgl-sdk.txt"),
+            format!("tag={HGRAPH_TAG}\ncommit={OTHER_COMMIT}\n"),
+        )
+        .unwrap();
+        let bundled = chosen_with(false, &[], Some(bundle.path())).unwrap_err();
+        assert!(bundled.contains(OTHER_COMMIT), "{bundled}");
+
+        // As does `HGL_HGRAPH_DEBUG` naming a Debug SDK at another commit.
+        let debug_dir = tempfile::tempdir().unwrap();
+        lay_out_debug(debug_dir.path(), HGRAPH_TAG);
+        fs::write(
+            debug_dir.path().join("hgraph-sdk/hgl-sdk.txt"),
+            format!("tag={HGRAPH_TAG}\ncommit={OTHER_COMMIT}\nbuild-type=Debug\n"),
+        )
+        .unwrap();
+        let debug = chosen_with(true, &[("HGL_HGRAPH_DEBUG", debug_dir.path())], None).unwrap_err();
+        assert!(debug.contains(OTHER_COMMIT), "{debug}");
+        assert!(debug.contains(HGRAPH_COMMIT), "{debug}");
     }
 
     /// A toolchain of `build`'s libraries in `libexec`, for a debug build
@@ -2317,7 +2451,24 @@ mod tests {
                     .all(|flag| flags.iter().any(|given| given == flag)),
                 "{flags:?}"
             );
+            // The runtime's project checks the SDK's tag and commit.
+            for pin in [
+                format!("-DHGL_HGRAPH_TAG={HGRAPH_TAG}"),
+                format!("-DHGL_HGRAPH_COMMIT={HGRAPH_COMMIT}"),
+            ] {
+                assert!(flags.contains(&pin), "{flags:?}");
+            }
         }
+        // Not where the override allowed an SDK of another identity.
+        let mut allowed = toolchain(libexec, Build::Optimised, false);
+        allowed.hgraph.tag_mismatch = Some("allowed".to_string());
+        let flags = allowed.configure_flags(directory.path()).unwrap();
+        assert!(
+            !flags
+                .iter()
+                .any(|flag| flag.starts_with("-DHGL_HGRAPH_COMMIT=")),
+            "{flags:?}"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -2430,5 +2581,78 @@ mod tests {
             assert_eq!(Family::from_word(family.word()), Some(family));
         }
         assert_eq!(Family::from_word("msvc"), None);
+    }
+
+    /// The cases of `scripts/tests/sdk-stamps.txt`, which every reader of a
+    /// stamp shares: what each breaks, the build it is checked as, its name
+    /// and the stamp's text.
+    #[cfg(unix)]
+    fn stamp_cases() -> Vec<(&'static str, &'static str, &'static str, String)> {
+        include_str!("../../../../scripts/tests/sdk-stamps.txt")
+            .lines()
+            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                let parts: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
+                let [broken, build, name, stamp] = parts[..] else {
+                    panic!("a stamp case is BROKEN | BUILD | NAME | STAMP: {line}");
+                };
+                let stamp = stamp
+                    .replace("{long}", &"x".repeat(100_000))
+                    .replace("{tag-dashed}", &HGRAPH_TAG.replace('.', "-"))
+                    .replace("{tag}", HGRAPH_TAG)
+                    .replace("{commit}", HGRAPH_COMMIT)
+                    .replace("{other}", OTHER_COMMIT)
+                    .replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\0", "\0");
+                (broken, build, name, stamp)
+            })
+            .collect()
+    }
+
+    /// `hgl` reads an SDK's tag and commit wherever it takes one, and the
+    /// build type where it takes libraries built for debugging, and refuses
+    /// a stamp with a NUL or CR byte (hgl-compiler#1801). Of the shared
+    /// cases, it takes an SDK of those that break none of these, and stops
+    /// at the others with the mismatch error, or, with the override, a
+    /// warning; it takes libraries built for debugging only where the
+    /// build type is the one line `build-type=Debug`.
+    #[cfg(unix)]
+    #[test]
+    fn hgl_takes_only_the_stamps_that_break_nothing_it_reads() {
+        let sdk = tempfile::tempdir().unwrap();
+        let debug = tempfile::tempdir().unwrap();
+        lay_out_debug(debug.path(), HGRAPH_TAG);
+        let cases = stamp_cases();
+        assert!(cases.len() > 30, "{} cases", cases.len());
+        for (broken, build, name, stamp) in cases {
+            fs::write(sdk.path().join("hgl-sdk.txt"), &stamp).unwrap();
+            let strict = super::check_sdk_tag(sdk.path(), false);
+            let allowed = super::check_sdk_tag(sdk.path(), true);
+            if matches!(broken, "tag" | "commit" | "bytes") {
+                let error = strict.unwrap_err();
+                assert!(
+                    error.contains(super::ALLOW_TAG_MISMATCH) && error.contains(HGRAPH_TAG),
+                    "{name}: {error}"
+                );
+                let warning = allowed.unwrap().unwrap_or_default();
+                assert!(
+                    warning.contains(super::ALLOW_TAG_MISMATCH),
+                    "{name}: {warning}"
+                );
+            } else {
+                assert_eq!(strict, Ok(None), "{name}");
+                assert_eq!(allowed, Ok(None), "{name}");
+            }
+            if build == "Debug" {
+                fs::write(debug.path().join("hgraph-sdk/hgl-sdk.txt"), &stamp).unwrap();
+                let usable = super::package::usable(debug.path());
+                assert_eq!(
+                    usable.is_ok(),
+                    !matches!(broken, "build-type" | "bytes"),
+                    "{name}: {usable:?}"
+                );
+            }
+        }
     }
 }

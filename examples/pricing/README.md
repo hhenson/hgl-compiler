@@ -203,6 +203,23 @@ test the_opening_reference_publishes_once {
 }
 ```
 
+A feed can update that pair as one delta of a struct. The delta's pair
+compares with a pair written out, which is read as the pair's own type
+([TYPE-16][types], [OPS-2][core-scalar]).
+
+```hgl
+/** A feed's reference: the previous close and its venue as one pair. */
+struct Reference {
+    pair: tuple<f64, str>
+}
+
+test an_update_to_the_reference_pair_is_recognised {
+    let update = delta<Reference>(pair: (100.0, "XNYS"))
+    assert update.pair == (100.0, "XNYS")
+    assert update.pair != (100.0, "XLON")
+}
+```
+
 When a feed supplies two marks in chronological order, `[-1]` selects the
 latest mark each time it changes ([EXPR-7][expressions]).
 
@@ -231,10 +248,11 @@ passed   executable  examples.pricing::the_price_waits_for_both_sides
 passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows
 passed   executable  examples.pricing::the_midpoint_uses_both_sides_of_the_selected_venue
 passed   executable  examples.pricing::the_opening_reference_publishes_once
+passed   executable  examples.pricing::an_update_to_the_reference_pair_is_recognised
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
 rejection cases: 0 passed, 0 failed
-executable cases: 7 passed, 0 failed, 0 not run
+executable cases: 8 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
@@ -272,3 +290,4 @@ ran examples.pricing.backtest on hgraph: 3 publications
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
+[core-scalar]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
