@@ -636,9 +636,9 @@ impl GraphDestinations {
         if over == ValueCategory::Unsettled || open(&sequence.ty) {
             return;
         }
-        let Some(extent) = fixed_list_extent(&sequence.ty).filter(|extent| {
-            over == ValueCategory::Connection && crate::constant::worked_out(&extent.value)
-        }) else {
+        let Some(extent) = fixed_list_extent(&sequence.ty)
+            .filter(|extent| crate::constant::worked_out(&extent.value))
+        else {
             typer
                 .results
                 .diagnostics

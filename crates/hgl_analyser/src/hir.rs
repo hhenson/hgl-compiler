@@ -1129,8 +1129,8 @@ pub enum ExprKind {
         sequence: Box<Expr>,
         /// The expression evaluated or composed for each entry.
         entry: Box<Expr>,
-        /// The size expected of an ordinary list while a graph range
-        /// still awaits its entry's category.
+        /// The size expected of an ordinary list while the iterable
+        /// or entry still awaits its category (EXPR-17).
         ordinary_size: Option<Constant>,
     },
     /// `[a, b]`: a sequence of values. Its type says what it makes.

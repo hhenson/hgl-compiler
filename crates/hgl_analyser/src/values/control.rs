@@ -94,6 +94,36 @@ pub(super) fn fixed_list_extent(ty: &Type) -> Option<&Constant> {
     (!matches!(size.value, ConstantValue::Unbounded)).then_some(size)
 }
 
+/// EXPR-17, UNIT-13: follow constant aliases to the checked collection.
+/// EXPR-9 rejects repeated constant members and keys. Keep the collection's
+/// own type (which can be unsized) separate from the number of passes.
+pub(super) fn collection_extent<'a>(program: &'a Program, mut value: &'a Expr) -> Option<Constant> {
+    let mut seen = std::collections::HashSet::new();
+    while let ExprKind::Constant {
+        module,
+        declaration,
+    } = value.kind
+    {
+        if !seen.insert((module, declaration)) {
+            return None;
+        }
+        value = &program.modules[module]
+            .constants
+            .get(declaration)?
+            .as_ref()?
+            .value;
+    }
+    let count = match &value.kind {
+        ExprKind::Sequence(entries) => entries.len(),
+        ExprKind::Pairs(entries) => entries.len(),
+        _ => return None,
+    };
+    Some(Constant {
+        text: count.to_string(),
+        value: ConstantValue::Int(i64::try_from(count).ok()?),
+    })
+}
+
 /// Show a symbolic range extent as an expression instead of a range type.
 fn extent_text(node: &SourceUse, value: &ConstantValue) -> String {
     if let ConstantValue::RangeLength(lower, _) = value
@@ -1368,20 +1398,20 @@ impl<'a> Typer<'a> {
         } else {
             None
         };
-        // EXPR-17: an ordinary range result has the same list shape as
-        // its entries written out. A temporal result uses the pass count.
-        let range_entry = (self.modes.graph
-            && fixed.is_none()
-            && matches!(sequence.kind, ExprKind::Range { .. }))
-        .then(|| self.category(&value));
-        let pending_range =
-            range_entry == Some(ValueCategory::Unsettled) && !sequence_reported && size.is_some();
-        if pending_range && let Type::List { size: extent, .. } = &mut sequence.ty {
-            // Keep the pass count on the range until the result's
-            // category settles. The range's type is projected as usual.
+        // EXPR-17: ordinary entries over an ordinary iterable make the
+        // list they would make written out. A connection keeps the count.
+        let category = (self.modes.graph && fixed.is_none())
+            .then(|| super::lifting::join_categories(over, self.category(&value)));
+        let pending = category == Some(ValueCategory::Unsettled) && !sequence_reported;
+        if pending
+            && matches!(sequence.kind, ExprKind::Range { .. })
+            && let Type::List { size: extent, .. } = &mut sequence.ty
+        {
+            // A range has no collection type of its own. Keep the bounds'
+            // count here so generic placement projects it with the type.
             *extent = size.clone();
         }
-        let ty = if pending_range
+        let ty = if pending
             || self.modes.graph && !sequence_reported && size.is_none() && open(&sequence.ty)
         {
             // The fixed list's size and the type of the binding can
@@ -1390,7 +1420,7 @@ impl<'a> Typer<'a> {
         } else {
             Type::List {
                 element: Box::new(element.cloned().unwrap_or_else(|| value.ty.clone())),
-                size: if range_entry == Some(ValueCategory::Value) {
+                size: if category == Some(ValueCategory::Value) {
                     expected_size.cloned()
                 } else {
                     size
@@ -1403,7 +1433,7 @@ impl<'a> Typer<'a> {
                 names: bindings,
                 sequence: Box::new(sequence),
                 entry: Box::new(value),
-                ordinary_size: expected_size.filter(|_| pending_range).cloned(),
+                ordinary_size: expected_size.filter(|_| pending).cloned(),
             },
             ty,
         )
@@ -1434,14 +1464,17 @@ impl<'a> Typer<'a> {
                 }
                 _ => None,
             }
-        } else if (!self.modes.graph || over != ValueCategory::Value)
-            && let Some(size) = fixed_list_extent(&sequence.ty)
-        {
+        } else if let Some(size) = fixed_list_extent(&sequence.ty) {
             if crate::constant::worked_out(&size.value) {
                 return Some(Constant {
                     text: size.value.key().unwrap_or_else(|| size.text.clone()),
                     value: size.value.clone(),
                 });
+            }
+            None
+        } else if self.modes.graph && over == ValueCategory::Value {
+            if let Some(size) = self.ordinary_collection_extent(node, sequence) {
+                return Some(size);
             }
             None
         } else if !self.modes.graph
@@ -1476,6 +1509,47 @@ impl<'a> Typer<'a> {
             text: value.key().unwrap_or_else(|| extent_text(node, &value)),
             value,
         })
+    }
+
+    /// EXPR-17, GEN-8c: a written collection must itself be constant.
+    /// An ordinary parameter or call of unsized type has no static count.
+    fn ordinary_collection_extent(&self, node: &SourceUse, sequence: &Expr) -> Option<Constant> {
+        match (&sequence.kind, &sequence.ty) {
+            // GEN-7 I6: record a fixed list with a yet unknown count so
+            // a consumer can infer a size parameter. The instance reads
+            // this use again with the collection argument in place.
+            (ExprKind::GenericValue { .. }, ty) if iterates(ty) => {
+                self.env.program.defer_to_instances(
+                    self.env.declaration.typing_owner(),
+                    (node.owner, node.used),
+                    crate::obligations::Entry::Pass,
+                    sequence.at,
+                );
+                return Some(Constant {
+                    text: node.text().to_string(),
+                    value: ConstantValue::Unknown,
+                });
+            }
+            (ExprKind::Constant { .. }, _) => {}
+            (ExprKind::Sequence(_), ty) => {
+                let constant = self.given_constant(node, Some(ty)).ok()?;
+                if !matches!(
+                    constant,
+                    ConstantValue::List(_) | ConstantValue::StringSet(_)
+                ) {
+                    return None;
+                }
+            }
+            (ExprKind::Pairs(_), Type::Dict { key, value }) => {
+                self.written_entry_count(node, key)?;
+                for pair in node.view().ungrouped().entries() {
+                    self.read_value(pair.operand(Operand::Value)?, Some(value))
+                        .ok()?;
+                }
+            }
+            _ => return None,
+        }
+        collection_extent(self.env.program, sequence)
     }
 
     /// The source check for a `for` sequence and its binding types.

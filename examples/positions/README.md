@@ -328,6 +328,21 @@ test buys_and_sales_reconcile_to_the_close {
 }
 ```
 
+To compare two possible trades, apply each change to the same live
+balance. The list of changes is constant, so the graph builds two
+connections in order, one for selling and one for buying
+([EXPR-17][expressions], [TYPE-10][types]).
+
+```hgl
+/** Positions after selling or buying ten units at the current balance. */
+export fn trade_scenarios(balance: i64) -> list<i64, 2> =>
+    [for change in [-10, 10]: balance + change]
+
+test both_scenarios_start_at_the_same_balance {
+    assert eval trade_scenarios([100, 5]) == [[90, 110], [-5, 15]]
+}
+```
+
 To find the first trade that leaves the position short, carry the balance
 across both passes. A negative balance returns immediately. If both trades
 leave it covered, the graph returns zero. [CTRL-5][sources], [CTRL-15][sources]
@@ -452,12 +467,13 @@ passed   executable  examples.positions::an_instrument_without_a_price_leaves_th
 passed   executable  examples.positions::the_instruments_change_only_when_one_arrives
 passed   executable  examples.positions::the_last_fill_of_each_instrument_is_kept_whole
 passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
+passed   executable  examples.positions::both_scenarios_start_at_the_same_balance
 passed   executable  examples.positions::the_first_short_position_ends_the_search
 passed   executable  examples.positions::a_snapshot_arrives_whole
 passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
 passed   executable  examples.positions::a_returning_price_starts_a_new_session
 rejection cases: 0 passed, 0 failed
-executable cases: 11 passed, 0 failed, 0 not run
+executable cases: 12 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

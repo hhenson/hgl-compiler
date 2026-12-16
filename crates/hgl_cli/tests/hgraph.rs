@@ -2804,8 +2804,8 @@ fn comprehension_phases_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.contains("rejection cases: 2 passed, 0 failed")
-            && stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
+        stdout.contains("rejection cases: 4 passed, 0 failed")
+            && stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -2823,7 +2823,17 @@ fn ranges_and_list_comprehensions_run_on_the_sdk() {
         "demo.ranges.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.ranges.hgl"),
     );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    // EXPR-17: the ordinary instance of selected_list publishes once.
+    let rejections = write(
+        &root,
+        "demo.range_rejections.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.range_rejections.hgl"),
+    );
+    let output = hgl_in(
+        &["test", &file, &rejections, "--target", "hgraph"],
+        &[],
+        &[],
+    );
     let stdout = text(&output.stdout);
     assert_eq!(
         output.status.code(),
@@ -2832,7 +2842,8 @@ fn ranges_and_list_comprehensions_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 9 passed, 0 failed, 0 not run\n"),
+        stdout.contains("passed   executable  demo.range_rejections::iterable_settles_to_value")
+            && stdout.ends_with("executable cases: 10 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
