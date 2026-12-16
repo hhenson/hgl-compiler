@@ -24,7 +24,9 @@ use super::{scratch, sdk_named, text};
 /// That holds where a package redirect leads elsewhere, and where the
 /// refusal is at a later dependency or at a library known only once it is
 /// imported. A redirect to the recorded package is taken, one that may be
-/// included only once included.
+/// included only once included. The lookup is judged as the consumer will
+/// make it: a search the consumer has disabled refuses it only where the
+/// search would be made, and Threads is found or not as it is for them.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn the_exported_package_takes_only_its_recorded_sdk() {
@@ -150,7 +152,8 @@ fn the_exported_package_takes_only_its_recorded_sdk() {
     // then includes `AFTER_HGRAPH`. With `OPTIONAL_HGLRT` it does without
     // hglrt where it is not found, after including `BEFORE_HGLRT`, and
     // writes what it had before the lookup and what after: its targets, a
-    // property hgraph's package sets on one, and its prefix path.
+    // property hgraph's package sets on one, and, where hglrt is not found,
+    // its prefix path and the cached package directories.
     let source = root.join("consumer");
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("use.cpp"), "int main() { return 0; }\n").unwrap();
@@ -183,6 +186,9 @@ if(OPTIONAL_HGLRT)
         endif()
         if(NOT hglrt_FOUND)
             string(APPEND said "${when} prefix-path [${CMAKE_PREFIX_PATH}]\n")
+            foreach(package hgraph fmt spdlog simdjson)
+                string(APPEND said "${when} ${package}_DIR [$CACHE{${package}_DIR}]\n")
+            endforeach()
         endif()
     endmacro()
     note_targets(before)
@@ -677,6 +683,88 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     assert!(
         said.contains("found\n"),
         "recorded dependencies preloaded in a function: {said}"
+    );
+
+    let all = ["fmt", "spdlog", "simdjson"];
+    let disabled = |package: &str| format!("set(CMAKE_DISABLE_FIND_PACKAGE_{package} ON)\n");
+
+    // A search the consumer has disabled is nothing to a dependency it has
+    // already, and refuses one that would have to be searched for.
+    let said = optional_after(
+        false,
+        Some(&format!("{}{}", preload(&all), disabled("fmt"))),
+    );
+    assert!(
+        said.contains("found\n"),
+        "fmt preloaded, its search disabled: {said}"
+    );
+    left_unchanged(
+        "fmt's search disabled",
+        &disabled("fmt"),
+        "does not give fmt::fmt",
+    );
+
+    // Threads is looked for by the packages themselves: by hgraph's
+    // whatever the consumer has, and as REQUIRED by spdlog's.
+    left_unchanged("Threads' search disabled", &disabled("Threads"), "Threads");
+    left_unchanged(
+        "Threads' search disabled, dependencies preloaded in a function",
+        &format!("{}{}", in_a_function(&preload(&all)), disabled("Threads")),
+        "Threads",
+    );
+    let no_threads = root.join("no-threads");
+    std::fs::create_dir(&no_threads).unwrap();
+    std::fs::write(
+        no_threads.join("FindThreads.cmake"),
+        "set(Threads_FOUND FALSE)\n",
+    )
+    .unwrap();
+    left_unchanged(
+        "the consumer's own FindThreads finds none",
+        &format!(
+            "list(PREPEND CMAKE_MODULE_PATH \"{}\")\n",
+            no_threads.display()
+        ),
+        "Threads",
+    );
+
+    // The version hgraph keeps on simdjson's target, from code of its that
+    // the consumer ran in a function: the variable it was read from is gone.
+    let kept_as = |version: &str| {
+        let hgraph = guarded.join("lib/cmake/hgraph/HgraphNativeDependencies.cmake");
+        in_a_function(&format!(
+            "file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/simdjson-config.cmake\"\n\
+             \x20   [=[include(\"{0}/lib/cmake/simdjson/simdjson-config.cmake\")]=])\n\
+             file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/simdjson-config-version.cmake\" [=[\n\
+             set(PACKAGE_VERSION {version})\n\
+             set(PACKAGE_VERSION_COMPATIBLE TRUE)\n\
+             ]=])\n\
+             find_package(simdjson CONFIG REQUIRED)\n\
+             file(REMOVE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/simdjson-config.cmake\"\n\
+             \x20   \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/simdjson-config-version.cmake\")\n\
+             {1}include(\"{2}\")\n",
+            own_deps.display(),
+            preload(&["fmt", "spdlog"]),
+            hgraph.display()
+        ))
+    };
+    left_unchanged(
+        "simdjson kept by hgraph as 99.0.0",
+        &kept_as("99.0.0"),
+        "_HGRAPH_SIMDJSON_VERSION is 99.0.0",
+    );
+    let simdjson_version =
+        std::fs::read_to_string(own_deps.join("lib/cmake/simdjson/simdjson-config-version.cmake"))
+            .unwrap();
+    let simdjson_version = simdjson_version
+        .split_once("set(PACKAGE_VERSION \"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .expect("simdjson's version file says its version")
+        .0;
+    let said = optional_after(false, Some(&kept_as(simdjson_version)));
+    assert!(
+        said.contains("found\n"),
+        "simdjson kept by hgraph at its recorded version: {said}"
     );
 
     // What hgraph's package sets on a simdjson the consumer brought is not

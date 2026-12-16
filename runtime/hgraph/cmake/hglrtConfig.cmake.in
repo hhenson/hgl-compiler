@@ -7,12 +7,11 @@
 # What a package does when it is loaded cannot be undone: a target it
 # imports may be global, a property it sets may be on a target of the
 # consumer's, and a file it includes may allow one inclusion in a project.
-# So they are loaded first in a CMake project of their own, run as a
-# process of its own, and loaded here only once that has passed. A refused
-# package has run none of their code in the consumer's project.
+# So they are loaded first in a CMake project of their own, run as a process
+# of its own: once as they are recorded, and once as the lookup here will
+# find them. They are loaded here, and the prefix path and the cached package
+# directories changed, only once both have passed.
 @PACKAGE_INIT@
-
-include(CMakeFindDependencyMacro)
 
 # The canonical prefixes, and the versions of the dependencies found in them,
 # as the library was configured.
@@ -34,33 +33,64 @@ ${_hglrt_deps}, but ${why}")
     endif()
 endmacro()
 
-# Runs `_hglrt_check_packages` in a project of its own, with `redirects` as
-# the package redirect directory or empty for none, and sets what it found:
-# `_hglrt_wrong`, and with no redirects the recorded packages' libraries.
-macro(_hglrt_try redirects)
+# Runs `_hglrt_check_packages` in a project of its own, in `mode`, `recorded`
+# or `rehearsal`, and sets what it found: `_hglrt_wrong`, and as recorded the
+# libraries the packages import.
+macro(_hglrt_try mode)
     set(_hglrt_try_dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hglrt-check")
     file(REMOVE_RECURSE "${_hglrt_try_dir}")
-    set(_hglrt_redirects "${redirects}")
+    set(_hglrt_mode "${mode}")
     set(_hglrt_result "${_hglrt_try_dir}/result.cmake")
-    # What the project is told: the above, and what of the consumer's bears
-    # on finding a package or on the configurations a target is read for.
-    set(_hglrt_input "")
-    foreach(_hglrt_variable
-            _hglrt_sdk _hglrt_deps _hglrt_version_fmt _hglrt_version_spdlog _hglrt_version_simdjson
-            _hglrt_preloaded _hglrt_redirects _hglrt_result
+    # What the project is told. Of the consumer's, both modes have what says
+    # which configurations a target is read for.
+    set(_hglrt_told
+        _hglrt_sdk _hglrt_deps _hglrt_version_fmt _hglrt_version_spdlog _hglrt_version_simdjson
+        _hglrt_mode _hglrt_result
+        CMAKE_BUILD_TYPE CMAKE_CONFIGURATION_TYPES CMAKE_SIZEOF_VOID_P CMAKE_LIBRARY_ARCHITECTURE)
+    if(_hglrt_mode STREQUAL "rehearsal")
+        set(_hglrt_consumer_targets)
+        foreach(_hglrt_target
+                hgraph::options hgraph::runtime hgraph::wiring hgraph::core
+                fmt::fmt spdlog::spdlog spdlog::spdlog_header_only simdjson::simdjson)
+            if(TARGET ${_hglrt_target})
+                list(APPEND _hglrt_consumer_targets ${_hglrt_target})
+            endif()
+        endforeach()
+        set(_hglrt_consumer_kept "")
+        if(TARGET simdjson::simdjson)
+            get_property(_hglrt_consumer_kept TARGET simdjson::simdjson PROPERTY _HGRAPH_SIMDJSON_VERSION)
+        endif()
+        set(_hglrt_consumer_redirects "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}")
+        set(_hglrt_consumer_variables)
+        set(_hglrt_deciding
+            simdjson_VERSION CMAKE_FIND_ROOT_PATH CMAKE_FIND_ROOT_PATH_MODE_PACKAGE
+            CMAKE_IGNORE_PATH CMAKE_IGNORE_PREFIX_PATH)
+        foreach(_hglrt_package hgraph fmt spdlog simdjson Threads)
+            list(APPEND _hglrt_deciding ${_hglrt_package}_FOUND
+                CMAKE_DISABLE_FIND_PACKAGE_${_hglrt_package} CMAKE_REQUIRE_FIND_PACKAGE_${_hglrt_package})
+        endforeach()
+        foreach(_hglrt_variable IN LISTS _hglrt_deciding)
+            if(DEFINED ${_hglrt_variable})
+                list(APPEND _hglrt_consumer_variables ${_hglrt_variable})
+                set(_hglrt_consumer_${_hglrt_variable} "${${_hglrt_variable}}")
+                list(APPEND _hglrt_told _hglrt_consumer_${_hglrt_variable})
+            endif()
+        endforeach()
+        list(APPEND _hglrt_told
+            _hglrt_consumer_targets _hglrt_consumer_kept _hglrt_consumer_redirects _hglrt_consumer_variables
             _hglrt_libraries_hgraph__runtime _hglrt_libraries_hgraph__wiring _hglrt_libraries_fmt__fmt
-            _hglrt_libraries_spdlog__spdlog _hglrt_libraries_simdjson__simdjson
-            CMAKE_BUILD_TYPE CMAKE_CONFIGURATION_TYPES CMAKE_SIZEOF_VOID_P CMAKE_LIBRARY_ARCHITECTURE
-            CMAKE_FIND_ROOT_PATH CMAKE_FIND_ROOT_PATH_MODE_PACKAGE CMAKE_IGNORE_PATH CMAKE_IGNORE_PREFIX_PATH
-            CMAKE_DISABLE_FIND_PACKAGE_hgraph CMAKE_DISABLE_FIND_PACKAGE_fmt
-            CMAKE_DISABLE_FIND_PACKAGE_spdlog CMAKE_DISABLE_FIND_PACKAGE_simdjson)
+            _hglrt_libraries_spdlog__spdlog _hglrt_libraries_simdjson__simdjson)
+    endif()
+    set(_hglrt_input "")
+    foreach(_hglrt_variable IN LISTS _hglrt_told)
         if(DEFINED ${_hglrt_variable})
             string(APPEND _hglrt_input "set(${_hglrt_variable} [====[${${_hglrt_variable}}]====])\n")
         endif()
     endforeach()
     file(WRITE "${_hglrt_try_dir}/input.cmake" "${_hglrt_input}")
     # The packages ask for Threads, which needs a compiled language; the
-    # project has none, and links nothing.
+    # project has none, and links nothing. Whether the consumer's search for
+    # it finds one is asked in the consumer's project (below).
     file(WRITE "${_hglrt_try_dir}/modules/FindThreads.cmake" [=[
 if(NOT TARGET Threads::Threads)
     add_library(Threads::Threads INTERFACE IMPORTED)
@@ -117,90 +147,74 @@ endforeach()
 _hglrt_check_imports(_hglrt_wrong)
 _hglrt_refuse_if("${_hglrt_wrong}")
 
-# The dependencies the consumer has found already, which nothing below will
-# look for.
-set(_hglrt_preloaded)
-foreach(_hglrt_package IN LISTS _hglrt_dependencies)
-    if(TARGET ${_hglrt_targets_${_hglrt_package}})
-        list(APPEND _hglrt_preloaded ${_hglrt_package})
-    endif()
-endforeach()
-
 # The recorded packages as they are now: each loads, each dependency is at
 # its recorded version, and their libraries are the recorded prefixes' own.
-_hglrt_try("")
+_hglrt_try(recorded)
 _hglrt_refuse_if("${_hglrt_wrong}")
 
 # What the consumer has found already is those: at the recorded version,
-# where the version it was given is known, and with their libraries.
-foreach(_hglrt_package IN LISTS _hglrt_preloaded)
-    set(_hglrt_recorded "${_hglrt_version_${_hglrt_package}}")
+# where the version it was given is known, in the variable `find_package`
+# set or as hgraph's package kept it on simdjson's target, and with their
+# libraries.
+foreach(_hglrt_package IN LISTS _hglrt_dependencies)
     set(_hglrt_target ${_hglrt_targets_${_hglrt_package}})
-    set(_hglrt_given "${${_hglrt_package}_VERSION}")
-    set(_hglrt_wrong "")
-    if(NOT _hglrt_recorded STREQUAL "" AND NOT _hglrt_given STREQUAL ""
-            AND NOT _hglrt_given STREQUAL _hglrt_recorded)
-        set(_hglrt_wrong "${_hglrt_target} is defined, and ${_hglrt_package}_VERSION is ${_hglrt_given}, not \
-${_hglrt_recorded}. Find that package in the recorded prefix.")
+    if(NOT TARGET ${_hglrt_target})
+        continue()
     endif()
-    _hglrt_refuse_if("${_hglrt_wrong}")
+    set(_hglrt_recorded "${_hglrt_version_${_hglrt_package}}")
+    set(_hglrt_named ${_hglrt_package}_VERSION)
+    set(_hglrt_given_${_hglrt_named} "${${_hglrt_named}}")
+    set(_hglrt_names ${_hglrt_named})
+    if(_hglrt_package STREQUAL "simdjson")
+        get_property(_hglrt_given__HGRAPH_SIMDJSON_VERSION
+            TARGET ${_hglrt_target} PROPERTY _HGRAPH_SIMDJSON_VERSION)
+        list(APPEND _hglrt_names _HGRAPH_SIMDJSON_VERSION)
+    endif()
+    foreach(_hglrt_name IN LISTS _hglrt_names)
+        set(_hglrt_given "${_hglrt_given_${_hglrt_name}}")
+        set(_hglrt_wrong "")
+        if(NOT _hglrt_recorded STREQUAL "" AND NOT _hglrt_given STREQUAL ""
+                AND NOT _hglrt_given STREQUAL _hglrt_recorded)
+            set(_hglrt_wrong "${_hglrt_target} is defined, and ${_hglrt_name} is ${_hglrt_given}, not \
+${_hglrt_recorded}. Find that package in the recorded prefix.")
+        endif()
+        _hglrt_refuse_if("${_hglrt_wrong}")
+    endforeach()
 endforeach()
 _hglrt_check_imports(_hglrt_wrong)
 _hglrt_refuse_if("${_hglrt_wrong}")
 
-# A package redirect is taken ahead of any path. Where there is one for a
-# package the lookup below finds, itself or through spdlog's for fmt, that
-# lookup is tried as it will be made.
-set(_hglrt_looked_for hgraph)
-foreach(_hglrt_package IN LISTS _hglrt_dependencies)
-    list(FIND _hglrt_preloaded ${_hglrt_package} _hglrt_at)
-    if(_hglrt_at EQUAL -1)
-        list(APPEND _hglrt_looked_for ${_hglrt_package})
-    endif()
-endforeach()
-list(FIND _hglrt_looked_for spdlog _hglrt_at)
-if(NOT _hglrt_at EQUAL -1)
-    list(APPEND _hglrt_looked_for fmt)
-endif()
-foreach(_hglrt_package IN LISTS _hglrt_looked_for)
-    set(_hglrt_stem "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/${_hglrt_package}")
-    if(EXISTS "${_hglrt_stem}-config.cmake" OR EXISTS "${_hglrt_stem}Config.cmake")
-        _hglrt_try("${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}")
-        _hglrt_refuse_if("${_hglrt_wrong}")
-        break()
-    endif()
-endforeach()
+# The lookup below, as it will be made.
+_hglrt_try(rehearsal)
+_hglrt_refuse_if("${_hglrt_wrong}")
 
-# They are taken.
+# hgraph's package asks for Threads. Whether that finds one is the consumer's
+# to say, by its compiler and its modules, so it is asked here, last: nothing
+# of the other packages has been loaded yet.
+find_package(Threads QUIET)
+set(_hglrt_wrong "")
+if(NOT Threads_FOUND)
+    set(_hglrt_wrong "Threads, which hgraph's package asks for, is not found here.")
+endif()
+_hglrt_refuse_if("${_hglrt_wrong}")
+
+# They are taken. The package directories are variables until that is done,
+# so that the cache is changed only for a package that is found; one of the
+# consumer's own would shadow the cache entry.
+foreach(_hglrt_package IN LISTS _hglrt_packages)
+    set(_hglrt_cached_${_hglrt_package} "$CACHE{${_hglrt_package}_DIR}")
+    set(${_hglrt_package}_DIR "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
+endforeach()
+_hglrt_take(_hglrt_wrong)
+_hglrt_refuse_if("${_hglrt_wrong}")
 list(APPEND CMAKE_PREFIX_PATH "@HGL_HGRAPH_SDK@" "@HGL_HGRAPH_DEPS@")
 foreach(_hglrt_package IN LISTS _hglrt_packages)
     set(_hglrt_dir "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
-    if(NOT hglrt_FIND_QUIETLY AND DEFINED CACHE{${_hglrt_package}_DIR}
-            AND NOT "$CACHE{${_hglrt_package}_DIR}" STREQUAL "${_hglrt_dir}")
-        message(STATUS "${_hglrt_package}_DIR $CACHE{${_hglrt_package}_DIR} is not hglrt's: ${_hglrt_dir} is taken")
+    if(NOT hglrt_FIND_QUIETLY AND NOT _hglrt_cached_${_hglrt_package} STREQUAL ""
+            AND NOT _hglrt_cached_${_hglrt_package} STREQUAL _hglrt_dir)
+        message(STATUS "${_hglrt_package}_DIR ${_hglrt_cached_${_hglrt_package}} is not hglrt's: ${_hglrt_dir} is taken")
     endif()
     set(${_hglrt_package}_DIR "${_hglrt_dir}" CACHE PATH "The ${_hglrt_package} package hglrt was built against" FORCE)
-    # A variable of the consumer's own would shadow the cache entry.
-    set(${_hglrt_package}_DIR "${_hglrt_dir}")
 endforeach()
-
-# hgraph's package searches for each dependency whose target is not defined,
-# wherever CMake looks, and fetches one it does not find, so they are found
-# first.
-foreach(_hglrt_package IN LISTS _hglrt_dependencies)
-    if(NOT TARGET ${_hglrt_targets_${_hglrt_package}})
-        _hglrt_find_dependency(${_hglrt_package} _hglrt_wrong)
-        _hglrt_refuse_if("${_hglrt_wrong}")
-    endif()
-endforeach()
-# hgraph's package reads simdjson's version, from the target or from this
-# variable. A consumer that found simdjson in a function has neither.
-get_property(_hglrt_given TARGET simdjson::simdjson PROPERTY _HGRAPH_SIMDJSON_VERSION)
-if("${_hglrt_given}" STREQUAL "" AND "${simdjson_VERSION}" STREQUAL "")
-    set(simdjson_VERSION "${_hglrt_version_simdjson}")
-endif()
-find_dependency(hgraph CONFIG PATHS "${_hglrt_sdk}/lib/cmake/hgraph" NO_DEFAULT_PATH)
-_hglrt_check_imports(_hglrt_wrong)
-_hglrt_refuse_if("${_hglrt_wrong}")
 include("${CMAKE_CURRENT_LIST_DIR}/hglrtTargets.cmake")
 check_required_components(hglrt)

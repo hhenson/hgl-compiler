@@ -808,14 +808,17 @@ given `NAME_DIR`, and finds the three dependencies at their recorded
 versions before hgraph's package could search for or fetch them. It is not
 found where a recorded package, its config file or its version file has
 gone, where a dependency's version file no longer gives its recorded version,
-whether or not the consumer has found it already, where `lib` has become a
-link to another prefix's, or where one of their targets takes a library from
-elsewhere for any configuration CMake could take or map one to, or is not the
-library the recorded package gives. The packages are loaded first in a CMake
-project of their own, run as a process of its own, and through the consumer's
-package redirects where it has any, and in the consumer's project only once
-that has passed: a refused package leaves no target, global or not, and sets
-no property on the consumer's. The unit tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
+whether or not the consumer has found it already, where the version hgraph's
+package kept of the consumer's simdjson is another, where `lib` has become a
+link to another prefix's, where the consumer cannot find Threads, or where
+one of their targets takes a library from elsewhere for any configuration
+CMake could take or map one to, or is not the library the recorded package
+gives. The packages are loaded first in a CMake project of their own, run as
+a process of its own: once alone, and once with the consumer's targets,
+lookup switches and package redirects. They are loaded in the consumer's
+project only once both have passed and the consumer has found Threads: a
+refused package leaves none of their targets, and the consumer's prefix path
+and `NAME_DIR` cache entries as they were. The unit tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
 Catch2, which its SDK does not install, and doctest is the smallest
 established framework, one header. An installed doctest is used, or its
 release is fetched. The library's own C++ is built with `-Wall -Wextra

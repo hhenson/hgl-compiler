@@ -128,47 +128,84 @@ ${_hglrt_targets_${package}} at version ${_hglrt_recorded}.")
     endif()
 endmacro()
 
+# Takes the packages: finds each dependency whose target is not defined, then
+# hgraph's, and checks what is imported. `result` is why they cannot be
+# taken, or nothing. The consumer's lookup is this macro, and so is each
+# rehearsal of it, so that what is judged is what will be done. Each
+# `<package>_DIR` is the recorded one before it is called.
+macro(_hglrt_take result)
+    set(${result} "")
+    foreach(_hglrt_package IN LISTS _hglrt_dependencies)
+        if(NOT TARGET ${_hglrt_targets_${_hglrt_package}})
+            _hglrt_find_dependency(${_hglrt_package} ${result})
+            # What one imported is checked before the next is looked for,
+            # which may find it again.
+            if("${${result}}" STREQUAL "")
+                _hglrt_check_imports(${result})
+            endif()
+            if(NOT "${${result}}" STREQUAL "")
+                break()
+            endif()
+        endif()
+    endforeach()
+    if("${${result}}" STREQUAL "")
+        # hgraph's package reads simdjson's version, from the target or from
+        # this variable. A consumer that found simdjson in a function has
+        # neither.
+        get_property(_hglrt_kept TARGET simdjson::simdjson PROPERTY _HGRAPH_SIMDJSON_VERSION)
+        if("${_hglrt_kept}" STREQUAL "" AND "${simdjson_VERSION}" STREQUAL "")
+            set(simdjson_VERSION "${_hglrt_version_simdjson}")
+        endif()
+        find_package(hgraph CONFIG QUIET PATHS "${_hglrt_sdk}/lib/cmake/hgraph" NO_DEFAULT_PATH)
+        if(NOT hgraph_FOUND OR NOT TARGET hgraph::runtime OR NOT TARGET hgraph::wiring)
+            set(${result} "the hgraph package in ${_hglrt_sdk}/lib/cmake/hgraph is not found. \
+${hgraph_NOT_FOUND_MESSAGE}")
+        else()
+            _hglrt_check_imports(${result})
+        endif()
+    endif()
+endmacro()
+
 # Run in a project of its own, whose targets, properties and include guards
-# end with it: finds the recorded packages and writes to `_hglrt_result`
-# what is wrong with them (`_hglrt_wrong`, empty where nothing is).
+# end with it: takes the packages there and writes to `_hglrt_result` what is
+# wrong (`_hglrt_wrong`, empty where nothing is). `_hglrt_mode` says which of
+# two questions is asked.
 #
-# With `_hglrt_redirects` empty they are found as they are recorded, and the
-# libraries each target imports are written too. With it the consumer's
-# package redirect directory, they are found as the consumer's lookup would
-# find them: through its redirects, but for the dependencies the consumer
-# has already (`_hglrt_preloaded`), which it will not look for.
+# `recorded`: are the recorded packages as they should be? They are taken
+# with nothing of the consumer's: no target, redirect or disabled search. The
+# libraries each target imports are written too.
+#
+# `rehearsal`: will the consumer's own lookup succeed? They are taken with
+# what the consumer has: a stand-in for each of its targets
+# (`_hglrt_consumer_targets`), its variables that decide a search
+# (`_hglrt_consumer_variables`, each as `_hglrt_consumer_<name>`), the version
+# kept on its simdjson and its package redirects.
 function(_hglrt_check_packages)
     foreach(package IN LISTS _hglrt_packages)
         set(${package}_DIR "${_hglrt_prefix_${package}}/lib/cmake/${package}")
     endforeach()
-    set(no_redirects "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}")
-    foreach(package IN LISTS _hglrt_dependencies)
-        set(CMAKE_FIND_PACKAGE_REDIRECTS_DIR "${no_redirects}")
-        list(FIND _hglrt_preloaded ${package} preloaded)
-        if(NOT _hglrt_redirects STREQUAL "" AND preloaded EQUAL -1)
-            set(CMAKE_FIND_PACKAGE_REDIRECTS_DIR "${_hglrt_redirects}")
+    if(_hglrt_mode STREQUAL "rehearsal")
+        foreach(target IN LISTS _hglrt_consumer_targets)
+            string(MAKE_C_IDENTIFIER "${target}" id)
+            if(DEFINED _hglrt_libraries_${id})
+                list(GET _hglrt_libraries_${id} 0 library)
+                add_library(${target} SHARED IMPORTED)
+                set_property(TARGET ${target} PROPERTY IMPORTED_LOCATION "${library}")
+            else()
+                add_library(${target} INTERFACE IMPORTED)
+            endif()
+        endforeach()
+        if(TARGET simdjson::simdjson AND NOT "${_hglrt_consumer_kept}" STREQUAL "")
+            set_property(TARGET simdjson::simdjson PROPERTY _HGRAPH_SIMDJSON_VERSION "${_hglrt_consumer_kept}")
         endif()
-        _hglrt_find_dependency(${package} wrong)
-        if(wrong STREQUAL "")
-            _hglrt_check_imports(wrong)
-        endif()
-        if(NOT wrong STREQUAL "")
-            break()
-        endif()
-    endforeach()
-    if(wrong STREQUAL "")
-        if(NOT _hglrt_redirects STREQUAL "")
-            set(CMAKE_FIND_PACKAGE_REDIRECTS_DIR "${_hglrt_redirects}")
-        endif()
-        find_package(hgraph CONFIG QUIET PATHS "${_hglrt_sdk}/lib/cmake/hgraph" NO_DEFAULT_PATH)
-        if(NOT hgraph_FOUND)
-            set(wrong "the hgraph package in ${_hglrt_sdk}/lib/cmake/hgraph is not found. ${hgraph_NOT_FOUND_MESSAGE}")
-        else()
-            _hglrt_check_imports(wrong)
-        endif()
+        foreach(variable IN LISTS _hglrt_consumer_variables)
+            set(${variable} "${_hglrt_consumer_${variable}}")
+        endforeach()
+        set(CMAKE_FIND_PACKAGE_REDIRECTS_DIR "${_hglrt_consumer_redirects}")
     endif()
+    _hglrt_take(wrong)
     set(found "set(_hglrt_wrong [====[${wrong}]====])\n")
-    if(wrong STREQUAL "" AND _hglrt_redirects STREQUAL "")
+    if(wrong STREQUAL "" AND _hglrt_mode STREQUAL "recorded")
         foreach(package IN LISTS _hglrt_packages)
             foreach(target IN LISTS _hglrt_targets_${package})
                 _hglrt_imported_libraries(${target} libraries)
