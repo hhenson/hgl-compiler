@@ -92,24 +92,120 @@ function(_hglrt_copy_apart from to result)
     endforeach()
 endfunction()
 
-# Sets `result` to the files a rehearsal has in place of `files`, the value of
-# a hook: for each, an empty file under `directory` whose path ends as that
-# one does.
-function(_hglrt_stand_ins files directory result)
-    set(_hglrt_paths "")
-    foreach(_hglrt_file IN LISTS files)
-        cmake_path(SET _hglrt_path NORMALIZE "${_hglrt_file}")
-        string(REPLACE ":" "" _hglrt_path "${_hglrt_path}")
-        string(REPLACE ".." "__" _hglrt_path "${_hglrt_path}")
-        if(_hglrt_path MATCHES "^/")
-            set(_hglrt_path "${directory}${_hglrt_path}")
+# Sets `result` to a pattern for the command name `name`, which CMake takes
+# in either case.
+function(_hglrt_command_pattern name result)
+    set(_hglrt_pattern "")
+    string(LENGTH "${name}" _hglrt_length)
+    math(EXPR _hglrt_last "${_hglrt_length} - 1")
+    foreach(_hglrt_at RANGE ${_hglrt_last})
+        string(SUBSTRING "${name}" ${_hglrt_at} 1 _hglrt_lower)
+        string(TOUPPER "${_hglrt_lower}" _hglrt_upper)
+        if(_hglrt_lower STREQUAL _hglrt_upper)
+            string(APPEND _hglrt_pattern "${_hglrt_lower}")
         else()
-            set(_hglrt_path "${directory}/relative/${_hglrt_path}")
+            string(APPEND _hglrt_pattern "[${_hglrt_lower}${_hglrt_upper}]")
         endif()
-        file(WRITE "${_hglrt_path}" "")
-        list(APPEND _hglrt_paths "${_hglrt_path}")
     endforeach()
-    set(${result} "${_hglrt_paths}" PARENT_SCOPE)
+    set(${result} "${_hglrt_pattern}" PARENT_SCOPE)
+endfunction()
+
+# Writes `to`, the file a rehearsal has in place of the hook `from`: that
+# file, so that what it does to a compilation or a project it does there too,
+# without the commands it would write a file or run a program with. A hook
+# that has none of those and does not ask where it is, is copied as it is.
+function(_hglrt_write_stand_in from to)
+    get_filename_component(_hglrt_parent "${to}" DIRECTORY)
+    file(MAKE_DIRECTORY "${_hglrt_parent}")
+    file(READ "${from}" _hglrt_text)
+    set(_hglrt_start "(^|[^A-Za-z0-9_])")
+    _hglrt_command_pattern(file _hglrt_pattern)
+    string(REGEX REPLACE "${_hglrt_start}${_hglrt_pattern}([ \t]*\\([ \t\r\n]*\"?(WRITE|APPEND|TOUCH|TOUCH_NOCREATE|\
+MAKE_DIRECTORY|REMOVE|REMOVE_RECURSE|RENAME|COPY|COPY_FILE|INSTALL|GENERATE|CONFIGURE|DOWNLOAD|UPLOAD|CREATE_LINK|\
+CHMOD|CHMOD_RECURSE|LOCK|ARCHIVE_CREATE|ARCHIVE_EXTRACT)[^A-Za-z0-9_])" "\\1_hglrt_inert\\2"
+        _hglrt_inert "${_hglrt_text}")
+    foreach(_hglrt_command execute_process exec_program configure_file write_file make_directory)
+        _hglrt_command_pattern(${_hglrt_command} _hglrt_pattern)
+        string(REGEX REPLACE "${_hglrt_start}${_hglrt_pattern}([ \t]*\\()" "\\1_hglrt_inert\\2"
+            _hglrt_inert "${_hglrt_inert}")
+    endforeach()
+    if(_hglrt_inert STREQUAL _hglrt_text AND NOT _hglrt_text MATCHES "CMAKE_CURRENT_LIST_")
+        file(COPY_FILE "${from}" "${to}")
+    else()
+        get_filename_component(_hglrt_directory "${from}" DIRECTORY)
+        _hglrt_quoted("${from}" _hglrt_file)
+        _hglrt_quoted("${_hglrt_directory}" _hglrt_directory)
+        file(WRITE "${to}" "function(_hglrt_inert)\nendfunction()\nset(CMAKE_CURRENT_LIST_FILE ${_hglrt_file})\n\
+set(CMAKE_CURRENT_LIST_DIR ${_hglrt_directory})\n${_hglrt_inert}")
+    endif()
+endfunction()
+
+# Writes a stand-in, under `directory`, for each file that `value`, the value
+# of a hook, names, and adds it to the caller's `_hglrt_hook_count` pairs: the
+# name as it is given, `_hglrt_hook_from_<n>`, and the stand-in's path,
+# `_hglrt_hook_to_<n>`. A value that names no file, `OFF` for one, adds none.
+function(_hglrt_add_hooks value directory)
+    if(NOT value)
+        return()
+    endif()
+    # A CMake that takes a hook as one file takes a `;` in it as part of the
+    # name.
+    if(EXISTS "${value}" AND NOT IS_DIRECTORY "${value}")
+        string(REPLACE ";" "\\;" _hglrt_files "${value}")
+    else()
+        set(_hglrt_files "${value}")
+    endif()
+    foreach(_hglrt_file IN LISTS _hglrt_files)
+        set(_hglrt_path "${_hglrt_file}")
+        cmake_path(ABSOLUTE_PATH _hglrt_path BASE_DIRECTORY "${CMAKE_SOURCE_DIR}" NORMALIZE)
+        if(NOT EXISTS "${_hglrt_path}" OR IS_DIRECTORY "${_hglrt_path}")
+            continue()
+        endif()
+        string(REGEX REPLACE "^([A-Za-z]):" "/\\1" _hglrt_to "${_hglrt_path}")
+        set(_hglrt_to "${directory}${_hglrt_to}")
+        _hglrt_write_stand_in("${_hglrt_path}" "${_hglrt_to}")
+        set(_hglrt_n ${_hglrt_hook_count})
+        set(_hglrt_hook_from_${_hglrt_n} "${_hglrt_file}")
+        set(_hglrt_hook_to_${_hglrt_n} "${_hglrt_to}")
+        set(_hglrt_hook_from_${_hglrt_n} "${_hglrt_file}" PARENT_SCOPE)
+        set(_hglrt_hook_to_${_hglrt_n} "${_hglrt_to}" PARENT_SCOPE)
+        math(EXPR _hglrt_hook_count "${_hglrt_hook_count} + 1")
+    endforeach()
+    set(_hglrt_hook_count ${_hglrt_hook_count} PARENT_SCOPE)
+endfunction()
+
+# Sets `result` to `value` with each hook's file named as its stand-in. An
+# absolute path is replaced wherever it is, in the value of any name: a backup
+# of a hook's name still compares equal to it. A relative one is replaced only
+# as an element of a hook's own value, which `hook` says this is. The text
+# around a path is left as it is, the escape of a list separator included.
+function(_hglrt_with_stand_ins value hook result)
+    set(_hglrt_value "${value}")
+    set(_hglrt_n 0)
+    while(_hglrt_n LESS _hglrt_hook_count)
+        set(_hglrt_from "${_hglrt_hook_from_${_hglrt_n}}")
+        string(REPLACE ";" "\;" _hglrt_escaped "${_hglrt_from}")
+        if(IS_ABSOLUTE "${_hglrt_from}")
+            string(REPLACE "${_hglrt_escaped}" "<hglrt-hook-${_hglrt_n}-escaped>" _hglrt_value "${_hglrt_value}")
+            string(REPLACE "${_hglrt_from}" "<hglrt-hook-${_hglrt_n}>" _hglrt_value "${_hglrt_value}")
+        elseif(hook)
+            set(_hglrt_value ";${_hglrt_value};")
+            string(REPLACE ";${_hglrt_escaped};" ";<hglrt-hook-${_hglrt_n}-escaped>;" _hglrt_value "${_hglrt_value}")
+            string(LENGTH "${_hglrt_value}" _hglrt_length)
+            math(EXPR _hglrt_length "${_hglrt_length} - 2")
+            string(SUBSTRING "${_hglrt_value}" 1 ${_hglrt_length} _hglrt_value)
+        endif()
+        math(EXPR _hglrt_n "${_hglrt_n} + 1")
+    endwhile()
+    set(_hglrt_n 0)
+    while(_hglrt_n LESS _hglrt_hook_count)
+        set(_hglrt_to "${_hglrt_hook_to_${_hglrt_n}}")
+        string(REPLACE ";" "\;" _hglrt_escaped "${_hglrt_to}")
+        string(REPLACE "<hglrt-hook-${_hglrt_n}-escaped>" "${_hglrt_escaped}" _hglrt_value "${_hglrt_value}")
+        string(REPLACE "<hglrt-hook-${_hglrt_n}>" "${_hglrt_to}" _hglrt_value "${_hglrt_value}")
+        math(EXPR _hglrt_n "${_hglrt_n} + 1")
+    endwhile()
+    set(${result} "${_hglrt_value}" PARENT_SCOPE)
 endfunction()
 
 # Writes what a rehearsal is to have of the consumer's, into `_hglrt_try_dir`:
@@ -119,13 +215,14 @@ endfunction()
 # - `context.cmake`, every name bound here as it is bound: to a cache entry,
 #   to a variable or to both, the two with the same value or not.
 #
-# A path into the consumer's package redirects is one into their copy. A hook,
-# a name of files that CMake runs when it sets up a language or a project, is
-# bound to stand-ins that do nothing: whatever a redirect then compiles,
-# configures or passes the name on to, a rehearsal that is refused has run
-# none of the consumer's. No command of CMake's is changed for it. Left out
-# are the names that say which project, directory or command this is, and
-# FetchContent's directory, which is each project's own.
+# A path into the consumer's package redirects is one into their copy, and a
+# path to a hook, a file that CMake runs when it sets up a language or a
+# project, is one to its stand-in, in every value and in the copied redirects:
+# whatever a redirect compares it with, compiles, configures or passes it on
+# to, it finds what it would in the consumer, and a rehearsal writes nothing a
+# hook writes. No command of CMake's is changed for it. Left out are the names
+# that say which project, directory or command this is, and FetchContent's
+# directory, which is each project's own.
 #
 # A macro, run where the lookup is made, and every name it uses is the
 # package's: a function would have arguments and locals of its own, and they
@@ -168,11 +265,33 @@ CACHEFILE_DIR|CACHE_.*|COMMAND|CPACK_COMMAND|CTEST_COMMAND|CURRENT_.*|DIRECTORY_
 EXTRA_GENERATOR|FILES_DIRECTORY|FIND_PACKAGE_REDIRECTS_DIR|GENERATOR.*|HOME_DIRECTORY|MINIMUM_REQUIRED_VERSION|\
 NUMBER_OF_MAKEFILES|PARENT_LIST_FILE|PLATFORM_INFO_.*|PROJECT_NAME|PROJECT_VERSION.*|PROJECT_DESCRIPTION|\
 PROJECT_HOMEPAGE_URL|ROOT|SCRIPT_MODE_FILE|SOURCE_DIR))$")
+    # From CMake 4.4, two of the names warn where they are read or written
+    # under CMP0218 unset, as it is for a consumer of an older CMake.
+    set(_hglrt_reads "if(POLICY CMP0218)\ncmake_policy(SET CMP0218 NEW)\nendif()\n")
+    cmake_policy(PUSH)
+    if(POLICY CMP0218)
+        cmake_policy(SET CMP0218 NEW)
+    endif()
+    set(_hglrt_hook_count 0)
+    set(_hglrt_hooks "${_hglrt_names}")
+    list(FILTER _hglrt_hooks INCLUDE REGEX
+        "^CMAKE_(TOOLCHAIN_FILE|USER_MAKE_RULES_OVERRIDE.*|PROJECT_.*INCLUDE.*)$")
+    foreach(_hglrt_name IN LISTS _hglrt_hooks)
+        foreach(_hglrt_value "$CACHE{${_hglrt_name}}" "${${_hglrt_name}}")
+            if(NOT "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" STREQUAL "")
+                string(REPLACE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" "${_hglrt_consumer_redirects}"
+                    _hglrt_value "${_hglrt_value}")
+            endif()
+            _hglrt_add_hooks("${_hglrt_value}" "${_hglrt_try_dir}/hooks")
+        endforeach()
+    endforeach()
     foreach(_hglrt_name IN LISTS _hglrt_names)
         _hglrt_quoted("${_hglrt_name}" _hglrt_quoted_name)
         set(_hglrt_context_of "unset(${_hglrt_quoted_name})\nunset(${_hglrt_quoted_name} CACHE)\n")
-        set(_hglrt_hook FALSE)
-        if("${_hglrt_name}" MATCHES "^CMAKE_(TOOLCHAIN_FILE|USER_MAKE_RULES_OVERRIDE.*|PROJECT_.*INCLUDE.*)$")
+        list(FIND _hglrt_hooks "${_hglrt_name}" _hglrt_hook)
+        if(_hglrt_hook EQUAL -1)
+            set(_hglrt_hook FALSE)
+        else()
             set(_hglrt_hook TRUE)
         endif()
         _hglrt_find_variable()
@@ -183,9 +302,7 @@ PROJECT_HOMEPAGE_URL|ROOT|SCRIPT_MODE_FILE|SOURCE_DIR))$")
                 string(REPLACE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" "${_hglrt_consumer_redirects}"
                     _hglrt_cached "${_hglrt_cached}")
             endif()
-            if(_hglrt_hook)
-                _hglrt_stand_ins("${_hglrt_cached}" "${_hglrt_try_dir}/hooks" _hglrt_cached)
-            endif()
+            _hglrt_with_stand_ins("${_hglrt_cached}" ${_hglrt_hook} _hglrt_cached)
             _hglrt_quoted("${_hglrt_cached}" _hglrt_value)
             if("${_hglrt_type}" MATCHES "^(BOOL|FILEPATH|PATH|STRING|INTERNAL|STATIC)$")
                 string(APPEND _hglrt_context_of
@@ -201,15 +318,27 @@ set_property(CACHE ${_hglrt_quoted_name} PROPERTY TYPE UNINITIALIZED)\n")
                 string(REPLACE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" "${_hglrt_consumer_redirects}"
                     _hglrt_value "${_hglrt_value}")
             endif()
-            if(_hglrt_hook)
-                _hglrt_stand_ins("${_hglrt_value}" "${_hglrt_try_dir}/hooks" _hglrt_value)
-            endif()
+            _hglrt_with_stand_ins("${_hglrt_value}" ${_hglrt_hook} _hglrt_value)
             _hglrt_quoted("${_hglrt_value}" _hglrt_value)
             string(APPEND _hglrt_context_of "set(${_hglrt_quoted_name} ${_hglrt_value})\n")
         endif()
+        if("${_hglrt_name}" MATCHES "^CMAKE_(WARN|ERROR)_DEPRECATED$")
+            set(_hglrt_context_of "cmake_policy(PUSH)\n${_hglrt_reads}${_hglrt_context_of}cmake_policy(POP)\n")
+        endif()
         string(APPEND _hglrt_context "${_hglrt_context_of}")
     endforeach()
+    cmake_policy(POP)
     file(WRITE "${_hglrt_try_dir}/context.cmake" "${_hglrt_context}")
+    if(_hglrt_hook_count GREATER 0)
+        file(GLOB_RECURSE _hglrt_files "${_hglrt_consumer_redirects}/*.cmake")
+        foreach(_hglrt_file IN LISTS _hglrt_files)
+            file(READ "${_hglrt_file}" _hglrt_text)
+            _hglrt_with_stand_ins("${_hglrt_text}" FALSE _hglrt_value)
+            if(NOT "${_hglrt_value}" STREQUAL "${_hglrt_text}")
+                file(WRITE "${_hglrt_file}" "${_hglrt_value}")
+            endif()
+        endforeach()
+    endif()
 endmacro()
 
 # Runs `_hglrt_check_packages` in a project of its own, in `mode`, `recorded`

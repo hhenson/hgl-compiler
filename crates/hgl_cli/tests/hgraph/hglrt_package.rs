@@ -27,10 +27,10 @@ use super::{scratch, sdk_named, text};
 /// included only once included. The lookup is judged as the consumer will
 /// make it: with the consumer's languages and policies, each of its names
 /// bound as it is for the consumer, to a variable, a cache entry or both,
-/// and a copy of its redirects that shares no file with them. It runs none
-/// of the consumer's hooks into language setup, a redirect's own
-/// `try_compile`, `enable_language` or nested `project` included, and
-/// changes no command a redirect runs. Captures of a regular expression
+/// and a copy of its redirects that shares no file with them. The
+/// consumer's hooks into language setup do there what they do to a
+/// redirect's own `try_compile`, `enable_language` or nested `project`, and
+/// write nothing; no command a redirect runs is changed. Captures of a regular expression
 /// flow through the lookup as CMake leaves them, and a refusal leaves the
 /// consumer's. A search the consumer has disabled refuses it only where the
 /// search would be made, and Threads is found or not as it is for them. A
@@ -1540,6 +1540,202 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         );
         not_run_by_a_rehearsal(&format!("{entry}, then refused"));
     }
+
+    // What a hook does to what a redirect compiles, it does in a rehearsal
+    // too, without what it writes, and what a redirect reads of a hook's name
+    // is what it reads in the consumer. Each is taken twice: by a redirect
+    // that gives the package on the consumer's answer, and by one that gives
+    // it on the other answer and so refuses.
+    let records_setup = format!(
+        "file(APPEND \"{}\" \"${{CMAKE_BINARY_DIR}}\\n\")\n",
+        records.display()
+    );
+    let flags_hook = root.join("flags-hook.cmake");
+    std::fs::write(
+        &flags_hook,
+        format!("string(APPEND CMAKE_CXX_FLAGS_INIT \" -DHOOK_CAN_COMPILE=1\")\n{records_setup}"),
+    )
+    .unwrap();
+    // A source file's `try_compile` is given the consumer's flags, so this
+    // one is a rule.
+    let rule_hook = root.join("rule-hook.cmake");
+    std::fs::write(
+        &rule_hook,
+        format!(
+            "set(CMAKE_CXX_COMPILE_OBJECT\n\
+             \"<CMAKE_CXX_COMPILER> -DHOOK_CAN_COMPILE=1 <DEFINES> <INCLUDES> <FLAGS> -o <OBJECT> -c <SOURCE>\")\n\
+             {records_setup}"
+        ),
+    )
+    .unwrap();
+    let definitions_hook = root.join("definitions-hook.cmake");
+    std::fs::write(
+        &definitions_hook,
+        format!("add_compile_definitions(HOOK_CAN_COMPILE=1)\n{records_setup}"),
+    )
+    .unwrap();
+    let separated_hook = root.join("first;second.cmake");
+    std::fs::write(&separated_hook, &records_setup).unwrap();
+    let probe = root.join("probe-project");
+    std::fs::create_dir(&probe).unwrap();
+    let needs_hook = "#ifndef HOOK_CAN_COMPILE\n#error \"without the hook\"\n#endif\n";
+    std::fs::write(
+        probe.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.25)\nproject(probe LANGUAGES CXX)\n\
+         add_library(probe STATIC probe.cpp)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        probe.join("probe.cpp"),
+        format!("{needs_hook}int probed() {{ return 0; }}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        probe.join("main.cpp"),
+        format!("{needs_hook}int main() {{ return 0; }}\n"),
+    )
+    .unwrap();
+    let project_compiles = |name: &str, kind: &str| {
+        format!(
+            "try_compile(compiled PROJECT probe SOURCE_DIR \"{}\"\n\
+             BINARY_DIR \"${{CMAKE_BINARY_DIR}}/probe-project\"\n\
+             CMAKE_FLAGS \"-D{name}:{kind}=${{{name}}}\")",
+            probe.display()
+        )
+    };
+    let included = |path: &Path| format!("set(CMAKE_PROJECT_INCLUDE \"{}\")\n", path.display());
+    let rules = |path: &Path| {
+        format!(
+            "set(CMAKE_USER_MAKE_RULES_OVERRIDE \"{}\" CACHE FILEPATH \"\")\n",
+            path.display()
+        )
+    };
+    // What is set, what the redirect does, what it then finds to be so, and
+    // whether the hook runs in the consumer's project.
+    let answers: [(&str, String, String, String, bool); 9] = [
+        (
+            "make-rule flags in a whole project",
+            rules(&flags_hook),
+            project_compiles("CMAKE_USER_MAKE_RULES_OVERRIDE", "FILEPATH"),
+            "compiled".to_string(),
+            true,
+        ),
+        (
+            "a make rule in a try_compile",
+            rules(&rule_hook),
+            format!(
+                "try_compile(compiled \"${{CMAKE_BINARY_DIR}}/probe-source\" \"{}\")",
+                probe.join("main.cpp").display()
+            ),
+            "compiled".to_string(),
+            true,
+        ),
+        (
+            "a project include's definitions in a whole project",
+            included(&definitions_hook),
+            project_compiles("CMAKE_PROJECT_INCLUDE", "FILEPATH"),
+            "compiled".to_string(),
+            true,
+        ),
+        (
+            "a project include compared with a backup",
+            format!(
+                "{}set(consumer_backup \"${{CMAKE_PROJECT_INCLUDE}}\")\n",
+                included(&hook)
+            ),
+            String::new(),
+            "CMAKE_PROJECT_INCLUDE STREQUAL consumer_backup".to_string(),
+            false,
+        ),
+        (
+            "a project include compared with a cached backup",
+            format!(
+                "{}set(consumer_backup \"${{CMAKE_PROJECT_INCLUDE}}\" CACHE FILEPATH \"\")\n",
+                included(&hook)
+            ),
+            String::new(),
+            "CMAKE_PROJECT_INCLUDE STREQUAL consumer_backup".to_string(),
+            false,
+        ),
+        (
+            "a project include compared with its path",
+            included(&hook),
+            String::new(),
+            format!("CMAKE_PROJECT_INCLUDE STREQUAL \"{}\"", hook.display()),
+            false,
+        ),
+        (
+            "a make-rules override switched off",
+            "set(CMAKE_USER_MAKE_RULES_OVERRIDE OFF)\n".to_string(),
+            String::new(),
+            "NOT CMAKE_USER_MAKE_RULES_OVERRIDE".to_string(),
+            false,
+        ),
+        (
+            "a make-rules override switched off in the cache",
+            "set(CMAKE_USER_MAKE_RULES_OVERRIDE OFF CACHE STRING \"\")\n".to_string(),
+            String::new(),
+            "NOT CMAKE_USER_MAKE_RULES_OVERRIDE".to_string(),
+            false,
+        ),
+        (
+            "a project include with a list separator in its name",
+            // Before CMake took a list here, the name was given as it is.
+            format!(
+                "if(CMAKE_VERSION VERSION_LESS 3.29)\nset(CMAKE_PROJECT_INCLUDE \"{0}/first;second.cmake\")\n\
+                 else()\nset(CMAKE_PROJECT_INCLUDE \"{0}/first\\;second.cmake\")\nendif()\n",
+                root.display()
+            ),
+            format!(
+                "execute_process(COMMAND \"${{CMAKE_COMMAND}}\" -S \"{}\" -B \"${{CMAKE_BINARY_DIR}}/by-hand\"\n\
+                 -G \"${{CMAKE_GENERATOR}}\" \"-DCMAKE_MAKE_PROGRAM=${{CMAKE_MAKE_PROGRAM}}\"\n\
+                 \"-DCMAKE_PROJECT_INCLUDE=${{CMAKE_PROJECT_INCLUDE}}\"\n\
+                 RESULT_VARIABLE configured OUTPUT_QUIET ERROR_VARIABLE why)\n\
+                 if(NOT configured STREQUAL \"0\")\nmessage(FATAL_ERROR \"by hand: ${{why}}\")\nendif()",
+                nested.display()
+            ),
+            "TRUE".to_string(),
+            true,
+        ),
+    ];
+    for (what, setting, act, so, runs) in &answers {
+        let _ = std::fs::remove_file(&records);
+        let gives = format!(
+            "{setting}{}",
+            redirected("simdjson", &format!("{act}\nif({so})\n@\nendif()"))
+        );
+        let said = optional_after(false, Some(&gives));
+        assert!(said.contains("found\n"), "{what}, then found: {said}");
+        assert_eq!(records.exists(), *runs, "{what}: whether the hook ran here");
+        not_run_by_a_rehearsal(&format!("{what}, then found"));
+        let _ = std::fs::remove_file(&records);
+        let refuses = format!(
+            "{setting}{}",
+            redirected("simdjson", &format!("{act}\nif(NOT ({so}))\n@\nendif()"))
+        );
+        left_unchanged(
+            &format!("{what}, then refused"),
+            &refuses,
+            "does not give simdjson::simdjson",
+        );
+        assert!(!records.exists(), "{what}, then refused: the hook ran");
+    }
+
+    // A consumer of the oldest CMake this takes, for which developer warnings
+    // are errors: CMake 4.4 and later warn where some names are read at all.
+    let strict = ["-Werror=dev".to_string()];
+    let said = optional_with(false, &strict, None);
+    assert!(
+        said.contains("found\n"),
+        "developer warnings as errors: {said}"
+    );
+    left_with(
+        "developer warnings as errors, then refused",
+        false,
+        &strict,
+        Some(&redirected("simdjson", "set(simdjson_FOUND FALSE)")),
+        "does not give simdjson::simdjson",
+    );
 
     // What hgraph's package sets on a simdjson the consumer brought is not
     // set where hgraph's library turns out to be another SDK's. (The

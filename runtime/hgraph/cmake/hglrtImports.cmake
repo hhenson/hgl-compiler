@@ -23,8 +23,14 @@ endfunction()
 # variable here, beside any cache entry of that name. A name with a cache
 # entry is defined with or without a variable; where the two read the same,
 # the entry is changed for a moment, and a variable does not change with it.
-# A macro: a function has variables of its own, `ARGV` among them.
+# A macro: a function has variables of its own, `ARGV` among them. It runs
+# under the policies it is defined with, so it sets CMP0218 itself: from CMake
+# 4.4, two names warn where they are read with that unset.
 macro(_hglrt_find_variable)
+    cmake_policy(PUSH)
+    if(POLICY CMP0218)
+        cmake_policy(SET CMP0218 NEW)
+    endif()
     set(_hglrt_variable FALSE)
     if(DEFINED ${_hglrt_name})
         set(_hglrt_variable TRUE)
@@ -39,6 +45,7 @@ macro(_hglrt_find_variable)
             set_property(CACHE "${_hglrt_name}" PROPERTY VALUE "${_hglrt_entry}")
         endif()
     endif()
+    cmake_policy(POP)
 endmacro()
 
 set(_hglrt_packages hgraph fmt spdlog simdjson)

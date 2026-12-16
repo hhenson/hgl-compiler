@@ -818,10 +818,12 @@ of their own, run as a process of its own with the consumer's languages:
 once alone, and once with the consumer's targets, policies and names, each
 bound to a variable, a cache entry or both as it is for the consumer, and a
 copy of its package redirects that shares no file with them. That project
-sets its languages up without the consumer's toolchain file, has empty
-files bound in place of the consumer's hooks into language and project
-setup, so that nothing a redirect compiles or configures runs them, and asks
-for Threads in the order the consumer's project will. No command of CMake's
+sets its languages up without the consumer's toolchain file and asks for
+Threads in the order the consumer's project will. In place of each file the
+consumer has hooked into language or project setup, it is given that file
+without the commands that write files or run programs, under every name and
+in every copied redirect that gives its path: what a redirect compiles or
+configures there answers as it will for the consumer. No command of CMake's
 is changed. They are
 loaded in the consumer's project only once both have passed and the consumer
 has found Threads: a refused package leaves none of their targets, and the
