@@ -8,6 +8,7 @@
 // `yield`, and drives it under the timing SOURCE-2 and SOURCE-3 give.
 #pragma once
 
+#include <hglrt/capabilities.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
 #include <hglrt/scalar.h>
@@ -29,6 +30,35 @@ namespace hglrt {
 
 // ---- Constants (FN-3) ----------------------------------------------------
 
+namespace detail {
+
+template <class T>
+struct native_constant_impl : std::false_type {};
+
+/// True where `T` is a tuple or a fixed list that hgraph holds natively
+/// (hgraph#2000) and that is made of leaves, of bundled structs hgraph packs
+/// whole (`store_as_bundle`, hgraph#1834), of such tuples and fixed lists and
+/// of nullables of those (nullables.h): a constant of it is configured as
+/// itself, and hgraph's interning reads the sign of every `f64` in it
+/// (NUM-2). An empty one stays opaque, as does one with a nullable of a
+/// bundled struct, which is an atomic.
+template <class T>
+inline constexpr bool native_constant = native_constant_impl<T>::value;
+
+template <class T>
+struct native_constant_part
+    : std::bool_constant<native_leaf<T> || store_as_bundle<T> || native_constant<T>> {};
+template <class T>
+struct native_constant_part<std::optional<T>> : native_constant_impl<T> {};
+
+template <class First, class... Rest>
+struct native_constant_impl<std::tuple<First, Rest...>>
+    : std::bool_constant<(native_constant_part<First>::value && ... && native_constant_part<Rest>::value)> {};
+template <class T, std::size_t N>
+struct native_constant_impl<std::array<T, N>> : std::bool_constant<(N > 0) && native_constant_part<T>::value> {};
+
+} // namespace detail
+
 /// The node of a constant connection of `T` in its temporal `Schema`:
 /// it publishes its value once, in the first cycle of its run.
 template <class T, class Schema = hgraph::TS<T>>
@@ -37,12 +67,16 @@ struct Constant {
     static constexpr bool schedule_on_start = true;
 
     static constexpr bool atomic = std::is_same_v<Schema, hgraph::TS<T>>;
-    // A fixed list is stored whole in a configuration (FN-1).
-    using Storage = std::conditional_t<atomic, T, configured<T>>;
+    // A value published through its parts is configured whole (FN-1):
+    // natively where hgraph holds it (`native_constant`, hgraph#2000).
+    static constexpr bool direct = atomic || detail::native_constant<T>;
+    using Storage = std::conditional_t<direct, T, configured<T>>;
 
     static void eval(hgraph::Scalar<"value", Storage> value, hgraph::Out<Schema> out) {
         if constexpr (atomic) {
             out.set(value.value());
+        } else if constexpr (direct) {
+            publish_as_form(out, value.value(), std::source_location::current());
         } else {
             publish_as_form(out, value.value().held, std::source_location::current());
         }
@@ -52,12 +86,13 @@ struct Constant {
 /// FN-3: "An ordinary value of type T is accepted where composition expects
 /// a connection of T, and is wired as a constant, one publication when the
 /// graph starts." hgraph distinguishes native Float zero signs when it
-/// interns nodes (NUM-2). Other constants keep separate nodes because
+/// interns nodes, directly and inside native tuples and fixed lists, their
+/// bundled parts included (NUM-2, `detail::native_constant`). Other constants keep separate nodes because
 /// opaque values such as HGL lists can hide a signed zero from hgraph.
 template <class T, class Schema = hgraph::TS<T>>
 hgraph::Port<Schema> constant(hgraph::Wiring& wiring, const T& value) {
     using Node = Constant<T, Schema>;
-    if constexpr (Node::atomic && std::is_same_v<T, hgraph::Float>) {
+    if constexpr ((Node::atomic && std::is_same_v<T, hgraph::Float>) || detail::native_constant<T>) {
         return hgraph::wire<Node>(wiring, value);
     } else {
         using Signature = hgraph::StaticNodeSignature<Node>;
@@ -148,11 +183,10 @@ void resume(Source<T>& source, datetime now, const Scheduler& scheduler, Step&& 
                  where);
         }
         source.previous = target;
-        // SOURCE-3: "A past absolute target is skipped". This driver skips it
-        // itself: hgraph's `NodeScheduler` drops a wake asked for at a time
-        // that is not after the evaluation time, with nothing said, and the
-        // source would then wait for it for ever (hgraph's own skip, issue
-        // 1848, is its Python generator's).
+        // SOURCE-3: "A past absolute target is skipped", and the body goes on
+        // to its next `yield`. hgraph's `NodeScheduler` refuses a wake at a
+        // time already past and says so (hgraph#2001), but asks nothing of the
+        // body, so this driver skips the target itself.
         if (target < now) {
             continue;
         }

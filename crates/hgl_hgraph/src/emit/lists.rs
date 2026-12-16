@@ -6,7 +6,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | A temporal `list<V>` (TYPE-9, TYPE-10) | hgraph's growing `TSL<S>`, S the temporal form of V |
-//! | A temporal `list<V, N>` | `TSL<S, N>`; of `N` zero, which hgraph's fixed `TSL` refuses, the growing `TSL<S>` that holds no position, its value and publications the fixed list's (`list_endpoints.h`, hgl-compiler#829) |
+//! | A temporal `list<V, N>` | `TSL<S, N>`, including zero (TYPE-10) |
 //! | A read of one in a hook (TIME-1); what a lifted helper is given (FN-12) | `::hglrt::checked_whole(view)`: a growing list needs `valid`, a gap read as TIME-1's table has it; a fixed list needs `all_valid` |
 //! | `return value`, `out = value` (TIME-7) | `::hglrt::publish(view, value);`, a whole value or a delta, as its C++ type says |
 //! | `delta_value(view)` (END-3, TYPE-16) | `::hglrt::fn_delta_value(view)`, `fn_delta_value_checked` where its place takes a `result` (ERR-14), the delta read from hgraph's |
@@ -15,7 +15,7 @@
 //! | `values[i]` read where it is checked when it runs (ERR-14) | `::hglrt::checked_whole(child)`, or `checked_whole_result` where its place takes a `result` |
 //! | `pair[0]`, a child of a connection of a graph (TIME-9) | `::hglrt::element_port(port, 0)` |
 //! | `items[idx]`, a child of a fixed list at a live index (EXPR-7) | `::hglrt::element_port(port, idx)`, a node of its own |
-//! | `values[i]` of a growing list connection, `i` a constant below zero, or no constant the emitter can read, a `const` parameter among them, counted from the list's current end (EXPR-7, GEN-21, TIME-10) | a node of its own whose `REF` result designates the child, `::hglrt::select_element`, given as a connection of the element |
+//! | `values[i]` of a growing list connection, `i` a constant below zero, or no constant lowering can read, a `const` parameter among them, counted from the list's current end (EXPR-7, GEN-21, TIME-10) | a node of its own whose `REF` result designates the child, `::hglrt::select_element`, given as a connection of the element |
 //! | A fixed list made of connections (EXPR-9, EXPR-17) | A structural port whose children are the entries in order |
 //! | An ordinary fixed list wired as a constant (FN-3) | `::hglrt::constant<T, S>` publishes the positions in one cycle |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of a delta |
@@ -27,19 +27,21 @@
 //! reported. FN-11 gives a lifted helper a fixed list only where it
 //! is `all_valid`, which the lifted call's node asks first (`lifting`).
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, UnaryOperator, Value};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind};
 use hgl_analyser::{ConstantValue, NamedKind, Type};
 use hgl_lower::types::fixed_list_size;
 
 use super::Emitter;
 use super::forms::Family;
-use super::graphs::WIRING;
+use super::graphs::{Printer, WIRING};
 use super::names;
 use super::nodes::{Kind, OUT, Role};
 use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
+use hgl_diagnostics::Location;
+use hgl_lower::wire::{Operand, Unwritten};
 
 /// The lists' family.
 pub(super) struct Lists;
@@ -68,10 +70,7 @@ fn structural_list_port(schema: &str, children: &str) -> String {
 }
 
 /// The shape written by this family (TYPE-10): a growing list or a fixed
-/// list of a nonnegative size. A fixed list of size zero is hgraph's growing
-/// `TSL`, which holds no position, with its own form in the runtime library
-/// (`list_endpoints.h`); hgraph's `TSL` of a fixed size requires a positive
-/// one (hgl-compiler#829).
+/// list of a nonnegative size.
 fn shape(ty: &Type) -> Option<Shape<'_>> {
     let Type::List { element, size } = ty else {
         return None;
@@ -284,10 +283,8 @@ impl Emitter<'_> {
             )
         };
         let begin = std::mem::take(&mut scope.before).join("\n");
-        // A comprehension of no position runs no entry and wires the empty
-        // fixed list as a constant: hgraph has no fixed `TSL` of size zero to
-        // take a structural port of no children (hgl-compiler#829). The
-        // sequence is still evaluated, as the loop header does.
+        // TIME-7: a constant publishes the empty fixed list, which has no
+        // child to tick it. The loop header still evaluates the sequence.
         let (before_entry, pushed) = if count == 0 {
             scope.before = saved;
             (String::new(), String::new())
@@ -321,14 +318,15 @@ impl Emitter<'_> {
     }
 
     /// Compose each entry of a fixed list literal once (EXPR-9, EXPR-2).
-    fn list_literal_port(
+    pub(super) fn list_literal_port(
         &mut self,
         scope: &mut Scope,
-        value: &Expr,
-        entries: &[Expr],
-        element: &Type,
+        printer: &mut Printer,
+        at: Location,
+        ty: &Type,
+        entries: &[Result<Operand, Unwritten>],
     ) -> String {
-        let Some(schema) = self.temporal_schema(&value.ty, value.at) else {
+        let Some(schema) = self.temporal_schema(ty, at) else {
             return "0".to_string();
         };
         let children = names::temporary("list_children", self.temporary());
@@ -336,7 +334,7 @@ impl Emitter<'_> {
         scope.conditional += 1;
         let mut written = Vec::new();
         for entry in entries {
-            let port = self.connection(scope, entry, element);
+            let port = printer.supply(self, scope, entry);
             written.append(&mut scope.before);
             written.push(format!("{children}.push_back(({port}).erased());"));
         }
@@ -345,12 +343,10 @@ impl Emitter<'_> {
         scope.acted = true;
         let written = written.join("\n");
         let count = entries.len();
-        // An empty literal is the empty fixed list; as with a comprehension of
-        // no position, hgraph has no fixed `TSL` of size zero for a structural
-        // port, so it is wired as a constant (hgl-compiler#829).
+        // TIME-7: an empty literal needs an initial publication too.
         let port = if count == 0 {
-            let Some(list) = super::types::cpp_type(self.program, &value.ty) else {
-                return self.missing(value.at, &format!("the type `{}`", value.ty));
+            let Some(list) = super::types::cpp_type(self.program, ty) else {
+                return self.missing_reason(at, reasons::with(&reasons::VALUE_TYPE, &[ty]));
             };
             format!(
                 "::{}::constant<{list}, {schema}>({WIRING}, {list}{{}})",
@@ -387,67 +383,36 @@ impl Emitter<'_> {
         self.connection(scope, entry, element)
     }
 
-    /// The `i64` constant `value` is, where it is one: a literal, the
-    /// negation of one, or a constant of a module (EXPR-7 reads a list's
-    /// index by the one reader, `constant`). `None` for a value that is
-    /// not constant.
-    fn constant_index(&self, value: &Expr) -> Option<i64> {
-        match &value.kind {
-            ExprKind::Literal(Value::Int(number)) => Some(*number),
-            ExprKind::Constant {
-                module,
-                declaration,
-            } => {
-                let constant = self.program.modules[*module]
-                    .constants
-                    .get(*declaration)?
-                    .as_ref()?;
-                self.constant_index(&constant.value)
-            }
-            _ => match value.kind.unary() {
-                Some((UnaryOperator::Negate, operand)) => Some(-self.constant_index(operand)?),
-                _ => None,
-            },
-        }
+    /// TYPE-9: the target must support the parent's element form.
+    pub(super) fn list_parent(&mut self, ty: &Type) -> bool {
+        shape(ty).is_some() && supported(self, ty)
     }
 
-    /// `value`, `base[index]` of a growing list connection `base` of
-    /// hgraph's `TSL` schema in a graph, the index a constant below zero,
-    /// or no constant the emitter can read, counted from the list's
-    /// current end where it is below zero (GEN-21): a node of its own, a
-    /// struct `selected_00_` written in the graph's (as a lifted call's
-    /// is), whose result designates the child the index names
-    /// (`hglrt::select_element`), wired with the list, which it observes,
-    /// and the index, a constant connection (FN-3), and given as a
-    /// connection of the element (FN-16: "a `ref` result is a connection
-    /// of T to whoever reads it").
-    fn selected_element(
+    /// EXPR-7, TIME-10: emit the node following an offset from the moving
+    /// end of a list. Return its name and the schema its readers see.
+    pub(super) fn selected_element(
         &mut self,
-        scope: &mut Scope,
-        value: &Expr,
-        base: &Expr,
-        index: &Expr,
-    ) -> Option<String> {
+        at: Location,
+        parent: &Type,
+        index: &Type,
+        index_at: Location,
+    ) -> Option<(String, String)> {
         let namespace = runtime::NAMESPACE;
-        let Some(Shape::Growing(element)) = shape(&base.ty) else {
+        let Shape::Growing(element) = shape(parent)? else {
             return None;
         };
-        let list = self.temporal_schema_of(&base.ty)?;
-        let element = self.temporal_schema(element, value.at)?;
-        let keyed = self.temporal_schema(&index.ty, index.at)?;
+        let list = self.temporal_schema_of(parent)?;
+        let element = self.temporal_schema(element, at)?;
+        let keyed = self.temporal_schema(index, index_at)?;
         // A node of an eval's entry is written ahead of the test, at the
         // scope of the test's namespace, and named by where it is, as a
         // lifted call's is (`lifting`).
         let name = if self.kind() == Some(Kind::Entry) {
-            format!(
-                "selected_0{}_{}_",
-                value.at.file.index(),
-                value.at.span.start
-            )
+            format!("selected_0{}_{}_", at.file.index(), at.span.start)
         } else {
             names::temporary("selected", self.temporary())
         };
-        let line = self.line_of(value.at);
+        let line = self.line_of(at);
         let graph = &self.program.modules[self.module].path;
         let text = format!(
             "// The child of a growing list its index counts from the current end, on line {line}: a\n\
@@ -465,29 +430,7 @@ impl Emitter<'_> {
         if let Some(context) = self.temporal.as_mut() {
             context.lifted.push(text);
         }
-        // EXPR-2: the list is wired before its index is evaluated: where
-        // either runs statements, or both may fail
-        // (`expressions::held_read`), the port is held first, as C++
-        // evaluates a call's arguments in no order it promises.
-        let held = self.held_read(base, index);
-        let port = self.wiring_form(scope, base);
-        let (steps, port) = if held {
-            let kept = names::temporary("list", self.temporary());
-            (format!("const auto {kept} = {port}; "), kept)
-        } else {
-            (String::new(), port)
-        };
-        let written = self.expression(scope, index);
-        let key = self.temporal_constant(&index.ty, &written, index.at);
-        let wired = format!(
-            "::hgraph::wire<{name}>({}, {port}, {key}).as<{element}>()",
-            super::graphs::WIRING
-        );
-        Some(if steps.is_empty() {
-            wired
-        } else {
-            format!("[&]() {{ {steps}return {wired}; }}()")
-        })
+        Some((name, element))
     }
 
     /// The endpoint of `child`, a child of a temporal input that is a
@@ -776,19 +719,13 @@ impl Family for Lists {
         }
     }
 
-    // TIME-9: "a child of one, `parts[1]` ... is given ... as a
-    // connection", a connection of its own of the element's form.
+    // EXPR-17: the comprehension remains with its composition loop.
     fn wiring(
         &self,
         emitter: &mut Emitter<'_>,
         scope: &mut Scope<'_>,
         value: &Expr,
     ) -> Option<String> {
-        if let ExprKind::Sequence(entries) = &value.kind
-            && let Some(Shape::Fixed(element, _)) = shape(&value.ty)
-        {
-            return Some(emitter.list_literal_port(scope, value, entries, element));
-        }
         if let ExprKind::ListComprehension {
             composition: true,
             names,
@@ -799,76 +736,6 @@ impl Family for Lists {
         {
             return Some(emitter.list_comprehension_port(scope, value, (names, sequence, entry)));
         }
-        let ExprKind::Index { base, index } = &value.kind else {
-            return None;
-        };
-        if !base.is_connection() || shape(&base.ty).is_none() || !supported(emitter, &base.ty) {
-            return None;
-        }
-        if !matches!(shape(&base.ty)?, Shape::Growing(_) | Shape::Fixed(..)) {
-            return None;
-        }
-        if index.is_connection() {
-            // EXPR-7: a child of a fixed list selected by a live index,
-            // `items[idx]`: a node of its own (`element_port` of a port)
-            // designates the child, which a reader follows as the index
-            // ticks (TIME-10). A growing list's stays reported: following
-            // an index of one is the #1096 lane's.
-            let Shape::Fixed(..) = shape(&base.ty)? else {
-                return Some(emitter.missing(index.at, "a child of a connection at a connection"));
-            };
-            // EXPR-2: the list is wired before its index is wired: where
-            // either runs statements, or both may fail
-            // (`expressions::held_read`), the port is held first, as C++
-            // evaluates a call's arguments in no order it promises.
-            let held = emitter.held_read(base, index);
-            let port = emitter.wiring_form(scope, base);
-            let (steps, port) = if held {
-                let kept = names::temporary("list", emitter.temporary());
-                (format!("const auto {kept} = {port}; "), kept)
-            } else {
-                (String::new(), port)
-            };
-            let index = emitter.wiring_form(scope, index);
-            let wired = format!("::{}::element_port({port}, {index})", runtime::NAMESPACE);
-            if steps.is_empty() {
-                return Some(wired);
-            }
-            return Some(format!("[&]() {{ {steps}return {wired}; }}()"));
-        }
-        // A constant index below zero counts from the list's current end
-        // (EXPR-7, GEN-21): on a list that grows, the child it names is
-        // followed as a connection is, a node of its own whose result
-        // designates it (TIME-10). A nonnegative constant stays a direct
-        // child selection, `element_port` of the position. An index
-        // whose value is no constant the emitter can read, a `const`
-        // parameter among them, is the selection too: its sign is not
-        // known where the graph is written, and the node counts from the
-        // end where it is below zero, as it is wired a constant
-        // connection (FN-3).
-        if matches!(shape(&base.ty)?, Shape::Growing(_))
-            && !matches!(emitter.constant_index(index), Some(position) if position >= 0)
-        {
-            return emitter.selected_element(scope, value, base, index);
-        }
-        let port = emitter.wiring_form(scope, base);
-        // EXPR-2: the connection is wired before its index is evaluated:
-        // where either runs statements, or both may fail
-        // (`expressions::held_read`), the port is held first, as C++
-        // evaluates a call's arguments in no order it promises.
-        if emitter.held_read(base, index) {
-            let held = names::temporary("list", emitter.temporary());
-            let at = names::temporary("index", emitter.temporary());
-            let index = emitter.expression(scope, index);
-            return Some(format!(
-                "[&]() {{ const auto {held} = {port}; const ::hgraph::Int {at} = {index}; return ::{}::element_port({held}, {at}); }}()",
-                runtime::NAMESPACE
-            ));
-        }
-        let index = emitter.expression(scope, index);
-        Some(format!(
-            "::{}::element_port({port}, {index})",
-            runtime::NAMESPACE
-        ))
+        None
     }
 }

@@ -8,6 +8,7 @@ mod constant_identity;
 mod constant_values;
 mod constants;
 mod empty_tuples;
+mod nullable_comparisons;
 mod reference_results;
 mod references;
 mod reread_budget;

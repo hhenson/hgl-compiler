@@ -33,10 +33,14 @@ mod empty_tuples;
 mod executable;
 #[path = "hgraph/formatting.rs"]
 mod formatting;
+#[path = "hgraph/generic_equalities.rs"]
+mod generic_equalities;
 #[path = "hgraph/generic_window_fields.rs"]
 mod generic_window_fields;
 #[path = "hgraph/graph_control.rs"]
 mod graph_control;
+#[path = "hgraph/hgraph_0_9_36.rs"]
+mod hgraph_0_9_36;
 #[path = "hgraph/instance_obligations.rs"]
 mod instance_obligations;
 #[path = "hgraph/list_indices.rs"]
@@ -49,6 +53,8 @@ mod nullable_dict;
 mod nullable_struct_fields;
 #[path = "hgraph/parent_order.rs"]
 mod parent_order;
+#[path = "hgraph/part_equality.rs"]
+mod part_equality;
 #[path = "hgraph/rebind_place.rs"]
 mod rebind_place;
 #[path = "hgraph/recursive_nullable.rs"]
@@ -380,7 +386,11 @@ fn release_prefixes_follow_the_real_executable() {
     fs::write(sdk.join("hgraphConfig.cmake"), "").unwrap();
     fs::write(
         bundle.join("libexec/hgraph-sdk/hgl-sdk.txt"),
-        format!("tag={}\n", common::HGRAPH_TAG),
+        format!(
+            "tag={}\ncommit={}\n",
+            common::HGRAPH_TAG,
+            common::HGRAPH_COMMIT
+        ),
     )
     .unwrap();
     let deps = bundle.join("libexec/hgraph-deps");
@@ -934,63 +944,6 @@ fn case_bindings_read_after_a_switch_run_on_the_sdk() {
     );
 }
 
-/// GEN-2, GEN-3 and GEN-7: equality inference supplies the returned value,
-/// takes precedence over a fallback default, and checks the generic body.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn positive_generic_equalities_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("positive_generic_equalities");
-    let file = write(
-        &root,
-        "equality.hgl",
-        concat!(
-            "module demo.equality\n",
-            "const fn pinned<const N: i64 = 4>() -> i64 requires N == 3 => N\n",
-            "const fn fixed<T>() -> T requires T == i64 => 7\n",
-            "const fn linked<const N: i64, const M: i64 = 3>() -> i64 requires N == M => N\n",
-            "const fn sized<const N: i64 = 2>(items: list<i64, N>) -> i64 requires N == 3 => N\n",
-            "const fn dependent<const N: i64, const M: i64 = N>() -> i64 requires N == 3 => M\n",
-            "const fn sized_dependent<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
-            "const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == K && K == 3 => M\n",
-            "const fn pair<const N: i64 = 2, const M: i64 = N>(a: list<i64, N>, b: list<i64, M>) -> i64 requires N == 3 => M\n",
-            "test inferred { assert pinned() == 3 }\n",
-            "test linked { assert linked() == 3 }\n",
-            "test sized { assert sized([1, 2, 3]) == 3 }\n",
-            "test dependent { assert dependent() == 3 }\n",
-            "test sized_dependent { assert sized_dependent([1, 2, 3]) == 3 }\n",
-            "test chained { assert chained([1, 2, 3]) == 3 }\n",
-            "test pair { assert pair([1, 2, 3], [1, 2, 3]) == 3 }\n",
-            "test bound {\n",
-            "    let inferred = fixed()\n",
-            "    assert type(inferred) == type(0)\n",
-            "    assert inferred == 7\n",
-            "}\n",
-        ),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.contains("passed   executable  demo.equality::inferred")
-            && stdout.contains("passed   executable  demo.equality::bound")
-            && stdout.contains("passed   executable  demo.equality::linked")
-            && stdout.contains("passed   executable  demo.equality::sized")
-            && stdout.contains("passed   executable  demo.equality::dependent")
-            && stdout.contains("passed   executable  demo.equality::sized_dependent")
-            && stdout.contains("passed   executable  demo.equality::chained")
-            && stdout.contains("passed   executable  demo.equality::pair"),
-        "{stdout}"
-    );
-}
-
 /// TYPE-17, TEN-2 and TEN-3 through generated C++ against the released SDK.
 /// The two zero forms are unordered, arithmetic keeps its form, and mixing
 /// forms is an HGL execution failure.
@@ -1340,11 +1293,7 @@ fn list_code_runs_on_the_sdk() {
         return;
     }
     let root = scratch("lists");
-    let file = write(
-        &root,
-        "src/demo.lists.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.lists.hgl"),
-    );
+    let file = write(&root, "src/demo.lists.hgl", list_indices::LIST_CASES);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert_eq!(
@@ -1354,7 +1303,7 @@ fn list_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -4855,10 +4804,12 @@ fn keyed_temporal_code_runs_on_the_sdk() {
     );
 }
 
-/// TIME-7: output all_valid and delta_value observers keep staged keyed writes.
+/// TIME-7: all_valid and delta_value observers of a dictionary of scalars
+/// read its direct writes; hgraph 0.9.36 leaves it quiet where they cancel
+/// (hgraph#2005).
 #[cfg(feature = "nightly")]
 #[test]
-fn keyed_output_observers_use_staging() {
+fn keyed_output_observers_of_scalar_dictionaries_write_directly() {
     let root = scratch("keyed-output-observers");
     let source = write(
         &root,
@@ -4899,7 +4850,7 @@ export fn observes_delta(step: i64) -> dict<i64, i64> {
     );
     assert!(result.status.success(), "{}", text(&result.stderr));
     let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_output_observers.cpp")).unwrap();
-    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 2, "{cpp}");
+    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 0, "{cpp}");
     assert!(cpp.contains("::hglrt::fn_all_valid(out_)"), "{cpp}");
     assert!(cpp.contains("::hglrt::fn_delta_value(out_)"), "{cpp}");
 }
@@ -4987,8 +4938,9 @@ export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
     );
 }
 
-/// TIME-7: a keyed evaluation whose writes cancel stages wherever the path
-/// can write more than once: two handlers, a loop, or a sequence of writes.
+/// TIME-7: a set's evaluation whose writes cancel stages wherever the path
+/// can write more than once, a loop or a sequence of writes (hgraph#2188); a
+/// dictionary of scalars written by two handlers writes directly (hgraph#2005).
 #[cfg(feature = "nightly")]
 #[test]
 fn keyed_cancelling_shapes_stage_their_writes() {
@@ -5047,7 +4999,7 @@ export fn sequenced(step: i64) -> set<i64> {
     );
     assert!(result.status.success(), "{}", text(&result.stderr));
     let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_cancelling_shapes.cpp")).unwrap();
-    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 3, "{cpp}");
+    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 2, "{cpp}");
 }
 
 /// TIME-7: mutually exclusive writes still use the single-write path.
@@ -5410,13 +5362,9 @@ fn a_nullables_delta_is_read_and_published() {
     );
 }
 
-/// TYPE-10: a fixed list of size zero is no hgraph `TSL`, whose fixed size
-/// must be positive (its registry refuses one of size zero), so the target
-/// writes its temporal form as a growing list that holds no position, with
-/// the fixed list's empty value and delta. hgl-compiler#829's repro replays
-/// `[]` into a temporal `list<i64, 0>`; a read, a whole and a delta
-/// publication, a graph's constant, a fixed map's result and a struct field
-/// of one all give and keep the empty list.
+/// TYPE-10, TST-9: replay `[]` into a native fixed-zero temporal list.
+/// TIME-7: whole and delta writes, constants, maps and struct fields
+/// publish an empty value once.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_zero_size_temporal_list_is_written_and_replayed() {
@@ -5458,8 +5406,8 @@ fn a_zero_size_temporal_list_is_written_and_replayed() {
             "}\n",
             "test reads_and_writes {\n",
             "    assert eval relay(values: [[]]) == [[]]\n",
-            "    assert eval empty_out(tick: [1]) == [[]]\n",
-            "    assert eval unchanged(tick: [1]) == [[]]\n",
+            "    assert eval empty_out(tick: [1, 2]) == [[], _]\n",
+            "    assert eval unchanged(tick: [1, 2]) == [[], _]\n",
             "}\n",
             "test constants_and_map {\n",
             "    assert eval constant_connection(tick: [1]) == [[]]\n",

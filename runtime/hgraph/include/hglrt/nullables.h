@@ -13,6 +13,8 @@
 #include <hglrt/values.h>
 
 #include <hgraph/types/generated.h>
+#include <hgraph/types/value/native_value_impl.h>
+#include <hgraph/types/value/specialized_views.h>
 
 #include <optional>
 #include <source_location>
@@ -134,5 +136,47 @@ struct hgraph::scalar_descriptor<std::optional<T>> {
     [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
     [[nodiscard]] static const ValueTypeMetaData* value_meta() {
         return hglrt::detail::named_scalar_meta<std::optional<T>>();
+    }
+};
+
+namespace hglrt::detail {
+
+/// A tuple or a fixed list, which hgraph holds natively (hgraph#2000).
+template <class T>
+concept tuple_or_fixed_list = is_tuple<T>::value || is_fixed_list<T>::value;
+
+} // namespace hglrt::detail
+
+/// A nullable of a tuple or of a fixed list is hgraph's `Optional` of the
+/// native value, not the atomic above: the standard library hashes neither
+/// payload, and hgraph's interning reads an `f64`'s zero sign through a
+/// native value only (NUM-2). hgraph maps the standard containers and no
+/// `std::optional` of one, so the three parts of that mapping are given
+/// here: that it is mapped, its schema, and its packing and unpacking.
+template <class T>
+    requires hglrt::detail::tuple_or_fixed_list<T>
+struct hgraph::native_value_detail::std_container<std::optional<T>> : std::true_type {};
+
+template <class T>
+    requires hglrt::detail::tuple_or_fixed_list<T>
+struct hgraph::scalar_descriptor<std::optional<T>> : hgraph::scalar_descriptor<hgraph::Optional<T>> {};
+
+template <class T>
+    requires hglrt::detail::tuple_or_fixed_list<T>
+struct hgraph::native_value_detail::container<std::optional<T>> {
+    static Value pack(const std::optional<T>& value) {
+        Value packed{resolved<std::optional<T>>().binding};
+        if (value.has_value()) {
+            packed.view().as_optional().begin_mutation().emplace(box<T>(*value).view());
+        }
+        return packed;
+    }
+
+    static std::optional<T> unpack(const ValueView& value) {
+        const OptionalView held = value.as_optional();
+        if (!held.has_value()) {
+            return std::nullopt;
+        }
+        return unbox<T>(held.value());
     }
 };

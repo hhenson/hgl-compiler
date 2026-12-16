@@ -186,12 +186,11 @@ class DroppedWakeReport {
 /// see only the wakes to come, and `is_scheduled_now` stays true for the
 /// rest of that evaluation after `un_schedule` or `reset` in it (TIME-9).
 ///
-/// hgraph marks the node for the earliest wake asked of it, and a wake
-/// cancelled (`un_schedule`, `reset`) or replaced under its tag leaves the
-/// mark: the node is evaluated then with no wake due and, but where an
-/// input ticks then too, no input modified. That evaluation is no wake
-/// (TIME-3: "A wake by the scheduler or alarm wakes the handlers ..."), so
-/// the generated code runs no handler in it.
+/// hgraph withdraws a wake cancelled (`un_schedule`, `reset`) or replaced
+/// under its tag from the node's schedule (hgraph#2083, in 0.9.36), so the
+/// node is not evaluated for it. The generated code still runs a timer's
+/// handlers only where a wake is due (TIME-3: "A wake by the scheduler or
+/// alarm wakes the handlers ...").
 class Scheduler {
   public:
     Scheduler(hgraph::NodeScheduler view, Hook hook, DroppedWakeLog drop_log = {});
@@ -241,8 +240,8 @@ class Scheduler {
 /// `schedule.non_positive_duration`". A wake
 /// asked for under a tag replaces the pending wake of that tag. A tag is
 /// any text, the empty one included: null is no tag (CAP-4: "a `str?` that
-/// is null when omitted"), and hgraph keeps no wake under the empty tag, so
-/// each is given to hgraph after a mark of its own.
+/// is null when omitted"), and hgraph keeps a wake under the empty tag as
+/// under any other (hgraph#2001).
 void schedule_Scheduler_duration_str__bool(const Scheduler& capability, duration at,
                                            const std::optional<str>& tag = std::nullopt,
                                            bool on_wall_clock = false,
@@ -271,10 +270,10 @@ void fn_reset(const Scheduler& scheduler);
 /// effort, with nothing tracked, moved, or cancelled", in the hook `hook`.
 /// It has no property. "`schedule(alarm, at)` asks for a wake ...; asking
 /// again keeps the earliest": its one wake is kept under a tag of its own
-/// in the node's own scheduler, hgraph's `NodeScheduler`, which arms the
-/// node for it again after an evaluation of the node at an input's tick
-/// before the wake is due (hgraph's `SingleShotScheduler` only marks the
-/// node, and that evaluation takes the mark away). An alarm made in an
+/// in the node's own scheduler, hgraph's `NodeScheduler`, which keeps it
+/// through an evaluation of the node at an input's tick before the wake is
+/// due. hgraph's `SingleShotScheduler` keeps every wake asked of it
+/// (hgraph 0.9.36), where CAP-5 keeps only the earliest. An alarm made in an
 /// evaluation takes the wake due then, which is delivered and pending no
 /// longer, as the scheduler takes it: a wake asked for in that evaluation
 /// is kept whatever its time.
@@ -370,16 +369,19 @@ struct list_value;
 
 namespace detail {
 /// What the store holds for a value of `V` that hgraph does not pack and
-/// unpack as a nominal bundle (CAP-6: "a run-wide store of ordinary values
+/// unpack as a native value (CAP-6: "a run-wide store of ordinary values
 /// under string keys"): the value itself, in a type of the library's own,
 /// which hgraph keeps whole as an atomic, one for each `V`.
 ///
 /// A bundled struct (`hgraph::native_bundle<V>`) whose schema and fields
 /// hgraph can pack and unpack whole (`store_as_bundle<V>`) is stored directly
-/// as its own nominal bundle `hgraph::Value` (hgraph#1834). `Stored<V>` stays
-/// for tuples, sets, dictionaries, deltas and other values hgraph has no
-/// native scalar schema for (hgraph#2000), as well as scalars and non-bundled
-/// structs, so `get` gives back the exact type that was put.
+/// as its own nominal bundle `hgraph::Value` (hgraph#1834), and a tuple or a
+/// fixed list whose parts hgraph packs (`store_as_container<V>`) as its native
+/// value (hgraph#2000). `Stored<V>` stays for sets, dictionaries, deltas,
+/// scalars, non-bundled structs and every other tuple and list, so `get`
+/// gives back the exact type that was put. hgraph maps only standard
+/// containers to its native kinds, and the library's sets, dictionaries and
+/// lists are its own.
 template <class V>
 struct Stored {
     V value{};
@@ -449,7 +451,8 @@ struct store_list_element<std::optional<Payload>, hgraph::Optional<Inner>>
     : store_list_element<Payload, Inner> {};
 
 template <class Elem, class ElemSchema>
-struct store_list_element<list<Elem>, list_value<ElemSchema, 0>> : store_list_element<Elem, ElemSchema> {};
+struct store_list_element<list<Elem>, list_value<ElemSchema, hgraph::unbounded_tsl_size>>
+    : store_list_element<Elem, ElemSchema> {};
 
 template <class Elem, std::size_t N, class ElemSchema>
 struct store_list_element<std::array<Elem, N>, list_value<ElemSchema, N>>
@@ -480,7 +483,8 @@ template <class Payload, class Inner>
 struct store_bundle_field<std::optional<Payload>, hgraph::Optional<Inner>> : store_as_bundle_impl<Payload> {};
 
 template <class Elem, class ElemSchema>
-struct store_bundle_field<list<Elem>, list_value<ElemSchema, 0>> : store_list_element<Elem, ElemSchema> {};
+struct store_bundle_field<list<Elem>, list_value<ElemSchema, hgraph::unbounded_tsl_size>>
+    : store_list_element<Elem, ElemSchema> {};
 
 template <class Elem, std::size_t N, class ElemSchema>
 struct store_bundle_field<std::array<Elem, N>, list_value<ElemSchema, N>>
@@ -516,9 +520,40 @@ template <class T>
 struct store_as_bundle_impl<T>
     : std::bool_constant<store_bundle_matches<T, typename hgraph::native_bundle<T>::schema>::value> {};
 
-/// True where `held` is a live value of the nominal bundle for `V`.
+template <class T>
+struct store_as_container_impl : std::false_type {};
+
+/// True where `T` is a tuple or a fixed list that the store holds as
+/// hgraph's native value: each part a scalar hgraph names (`timezone` among
+/// them), an enum, a struct stored as its bundle, or such a tuple or fixed
+/// list itself. An unsized list part is not one, nor a nullable part, which
+/// keeps a tuple's delta, a tuple of nullables (TYPE-16), in `Stored`; nor is
+/// an empty tuple or fixed list. This is not the boundary of a native
+/// configuration
+/// (emit/configuration.rs).
+template <class T>
+inline constexpr bool store_as_container = store_as_container_impl<T>::value;
+
+template <class T>
+struct store_container_part
+    : std::bool_constant<native_leaf<T> || store_as_bundle<T> || store_as_container<T>> {};
+
+template <class First, class... Rest>
+struct store_as_container_impl<std::tuple<First, Rest...>>
+    : std::bool_constant<(store_container_part<First>::value && ... && store_container_part<Rest>::value)> {};
+template <class T, std::size_t N>
+struct store_as_container_impl<std::array<T, N>> : std::bool_constant<(N > 0) && store_container_part<T>::value> {
+};
+
+/// True where the store holds a `V` as hgraph's native value of it.
 template <class V>
-bool holds_bundle(const hgraph::ValueView& held) {
+inline constexpr bool store_as_native = store_as_bundle<V> || store_as_container<V>;
+
+/// True where `held` is a live value of the native schema of `V`, and so of
+/// no other type: a tuple's and a fixed list's schemas differ, as do their
+/// parts' (CAP-6).
+template <class V>
+bool holds_native(const hgraph::ValueView& held) {
     return held.valid() && held.schema() == hgraph::scalar_descriptor<V>::value_meta();
 }
 
@@ -554,9 +589,9 @@ result<V> get_store_result(const GlobalState& store, std::string_view key) {
     if (!store.view().contains(key)) {
         return std::unexpected(detail::store_missing(key));
     }
-    if constexpr (detail::store_as_bundle<V>) {
+    if constexpr (detail::store_as_native<V>) {
         const hgraph::ValueView held = store.view().get(key);
-        if (!detail::holds_bundle<V>(held)) {
+        if (!detail::holds_native<V>(held)) {
             return std::unexpected(detail::store_type(key));
         }
         return result<V>{std::in_place, held.template checked_as<V>()};
@@ -582,8 +617,8 @@ V get_GlobalState_str(const GlobalState& store, std::string_view key,
 template <class V>
 void put_GlobalState_str_V(const GlobalState& store, std::string_view key, const V& value,
                            std::source_location where = std::source_location::current()) {
-    if constexpr (detail::store_as_bundle<V>) {
-        if (store.view().contains(key) && !detail::holds_bundle<V>(store.view().get(key))) {
+    if constexpr (detail::store_as_native<V>) {
+        if (store.view().contains(key) && !detail::holds_native<V>(store.view().get(key))) {
             raise(detail::store_type(key), where);
         }
         store.view().set(key, hgraph::Value{value});

@@ -1,9 +1,10 @@
 // Unit tests of what the run's store holds (capabilities.h, CAP-6: "a
 // run-wide store of ordinary values under string keys"): a bundled struct is
-// stored as its own nominal bundle `hgraph::Value` (hgraph#1834), and every
-// other ordinary value — tuples, sets, dictionaries, deltas, non-bundled
-// structs, and generic structs instantiated with non-bundle types
-// (hgraph#2000) — is kept whole in `Stored<V>`.
+// stored as its own nominal bundle `hgraph::Value` (hgraph#1834), a tuple or
+// a fixed list of parts hgraph packs as its native value (hgraph#2000), and
+// every other ordinary value — sets, dictionaries, deltas, lists, non-bundled
+// structs, and generic structs instantiated with non-bundle types — is kept
+// whole in `Stored<V>`.
 #include <hglrt/collections.h>
 #include <hglrt/hglrt.h>
 #include <hglrt/keyed.h>
@@ -198,6 +199,16 @@ V put_and_got(const V& value) {
 }
 
 } // namespace
+
+TEST_CASE("a constant admits a packable bundled part and no unsupported specialization (NUM-2, FN-3)") {
+    using hglrt::f64;
+    static_assert(hglrt::detail::native_constant<std::tuple<st::Box<i64>, f64>>);
+    static_assert(hglrt::detail::native_constant<std::array<st::RichBundle, 2>>);
+    static_assert(!hglrt::detail::native_constant<std::tuple<st::Box<hglrt::set<i64>>, f64>>);
+    static_assert(!hglrt::detail::native_constant<std::array<st::Box<hglrt::set<i64>>, 2>>);
+    static_assert(!hglrt::detail::native_constant<std::tuple<st::Phantom<hglrt::set<i64>>, f64>>);
+    static_assert(!hglrt::detail::native_constant<std::tuple<st::Tagged, f64>>);
+}
 
 TEST_CASE("a bundled struct is stored as its own nominal bundle value, not Stored<V> (CAP-6)") {
     CHECK(put_and_got(st::Quote{1, 2}) == st::Quote{1, 2});
@@ -406,6 +417,104 @@ TEST_CASE("a tuple, a set, a dictionary and a delta put in the store are got bac
     CHECK(put_and_got(change).added == change.added);
     // A nullable's null is a value the key holds.
     CHECK_FALSE(put_and_got(std::optional<i64>{}).has_value());
+}
+
+TEST_CASE("a pair and a fixed list are stored as their native values, not Stored<V> (CAP-6)") {
+    using pair = std::tuple<i64, hglrt::str>;
+    using fixed = std::array<i64, 2>;
+    using nested = std::tuple<std::array<st::Quote, 2>, std::tuple<st::Side, hglrt::f64>>;
+    static_assert(hglrt::detail::store_as_container<pair>);
+    static_assert(hglrt::detail::store_as_container<fixed>);
+    static_assert(hglrt::detail::store_as_container<nested>);
+
+    hgraph::GlobalState state;
+    const hglrt::GlobalState store{state.view()};
+
+    hglrt::put_GlobalState_str_V(store, "pair", pair{1, "x"});
+    const hgraph::ValueView raw_pair = state.view().get("pair");
+    REQUIRE(raw_pair.schema() == hgraph::scalar_descriptor<pair>::value_meta());
+    CHECK(raw_pair.try_as<hglrt::detail::Stored<pair>>() == nullptr);
+    CHECK(raw_pair.as_tuple().at(1).checked_as<hglrt::str>() == "x");
+    CHECK(hglrt::get_GlobalState_str<pair>(store, "pair") == pair{1, "x"});
+
+    hglrt::put_GlobalState_str_V(store, "fixed", fixed{3, 4});
+    const hgraph::ValueView raw_fixed = state.view().get("fixed");
+    REQUIRE(raw_fixed.schema() == hgraph::scalar_descriptor<fixed>::value_meta());
+    CHECK(raw_fixed.as_list().size() == 2);
+    CHECK(hglrt::get_GlobalState_str<fixed>(store, "fixed") == fixed{3, 4});
+
+    const nested original{{st::Quote{1, 2}, st::Quote{3, 4}}, {st::Side::sell, -0.0}};
+    hglrt::put_GlobalState_str_V(store, "nested", original);
+    REQUIRE(state.view().get("nested").schema() == hgraph::scalar_descriptor<nested>::value_meta());
+    const nested loaded = hglrt::get_GlobalState_str<nested>(store, "nested");
+    CHECK(loaded == original);
+    CHECK(std::signbit(std::get<1>(std::get<1>(loaded))));
+
+    // The key takes a later value of its type, and a copy of the store keeps it.
+    hglrt::put_GlobalState_str_V(store, "pair", pair{2, "y"});
+    hgraph::GlobalState copied;
+    copied.view().copy_from(state.view());
+    CHECK(hglrt::get_GlobalState_str<pair>(hglrt::GlobalState{copied.view()}, "pair") == pair{2, "y"});
+
+    // A value seeded through hgraph's own `Value` is the same value.
+    state.view().set("seeded", hgraph::Value{fixed{5, 6}});
+    CHECK(hglrt::get_GlobalState_str<fixed>(store, "seeded") == fixed{5, 6});
+}
+
+TEST_CASE("a pair and a fixed list keep their exact type in the store (CAP-6)") {
+    using pair = std::tuple<i64, i64>;
+    using fixed = std::array<i64, 2>;
+    hgraph::GlobalState state;
+    const hglrt::GlobalState store{state.view()};
+    hglrt::put_GlobalState_str_V(store, "pair", pair{1, 2});
+    hglrt::put_GlobalState_str_V(store, "fixed", fixed{1, 2});
+
+    const auto refused = [&]<class V>(const char* key, const V& value) {
+        const auto read = hglrt::get_store_result<V>(store, key);
+        REQUIRE_FALSE(read.has_value());
+        CHECK(read.error().code == hglrt::codes::store_key_type);
+        CHECK_THROWS_AS(hglrt::put_GlobalState_str_V(store, key, value), hglrt::Failure);
+    };
+    // Same parts in the other container, other parts, another arity or extent.
+    refused("pair", fixed{1, 2});
+    refused("fixed", pair{1, 2});
+    refused("pair", std::tuple<i64, hglrt::f64>{1, 2.0});
+    refused("pair", std::tuple<i64, i64, i64>{1, 2, 3});
+    refused("fixed", std::array<i64, 3>{1, 2, 3});
+    // A native key refuses a value held whole, and the reverse.
+    refused("pair", i64{1});
+    refused("fixed", hglrt::list<i64>{1, 2});
+    refused("pair", std::tuple<std::optional<i64>, std::optional<i64>>{1, 2});
+    hglrt::put_GlobalState_str_V(store, "list", hglrt::list<i64>{1, 2});
+    refused("list", fixed{1, 2});
+
+    CHECK(hglrt::get_GlobalState_str<pair>(store, "pair") == pair{1, 2});
+    CHECK(hglrt::get_GlobalState_str<fixed>(store, "fixed") == fixed{1, 2});
+}
+
+TEST_CASE("deltas, derived containers and unsupported parts stay in Stored<V> (CAP-6)") {
+    using tuple_delta = hglrt::delta_t<std::tuple<i64, hglrt::f64>>;
+    using list_delta = hglrt::delta_t<std::array<i64, 2>>;
+    const auto kept_whole = []<class V>(const V& value) {
+        static_assert(!hglrt::detail::store_as_native<V>);
+        hgraph::GlobalState state;
+        const hglrt::GlobalState store{state.view()};
+        hglrt::put_GlobalState_str_V(store, "key", value);
+        CHECK(state.view().get("key").try_as<hglrt::detail::Stored<V>>() != nullptr);
+        CHECK(hglrt::get_GlobalState_str<V>(store, "key") == value);
+    };
+    kept_whole(tuple_delta{i64{1}, std::nullopt});
+    list_delta change;
+    change.updated.emplace(1, i64{7});
+    kept_whole(change);
+    kept_whole(hglrt::list<i64>{1, 2});
+    kept_whole(hglrt::set<i64>{1, 2});
+    kept_whole(std::tuple<>{});
+    kept_whole(std::array<i64, 0>{});
+    kept_whole(std::tuple<i64, hglrt::set<i64>>{1, hglrt::set<i64>{2}});
+    kept_whole(std::array<hglrt::list<i64>, 1>{hglrt::list<i64>{3}});
+    kept_whole(std::tuple<std::tuple<i64, std::optional<i64>>, i64>{{1, 2}, 3});
+    kept_whole(std::array<st::Tagged, 1>{st::Tagged{hglrt::set<i64>{4}}});
 }
 
 TEST_CASE("a value in the store is a copy, and keeps what it was put with (CAP-6)") {

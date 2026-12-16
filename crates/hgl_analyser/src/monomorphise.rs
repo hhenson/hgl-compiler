@@ -415,6 +415,26 @@ impl Monomorphised {
         value: &Expr,
         expanding: &mut Vec<(usize, usize, usize)>,
     ) -> Vec<Asked> {
+        let mut found = self.asks_of(program, layouts, value, expanding);
+        // OPS-2: core's structural `==`, and `==` of a `T?` beside a `T`,
+        // call the equality a program declares for a part's type, with
+        // the comparison's test candidates in view (TST-1).
+        if let Some((compared, scope)) = compared_by_parts(program, value) {
+            for call in program.part_calls(&compared, scope, value.at) {
+                found.extend(self.asks_of(program, layouts, &call, expanding));
+            }
+        }
+        found
+    }
+
+    /// The instances `value` asks for itself ([`Monomorphised::asks`]).
+    fn asks_of(
+        &self,
+        program: &Program,
+        layouts: &mut LayoutApplications<'_>,
+        value: &Expr,
+        expanding: &mut Vec<(usize, usize, usize)>,
+    ) -> Vec<Asked> {
         if let ExprKind::Construct {
             module,
             declaration,
@@ -1155,6 +1175,50 @@ fn exceeds_growth(
         parent = above.parent;
     }
     false
+}
+
+/// The type a comparison compares part by part, with the test
+/// candidates in view where it is read (OPS-2, TST-1): the `T` of a call
+/// of core's structural `eq_<T>`, or the `T?` of `==` or `!=` of a `T?`.
+fn compared_by_parts(
+    program: &Program,
+    value: &Expr,
+) -> Option<(Type, Option<crate::TestCandidateScope>)> {
+    match &value.kind {
+        ExprKind::Call {
+            callee:
+                callee @ Callee::Candidate {
+                    module,
+                    declaration,
+                    generics,
+                    ..
+                },
+            ..
+        } if program.structural_equality() == Some((*module, *declaration)) => {
+            match generics.as_slice() {
+                [GenericArgument::Type(compared)] => {
+                    Some((compared.clone(), callee.test_candidates()))
+                }
+                _ => None,
+            }
+        }
+        ExprKind::Binary {
+            operator: crate::hir::BinaryOperator::Equal | crate::hir::BinaryOperator::NotEqual,
+            left,
+            right,
+            test_candidates,
+        } if ![left, right]
+            .into_iter()
+            .any(|operand| matches!(operand.kind, ExprKind::Literal(crate::hir::Value::Null))) =>
+        {
+            // A test against `null` compares no payloads (TYPE-14).
+            [&left.ty, &right.ty]
+                .into_iter()
+                .find(|ty| matches!(ty, Type::Nullable(_)))
+                .map(|compared| (compared.clone(), *test_candidates))
+        }
+        _ => None,
+    }
 }
 
 /// The key of the instance a call of `declaration` asks for

@@ -186,3 +186,41 @@ test amounts_carry_their_currency {
 
 # expect-error(type, "type.mismatch")
 const fn mixed_currencies() -> i64 => add_amounts(Amount<"GBP">(minor: 1), Amount<"EUR">(minor: 1)).minor
+
+/** A price as one venue quotes it. */
+export struct Quote {
+    venue: str
+    price: Money
+}
+
+/** Two quotes match on their price, whichever venue sent them. */
+impl const fn eq_(lhs: Quote, rhs: Quote) -> bool => lhs.price == rhs.price
+
+test quotes_compare_by_their_own_equality_inside_values {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = Quote(venue: "north", price: price)
+    let second = Quote(venue: "south", price: price)
+    let dearer = Quote(venue: "north", price: Money(currency: "GBP", minor: 151))
+    assert (first, 1) == (second, 1)
+    assert [first, dearer] == [second, dearer]
+    assert ["best": first] != ["best": dearer]
+    let held: Quote? = first
+    assert held == second
+}
+
+/** Whether two values of any type that has `==` are equal. */
+const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
+
+/** Whether two lots match: an equal quote and the same quantity. */
+const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool
+    requires eq_(T, T) -> bool => same((a, held), (b, wanted))
+
+test wrapped_lots_compare_by_quote_and_quantity {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = Quote(venue: "north", price: price)
+    let second = Quote(venue: "south", price: price)
+    let dearer = Quote(venue: "north", price: Money(currency: "GBP", minor: 151))
+    assert same_lot(first, second, 10, 10)
+    assert !same_lot(first, second, 10, 20)
+    assert !same_lot(first, dearer, 10, 10)
+}

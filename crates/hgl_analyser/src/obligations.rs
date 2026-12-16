@@ -177,10 +177,29 @@ impl Program {
         entry: Entry,
         at: Location,
     ) {
+        self.defer_origin_to_instances(declaration, (owner, Some(used)), entry, at);
+    }
+
+    /// [`Program::defer_to_instances`] for a fact of the declaration's
+    /// body as a whole, which has no one use to name: the origin is the
+    /// declaration's own owner.
+    pub(crate) fn defer_body_to_instances(&self, declaration: OwnerId, entry: Entry, at: Location) {
+        self.defer_origin_to_instances(declaration, (declaration, None), entry, at);
+    }
+
+    /// Records `origin` among what `declaration` leaves to its instances,
+    /// once for each origin and entry.
+    fn defer_origin_to_instances(
+        &self,
+        declaration: OwnerId,
+        origin: (OwnerId, Option<Use>),
+        entry: Entry,
+        at: Location,
+    ) {
         let mut deferred = self.deferred_uses.borrow_mut();
         let uses = deferred.by_declaration.entry(declaration).or_default();
         let obligation = Obligation {
-            origin: (owner, Some(used)),
+            origin,
             entry,
             at,
             need: Need::Always,

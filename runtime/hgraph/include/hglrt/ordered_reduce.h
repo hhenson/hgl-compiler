@@ -9,6 +9,17 @@
 #include <vector>
 
 namespace hglrt {
+
+/// The connections and values an ordered fold's callback captures (FN-14),
+/// handed to each step as one wiring-time `hgraph::Scalar<"captures", ...>`.
+/// It is a `std::tuple` in all but name: hgraph maps a `std::tuple` to its
+/// native tuple value (hgraph#2000), which a connection has none of, and
+/// leaves a type of its own as the C++ value it is given.
+template <class... T>
+struct captures : std::tuple<T...> {
+    using std::tuple<T...>::tuple;
+};
+
 namespace ordered_reduce_detail {
 
 template <class Accumulator, class Member>

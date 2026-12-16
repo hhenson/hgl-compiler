@@ -14,4 +14,5 @@ mod generic_results;
 mod generics;
 mod instance_literals;
 mod instances;
+mod shared_packs;
 mod struct_categories;

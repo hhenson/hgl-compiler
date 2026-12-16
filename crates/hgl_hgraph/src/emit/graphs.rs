@@ -19,13 +19,14 @@
 //!
 //! Other expression families still print the HIR operands they own.
 
+mod children;
+
 use hgl_analyser::hir::{Body, Callee, Expr, Stmt, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::selection::{Output, Step};
-pub(super) use hgl_lower::wire::widened_from;
-use hgl_lower::wire::{self, Call, Mapping, Operand, Run, Statement, Wire, Wired};
+use hgl_lower::wire::{self, Call, Operand, Run, Statement, Wire, Wired};
 
 use super::Emitter;
 use super::anonymous::anonymous_signature;
@@ -356,12 +357,19 @@ impl Emitter<'_> {
             }
             Some(Output::Returned(_)) => {
                 // FN-9: a deferred child must own its terminal, including
-                // when forwarding a boundary port.
-                let port = if self
-                    .temporal
-                    .as_ref()
-                    .is_some_and(|context| context.owns_result)
-                {
+                // when forwarding a boundary port. TYPE-14, CTRL-2: so does a
+                // branch whose result is a `T?` connection, as hgraph 0.9.36
+                // checks a switch branch's physical terminal against the
+                // switch's output, not a widened view of a `T` producer
+                // (hgraph#2189). The view may be in a called graph, so every
+                // such branch owns its terminal, not only one that widens.
+                let port = if self.temporal.as_ref().is_some_and(|context| {
+                    context.owns_result
+                        || (context.selection_branch
+                            && context.result.as_ref().is_some_and(|result| {
+                                matches!(result.omission_removed(), Type::Nullable(_))
+                            }))
+                }) {
                     format!("::hglrt::selected_child_result({WIRING}, {port})")
                 } else {
                     port
@@ -383,6 +391,9 @@ pub(super) struct Printer<'a> {
     steps: Vec<Option<Step>>,
     // ERR-7: child ports printed while naming the capture's inputs.
     pub(super) prepared: Vec<Option<String>>,
+    // GEN-21e.3: the left operand of a compound assignment supplies
+    // both the leaf and the original parents for writeback in this run.
+    pub(super) saved: wire::SavedParents<String>,
     held: HeldInputs<'a>,
 }
 
@@ -391,17 +402,8 @@ impl<'a> Printer<'a> {
         Self {
             steps: steps.into_iter().map(Some).collect(),
             prepared: Vec::new(),
+            saved: wire::SavedParents::default(),
             held,
-        }
-    }
-
-    // Only a mapping returned directly by held_call owns these positions.
-    // Nested mappings have their own arguments, even after we take the last step.
-    fn mapping_inputs(&self) -> HeldInputs<'a> {
-        if self.steps.is_empty() {
-            self.held
-        } else {
-            HeldInputs::default()
         }
     }
 
@@ -424,15 +426,7 @@ impl<'a> Printer<'a> {
             Operand::Value { value, .. } => Some(emitter.expression(scope, value)),
             Operand::Default { value, .. } => emitter.write_default(&DefaultValue::Declared(value)),
             Operand::Null { .. } => Some("::std::nullopt".into()),
-            Operand::Hir { value, .. } => Some(match wire::mapping(emitter.program, value) {
-                Some(Mapping::Map(source, map)) => {
-                    emitter.keyed_map(scope, source, map, self.mapping_inputs())
-                }
-                Some(Mapping::Reduction(reduction)) => {
-                    emitter.ordered_reduction(scope, value, &reduction, self.mapping_inputs())
-                }
-                None => emitter.remaining_wiring(scope, value),
-            }),
+            Operand::Hir { value, .. } => Some(emitter.remaining_wiring(scope, value)),
             Operand::Temp { name, .. } => {
                 let step = self.steps[name.0 as usize]
                     .take()
@@ -447,10 +441,29 @@ impl<'a> Printer<'a> {
                 match step {
                     Step::Wire(wire) => self.wire(emitter, scope, &wire, form),
                     Step::Selection(selection) => emitter.selection(scope, selection),
+                    Step::KeyedMap(map) => Some(emitter.keyed_map(scope, self, *map)),
+                    Step::Reduction(fold) => Some(emitter.ordered_reduction(scope, self, *fold)),
                     _ => unreachable!("only producers name a temp"),
                 }
             }
         }
+    }
+
+    /// MAP-1, RED-5: begin a separate run with only the child's inputs.
+    pub(super) fn callback(
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        steps: Vec<Step>,
+        call: &Wire,
+        given: &[(usize, String)],
+    ) -> String {
+        let held = HeldInputs {
+            given,
+            ..HeldInputs::default()
+        };
+        Printer::new(steps, held)
+            .wire(emitter, scope, call, ResultForm::Whole)
+            .unwrap_or_else(|| "0".into())
     }
 
     pub(super) fn wire(
@@ -462,7 +475,10 @@ impl<'a> Printer<'a> {
     ) -> Option<String> {
         let at = wire.at;
         match &wire.what {
-            Wired::Alias { of, .. } => self.operand(emitter, scope, of, form),
+            Wired::Alias { of, .. } => match of {
+                Ok(from) => self.operand(emitter, scope, from, form),
+                Err(error) => Some(emitter.unwritten_wire(error)),
+            },
             Wired::Constant { value, ty, .. } => {
                 let written = self.operand(emitter, scope, value, ResultForm::Whole)?;
                 Some(emitter.temporal_constant(ty, &written, at))
@@ -488,6 +504,10 @@ impl<'a> Printer<'a> {
                 let schema = emitter.temporal_schema(ty, at)?;
                 Some(format!("({port}).as<{schema}>()"))
             }
+            Wired::Child { parent, of, by, .. } => {
+                Some(self.child(emitter, scope, wire, parent, of, by))
+            }
+            Wired::Made { ty, parts, .. } => Some(self.made(emitter, scope, at, ty, parts)),
             Wired::Read {
                 of, reads, other, ..
             } => emitter.read_step(scope, self, of, reads, other.as_ref()),
@@ -641,19 +661,4 @@ impl Family for Graphs {
         (emitter.kind() == Some(Kind::Graph) && value.is_connection())
             .then(|| emitter.missing_reason(value.at, &reasons::CONNECTION_HERE))
     }
-}
-
-/// MAP-1, RED-5: argument positions belong to a single call.
-#[test]
-fn only_a_root_mapping_takes_held_inputs() {
-    let given = [(1, "outer".to_owned())];
-    let held = HeldInputs {
-        given: &given,
-        ..HeldInputs::default()
-    };
-    let mut printer = Printer::new(Vec::new(), held);
-    assert_eq!(printer.mapping_inputs().given, given);
-    // The enclosing call has been taken from its slot for printing.
-    printer.steps.push(None);
-    assert!(printer.mapping_inputs().given.is_empty());
 }

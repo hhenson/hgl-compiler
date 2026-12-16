@@ -404,6 +404,41 @@ test a_snapshot_projects_to_reporting_rows {
 }
 ```
 
+A price update belongs to the same session until the quote is withdrawn.
+When the instrument returns, `map` builds a fresh child ([MAP-7][core-mapping]).
+That child takes the next number from the run's shared store before any of
+its nodes start ([FN-9][functions], [CRUN-7][core-execution]).
+
+```hgl
+/** Give each uninterrupted price feed a number shared across the book. */
+fn quote_session(price: f64) -> i64 {
+    inject global_state
+    let previous: i64 = get(global_state, "sessions")
+    put(global_state, "sessions", previous + 1)
+    return session_number(price, previous + 1)
+}
+
+fn session_number(price: f64, const number: i64) -> i64 {
+    when { return number }
+}
+
+fn quote_sessions(prices: dict<str, f64>) -> dict<str, i64> {
+    inject global_state
+    put(global_state, "sessions", 0)
+    return map(quote_session, prices)
+}
+
+test a_returning_price_starts_a_new_session {
+    assert eval quote_sessions(prices: [
+        ["AAPL": 10.0], ["AAPL": 11.0],
+        delta<dict<str, f64>>(removed: ["AAPL"]), ["AAPL": 12.0],
+    ]) == [
+        ["AAPL": 1], ["AAPL": 1],
+        delta<dict<str, i64>>(removed: ["AAPL"]), ["AAPL": 2],
+    ]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -420,8 +455,9 @@ passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
 passed   executable  examples.positions::the_first_short_position_ends_the_search
 passed   executable  examples.positions::a_snapshot_arrives_whole
 passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
+passed   executable  examples.positions::a_returning_price_starts_a_new_session
 rejection cases: 0 passed, 0 failed
-executable cases: 10 passed, 0 failed, 0 not run
+executable cases: 11 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

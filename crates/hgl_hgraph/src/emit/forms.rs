@@ -442,8 +442,6 @@ fn unwired(value: &Expr) -> &'static str {
         ExprKind::Captured { .. } => "a read of a capture",
         ExprKind::If { .. } => "an `if` that gives a connection",
         ExprKind::Block { .. } => "a block that gives a connection",
-        ExprKind::Field { .. } => "a field of a connection",
-        ExprKind::Index { .. } => "a child of a connection",
         ExprKind::Widen(_) => "a connection of `i64` taken as `f64`",
         ExprKind::Call { .. } => "this call of connections",
         // ERR-15, ERR-12: the forms a place in composition takes of a
@@ -451,9 +449,7 @@ fn unwired(value: &Expr) -> &'static str {
         ExprKind::Raised { raise, .. } => super::expressions::raised_where(*raise),
         ExprKind::OrNull { .. } => reasons::RESULT_NULLABLE.text,
         ExprKind::NullRead { .. } => "a `T?` connection read where a T is taken",
-        ExprKind::Construct { .. } | ExprKind::Tuple(_) | ExprKind::Sequence(_) => {
-            "a value made of connections"
-        }
+        ExprKind::Construct { .. } | ExprKind::Tuple(_) => "a value made of connections",
         _ => "this connection",
     }
 }

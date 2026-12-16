@@ -15,6 +15,7 @@ use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
 use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
+use super::shared_packs::SharedPack;
 use super::{Fact, Typer, Written};
 use crate::constant::Fault;
 pub(super) use crate::declared::mentions;
@@ -1273,6 +1274,8 @@ impl<'a> Typer<'a> {
         }
         let mut late = std::collections::HashSet::new();
         let mut tuple_evidence = Vec::new();
+        // The parameter each tuple equation came from, in `tuple_evidence`'s order.
+        let mut tuple_slots: Vec<usize> = Vec::new();
         // TYPE-5: the connections of `signal` that would decide a
         // field's type parameter, reported once inference is done.
         let mut signal_fields: Vec<(Location, &str)> = Vec::new();
@@ -1359,9 +1362,23 @@ impl<'a> Typer<'a> {
                                     .contextual_type_reports_of(key.owner, key.used)
                                     .is_some()
                         }));
+            // GEN-2: a tuple that left a type of its pack open is not the
+            // last word on it, and a later tuple that settles it is read.
+            let open_packs: Vec<Location> = generics
+                .iter()
+                .zip(&found)
+                .filter(|(generic, found)| {
+                    matches!(generic.kind, GenericKind::Pack { .. })
+                        && matches!(found, Some(Argument::Type(Type::Tuple(types)))
+                            if !types.iter().all(whole))
+                })
+                .map(|(generic, _)| generic.at)
+                .collect();
             if takes_its_type(node)
                 || waits_for_schema
-                || !(mentions(pattern, &unfound) || widenable.is_some())
+                || !(mentions(pattern, &unfound)
+                    || mentions(pattern, &open_packs)
+                    || widenable.is_some())
             {
                 continue;
             }
@@ -1382,6 +1399,7 @@ impl<'a> Typer<'a> {
                     this.inference_input(pattern, &actual, generics, found, *result_fallback);
                 if has_tuple_equation(pattern, generics) {
                     tuple_evidence.push((pattern.clone(), actual.clone()));
+                    tuple_slots.push(index);
                 }
                 if let Some(generic) = widenable {
                     if let Some(Argument::Type(decided)) = &found[generic]
@@ -1656,6 +1674,10 @@ impl<'a> Typer<'a> {
         }
         // A resolved callback determines its reflected types before
         // another place can use a keyed member of those types (GEN-17).
+        // Its part check waits for the shared packs (OPS-2).
+        let before_packs = self.results.diagnostics.len();
+        let mut deferred_parts = Vec::new();
+        let mut owned_faults = Vec::new();
         let mut type_packs = callable.map_or_else(Vec::new, |callable| {
             let unresolved = Argument::Type(Type::Unknown);
             let map: Vec<_> = generics
@@ -1664,13 +1686,14 @@ impl<'a> Typer<'a> {
                 .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
                 .map(|(generic, argument)| (generic.at, argument.as_ref().unwrap_or(&unresolved)))
                 .collect();
-            let (packs, rejected) = self.read_dependent_call(
+            let (packs, rejected, deferred) = self.read_dependent_call(
                 (name, list),
                 (callable, dependent),
                 (slots, &map, &defaulted),
                 (&mut assigned, &mut values),
             );
             rejected_dependent |= rejected;
+            (deferred_parts, owned_faults) = deferred;
             packs
         });
         for (entry, value) in assigned.iter().zip(&values) {
@@ -1688,27 +1711,58 @@ impl<'a> Typer<'a> {
             .map(|(pattern, actual)| (pattern, actual))
             .collect::<Vec<_>>();
         settle_tuple_inputs(&tuple_inputs, generics, &mut found);
-        for pack in tuple_pack_bindings(generics, &mut found, &self.env.signature.generics) {
-            self.check_tuple_pack(
-                Location::new(self.env.file, name.span),
-                &generics[pack.parameter],
-                &pack,
-            );
+        let captures = tuple_pack_bindings(generics, &mut found, &self.env.signature.generics);
+        let captures_width: Vec<(Location, usize)> = captures
+            .iter()
+            .filter(|pack| pack.forwarded_from.is_none())
+            .map(|pack| (generics[pack.parameter].at, pack.types.len()))
+            .collect();
+        let shared = SharedPack {
+            generics,
+            patterns,
+            tuples: tuple_slots
+                .iter()
+                .zip(&tuple_evidence)
+                .map(|(slot, (pattern, actual))| (*slot, pattern, actual))
+                .collect(),
+            assigned: &assigned,
+            values: &values,
+            reflections: &type_packs,
+            widths: captures_width,
+        };
+        let shared_packs: Vec<_> = captures
+            .into_iter()
+            .map(|pack| self.settle_shared_pack(list, &shared, pack))
+            .collect();
+        drop(shared);
+        for (pack, bound_reported) in shared_packs {
+            // GEN-2, GEN-17 and GEN-10: the first source of the pack in
+            // declared order binds it whole, and the others are held to it.
+            if !bound_reported {
+                self.check_tuple_pack(
+                    Location::new(self.env.file, name.span),
+                    &generics[pack.parameter],
+                    &pack,
+                );
+            }
             if pack.forwarded_from.is_none()
                 && written_pack.is_none_or(|(parameter, _)| parameter != pack.parameter)
             {
                 for (slot, input) in slots.iter().enumerate() {
                     if input.type_pack == Some(pack.parameter) {
-                        let count = assigned
+                        // FN-8, GEN-10: the count is held where the call
+                        // closes, or at the first argument in excess.
+                        let given: Vec<Location> = assigned
                             .iter()
                             .filter(|entry| entry.slot == Some(slot))
-                            .count() as u64;
+                            .map(|entry| entry.value.at())
+                            .collect();
                         let length = pack.types.len() as u64;
-                        self.check_pack_count_at(
-                            Location::new(self.env.file, name.span),
+                        self.check_pack_count(
+                            list,
                             &generics[pack.parameter].name,
                             (length, Some(length)),
-                            count,
+                            &given,
                         );
                     }
                 }
@@ -1716,6 +1770,17 @@ impl<'a> Typer<'a> {
             type_packs.retain(|other| other.parameter != pack.parameter);
             type_packs.push(pack);
         }
+        // The callbacks whose part check waits for the arguments to take
+        // their places, below. Where the pack declared for a callback did
+        // not match its arguments (FN-8), the call reports that alone.
+        let deferred_parts: Vec<(usize, Expr)> = if rejected_dependent {
+            Vec::new()
+        } else {
+            deferred_parts
+                .into_iter()
+                .filter_map(|position| Some((position, values[position].clone()?)))
+                .collect()
+        };
         let pack_types = PackTypes::new(generics, &type_packs);
         // Each argument now takes its place with the resolved parameters.
         let unresolved = Argument::Type(Type::Unknown);
@@ -1942,6 +2007,12 @@ impl<'a> Typer<'a> {
                 argument
             })
             .collect();
+        self.check_deferred_parts(
+            (deferred_parts, &owned_faults),
+            before_packs,
+            (&assigned, slots, patterns),
+            generics,
+        );
         let unknown = assigned.iter().zip(&arguments).any(|(assigned, argument)| {
             if whole(&argument.value.ty) || takes_its_type(&assigned.value) {
                 return false;
@@ -1986,6 +2057,76 @@ impl<'a> Typer<'a> {
             rejected_dependent,
         }
     }
+    /// OPS-2, GEN-16: a callback read against its reflected template is
+    /// part checked once the shared packs have settled and every argument
+    /// has taken its place. Each error reported since the packs were read
+    /// rejects what it is about: one in a callback, that callback (a
+    /// sibling that fits is still checked); one in another argument,
+    /// each callback reflecting a pack that argument's parameter names,
+    /// as `Ps[key]` or `...Ps` (GEN-10, GEN-17); one in no argument, as
+    /// a count held where the call closes, the call, so every callback.
+    /// A count fault of a callback's own reflected pack (`owned`, by its
+    /// index among the reports) is that callback's, which is not
+    /// deferred, wherever it is placed.
+    fn check_deferred_parts(
+        &mut self,
+        (deferred, owned): (Vec<(usize, Expr)>, &[usize]),
+        before: usize,
+        (assigned, slots, patterns): (&[Assigned], &[Slot<'_>], &[&Type]),
+        generics: &[GenericParameter],
+    ) {
+        if deferred.is_empty() {
+            return;
+        }
+        let reflected = |position: usize| -> Option<Location> {
+            let slot = assigned[position].slot?;
+            match patterns[slot] {
+                Type::Function(template) => Some(template.named_pack.as_ref()?.at),
+                _ => None,
+            }
+        };
+        let mut call = false;
+        let mut callbacks = Vec::new();
+        let mut packs = Vec::new();
+        for (index, diagnostic) in self.results.diagnostics.as_slice()[before..]
+            .iter()
+            .enumerate()
+        {
+            // The owned faults are told by which report they are, not by
+            // where: another count can be held at the same close.
+            if diagnostic.severity != Severity::Error || owned.contains(&(before + index)) {
+                continue;
+            }
+            let Some(position) = assigned
+                .iter()
+                .position(|entry| overlaps(diagnostic.primary, entry.value.at()))
+            else {
+                call = true;
+                continue;
+            };
+            let Some(slot) = assigned[position].slot else {
+                continue;
+            };
+            if matches!(patterns[slot], Type::Function(_)) {
+                callbacks.push(position);
+                continue;
+            }
+            packs.extend(super::dependent_packs::named_packs(patterns[slot]));
+            if let Some(generic) = slots[slot].type_pack {
+                packs.push(generics[generic].at);
+            }
+        }
+        if call {
+            return;
+        }
+        for (position, value) in deferred {
+            let pack = reflected(position);
+            if !callbacks.contains(&position) && pack.is_none_or(|pack| !packs.contains(&pack)) {
+                self.check_selected_callback(&value);
+            }
+        }
+    }
+
     /// GEN-10: every length the enclosing tuple admits must fit the
     /// callee's pack, rather than counting one symbolic marker as one type.
     pub(super) fn check_tuple_pack(
@@ -2332,7 +2473,7 @@ pub(super) fn settle_tuple_inputs(
 }
 
 /// The length range of a tuple capture, including repeated forwarded packs.
-fn tuple_pack_cardinality(
+pub(super) fn tuple_pack_cardinality(
     pack: &hir::TypePackArgument,
     enclosing: &[GenericParameter],
     program: &Program,
@@ -2760,4 +2901,11 @@ pub(super) fn defaulted_argument(
         .collect();
     constant.value = program.specialize_constant(&constant.value, &map);
     Some(Argument::Constant(constant))
+}
+
+/// True where the places `a` and `b` share a file and some of its text,
+/// or are both empty at one offset.
+pub(super) fn overlaps(a: Location, b: Location) -> bool {
+    a.file == b.file
+        && (a.span.start < b.span.end && b.span.start < a.span.end || a.span.start == b.span.start)
 }

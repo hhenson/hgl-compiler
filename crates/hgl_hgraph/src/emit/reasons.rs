@@ -28,8 +28,12 @@ catalogue! {
     NULLABLE_COMPARISON = "this connection", Some("OPS-2"), None;
     READ_OUTSIDE = "a connection read outside a graph", Some("ERR-12"), None;
     STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
+    MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
+    REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;
+    FIELD_PORT = "a field of a connection", Some("EXPR-7"), None;
+    LIVE_LIST_INDEX = "a child of a connection at a connection", Some("EXPR-7"), None;
     CHILD_CAPABILITY = "a `{name}` read as configuration of a selected branch", Some("CAP-1"), Some(1042);
     VALUE_FUNCTION_BODY = "a value function with no body", Some("FN-1"), None;
     WHOLE_PACK_READ = "a read of a pack as a whole", Some("GEN-10"), None;
@@ -74,6 +78,9 @@ catalogue! {
     UNRESOLVED_FUNCTION_ARGUMENT = "an unresolved function argument", Some("FN-17"), None;
     VALUE_CALL = "this call", None, None;
     VALUE_CALL_INSTANCE = "a call of an instance that is not written", Some("GEN-2"), None;
+    PART_EQUALITY = "a part compared by `{}`, which is generic or takes options", Some("OPS-2"), None;
+    UNSELECTED_PART_EQUALITY = "a part of `{}`, whose `==` selects no one candidate", Some("OPS-2"), None;
+    RECURSIVE_EQUALITY = "`==` of `{}`, which holds itself, by a part's own `==`", Some("OPS-2"), None;
     NATIVE_FUNCTION = "the native function `{}`", Some("NATIVE-7"), Some(519);
     ASSIGNING_CALL_EXPRESSION = "a call that assigns a place, inside an expression", Some("FN-15"), None;
     VALUE_PACK_ARGUMENT = "an argument given to a pack", Some("GEN-10"), None;
@@ -165,12 +172,16 @@ mod tests {
         let value_and_type_writers = [
             include_str!("values.rs"),
             include_str!("graphs.rs"),
+            include_str!("graphs/children.rs"),
             include_str!("lifting.rs"),
+            include_str!("mapping.rs"),
+            include_str!("reduction.rs"),
             include_str!("types.rs"),
             include_str!("forms.rs"),
             include_str!("expressions.rs"),
             include_str!("statements.rs"),
             include_str!("calls.rs"),
+            include_str!("equality.rs"),
             include_str!("formatting.rs"),
             include_str!("lists.rs"),
             include_str!("composites.rs"),
@@ -187,8 +198,10 @@ mod tests {
             [
                 include_str!("../../../hgl_lower/src/wire.rs"),
                 include_str!("../../../hgl_lower/src/wire/calls.rs"),
+                include_str!("../../../hgl_lower/src/wire/mapping.rs"),
                 include_str!("../../../hgl_lower/src/wire/lifting.rs"),
                 include_str!("../../../hgl_lower/src/wire/capture.rs"),
+                include_str!("../../../hgl_lower/src/wire/children.rs"),
             ],
         );
         check_sites(

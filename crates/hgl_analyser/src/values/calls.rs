@@ -1709,6 +1709,10 @@ impl<'a> Typer<'a> {
             } else {
                 Vec::new()
             };
+            // OPS-2: a structural `==` that answers a requirement here
+            // has an equality for each part (GEN-16).
+            let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
+            self.check_answers(&requirements, at);
             let callee = Callee::Function {
                 module,
                 declaration,
@@ -2096,6 +2100,10 @@ impl<'a> Typer<'a> {
         } else {
             Vec::new()
         };
+        // OPS-2: a structural `==` that answers a requirement at this
+        // call, where its types are known, has an equality for each
+        // part (GEN-16).
+        self.check_answers(&requirements, at);
         // GEN-13, TYPE-18: settlement also follows dependencies inside
         // descriptor constants. Any of these parameters may be left open.
         if self.modes.graph
@@ -2489,6 +2497,10 @@ impl<'a> Typer<'a> {
         }
         if packs.is_empty() {
             *requirements = self.answers(callee.0, callee.1, &resolved);
+            // OPS-2, GEN-16: as where the call is read with its types,
+            // a structural `==` answering a requirement has an equality
+            // for each part.
+            self.check_answers(requirements, call.at);
         }
         call.ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
             placed(

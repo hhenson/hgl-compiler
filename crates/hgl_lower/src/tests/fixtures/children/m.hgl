@@ -1,0 +1,51 @@
+module m
+struct Point {
+    x: i64
+    y: i64
+}
+struct Line {
+    start: Point
+    end: Point
+}
+struct Drawing {
+    title: str
+    segment: Line
+}
+fn parts(line: Line, pair: tuple<i64, i64>) -> list<i64, 3> => [line.start.y, 7, pair[1]]
+fn move_y(line: Line, y: i64) -> Line {
+    var moved = line
+    moved.start.y = y
+    return moved
+}
+# GEN-21e.2, IDX-7. Two intermediate parents, one read of each.
+fn move_start(drawing: Drawing, x: i64) -> Drawing {
+    var current = drawing
+    current.segment.start.x = position(x)
+    return current
+}
+fn items(xs: list<i64, 2>) -> list<i64, 2> => xs
+fn position(i: i64) -> i64 => i
+fn live(xs: list<i64, 2>, i: i64) -> i64 => items(xs)[position(i)]
+fn fixed(xs: list<i64, 2>) -> i64 => xs[-1]
+fn direct(xs: list<i64>) -> i64 => xs[1]
+const offset: i64 = -1
+fn last(xs: list<i64>) -> i64 => xs[offset]
+fn unknown(xs: list<i64>, const i: i64) -> i64 => xs[i]
+fn entry(book: dict<str, i64>) -> i64 => book["x"]
+fn current(book: dict<str, i64>, key: str) -> i64 => book[key]
+
+# EXPR-2, CTRL-14. The second entry reads the first entry's binding.
+fn bind(flag: bool, a: i64, b: i64) -> list<i64, 2> {
+    var x: i64
+    return [if flag { x = a
+        a } else { x = b
+        b }, if flag { x } else { b }]
+}
+
+# GEN-21e.3, EXPR-18. Keep the original parents across a rebinding RHS.
+fn shift(pair: tuple<i64, Line>, other: tuple<i64, Line>, flag: bool, by: i64) -> tuple<i64, Line> {
+    var next = pair
+    next[1].start.y += if flag { next = other
+        by } else { by }
+    return next
+}

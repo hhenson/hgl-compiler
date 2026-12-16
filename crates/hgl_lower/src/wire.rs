@@ -5,13 +5,17 @@
 mod anonymous;
 mod calls;
 mod capture;
+mod children;
 mod inputs;
 mod lifting;
+mod mapping;
 pub mod readers;
 mod reads;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
+pub use children::{Follow, Parts, Replacement, SavedParents, Selector};
 pub use lifting::{Admits, Lifted, lifted};
+pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
 pub use anonymous::{anonymous_arguments, anonymous_signature};
@@ -19,9 +23,6 @@ pub use inputs::{Reading, reader_inner, reader_operand, widened_from};
 
 use std::borrow::Cow;
 
-use crate::calls::{
-    KeyedMap, KeyedMapProblem, OrderedReduction, keyed_map_call, ordered_list_reduction,
-};
 use crate::reasons::{self, Reason, SELECTION};
 use crate::selection::{self, Output, Site, Step};
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, Stmt};
@@ -116,6 +117,24 @@ pub enum Wired {
         /// The call, admission policy and ordinary evaluation body.
         lifted: Box<Lifted>,
     },
+    /// A connection selected from another connection (EXPR-7, TIME-9).
+    #[non_exhaustive]
+    Child {
+        /// The parent's type before selection (TYPE-9).
+        parent: Type,
+        /// The parent connection.
+        of: Result<Operand, Unwritten>,
+        /// How the child is selected.
+        by: Box<Selector>,
+    },
+    /// A structural connection assembled from its parts (EXPR-9, EXPR-15).
+    #[non_exhaustive]
+    Made {
+        /// The resulting aggregate type.
+        ty: Type,
+        /// Entries or a replacement in a previous aggregate.
+        parts: Box<Parts>,
+    },
     /// A read with its own node (ERR-4, ERR-12, ERR-15).
     #[non_exhaustive]
     Read {
@@ -143,8 +162,8 @@ pub enum Wired {
     /// Bind, rebind or return an existing connection.
     #[non_exhaustive]
     Alias {
-        /// The existing connection.
-        of: Operand,
+        /// The existing connection or the refusal at its source.
+        of: Result<Operand, Unwritten>,
     },
     /// A temporal function, candidate or anonymous graph (GEN-5, FN-17).
     #[non_exhaustive]
@@ -298,8 +317,8 @@ pub fn connection(site: &Site, expr: &Expr, ty: &Type) -> Result<Run, Unwritten>
 /// A call made by a harness or by a child with inputs held already.
 pub fn held_call(site: &Site, expr: &Expr, held: Held) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
-    let result = if mapping(site.program, expr).is_some() {
-        hir(expr)
+    let result = if let Some(result) = builder.mapping(expr, &held) {
+        result?
     } else {
         builder.call(expr, held)?
     };
@@ -340,6 +359,24 @@ pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Stat
             builder.connection(value, &site.locals[*local].ty)?,
             Some(Output::Var(*local)),
         ),
+        Stmt::AssignPlace {
+            place,
+            operator,
+            value,
+            at,
+        } => {
+            let ExprKind::Local(local) = place.place_root().kind else {
+                return Ok(None);
+            };
+            if !(site.is_connection)(local) {
+                return Ok(None);
+            }
+            (
+                *at,
+                builder.rebound_place(place, operator.is_some(), value, *at),
+                Some(Output::Var(local)),
+            )
+        }
         Stmt::Return {
             value: Some(value),
             at,
@@ -377,7 +414,7 @@ pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Stat
     } else {
         builder.steps.push(Step::Wire(Wire {
             at,
-            what: Wired::Alias { of: source },
+            what: Wired::Alias { of: Ok(source) },
             gives,
             sequenced: false,
             declares,
@@ -397,33 +434,6 @@ fn temporal(program: &Program, callee: &Callee) -> bool {
         })
 }
 
-/// MAP-1, RED-5: callbacks still handled by their own families until move 4.
-pub enum Mapping<'a> {
-    /// A map or an unresolved operator exposing a map problem.
-    Map(&'a Expr, Result<KeyedMap, KeyedMapProblem>),
-    /// A growing ordered reduction.
-    Reduction(OrderedReduction),
-}
-
-/// Resolve the two descriptions that already have analysed callbacks.
-pub fn mapping<'a>(program: &Program, value: &'a Expr) -> Option<Mapping<'a>> {
-    if let Some(map) = keyed_map_call(program, value) {
-        return Some(Mapping::Map(value, map));
-    }
-    if let ExprKind::Call {
-        callee: Callee::DeferredOperator(_),
-        arguments,
-        ..
-    } = &value.kind
-    {
-        return arguments.iter().find_map(|arg| {
-            let problem = keyed_map_call(program, &arg.value)?.err()?;
-            Some(Mapping::Map(&arg.value, Err(problem)))
-        });
-    }
-    ordered_list_reduction(program, value).map(Mapping::Reduction)
-}
-
 fn hir(expr: &Expr) -> Operand {
     Operand::Hir {
         value: Box::new(expr.clone()),
@@ -435,6 +445,8 @@ struct Builder<'a, 'p> {
     // EXPR-2: a run can bind additional locals between arguments.
     bound: Cow<'p, [LocalId]>,
     steps: Vec<Step>,
+    // GEN-21e.3: the compound left operand's members, leaf to root.
+    save_parents: Vec<Location>,
 }
 
 impl<'a, 'p> Builder<'a, 'p> {
@@ -443,6 +455,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             site,
             bound: Cow::Borrowed(site.bound),
             steps: Vec::new(),
+            save_parents: Vec::new(),
         }
     }
 
@@ -515,6 +528,11 @@ impl<'a, 'p> Builder<'a, 'p> {
 
     fn lower_port(&mut self, expr: &Expr) -> Result<Operand, Unwritten> {
         let site = self.site;
+        if !expr.is_lifted()
+            && let Some(result) = self.mapping(expr, &Held::default())
+        {
+            return result;
+        }
         match &expr.kind {
             ExprKind::Local(local) if (site.is_connection)(*local) => {
                 // ERR-12: a refined local still holds its declared connection.
@@ -527,6 +545,12 @@ impl<'a, 'p> Builder<'a, 'p> {
             ExprKind::Call { .. } if expr.is_lifted() => {
                 self.lift(expr, &[], &[], Some(&expr.ty), None)
             }
+            ExprKind::Field { .. } | ExprKind::Index { .. } => self
+                .child(expr)
+                .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_CHILD)),
+            ExprKind::Sequence(entries) => self
+                .list(expr, entries)
+                .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_SEQUENCE)),
             ExprKind::Capture(call) => self.capture(expr, call),
             ExprKind::Captured { capture, error } => {
                 let capture = match capture.kind {
@@ -548,11 +572,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                 statements,
                 value: Some(tail),
             } if statements.is_empty() => self.connection(tail, &expr.ty),
-            ExprKind::Call { callee, .. }
-                if !expr.is_lifted()
-                    && temporal(site.program, callee)
-                    && mapping(site.program, expr).is_none() =>
-            {
+            ExprKind::Call { callee, .. } if temporal(site.program, callee) => {
                 self.call(expr, Held::default())
             }
             _ => {

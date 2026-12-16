@@ -37,17 +37,18 @@ struct Timed<T> {
 
 struct Shell {
     inner: Timed<i64>
+    recent: rolling_window<i64, 2us, 0us>
 }
 
 fn timed(price: i64) -> Shell {
     when modified(price) {
-        return delta<Shell>(inner: delta<Timed<i64>>(prices: price))
+        return delta<Shell>(inner: delta<Timed<i64>>(prices: price), recent: price)
     }
 }
 
 fn timed_read(shell: Shell) -> list<i64> {
     when modified(shell) {
-        if all_valid(shell.inner.prices) { return shell.inner.prices }
+        if all_valid(shell.inner.prices) && all_valid(shell.recent) { return shell.inner.prices }
     }
 }
 

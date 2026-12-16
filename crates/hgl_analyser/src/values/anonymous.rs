@@ -306,6 +306,10 @@ impl Typer<'_> {
                 && let Some(statements) = &statements
             {
                 typer.results.record_direct_body(at, statements);
+                // OPS-2: each body read while part checks wait is kept
+                // for them, as each of a field loop's typed readings of
+                // one call (CTRL-12); one read with them on has made them.
+                typer.keep_deferred_body(at, statements);
             }
             let nested_call = direct_call
                 .filter(|_| {

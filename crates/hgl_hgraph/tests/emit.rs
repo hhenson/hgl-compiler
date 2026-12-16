@@ -25,6 +25,8 @@ use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
+#[path = "emit/part_equality.rs"]
+mod part_equality;
 #[path = "emit/private_natives.rs"]
 mod private_natives;
 
@@ -649,16 +651,21 @@ fn atomic_struct_collection_fields_are_emitted_independently() {
 
 /// FN-1: "a `const` parameter takes what is fixed when the graph is
 /// built. In composition that is any ordinary value." A value hgraph has
-/// no scalar or nominal bundle of its own type for, a tuple, a fixed list,
-/// a set, a dictionary, a non-bundled struct, is held as
+/// no scalar or native value of its own type for, a set, a dictionary, a
+/// non-bundled struct, a tuple with a part of such a type, is held as
 /// `::hglrt::configured<T>`, given so where the node is wired and read as
 /// `held` in a hook; one it has, a scalar, `error`, an enum, a bundled
-/// struct (`hgraph::native_bundle`, hgraph#1834), a list or a nullable of a
-/// value the library names, as it is. A nullable one is tested against null,
-/// and read narrowed, as the optional its `hgraph::Scalar` holds (ERR-12).
-/// Bundled structs carrying `f64` use ordinary `hgraph::wire`, because
-/// `ScalarComparison` checks bundle zero signs (NUM-2). Everything is
-/// written, and each test can be run.
+/// struct (`hgraph::native_bundle`, hgraph#1834), a tuple or a fixed list of
+/// such parts, nested or nullable (hgraph#2000), an unsized list of a value
+/// the library names, or a nullable of a named value that `std::hash` also
+/// hashes (`configuration::direct`), as it is. `tuple<set<i64>, i64>?` is
+/// `configured<T>`: its set keeps the tuple from being native, and the tuple
+/// has no `std::hash`. A nullable one is tested against null, and read
+/// narrowed, as the optional its `hgraph::Scalar` holds (ERR-12).
+/// Bundled structs, tuples and fixed lists carrying `f64` use ordinary
+/// `hgraph::wire`, because `ScalarComparison` checks their zero signs, and
+/// one that hides an `f64` in an atomic keeps unique wiring (NUM-2).
+/// Everything is written, and each test can be run.
 #[test]
 fn configurations_are_written() {
     let emitted = emit_with(
@@ -673,22 +680,38 @@ fn configurations_are_written() {
     for test in &emitted.output.tests {
         assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
     }
-    let unit = &emitted
+    // The module is long enough to be written as more than one unit.
+    let unit: String = emitted
         .output
         .files
         .iter()
-        .find(|file| file.path == "modules/mod-demo-configurations.cpp")
-        .unwrap()
-        .text;
+        .filter(|file| {
+            file.path.starts_with("modules/mod-demo-configurations.") && file.path.ends_with(".cpp")
+        })
+        .map(|file| file.text.as_str())
+        .collect();
     for written in [
-        "::hgraph::Scalar<\"by\", ::hglrt::configured<::std::tuple<::hgraph::Int, ::hgraph::Int>>> by_hgl",
+        "::hgraph::Scalar<\"by\", ::std::tuple<::hgraph::Int, ::hgraph::Int>> by_hgl",
         "::hgraph::Scalar<\"members\", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members_hgl",
         "::hgraph::Scalar<\"book\", ::hglrt::configured<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>> book_hgl",
-        "::hgraph::Scalar<\"fs\", ::hglrt::configured<::std::array<::hgraph::Int, 2>>> fs_hgl",
+        "::hgraph::Scalar<\"fs\", ::std::array<::hgraph::Int, 2>> fs_hgl",
+        "::hgraph::Scalar<\"fs\", ::std::optional<::std::array<::hgraph::Int, 2>>> fs_hgl",
+        "::hgraph::Scalar<\"t\", ::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Int>>> t_hgl",
+        "::hgraph::Scalar<\"t\", ::std::tuple<::hgraph::Int, ::std::array<::std::tuple<::hgraph::Int, ::hgraph::Str>, 2>>> t_hgl",
+        "::hgraph::Scalar<\"t\", ::std::tuple<::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Int>>, ::hgraph::Int>> t_hgl",
+        "::hgraph::Scalar<\"t\", ::hglrt::configured<::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Int>>> t_hgl",
+        "::hgraph::Scalar<\"by\", ::std::tuple<::hgraph::Float, ::hgraph::Float>> by_hgl",
+        "::hgraph::Scalar<\"by\", ::std::array<::hgraph::Float, 2>> by_hgl",
+        "::hgraph::Scalar<\"by\", ::std::optional<::std::tuple<::hgraph::Float, ::hgraph::Float>>> by_hgl",
+        "::hgraph::Scalar<\"by\", ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>> by_hgl",
+        "::hgraph::Scalar<\"by\", ::std::tuple<::hglrt::list<::hgraph::Float>, ::hgraph::Int>> by_hgl",
+        "::hgraph::Scalar<\"by\", ::hglrt::configured<::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Float>>> by_hgl",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_part_hgl::impl_)",
         "::hgraph::Scalar<\"by\", ::std::optional<::hgraph::Int>> by_hgl",
         "(!by_hgl.value().has_value())",
         "(*by_hgl.value())",
-        "::std::get<0>(by_hgl.value().held)",
+        "::std::get<0>(by_hgl.value())",
+        "::std::get<1>(by_hgl.value().held)",
         // Bundled structs (TYPE-9, hgraph#1834) are held directly as their
         // `native_bundle` value, and a nullable or list of one as it is.
         "::hgraph::Scalar<\"h\", ::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl> h_hgl",
@@ -726,6 +749,11 @@ fn configurations_are_written() {
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::NestedScale_hgl>",
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::scaled_hgl::impl_)",
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::nested_scaled_hgl::impl_)",
+        // No unique wiring for a native pair or fixed list (NUM-2, hgraph#2000).
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::pair_weight_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::list_weight_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::nullable_weight_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::nested_weight_hgl::impl_)",
     ] {
         assert!(!unit.contains(absent), "unexpected {absent} in\n{unit}");
     }
@@ -1219,10 +1247,10 @@ fn a_store_read_that_drives_branch_wiring_is_written() {
     }
 }
 
-/// FN-9: mapping children still lack live composition (hgraph#2007), so
-/// neither store access nor fallible ordinary work may run at root wiring.
+/// FN-9, MAP-7: direct, specialized and anonymous children compose on
+/// activation. Include the legacy sink path pending #1290.
 #[test]
-fn mapping_children_still_reject_store_and_fallible_composition() {
+fn mapping_children_defer_store_and_fallible_composition() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -1269,48 +1297,25 @@ fn mapping_children_still_reject_store_and_fallible_composition() {
         )],
         &hgl_hgraph::runtime::provides,
     );
-    assert!(
-        emitted
-            .reported
-            .iter()
-            .filter(|message| message.contains("the store in a loop's body"))
-            .count()
-            == 4,
-        "{:?}",
-        emitted.reported
-    );
-    assert!(
-        emitted
-            .reported
-            .iter()
-            .any(|message| message.contains("the store in a mapping callback")),
-        "{:?}",
-        emitted.reported
-    );
-    assert!(
-        emitted
-            .reported
-            .iter()
-            .any(|message| message
-                .contains("an ordinary value that may fail computed in a loop's body")),
-        "{:?}",
-        emitted.reported
-    );
-    assert!(emitted.blocked("empty_indirect").is_some());
-    assert!(emitted.blocked("empty_map").is_some());
-    assert!(emitted.blocked("empty_map_dict").is_some());
-    assert!(emitted.blocked("empty_map_anonymous").is_some());
-    assert_eq!(
-        emitted
-            .reported
-            .iter()
-            .filter(|message| message
-                .contains("an ordinary value that may fail computed in a loop's body"))
-            .count(),
-        2,
-        "{:?}",
-        emitted.reported
-    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for (call, count) in [("compiled::map_(", 3), ("compiled::map_sink_(", 6)] {
+        let children: Vec<_> = unit.lines().filter(|line| line.contains(call)).collect();
+        assert_eq!(children.len(), count, "{children:?}");
+        for child in children {
+            assert!(child.contains("::hgraph::DeferredSubGraph{"), "{child}");
+            assert!(child.contains("(::hgraph::Wiring& live_)"), "{child}");
+        }
+    }
 }
 
 /// The activity of a node's inputs (TIME-9, END-5) and the temporal form
@@ -2950,6 +2955,9 @@ fn a_dictionary_of_atomic_structs_is_written() {
         .find(|file| file.path == "modules/mod-demo-atomic_struct_dict.cpp")
         .unwrap()
         .text;
+    // TIME-7: netted writes only deltas. Retain staging for the whole
+    // atomic dictionary shape until all write orders are safe (#1812).
+    assert!(unit.contains("::hglrt::KeyedEvaluation<"), "{unit}");
     let fill = "::hgl::demo_hgl::atomic_struct_dict_hgl::m_::Fill_hgl";
     for written in [
         format!("::hgraph::TSD<::hgraph::Str, ::hgraph::TS<{fill}>>"),
@@ -2957,6 +2965,47 @@ fn a_dictionary_of_atomic_structs_is_written() {
         format!("::hglrt::dict_delta<::hgraph::Str, {fill}, {fill}>"),
     ] {
         assert!(unit.contains(&written), "{written} in\n{unit}");
+    }
+}
+
+/// TIME-7, END-4, SET-1: nested dictionaries need staging for withdraw
+/// and restore (#1070). Top-level atomic dictionaries need it across
+/// handlers for invalidation and mixed writes (hgraph#2198, hgraph#2199).
+#[test]
+fn nested_and_atomic_dictionary_writes_stay_staged() {
+    for (entry, first, last) in [
+        ("dict<i64, i64>", "out = [1: []]", "[2: []]"),
+        ("dict<i64, atomic<Fill>>", "out = [1: []]", "[2: []]"),
+        ("atomic<Fill>", "invalidate(out)", "{:}"),
+        (
+            "atomic<Fill>",
+            "out = {:}",
+            "delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: step)])",
+        ),
+    ] {
+        let source = format!(
+            r#"module m
+struct Fill {{
+    quantity: i64
+}}
+
+export fn restore(step: i64) -> dict<i64, {entry}> {{
+    inject out
+    when {{ {first} }}
+    when {{ return {last} }}
+}}
+"#
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, Vec::<String>::new());
+        let unit = &emitted
+            .output
+            .files
+            .iter()
+            .find(|file| file.path == "modules/mod-m.cpp")
+            .unwrap()
+            .text;
+        assert!(unit.contains("::hglrt::KeyedEvaluation<"), "{unit}");
     }
 }
 

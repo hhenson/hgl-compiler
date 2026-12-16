@@ -341,6 +341,16 @@ impl<'a> Typer<'a> {
         if open(expected) || open(ty) || agree(expected, ty) {
             return true;
         }
+        // GEN-10: a forwarded pack bounded to no type is no place in a tuple.
+        if matches!((expected, ty), (Type::Tuple(_), Type::Tuple(_))) {
+            let (left, right) = (
+                self.without_empty_splices_in(expected),
+                self.without_empty_splices_in(ty),
+            );
+            if left != *expected || right != *ty {
+                return self.admits(&left, &right);
+            }
+        }
         // A delayed declaration query has no identity until this body is
         // checked at its making call. Keep checking the known parts here.
         if !self.env.signature.generics.is_empty()

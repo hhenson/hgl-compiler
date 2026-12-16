@@ -132,8 +132,8 @@ use hgl_source::Span;
 pub use declared::substitute_within;
 pub use program::{
     Binding, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode, Import, ImportKind,
-    LocalKind, Module, ModuleFile, NameUse, OperatorRef, Phase, PreludeName, Program, RUN_CONFIG,
-    Role, Test,
+    LocalKind, Module, ModuleFile, NameUse, OperatorRef, PartEquality, Phase, PreludeName, Program,
+    RUN_CONFIG, Role, Test,
 };
 pub use types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, EnumMember, EnumOf, EnumType, Field,

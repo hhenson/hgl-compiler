@@ -1,0 +1,59 @@
+module demo.declared_part_equality
+
+# OPS-2, TYPE-14, EXPR-8: a nullable tuple compared with a tuple literal
+# is equal part by part as `==` of each part's type has it: a program's
+# `eq_` (the rank alone) for `Grade`, core's default over a program's
+# `compare_` for `Mark`. A `null` among the literal's entries takes its
+# position's type.
+struct Grade {
+    label: str
+    rank: i64
+}
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank
+
+struct Mark {
+    label: str
+    rank: i64
+}
+impl const fn compare_(lhs: Mark, rhs: Mark) -> CmpResult {
+    if lhs.rank < rhs.rank { return CmpResult.less }
+    if lhs.rank > rhs.rank { return CmpResult.greater }
+    return CmpResult.equivalent
+}
+
+test an_eq_decides_a_position {
+    let t: tuple<Grade, i64?>? = (Grade(label: "pass", rank: 1), 3)
+    assert t == (Grade(label: "merit", rank: 1), 3)
+    assert !(t != (Grade(label: "merit", rank: 1), 3))
+    assert t != (Grade(label: "pass", rank: 2), 3)
+}
+
+test an_eq_decides_a_nested_position {
+    let t: tuple<tuple<Grade, i64?>, i64>? = ((Grade(label: "pass", rank: 1), 3), 4)
+    assert t == ((Grade(label: "merit", rank: 1), 3), 4)
+    assert !(t != ((Grade(label: "merit", rank: 1), 3), 4))
+}
+
+test an_eq_decides_beside_a_null_entry {
+    let t: tuple<Grade, i64?>? = (Grade(label: "pass", rank: 1), null)
+    assert t == (Grade(label: "merit", rank: 1), null)
+    assert t != (Grade(label: "merit", rank: 1), 3)
+}
+
+test a_literal_on_the_left {
+    let t: tuple<Grade, i64?>? = (Grade(label: "pass", rank: 1), 3)
+    assert (Grade(label: "merit", rank: 1), 3) == t
+    assert !((Grade(label: "merit", rank: 2), 3) == t)
+}
+
+test a_compare_decides_a_position {
+    let t: tuple<Mark, i64?>? = (Mark(label: "pass", rank: 1), 3)
+    assert t == (Mark(label: "merit", rank: 1), 3)
+    assert t != (Mark(label: "pass", rank: 2), 3)
+}
+
+test a_null_tuple {
+    let t: tuple<Grade, i64?>? = null
+    assert t == null
+    assert t != (Grade(label: "merit", rank: 1), 3)
+}

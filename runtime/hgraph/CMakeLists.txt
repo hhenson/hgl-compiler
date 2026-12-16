@@ -7,7 +7,16 @@
 #   HGL_HGRAPH_SDK   the SDK's install prefix (scripts/provision-hgraph-sdk.sh)
 #   HGL_HGRAPH_DEPS  the prefix of the SDK's dependencies
 #
-# given as cache variables or, failing that, in the environment. Options:
+# given as cache variables or, failing that, in the environment. The SDK's
+# stamp, hgl-sdk.txt, must name
+#
+#   HGL_HGRAPH_TAG     the hgraph tag (default: this repository's HGRAPH_TAG)
+#   HGL_HGRAPH_COMMIT  the commit it is locked to (default: HGRAPH_COMMIT)
+#
+# and `arrow=off`, each on one line; empty, with no pin beside the sources,
+# checks no identity. hgraph's package and its dependencies are found in
+# these two prefixes only.
+# Options:
 #
 #   BUILD_TESTING    the unit tests (default ON), which need doctest
 #   HGLRT_SANITIZE   the library and its tests built with the address and
@@ -39,11 +48,170 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VE
         "libhglrt needs Apple clang 21 or later; ${CMAKE_CXX_COMPILER} is Apple clang ${CMAKE_CXX_COMPILER_VERSION}")
 endif()
 
+# The SDK's identity: the hgraph tag and commit this runtime is written
+# for, as hgl-sdk.txt (scripts/provision-hgraph-sdk.sh) records what was
+# built. An SDK of the tag built from another commit is refused.
+foreach(pin TAG COMMIT)
+    set(HGL_HGRAPH_${pin} "" CACHE STRING "The hgraph ${pin} the SDK's hgl-sdk.txt must name")
+    set(pin_file "${CMAKE_CURRENT_SOURCE_DIR}/../../HGRAPH_${pin}")
+    if(HGL_HGRAPH_${pin} STREQUAL "" AND EXISTS "${pin_file}")
+        file(READ "${pin_file}" pinned)
+        string(STRIP "${pinned}" pinned)
+        set(HGL_HGRAPH_${pin} "${pinned}")
+    endif()
+endforeach()
+if(NOT HGL_HGRAPH_TAG STREQUAL "" OR NOT HGL_HGRAPH_COMMIT STREQUAL "")
+    set(sdk_stamp "${HGL_HGRAPH_SDK}/hgl-sdk.txt")
+    if(NOT EXISTS "${sdk_stamp}")
+        message(FATAL_ERROR "${HGL_HGRAPH_SDK} holds no hgl-sdk.txt: it is no SDK provisioned for hgraph "
+            "${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}")
+    endif()
+    # Each field the identity takes is on one physical line of the stamp, the
+    # line `FIELD=VALUE` with the value wanted, compared as text: a second
+    # line of the field, blank or not, refuses, and the text is read whole,
+    # not as a CMake list, so a `;` in a line divides nothing. A stamp is lines
+    # ended by LF: one holding a NUL or CR byte is refused whole, as every
+    # reader of it refuses one (scripts/tests/sdk-stamps.txt). CMake's string
+    # matching would stop at a NUL, so the bytes are looked at first: read as
+    # hex digits, split into a list of one pair per byte, and looked up. Each
+    # step is linear in the stamp's length, with no backtracking, so a long
+    # line is read as any other (a whole-text pattern overflowed CMake's
+    # stack on a stamp of some tens of kilobytes).
+    file(READ "${sdk_stamp}" stamp_hex HEX)
+    string(REGEX REPLACE "(..)" "\\1;" stamp_bytes "${stamp_hex}")
+    list(FIND stamp_bytes 00 stamp_nul)
+    list(FIND stamp_bytes 0d stamp_cr)
+    if(NOT stamp_nul EQUAL -1 OR NOT stamp_cr EQUAL -1)
+        message(FATAL_ERROR "the hgraph SDK in ${HGL_HGRAPH_SDK} has a NUL or CR byte in hgl-sdk.txt, not one "
+            "LF-ended line per field: it is not hgraph ${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}, built without "
+            "Arrow")
+    endif()
+    file(READ "${sdk_stamp}" stamp_text)
+    set(stamp_text "\n${stamp_text}\n")
+    set(wanted_fields arrow)
+    set(wanted_arrow off)
+    if(NOT HGL_HGRAPH_TAG STREQUAL "")
+        list(APPEND wanted_fields tag)
+        set(wanted_tag "${HGL_HGRAPH_TAG}")
+    endif()
+    if(NOT HGL_HGRAPH_COMMIT STREQUAL "")
+        list(APPEND wanted_fields commit)
+        set(wanted_commit "${HGL_HGRAPH_COMMIT}")
+    endif()
+    foreach(field IN LISTS wanted_fields)
+        string(REGEX MATCHALL "\n${field}=" field_lines "${stamp_text}")
+        list(LENGTH field_lines field_count)
+        string(FIND "${stamp_text}" "\n${field}=${wanted_${field}}\n" at)
+        if(NOT field_count EQUAL 1 OR at EQUAL -1)
+            message(FATAL_ERROR "the hgraph SDK in ${HGL_HGRAPH_SDK} has ${field_count} `${field}=` lines in "
+                "hgl-sdk.txt, not one `${field}=${wanted_${field}}`: it is not hgraph ${HGL_HGRAPH_TAG} at "
+                "${HGL_HGRAPH_COMMIT}, built without Arrow")
+        endif()
+    endforeach()
+endif()
+
 # hgraph's package finds fmt, spdlog and simdjson in the dependency
-# prefix, and would fetch a missing one: none may be missing.
+# prefix, and would fetch a missing one: none may be missing. Each package
+# is the checked prefix's own, `PREFIX/lib/cmake/NAME`, as the provisioner
+# installs it, and no other: not one cached by an earlier configure of
+# another SDK, not one given on the command line, and not another SDK's
+# below the checked one. Each `NAME_DIR` is set to that directory before
+# `find_package`, and what it found is checked after it, as are the
+# libraries the linked targets import, each of which must be in its
+# prefix's own `lib`.
+file(REAL_PATH "${HGL_HGRAPH_SDK}" sdk_prefix)
+file(REAL_PATH "${HGL_HGRAPH_DEPS}" deps_prefix)
+# Each package's prefix, kept whole beside its name: a prefix may hold `=`.
+set(hglrt_packages hgraph fmt spdlog simdjson)
+set(hglrt_prefix_hgraph "${sdk_prefix}")
+foreach(package fmt spdlog simdjson)
+    set(hglrt_prefix_${package} "${deps_prefix}")
+endforeach()
+foreach(package IN LISTS hglrt_packages)
+    set(package_dir "${hglrt_prefix_${package}}/lib/cmake/${package}")
+    if(NOT IS_DIRECTORY "${package_dir}")
+        message(FATAL_ERROR "${hglrt_prefix_${package}} holds no ${package} package in lib/cmake/${package}")
+    endif()
+    if(DEFINED CACHE{${package}_DIR} AND NOT "$CACHE{${package}_DIR}" STREQUAL "${package_dir}")
+        message(STATUS "${package}_DIR $CACHE{${package}_DIR} is not ${package_dir}: that is taken")
+    endif()
+    # FORCE: a cached or given value is replaced, not kept.
+    set(${package}_DIR "${package_dir}" CACHE PATH "The ${package} package of the checked prefix" FORCE)
+endforeach()
 list(PREPEND CMAKE_PREFIX_PATH "${HGL_HGRAPH_SDK}" "${HGL_HGRAPH_DEPS}")
 set(HGRAPH_FETCH_MISSING_DEPENDENCIES OFF CACHE BOOL "hgraph's dependencies come from HGL_HGRAPH_DEPS")
-find_package(hgraph CONFIG REQUIRED)
+find_package(hgraph CONFIG REQUIRED PATHS "${HGL_HGRAPH_SDK}" NO_DEFAULT_PATH)
+# What was found is compared, resolved, with the exact directories under
+# each canonical prefix, unresolved: a `lib` or package directory that is a
+# symlink to anywhere else, another SDK's included, refuses.
+foreach(package IN LISTS hglrt_packages)
+    if(${package}_DIR)
+        file(REAL_PATH "${${package}_DIR}" found)
+        set(wanted "${hglrt_prefix_${package}}/lib/cmake/${package}")
+        if(NOT found STREQUAL wanted)
+            message(FATAL_ERROR "${package} was found in ${found}, not in ${wanted}")
+        endif()
+    endif()
+endforeach()
+# The libraries the runtime links: each must resolve to a file in its
+# prefix's own `lib`, where a versioned library's link may lead. CMake
+# takes a target's library for a build configuration from
+# `IMPORTED_LOCATION_<CONFIG>` of the configuration itself, of one its
+# `MAP_IMPORTED_CONFIG_<CONFIG>` names, or of one the target imports, or
+# from `IMPORTED_LOCATION`: every one of these, for every configuration
+# this build may take and the usual ones, is looked at. A single-config
+# build with no build type takes the configuration NOCONFIG, and every
+# configuration's mapping is followed, so an implicit one is too. The
+# libraries are looked at again each time the runtime is linked, below.
+set(hglrt_library_dir_hgraph "${sdk_prefix}/lib")
+set(hglrt_library_dir_fmt "${deps_prefix}/lib")
+set(hglrt_active_configurations ${CMAKE_CONFIGURATION_TYPES} ${CMAKE_BUILD_TYPE})
+get_property(hglrt_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT hglrt_multi_config AND "${CMAKE_BUILD_TYPE}" STREQUAL "")
+    list(APPEND hglrt_active_configurations NOCONFIG)
+endif()
+string(TOUPPER "${hglrt_active_configurations}" hglrt_active_configurations)
+foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
+    string(REGEX REPLACE "::.*" "" package "${target}")
+    set(library_dir "${hglrt_library_dir_${package}}")
+    # Each property is read with `get_property`, which gives an unset one as
+    # empty, and tested as a string, never with `if(VALUE)`: a configuration
+    # may be named `OFF`, `NO` or `FALSE`, which `if` takes as false. An
+    # empty mapping names no configuration (CMake then takes
+    # `IMPORTED_LOCATION`, which is looked at in any case).
+    get_property(imported TARGET ${target} PROPERTY IMPORTED_CONFIGURATIONS)
+    set(configurations ${hglrt_active_configurations} DEBUG RELEASE RELWITHDEBINFO MINSIZEREL NOCONFIG)
+    list(APPEND configurations ${imported})
+    list(REMOVE_DUPLICATES configurations)
+    foreach(configuration IN LISTS configurations)
+        get_property(mapped TARGET ${target} PROPERTY MAP_IMPORTED_CONFIG_${configuration})
+        string(TOUPPER "${mapped}" mapped)
+        list(APPEND configurations ${mapped})
+    endforeach()
+    list(REMOVE_DUPLICATES configurations)
+    set(properties IMPORTED_LOCATION)
+    foreach(configuration IN LISTS configurations)
+        list(APPEND properties "IMPORTED_LOCATION_${configuration}")
+    endforeach()
+    set(locations)
+    foreach(property IN LISTS properties)
+        get_property(location TARGET ${target} PROPERTY ${property})
+        if(NOT "${location}" STREQUAL "")
+            list(APPEND locations "${location}")
+        endif()
+    endforeach()
+    list(LENGTH locations count)
+    if(count EQUAL 0)
+        message(FATAL_ERROR "${target} imports no library from ${library_dir}")
+    endif()
+    foreach(location IN LISTS locations)
+        file(REAL_PATH "${location}" library)
+        cmake_path(GET library PARENT_PATH directory)
+        if(NOT directory STREQUAL library_dir)
+            message(FATAL_ERROR "${target} imports ${library}, not a library in ${library_dir}")
+        endif()
+    endforeach()
+endforeach()
 
 include(GNUInstallDirs)
 
@@ -75,6 +243,30 @@ target_compile_features(hglrt PUBLIC cxx_std_23)
 # Only hgraph's runtime and wiring: `hgraph::core` would bring its standard
 # library, which generated code does not use (docs/hgraph-target.md).
 target_link_libraries(hglrt PUBLIC hgraph::runtime hgraph::wiring fmt::fmt)
+# The library files the linked targets resolve to for the configuration
+# being built, `$<TARGET_FILE:...>`, are checked as above as part of every
+# link of a target that links them (PRE_LINK): a library's link changed
+# since the last build, even to an older file, is followed again.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake" [=[
+foreach(library IN LISTS LIBRARIES)
+    file(REAL_PATH "${library}" resolved)
+    cmake_path(GET resolved PARENT_PATH directory)
+    if(NOT directory STREQUAL DIRECTORY)
+        message(FATAL_ERROR "the runtime links ${resolved}, not a library in ${DIRECTORY}")
+    endif()
+endforeach()
+]=])
+function(hglrt_check_linked target)
+    add_custom_command(TARGET ${target} PRE_LINK
+        COMMAND "${CMAKE_COMMAND}"
+            "-DLIBRARIES=$<TARGET_FILE:hgraph::runtime>$<SEMICOLON>$<TARGET_FILE:hgraph::wiring>"
+            "-DDIRECTORY=${sdk_prefix}/lib"
+            -P "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake"
+        COMMAND "${CMAKE_COMMAND}" "-DLIBRARIES=$<TARGET_FILE:fmt::fmt>" "-DDIRECTORY=${deps_prefix}/lib"
+            -P "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake"
+        VERBATIM)
+endfunction()
+hglrt_check_linked(hglrt)
 # Installed, the library finds the SDK and its dependencies where it was
 # built against them. (The SDK's own libraries find theirs in the
 # dependency prefix: the provisioning script gives them that path.)
@@ -163,6 +355,7 @@ if(BUILD_TESTING)
     # as HGL does (tests/hgraph_window_read.cpp).
     add_executable(hgraph_window_read tests/hgraph_window_read.cpp)
     target_link_libraries(hgraph_window_read PRIVATE hgraph::runtime hgraph::wiring)
+    hglrt_check_linked(hgraph_window_read)
     target_compile_features(hgraph_window_read PRIVATE cxx_std_23)
     target_compile_options(hgraph_window_read PRIVATE ${HGLRT_WARNINGS})
     if(HGLRT_SANITIZE)

@@ -52,7 +52,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | `is_active(data)`; `activate(data)`, `passivate(data)` (TIME-9, END-5) | The library's natives given the input's view, `::hglrt::fn_is_active(data)`, `::hglrt::fn_activate(data);`: hgraph's own subscription of that binding, which the input's declared activity starts from, and which the guards read as it is. Source checking rejects activity changes in `stop` as `input.lifecycle`: every input is passive there (TIME-5) |
 | A temporal value of an enum (TYPE-7, TYPE-16) | hgraph's `TS<Side>`, read, published, replayed, recorded and wired as a constant as a scalar is: its delta is itself |
 | `inject clock`, `logger`, `global_state`; a property of one (TIME-8, CAP-1) | The hook's hgraph view, a parameter of each hook that uses it, and the library's `::hglrt::Clock` made from it at the top of the hook; `clock.evaluation_time()` |
-| `get`, `has`, `put` on the store (CAP-6) | The library's natives, `::hglrt::put_GlobalState_str_V<T>(global_state, key, value)`; a bundled struct is held as its own nominal bundle value, and every other ordinary value in `detail::Stored<V>`, a tuple, a set, a dictionary and a delta among them |
+| `get`, `has`, `put` on the store (CAP-6) | The library's natives, `::hglrt::put_GlobalState_str_V<T>(global_state, key, value)`; a bundled struct is held as its own nominal bundle value, a non-empty tuple or fixed list as its native value where every part is a scalar hgraph names (`timezone` among them), an enum, a struct stored as its bundle or such a tuple or fixed list, and every other ordinary value (a tuple or fixed list with an unsized list or nullable part among them) in `detail::Stored<V>`, a set, a dictionary and a delta among them |
 | A store key (TIME-8, CAP-6) | Every store operation hands its key on through `::hglrt::checked_store_key`, which fails with `store.reserved_key` on `"run.output"`; core's recorder alone writes that key. The check is written in the operation's own call, after its arguments: where another argument may fail or act, each is held first in the order written (EXPR-2). Earlier, a graph's call fails as it is built, and a node's static `prepare` checks the keys its configuration fixes, its own and those it hands helpers, as the SDK attaches it; a key a cycle changes is left to the operation |
 | `inject global_state` in a graph; a call on it (FN-9) | `const ::hglrt::GlobalState global_state{wiring_.global_state()};` in `compose`, the store of the wiring the graph is built on, which hgraph carries onto the graph it builds: each call runs once as the graph is built, in the order written, before any node starts (`apps`) |
 | `inject scheduler`, `inject alarm`; `schedule`, `un_schedule`, `reset` (TIME-8, CAP-4, CAP-5) | The hook's `::hgraph::NodeScheduler`, and the library's `::hglrt::Scheduler` or `::hglrt::Alarm` made from it with the hook it is made in, `::hglrt::Hook::evaluation`, in every `eval`; the library's natives (`emit/scheduling.rs`) |
@@ -68,15 +68,16 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | `return low` of a whole `ref` parameter | `out_.set(::hglrt::designation(low));`, what it designates as the `return` runs, which the result keeps |
 | `return price` of an input that is no `ref` parameter, `out =` alike | The input given to the node again as a `REF` input it is active on, `designated_00_`; the node's state keeps which it designates, `designates_`, and where that `REF` ticks the node publishes what it designates now and runs no handler for that wake; `invalidate(out)` follows none |
 | `prices[key]` of a dictionary connection in a graph, the key a connection or a value (EXPR-7) | A node of its own, `selected_00_`, written in the graph's struct as a lifted call's is: the dictionary an input observed for its membership (`InputActivity::Structural`), the key an input, a value one a constant connection, and a `REF` result that designates the entry the key names (`::hglrt::select_entry`), none where the dictionary holds none for it; given as a connection of the entry, `.as<...>()` |
-| `values[i]` of a growing list connection in a graph, the index a constant below zero, or one whose value is no constant the emitter can read, a `const` parameter among them (EXPR-7, GEN-21, TIME-10) | A node of its own, `selected_00_`, written in the graph's struct as a lifted call's is: the list an input it observes, the index an input, a constant one a constant connection, and a `REF` result that designates the child the index names, counted from the list's current end (`::hglrt::select_element`), none where the list does not reach the position; given as a connection of the element, `.as<...>()`. A nonnegative constant is no node: the child selected directly, `::hglrt::element_port(values, 1)` |
+| `values[i]` of a growing list connection in a graph, the index a constant below zero, or one whose value is no constant lowering can read, a `const` parameter among them (EXPR-7, GEN-21, TIME-10) | A node of its own, `selected_00_`, written in the graph's struct as a lifted call's is: the list an input it observes, the index an input, a constant one a constant connection, and a `REF` result that designates the child the index names, counted from the list's current end (`::hglrt::select_element`), none where the list does not reach the position; given as a connection of the element, `.as<...>()`. A nonnegative constant uses `::hglrt::element_port(values, 1)` and hgraph owns the selection |
 | `return items[idx]` of a position of a fixed list that is no `ref` parameter, `out =` alike | Each position given to the node again, `::hglrt::element_port(items, 0)`, as a `REF` input it follows as it follows an input, `designated_01_0_`; the index checked as the `return` runs, `::hglrt::designated_position(idx, 3)` (`value.index_out_of_range` outside the list), and the position it names published, `::hglrt::designation_of(position, ...)`. A designation of another child, of a `ref` parameter's or a field, is reported |
 | `if` and `switch` over a connection in a graph (CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13 to CTRL-15) | A struct `switch_00_` in the graph's struct, a child graph `branch_00_` in it for each branch, and its `wire_`, which wires them with `compiled::switch_` (`switch_sink_` where they give nothing) on the condition or the selector. A branch whose composition accesses the run store or includes an ordinary value that may fail is represented by `boundary_of`, a stable checkpoint signature and a `compose` callback that captures its configuration by value and calls `compile_subgraph` against the live wiring when selected; captured store aliases are rebound to its store; the others are compiled before the run (FN-9, ERR-5). A deferred arm with multiple outputs owns a structural reference terminal. A single deferred return uses `hglrt::selected_child_result`, a forwarding node that gives pass-through, projected and forwarding results a child-owned terminal as hgraph requires. Each branch takes every connection a branch reads that has a value there, whole, and each ordinary value as an `hgraph::Scalar`; `hgl_lower::selection` supplies these captures, the continuations and each branch’s composition timing. A branch gives its consumed value and each outer binding it assigns. Multiple outputs travel as typed fields of one structural bundle (CTRL-4). A returning branch includes the continuation it can reach; the branch of no `else` gives `::hglrt::never`, and a `switch` with no `default` has one that fails with `switch.unmatched` and the selector (`::hglrt::unmatched`) |
 | `var x = c`, `x = d` of connections (CTRL-14) | `::hgraph::Port<S> x = c;`, `x = d;` |
-| Result-bearing keyed `map` over split dictionaries, and positional `map` over one split growing list (MAP-1, MAP-2, MAP-5 to MAP-10, TIME-7) | `hgl_lower::calls::keyed_map_call` binds the checked callback's slots. The positional form has no key set: the child's first slot is its position, and the list result is the `compiled::map_` output as it is, with no `::hglrt::published_map_entries`, and a boundary child result always goes through the forwarding node. The C++ child puts the injected key first for hgraph and calls the callback in its declared order. `compiled::map_` owns child lifetime. For multiple split dictionaries it uses an explicit key set or the key-set intersection, union, or first split input. Intersection and union visit changed memberships, sampling the current sets on validity changes and new bindings. Where a child can outlive a split entry, a boundary result uses a forwarding node to publish its withdrawal. `::hglrt::published_map_entries` reads sparse removal and modification cursors, holds a second copy of each published entry, and supplies the keys seen by SET-1. |
-| `for` over a connection of `dict<K, V>` or `list<T>` (CTRL-7, CTRL-15) | A struct `each_00_` in the graph's struct, its child graph `child_` given the key where the body reads it (only as the whole argument of a temporal parameter, `hgl_lower::graphs::key_read_as_value`: hgraph gives it as a connection), the member, the connections the body takes, whole, and its ordinary values, and its `wire_`, which wires it with `compiled::map_sink_`, one child for each key or position; over `list<T, N>`, the body `N` times, `item` the list's child at each position |
+| Result-bearing keyed `map` over split dictionaries, and positional `map` over one split growing list (MAP-1, MAP-2, MAP-5 to MAP-10, TIME-7) | `hgl_lower::wire::KeyedMap` supplies the parent operands and a child graph whose call takes the key, split members, whole ports, configuration and captures by slot. The positional form has no key set. The list result is the `compiled::map_` output. A positional child returning its input uses `::hglrt::keyed_map_child_result` to publish in-place removals while the position survives (TYPE-16c, hgraph#2194). The C++ child puts the injected key first for hgraph and calls the callback in its declared order. `compiled::map_` composes a `DeferredSubGraph` on the live store at each entry (FN-9, MAP-7). Its callback owns ordinary configurations. For a single split dictionary without explicit keys, `preserve_terminal` allows a nonnullable boundary input or projection as the result. A nullable result may widen a plain input or field. The child publishes it through a terminal of the declared type (TYPE-14). Other maps give boundary inputs, local field projections and structural results a child-owned writer. A whole node output backed by `REF<V>`, such as a growing-list element, also needs a writer when the declared result is `V`. For multiple split dictionaries it uses an explicit key set or the key-set intersection, union, or first split input. Intersection and union visit changed memberships, sampling the current sets on validity changes and new bindings. `::hglrt::published_map_entries` reads sparse removal and modification cursors, holds a second copy of each published entry, and supplies the keys seen by SET-1. |
+| Ordered reduction over a growing list (RED-5, FN-14, TYPE-14) | `hgl_lower::wire::Reduction` supplies the list, the seed with any widening, and a child graph over the accumulator, member and captures. The target passes captures in `hglrt::captures` and gives a nullable accumulator a child-owned terminal. |
+| Legacy `for` over a connection of `dict<K, V>` or `list<T>` pending rejection (#1290, CTRL-7, CTRL-15) | A struct `each_00_` in the graph's struct, its child graph `child_` given the key where the body reads it (only as the whole argument of a temporal parameter, `hgl_lower::graphs::key_read_as_value`: hgraph gives it as a connection), the member, the connections the body takes, whole, and its ordinary values, and its `wire_`, which gives `compiled::map_sink_` a `DeferredSubGraph` that binds store aliases to the live wiring at entry; over `list<T, N>`, the body `N` times, `item` the list's child at each position |
 | An `if` over an ordinary value whose value is a connection (CTRL-1, CTRL-13) | C++'s `if` where the graph is built, in a lambda called where it stands; a branch of no value `::hglrt::never` |
-| A `const` parameter of a node, a source, a lifted call or a branch (FN-1) | Its `hgraph::Scalar` (`emit/configuration.rs`): of the value's own type where hgraph has a scalar or nominal bundle for it, a scalar, `error`, an enum, a struct hgraph holds as a nominal bundle (`structs::bundled`, hgraph#1834), and an unsized list or a nullable of a value the library names (`hglrt::type_name`); and of `::hglrt::configured<T>` for any other value, a tuple, a fixed list, a set, a dictionary, a struct hgraph does not hold as a bundle, a list or a nullable of such a struct, or a nullable of a tuple or of a fixed list, which holds it whole as an atomic of hgraph's with the value's hash and equality, so that hgraph interns two nodes as for any configuration. It is given as `::hglrt::configured<T>{value}` where the node is wired, and read as `name.value().held` in a hook; a nullable one is tested against null, and read narrowed, as the optional the `Scalar` holds (ERR-12) |
-| A node whose opaque configuration can hide an `f64` | Wired with `Wiring::add_unique_node` and not `hgraph::wire` (`nodes::opaque_float_configuration`, NUM-2): hgraph compares native Float zero signs directly and inside nominal bundles ([hgraph 1834](https://github.com/hhenson/hgraph/issues/1834), [hgraph 1866](https://github.com/hhenson/hgraph/issues/1866)), so plain `f64` and bundled structs use ordinary `hgraph::wire`, while opaque atomics that can hold an `f64` (such as tuples, lists, sets, dictionaries, optionals, and non-bundled structs) keep unique wiring |
+| A `const` parameter of a node, a source, a lifted call or a branch (FN-1) | Its `hgraph::Scalar` (`emit/configuration.rs`): of the value's own type where hgraph has a scalar or nominal bundle for it, a scalar, `error`, an enum, a struct hgraph holds as a nominal bundle (`structs::bundled`, hgraph#1834), a non-empty tuple or fixed list whose every part is a supported native part and a nullable of one (`configuration::native`, hgraph#2000), an unsized list of a value the library names (`hglrt::type_name`), and a nullable of a value it names that `std::hash` also hashes (`configuration::hashed`); and of `::hglrt::configured<T>` for any other value, a set or a dictionary on its own, a struct hgraph does not hold as a bundle, an empty tuple or fixed list or one with an unsupported part, or a nullable whose payload is neither native nor both named and hashed (`tuple<set<i64>, i64>?`). A supported native part is a scalar other than `any`, `timezone` and `zoned_time`, `error`, an enum, a bundled struct, such a tuple or fixed list, or an unsized list or a nullable that is of its own type here; so a `timezone` alone is direct, and `tuple<timezone, i64>` and `list<timezone, 2>` are `configured<T>`. A direct unsized list or nullable may hold sets and dictionaries (`list<set<i64>>`, `set<i64>?`): it is an opaque scalar and a supported part (`tuple<set<i64>?, i64>`). The store's boundary is distinct (CAP-6, the `get`, `has`, `put` row): it holds `tuple<timezone, i64>` and `list<timezone, 2>` natively, and a tuple or fixed list with an unsized list or nullable part in `Stored<V>`; an eligible fixed-list part is native, recursively. `configured<T>` holds it whole as an atomic of hgraph's with the value's hash and equality, so that hgraph interns two nodes as for any configuration. It is given as `::hglrt::configured<T>{value}` where the node is wired, and read as `name.value().held` in a hook; a nullable one is tested against null, and read narrowed, as the optional the `Scalar` holds (ERR-12) |
+| A node whose opaque configuration can hide an `f64` | Wired with `Wiring::add_unique_node` and not `hgraph::wire` (`nodes::opaque_float_configuration`, NUM-2): hgraph compares native Float zero signs directly and inside nominal bundles, tuples, fixed lists and their nullables ([hgraph 1834](https://github.com/hhenson/hgraph/issues/1834), [hgraph 1866](https://github.com/hhenson/hgraph/issues/1866), [hgraph 2000](https://github.com/hhenson/hgraph/issues/2000)), so plain `f64`, bundled structs and native tuples and fixed lists use ordinary `hgraph::wire`, while opaque atomics that can hold an `f64` (such as unsized lists, sets, dictionaries, nullable scalars, and non-bundled structs), on their own or as a part, keep unique wiring |
 | `eval target(value: [1, _, 3])` (TST-5 to TST-8, CEVAL-1) | `::hglrt::testing::evaluate<T>` of an entry that wires core's `replay` instance of each trace written to its input, the target's wiring function, and core's `record` of the result under `"run.output"`; `run target(...)` in real time; for a result whose delta is no T, a node of the entry's own, `held_00_`, which keeps the result read whole at each publication (`::hglrt::testing::hold`, none where the read fails), so that a cell written whole is compared with it (TST-5); a target with no result `::hglrt::testing::run`. A value function's is its lifted node, given the replays as its inputs and each default the call leaves out as configuration: a struct `lifted_0F_O_` (the file and the offset of the call) of the test's namespace, ahead of the test |
 | `eval{start: s, length: l} call` (RUN-6, CRUN-2) | The run given `::hglrt::testing::Bounds{.start = s, .length = l}`, each field the configuration names (`lifecycle`); the configuration and then the call's arguments held first, in the order written, where more than one may fail (EXPR-2, EXPR-13). In an integration test that injects `run_config`, a field the eval does not name is the injected one's, `.end = run_config.end()` |
 | `inject run_config{length: 3s}` in an integration test (TST-17, RUN-6) | `const ::hglrt::RunConfig run_config = ::hglrt::RunConfig{::hglrt::RunConfig::Fields{.length = ...}};`: `hgl test` supplies nothing, and the defaults stand. `run_config.start` is `(run_config).start()`, a `std::optional` |
@@ -102,9 +103,9 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | `return value`, `out = value`, a `yield` of one (TIME-7, TYPE-16) | `::hglrt::publish(out_, value)`: a whole value published as its change, each position given published, a growing list given its size; a delta as that change, a negative size counted from the size held, a fixed list's bounds kept; a delta the list cannot take fails |
 | `delta_value`, `all_valid` of one (END-3, END-7) | `::hglrt::fn_delta_value(view)`, `fn_all_valid(view)`: hgraph's own delta of the `TSL`, read as `hglrt::list_delta` |
 | `values[i]`, a child named in a hook (TIME-1, TIME-9, END-8, ERR-14) | `::hglrt::child(view, i)`: an endpoint whether or not it is valid, past a growing list's end one that is not, and outside a fixed list `value.index_out_of_range`; given to the operations on an endpoint, and read with `checked_whole` or `checked_whole_result` |
-| `pair[0]`, a child of a connection in a graph (TIME-9) | `::hglrt::element_port(pair, 0)`: of a fixed list, the port of the element; of a growing list a node publishes, which has no position when the graph is wired, a node's `REF` designating the position where the list holds it (`GrowingElement`, hgraph's own `getitem_tsl_by_index`), to which a reader is bound |
+| `pair[0]`, a child of a connection in a graph (TIME-9) | `::hglrt::element_port(pair, 0)` checks the position and calls `hgraph::tsl_element`. A growing list's reader follows the position as the list grows, shrinks or rebinds (TIME-1, TIME-10) |
 | A cell of a trace of one (TST-5, TST-9) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of the delta |
-| Everything else | Reported: `the hgraph target does not write ... yet`: a window of any but a scalar; a generic or an abstract struct as one, a list with a part that is no scalar, enum, nullable, list, struct or tuple, a child of a list of structs or tuples named in a hook, a struct or a tuple with a part that is no scalar, enum, nullable, list, struct or tuple, a dictionary whose value is no scalar, set, dictionary or tuple of such; a set's element or a dictionary's key of any but a scalar; a nullable put in the run's store (hgl_spec issue 165); `all_valid` of a set, a change of an input's activity in `stop`; a `for` over a connection of a set, a store read or an ordinary value that may fail in a mapping loop's child (hgraph builds every mapping child as the graph around it is built, FN-9), a `return` under a branch selected at runtime in a loop over ordinary values or a range with unresolved bounds |
+| Everything else | Reported: `the hgraph target does not write ... yet`: a window of any but a scalar; a generic or an abstract struct as one, a list with a part that is no scalar, enum, nullable, list, struct or tuple, a child of a list of structs or tuples named in a hook, a struct or a tuple with a part that is no scalar, enum, nullable, list, struct or tuple, a dictionary whose value is no scalar, set, dictionary or tuple of such; a set's element or a dictionary's key of any but a scalar; a nullable put in the run's store (hgl_spec issue 165); `all_valid` of a set, a change of an input's activity in `stop`; a `for` over a connection of a set, a `return` under a branch selected at runtime in a loop over ordinary values or a range with unresolved bounds |
 
 Where the driver gives the program's files' names (`hgl_hgraph::transpile`,
 its `file_name`), each statement written outside a test, a constant's
@@ -159,8 +160,8 @@ call of its wiring function (`graphs::temporal_call`), so no other
 unit instantiates hgraph's templates of a node, and a node's struct and
 state never leave its unit. A generic one is written for each instance
 `hgl_lower::instances` collects, `n_::i_::f::of_i64::impl_` and
-`w_::i_::f::of_i64`. hgraph 0.9.35 compares native Float zero signs directly
-and inside nominal bundles when it interns nodes. When an opaque HGL
+`w_::i_::f::of_i64`. hgraph 0.9.36 compares native Float zero signs directly
+and inside nominal bundles, tuples and fixed lists when it interns nodes. When an opaque HGL
 configuration can hide an `f64`, `nodes::opaque_float_configuration` selects
 `Wiring::add_unique_node` to preserve the zero signs (NUM-2).
 The target's own names in this code all end with `_` (`wiring_`,
@@ -172,6 +173,23 @@ standard library is named from the global namespace, `::std::optional`,
 so that a module, a type or a parameter named `std` hides none of it;
 a specialization of `std::hash`, written in the global namespace, names
 it as it is.
+
+**Child connections** (EXPR-7, TIME-9) arrive as `Wired::Child`.
+Lowering selects a member, an ordinary list position or a followed
+child. For `Selector::Followed` the printer uses a live index port or
+writes a node that tracks a dictionary entry or a growing list's end.
+A reader takes the resulting connection of T (FN-16, TIME-10). The
+node's own designation code stays in `references`.
+`Wired::Made` supplies the entries of a fixed list in order (EXPR-9)
+or rebuilds a field or tuple position (EXPR-15). For plain assignment,
+`Replacement::rebuild` visits each parent after the right-hand side
+(GEN-21e.2). For compound assignment, each `Child` on the left saves
+its parent and index as it reads the member. The binary operation takes
+the leaf. Even if the right operand rebinds the root, `Parts::Compound`
+uses the original parents (GEN-21e.3, EXPR-18). Both forms consume
+`SavedParents` innermost first (Core IDX-7). The printer still inlines
+the parent expressions. Ordering
+their C++ evaluation against the right-hand side remains part of #1656.
 
 **A lifted call** (FN-6) is a node of its own, a struct `lifted_00_` in
 the graph's struct. Lowering supplies the ordinary body, the input
@@ -219,7 +237,7 @@ nothing, so a family implements only its own:
 | `statements(emitter, scope, statements, depth, text)` | For every run of statements written, a body's, a branch's, a loop's, from the top of `statements::statements` | `true` once it has written the run whole, each statement with what follows it, the statements not its own through `Emitter::statement`; `false` for a run not its own |
 | `statement(emitter, scope, statement, depth, text)` | For every statement written, of value code too, from the top of `statements::statement_text` | `true` once it has written the statement into `text`, `depth` levels in; `false` for one not its own |
 | `expression(emitter, scope, value)` | For every expression written, of value code too, from the top of `expressions::expression` | The C++ of `value`, or `None` for one not its own |
-| `wiring(emitter, scope, value)` | For an expression of a graph that is a connection, through `Emitter::wiring_form` | The C++ of the `Port` it gives |
+| `wiring(emitter, scope, value)` | For a connection still held by `Operand::Hir`, through `Emitter::remaining_wiring` | The C++ of the `Port` it gives |
 
 *Not mine* is `None` (or `false`): the next family is asked. A form that
 is the family's and that it cannot write yet is reported by the family,
@@ -331,7 +349,7 @@ toolchain, workspace, and processes for native builds and runs.
 | `HGL_HGRAPH_SDK` | hgraph's C++ SDK prefix. Defaults to `../libexec/hgraph-sdk` beside the resolved executable |
 | `HGL_HGRAPH_DEPS` | The SDK's dependency prefix. Defaults to `../libexec/hgraph-deps` beside the resolved executable |
 | `HGL_HGRAPH_DEBUG` | hgraph's libraries built for debugging, which a debug build links: a directory laid out as a release's `libexec`, with the SDK in `hgraph-sdk` and its dependency prefix in `hgraph-deps`. Defaults to `../libexec/hgraph-debug` beside the resolved executable, where the `hgl-debug` package installs them |
-| `HGL_HGRAPH_ALLOW_TAG_MISMATCH` | Allows `build`, `test` and `run` to continue with a warning when set (to a value other than `0`) and the resolved SDK's `hgl-sdk.txt` `tag` is missing or differs from `HGRAPH_TAG` |
+| `HGL_HGRAPH_ALLOW_TAG_MISMATCH` | Allows `build`, `test` and `run` to continue with a warning when set (to a value other than `0`) and the resolved SDK's `hgl-sdk.txt` `tag` or `commit` is missing or differs from `HGRAPH_TAG` or `HGRAPH_COMMIT` |
 | `CXX` | The compiler, of the platform's family: GCC 15 or later on Linux, Apple clang 21 or later on macOS. Otherwise, on Linux, the first of `g++-17`, `g++-16`, `g++-15`, `g++` on the `PATH` that is GCC 15 or later, and on macOS `clang++`. A compiler is known by the macros it defines (`-dM -E`), not by its name |
 | `HGL_CPP_FLAGS` | Flags added to every compile and link, the runtime library's too: `-O2`, `-g`, the sanitizers |
 | `HGL_NATIVE_CACHE` | Where builds are kept; otherwise `hgl/native` in the user's cache directory |
@@ -339,10 +357,12 @@ toolchain, workspace, and processes for native builds and runs.
 
 Every SDK resolved for `build`, `test` or `run` (named by
 `HGL_HGRAPH_SDK`, `HGL_HGRAPH_DEBUG`, or `../libexec/hgraph-sdk` beside
-the resolved executable) is checked before anything is built: `tag=` in
-its `hgl-sdk.txt` must match the compiler's `HGRAPH_TAG`. A missing
-`hgl-sdk.txt`, missing `tag`, or different tag stops the command, naming
-the SDK path, both tags where present, and
+the resolved executable) is checked before anything is built: `tag=` and
+`commit=` in its `hgl-sdk.txt` must match the compiler's `HGRAPH_TAG` and
+`HGRAPH_COMMIT`, each the one line of its field, compared untrimmed. A
+missing `hgl-sdk.txt`, one holding a NUL or CR byte, no one `tag` or
+`commit` line, or a different value stops the command, naming the SDK path,
+both identities where present, and
 `HGL_HGRAPH_ALLOW_TAG_MISMATCH`. Setting `HGL_HGRAPH_ALLOW_TAG_MISMATCH`
 to a non-empty value other than `0` lets the command run and prints a
 single warning line to standard error.
@@ -662,7 +682,7 @@ fails where a public header brings it in.
 | `hglrt.h` | The common header generated code includes | |
 | `values.h` | HGL's scalars as hgraph's types (`i64`, `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, `civil_datetime`, `zoned_datetime`, `tenor`); `list<T>`, a `std::vector<T>` with a hash, registered with hgraph as an atomic; `delta_t<T>`, a scalar's, a nullable's (`nullable_delta`), a tuple's and a list's delta (`list_delta`, of the list and a position's delta); an enum's names, `EnumNames`, which the enum gives through `hgl_enum` (found by argument-dependent lookup) and by which the library names it, prints its members (`Side.buy`) and registers it with hgraph as an atomic; `hash_of`, the single hash chain over every value and key form; `value_form<T>`, the name, text and hash of a type another header declares (collections.h's sets, dictionaries and structs, failure.h's errors and results) | TYPE-1, TYPE-2, TYPE-4, TYPE-7, TYPE-8, TYPE-16 |
 | `failure.h` | `error` (hgraph's `CanonicalError`), `result<T>` (`std::expected`); `Failure`, hgraph's `ExecutionFailure` with the place it was raised at; `fail`, `fail_uncoded`, `raise`; the catalogued codes it raises; the name, hash and text of an `error` and of a `result` (`value_form`) | ERR-1, ERR-2, ERR-4, ERR-5, ERR-8 |
-| `capture.h` | `capture<G>`, hgraph's `compiled::try_except_` of the graph the compiler writes for a captured call, compiled with `compile_subgraph` given the call's other arguments, with canonical errors, and a key-set output owned by a node of the child (`owned_output`); `captured_value`, `captured_error`; a `result` registered with hgraph as an atomic | ERR-2, ERR-4, ERR-7, ERR-8 |
+| `capture.h` | `capture<G>`, hgraph's `compiled::try_except_` of the graph the compiler writes for a captured call, compiled with `compile_subgraph<G>` and canonical errors, including when the child returns a dictionary key set; `captured_value`, `captured_error`; a `result` registered with hgraph as an atomic | ERR-2, ERR-4, ERR-7, ERR-8 |
 | `checked.h` | Reads checked when they run: `unset_read`, `checked_value`, `checked_result`, `item` (a reference into a list that outlives the read, the element itself of one that ends with its statement) | TIME-1, ERR-14, EXPR-3 |
 | `scalar.h` | Core's natives of numbers and the ordered types: checked `i64` arithmetic, `f64` and mixed arithmetic, every division of numbers under each zero policy, exact numeric equality with tolerances, order and `compare_`, the Boolean forms; core's `ZeroPolicy` and `CmpResult` | NUM-1 to NUM-12, OPS-2, OPS-3, OPS-5 |
 | `temporal.h` | Core's natives of durations and instants: a duration's arithmetic, rounded and checked; a `datetime`, `civil_datetime`, `date` or `zoned_datetime` moved by a duration, and the duration between two; `date + time`; zoned equality; a zone's literals, checked against the provider's catalogue and a `zoned_datetime`'s offset against its zone | OPS-1, OPS-2, OPS-10, NUM-12, LEX-12 |
@@ -673,7 +693,7 @@ fails where a public header brings it in.
 | `conversions.h` | Every `convert` of core's: those that cannot fail, and those that can under `invalid`; core's `Rounding` and `InvalidPolicy` | OPS-4, OPS-6 to OPS-8 |
 | `tenors.h` | Core's natives of `tenor`, which is hgraph's `Tenor` (counts and form alone): its arithmetic, order and text, and the parts core's calendar candidates use, `business_days`, `moved`, `weekend`, `same_month` | TYPE-17, TEN-1 to TEN-9 |
 | `lists.h` | `append`, `extend` | LIST-1 to LIST-3 |
-| `key_sets.h` | Keys of a dictionary value, hgraph's temporal dictionary-membership projection, that projection published by a node of its own where a nested graph's output is one (`owned_key_set`), and lifecycle key joins for split dictionaries | SET-1, MAP-5, ERR-7 |
+| `key_sets.h` | Keys of a dictionary value, hgraph's temporal dictionary-membership projection, and lifecycle key joins for split dictionaries | SET-1, MAP-5, ERR-7 |
 | `ordered_reduce.h` | An ordered growing-list fold built from a required seed, a compiled combiner and a member-validity guard | RED-2, RED-5 |
 | `collections.h` | `set<K>`, `dict<K, V>`; `key_hash`, alike for keys that are `==` through `hash_of`; `entry_at`, `entry`, core's `get`; `set_delta`, `dict_delta`, a list's delta's properties as HGL's; `fields<S>`, `held_value`, `held_as`, `parents<S>`, `inherits`; `enum_member`; the name, hash and text of sets, dictionaries, their deltas and structs (`value_form`) | TYPE-3, TYPE-5, TYPE-7, TYPE-8, TYPE-14, TYPE-16, EXPR-3, ERR-6, OPS-2 |
 | `nullables.h` | A nullable scalar's temporal form, `TS<Optional<T>>`: its payload read checked, `nullable_value`, `nullable_payload`; `publish_nullable`; a `std::optional<T>` registered with hgraph as an atomic | TYPE-14, TYPE-15, TIME-1, TIME-7 |
@@ -683,7 +703,7 @@ fails where a public header brings it in.
 | `capabilities.h` | `Logger`, `Clock`, `Scheduler`, `Alarm`, `GlobalState`, each made from its hook's hgraph view, a member function for each property; `log`, `schedule` four ways, `un_schedule`, `reset`, the store's `get`, `has`, `put` of every ordinary value; core's `LogLevel` | CAP-1 to CAP-6, TIME-8 |
 | `windows.h` | A window, hgraph's `TSW` and `TSWDuration`: `endpoint_read` of one (its delta the value that arrived, none at an exit alone; `all_valid` at its minimum); `WindowArrival`, what an evaluation writes of its window result, held and pushed once (END-5, TYPE-11), or discarded with the samples and their times on `invalidate(out)` (END-4); `window_push`; its value read checked, `window_value` and `window_value_checked`, which stand for the one read in which hgraph differs, reading the values held below the minimum (`tests/hgraph_window_read.cpp` shows it on hgraph alone); `fn_removed_value_checked` | TYPE-11, END-3, END-9, ERR-14 |
 | `control.h` | What a branch of an `if` or a `switch` over a connection wires where the language gives it nothing: `never`, a connection that never ticks, the branch of no `else`; `unmatched`, the branch of no `default`, which fails with `switch.unmatched` and the selector's value as it is selected; `selected_child_result`, a forwarding node that gives a deferred child's pass-through or forwarding result a child-owned terminal | CTRL-3, CTRL-6, CTRL-13, FN-9 |
-| `list_endpoints.h` | The temporal form of a list: what it holds whole (`schema_value`), how it is read whole (`whole`), published (`publisher`, `publish`), and read as its delta and its `all_valid` (`endpoint_read`), each element through its own form's; a child of one (`Child`, `child`) and the port of an element (`element_port`, through `GrowingElement` for a growing list's). A tuple's form is `structs.h`'s. hgraph's `TSL` is built on as it is: none of TIME-7's ticks, TIME-9's validity or TYPE-16's deltas needs an adaptation (hgraph issues 1822, 1827). A fixed `TSL` of size zero, which hgraph refuses, is the growing `TSL` that holds no position, with the fixed list's empty value and delta (`schema_descriptor`, `publisher` of `TSL<C, 0>`; hgl-compiler#829) | TYPE-9, TYPE-10, TYPE-16, TIME-1, TIME-7, TIME-9, END-3, END-7, END-8, ERR-14, TST-5 |
+| `list_endpoints.h` | The temporal form of a list: what it holds whole (`schema_value`), how it is read whole (`whole`), published (`publisher`, `publish`), and read as its delta and its `all_valid` (`endpoint_read`), each element through its own form's; a child of one (`Child`, `child`) and the port of an element (`element_port` through `hgraph::tsl_element`). A tuple's form is `structs.h`'s. A native fixed `TSL` of size zero has no child to tick it. Its publisher marks an empty delta when the list is invalid. Bundle fields keep the same extent in `list_value<E, N>`. Growing lists and duration windows use `list_value<E>` | TYPE-9, TYPE-10, TYPE-16, TIME-1, TIME-7, TIME-9, END-3, END-7, END-8, ERR-14, TST-5 |
 | `sources.h` | `constant`, a node that publishes a value once at the start, each a node of its own (hgraph would intern two whose values are equal under `==`, `0.0` and `-0.0` among them); `resume`, which drives a source's body under the timing of `yield` | FN-3, SOURCE-1 to SOURCE-4 |
 | `references.h` | `designation`, what a `REF` input designates now, or the empty reference: what a `ref` result is given; `designated_position`, an index of a fixed list a `ref` result designates, checked, and `designation_of`, the position it names; `select_entry`, a dictionary's entry a key selects in a graph, designated; `publish_element`, the position of a growing list a `ref` result designates, and `select_element`, the child of a growing list an index names, counted from the current end where it is below zero, designated | FN-16, TIME-10, END-10, EXPR-3, EXPR-7 |
 | `timing.h` | `ticked`, whether an input published or lost its value in the evaluation, by which a node with a timer tells its wakes apart; `Lent` and `Lending`, a capability lent to a source's body for one resumption | TIME-3, TIME-9, SOURCE-1, TIME-8 |
@@ -715,11 +735,13 @@ where the generated code sets them with `#line`, which `describe` says;
 a place in the library itself or in a test's body, which the test host
 names by its statement, is no place of the program's and is not said.
 The run's store holds a bundled struct whose schema and fields hgraph
-packs whole as its own nominal bundle `hgraph::Value` (hgraph#1834),
-and every other ordinary value in the library's own `detail::Stored<V>`,
-which hgraph keeps whole as an atomic, one for each type: a tuple, a
-set, a dictionary and a delta still have no native C++ scalar schema in
-hgraph (hgraph#2000). hgraph keeps that place
+packs whole as its own nominal bundle `hgraph::Value` (hgraph#1834), a
+non-empty tuple or fixed list of such structs, scalars hgraph names, enums
+and such tuples and fixed lists as hgraph's native value (hgraph#2000; an
+unsized list or nullable part excludes it), and every other ordinary value in the library's own
+`detail::Stored<V>`, which hgraph keeps whole as an atomic, one for each
+type. hgraph maps only standard C++ containers to its native kinds; the
+library's sets, dictionaries and lists are its own. hgraph keeps that place
 for a failure of `start` or `stop`, which it nests; one of an evaluation
 it throws again as a new `ExecutionFailure`, which has none. A zoned
 datetime moved by a duration takes its zone's offset from hgraph's
@@ -735,10 +757,10 @@ injects it, once, from the view hgraph gives that hook:
 `NodeScheduler` has a wake it delivers due and no longer pending in the
 evaluation it brings about, so that what is pending is what is still to
 come and `is_scheduled_now` stays true after `un_schedule` or `reset`
-(CAP-4); a tag goes to hgraph after a mark,
-since hgraph keeps no wake under the empty tag. An evaluation with no wake
-due and no input modified is no wake: hgraph evaluates the node at a
-wake that was cancelled. The alarm keeps its one wake, the earliest asked
+(CAP-4); a tag goes to hgraph as it is, the empty one included
+(hgraph#2001). hgraph withdraws a
+cancelled wake from the node's schedule (hgraph#2083), and an evaluation
+with no wake due and no input modified runs no handler. The alarm keeps its one wake, the earliest asked
 for (CAP-5), under a tag of its own in the same `NodeScheduler`, which
 arms the node for it again after an evaluation at an input's tick before
 it is due; the alarm made in an evaluation takes the wake due then.
@@ -809,13 +831,41 @@ under macOS's own bash 3.2. A build without network takes the source from
 names (an archive of a tag carries its commit ID), and the date/tz tree from
 `HGL_HGRAPH_DATE_SOURCE`, checked against the pinned `DATE_VERSION` and copied
 into the build's fetch area, so the SDK's debug paths stay the fetch's.
+The staged copy is made writable by `copy_staged_tree` (`scripts/hgraph-dependencies.sh`),
+which ends `chmod`'s options before the mode, as macOS's BSD `chmod` reads them;
+`scripts/check-staged-copy.sh` checks it against a stand-in for that `chmod`, in CI on Linux and macOS.
 `HGL_HGRAPH_BUILD_TYPE=Debug` builds it with
 no optimisation and with debug information, as CMake's `Debug` does
 (169 MB on Linux with GCC 15.2, built in 26 s with 16 jobs).
+For this checkout's own tag (`HGRAPH_TAG`), the script takes only the
+locked commit (`HGRAPH_COMMIT`) and its files: an SDK already in `DIR`, a
+checkout and a staged commit of the tag at another commit are refused, and
+the files it builds, checked out or staged, must give `HGRAPH_SOURCE_TREE`,
+so a changed, added or removed file is refused before CMake runs. `hgl` refuses an SDK, Release or Debug, whose stamp
+names another tag or commit unless `HGL_HGRAPH_ALLOW_TAG_MISMATCH` is set,
+and gives `runtime/hgraph` the tag and commit, whose CMake refuses an SDK
+not stamped with them and `arrow=off`, each on one line, and finds hgraph's
+package, fmt, spdlog and simdjson only in each checked prefix's own
+`lib/cmake/NAME`: a package directory cached for another SDK, given, or of
+another SDK below the checked one is replaced by it. What is found is
+compared, resolved, with those exact directories under the canonical
+prefix, so a `lib` that is a symlink to another SDK's refuses. Every
+library the runtime's imported targets name, for any build configuration
+CMake could take or map one to, whatever its name (NOCONFIG where no
+build type is given),
+must be a file in the prefix's own `lib`, where a versioned library's link
+may lead; and each one the configuration being built resolves to is
+checked again as part of every link of the runtime, so a library linked
+since to another, even an older one, is refused.
 `DIR/hgl-sdk.txt` says the tag, its commit,
 `arrow=off`, the compiler and the prefix, and `build-type=Debug` for a
 debug build; an SDK of the tag built
-otherwise is not taken for one. The SDK is 14 MB (54 MB with Arrow), and
+otherwise is not taken for one. Every reader of the stamp (`hgl`, the
+runtime CMake, the provisioner's reuse, packaging and the release audit)
+keeps one rule: the stamp is lines ended by LF, with no NUL or CR byte
+anywhere, so a CRLF stamp is refused whole; each field it reads is exactly
+one line, a blank one counted, whose value is compared as it is. They are
+all tested against the cases of `scripts/tests/sdk-stamps.txt`. The SDK is 14 MB (54 MB with Arrow), and
 its runtime and wiring libraries need fmt and spdlog alone; it builds in
 28 to 33 s with 12 jobs here (77 s with Arrow). On a macOS machine (Apple
 Silicon, Apple clang 21) it is 12 MB and builds in 34 s with 12 jobs, 56 s

@@ -2,6 +2,20 @@
 
 use super::{hgl_in, scratch, sdk_named, text, write};
 
+/// The SDK list cases include a checked failure during graph composition.
+pub(super) const LIST_CASES: &str = concat!(
+    include_str!("../../../hgl_hgraph/tests/fixtures/demo.lists.hgl"),
+    // NUM-1, NUM-2, GEN-21: lowering leaves overflowing negation
+    // for the checked index expression in the composition function.
+    r#"
+const minimum: i64 = -9223372036854775808
+fn select(xs: list<i64>) -> i64 => xs[-minimum]
+test index_overflow {
+    assert raises("numeric.out_of_range") { eval select(xs: [[3]]) }
+}
+"#,
+);
+
 /// EXPR-3: "An index outside a list fails where it is evaluated". The
 /// test is reported at the statement of it that was running, inside a
 /// function it called, with the runtime library's text of the failure.
@@ -64,7 +78,7 @@ fn negative_list_indices_run_on_the_sdk() {
     );
 }
 
-/// EXPR-7, GEN-21, TIME-10: a constant index below zero on a growing
+/// EXPR-7, GEN-21, TIME-1, TIME-10: a constant index below zero on a growing
 /// list connection follows the child counted from the list's current
 /// end: not valid while the list is empty, the last child as it grows
 /// and shrinks, silent while the list does not change, and a nonnegative
@@ -102,8 +116,33 @@ fn a_negative_constant_index_follows_a_growing_lists_end() {
             "    assert eval last(values: [[3, 8], [3], [3, 8, 21], _]) == [8, 3, 21, _]\n",
             "}\n",
             "\n",
+            "fn present(step: i64, item: i64) -> bool {\n",
+            "    when valid([]) { return valid(item) }\n",
+            "}\n",
+            "fn has_second(step: i64, values: list<i64>) -> bool => present(step, second(values))\n",
+            "\n",
             "test second_is_a_direct_child {\n",
-            "    assert eval second(values: [[3], [3, 8], _]) == [_, 8, _]\n",
+            "    assert eval second(values: [[3], [3, 8], [3], [3, 9], _]) == [_, 8, _, 9, _]\n",
+            "    assert eval has_second(step: [0, 1, 2, 3], values: [[3], [3, 8], [3], [3, 9]]) ==\n",
+            "        [false, true, false, true]\n",
+            "}\n",
+            "\n",
+            "fn pick(flag: bool, ref a: list<i64>, ref b: list<i64>) -> ref list<i64> {\n",
+            "    when modified(flag) {\n",
+            "        if flag { return b }\n",
+            "        return a\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "fn selected(flag: bool, a: list<i64>, b: list<i64>) -> i64 => pick(flag, a, b)[1]\n",
+            "\n",
+            "# FN-16, TIME-10: switching to a held list samples its position.\n",
+            "test projection_follows_retargeting {\n",
+            "    assert eval selected(\n",
+            "        flag: [false, true, _, false],\n",
+            "        a: [[1, 2], _, [1, 3], _],\n",
+            "        b: [[4, 5], _, _, _],\n",
+            "    ) == [2, 5, _, 3]\n",
             "}\n",
             "\n",
             "test parameter_negative {\n",
@@ -125,10 +164,11 @@ fn a_negative_constant_index_follows_a_growing_lists_end() {
             "passed   executable  demo.growing_index::last_silent_hold",
             "passed   executable  demo.growing_index::last_shrinks",
             "passed   executable  demo.growing_index::second_is_a_direct_child",
+            "passed   executable  demo.growing_index::projection_follows_retargeting",
             "passed   executable  demo.growing_index::parameter_negative",
             "passed   executable  demo.growing_index::parameter_nonnegative",
             "rejection cases: 0 passed, 0 failed",
-            "executable cases: 7 passed, 0 failed, 0 not run",
+            "executable cases: 8 passed, 0 failed, 0 not run",
         ],
         "{stdout}{}",
         text(&output.stderr)

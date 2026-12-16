@@ -237,7 +237,7 @@ directory named in the environment instead of cloning it:
 | `HGL_RELEASE_SOURCE_SPDLOG` | spdlog's tree | `scripts/hgraph-dependencies.sh` |
 | `HGL_RELEASE_SOURCE_SIMDJSON` | simdjson's tree | `scripts/hgraph-dependencies.sh` |
 | `HGL_RELEASE_SOURCE_DATE` | date/tz's tree, which hgraph's own build fetches | `scripts/hgraph-dependencies.sh` |
-| `HGL_RELEASE_SOURCE_HGRAPH` | hgraph's tree | `HGRAPH_TAG` |
+| `HGL_RELEASE_SOURCE_HGRAPH` | hgraph's tree | `HGRAPH_TAG`, locked to `HGRAPH_COMMIT` and `HGRAPH_SOURCE_TREE` |
 
 Each staged tree is checked against the pinned version, read from the
 tree's own version files, and a wrong one fails, naming both versions.
@@ -245,9 +245,18 @@ The trees are read-only where they are staged: the script copies each into
 its work directory and builds the copy, never in place. hgraph's tree
 carries no version of its own; its commit is carried in the staged
 directory's name, `hgraph-COMMIT`, as an archive of a tag carries its
-commit ID (GitHub names an archive of a commit so). The script checks the
-SDK stamps against that commit, as it does a clone's, and names it in the
-same check. The hgl-ai recipe stages the five sources with `[[source]]`
+commit ID (GitHub names an archive of a commit so). `HGRAPH_COMMIT` locks
+the tag to one commit: the staged directory's commit, a clone's `HEAD` and
+the `commit=` of both SDK stamps, fresh or from the native cache, must each be
+it, so a source and stamps that agree on another commit of the tag are
+refused (`require_hgraph_commit`, `scripts/hgraph-dependencies.sh`). A name
+is only a claim: `HGRAPH_SOURCE_TREE` is the git tree of that commit's files,
+its submodules left out, as an archive of the tag holds them, and the staged
+tree's files must give it (`hgraph_source_tree`), so other contents under the
+right name are refused, on a cache hit too. Each stamp must also name the tag
+and `arrow=off`, the release's as a Release build and hgl-debug's as a Debug
+one (`require_hgraph_stamp`); `hgl_build_tool verify` and `verify-debug`
+check the same of the finished trees. The hgl-ai recipe stages the five sources with `[[source]]`
 and sets the variables; unset, the script clones the pinned tags as
 before, and hgraph's build fetches its date/tz.
 
