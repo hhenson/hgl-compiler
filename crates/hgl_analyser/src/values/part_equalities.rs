@@ -22,14 +22,30 @@
 
 use hgl_diagnostics::{Category, Location};
 
-use crate::declared::names_parameter;
 use crate::hir::{self, Answer, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::Equality;
 use crate::types::{Argument, Detail, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
-use super::Typer;
 use super::fit::whole;
+use super::{Env, Typer};
+
+impl Env<'_> {
+    /// OPS-2, GEN-7 (I1), GEN-13: the instance decides a part's equality
+    /// for a value argument such as `Tag<N>` or `Tag<N + 1>` just as for
+    /// a type parameter or a pack member.
+    pub(super) fn dependent_part(&self, ty: &Type) -> bool {
+        ty.any_part(
+            &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
+            &|constant| {
+                self.signature
+                    .generics
+                    .iter()
+                    .any(|generic| constant.value.names_one_of(&[generic.at]))
+            },
+        )
+    }
+}
 
 impl Typer<'_> {
     /// Where `(module, declaration)` is core's structural `eq_<T>` and
@@ -51,9 +67,9 @@ impl Typer<'_> {
             return;
         }
         let parts = parts(program, ty);
-        if parts.iter().any(names_parameter) {
+        if parts.iter().any(|part| self.env.dependent_part(part)) {
             // GEN-7 (I1), GEN-16: the equality of a part that names a
-            // generic parameter is selected with the instance's types,
+            // generic parameter is selected with the instance's arguments,
             // so each instance reads this answer again, to record and
             // check the parts it then has.
             program.defer_body_to_instances(
@@ -74,7 +90,7 @@ impl Typer<'_> {
         // GEN-7, GEN-16: a type that names a generic parameter has the
         // equality its declaration's requirements state; what answers
         // it is known, and recorded, where its instance is read.
-        if !whole(&ty) || names_parameter(&ty) {
+        if !whole(&ty) || self.env.dependent_part(&ty) {
             return;
         }
         let Some(complement) = complement(program) else {
@@ -140,14 +156,13 @@ impl Typer<'_> {
     /// is reported once, naming the first that holds it.
     fn check_roots(&mut self, roots: &[Type], at: Location) {
         let program = self.env.program;
-        let scope = self.env.test_candidates;
         // Shared across the roots: each type is walked once, and each
         // unselected part is found once.
         let mut seen = Vec::new();
         let mut unselected = Vec::new();
         for compared in roots {
             let before = unselected.len();
-            unselected_parts(program, compared, scope, &mut seen, &mut unselected);
+            unselected_parts(&self.env, compared, &mut seen, &mut unselected);
             for part in &unselected[before..] {
                 // GEN-7: a part the declaration reported at this site where
                 // it was read is not reported again by each instance.
@@ -222,31 +237,26 @@ impl Typer<'_> {
 /// candidate, each once. `seen` holds the types already looked at: each
 /// is looked at once, however many places hold it, and a type that holds
 /// itself ends the walk.
-fn unselected_parts(
-    program: &Program,
-    compared: &Type,
-    scope: Option<TestCandidateScope>,
-    seen: &mut Vec<Type>,
-    found: &mut Vec<Type>,
-) {
+fn unselected_parts(env: &Env<'_>, compared: &Type, seen: &mut Vec<Type>, found: &mut Vec<Type>) {
     if seen.contains(compared) {
         return;
     }
     seen.push(compared.clone());
+    let program = env.program;
     for part in parts(program, compared) {
-        if names_parameter(&part) {
+        if env.dependent_part(&part) {
             // Judged where the instance is read (GEN-7, GEN-16).
             continue;
         }
-        match part_equality(program, &part, scope) {
+        match part_equality(program, &part, env.test_candidates) {
             PartEquality::Unselected if whole(&part) && !found.contains(&part) => found.push(part),
-            PartEquality::Structural => unselected_parts(program, &part, scope, seen, found),
+            PartEquality::Structural => unselected_parts(env, &part, seen, found),
             // GEN-16: a declared equality's requirements may be answered
             // by the structural `==` of another type, whose parts this
             // comparison compares as well.
             PartEquality::Declared(Answer::Candidate { requirements, .. }) => {
                 for compared in structural_answers(program, &requirements) {
-                    unselected_parts(program, &compared, scope, seen, found);
+                    unselected_parts(env, &compared, seen, found);
                 }
             }
             _ => {}

@@ -1144,9 +1144,9 @@ impl<'a> Typer<'a> {
         // `==` selects for their type.
         for ty in [left, right] {
             if let Type::Nullable(payload) = ty {
-                if crate::declared::names_parameter(payload) {
-                    // GEN-7 (I1): the payload's `==` is selected with
-                    // the instance's types, and each instance reads this
+                if self.env.dependent_part(payload) {
+                    // GEN-7 (I1), GEN-13: the payload's `==` is selected
+                    // with the instance's arguments. Each instance reads this
                     // comparison again to record it.
                     self.env.program.defer_to_instances(
                         self.env.declaration.typing_owner(),
