@@ -339,3 +339,40 @@ fn refused_callbacks_keep_parent_diagnostics() {
         assert!(messages.next().is_none(), "{errors}");
     }
 }
+
+/// MAP-1, MAP-5, EXPR-15: a refused initializer still leaves the
+/// declaration's temporal type to check. Diagnostics follow source order.
+#[test]
+fn refused_maps_keep_the_declaration_diagnostic() {
+    for (file, declaration, initializer, reason) in [
+        (
+            "demo.map_nullable_keys.hgl",
+            "6:9",
+            "6:43",
+            "a keyed map with a nullable keys connection",
+        ),
+        (
+            "demo.map_function_argument.hgl",
+            "5:9",
+            "5:54",
+            "a keyed map passing a function argument to its child",
+        ),
+    ] {
+        let out = scratch("map_declaration").join("out");
+        let output = hgl(&["emit", &fixture(file), "--out", &argument(&out)]);
+        let errors = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{errors}");
+        let mut messages = errors.split("error[build/target.unsupported]").skip(1);
+        for (place, reason) in [
+            (declaration, "a temporal value of `dict<i64, any>`"),
+            (initializer, reason),
+        ] {
+            let message = messages.next().expect(&errors);
+            assert!(
+                message.contains(&format!("{file}:{place}")) && message.contains(reason),
+                "{errors}"
+            );
+        }
+        assert!(messages.next().is_none(), "{errors}");
+    }
+}

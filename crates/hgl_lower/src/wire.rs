@@ -162,7 +162,7 @@ pub enum Wired {
     /// Bind, rebind or return an existing connection.
     #[non_exhaustive]
     Alias {
-        /// The existing connection or a refusal at the child's return.
+        /// The existing connection or the refusal at its source.
         of: Result<Operand, Unwritten>,
     },
     /// A temporal function, candidate or anonymous graph (GEN-5, FN-17).

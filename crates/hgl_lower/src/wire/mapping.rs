@@ -119,18 +119,25 @@ impl Builder<'_, '_> {
         };
         let program = self.site.program;
         if let Some(map) = keyed_map_call(program, value) {
-            return Some(
-                map.map_err(problem)
-                    .and_then(|map| self.keyed_map(value, arguments, map, held)),
-            );
+            return Some(match map {
+                Ok(map) => self.keyed_map(value, arguments, map, held),
+                Err(issue) => Ok(self.refused_map(value, problem(issue))),
+            });
         }
         if matches!(callee, Callee::DeferredOperator(_)) {
-            return arguments
+            let issue = arguments
                 .iter()
-                .find_map(|arg| Some(Err(problem(keyed_map_call(program, &arg.value)?.err()?))));
+                .find_map(|arg| keyed_map_call(program, &arg.value)?.err())?;
+            return Some(Ok(self.refused_map(value, problem(issue))));
         }
         ordered_list_reduction(program, value)
             .map(|fold| self.reduction(value, arguments, fold, held))
+    }
+
+    // MAP-1, EXPR-15: keep an early refusal on the initializer so its
+    // declaration still reaches the target for a separate type check.
+    fn refused_map(&mut self, value: &Expr, error: Unwritten) -> Operand {
+        self.push(value.at, Wired::Alias { of: Err(error) }, &value.ty, false)
     }
 
     // EXPR-2: held positions apply only to this call, never to its operands.
@@ -193,7 +200,8 @@ impl Builder<'_, '_> {
         if let Some(keys) = map.keys
             && !matches!(arguments[keys].value.ty, Type::Set(_))
         {
-            return Err(Unwritten::new(arguments[keys].value.at, &reasons::MAP_KEYS));
+            let error = Unwritten::new(arguments[keys].value.at, &reasons::MAP_KEYS);
+            return Ok(self.refused_map(value, error));
         }
         let ExprKind::Call {
             arguments: bound, ..
