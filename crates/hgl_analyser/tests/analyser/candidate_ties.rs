@@ -1639,3 +1639,53 @@ fn a_nullable_tie_takes_a_read_called_for_beside_many_bindings() {
         }
     }
 }
+
+/// GEN-3, GEN-5, GEN-16: `A == D` calls for the read of `A`, and the tie
+/// holds against that of `B`. The held operand is compared as the solver
+/// asks it, so `strip_null(C)` of a `bool` is that `bool`, as `C` is. The
+/// control gives a `B` that is no `T?`.
+#[test]
+fn a_nullable_tie_holds_in_an_operand_written_with_strip_null() {
+    for third in ["strip_null(C)", "C"] {
+        for (parameters, tied) in [
+            ("d: str, c: bool, a: str?, b: i64?", true),
+            ("d: str, c: bool, b: i64, a: str?", false),
+        ] {
+            let checked = module(&format!(
+                "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
+                 impl const fn marked<T>(x: Grade, y: T) -> bool => true\n\
+                 impl const fn marked<X, T>(x: X, y: tuple<T, i64?, bool>) -> bool => false\n\
+                 operator fallback<T>(value: T) -> bool\n\
+                 impl const fn fallback(value: i64) -> bool => true\n\
+                 operator describe<A, B, C, D>(a: A, b: B, c: C, d: D) -> i64\n\
+                 impl const fn describe<A, B, C, D>(a: A, b: B, c: C, d: D) -> i64\n    \
+                     requires marked(Grade, tuple<A, B, {third}>) && A == D && fallback(B) => 31\n\
+                 const fn use_it({parameters}) -> i64 => describe(a, b, c, d)\n"
+            ));
+            if tied {
+                assert!(no_candidate(&checked), "{third}: {}", checked.report);
+            } else {
+                assert!(!checked.rejected, "{third}: {}", checked.report);
+            }
+        }
+    }
+}
+
+/// GEN-3, GEN-16: a candidate's requirement is asked of the resolved
+/// types while the candidate is admitted, so `strip_null(C)` of a `bool`
+/// ties where `C` does.
+#[test]
+fn a_requirement_operand_written_with_strip_null_is_asked_resolved() {
+    for second in ["strip_null(C)", "C"] {
+        let checked = module(&format!(
+            "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked<T>(x: Grade, y: T) -> bool => true\n\
+             impl const fn marked<X, T>(x: X, y: tuple<T, bool>) -> bool => false\n\
+             operator describe<A, C>(a: A, c: C) -> i64\n\
+             impl const fn describe<A, C>(a: A, c: C) -> i64\n    \
+                 requires marked(Grade, tuple<A, {second}>) => 31\n\
+             const fn use_it(c: bool, a: str) -> i64 => describe(a, c)\n"
+        ));
+        assert!(no_candidate(&checked), "{second}: {}", checked.report);
+    }
+}

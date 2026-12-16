@@ -522,10 +522,19 @@ impl<'a> Typer<'a> {
     pub(in crate::values) fn callable(
         &mut self,
         operator: OperatorRef,
-        supplied: (FileId, Vec<(SourceUse, Type)>),
+        mut supplied: (FileId, Vec<(SourceUse, Type)>),
         result: Option<&Type>,
         site: &SourceUse,
     ) -> Option<bool> {
+        // GEN-3, GEN-16: the types supplied are the resolved ones, so
+        // `strip_null(C)` of a `bool` is asked as that `bool`, as
+        // [`Typer::requirements_read`] reads it. One that does not
+        // resolve is left as it is.
+        for (_, ty) in &mut supplied.1 {
+            if let Some(resolved) = strip_null(ty.clone()) {
+                *ty = resolved;
+            }
+        }
         // GEN-5, GEN-16: one that tied with a `T?` operand is not answered
         // by reading it.
         if self.nullable_ties.blocks(site, &supplied.1) {

@@ -19,7 +19,7 @@ use super::fit::whole as is_whole;
 use super::inference::placed;
 use super::operands::SourceUse;
 use super::requirement_solver::Tested;
-use super::requirements::{Condition, category_holds, holds};
+use super::requirements::{Condition, category_holds, holds, strip_null};
 use crate::body::terms::Predicate;
 
 /// One requirement, where a candidate's condition writes it, that had no
@@ -452,7 +452,12 @@ pub(super) fn held_for_reading(
             let read: Vec<Location> = read.iter().map(|&index| generics[index].at).collect();
             for (operand, written) in tied.operands.iter_mut().zip(&tied.templates) {
                 if let Some(written) = written.as_ref().filter(|ty| mentions_any(ty, &read)) {
-                    *operand = placed(substitute_within(written, &map), &own);
+                    // GEN-3: resolved as the requirement solver resolves
+                    // the operand it asks with, or the two do not compare.
+                    // One that does not resolve keeps its whole type.
+                    if let Some(ty) = strip_null(placed(substitute_within(written, &map), &own)) {
+                        *operand = ty;
+                    }
                 }
             }
             tied
