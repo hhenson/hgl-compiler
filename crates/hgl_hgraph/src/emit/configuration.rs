@@ -12,10 +12,12 @@
 //! tuple or a fixed list of parts it holds (`native`, hgraph#2000); the
 //! runtime library registers an enum, an unsized list and a nullable of a
 //! value it names, and maps a nullable of a native tuple or fixed list to
-//! hgraph's `Optional` (`direct`). Every other value, a set, a dictionary, a
-//! struct hgraph does not hold as a bundle, and a tuple, a fixed list, a list
-//! or a nullable with a part of such a type, is held as
-//! `::hglrt::configured<T>` (`values.h`): the value whole, an atomic
+//! hgraph's `Optional` (`direct`). A list or a nullable the library names may
+//! hold sets and dictionaries: it is an opaque scalar, and can itself be a
+//! part of a native tuple or fixed list, as in `tuple<set<i64>?, i64>`. Every
+//! other value, a set or a dictionary on its own, a struct hgraph does not
+//! hold as a bundle, and a tuple or a fixed list with a part that is not
+//! direct, is held as `::hglrt::configured<T>` (`values.h`): the value whole, an atomic
 //! of hgraph's under the name of its C++ type, with the hash and the
 //! equality of the value. So two nodes whose configurations differ stay two,
 //! and two whose configurations are equal are one, as for any other
@@ -82,10 +84,14 @@ pub(super) fn native(program: &Program, ty: &Type) -> bool {
 /// enum, a bundled struct, a native tuple or fixed list, and an unsized list
 /// or a nullable that is itself a direct configuration (`direct`).
 fn part(program: &Program, ty: &Type) -> bool {
+    #[cfg(test)]
+    tests::visited();
     match ty {
         Type::Scalar(Scalar::Any | Scalar::Timezone | Scalar::ZonedTime) => false,
         Type::Atomic(payload) => part(program, payload),
-        _ => direct(program, ty) || native(program, ty),
+        // `direct` asks `native` of a tuple or fixed list itself: asking
+        // again would walk a rejected part twice at every level.
+        _ => direct(program, ty),
     }
 }
 
@@ -159,5 +165,87 @@ pub(super) fn read(program: &Program, ty: &Type, name: &str) -> String {
         format!("{name}.value()")
     } else {
         format!("{name}.value().held")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use hgl_analyser::{Constant, ConstantValue, Program, Scalar, Type};
+
+    use super::direct;
+
+    thread_local! {
+        /// The calls of `part` the test on this thread may still make.
+        static VISITS_LEFT: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+
+    /// Called by `part`, in a test build only: fails the test at the first
+    /// visit past its budget, so a repeated walk ends at once.
+    pub(super) fn visited() {
+        VISITS_LEFT.with(|left| {
+            let remaining = left.get().checked_sub(1);
+            left.set(remaining.expect("a part was visited more than once"));
+        });
+    }
+
+    fn set() -> Type {
+        Type::Set(Box::new(Type::Scalar(Scalar::I64)))
+    }
+
+    /// `inner` under `depth` one-part layers, each made by `layer`.
+    fn nested(inner: Type, depth: usize, layer: impl Fn(Type) -> Type) -> Type {
+        (0..depth).fold(inner, |ty, _| layer(ty))
+    }
+
+    fn tuple(part: Type) -> Type {
+        Type::Tuple(vec![part])
+    }
+
+    fn fixed(element: Type) -> Type {
+        Type::List {
+            element: Box::new(element),
+            size: Some(Constant {
+                text: "1".to_string(),
+                value: ConstantValue::Int(1),
+            }),
+        }
+    }
+
+    /// FN-1: a part that hgraph does not hold leaves every tuple and fixed
+    /// list around it opaque, found in one visit of each part. Asking
+    /// `native` again at each rejected level would take 2^30 visits here.
+    #[test]
+    fn a_deep_rejected_part_is_visited_once() {
+        const DEPTH: usize = 30;
+        let atomic = |ty| tuple(Type::Atomic(Box::new(ty)));
+        let layers: [(&dyn Fn(Type) -> Type, usize); 3] =
+            [(&tuple, DEPTH), (&fixed, DEPTH), (&atomic, 2 * DEPTH)];
+        for (layer, visits) in layers {
+            // No type here names a declaration, so the program is not read.
+            let program = Program::default();
+            VISITS_LEFT.set(visits);
+            assert!(!direct(&program, &nested(set(), DEPTH, layer)));
+            assert_eq!(VISITS_LEFT.get(), 0);
+        }
+        VISITS_LEFT.set(usize::MAX);
+    }
+
+    /// FN-1: a set in an unsized list or a nullable is a scalar the library
+    /// names, opaque itself, and a tuple with that part is native.
+    #[test]
+    fn a_named_opaque_scalar_is_a_part_of_a_native_tuple() {
+        let program = Program::default();
+        let list = Type::List {
+            element: Box::new(set()),
+            size: None,
+        };
+        let nullable = Type::Nullable(Box::new(set()));
+        let i64 = Type::Scalar(Scalar::I64);
+        assert!(direct(&program, &list));
+        assert!(direct(&program, &Type::Tuple(vec![list, i64.clone()])));
+        assert!(direct(&program, &Type::Tuple(vec![nullable, i64.clone()])));
+        assert!(!direct(&program, &Type::Tuple(vec![set(), i64])));
     }
 }

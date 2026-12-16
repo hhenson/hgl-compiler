@@ -620,9 +620,10 @@ std::string member_name() {
 /// The configuration of a node, a `const` parameter's value (FN-1: "a
 /// `const` parameter takes what is fixed when the graph is built. In
 /// composition that is any ordinary value"), where hgraph has no scalar or
-/// native value of the value's own type to hold it as: a set, a dictionary,
-/// a struct hgraph does not hold as a bundle, and a tuple, a fixed list, a
-/// list or a nullable with a part of such a type. A bundled struct
+/// native value of the value's own type to hold it as, and the library
+/// registers no scalar of it: a set, a dictionary, a struct hgraph does not
+/// hold as a bundle, and a tuple or a fixed list with such a part. (A list
+/// or a nullable of a set or a dictionary is a registered scalar.) A bundled struct
 /// (`hgraph::native_bundle`, hgraph#1834) and a tuple or a fixed list of
 /// parts hgraph holds (hgraph#2000) are held directly, as their native values.
 /// hgraph holds a node's configuration as `hgraph::Scalar<"name", T>`, and
