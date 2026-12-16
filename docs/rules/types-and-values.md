@@ -191,7 +191,13 @@ transpiler: partial
   nominal bundle as hgraph's structural bundle of its positions
   (`hglrt::tuple_value`), the value of the field's `UnNamedTSB` child. Such a
   struct is a node's result and input, an eval's trace, an atomic struct's
-  whole value and a window's held value (#1815).
+  whole value and a window's held value (#1815). That is the TYPE-9 part of
+  #1815. Its first repro, which constructs `Plain(cells: ("AAPL", size))`
+  directly from a connection in a graph (TYPE-5, EXPR-8), is not written:
+  `hgl check` accepts it, as it does the scalar-only `Scalar(size: size)`,
+  and `hgl test --target hgraph` exits 2 with the test not run at the
+  constructor, "a value made of connections". Direct graph construction is
+  #1225, and the tuple of a constant and a connection in it #1327.
 - Left: Reports abstract temporal structs, structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with no position (#1173) or an atomic one, a tuple as a

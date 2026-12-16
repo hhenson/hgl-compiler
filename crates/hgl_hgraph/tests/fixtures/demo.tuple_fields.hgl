@@ -13,6 +13,7 @@ struct Inner {
 }
 struct Deep { cells: tuple<Inner, tuple<i64, bool>, f64?> }
 struct Tagged<...Ts> { value: i64 }
+struct Nested<...Ts> { cells: tuple<str, tuple<i64?, ...Ts>> }
 
 fn plain(size: i64) -> Plain {
     when { return Plain(cells: ("AAPL", size)) }
@@ -48,6 +49,13 @@ fn atomic_size(value: atomic<Plain>) -> i64 {
 
 fn atomic_plain(size: i64) -> atomic<Plain> {
     when { return Plain(cells: ("Z", size)) }
+}
+
+# The whole value crosses hgraph's value layer and back: each tuple, at
+# any depth, packed and read position by position, a present and a null
+# optional among them.
+fn nested_round_trip(value: atomic<Nested<f64>>) -> atomic<Nested<f64>> {
+    when { return value }
 }
 
 fn collect(reading: Plain) -> rolling_window<Plain, 2> {
@@ -88,6 +96,16 @@ test tuple_fields_are_read_by_position_and_whole {
 test an_atomic_struct_with_a_tuple_field {
     assert eval atomic_size(value: [Plain(cells: ("A", 3))]) == [3]
     assert eval atomic_plain(size: [4]) == [Plain(cells: ("Z", 4))]
+}
+
+test a_pack_struct_with_a_nested_tuple_round_trips_whole {
+    assert eval nested_round_trip(value: [
+        Nested<f64>(cells: ("A", (7, 1.5))),
+        Nested<f64>(cells: ("B", (null, 2.5))),
+    ]) == [
+        Nested<f64>(cells: ("A", (7, 1.5))),
+        Nested<f64>(cells: ("B", (null, 2.5))),
+    ]
 }
 
 test a_window_holds_structs_with_tuple_fields {

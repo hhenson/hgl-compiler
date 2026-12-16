@@ -4,8 +4,9 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 
 /// TYPE-3, TYPE-9, TYPE-14, GEN-10: a struct with a tuple field, concrete
 /// or of a type pack, is a node's result, an eval's trace, a hook's input
-/// read by position and whole, an atomic struct's whole value and a
-/// window's held value; its ordinary value is unchanged.
+/// read by position and whole, an atomic struct's whole value, a pack
+/// struct's nested tuple with a present and a null position packed and read
+/// back whole, and a window's held value; its ordinary value is unchanged.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn tuple_fields_run_on_the_sdk() {
@@ -33,6 +34,7 @@ fn tuple_fields_run_on_the_sdk() {
         "a_pack_struct_whose_fields_hold_no_pack_is_published",
         "tuple_fields_are_read_by_position_and_whole",
         "an_atomic_struct_with_a_tuple_field",
+        "a_pack_struct_with_a_nested_tuple_round_trips_whole",
         "a_window_holds_structs_with_tuple_fields",
         "ordinary_values_are_unchanged",
     ] {
@@ -42,7 +44,7 @@ fn tuple_fields_run_on_the_sdk() {
         );
     }
     assert!(
-        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 9 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
