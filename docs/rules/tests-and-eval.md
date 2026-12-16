@@ -133,8 +133,8 @@ runner: planned
 transpiler: partial
 
 - Replays scalar false, zero and empty values as present and dispatches whole and delta
-  cells through their publication forms, a zero-size fixed list among them: its
-  empty cell replays to the growing list that holds no position (#829).
+  cells through their publication forms. An empty cell for a zero-size fixed
+  list publishes to a native fixed `TSL` (TYPE-10, TIME-7).
 - Reports trace literals or comparisons that reach emission without a harness
   context.
 - Left: Replay for temporal forms without a C++ representation (TYPE-9).

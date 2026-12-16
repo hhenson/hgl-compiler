@@ -594,7 +594,7 @@ TEST_CASE("a native bundle with list fields packs and reads back (TYPE-9)") {
                       hgraph::Field<"growing", hgraph::TSL<hgraph::TS<hgraph::Int>>>,
                       hgraph::Field<"quotes",
                                     hgraph::TSL<hgraph::NativeTSB<t::Quote>, std::size_t{2}>>,
-                      hgraph::Field<"empty", hgraph::TSL<hgraph::TS<hgraph::Int>>>>>);
+                      hgraph::Field<"empty", hgraph::TSL<hgraph::TS<hgraph::Int>, std::size_t{0}>>>>);
 }
 
 using FixedCountsSchema =
