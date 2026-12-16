@@ -141,6 +141,8 @@ transpiler: partial
   The first read of retained data after each write copies the samples in time
   and space proportional to their count. A later read reuses that copy until
   another write or withdrawal.
+- A whole value or an empty delta makes an invalid `list<V, 0>` valid and
+  ticks, including after invalidation. A repeat while valid is quiet.
 - A multiply written dictionary of scalars, `dict<K, S>` at the top, writes each
   assignment, `invalidate(out)` and the final return to its output directly: hgraph
   0.9.36 leaves it silent where the evaluation's writes cancel and lets the evaluation

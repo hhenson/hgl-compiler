@@ -757,7 +757,7 @@ namespace hglrt {
 /// `E`, of `N` positions where it is fixed. Only a schema: the struct's
 /// value is read and published field by field (`endpoint_read`, `publish`),
 /// a list field as its own form does.
-template <class E, std::size_t N = 0>
+template <class E, std::size_t N = hgraph::unbounded_tsl_size>
 struct list_value {};
 
 /// TYPE-11: the positions of the list a window of maximum `Max` is held as
@@ -769,7 +769,7 @@ inline constexpr std::size_t window_positions = [] {
         static_assert(Max > 0, "TYPE-11: a window's tick count is positive");
         return static_cast<std::size_t>(Max);
     } else {
-        return std::size_t{0};
+        return hgraph::unbounded_tsl_size;
     }
 }();
 
@@ -1014,7 +1014,7 @@ template <class E, std::size_t N>
 struct hgraph::scalar_descriptor<hglrt::list_value<E, N>> {
     [[nodiscard]] static constexpr bool is_concrete() noexcept { return scalar_descriptor<E>::is_concrete(); }
     [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        if constexpr (N == 0) {
+        if constexpr (N == unbounded_tsl_size) {
             return TypeRegistry::instance().list(scalar_descriptor<E>::value_meta());
         } else {
             return TypeRegistry::instance().fixed_list(scalar_descriptor<E>::value_meta(), N);
@@ -1221,18 +1221,6 @@ void list_member_publish(const Output& output, const T& value) {
     ::hglrt::publisher<typename Output::schema>::whole(output, value, std::source_location::current());
 }
 
-/// A list field's temporal form: its `TSL`, and the growing one for the
-/// `list_value<E, 0>` schema a zero-size fixed list is written as
-/// (structs.rs, hgl-compiler#829).
-template <class Element, std::size_t N>
-struct list_tsl {
-    using type = hgraph::TSL<Element, N>;
-};
-template <class Element>
-struct list_tsl<Element, 0> {
-    using type = hgraph::TSL<Element>;
-};
-
 } // namespace hglrt::detail
 
 namespace hgraph::static_schema_detail {
@@ -1261,25 +1249,22 @@ struct canonical_scalar_schema<std::optional<T>> {
     using type = Optional<canonical_scalar_schema_t<T>>;
 };
 
-/// A list field. hgraph spells a `std::array<T, N>` member as its fixed list
-/// of `N`; the `list_value<E, N>` schema is spelled the same, and so are a
-/// growing `list<T>` and the `list_value<E, 0>` schema a zero-size fixed list
-/// is written as (structs.rs, hgl-compiler#829), with an extent of 0. This is
-/// only the key the member and the field are matched by.
+/// TYPE-10: match a fixed field to the same extent as its `std::array`
+/// member. A growing field uses the unbounded extent, distinct from zero.
 template <class E, std::size_t N>
 struct canonical_scalar_schema<::hglrt::list_value<E, N>> {
     using type = fixed_list_schema<canonical_scalar_schema_t<E>, N>;
 };
 template <class T>
 struct canonical_scalar_schema<::hglrt::list<T>> {
-    using type = fixed_list_schema<canonical_scalar_schema_t<T>, 0>;
+    using type = canonical_scalar_schema_t<::hglrt::list_value<T>>;
 };
 
 /// A list field's temporal form: the `lists` family's `TSL` of the element's
 /// own form.
 template <class T, std::size_t N, class E>
 struct native_ts_field<std::array<T, N>, ::hglrt::list_value<E, N>> {
-    using type = typename ::hglrt::detail::list_tsl<typename native_ts_field<T, E>::type, N>::type;
+    using type = TSL<typename native_ts_field<T, E>::type, N>;
 };
 template <class T, class E>
 struct native_ts_field<::hglrt::list<T>, ::hglrt::list_value<E>> {

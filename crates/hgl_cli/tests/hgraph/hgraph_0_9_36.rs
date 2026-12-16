@@ -1,4 +1,4 @@
-//! Programs that hgraph 0.9.36 first refused to build or wire, run
+//! Integration regressions for hgraph 0.9.36, run
 //! through the C++ emitter and native runtime (hgl-compiler#1775).
 
 use super::{hgl_in, scratch, sdk_named, text, write};
@@ -905,4 +905,54 @@ fn tree_contents(directory: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8
     }
     entries.sort();
     entries
+}
+
+const MAP_BOUNDARIES: &str = include_str!("../fixtures/demo.map_boundaries.hgl");
+
+/// MAP-7, MAP-8, MAP-10, TYPE-16c: a pass-through needs a writer if
+/// the child can survive the loss of its input value.
+#[cfg(feature = "nightly")]
+#[test]
+fn map_child_forwarding_depends_on_the_split() {
+    let root = scratch("map-boundaries-emit");
+    let file = write(&root, "demo.map_boundaries.hgl", MAP_BOUNDARIES);
+    let out = root.join("cpp");
+    let emitted = hgl_in(&["emit", &file, "--out", &super::argument(&out)], &[], &[]);
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let cpp = std::fs::read_to_string(out.join("modules/mod-demo-map_boundaries.cpp")).unwrap();
+    for (graph, forwarded) in [
+        ("by_entry", false),
+        ("echoed", true),
+        ("selected", true),
+        ("outer_keys", true),
+    ] {
+        let start = format!("namespace n_::{graph}_hgl");
+        let (_, body) = cpp.split_once(&start).unwrap();
+        let (body, _) = body.split_once("}  // namespace n_::").unwrap();
+        assert!(body.contains("::hgraph::compiled::map_("), "{body}");
+        assert_eq!(
+            body.contains("::hglrt::keyed_map_child_result("),
+            forwarded,
+            "{body}"
+        );
+    }
+}
+
+/// MAP-5, MAP-8, MAP-10, TYPE-16c: live children can withdraw and
+/// republish. ERR-7, SET-1: captured key sets cross the boundary directly.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn map_and_capture_boundaries_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("map-boundaries");
+    let file = write(&root, "demo.map_boundaries.hgl", MAP_BOUNDARIES);
+    let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert!(tested.status.success(), "{stdout}{}", text(&tested.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
 }

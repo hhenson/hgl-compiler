@@ -6,7 +6,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | A temporal `list<V>` (TYPE-9, TYPE-10) | hgraph's growing `TSL<S>`, S the temporal form of V |
-//! | A temporal `list<V, N>` | `TSL<S, N>`; of `N` zero, which hgraph's fixed `TSL` refuses, the growing `TSL<S>` that holds no position, its value and publications the fixed list's (`list_endpoints.h`, hgl-compiler#829) |
+//! | A temporal `list<V, N>` | `TSL<S, N>`, including zero (TYPE-10) |
 //! | A read of one in a hook (TIME-1); what a lifted helper is given (FN-12) | `::hglrt::checked_whole(view)`: a growing list needs `valid`, a gap read as TIME-1's table has it; a fixed list needs `all_valid` |
 //! | `return value`, `out = value` (TIME-7) | `::hglrt::publish(view, value);`, a whole value or a delta, as its C++ type says |
 //! | `delta_value(view)` (END-3, TYPE-16) | `::hglrt::fn_delta_value(view)`, `fn_delta_value_checked` where its place takes a `result` (ERR-14), the delta read from hgraph's |
@@ -70,10 +70,7 @@ fn structural_list_port(schema: &str, children: &str) -> String {
 }
 
 /// The shape written by this family (TYPE-10): a growing list or a fixed
-/// list of a nonnegative size. A fixed list of size zero is hgraph's growing
-/// `TSL`, which holds no position, with its own form in the runtime library
-/// (`list_endpoints.h`); hgraph's `TSL` of a fixed size requires a positive
-/// one (hgl-compiler#829).
+/// list of a nonnegative size.
 fn shape(ty: &Type) -> Option<Shape<'_>> {
     let Type::List { element, size } = ty else {
         return None;
@@ -286,10 +283,8 @@ impl Emitter<'_> {
             )
         };
         let begin = std::mem::take(&mut scope.before).join("\n");
-        // A comprehension of no position runs no entry and wires the empty
-        // fixed list as a constant: hgraph has no fixed `TSL` of size zero to
-        // take a structural port of no children (hgl-compiler#829). The
-        // sequence is still evaluated, as the loop header does.
+        // TIME-7: a constant publishes the empty fixed list, which has no
+        // child to tick it. The loop header still evaluates the sequence.
         let (before_entry, pushed) = if count == 0 {
             scope.before = saved;
             (String::new(), String::new())
@@ -348,9 +343,7 @@ impl Emitter<'_> {
         scope.acted = true;
         let written = written.join("\n");
         let count = entries.len();
-        // An empty literal is the empty fixed list; as with a comprehension of
-        // no position, hgraph has no fixed `TSL` of size zero for a structural
-        // port, so it is wired as a constant (hgl-compiler#829).
+        // TIME-7: an empty literal needs an initial publication too.
         let port = if count == 0 {
             let Some(list) = super::types::cpp_type(self.program, ty) else {
                 return self.missing_reason(at, reasons::with(&reasons::VALUE_TYPE, &[ty]));

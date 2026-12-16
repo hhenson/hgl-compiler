@@ -5,22 +5,14 @@
 //
 // A growing `list<V>` is hgraph's `TSL<S>`, of the size `unbounded_tsl_size`,
 // a child for each position, S the temporal form of V; a `list<V, N>` is
-// `TSL<S, N>`. A `list<V, 0>` is hgraph's `TSL<S, 0>`, which hgraph's
-// registry refuses as a runtime schema (a fixed `TSL` must have a positive
-// size): it is written as the growing list that holds no position, with the
-// fixed list's empty value and delta (hgl-compiler#829, below). A tuple's
-// form is structs.h's.
+// `TSL<S, N>`, including N = 0. A tuple's form is structs.h's.
 //
-// hgraph's `TSL` gives what TIME-7, TIME-9 and TYPE-16 say of a list,
-// and this library builds on it with no adaptation: an empty list published
-// first, or a delta that names no change published to a list that is not
-// valid, makes it valid and ticks; an empty list given to a valid empty one,
-// a resize to the size it has, and the removal of a position that holds no
-// value are no tick; a list whose every position lost its value is not
-// valid; an invalidation empties a growing list; and its delta names each
-// position updated, each that lost its value (the tail a shrink drops among
-// them), and the new size where it moved (hgraph issues 1822 and 1827, fixed
-// in 0.9.12 and 0.9.13).
+// TIME-7, TIME-9 and TYPE-16: a list with no positions becomes valid and
+// ticks on its first empty publication, whole or by delta. Repeating that
+// publication is quiet. A list that still has positions but has lost every
+// value is invalid. Invalidation empties a growing list. The delta names
+// each updated position, each that lost its value (including a dropped
+// tail), and the new size when it changes.
 //
 // A list's value is `schema_value<S>`, an `hglrt::list` or a `std::array`;
 // it is read whole through `whole<S>`, published through `publisher<S>`, and
@@ -47,37 +39,6 @@
 #include <string>
 #include <type_traits>
 #include <utility>
-
-namespace hgraph {
-
-/// hgraph's `TSL` of a fixed size requires a positive extent
-/// (`validate_tsl_size`), so a zero-size fixed list has no runtime schema of
-/// its own. The target writes `TSL<C, 0>` for one, a C++ type that keeps the
-/// zero extent in its identity (TYPE-10), and hgraph sees it as the growing
-/// list that holds no position: the one shape hgraph has for an empty list
-/// (hgl-compiler#829). The list forms below give it the fixed list's value
-/// and delta.
-template <class C>
-struct schema_descriptor<TSL<C, 0>> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept
-    {
-        return schema_descriptor<C>::is_concrete();
-    }
-
-    [[nodiscard]] static const TSValueTypeMetaData* ts_meta()
-    {
-        if constexpr (is_concrete())
-        {
-            return TypeRegistry::instance().tsl(schema_descriptor<C>::ts_meta());
-        }
-        else
-        {
-            return nullptr;
-        }
-    }
-};
-
-} // namespace hgraph
 
 namespace hglrt {
 
@@ -346,6 +307,8 @@ struct publisher<hgraph::TSL<C, N>> {
     static void whole(const O& out, const L& value, std::source_location where) {
         if constexpr (Shape::growing) {
             out.resize(value.size());
+        } else if constexpr (Shape::size == 0) {
+            publish_empty(out);
         }
         for (std::size_t index = 0; index < value.size(); ++index) {
             publish_part(out[index], value[index], where);
@@ -368,7 +331,8 @@ struct publisher<hgraph::TSL<C, N>> {
     /// value, never set or already removed [is ignored]". A delta that names
     /// no change gives a growing list the size it has, which makes one that is
     /// not valid valid and empty, and ticks, and is no tick of a valid one
-    /// (TIME-7); a fixed list's sets no child, and is never a tick.
+    /// (TIME-7). A fixed list with positions needs a child change to tick.
+    /// A fixed list with no positions publishes an empty value instead.
     template <class O>
     static void change(const O& out, const typename endpoint_read<hgraph::TSL<C, N>>::delta_type& delta,
                        std::source_location where) {
@@ -416,6 +380,9 @@ struct publisher<hgraph::TSL<C, N>> {
                         std::format("a list of {} keeps its size, which the delta moves", size), where);
                 }
             }
+            if constexpr (Shape::size == 0) {
+                publish_empty(out);
+            }
         }
         for (const i64 index : delta.removed) {
             if (static_cast<std::uint64_t>(index) < size) {
@@ -428,6 +395,15 @@ struct publisher<hgraph::TSL<C, N>> {
     }
 
   private:
+    // TIME-7: a fixed list of size zero has no child to tick it. A whole
+    // value or a checked delta makes it valid once, also after invalidation.
+    template <class O>
+    static void publish_empty(const O& out) {
+        if (!out.valid()) {
+            out.begin_mutation(out.evaluation_time()).mark_empty_delta();
+        }
+    }
+
     template <class P, class V>
     static void publish_part(const P& part, const V& value, std::source_location where) {
         publisher<C>::whole(part, value, where);
@@ -435,45 +411,6 @@ struct publisher<hgraph::TSL<C, N>> {
     template <class P, class D>
     static void change_part(const P& part, const D& delta, std::source_location where) {
         publisher<C>::change(part, delta, where);
-    }
-};
-
-/// A fixed list of size zero (TYPE-10). hgraph has no fixed `TSL` of size
-/// zero (`ts_meta` above), so the list is the growing one that holds no
-/// position, and its empty publication is hgraph's: it makes a list that is
-/// not valid valid and ticks, and is no tick of a valid one (TIME-7, TST-9:
-/// "empty values are present publications"). It still keeps the fixed list's
-/// bounds: a delta that names a position, or moves the size, fails its
-/// publication (TYPE-16, EXPR-3).
-template <class C>
-struct publisher<hgraph::TSL<C, 0>> {
-    using L = std::array<schema_value_t<C>, 0>;
-
-    template <class O>
-    static void whole(const O& out, const L& value, std::source_location where) {
-        static_cast<void>(value);
-        publisher<hgraph::TSL<C>>::whole(out, list<schema_value_t<C>>{}, where);
-    }
-
-    template <class O>
-    static void change(const O& out, const typename endpoint_read<hgraph::TSL<C, 0>>::delta_type& delta,
-                       std::source_location where) {
-        for (const auto& [index, element] : delta.updated) {
-            static_cast<void>(element);
-            detail::check_absolute_index(index, 0, where);
-        }
-        for (const i64 index : delta.removed) {
-            detail::check_absolute_index(index, 0, where);
-        }
-        if (delta.size_modified.has_value()) {
-            const i64 written = *delta.size_modified;
-            if (written != 0) {
-                detail::refused_delta(
-                    std::format("a list of 0 keeps its size, which the delta moves to {}", written),
-                    where);
-            }
-        }
-        publisher<hgraph::TSL<C>>::change(out, typename endpoint_read<hgraph::TSL<C>>::delta_type{}, where);
     }
 };
 
@@ -488,35 +425,6 @@ void publish(const O& out, const V& value, std::source_location where = std::sou
 }
 
 // ---- Wiring a child (TIME-1, TIME-9) ---------------------------------------
-
-/// The node that designates position `index` of a growing list, for a
-/// connection of it in a graph (`element_port`): its result is a reference
-/// to the position where the list holds it, and the empty reference where
-/// it does not, published again only where that changes. A reader of it
-/// observes the position as an ordinary reader does (TIME-1: "A child of a
-/// collection ... is an endpoint whether or not it is valid"), and is not
-/// valid while the list does not reach it. It is hgraph's own form of a
-/// position of a growing list (its standard library's
-/// `getitem_tsl_by_index`): the list active, so that a position bound again
-/// is designated again.
-template <class C>
-struct GrowingElement {
-    static constexpr auto name = "hgl.list_element";
-
-    static void eval(hgraph::In<"values", hgraph::TSL<C>, hgraph::InputValidity::Unchecked> values,
-                     hgraph::Scalar<"index", i64> index, hgraph::Out<hgraph::REF<C>> out) {
-        const auto position = static_cast<std::size_t>(index.value());
-        const hgraph::TSLInputView& list = values;
-        hgraph::TimeSeriesReference reference = hgraph::TimeSeriesReference::empty();
-        if (position < list.size()) {
-            reference = list.at(position).reference();
-        }
-        if (out.valid() && out.value().template checked_as<hgraph::TimeSeriesReference>() == reference) {
-            return;
-        }
-        out.set(reference);
-    }
-};
 
 /// The node that designates the element of a fixed list that a live index
 /// selects, for a connection of it in a graph (`element_port` of a port):
@@ -552,18 +460,10 @@ struct FixedElement {
     }
 };
 
-/// The connection of the element `index` of the temporal list `values`, a
-/// connection of a graph: `pair[0]` (TIME-9: "a child of one, `parts[1]`").
-/// Of a fixed list, and of a list made of connections, it is the projection
-/// hgraph's own `tsl_element` makes, of any source a port is, written here
-/// so that generated code needs no more of hgraph's wiring than
-/// `generated.h` gives. A growing list that a node publishes has no
-/// position when the graph is wired, which hgraph's edge into it refuses:
-/// its element is designated by a node of its own (`GrowingElement`), and a
-/// reader of it is bound through that reference, as hgraph binds a reader of
-/// a `REF`. A fixed list's negative index counts from the end (EXPR-7).
-/// This overload takes an absolute position for a growing list, whose
-/// relative subscripts are wired through `select_element`.
+/// TIME-1, TIME-9: hgraph follows the child at the checked absolute
+/// position, including a growing position that is absent at bind time.
+/// EXPR-7: fixed lists resolve negative indices here. Relative indices
+/// of growing lists use `select_element` against the current length.
 template <class C, auto N>
 hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values, i64 index,
                              std::source_location where = std::source_location::current()) {
@@ -575,21 +475,7 @@ hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values, i64 
     }
     const auto position = Shape::growing ? static_cast<std::size_t>(index)
                                          : detail::list_position(index, Shape::size, where);
-    const hgraph::WiringPortRef list = values.erased();
-    if constexpr (Shape::growing) {
-        switch (list.source_kind()) {
-        case hgraph::WiringPortRef::SourceKind::Peered:
-        case hgraph::WiringPortRef::SourceKind::Boundary:
-        case hgraph::WiringPortRef::SourceKind::Delayed:
-            return hgraph::wire<GrowingElement<C>>(values.checked_wiring(), values, index).template as<C>();
-        default:
-            break;
-        }
-    }
-    const hgraph::TSValueTypeMetaData* schema = hgraph::schema_descriptor<C>::ts_meta();
-    return hgraph::Port<C>{
-        values.wiring(),
-        detail::projected_child(list, position, schema, "a child of a connection that is not bound")};
+    return hgraph::tsl_element(values, position);
 }
 
 /// The connection of the element of a fixed temporal list `values` that the

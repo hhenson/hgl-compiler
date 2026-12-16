@@ -142,8 +142,7 @@ namespace detail {
 
 /// Make `out` designate position `position` of the growing list `list`: the
 /// reference of the child there, or the empty reference where the list does
-/// not reach it, published only where it changes (TIME-10), as hgraph's own
-/// `getitem_tsl_by_index` does (`GrowingElement`).
+/// not reach it, published only where it changes (TIME-10).
 template <class Out>
 void publish_element(const hgraph::TSLInputView& list, i64 position, const Out& out) {
     hgraph::TimeSeriesReference reference = hgraph::TimeSeriesReference::empty();

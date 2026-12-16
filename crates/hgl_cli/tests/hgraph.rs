@@ -5362,13 +5362,9 @@ fn a_nullables_delta_is_read_and_published() {
     );
 }
 
-/// TYPE-10: a fixed list of size zero is no hgraph `TSL`, whose fixed size
-/// must be positive (its registry refuses one of size zero), so the target
-/// writes its temporal form as a growing list that holds no position, with
-/// the fixed list's empty value and delta. hgl-compiler#829's repro replays
-/// `[]` into a temporal `list<i64, 0>`; a read, a whole and a delta
-/// publication, a graph's constant, a fixed map's result and a struct field
-/// of one all give and keep the empty list.
+/// TYPE-10, TST-9: replay `[]` into a native fixed-zero temporal list.
+/// TIME-7: whole and delta writes, constants, maps and struct fields
+/// publish an empty value once.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_zero_size_temporal_list_is_written_and_replayed() {
@@ -5410,8 +5406,8 @@ fn a_zero_size_temporal_list_is_written_and_replayed() {
             "}\n",
             "test reads_and_writes {\n",
             "    assert eval relay(values: [[]]) == [[]]\n",
-            "    assert eval empty_out(tick: [1]) == [[]]\n",
-            "    assert eval unchanged(tick: [1]) == [[]]\n",
+            "    assert eval empty_out(tick: [1, 2]) == [[], _]\n",
+            "    assert eval unchanged(tick: [1, 2]) == [[], _]\n",
             "}\n",
             "test constants_and_map {\n",
             "    assert eval constant_connection(tick: [1]) == [[]]\n",
