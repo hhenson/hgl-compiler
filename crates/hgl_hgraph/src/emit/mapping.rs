@@ -192,12 +192,8 @@ impl Emitter<'_> {
         };
         // MAP-8, MAP-10: a child can outlive a split entry or a position's value.
         // TYPE-16c: native list pass-through loses in-place removals (hgraph#2194).
-        let forward = map.keys.is_some() || split.len() > 1 || map.positional;
-        let call = if forward {
-            format!("::hglrt::keyed_map_child_result({WIRING}, {call})")
-        } else {
-            call
-        };
+        let own_terminal = map.keys.is_some() || split.len() > 1 || map.positional;
+        let call = format!("::hglrt::keyed_map_child_result<{own_terminal}>({WIRING}, {call})");
         let key_policy = if key_parameter.is_some() {
             "First"
         } else {
@@ -282,15 +278,15 @@ impl Emitter<'_> {
             ));
         }
         // FN-9, MAP-7: a member may compose a different graph on each
-        // activation. Without our own writer its result can be a boundary
-        // input or projection, so hgraph must preserve the actual terminal.
+        // activation. Preserve direct dictionary pass-through. Where an
+        // input can withdraw independently the child must own its writer.
         let compose = super::control::composer(&name, scalars.into_iter());
         let signature = names::string(&format!(
             "{}:map on line {}:{name}",
             self.program.modules[self.module].path,
             self.line_of(value.at)
         ));
-        let preserve = !forward;
+        let preserve = !own_terminal;
         format!(
             "[&] {{ {wiring}{captures}\
              const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}}; \

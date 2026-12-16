@@ -930,9 +930,12 @@ fn map_child_forwarding_depends_on_the_split() {
         let (_, body) = cpp.split_once(&start).unwrap();
         let (body, _) = body.split_once("}  // namespace n_::").unwrap();
         assert!(body.contains("::hgraph::compiled::map_("), "{body}");
-        assert_eq!(
-            body.contains("::hglrt::keyed_map_child_result("),
-            forwarded,
+        assert!(
+            body.contains(&format!("boundary_.preserve_terminal = {};", !forwarded)),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!("::hglrt::keyed_map_child_result<{forwarded}>(")),
             "{body}"
         );
     }
@@ -977,14 +980,15 @@ fn at_start(item: i64) -> i64 {
     state seen: i64 = 0
     start { seen = get<i64>(global_state, "visits") }
     when { return seen + item }
+    stop { put(global_state, "stopped", true) }
 }
 
 fn visit(item: i64, const step: i64) -> i64 {
     inject global_state
     let previous: i64 = get(global_state, "visits")
     put(global_state, "visits", previous + step)
-    # A store read can select a pass-through instead of a local terminal.
-    if previous == 15 { return item }
+    # MAP-7: only the first child's stop lets the next key pass through.
+    if previous == 15 && has(global_state, "stopped") { return item }
     return at_start(item)
 }
 
@@ -1065,13 +1069,52 @@ fn fixed(items: list<i64, 2>, pulse: i64) -> i64 {
 test fixed_children_compose_at_wiring {
     assert eval fixed(items: [_], pulse: [1]) == [21]
 }
+
+# MAP-7, MAP-10: a local node field has a nonempty output path.
+struct Pair {
+    first: i64
+    second: i64
+}
+
+fn pair(member: i64) -> Pair {
+    when { return Pair(first: member, second: member + 1) }
+}
+
+fn project_field(member: i64) -> i64 => pair(member).first
+fn positional(items: list<i64>) -> list<i64> => map(project_field, items)
+fn selected(items: dict<i64, i64>) -> dict<i64, i64> => map{keys: [1]}(project_field, items)
+fn project_sum(a: i64, b: i64) -> i64 => pair(a + b).first
+fn joined(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map(project_sum, a, b)
+
+test positional_projection {
+    assert eval positional(items: [[], [4], [5]]) == [[], [4], [5]]
+}
+
+test explicit_keys_projection {
+    assert eval selected(items: [[1: 4], [1: 5]]) == [[1: 4], [1: 5]]
+}
+
+test joined_projection {
+    assert eval joined(a: [[1: 3], [1: 4]], b: [[1: 1], _]) == [[1: 4], [1: 5]]
+}
+
+# MAP-10, EXPR-9: a growing-list projection is backed by a reference.
+fn values(member: i64) -> list<i64> {
+    when { return [member, member + 1] }
+}
+fn project_element(member: i64) -> i64 => values(member)[0]
+fn by_key(items: dict<i64, i64>) -> dict<i64, i64> => map(project_element, items)
+
+test reference_projection {
+    assert eval by_key(items: [{:}, [1: 4], [1: 5]]) == [{:}, [1: 4], [1: 5]]
+}
 "#,
     );
     let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&tested.stdout);
     assert!(tested.status.success(), "{stdout}{}", text(&tested.stderr));
     assert!(
-        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
