@@ -1245,6 +1245,7 @@ struct DictionaryReplay {
     static inline std::vector<Step> script;
     static inline std::vector<Seen<Value, Delta>> samples;
     static inline std::vector<datetime> wakes;
+    static inline std::vector<datetime> key_wakes;
     static inline std::vector<std::pair<datetime, Delta>> trace;
 
     template <class Out>
@@ -1314,22 +1315,49 @@ struct DictionaryReplay {
         }
     };
 
+    struct WatchKeys {
+        static constexpr auto name = "test::dictionary_keys";
+
+        static void eval(hgraph::In<"keys", MembersSchema, hgraph::InputValidity::Unchecked>,
+                         hgraph::DateTime now) {
+            key_wakes.push_back(now);
+        }
+    };
+
+    // Only the direct SDK reproducers for hgraph#2198 supply their own
+    // observed wake times. Staging always checks the published transitions.
+    struct Wakes {
+        std::vector<datetime> dictionary;
+        std::vector<datetime> keys;
+    };
+
     template <bool Staged>
-    static void check(const std::vector<Step>& steps) {
+    static void check(const std::vector<Step>& steps, std::optional<Wakes> sdk_wakes = std::nullopt) {
         CAPTURE(Staged);
         script = steps;
         samples.clear();
         wakes.clear();
+        key_wakes.clear();
         trace.clear();
         Dense<i64> indices;
-        std::vector<datetime> expected_wakes;
+        Wakes expected;
+        std::optional<Members> prior_keys;
         std::vector<std::pair<datetime, Delta>> expected_trace;
         for (const auto& step : steps) {
             const auto now = start + 1us * static_cast<i64>(indices.size());
             indices.emplace_back(static_cast<i64>(indices.size()));
-            if (step.delta || !step.held) {
-                expected_wakes.push_back(now);
+            // END-4, END-5: only a previously valid output can become invalid.
+            if (step.delta || (prior_keys && !step.held)) {
+                expected.dictionary.push_back(now);
             }
+            // SET-1: keys observes published membership, including validity.
+            const auto keys = step.held.transform([](const auto& value) {
+                return hglrt::keys_dict_K__V_(value);
+            });
+            if (keys != prior_keys) {
+                expected.keys.push_back(now);
+            }
+            prior_keys = keys;
             if (step.delta) {
                 expected_trace.emplace_back(now, *step.delta);
             }
@@ -1339,6 +1367,7 @@ struct DictionaryReplay {
             const auto output = hgraph::wire<Writer<Staged>>(wiring, index);
             hgraph::wire<Sample>(wiring, index, output);
             hgraph::wire<Record>(wiring, output);
+            hgraph::wire<WatchKeys>(wiring, hglrt::wire_keys_dict_K__V_(wiring, output));
         });
         REQUIRE(samples.size() == steps.size());
         for (std::size_t i = 0; i < steps.size(); ++i) {
@@ -1347,7 +1376,13 @@ struct DictionaryReplay {
             CHECK(samples[i].modified == steps[i].delta.has_value());
             CHECK(samples[i].delta == steps[i].delta);
         }
-        CHECK(wakes == expected_wakes);
+        if constexpr (!Staged) {
+            if (sdk_wakes) {
+                expected = *sdk_wakes;
+            }
+        }
+        CHECK(wakes == expected.dictionary);
+        CHECK(key_wakes == expected.keys);
         CHECK(trace == expected_trace);
     }
 
@@ -1368,10 +1403,25 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     const V seed{{1, {1, 10}}, {2, {2, 20}}};
     const V changed{{1, {1, 11}}, {2, {2, 20}}};
     const D update{{{1, {1, 11}}}, {}};
+    // END-4, END-5, SET-1: publish then invalidate while unset is silent.
+    // Restoring the same keys publishes the changed entries alone. Direct
+    // replay wakes both subscribers on the first step and keys on restore,
+    // even for empty membership (hgraph#2198).
+    const std::vector<Replay::Step> invalidations{
+        {{add, Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{seed}, seed, D{seed, {}}},
+        {{Replay::Invalidate{}, changed}, changed, D{changed, {}}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{add, remove}, V{}, D{}},
+        {{Replay::Invalidate{}, add, remove}, V{}, D{}},
+    };
+    Replay::check<true>(invalidations);
+    const std::vector<datetime> every_step{start, start + 1us, start + 2us, start + 3us, start + 4us, start + 5us};
+    Replay::check<false>(invalidations, Replay::Wakes{every_step, every_step});
+
     Replay::both({
         {{add, remove}, V{}, D{}},
         {{add, V{}}, V{}, std::nullopt},
-        {{Replay::Invalidate{}, add, remove}, V{}, D{}},
         {{seed}, seed, D{seed, {}}},
         {{add, remove}, seed, std::nullopt},
         {{add, seed}, seed, D{seed, {}}},
@@ -1423,9 +1473,13 @@ TEST_CASE("nested dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     // Direct restore retains the old key 10 and omits its removal.
     compare({{D{{}, {1}}, update}, changed, replace},
             V{{1, {{10, 100}, {12, 200}}}, {2, {}}}, update);
-    // Direct invalidation and republication updates the unchanged empty sibling.
-    compare({{Replay::Invalidate{}, changed}, changed, replace}, changed,
-            D{{{1, IntBookDelta{{{12, 200}}, {10}}}, {2, {}}}, {}});
+    // Direct invalidation and republication updates the unchanged empty
+    // sibling and wakes the key-set subscriber (SET-1, hgraph#2198).
+    const Replay::Step restore{{Replay::Invalidate{}, changed}, changed, replace};
+    Replay::check<true>({seeded, restore});
+    const D with_sibling{{{1, IntBookDelta{{{12, 200}}, {10}}}, {2, {}}}, {}};
+    Replay::check<false>({seeded, {restore.writes, changed, with_sibling}},
+                         Replay::Wakes{{start, start + 1us}, {start, start + 1us}});
 }
 
 // ---- A set's direct replay vs KeyedEvaluation (TIME-7, END-3) ---------------

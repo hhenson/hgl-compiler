@@ -143,15 +143,22 @@ transpiler: partial
   another write or withdrawal.
 - A whole value or an empty delta makes an invalid `list<V, 0>` valid and
   ticks, including after invalidation. A repeat while valid is quiet.
-- A top-level dictionary of scalars or atomic structs writes each assignment,
-  `invalidate(out)` and the final return directly. On hgraph 0.9.36 a handler
-  reads its own writes and cancellation on a valid dictionary is silent
-  (hgraph#2009, #1812). An atomic entry publishes the whole struct (TYPE-16).
-  Its dictionary's CLI trace remains unsupported (#1429).
+- Top-level dictionaries of scalars write directly. So do top-level dictionaries
+  of atomic structs where no selected handler can invalidate the result. On
+  hgraph 0.9.36 a handler reads its own writes and add/remove cancellation
+  on a valid dictionary is silent (hgraph#2009, #1812). An atomic entry
+  publishes the whole struct (TYPE-16). Its dictionary's CLI trace remains
+  unsupported (#1429).
 - Written directly too: a dictionary of other values (nullable, list or tuple values among
   them), a `ref` result, a result no evaluation writes twice, and one a handler reads other
   than through `valid`, `all_valid`, `modified`, `last_modified`, `delta_value` and
   `invalidate`, such as the whole output.
+- Otherwise a multiply written dictionary of atomic structs stages all writes
+  if any selected handler can invalidate the result. This keeps an initially
+  invalid output silent on publish/invalidate and its keys silent on
+  invalidate/restore with unchanged membership (END-4, END-5, SET-1).
+  Direct invalidation can leak both wakes, including on scalar dictionaries
+  (hgraph#2198).
 - Otherwise a multiply written set or dictionary of sets or dictionaries
   (nested leaves of scalars, sets or atomic structs) stages whole and delta
   assignments, `invalidate(out)`, and a final return. A set's cancelled writes still tick

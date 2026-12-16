@@ -2968,24 +2968,26 @@ fn a_dictionary_of_atomic_structs_is_written() {
     }
 }
 
-/// TIME-7, END-4: the direct dictionary path stops at the first level.
-/// A scalar or atomic leaf deeper in the dictionary still needs staging
-/// for withdraw and restore (#1070, #1812).
+/// TIME-7, END-4, SET-1: nested dictionaries need staging for withdraw
+/// and restore (#1070). Even a top-level atomic dictionary needs it if
+/// an earlier handler can invalidate the result (hgraph#2198).
 #[test]
-fn nested_dictionary_writes_stay_staged() {
-    for leaf in ["i64", "atomic<Fill>"] {
+fn nested_and_invalidating_atomic_dictionary_writes_stay_staged() {
+    for (entry, first, last) in [
+        ("dict<i64, i64>", "out = [1: []]", "[2: []]"),
+        ("dict<i64, atomic<Fill>>", "out = [1: []]", "[2: []]"),
+        ("atomic<Fill>", "invalidate(out)", "{:}"),
+    ] {
         let source = format!(
             r#"module m
 struct Fill {{
     quantity: i64
 }}
 
-export fn restore(step: i64) -> dict<i64, dict<i64, {leaf}>> {{
+export fn restore(step: i64) -> dict<i64, {entry}> {{
     inject out
-    when {{
-        invalidate(out)
-        return [1: []]
-    }}
+    when {{ {first} }}
+    when {{ return {last} }}
 }}
 "#
         );

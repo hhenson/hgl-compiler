@@ -150,9 +150,9 @@ test widened_combiner {
     );
 }
 
-/// TIME-7, END-3, END-4: direct scalar and atomic dictionaries (hgraph#2009)
-/// and staged nested dictionaries (#1070) and sets (hgraph#2188) stay quiet
-/// on cancellation. Producer and downstream observations agree on restore.
+/// TIME-7, END-3, END-4: direct and staged keyed writes stay quiet on
+/// cancellation. Atomic dictionaries stage invalidation (hgraph#2198) so
+/// that subscribers see only the completed evaluation (END-5, SET-1).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn cancelled_keyed_writes_stay_quiet_on_the_sdk() {
@@ -258,11 +258,9 @@ fn fills(step: i64) -> dict<i64, atomic<Fill>> {
             if delta_value(out) == add { out = delta<dict<i64, atomic<Fill>>>(removed: [8]) }
         }
         if step == 3 {
-            invalidate(out)
-            if valid(out) || modified(out) { return }
             let change = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 11)])
             out = change
-            if delta_value(out) != change { invalidate(out) }
+            if delta_value(out) != change { out = delta<dict<i64, atomic<Fill>>>(removed: [1]) }
         }
     }
 }
@@ -280,6 +278,45 @@ test atomic_entries_cancel_and_republish {
     assert eval quantities(step: [1, 2, 3]) == [20, _, 22]
 }
 
+# END-4, END-5, SET-1: observe every wake, even when the final output is
+# invalid. Only published validity and membership changes wake keys.
+fn invalidating(step: i64) -> dict<i64, atomic<Fill>> {
+    inject out
+    when {
+        if step == 0 {
+            out = delta<dict<i64, atomic<Fill>>>(updated: [8: Fill(quantity: 80)])
+            invalidate(out)
+            return
+        }
+        if step == 2 {
+            invalidate(out)
+            if valid(out) || modified(out) { return }
+        }
+        let change = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: step)])
+        out = change
+        if delta_value(out) != change { invalidate(out) }
+    }
+}
+
+fn awake(fills: dict<i64, atomic<Fill>>) -> bool {
+    when valid([]) { return valid(fills) }
+}
+
+fn key_wake(members: set<i64>) -> bool {
+    when valid([]) { return valid(members) }
+}
+
+fn dictionary_wakes(step: i64) -> bool => awake(invalidating(step))
+fn membership_wakes(step: i64) -> bool => key_wake(keys(invalidating(step)))
+
+test unset_stays_quiet {
+    assert eval dictionary_wakes(step: [0, 1, 2, 0]) == [_, true, true, false]
+}
+
+test same_keys_stay_quiet {
+    assert eval membership_wakes(step: [1, 2, 0]) == [true, _, false]
+}
+
 test all_valid_reads_a_direct_write { assert eval observes_all_valid(step: [1, 2]) == [[5: 1], _] }
 test delta_value_reads_a_direct_write { assert eval observes_delta(step: [1, 2]) == [[5: 1], _] }
 test two_handlers_cancel_quietly { assert eval two_handlers(step: [1, 2]) == [[5: 1], _] }
@@ -295,7 +332,7 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
         text(&tested.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 6 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

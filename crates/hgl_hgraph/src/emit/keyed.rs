@@ -395,8 +395,9 @@ fn staged_shape(ty: &Type) -> bool {
     }
 }
 
-fn stages_writes(selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
+fn stages_writes(ty: &Type, selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
     let mut eligible = true;
+    let mut invalidates = false;
     let mut writes = Writes::NONE;
     for (handler, _) in selected {
         let mut check = |node| match node {
@@ -408,6 +409,7 @@ fn stages_writes(selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
                     },
                 ..
             }) if inputs.contains(&out) => {
+                invalidates |= *operation == EndpointOperation::Invalidate;
                 eligible &= matches!(
                     operation,
                     EndpointOperation::Valid
@@ -431,7 +433,11 @@ fn stages_writes(selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
         let when = statement_writes(handler.body, out);
         writes = writes.followed_by(when.alternative(Writes::NONE));
     }
-    eligible && writes.maximum >= 2
+    // END-4, END-5, SET-1: an atomic entry publishes whole. Direct writes
+    // coalesce, but invalidation can wake dictionary and key-set subscribers
+    // before the final state is known (hgraph#2198).
+    let atomic_dictionary = matches!(ty, Type::Dict { value, .. } if atomic_struct(value));
+    eligible && writes.maximum >= 2 && (!atomic_dictionary || invalidates)
 }
 
 impl Family for Keyed {
@@ -490,19 +496,16 @@ impl Family for Keyed {
         schema(emitter, ty)?;
         let context = emitter.temporal.as_ref()?;
         let out = context.roles.iter().position(|role| *role == Role::Out)?;
-        // TIME-7: hgraph 0.9.36 coalesces writes to a dictionary of TS
-        // leaves, including atomic structs (hgraph#2009). Only look one
-        // level down: a withdrawn dictionary can retain its old children
+        // TIME-7: keep direct replay for top-level scalar dictionaries
+        // (hgraph#2009). A nested dictionary can retain withdrawn children
         // on restore (#1070), and a cancelled set still ticks (hgraph#2188).
-        let direct = matches!(ty, Type::Dict { value, .. }
-            if matches!(**value, Type::Scalar(_)) || atomic_struct(value));
-        if direct
+        if matches!(ty, Type::Dict { value, .. } if matches!(**value, Type::Scalar(_)))
             || !staged_shape(ty)
             || context
                 .signature
                 .as_ref()
                 .is_some_and(|signature| signature.reference)
-            || !stages_writes(selected, out)
+            || !stages_writes(ty, selected, out)
         {
             return None;
         }
