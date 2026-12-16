@@ -501,11 +501,12 @@ impl Family for Keyed {
         schema(emitter, ty)?;
         let context = emitter.temporal.as_ref()?;
         let out = context.roles.iter().position(|role| *role == Role::Out)?;
-        // hgraph 0.9.36 leaves a dictionary of scalars quiet where an
-        // evaluation's writes to it cancel, and an evaluation reads its own
-        // writes there (hgraph#2005), so those write directly. A set still
-        // ticks (hgraph#2188), and other shapes are not shown to need no
-        // staging.
+        // TIME-7, END-5, SET-1: keep direct replay for top-level scalar
+        // dictionaries. On hgraph 0.9.36 add/remove deltas cancel quietly
+        // (hgraph#2009), but atomic dictionaries need staging for whole
+        // writes and invalidation (hgraph#2199, hgraph#2198). Nested restore
+        // can retain withdrawn children (#1070) and sets can tick on
+        // cancellation (hgraph#2188).
         let direct = matches!(ty, Type::Dict { value, .. } if matches!(**value, Type::Scalar(_)));
         if direct
             || !staged_shape(ty)

@@ -2150,6 +2150,7 @@ mod tests {
     /// A commit of hgraph's tag other than the one `HGRAPH_COMMIT` locks it
     /// to: that of the release before, which an SDK cached under the tag
     /// may have been built from.
+    #[cfg(unix)]
     const OTHER_COMMIT: &str = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
 
     #[cfg(unix)]
@@ -2585,6 +2586,7 @@ mod tests {
     /// The cases of `scripts/tests/sdk-stamps.txt`, which every reader of a
     /// stamp shares: what each breaks, the build it is checked as, its name
     /// and the stamp's text.
+    #[cfg(unix)]
     fn stamp_cases() -> Vec<(&'static str, &'static str, &'static str, String)> {
         include_str!("../../../../scripts/tests/sdk-stamps.txt")
             .lines()

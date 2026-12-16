@@ -150,10 +150,10 @@ test widened_combiner {
     );
 }
 
-/// TIME-7, END-3: a dictionary of scalars written directly stays quiet where
-/// an evaluation's writes cancel, read through `all_valid`, `delta_value`
-/// and two handlers (hgraph#2005); a set's staged writes stay quiet too
-/// (hgraph#2188).
+/// TIME-7, END-3 through END-5, SET-1: keep direct scalar add/remove
+/// cancellation quiet. Staging protects nested restore (#1070), atomic
+/// dictionary invalidation and whole writes (hgraph#2198, hgraph#2199)
+/// and set cancellation (hgraph#2188).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn cancelled_keyed_writes_stay_quiet_on_the_sdk() {
@@ -208,6 +208,170 @@ fn sequenced(step: i64) -> set<i64> {
     }
 }
 
+# TIME-7, END-3, END-4: cancel inside a held child, then withdraw and
+# replace it. Only the replacement removes 10. Its empty sibling stays quiet.
+fn nested(step: i64) -> dict<i64, dict<i64, i64>> {
+    inject out
+    when {
+        if step == 1 { return [1: [10: 100], 2: []] }
+        let add = delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [12: 200])])
+        if step == 2 {
+            out = add
+            if delta_value(out) == add {
+                out = delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(removed: [12])])
+            }
+        }
+        if step == 3 {
+            out = delta<dict<i64, dict<i64, i64>>>(removed: [1])
+            out = add
+        }
+        if step == 4 {
+            invalidate(out)
+            if valid(out) || modified(out) { return }
+            out = [1: [12: 200], 2: []]
+            if delta_value(out) != add { invalidate(out) }
+        }
+    }
+}
+
+test nested_writes_publish_only_the_net_change {
+    assert eval nested(step: [1, 2, 3, 4]) == [
+        [1: [10: 100], 2: []],
+        _,
+        delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [12: 200], removed: [10])]),
+        delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [12: 200])]),
+    ]
+}
+
+# TYPE-16: an atomic entry's delta is the whole fill. Observe every wake
+# through a scalar because the CLI cannot trace this dictionary (#1429).
+struct Fill {
+    quantity: i64
+}
+
+fn fills(step: i64) -> dict<i64, atomic<Fill>> {
+    inject out
+    when {
+        if step == 1 { return delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 10)]) }
+        if step == 2 {
+            let add = delta<dict<i64, atomic<Fill>>>(updated: [8: Fill(quantity: 80)])
+            out = add
+            if delta_value(out) == add { out = delta<dict<i64, atomic<Fill>>>(removed: [8]) }
+        }
+        if step == 3 {
+            let change = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 11)])
+            out = change
+            if delta_value(out) != change { out = delta<dict<i64, atomic<Fill>>>(removed: [1]) }
+        }
+    }
+}
+
+fn observe(fills: dict<i64, atomic<Fill>>) -> i64 {
+    when {
+        if valid(fills[1]) { return fills[1].quantity + delta_value(fills).updated[1].quantity }
+        return -1
+    }
+}
+
+fn quantities(step: i64) -> i64 => observe(fills(step))
+
+test atomic_entries_cancel_and_republish {
+    assert eval quantities(step: [1, 2, 3]) == [20, _, 22]
+}
+
+# END-4, END-5, SET-1: observe every wake, even when the final output is
+# invalid. Only published validity and membership changes wake keys.
+fn invalidating(step: i64) -> dict<i64, atomic<Fill>> {
+    inject out
+    when {
+        if step == 0 {
+            out = delta<dict<i64, atomic<Fill>>>(updated: [8: Fill(quantity: 80)])
+            invalidate(out)
+            return
+        }
+        if step == 2 {
+            invalidate(out)
+            if valid(out) || modified(out) { return }
+        }
+        let change = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: step)])
+        out = change
+        if delta_value(out) != change { invalidate(out) }
+    }
+}
+
+fn awake(fills: dict<i64, atomic<Fill>>) -> bool {
+    when valid([]) { return valid(fills) }
+}
+
+fn key_wake(members: set<i64>) -> bool {
+    when valid([]) { return valid(members) }
+}
+
+fn dictionary_wakes(step: i64) -> bool => awake(invalidating(step))
+fn membership_wakes(step: i64) -> bool => key_wake(keys(invalidating(step)))
+
+test unset_stays_quiet {
+    assert eval dictionary_wakes(step: [0, 1, 2, 0]) == [_, true, true, false]
+}
+
+test same_keys_stay_quiet {
+    assert eval membership_wakes(step: [1, 2, 0]) == [true, _, false]
+}
+
+# TIME-7, END-3, END-5, SET-1: the order of a whole write and a delta
+# matters. Observe every wake of the completed book and of its keys.
+fn seed(step: i64) -> dict<i64, atomic<Fill>> {
+    when { return delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 10)]) }
+}
+
+fn whole_book(step: i64, seed_book: dict<i64, atomic<Fill>>) -> dict<i64, atomic<Fill>> {
+    inject out
+    when {
+        if step == 0 { return {:} }
+        if step == 1 {
+            out = seed_book
+            return delta<dict<i64, atomic<Fill>>>(removed: [1])
+        }
+        if step == 2 { return seed_book }
+        if step == 3 {
+            out = {:}
+            return delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 11)])
+        }
+        if step == 5 {
+            out = delta<dict<i64, atomic<Fill>>>(removed: [1])
+            return seed_book
+        }
+        out = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 12)])
+        return {:}
+    }
+}
+
+fn amount(book: dict<i64, atomic<Fill>>) -> i64 {
+    when valid([]) {
+        if valid(book[1]) { return book[1].quantity }
+        return 0
+    }
+}
+
+fn whole_amount(step: i64) -> i64 => amount(whole_book(step, seed(step)))
+fn whole_keys(step: i64) -> bool => key_wake(keys(whole_book(step, seed(step))))
+
+test whole_then_remove_is_silent {
+    assert eval whole_amount(step: [0, 1, 4, 2]) == [0, _, _, 10]
+}
+
+test cancelled_whole_writes_leave_keys_quiet {
+    assert eval whole_keys(step: [0, 1, 4, 2]) == [true, _, _, true]
+}
+
+test whole_clear_then_restore_updates_the_entry {
+    assert eval whole_amount(step: [2, 3, 5]) == [10, 11, 10]
+}
+
+test whole_clear_then_restore_leaves_keys_quiet {
+    assert eval whole_keys(step: [2, 3, 5]) == [true, _, _]
+}
+
 test all_valid_reads_a_direct_write { assert eval observes_all_valid(step: [1, 2]) == [[5: 1], _] }
 test delta_value_reads_a_direct_write { assert eval observes_delta(step: [1, 2]) == [[5: 1], _] }
 test two_handlers_cancel_quietly { assert eval two_handlers(step: [1, 2]) == [[5: 1], _] }
@@ -223,7 +387,7 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
         text(&tested.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 12 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -930,9 +1094,12 @@ fn map_child_forwarding_depends_on_the_split() {
         let (_, body) = cpp.split_once(&start).unwrap();
         let (body, _) = body.split_once("}  // namespace n_::").unwrap();
         assert!(body.contains("::hgraph::compiled::map_("), "{body}");
-        assert_eq!(
-            body.contains("::hglrt::keyed_map_child_result("),
-            forwarded,
+        assert!(
+            body.contains(&format!("boundary_.preserve_terminal = {};", !forwarded)),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!("::hglrt::keyed_map_child_result<{forwarded}>(")),
             "{body}"
         );
     }
@@ -953,6 +1120,206 @@ fn map_and_capture_boundaries_run_on_the_sdk() {
     assert!(tested.status.success(), "{stdout}{}", text(&tested.stderr));
     assert!(
         stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// FN-9, MAP-7, CRUN-7: exercise both DeferredSubGraph overloads. The
+/// legacy map_sink_ path still takes a changing-membership loop pending
+/// CTRL-7/CTRL-15 rejection in #1290.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn live_map_composition_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("live-map");
+    let file = write(
+        &root,
+        "demo.live_map.hgl",
+        r#"module demo.live_map
+
+fn at_start(item: i64) -> i64 {
+    inject global_state
+    state seen: i64 = 0
+    start { seen = get<i64>(global_state, "visits") }
+    when { return seen + item }
+    stop { put(global_state, "stopped", true) }
+}
+
+fn visit(item: i64, const step: i64) -> i64 {
+    inject global_state
+    let previous: i64 = get(global_state, "visits")
+    put(global_state, "visits", previous + step)
+    # MAP-7: only the first child's stop lets the next key pass through.
+    if previous == 15 && has(global_state, "stopped") { return item }
+    return at_start(item)
+}
+
+fn mapped(items: dict<str, i64>, const step: i64) -> dict<str, i64> {
+    inject global_state
+    put(global_state, "visits", 10)
+    return map(visit, items, step)
+}
+
+# FN-9, MAP-7: composition precedes start, update keeps the child,
+# removal stops it and re-entry sees the previous composition's write.
+test visits_at_entry {
+    assert eval mapped(items: [
+        {:}, ["a": 1], ["a": 2], delta<dict<str, i64>>(removed: ["a"]),
+        ["b": 7], ["b": 7, "a": 3],
+    ], step: 5) == [
+        {:}, ["a": 16], ["a": 17], delta<dict<str, i64>>(removed: ["a"]),
+        ["b": 7], ["b": 7, "a": 28],
+    ]
+}
+
+fn read_now(pulse: i64) -> i64 {
+    inject global_state
+    when { return get<i64>(global_state, "visits") }
+}
+
+fn sink(items: list<i64>, pulse: i64, const step: i64) -> i64 {
+    inject global_state
+    put(global_state, "visits", 10)
+    let store = global_state
+    for item in items {
+        let previous: i64 = get(store, "visits")
+        put(global_state, "visits", previous + step)
+    }
+    return read_now(pulse)
+}
+
+# CRUN-7: sample on later cycles to avoid ordering sibling nodes.
+test sink_writes_the_same_store {
+    assert eval sink(items: [[], _, [1], _, [2], _, [], _, [3], _],
+        pulse: [_, 1, _, 2, _, 3, _, 4, _, 5], step: 5) ==
+        [_, 10, _, 15, _, 15, _, 15, _, 20]
+}
+
+fn fail(item: i64) -> i64 {
+    let n = 1 // 0
+    return item
+}
+fn fallible(items: list<i64>) -> list<i64> => map(fail, items)
+fn fallible_sink(items: list<i64>, pulse: i64, const divisor: i64) -> i64 {
+    for item in items { let n = 1 // divisor }
+    return pulse
+}
+
+# FN-9, ERR-5: no child is built for the empty collection.
+test failure_waits_for_membership {
+    assert eval fallible(items: [[], _]) == [[], _]
+    assert raises("numeric.division_by_zero") {
+        eval fallible(items: [[], [1]])
+    }
+    assert eval fallible_sink(items: [[], _], pulse: [1, 2], divisor: 0) == [1, 2]
+    assert raises("numeric.division_by_zero") {
+        eval fallible_sink(items: [[], [1]], pulse: [1, 2], divisor: 0)
+    }
+}
+
+fn fixed_visit(item: i64) -> i64 => visit(item, 5)
+
+# MAP-7, CTRL-15: both fixed positions compose before this graph reads back.
+fn fixed(items: list<i64, 2>, pulse: i64) -> i64 {
+    inject global_state
+    put(global_state, "visits", 10)
+    let children = map(fixed_visit, items)
+    let count: i64 = get(global_state, "visits")
+    return pulse + count
+}
+
+test fixed_children_compose_at_wiring {
+    assert eval fixed(items: [_], pulse: [1]) == [21]
+}
+
+# MAP-7, MAP-10: a local node field has a nonempty output path.
+struct Pair {
+    first: i64
+    second: i64
+}
+
+fn pair(member: i64) -> Pair {
+    when { return Pair(first: member, second: member + 1) }
+}
+
+fn project_field(member: i64) -> i64 => pair(member).first
+fn positional(items: list<i64>) -> list<i64> => map(project_field, items)
+fn selected(items: dict<i64, i64>) -> dict<i64, i64> => map{keys: [1]}(project_field, items)
+fn project_sum(a: i64, b: i64) -> i64 => pair(a + b).first
+fn joined(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map(project_sum, a, b)
+
+test positional_projection {
+    assert eval positional(items: [[], [4], [5]]) == [[], [4], [5]]
+}
+
+test explicit_keys_projection {
+    assert eval selected(items: [[1: 4], [1: 5]]) == [[1: 4], [1: 5]]
+}
+
+test joined_projection {
+    assert eval joined(a: [[1: 3], [1: 4]], b: [[1: 1], _]) == [[1: 4], [1: 5]]
+}
+
+# MAP-10, EXPR-9: a growing-list projection is backed by a reference.
+fn values(member: i64) -> list<i64> {
+    when { return [member, member + 1] }
+}
+fn project_element(member: i64) -> i64 => values(member)[0]
+fn by_key(items: dict<i64, i64>) -> dict<i64, i64> => map(project_element, items)
+
+test reference_projection {
+    assert eval by_key(items: [{:}, [1: 4], [1: 5]]) == [{:}, [1: 4], [1: 5]]
+}
+
+# TYPE-14, FN-9, MAP-10: widen an input or a local field on first entry.
+fn visited(member: i64) -> i64? {
+    inject global_state
+    put(global_state, "seen", true)
+    return member
+}
+fn visited_field(member: i64) -> i64? {
+    inject global_state
+    put(global_state, "seen", true)
+    return pair(member).first
+}
+fn by_member(items: dict<i64, i64>) -> dict<i64, i64?> => map(visited, items)
+fn by_field(items: dict<i64, i64>) -> dict<i64, i64?> => map(visited_field, items)
+
+test widened_input {
+    assert eval by_member(items: [{:}, [1: 4]]) == [{:}, [1: 4]]
+}
+test widened_field {
+    assert eval by_field(items: [{:}, [1: 4]]) == [{:}, [1: 4]]
+}
+
+# TYPE-14, MAP-10: a member already nullable still publishes a held null.
+fn optional_identity(member: i64?) -> i64? => member
+fn unchanged(items: dict<i64, i64?>) -> dict<i64, i64?> => map(optional_identity, items)
+
+test nullable_identity {
+    assert eval unchanged(items: [{:}, [1: 4], [1: null], [1: 5]]) ==
+        [{:}, [1: 4], [1: null], [1: 5]]
+}
+
+# FN-9: a graph cannot pass a member connection to a store call.
+fn invalid_visit(member: i64) -> i64? {
+    inject global_state
+    # expect-error(phase, "connection.as_constant")
+    put(global_state, "invalid", member)
+    return member
+}
+"#,
+    );
+    let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert!(tested.status.success(), "{stdout}{}", text(&tested.stderr));
+    assert!(
+        stdout.ends_with(concat!(
+            "rejection cases: 1 passed, 0 failed\n",
+            "executable cases: 11 passed, 0 failed, 0 not run\n",
+        )),
         "{stdout}"
     );
 }

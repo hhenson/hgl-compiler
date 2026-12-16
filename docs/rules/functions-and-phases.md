@@ -146,11 +146,10 @@ transpiler: partial
   switch that can fail with `switch.unmatched` (CTRL-2, CTRL-6, ERR-5).
   Its result passes through a child-owned node where it would otherwise be a boundary
   pass-through or an unpreserved forwarding terminal.
-- Left: FN-9 requires a mapping operator's member graph to be composed, with store
-  operations and fallible work, when the member is created. The hgraph target still
-  declines store operations and fallible work in mapping members and graph loops;
-  hgraph 0.9.36 composes live `map_`/`map_sink_` children (hgraph#2007), and the
-  implementation is pending in the #1775 release work (slice D, CTRL-7, MAP-7).
+- Composes a mapping child on the live run store when its key or position
+  enters. Fallible ordinary work runs then, before the child's nodes start.
+  Fixed positions compose at wiring (CTRL-7, MAP-7, ERR-5).
+- Left: several split growing lists (#370).
 
 ## FN-10
 

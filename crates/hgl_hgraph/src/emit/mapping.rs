@@ -1,92 +1,31 @@
 //! Writes result-bearing map over split dictionaries, or one split growing list (MAP-1, MAP-2).
 //! hgraph owns child lifetime. The keyed publisher exposes the children's publications (MAP-7, MAP-10).
 
-use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Local};
-use hgl_analyser::{LocalKind, Type};
+use hgl_analyser::Type;
 use hgl_diagnostics::Location;
-use hgl_lower::calls::{KeyedMap, KeyedMapInput, KeyedMapProblem};
+use hgl_lower::selection::Step;
+use hgl_lower::wire::{KeyedMap, MapSource};
 
 use super::Emitter;
-use super::anonymous::anonymous_arguments;
 use super::configuration;
-use super::graphs::{HeldInputs, WIRING};
-use super::lifting::Given;
-use super::names;
-use super::nodes::ResultForm;
+use super::graphs::{Printer, WIRING};
 use super::statements::Scope;
 use super::values::INDENT;
-
-enum ParentArgument {
-    Port,
-    Scalar(String),
-}
+use super::{names, reasons};
 
 impl Emitter<'_> {
     /// Wire the split dictionaries and whole arguments to the callback of one child.
     pub(super) fn keyed_map(
         &mut self,
         scope: &mut Scope,
-        value: &Expr,
-        map: Result<KeyedMap, KeyedMapProblem>,
-        held: HeldInputs<'_>,
+        printer: &mut Printer,
+        mut map: KeyedMap,
     ) -> String {
-        let map = match map {
-            Ok(map) => map,
-            Err(KeyedMapProblem::ConstantKey(at)) => {
-                return self.missing(at, "a keyed map with a const key parameter");
-            }
-            Err(KeyedMapProblem::FunctionArgument(at)) => {
-                return self.missing(at, "a keyed map passing a function argument to its child");
-            }
+        let Some(Step::Wire(callback)) = map.child.steps.pop() else {
+            unreachable!("MAP-1 ends in a call")
         };
-        let ExprKind::Call { arguments, .. } = &value.kind else {
-            return self.missing(value.at, "this keyed map");
-        };
-        if let Some(keys) = map.keys
-            && !matches!(arguments[keys].value.ty, Type::Set(_))
-        {
-            return self.missing(
-                arguments[keys].value.at,
-                "a keyed map with a nullable keys connection",
-            );
-        }
-
-        let mut callback = map.callback;
-        // CAP-6, CRUN-7: map's compiled child cannot use the run store yet.
-        if matches!(&callback.kind, ExprKind::Call { lifted: false, .. })
-            && hgl_lower::graphs::composes_store(
-                self.program,
-                self.instances,
-                &scope.body.locals,
-                &[],
-                &[&callback],
-            )
-        {
-            return self.missing(
-                value.at,
-                "the store in a mapping callback built on a separate wiring",
-            );
-        }
-        let ExprKind::Call {
-            callee,
-            arguments: bound,
-            lifted,
-            ..
-        } = &mut callback.kind
-        else {
-            return self.missing(value.at, "a keyed map without a callback");
-        };
-        if let Callee::Anonymous(function) = callee {
-            let Some(with_captures) = anonymous_arguments(scope, function, bound) else {
-                return self.missing(function.at, "a keyed map whose callback capture is unbound");
-            };
-            *bound = with_captures;
-        }
-        let lifted = *lifted;
-
         let name = names::temporary("keyed_map", self.temporary());
-        let mut parent_arguments: Vec<Option<ParentArgument>> =
-            arguments.iter().map(|_| None).collect();
+        let mut parents = Vec::new();
         let mut runtime_parameters = Vec::new();
         let mut scalar_parameters = Vec::new();
         let mut input_ports = Vec::new();
@@ -95,123 +34,76 @@ impl Emitter<'_> {
         let mut key_parameter = None;
         let mut split = Vec::new();
         let mut given = Vec::new();
-        for (position, argument) in bound.iter().enumerate() {
+        for (position, input) in map.inputs.iter().enumerate() {
+            let ty = &input.ty;
+            let at = input.at;
             let child_name = format!("input_{position}_");
             let parent_name = |source| format!("map_argument_{source}_");
-            let ty = &argument.value.ty;
-            let at = argument.value.at;
-            let binding = map.inputs.get(position).copied();
-            let scalar = matches!(binding, Some(KeyedMapInput::Configuration(_)))
-                || binding.is_none() && !argument.value.is_connection();
-            if scalar {
+            if map.child.captures.configured.contains(&position) {
                 let Some((parameter, written, read)) = self.map_scalar(ty, at, &child_name) else {
                     return "0".to_string();
                 };
-                let parent = match binding {
-                    Some(KeyedMapInput::Configuration(source)) => {
-                        parent_arguments[source] = Some(ParentArgument::Scalar(written.clone()));
-                        parent_name(source)
+                let parent = match &input.source {
+                    MapSource::Configured(source) => {
+                        parents.push((source, written.clone()));
+                        parent_name(source.position)
                     }
-                    _ => {
+                    MapSource::Captured(capture) => {
                         let parent = format!("map_capture_{position}_");
-                        let expression = self.expression(scope, &argument.value);
+                        let expression = printer.supply(self, scope, capture);
                         captures.push_str(&format!("const {written} {parent} = {expression}; "));
                         parent
                     }
+                    _ => unreachable!("a configuration input"),
                 };
                 scalars.push(configuration::given(self.program, ty, &written, &parent));
                 scalar_parameters.push(parameter);
-                given.push(Given {
-                    position,
-                    written: read,
-                    input: None,
-                });
+                given.push((position, read));
                 continue;
             }
-
             let Some(schema) = self.temporal_schema(ty, at) else {
                 return "0".to_string();
             };
             let parameter = format!("::hgraph::Port<{schema}> {child_name}");
-            match binding {
-                Some(KeyedMapInput::Key) => key_parameter = Some(parameter),
-                Some(KeyedMapInput::Split(source) | KeyedMapInput::Whole(source)) => {
-                    parent_arguments[source] = Some(ParentArgument::Port);
-                    if matches!(binding, Some(KeyedMapInput::Split(_))) {
+            match &input.source {
+                MapSource::Key => key_parameter = Some(parameter),
+                MapSource::Split(source) | MapSource::Whole(source) => {
+                    parents.push((source, "auto".into()));
+                    if matches!(input.source, MapSource::Split(_)) {
                         split.push(input_ports.len());
                     }
                     runtime_parameters.push(parameter);
-                    input_ports.push(format!("{}.erased()", parent_name(source)));
+                    input_ports.push(format!("{}.erased()", parent_name(source.position)));
                 }
-                None => {
+                MapSource::Captured(capture) => {
                     let parent = format!("map_capture_{position}_");
-                    let port = self.connection(scope, &argument.value, ty);
+                    let port = printer.supply(self, scope, capture);
                     captures.push_str(&format!("const auto {parent} = {port}; "));
                     runtime_parameters.push(parameter);
                     input_ports.push(format!("{parent}.erased()"));
                 }
-                Some(KeyedMapInput::Configuration(_)) => unreachable!(),
+                MapSource::Configured(_) => unreachable!(),
             }
-            given.push(Given {
-                position,
-                written: child_name,
-                input: Some(ty.clone()),
-            });
+            given.push((position, child_name));
         }
-        if split.is_empty() {
-            return self.missing(value.at, "a keyed map without a split dictionary");
-        }
-        let local_body = Body {
-            locals: bound
-                .iter()
-                .enumerate()
-                .map(|(position, arg)| Local {
-                    at: arg.value.at,
-                    name: format!("input_{position}_"),
-                    kind: LocalKind::Parameter,
-                    ty: arg.value.ty.clone(),
-                    category: arg.value.category,
-                })
-                .collect(),
-            statements: Vec::new(),
-        };
-        let mut callback_scope = Scope::cold(self.program, &local_body);
-        let call = if lifted {
-            self.lifted(
-                &mut callback_scope,
-                &callback,
-                &given,
-                &[],
-                Some(&callback.ty),
-            )
-        } else {
-            let given: Vec<_> = given
-                .into_iter()
-                .map(|arg| (arg.position, arg.written))
-                .collect();
-            self.temporal_call_in_form(
-                &mut callback_scope,
-                &callback,
-                HeldInputs {
-                    given: &given,
-                    ..HeldInputs::default()
-                },
-                ResultForm::Whole,
-            )
-        };
-        let Some(result) = self.temporal_schema(&value.ty, value.at) else {
+        let call = Printer::callback(self, scope, map.child.steps, &callback, &given);
+        let Some(result) = self.temporal_schema(map.gives.ty(&[]), map.at) else {
             return "0".to_string();
         };
-        let Some(child_result) = self.temporal_schema(&callback.ty, callback.at) else {
+        let ty = map.child.gives[0].ty(&[]);
+        let Some(child_result) = self.temporal_schema(ty, callback.at) else {
             return "0".to_string();
         };
         // MAP-8, MAP-10: a child can outlive a split entry or a position's value.
         // TYPE-16c: native list pass-through loses in-place removals (hgraph#2194).
-        let call = if map.keys.is_some() || split.len() > 1 || map.positional {
-            format!("::hglrt::keyed_map_child_result({WIRING}, {call})")
-        } else {
-            call
-        };
+        // TYPE-14: a nullable result may be a widened view of a boundary
+        // input or a local field, even through another graph. hgraph checks
+        // the physical source at entry, so publish the declared type.
+        let own_terminal = map.keys.is_some()
+            || split.len() > 1
+            || map.positional
+            || matches!(ty.omission_removed(), Type::Nullable(_));
+        let call = format!("::hglrt::keyed_map_child_result<{own_terminal}>({WIRING}, {call})");
         let key_policy = if key_parameter.is_some() {
             "First"
         } else {
@@ -222,7 +114,7 @@ impl Emitter<'_> {
         parameters.extend(runtime_parameters);
         parameters.extend(scalar_parameters);
         let Some(context) = self.temporal.as_mut() else {
-            return self.missing(value.at, "a keyed map outside temporal composition");
+            return self.missing_reason(map.at, &reasons::MAP_OUTSIDE);
         };
         context.lifted.push(format!(
             "// MAP-9: hgraph supplies the key first, whatever its callback slot.\n\
@@ -232,22 +124,20 @@ impl Emitter<'_> {
             parameters.join(", ")
         ));
 
-        // EXPR-2: hold the arguments in their written order before reordering ports.
-        if let Some(keys) = map.keys {
-            parent_arguments[keys] = Some(ParentArgument::Port);
-        }
         // MAP-5: the split ports are already in the callback's parameter order.
-        let keys = if let Some(keys) = map.keys {
-            format!("map_argument_{keys}_.erased()")
+        let keys = if let Some(keys) = &map.keys {
+            parents.push((keys, "auto".into()));
+            format!("map_argument_{}_.erased()", keys.position)
         } else if split.len() == 1 {
             "::std::nullopt".to_string()
         } else {
-            let join = if let Some(join) = map.join {
-                let written = &arguments[join].value;
+            let join = if let Some(join) = &map.join {
+                let written = &join.binding;
                 let Some(ty) = self.written_type(&written.ty, written.at) else {
                     return "0".to_string();
                 };
-                parent_arguments[join] = Some(ParentArgument::Scalar(ty.clone()));
+                parents.push((join, ty.clone()));
+                let join = join.position;
                 let left = names::identifier("left");
                 let outer = names::identifier("outer");
                 format!(
@@ -268,41 +158,32 @@ impl Emitter<'_> {
             format!("::hglrt::published_map_entries({WIRING}, children_)")
         };
         let mut wiring = String::new();
-        for (source, (argument, mode)) in arguments.iter().zip(parent_arguments).enumerate() {
-            let Some(mode) = mode else { continue };
-            let held = held
-                .given
-                .iter()
-                .find(|(index, _)| *index == source)
-                .map(|(_, written)| written);
-            let (written_type, expression) = match mode {
-                ParentArgument::Port => (
-                    "auto".to_string(),
-                    match held {
-                        Some(written) => written.clone(),
-                        None => self.connection(scope, &argument.value, &argument.value.ty),
-                    },
-                ),
-                ParentArgument::Scalar(written_type) => (
-                    written_type,
-                    match held {
-                        Some(written) => written.clone(),
-                        None => self.expression(scope, &argument.value),
-                    },
-                ),
-            };
+        // EXPR-2: keys and join are held at their written positions too.
+        parents.sort_by_key(|(arg, _)| arg.position);
+        for (argument, written_type) in parents {
+            let source = argument.position;
+            let expression = printer.supply(self, scope, &argument.binding.from);
             wiring.push_str(&format!(
                 "const {written_type} map_argument_{source}_ = {expression}; "
             ));
         }
-        let mut compile = vec![WIRING.to_string()];
-        compile.extend(scalars);
+        // FN-9, MAP-7: a member may compose a different graph on each
+        // activation. Preserve direct dictionary pass-through where the
+        // result needs neither independent withdrawal nor widening.
+        let compose = super::control::composer(&name, scalars.into_iter());
+        let signature = names::string(&format!(
+            "{}:map on line {}:{name}",
+            self.program.modules[self.module].path,
+            self.line_of(map.at)
+        ));
+        let preserve = !own_terminal;
         format!(
             "[&] {{ {wiring}{captures}\
              const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}}; \
              constexpr ::std::array<::std::size_t, {}> split_{{{}}}; \
+             auto boundary_ = ::hgraph::boundary_of<{name}>(); boundary_.preserve_terminal = {preserve}; \
              const ::hgraph::Port<{result}> children_{{{WIRING}, ::hgraph::compiled::map_(\
-             {WIRING}, inputs_, split_, ::hgraph::compile_subgraph<{name}>({}), \
+             {WIRING}, inputs_, split_, ::hgraph::DeferredSubGraph{{::std::move(boundary_), {compose}, {signature}}}, \
              ::hgraph::MapKeyArg::{key_policy}, {keys})}}; \
              return {publish}; }}()",
             input_ports.len(),
@@ -313,7 +194,6 @@ impl Emitter<'_> {
                 .map(usize::to_string)
                 .collect::<Vec<_>>()
                 .join(", "),
-            compile.join(", "),
         )
     }
 

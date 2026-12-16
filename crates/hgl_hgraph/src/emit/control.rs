@@ -18,7 +18,7 @@
 //! | A `switch` with no `default` (CTRL-6: "An unmatched selector uses default or fails") | a default branch given the selector, which fails as it starts (`::hglrt::unmatched`) |
 //! | `var x = c`, `x = d`, with `c`, `d` connections (CTRL-14) | `::hgraph::Port<S> x = c;`, `x = d;` |
 //! | `x.bid = d`, a field of a struct or a constant position of a tuple of a `var` that holds a connection, at any depth (EXPR-15) | `x = ::hglrt::replaced_field<0>(x, d);`: a new structural port of `x`'s other children and `d`, so that a `let` that took `x` before keeps what it took |
-//! | `for name, price in prices`, `for item in items` over a connection of `dict<K, V>` or `list<T>` (CTRL-7, CTRL-15) | a struct `each_00_` in the graph's struct, its child graph `child_`, given the key where the body reads it, the member and what it takes, and its `wire_`, which wires it with hgraph's `compiled::map_sink_`: a child for each key or position |
+//! | Legacy changing-membership loop pending rejection (#1290, CTRL-7, CTRL-15) | `compiled::map_sink_` with a `DeferredSubGraph` composed on member entry (FN-9) |
 //! | `for item in items` over a connection of `list<T, N>` (CTRL-15) | the body written `N` times, each in a block where `item` is the list's child at that position |
 //!
 //! hgraph's `switch_` starts the branch a key selects, stops the one
@@ -46,13 +46,7 @@
 //! Not written yet, and reported: a `for` over a connection of a set
 //! (hgraph's `compiled::map_` makes children for the keys of a dictionary
 //! or the positions of a list, and takes no set of keys alone), a loop's
-//! key read other than as the argument of a temporal parameter, the
-//! store read in a loop's body (hgraph builds a mapping child graph
-//! on a wiring of its own, which neither sees nor sets the root's store),
-//! an ordinary value that may fail computed in a loop's child, in a graph
-//! called there at any depth, or as the default of a parameter a call there
-//! leaves out (hgraph compiles every mapping child as the graph around it is
-//! built, where FN-9 has its calls evaluated as the child is built), a
+//! key read other than as the argument of a temporal parameter, a
 //! `return` under a branch selected at runtime in an ordinary collection loop or
 //! a range with unresolved bounds, and a return inside a consumed `if` expression.
 
@@ -60,8 +54,7 @@ use hgl_analyser::hir::{Expr, ExprKind, Stmt, ValueCategory, walk_statement_node
 use hgl_analyser::{LocalKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::graphs::{
-    always_returns, composes_store, computed_while_built, configured, key_read_as_value,
-    may_return, named_in, parts, returning, taken,
+    always_returns, configured, key_read_as_value, may_return, named_in, parts, returning, taken,
 };
 use hgl_lower::selection::{self, Branch, Key, Lowered, Output, Selection, Site, Step};
 
@@ -73,6 +66,30 @@ use super::nodes::{Context, Kind, Role};
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
+
+/// FN-9, CRUN-7: bind an outer store name anew when the child starts.
+fn store_binding(indent: &str, name: &str) -> String {
+    format!(
+        "{indent}[[maybe_unused]] const ::hglrt::GlobalState {name}{{{WIRING}.global_state()}};\n"
+    )
+}
+
+/// FN-9: a deferred child outlives its parent wiring call. Capture only
+/// the configurations by value and compile on the activation's live wiring.
+pub(super) fn composer(graph: &str, scalars: impl Iterator<Item = String>) -> String {
+    let mut captures = Vec::new();
+    let mut given = vec!["live_".to_string()];
+    for (index, value) in scalars.enumerate() {
+        let name = names::temporary("configuration", index);
+        captures.push(format!("{name} = {value}"));
+        given.push(name);
+    }
+    format!(
+        "[{}](::hgraph::Wiring& live_) mutable {{ return ::hgraph::compile_subgraph<{graph}>({}); }}",
+        captures.join(", "),
+        given.join(", ")
+    )
+}
 
 /// What the family keeps while it writes a graph.
 #[derive(Default)]
@@ -356,6 +373,7 @@ impl Emitter<'_> {
     fn write_step(&mut self, scope: &mut Scope, step: Step, depth: usize, text: &mut String) {
         match step {
             Step::Wire(wire) => self.wire_statement(scope, vec![], wire, depth, text),
+            Step::KeyedMap(_) | Step::Reduction(_) => unreachable!("a mapping supplies a temp"),
             Step::Each(each) => self.composition_loop(scope, each, depth, text),
             Step::Hir(Stmt::For {
                 names,
@@ -374,18 +392,9 @@ impl Emitter<'_> {
 
     /// The changing-membership HIR fallback, pending #1290.
     ///
-    /// The child is a graph of its own, which hgraph's `compiled::map_sink_`
-    /// runs for each key of a dictionary or each position of a list: it
-    /// keeps a child while its member stays and stops it where the member
-    /// is removed, and one added again starts fresh (CTRL-7: "Update
-    /// keeps the child; removal stops it; reinsertion creates fresh
-    /// state"). The connections the body reads of the graph around it are
-    /// given to each child whole ("Captured temporal connections are bound
-    /// whole and add no membership"), and each ordinary value as its
-    /// configuration. hgraph gives a child its key as a connection, so a
-    /// key is read only as the whole argument of a temporal parameter
-    /// (`hgl_lower::graphs::key_read_as_value`), where a connection is
-    /// what is taken.
+    /// Keep this legacy sink path separate from composition loops (CTRL-7,
+    /// CTRL-15). Like a result-bearing map, it binds ports whole and owns
+    /// ordinary captures until each activation (FN-9, MAP-7).
     fn each(
         &mut self,
         scope: &mut Scope,
@@ -435,14 +444,14 @@ impl Emitter<'_> {
             &declared,
             &bound,
         );
-        if self.reads_a_capability(scope, &configured, at) {
-            return;
-        }
-        if composes_store(program, self.instances, locals, body, &[]) {
-            self.unsupported(at, "the store in a loop's body, a child graph that hgraph builds on a wiring of its own, which neither sees nor sets the root's store");
-            return;
-        }
-        if self.computes_while_built(body, &[]) {
+        // FN-9, CRUN-7: a captured store alias refers to the live wiring,
+        // never a configuration copied from the enclosing graph.
+        let store_type = program.capability_type("global_state");
+        let (stores, configured): (Vec<_>, Vec<_>) = configured
+            .into_iter()
+            .partition(|&local| store_type.as_ref() == Some(&locals[local].ty));
+        if let Some(name) = self.configured_capability(scope, &configured) {
+            self.unsupported(at, &format!("a `{name}` read in a loop's body"));
             return;
         }
         let Some(element) = self.temporal_schema(element, at) else {
@@ -507,6 +516,10 @@ impl Emitter<'_> {
         child_bound.push(member);
         child_bound.extend(key);
         let mut statements = String::new();
+        for store in stores {
+            statements.push_str(&store_binding(&INDENT.repeat(3), &scope.local(store)));
+            child_bound.push(store);
+        }
         let mut child_scope = Scope::child(program, scope);
         let before = std::mem::replace(&mut self.control.bound, child_bound);
         let unrolling = std::mem::take(&mut self.control.unrolling);
@@ -542,10 +555,10 @@ impl Emitter<'_> {
             .iter()
             .map(|(port, _)| format!("{port}.erased()"))
             .collect();
-        let mut given = vec![WIRING.to_string()];
-        given.extend(scalars.iter().map(|(local, scalar, written)| {
+        let given = scalars.iter().map(|(local, scalar, written)| {
             super::configuration::given(program, &locals[*local].ty, written, scalar)
-        }));
+        });
+        let compose = composer("child_", given);
         let keyed = if key.is_some() {
             "::hgraph::MapKeyArg::First"
         } else {
@@ -561,13 +574,12 @@ impl Emitter<'_> {
              {INDENT}{INDENT}static void compose({})\n{INDENT}{INDENT}{{\n{statements}{INDENT}{INDENT}}}\n{INDENT}}};\n\n\
              {INDENT}static void wire_({})\n{INDENT}{{\n\
              {deeper}const ::std::array<::hgraph::WiringPortRef, {}> broadcast_{{{}}};\n\
-             {deeper}::hgraph::compiled::map_sink_({WIRING}, collection_, broadcast_, ::hgraph::compile_subgraph<child_>({}), {keyed});\n\
+             {deeper}::hgraph::compiled::map_sink_({WIRING}, collection_, broadcast_, ::hgraph::DeferredSubGraph{{::hgraph::boundary_of<child_>(), {compose}, {label}}}, {keyed});\n\
              {INDENT}}}\n}};\n",
             parameters.join(", "),
             wired.join(", "),
             erased.len(),
             erased.join(", "),
-            given.join(", "),
         );
         if let Some(context) = self.temporal.as_mut() {
             context.lifted.push(struct_text);
@@ -591,25 +603,6 @@ impl Emitter<'_> {
         ));
     }
 
-    /// Reports an ordinary value that may fail which a mapping child
-    /// computes, in `statements` or in `tails`, the values it gives, and
-    /// says whether it did. FN-9: a child of a `for` over a temporal
-    /// collection "is built then, and its calls are evaluated then", as the
-    /// member starts; hgraph compiles every mapping child once, while the
-    /// graph around it is built, and so would compute it before that
-    /// ([`computed_while_built`]).
-    fn computes_while_built(&mut self, statements: &[Stmt], tails: &[&Expr]) -> bool {
-        let Some(computed) = computed_while_built(self.program, self.instances, statements, tails)
-        else {
-            return false;
-        };
-        self.unsupported(
-            computed,
-            "an ordinary value that may fail computed in a loop's body, which hgraph computes while the graph around it is built",
-        );
-        true
-    }
-
     /// A capability that hgraph cannot carry as a child configuration.
     fn configured_capability(&self, scope: &Scope, configured: &[usize]) -> Option<String> {
         let program = self.program;
@@ -627,22 +620,6 @@ impl Emitter<'_> {
                 }),
                 _ => None,
             })
-    }
-
-    /// Reports a capability captured by the current mapping implementation (FN-9).
-    fn reads_a_capability(&mut self, scope: &Scope, configured: &[usize], at: Location) -> bool {
-        let Some(name) = self.configured_capability(scope, configured) else {
-            return false;
-        };
-        if name == "GlobalState" {
-            self.unsupported(
-                at,
-                "the store in a loop's body, a child graph that hgraph builds on a wiring of its own, which neither sees nor sets the root's store",
-            );
-        } else {
-            self.unsupported(at, &format!("a `{name}` read in a loop's body"));
-        }
-        true
     }
 
     /// The `if` `value` over the ordinary value `condition`, whose value
@@ -863,39 +840,25 @@ impl Emitter<'_> {
                  {INDENT}{INDENT}static {branch_returns} compose({})\n{INDENT}{INDENT}{{\n{body}{INDENT}{INDENT}}}\n{INDENT}}};\n\n",
                 parameters.join(", ")
             ));
-            let mut given = vec![WIRING.to_string()];
-            given.extend(scalars.iter().map(|(local, scalar, written)| {
+            let given = scalars.iter().map(|(local, scalar, written)| {
                 super::configuration::given(program, &locals[*local].ty, written, scalar)
-            }));
-            let graph_call = format!("::hgraph::compile_subgraph<{graph}>({})", given.join(", "));
+            });
             let graph_call = if deferred {
-                // The composer outlives `wire_`, so it owns each captured
-                // configuration. Its stable signature is required for
-                // checkpoint recovery of a child composed at selection.
-                let captures: Vec<String> = given
-                    .iter()
-                    .skip(1)
-                    .enumerate()
-                    .map(|(index, value)| {
-                        format!("{} = {value}", names::temporary("configuration", index))
-                    })
-                    .collect();
-                let mut live_given = vec!["live_".to_string()];
-                live_given.extend(
-                    (0..scalars.len()).map(|index| names::temporary("configuration", index)),
-                );
+                let compose = composer(&graph, given);
                 let signature = names::string(&format!(
                     "{}:{what} on line {line}:branch {position}",
                     program.modules[self.module].path
                 ));
                 format!(
-                    "{{}}, {takes_key}, ::hgraph::boundary_of<{graph}>(), \
-                     [{}](::hgraph::Wiring& live_) mutable {{ return ::hgraph::compile_subgraph<{graph}>({}); }}, {signature}",
-                    captures.join(", "),
-                    live_given.join(", ")
+                    "{{}}, {takes_key}, ::hgraph::boundary_of<{graph}>(), {compose}, {signature}"
                 )
             } else {
-                graph_call
+                let mut arguments = vec![WIRING.to_string()];
+                arguments.extend(given);
+                format!(
+                    "::hgraph::compile_subgraph<{graph}>({})",
+                    arguments.join(", ")
+                )
             };
             match (&branch.key, case) {
                 // CTRL-6: "Switch labels are typed source constants ...
@@ -1060,8 +1023,7 @@ impl Emitter<'_> {
             .collect();
         if branch.body.built.on_activation() {
             for &store in &branch.body.captures.stores {
-                let name = scope.local(store);
-                text.push_str(&format!("{indent}[[maybe_unused]] const ::hglrt::GlobalState {name}{{{WIRING}.global_state()}};\n"));
+                text.push_str(&store_binding(&indent, &scope.local(store)));
                 bound.push(store);
             }
         }

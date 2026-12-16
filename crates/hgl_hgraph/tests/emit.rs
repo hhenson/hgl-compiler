@@ -1247,10 +1247,10 @@ fn a_store_read_that_drives_branch_wiring_is_written() {
     }
 }
 
-/// FN-9: mapping children still lack live composition (hgraph#2007), so
-/// neither store access nor fallible ordinary work may run at root wiring.
+/// FN-9, MAP-7: direct, specialized and anonymous children compose on
+/// activation. Include the legacy sink path pending #1290.
 #[test]
-fn mapping_children_still_reject_store_and_fallible_composition() {
+fn mapping_children_defer_store_and_fallible_composition() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -1297,48 +1297,25 @@ fn mapping_children_still_reject_store_and_fallible_composition() {
         )],
         &hgl_hgraph::runtime::provides,
     );
-    assert!(
-        emitted
-            .reported
-            .iter()
-            .filter(|message| message.contains("the store in a loop's body"))
-            .count()
-            == 4,
-        "{:?}",
-        emitted.reported
-    );
-    assert!(
-        emitted
-            .reported
-            .iter()
-            .any(|message| message.contains("the store in a mapping callback")),
-        "{:?}",
-        emitted.reported
-    );
-    assert!(
-        emitted
-            .reported
-            .iter()
-            .any(|message| message
-                .contains("an ordinary value that may fail computed in a loop's body")),
-        "{:?}",
-        emitted.reported
-    );
-    assert!(emitted.blocked("empty_indirect").is_some());
-    assert!(emitted.blocked("empty_map").is_some());
-    assert!(emitted.blocked("empty_map_dict").is_some());
-    assert!(emitted.blocked("empty_map_anonymous").is_some());
-    assert_eq!(
-        emitted
-            .reported
-            .iter()
-            .filter(|message| message
-                .contains("an ordinary value that may fail computed in a loop's body"))
-            .count(),
-        2,
-        "{:?}",
-        emitted.reported
-    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for (call, count) in [("compiled::map_(", 3), ("compiled::map_sink_(", 6)] {
+        let children: Vec<_> = unit.lines().filter(|line| line.contains(call)).collect();
+        assert_eq!(children.len(), count, "{children:?}");
+        for child in children {
+            assert!(child.contains("::hgraph::DeferredSubGraph{"), "{child}");
+            assert!(child.contains("(::hgraph::Wiring& live_)"), "{child}");
+        }
+    }
 }
 
 /// The activity of a node's inputs (TIME-9, END-5) and the temporal form
@@ -2978,6 +2955,9 @@ fn a_dictionary_of_atomic_structs_is_written() {
         .find(|file| file.path == "modules/mod-demo-atomic_struct_dict.cpp")
         .unwrap()
         .text;
+    // TIME-7: netted writes only deltas. Retain staging for the whole
+    // atomic dictionary shape until all write orders are safe (#1812).
+    assert!(unit.contains("::hglrt::KeyedEvaluation<"), "{unit}");
     let fill = "::hgl::demo_hgl::atomic_struct_dict_hgl::m_::Fill_hgl";
     for written in [
         format!("::hgraph::TSD<::hgraph::Str, ::hgraph::TS<{fill}>>"),
@@ -2985,6 +2965,47 @@ fn a_dictionary_of_atomic_structs_is_written() {
         format!("::hglrt::dict_delta<::hgraph::Str, {fill}, {fill}>"),
     ] {
         assert!(unit.contains(&written), "{written} in\n{unit}");
+    }
+}
+
+/// TIME-7, END-4, SET-1: nested dictionaries need staging for withdraw
+/// and restore (#1070). Top-level atomic dictionaries need it across
+/// handlers for invalidation and mixed writes (hgraph#2198, hgraph#2199).
+#[test]
+fn nested_and_atomic_dictionary_writes_stay_staged() {
+    for (entry, first, last) in [
+        ("dict<i64, i64>", "out = [1: []]", "[2: []]"),
+        ("dict<i64, atomic<Fill>>", "out = [1: []]", "[2: []]"),
+        ("atomic<Fill>", "invalidate(out)", "{:}"),
+        (
+            "atomic<Fill>",
+            "out = {:}",
+            "delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: step)])",
+        ),
+    ] {
+        let source = format!(
+            r#"module m
+struct Fill {{
+    quantity: i64
+}}
+
+export fn restore(step: i64) -> dict<i64, {entry}> {{
+    inject out
+    when {{ {first} }}
+    when {{ return {last} }}
+}}
+"#
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, Vec::<String>::new());
+        let unit = &emitted
+            .output
+            .files
+            .iter()
+            .find(|file| file.path == "modules/mod-m.cpp")
+            .unwrap()
+            .text;
+        assert!(unit.contains("::hglrt::KeyedEvaluation<"), "{unit}");
     }
 }
 
