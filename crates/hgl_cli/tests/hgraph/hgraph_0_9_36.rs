@@ -1108,13 +1108,54 @@ fn by_key(items: dict<i64, i64>) -> dict<i64, i64> => map(project_element, items
 test reference_projection {
     assert eval by_key(items: [{:}, [1: 4], [1: 5]]) == [{:}, [1: 4], [1: 5]]
 }
+
+# TYPE-14, FN-9, MAP-10: widen an input or a local field on first entry.
+fn visited(member: i64) -> i64? {
+    inject global_state
+    put(global_state, "seen", true)
+    return member
+}
+fn visited_field(member: i64) -> i64? {
+    inject global_state
+    put(global_state, "seen", true)
+    return pair(member).first
+}
+fn by_member(items: dict<i64, i64>) -> dict<i64, i64?> => map(visited, items)
+fn by_field(items: dict<i64, i64>) -> dict<i64, i64?> => map(visited_field, items)
+
+test widened_input {
+    assert eval by_member(items: [{:}, [1: 4]]) == [{:}, [1: 4]]
+}
+test widened_field {
+    assert eval by_field(items: [{:}, [1: 4]]) == [{:}, [1: 4]]
+}
+
+# TYPE-14, MAP-10: a member already nullable still publishes a held null.
+fn optional_identity(member: i64?) -> i64? => member
+fn unchanged(items: dict<i64, i64?>) -> dict<i64, i64?> => map(optional_identity, items)
+
+test nullable_identity {
+    assert eval unchanged(items: [{:}, [1: 4], [1: null], [1: 5]]) ==
+        [{:}, [1: 4], [1: null], [1: 5]]
+}
+
+# FN-9: a graph cannot pass a member connection to a store call.
+fn invalid_visit(member: i64) -> i64? {
+    inject global_state
+    # expect-error(phase, "connection.as_constant")
+    put(global_state, "invalid", member)
+    return member
+}
 "#,
     );
     let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&tested.stdout);
     assert!(tested.status.success(), "{stdout}{}", text(&tested.stderr));
     assert!(
-        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with(concat!(
+            "rejection cases: 1 passed, 0 failed\n",
+            "executable cases: 11 passed, 0 failed, 0 not run\n",
+        )),
         "{stdout}"
     );
 }

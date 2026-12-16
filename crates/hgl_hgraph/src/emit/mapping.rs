@@ -192,7 +192,13 @@ impl Emitter<'_> {
         };
         // MAP-8, MAP-10: a child can outlive a split entry or a position's value.
         // TYPE-16c: native list pass-through loses in-place removals (hgraph#2194).
-        let own_terminal = map.keys.is_some() || split.len() > 1 || map.positional;
+        // TYPE-14: a nullable result may be a widened view of a boundary
+        // input or a local field, even through another graph. hgraph checks
+        // the physical source at entry, so publish the declared type.
+        let own_terminal = map.keys.is_some()
+            || split.len() > 1
+            || map.positional
+            || matches!(callback.ty.omission_removed(), Type::Nullable(_));
         let call = format!("::hglrt::keyed_map_child_result<{own_terminal}>({WIRING}, {call})");
         let key_policy = if key_parameter.is_some() {
             "First"
@@ -278,8 +284,8 @@ impl Emitter<'_> {
             ));
         }
         // FN-9, MAP-7: a member may compose a different graph on each
-        // activation. Preserve direct dictionary pass-through. Where an
-        // input can withdraw independently the child must own its writer.
+        // activation. Preserve direct dictionary pass-through where the
+        // result needs neither independent withdrawal nor widening.
         let compose = super::control::composer(&name, scalars.into_iter());
         let signature = names::string(&format!(
             "{}:map on line {}:{name}",
