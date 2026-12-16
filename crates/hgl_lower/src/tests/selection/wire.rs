@@ -477,3 +477,4 @@ fn contextual_reads_are_placed_once() {
         assert_eq!(reads.len(), count);
     }
 }
+mod mapping;

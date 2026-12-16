@@ -26,8 +26,7 @@ use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase,
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::selection::{Output, Step};
-pub(super) use hgl_lower::wire::widened_from;
-use hgl_lower::wire::{self, Call, Mapping, Operand, Run, Statement, Wire, Wired};
+use hgl_lower::wire::{self, Call, Operand, Run, Statement, Wire, Wired};
 
 use super::Emitter;
 use super::anonymous::anonymous_signature;
@@ -408,16 +407,6 @@ impl<'a> Printer<'a> {
         }
     }
 
-    // Only a mapping returned directly by held_call owns these positions.
-    // Nested mappings have their own arguments, even after we take the last step.
-    fn mapping_inputs(&self) -> HeldInputs<'a> {
-        if self.steps.is_empty() {
-            self.held
-        } else {
-            HeldInputs::default()
-        }
-    }
-
     pub(super) fn operand(
         &mut self,
         emitter: &mut Emitter,
@@ -437,15 +426,7 @@ impl<'a> Printer<'a> {
             Operand::Value { value, .. } => Some(emitter.expression(scope, value)),
             Operand::Default { value, .. } => emitter.write_default(&DefaultValue::Declared(value)),
             Operand::Null { .. } => Some("::std::nullopt".into()),
-            Operand::Hir { value, .. } => Some(match wire::mapping(emitter.program, value) {
-                Some(Mapping::Map(source, map)) => {
-                    emitter.keyed_map(scope, source, map, self.mapping_inputs())
-                }
-                Some(Mapping::Reduction(reduction)) => {
-                    emitter.ordered_reduction(scope, value, &reduction, self.mapping_inputs())
-                }
-                None => emitter.remaining_wiring(scope, value),
-            }),
+            Operand::Hir { value, .. } => Some(emitter.remaining_wiring(scope, value)),
             Operand::Temp { name, .. } => {
                 let step = self.steps[name.0 as usize]
                     .take()
@@ -460,10 +441,29 @@ impl<'a> Printer<'a> {
                 match step {
                     Step::Wire(wire) => self.wire(emitter, scope, &wire, form),
                     Step::Selection(selection) => emitter.selection(scope, selection),
+                    Step::KeyedMap(map) => Some(emitter.keyed_map(scope, self, *map)),
+                    Step::Reduction(fold) => Some(emitter.ordered_reduction(scope, self, *fold)),
                     _ => unreachable!("only producers name a temp"),
                 }
             }
         }
+    }
+
+    /// MAP-1, RED-5: begin a separate run with only the child's inputs.
+    pub(super) fn callback(
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        steps: Vec<Step>,
+        call: &Wire,
+        given: &[(usize, String)],
+    ) -> String {
+        let held = HeldInputs {
+            given,
+            ..HeldInputs::default()
+        };
+        Printer::new(steps, held)
+            .wire(emitter, scope, call, ResultForm::Whole)
+            .unwrap_or_else(|| "0".into())
     }
 
     pub(super) fn wire(
@@ -658,19 +658,4 @@ impl Family for Graphs {
         (emitter.kind() == Some(Kind::Graph) && value.is_connection())
             .then(|| emitter.missing_reason(value.at, &reasons::CONNECTION_HERE))
     }
-}
-
-/// MAP-1, RED-5: argument positions belong to a single call.
-#[test]
-fn only_a_root_mapping_takes_held_inputs() {
-    let given = [(1, "outer".to_owned())];
-    let held = HeldInputs {
-        given: &given,
-        ..HeldInputs::default()
-    };
-    let mut printer = Printer::new(Vec::new(), held);
-    assert_eq!(printer.mapping_inputs().given, given);
-    // The enclosing call has been taken from its slot for printing.
-    printer.steps.push(None);
-    assert!(printer.mapping_inputs().given.is_empty());
 }
