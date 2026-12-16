@@ -714,6 +714,48 @@ fn structs_with_tuple_fields_are_temporal_values() {
     );
 }
 
+/// TYPE-3, TYPE-11, TYPE-16 (#1831): a window supplied as T loses its
+/// identity and arrival delta in the C++ template. A window declared in
+/// the field itself (#1504) keeps both, and a list argument stays a list.
+#[test]
+fn window_type_arguments_are_declined() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            "module m
+struct G<T> { x: T }
+fn book(price: i64) -> G<rolling_window<i64, 3>> {
+    when modified(price) { return delta<G<rolling_window<i64, 3>>>(x: price) }
+}
+fn count(g: G<rolling_window<i64, 3>>) -> i64 {
+    when all_valid(g.x) { return 1 }
+}
+fn run_book(price: i64) -> i64 => count(book(price))
+test direct_arrivals {
+    assert eval run_book(price: [1, 2, 3]) == [_, _, 1]
+}
+const fn arrival(change: delta<G<rolling_window<i64, 3>>>) -> i64? => change.x
+struct Held<T, N> { x: rolling_window<T, N> }
+fn hold(price: i64) -> Held<i64, 3> {
+    when modified(price) { return delta<Held<i64, 3>>(x: price) }
+}
+const fn changes(change: delta<G<list<i64>>>) -> delta<list<i64>>? => change.x
+",
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    let reason = "m.hgl:3:4 the hgraph target does not write a temporal value of `G<rolling_window<i64, 3>>` yet";
+    assert_eq!(emitted.blocked("direct_arrivals").as_deref(), Some(reason));
+    assert_eq!(
+        emitted.reported,
+        [
+            reason,
+            "m.hgl:6:10 the hgraph target does not write a temporal value of `G<rolling_window<i64, 3>>` yet",
+            "m.hgl:13:18 the hgraph target does not write the type `delta<G<rolling_window<i64, 3>>>` yet",
+        ]
+    );
+}
+
 /// TYPE-11, TYPE-9: a generic struct whose window maximum is computed
 /// from its parameter, a tick count or a duration, in a tuple or not, is
 /// declined as a temporal value where it is published, as is a struct
