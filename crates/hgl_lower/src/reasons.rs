@@ -252,6 +252,54 @@ pub const WIRE_SEQUENCE: Reason = Reason {
     issue: None,
 };
 
+/// MAP-9: a keyed map with a const key parameter.
+pub const MAP_CONST_KEY: Reason = Reason {
+    name: "MAP_CONST_KEY",
+    text: "a keyed map with a const key parameter",
+    rule: Some("MAP-9"),
+    issue: None,
+};
+
+/// MAP-1: a keyed map passing a function argument to its child.
+pub const MAP_FUNCTION: Reason = Reason {
+    name: "MAP_FUNCTION",
+    text: "a keyed map passing a function argument to its child",
+    rule: Some("MAP-1"),
+    issue: None,
+};
+
+/// MAP-5: a keyed map with a nullable keys connection.
+pub const MAP_KEYS: Reason = Reason {
+    name: "MAP_KEYS",
+    text: "a keyed map with a nullable keys connection",
+    rule: Some("MAP-5"),
+    issue: None,
+};
+
+/// FN-14: a keyed map whose callback capture is unbound.
+pub const MAP_CAPTURE: Reason = Reason {
+    name: "MAP_CAPTURE",
+    text: "a keyed map whose callback capture is unbound",
+    rule: Some("FN-14"),
+    issue: None,
+};
+
+/// FN-14: an ordered reduction with no enclosing capture.
+pub const REDUCTION_CAPTURE: Reason = Reason {
+    name: "REDUCTION_CAPTURE",
+    text: "an ordered reduction with no enclosing capture",
+    rule: Some("FN-14"),
+    issue: None,
+};
+
+/// NATIVE-7: this call of connections.
+pub const CALLBACK_NATIVE: Reason = Reason {
+    name: "CALLBACK_NATIVE",
+    text: "this call of connections",
+    rule: Some("NATIVE-7"),
+    issue: None,
+};
+
 /// Refusals for wiring a graph in lowering.
 pub const WIRE: &[&Reason] = &[
     &LIFT_CALL,
@@ -265,6 +313,12 @@ pub const WIRE: &[&Reason] = &[
     &WIRE_PLACE,
     &WIRE_CHILD,
     &WIRE_SEQUENCE,
+    &MAP_CONST_KEY,
+    &MAP_FUNCTION,
+    &MAP_KEYS,
+    &MAP_CAPTURE,
+    &REDUCTION_CAPTURE,
+    &CALLBACK_NATIVE,
     &WIRE_CALL,
     &WIRE_CAPTURE,
     &WIRE_INSTANCE,

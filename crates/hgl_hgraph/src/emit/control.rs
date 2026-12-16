@@ -373,6 +373,7 @@ impl Emitter<'_> {
     fn write_step(&mut self, scope: &mut Scope, step: Step, depth: usize, text: &mut String) {
         match step {
             Step::Wire(wire) => self.wire_statement(scope, vec![], wire, depth, text),
+            Step::KeyedMap(_) | Step::Reduction(_) => unreachable!("a mapping supplies a temp"),
             Step::Each(each) => self.composition_loop(scope, each, depth, text),
             Step::Hir(Stmt::For {
                 names,

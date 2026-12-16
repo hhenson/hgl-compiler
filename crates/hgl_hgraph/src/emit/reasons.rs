@@ -28,6 +28,8 @@ catalogue! {
     NULLABLE_COMPARISON = "this connection", Some("OPS-2"), None;
     READ_OUTSIDE = "a connection read outside a graph", Some("ERR-12"), None;
     STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
+    MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
+    REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;
     FIELD_PORT = "a field of a connection", Some("EXPR-7"), None;
@@ -172,6 +174,8 @@ mod tests {
             include_str!("graphs.rs"),
             include_str!("graphs/children.rs"),
             include_str!("lifting.rs"),
+            include_str!("mapping.rs"),
+            include_str!("reduction.rs"),
             include_str!("types.rs"),
             include_str!("forms.rs"),
             include_str!("expressions.rs"),
@@ -194,6 +198,7 @@ mod tests {
             [
                 include_str!("../../../hgl_lower/src/wire.rs"),
                 include_str!("../../../hgl_lower/src/wire/calls.rs"),
+                include_str!("../../../hgl_lower/src/wire/mapping.rs"),
                 include_str!("../../../hgl_lower/src/wire/lifting.rs"),
                 include_str!("../../../hgl_lower/src/wire/capture.rs"),
                 include_str!("../../../hgl_lower/src/wire/children.rs"),
