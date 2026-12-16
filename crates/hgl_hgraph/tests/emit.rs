@@ -649,6 +649,47 @@ fn atomic_struct_collection_fields_are_emitted_independently() {
     }
 }
 
+/// TYPE-3, TYPE-9, TYPE-14, GEN-10: a struct with a tuple field, and one
+/// with a type pack, is held as a nominal bundle whose tuple field is the
+/// structural bundle of its positions, so each is a temporal value: a
+/// node's result, an eval's trace, an atomic struct's whole (#1815).
+#[test]
+fn structs_with_tuple_fields_are_temporal_values() {
+    let emitted = emit_with(
+        &[(
+            "demo.tuple_fields.hgl",
+            include_str!("fixtures/demo.tuple_fields.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let types = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-demo-tuple_fields.h")
+        .expect("generated file")
+        .text;
+    assert!(
+        types.contains(
+            "::hgraph::Field<\"cells\", ::hglrt::tuple_value<::hgraph::Str, ::hgraph::Int>>"
+        ),
+        "{types}"
+    );
+    // GEN-10: the pack's types each take their own schema.
+    assert!(
+        types.contains("::hgraph::BundleArguments<::hglrt::bundle_value<Ts_p_>...>"),
+        "{types}"
+    );
+    assert!(
+        types.contains("::hglrt::bundle_value<::std::tuple<::hgraph::Str, Ts_p_...>>"),
+        "{types}"
+    );
+}
+
 /// FN-1: "a `const` parameter takes what is fixed when the graph is
 /// built. In composition that is any ordinary value." A value hgraph has
 /// no scalar or native value of its own type for, a set, a dictionary, a
@@ -5185,8 +5226,6 @@ test concrete {
             "m.hgl:14:31 the hgraph target does not write the type `_` yet".to_string(),
             format!("m.hgl:16:8 {kind}"),
             format!("m.hgl:18:8 {kind}"),
-            "m.hgl:20:11 the hgraph target does not write a temporal value of `Tagged<i64>` yet"
-                .to_string(),
         ]
     );
 }

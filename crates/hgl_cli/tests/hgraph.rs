@@ -65,6 +65,8 @@ mod result_only;
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]
 mod string_append;
+#[path = "hgraph/tuple_fields.rs"]
+mod tuple_fields;
 #[path = "hgraph/type_values.rs"]
 mod type_values;
 #[path = "hgraph/unbounded_source.rs"]

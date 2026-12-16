@@ -24,6 +24,7 @@
 //! | `quote.bid = price` in a graph, `quote` a `var` connection (EXPR-15) | `quote = ::hglrt::replaced_field<0>(quote, price);`, a new structural port (`graphs` writes the statement) |
 //! | `whole(quote).bid` of an atomic struct in a graph | `::hglrt::atomic_field<0, S>(wiring_, port)`, a node that publishes the field at each whole publication |
 //! | A cell of a trace of one (TST-5) | a `hglrt::testing::Cell<T>`: its delta, or its whole value (`Whole<T>`); a trace of an atomic struct one of `hglrt::atomic_trace<S>`, whose cell, the whole struct, is its delta |
+//! | A tuple field, `cells: tuple<str, i64>`, of a concrete struct or a pack's (TYPE-9, GEN-10) | the tuple's own form, this family's `UnNamedTSB`; the struct's nominal bundle holds the field as that form's value, hgraph's structural bundle of its positions, `::hglrt::tuple_value<::hgraph::Str, ::hgraph::Int>`, and a pack struct's bundle takes each of the pack's types as an argument, `::hglrt::bundle_value<Ts_p_>...` |
 //! | A list field, `counts: list<i64>`, a list position (TYPE-9) | the list's own form, the `lists` family's `TSL`, asked of the dispatch point; the struct's nominal bundle holds the field as the value hgraph holds that `TSL` as, `::hglrt::list_value<::hgraph::Int>`; read and published through the list's own form (endpoints.h, `whole` and `publisher`) |
 //!
 //! An atomic struct that holds an optional field, at any depth, is one
@@ -37,7 +38,9 @@
 //!
 //! Not this family's, and reported: an abstract struct, a struct with no field,
 //! a struct with an unsupported generic value argument kind (such as `str`,
-//! non-finite `f64`, or a pack), a tuple with an atomic position, a struct or a
+//! non-finite `f64`, or a pack beside a generic value), a tuple with an atomic
+//! position, a struct's tuple field with no position (#1173), a tuple as a
+//! list's or a window's element in a struct's bundle, a struct or a
 //! tuple with a part whose form is not a scalar's, an enum's, a nullable's, a
 //! list's, a window's or another of this family's (a set or a dictionary), a
 //! constant connection of a struct or of a tuple with an empty tuple endpoint
@@ -45,8 +48,8 @@
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Stmt, Value};
 use hgl_analyser::{
-    Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, NamedKind, Program,
-    Scalar, Type,
+    Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, GenericParameter,
+    NamedKind, Program, Scalar, Type,
 };
 use hgl_lower::types::{fields_of, fixed_list_size, inherited};
 
@@ -118,13 +121,10 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
     if depth > 32 || inherited(program, *module, *declaration) || cpp_type(program, ty).is_none() {
         return false;
     }
-    // GEN-10: no bundle traits are written for a struct with a type pack
-    // (`bundle_traits`), so hgraph holds none as a nominal bundle.
+    // GEN-10: bundle traits are written for a struct with a type pack only
+    // where it has no generic value (`bundle_generics`).
     if let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
-        && read
-            .generics
-            .iter()
-            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        && !bundle_generics(&read.generics)
     {
         return false;
     }
@@ -142,6 +142,17 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
         checked.push((ty.clone(), depth));
     }
     supported
+}
+
+/// True where a struct with `generics` has its nominal bundle written
+/// (`bundle_traits`): each a type or a generic value, or a type pack (GEN-10)
+/// beside no generic value, whose schema name has no spelling for the pack's
+/// types beside a value yet.
+fn bundle_generics(generics: &[GenericParameter]) -> bool {
+    let has =
+        |wanted: fn(&GenericKind) -> bool| generics.iter().any(|generic| wanted(&generic.kind));
+    !(has(|kind| matches!(kind, GenericKind::Pack { .. }))
+        && has(|kind| matches!(kind, GenericKind::Value(_))))
 }
 
 /// The type of a field of type `ty` in a struct's nominal schema, as
@@ -180,6 +191,26 @@ fn bundle_field(
         Type::Atomic(payload) if matches!(**payload, Type::Named { .. }) => {
             bundle_field(program, payload, depth, checked)
         }
+        // TYPE-9: a tuple field is held as the value of its temporal form,
+        // hgraph's structural bundle of its positions (`hglrt::tuple_value`).
+        // Its form refuses an atomic position, and an empty tuple endpoint
+        // is #1173's.
+        Type::Tuple(positions)
+            if !positions.is_empty()
+                && !positions
+                    .iter()
+                    .any(|position| matches!(position, Type::Atomic(_))) =>
+        {
+            let parts = positions
+                .iter()
+                .map(|position| bundle_field(program, position, depth, checked))
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!(
+                "::{}::tuple_value<{}>",
+                runtime::NAMESPACE,
+                parts.join(", ")
+            ))
+        }
         // TYPE-9: store membership and entries as ordinary values inside
         // the whole payload. The structural child gate stays in part_schema.
         Type::Set(element) => {
@@ -192,6 +223,13 @@ fn bundle_field(
             let key = bundle_key(program, key)?;
             let value = bundle_field(program, value, depth, checked)?;
             Some(format!("::hgraph::Map<{key}, {value}>"))
+        }
+        // A list's or a window's element that is a tuple is not held in a
+        // bundle yet: only a field's own tuple and its positions are.
+        Type::RollingWindow { value: element, .. } | Type::List { element, .. }
+            if matches!(**element, Type::Tuple(_)) =>
+        {
+            None
         }
         // TYPE-11: hgraph's held schema of a window is a list of its
         // maximum tick count, or a growing list for a duration window.
@@ -823,12 +861,7 @@ impl Emitter<'_> {
         };
         if inherited(program, self.module, index)
             || read.members.is_empty()
-            || read.generics.iter().any(|parameter| {
-                !matches!(
-                    parameter.kind,
-                    GenericKind::Plain | GenericKind::Type | GenericKind::Value(_)
-                )
-            })
+            || !bundle_generics(&read.generics)
         {
             return String::new();
         }
@@ -838,7 +871,12 @@ impl Emitter<'_> {
             .iter()
             .any(|parameter| matches!(parameter.kind, GenericKind::Value(_)));
         let ns = runtime::NAMESPACE;
-        let schema_of = |ty: &str| format!("::{ns}::bundle_value<{ty}>");
+        // GEN-10: a type pack's parameter is named `Ts_...` (`template_head`),
+        // and its types' schemas are expanded from it.
+        let schema_of = |ty: &str| match ty.strip_suffix("...") {
+            Some(pack) => format!("::{ns}::bundle_value<{pack}>..."),
+            None => format!("::{ns}::bundle_value<{ty}>"),
+        };
         let mut fields = Vec::new();
         let mut checked = Vec::new();
         for member in &read.members {
@@ -935,12 +973,7 @@ impl Emitter<'_> {
         };
         if inherited(program, self.module, index)
             || read.members.is_empty()
-            || read.generics.iter().any(|parameter| {
-                !matches!(
-                    parameter.kind,
-                    GenericKind::Plain | GenericKind::Type | GenericKind::Value(_)
-                )
-            })
+            || !bundle_generics(&read.generics)
         {
             return String::new();
         }

@@ -70,6 +70,10 @@ export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 /** An audit row held as a value: the changed field names, then the cells. */
 export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
 
+/** The audit row of a change to an amount: its changed fields, currency and minor units. */
+export const fn audit_row(before: Money, after: Money) -> AuditRow<str, i64> =>
+    AuditRow<str, i64>(cells: (changed_fields(before, after), after.currency, after.minor))
+
 /** Total the readings, counting a missing batch as zero. */
 operator batch_total<T>(values: T) -> f64
 
@@ -152,6 +156,16 @@ test an_audit_row_is_held_in_a_struct {
     )
     assert audit_names(row.cells) == "minor;"
     assert row.cells[2] == 250
+}
+
+test audit_rows_are_published_for_each_change {
+    let opening = Money(currency: "GBP", minor: 150)
+    let raised = Money(currency: "GBP", minor: 250)
+    let moved = Money(currency: "EUR", minor: 250)
+    assert eval audit_row(before: [opening, raised], after: [raised, moved]) == [
+        AuditRow<str, i64>(cells: ("minor;", "GBP", 250)),
+        AuditRow<str, i64>(cells: ("currency;", "EUR", 250)),
+    ]
 }
 
 /** Read one position in a two-reading window. */

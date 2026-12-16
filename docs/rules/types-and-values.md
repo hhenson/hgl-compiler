@@ -187,8 +187,15 @@ transpiler: partial
   dictionary too, as hgraph's `TSD` of each entry's `TS<S>`; its delta holds each
   entry's struct whole (TYPE-16), and its writes in one evaluation are one change
   (TIME-7) (#1224). A field of an atomic struct value is the struct's.
+- Holds a struct's tuple field, of a concrete struct or a pack's (GEN-10), in its
+  nominal bundle as hgraph's structural bundle of its positions
+  (`hglrt::tuple_value`), the value of the field's `UnNamedTSB` child. Such a
+  struct is a node's result and input, an eval's trace, an atomic struct's
+  whole value and a window's held value (#1815).
 - Left: Reports abstract temporal structs, structs with unsupported generic value
-  argument kinds (such as `str`, non-finite `f64`, or packs),
+  argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
+  value), a tuple field with no position (#1173) or an atomic one, a tuple as a
+  bundled list's or window's element,
   bundles with unsupported field or type argument schemas (including dictionary
   fields with composite entries and keyed fields with non-scalar keys), structural
   set and dictionary children of structs and tuples, list parts that are
@@ -270,7 +277,7 @@ transpiler: partial
   parameter of the struct writes its bundle schema in the struct's template,
   so a struct that holds an instance names it (#1504).
 - Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
-  bundle is declined (a set or tuple field, say) are declined.
+  bundle is declined (a set field, say) are declined.
   Endpoint restrictions are under END-9.
 
 ## TYPE-12

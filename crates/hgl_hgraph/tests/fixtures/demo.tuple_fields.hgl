@@ -1,0 +1,102 @@
+module demo.tuple_fields
+
+# TYPE-3, TYPE-9, TYPE-14, GEN-10: structs with a tuple field as temporal
+# values on hgraph (#1815): node results, eval traces, child reads and an
+# atomic struct's whole value, and a window's held value (TYPE-11). The
+# ordinary value is unchanged.
+
+struct Plain { cells: tuple<str, i64> }
+struct Tick<...Ts> { cells: tuple<str, ...Ts> }
+struct Inner {
+    a: i64
+    b: str?
+}
+struct Deep { cells: tuple<Inner, tuple<i64, bool>, f64?> }
+struct Tagged<...Ts> { value: i64 }
+
+fn plain(size: i64) -> Plain {
+    when { return Plain(cells: ("AAPL", size)) }
+}
+
+fn tick(price: f64, size: i64) -> Tick<f64, i64> {
+    when { return Tick<f64, i64>(cells: ("AAPL", price, size)) }
+}
+
+fn deep(size: i64) -> Deep {
+    when { return Deep(cells: (Inner(a: size, b: null), (size, true), null)) }
+}
+
+fn tagged(size: i64) -> Tagged<str, i64> {
+    when { return Tagged<str, i64>(value: size) }
+}
+
+fn plain_size(value: Plain) -> i64 {
+    when all_valid(value.cells) { return value.cells[1] }
+}
+
+fn tick_price(value: Tick<f64, i64>) -> f64 {
+    when all_valid(value.cells) { return value.cells[1] }
+}
+
+fn plain_whole(value: Plain) -> Plain {
+    when all_valid(value) { return value }
+}
+
+fn atomic_size(value: atomic<Plain>) -> i64 {
+    when { return value.cells[1] }
+}
+
+fn atomic_plain(size: i64) -> atomic<Plain> {
+    when { return Plain(cells: ("Z", size)) }
+}
+
+fn collect(reading: Plain) -> rolling_window<Plain, 2> {
+    when all_valid(reading) { return reading }
+}
+
+fn latest_size(readings: rolling_window<Plain, 2>) -> i64 {
+    when all_valid(readings) {
+        let held = readings
+        return held[1].cells[1]
+    }
+}
+
+fn windowed(reading: Plain) -> i64 => latest_size(collect(reading))
+
+test a_struct_with_a_tuple_field_is_published {
+    assert eval plain(size: [1, 2]) == [Plain(cells: ("AAPL", 1)), Plain(cells: ("AAPL", 2))]
+}
+
+test a_pack_struct_with_a_tuple_field_is_published {
+    assert eval tick(price: [1.5], size: [1]) == [Tick<f64, i64>(cells: ("AAPL", 1.5, 1))]
+}
+
+test nested_positions_are_published {
+    assert eval deep(size: [1]) == [Deep(cells: (Inner(a: 1, b: null), (1, true), null))]
+}
+
+test a_pack_struct_whose_fields_hold_no_pack_is_published {
+    assert eval tagged(size: [3]) == [Tagged<str, i64>(value: 3)]
+}
+
+test tuple_fields_are_read_by_position_and_whole {
+    assert eval plain_size(value: [Plain(cells: ("A", 3))]) == [3]
+    assert eval tick_price(value: [Tick<f64, i64>(cells: ("A", 2.5, 4))]) == [2.5]
+    assert eval plain_whole(value: [Plain(cells: ("B", 5))]) == [Plain(cells: ("B", 5))]
+}
+
+test an_atomic_struct_with_a_tuple_field {
+    assert eval atomic_size(value: [Plain(cells: ("A", 3))]) == [3]
+    assert eval atomic_plain(size: [4]) == [Plain(cells: ("Z", 4))]
+}
+
+test a_window_holds_structs_with_tuple_fields {
+    assert eval windowed(reading: [Plain(cells: ("A", 1)), Plain(cells: ("B", 2))]) == [_, 2]
+}
+
+test ordinary_values_are_unchanged {
+    let p = Plain(cells: ("C", 6))
+    assert p.cells[1] == 6
+    let t = Tick<f64, i64>(cells: ("C", 1.0, 7))
+    assert t.cells == ("C", 1.0, 7)
+}
