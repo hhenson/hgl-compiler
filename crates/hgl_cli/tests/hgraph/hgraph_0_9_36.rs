@@ -150,10 +150,10 @@ test widened_combiner {
     );
 }
 
-/// TIME-7, END-3: a dictionary of scalars written directly stays quiet where
-/// an evaluation's writes cancel, read through `all_valid`, `delta_value`
-/// and two handlers (hgraph#2005); a set's staged writes stay quiet too
-/// (hgraph#2188).
+/// TIME-7, END-3 through END-5, SET-1: keep direct scalar add/remove
+/// cancellation quiet. Staging protects nested restore (#1070), atomic
+/// dictionary invalidation and whole writes (hgraph#2198, hgraph#2199)
+/// and set cancellation (hgraph#2188).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn cancelled_keyed_writes_stay_quiet_on_the_sdk() {
@@ -208,6 +208,170 @@ fn sequenced(step: i64) -> set<i64> {
     }
 }
 
+# TIME-7, END-3, END-4: cancel inside a held child, then withdraw and
+# replace it. Only the replacement removes 10. Its empty sibling stays quiet.
+fn nested(step: i64) -> dict<i64, dict<i64, i64>> {
+    inject out
+    when {
+        if step == 1 { return [1: [10: 100], 2: []] }
+        let add = delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [12: 200])])
+        if step == 2 {
+            out = add
+            if delta_value(out) == add {
+                out = delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(removed: [12])])
+            }
+        }
+        if step == 3 {
+            out = delta<dict<i64, dict<i64, i64>>>(removed: [1])
+            out = add
+        }
+        if step == 4 {
+            invalidate(out)
+            if valid(out) || modified(out) { return }
+            out = [1: [12: 200], 2: []]
+            if delta_value(out) != add { invalidate(out) }
+        }
+    }
+}
+
+test nested_writes_publish_only_the_net_change {
+    assert eval nested(step: [1, 2, 3, 4]) == [
+        [1: [10: 100], 2: []],
+        _,
+        delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [12: 200], removed: [10])]),
+        delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [12: 200])]),
+    ]
+}
+
+# TYPE-16: an atomic entry's delta is the whole fill. Observe every wake
+# through a scalar because the CLI cannot trace this dictionary (#1429).
+struct Fill {
+    quantity: i64
+}
+
+fn fills(step: i64) -> dict<i64, atomic<Fill>> {
+    inject out
+    when {
+        if step == 1 { return delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 10)]) }
+        if step == 2 {
+            let add = delta<dict<i64, atomic<Fill>>>(updated: [8: Fill(quantity: 80)])
+            out = add
+            if delta_value(out) == add { out = delta<dict<i64, atomic<Fill>>>(removed: [8]) }
+        }
+        if step == 3 {
+            let change = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 11)])
+            out = change
+            if delta_value(out) != change { out = delta<dict<i64, atomic<Fill>>>(removed: [1]) }
+        }
+    }
+}
+
+fn observe(fills: dict<i64, atomic<Fill>>) -> i64 {
+    when {
+        if valid(fills[1]) { return fills[1].quantity + delta_value(fills).updated[1].quantity }
+        return -1
+    }
+}
+
+fn quantities(step: i64) -> i64 => observe(fills(step))
+
+test atomic_entries_cancel_and_republish {
+    assert eval quantities(step: [1, 2, 3]) == [20, _, 22]
+}
+
+# END-4, END-5, SET-1: observe every wake, even when the final output is
+# invalid. Only published validity and membership changes wake keys.
+fn invalidating(step: i64) -> dict<i64, atomic<Fill>> {
+    inject out
+    when {
+        if step == 0 {
+            out = delta<dict<i64, atomic<Fill>>>(updated: [8: Fill(quantity: 80)])
+            invalidate(out)
+            return
+        }
+        if step == 2 {
+            invalidate(out)
+            if valid(out) || modified(out) { return }
+        }
+        let change = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: step)])
+        out = change
+        if delta_value(out) != change { invalidate(out) }
+    }
+}
+
+fn awake(fills: dict<i64, atomic<Fill>>) -> bool {
+    when valid([]) { return valid(fills) }
+}
+
+fn key_wake(members: set<i64>) -> bool {
+    when valid([]) { return valid(members) }
+}
+
+fn dictionary_wakes(step: i64) -> bool => awake(invalidating(step))
+fn membership_wakes(step: i64) -> bool => key_wake(keys(invalidating(step)))
+
+test unset_stays_quiet {
+    assert eval dictionary_wakes(step: [0, 1, 2, 0]) == [_, true, true, false]
+}
+
+test same_keys_stay_quiet {
+    assert eval membership_wakes(step: [1, 2, 0]) == [true, _, false]
+}
+
+# TIME-7, END-3, END-5, SET-1: the order of a whole write and a delta
+# matters. Observe every wake of the completed book and of its keys.
+fn seed(step: i64) -> dict<i64, atomic<Fill>> {
+    when { return delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 10)]) }
+}
+
+fn whole_book(step: i64, seed_book: dict<i64, atomic<Fill>>) -> dict<i64, atomic<Fill>> {
+    inject out
+    when {
+        if step == 0 { return {:} }
+        if step == 1 {
+            out = seed_book
+            return delta<dict<i64, atomic<Fill>>>(removed: [1])
+        }
+        if step == 2 { return seed_book }
+        if step == 3 {
+            out = {:}
+            return delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 11)])
+        }
+        if step == 5 {
+            out = delta<dict<i64, atomic<Fill>>>(removed: [1])
+            return seed_book
+        }
+        out = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 12)])
+        return {:}
+    }
+}
+
+fn amount(book: dict<i64, atomic<Fill>>) -> i64 {
+    when valid([]) {
+        if valid(book[1]) { return book[1].quantity }
+        return 0
+    }
+}
+
+fn whole_amount(step: i64) -> i64 => amount(whole_book(step, seed(step)))
+fn whole_keys(step: i64) -> bool => key_wake(keys(whole_book(step, seed(step))))
+
+test whole_then_remove_is_silent {
+    assert eval whole_amount(step: [0, 1, 4, 2]) == [0, _, _, 10]
+}
+
+test cancelled_whole_writes_leave_keys_quiet {
+    assert eval whole_keys(step: [0, 1, 4, 2]) == [true, _, _, true]
+}
+
+test whole_clear_then_restore_updates_the_entry {
+    assert eval whole_amount(step: [2, 3, 5]) == [10, 11, 10]
+}
+
+test whole_clear_then_restore_leaves_keys_quiet {
+    assert eval whole_keys(step: [2, 3, 5]) == [true, _, _]
+}
+
 test all_valid_reads_a_direct_write { assert eval observes_all_valid(step: [1, 2]) == [[5: 1], _] }
 test delta_value_reads_a_direct_write { assert eval observes_delta(step: [1, 2]) == [[5: 1], _] }
 test two_handlers_cancel_quietly { assert eval two_handlers(step: [1, 2]) == [[5: 1], _] }
@@ -223,7 +387,7 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
         text(&tested.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 12 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

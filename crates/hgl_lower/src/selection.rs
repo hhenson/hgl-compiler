@@ -22,7 +22,7 @@ use std::rc::Rc;
 use crate::{
     instances::Instances,
     reasons::{self, Reason},
-    wire::{Temp, Wire, readers::Readers},
+    wire::{KeyedMap, Reduction, Temp, Wire, readers::Readers},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_statement_nodes};
@@ -167,6 +167,10 @@ pub struct Graph {
 pub enum Step {
     /// One connection made or named (FN-3).
     Wire(Wire),
+    /// One child per key or position (MAP-1, MAP-6).
+    KeyedMap(Box<KeyedMap>),
+    /// A child combining the accumulator and each valid member (RED-5).
+    Reduction(Box<Reduction>),
     /// Runtime selection of one child graph (CTRL-2, CTRL-15).
     Selection(Selection),
     /// Composition passes in this graph (CTRL-7, CTRL-15).
@@ -181,6 +185,8 @@ impl Step {
     pub fn temp(&self) -> Option<Temp> {
         let outputs = match self {
             Self::Wire(wire) => wire.gives.as_slice(),
+            Self::KeyedMap(map) => std::slice::from_ref(&map.gives),
+            Self::Reduction(reduction) => std::slice::from_ref(&reduction.gives),
             Self::Selection(selection) => &selection.gives,
             Self::Hir(_) | Self::Each(_) => return None,
         };

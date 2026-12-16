@@ -1,0 +1,143 @@
+//! Inspect the parent run and the independent child calls of MAP-1 and RED-5.
+
+use super::{At, Held, Operand, Output, Step, Temp, Wired, program, returned, steps, wire};
+use crate::selection::Graph;
+use crate::wire::MapSource;
+
+const SOURCE: &str = include_str!("../../fixtures/mapping/m.hgl");
+
+fn check_child(child: &Graph, inputs: &[usize], configured: &[usize]) {
+    assert_eq!(child.captures.inputs, inputs);
+    assert_eq!(child.captures.configured, configured);
+    let [Step::Wire(wire)] = child.steps.as_slice() else {
+        panic!("{child:?}")
+    };
+    assert!(matches!(wire.gives, Some(Output::Returned(_))));
+    assert_eq!(child.gives, wire.gives.as_slice());
+    let call = match &wire.what {
+        Wired::Call { call } => call.as_ref(),
+        Wired::Lifted { lifted } => &lifted.call,
+        _ => panic!("{wire:?}"),
+    };
+    assert_eq!(call.inputs.len(), inputs.len() + configured.len());
+    for (i, input) in call.inputs.iter().enumerate() {
+        assert!(matches!(input.from, Ok(Operand::Input { index }) if index == i));
+    }
+}
+
+/// MAP-5, MAP-9, FN-9: splits and keys go to the declared slots. The
+/// child's store access belongs to the call, configuration to the parent.
+#[test]
+fn keyed_slots_bind_in_callback_order() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let run = steps(&program, "chosen");
+    let [Step::KeyedMap(map)] = run.as_slice() else {
+        panic!("{run:?}")
+    };
+    assert!(!map.positional);
+    assert!(map.child.built.live_store);
+    check_child(&map.child, &[0, 1, 2], &[3]);
+    assert!(matches!(
+        map.keys.as_ref().unwrap().binding.from,
+        Ok(Operand::Local { local: 2 })
+    ));
+    let MapSource::Whole(offset) = &map.inputs[0].source else {
+        panic!()
+    };
+    assert!(matches!(map.inputs[1].source, MapSource::Key));
+    let MapSource::Split(member) = &map.inputs[2].source else {
+        panic!()
+    };
+    let MapSource::Configured(amount) = &map.inputs[3].source else {
+        panic!()
+    };
+    assert!(member.position < amount.position && amount.position < offset.position);
+    assert!(matches!(
+        member.binding.from,
+        Ok(Operand::Local { local: 0 })
+    ));
+    assert!(matches!(amount.binding.from, Ok(Operand::Value { .. })));
+    assert!(matches!(
+        offset.binding.from,
+        Ok(Operand::Local { local: 1 })
+    ));
+}
+
+/// RED-5, MAP-6, FN-14, EXPR-2: held capture and seed positions do not replace the nested
+/// map's input at the same argument position. Captures follow both slots.
+#[test]
+fn only_the_outer_call_takes_held_inputs() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "folded", 0);
+    let run = wire::held_call(
+        &at.site(false, true),
+        returned(at.body),
+        Held {
+            given: &[1, 3],
+            ..Held::default()
+        },
+    )
+    .unwrap();
+    let [Step::KeyedMap(map), Step::Reduction(fold)] = run.steps.as_slice() else {
+        panic!("{run:?}")
+    };
+    assert!(map.positional);
+    let MapSource::Split(items) = &map.inputs[0].source else {
+        panic!()
+    };
+    assert!(matches!(
+        items.binding.from,
+        Ok(Operand::Local { local: 0 })
+    ));
+    check_child(&map.child, &[0], &[]);
+    assert!(matches!(
+        fold.seed.binding.from,
+        Ok(Operand::Input { index: 1 })
+    ));
+    assert!(matches!(
+        fold.list.binding.from,
+        Ok(Operand::Temp { name: Temp(0) })
+    ));
+    assert!(matches!(run.result, Operand::Temp { name: Temp(1) }));
+    check_child(&fold.child, &[0, 1, 2], &[3]);
+    assert!(matches!(
+        fold.captures[0].from,
+        Ok(Operand::Local { local: 1 })
+    ));
+    assert!(matches!(fold.captures[1].from, Ok(Operand::Value { .. })));
+}
+
+/// TYPE-14, RED-5: convert a held seed in the parent, before entering the child.
+#[test]
+fn held_seed_is_widened_in_the_parent() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "widened", 0);
+    let run = wire::held_call(
+        &at.site(false, true),
+        returned(at.body),
+        Held {
+            given: &[2, 1],
+            ..Held::default()
+        },
+    )
+    .unwrap();
+    let [Step::Wire(view), Step::Reduction(fold)] = run.steps.as_slice() else {
+        panic!("{run:?}")
+    };
+    assert!(matches!(
+        view.what,
+        Wired::View {
+            of: Ok(Operand::Input { index: 0 }),
+            ..
+        }
+    ));
+    assert!(matches!(
+        fold.seed.binding.from,
+        Ok(Operand::Temp { name: Temp(0) })
+    ));
+    assert!(matches!(
+        fold.list.binding.from,
+        Ok(Operand::Input { index: 1 })
+    ));
+    check_child(&fold.child, &[0, 1], &[]);
+}

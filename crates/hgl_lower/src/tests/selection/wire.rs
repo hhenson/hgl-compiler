@@ -186,7 +186,7 @@ fn declarations_rebindings_and_return_use_the_same_local() {
         assert_eq!(wire.gives, Some(Output::Var(target)));
         assert_eq!(wire.declares, declares);
         assert!(
-            matches!(wire.what, Wired::Alias { of: Operand::Local { local } } if local == at.local(source))
+            matches!(wire.what, Wired::Alias { of: Ok(Operand::Local { local }) } if local == at.local(source))
         );
     }
     let wire = last(&at, 3);
@@ -477,3 +477,4 @@ fn contextual_reads_are_placed_once() {
         assert_eq!(reads.len(), count);
     }
 }
+mod mapping;

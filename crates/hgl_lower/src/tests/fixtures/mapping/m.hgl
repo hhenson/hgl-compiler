@@ -1,0 +1,20 @@
+module m
+
+# MAP-5, MAP-9, FN-9: slot order differs from evaluation order.
+fn visit(offset: i64, slot: i64, member: i64, const amount: i64) -> i64 {
+    inject global_state
+    put(global_state, "amount", amount)
+    return member + offset + slot
+}
+fn chosen(items: dict<i64, i64>, extra: i64, selected: set<i64>) -> dict<i64, i64> =>
+    map{keys: selected, key: "slot"}(visit, member: items, amount: 7, offset: extra)
+
+# MAP-6, FN-6, FN-14: a positional map inside a reduction.
+const fn add_one(member: i64) -> i64 => member + 1
+fn folded(items: list<i64>, scale: i64, const bias: i64) -> i64 =>
+    reduce(fn(acc: i64, member: i64) => acc + member * scale + bias,
+           zero: 0, items: map(add_one, items))
+
+# RED-5, TYPE-14: a held seed still needs a view.
+fn keep(acc: i64?, member: i64?) -> i64? => acc
+fn widened(items: list<i64?>, seed: i64) -> i64? => reduce<i64?, i64?, list<i64?>>(keep, items, seed)

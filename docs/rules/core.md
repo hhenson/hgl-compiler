@@ -533,6 +533,8 @@ transpiler: partial
 
 - Emits result invalidation, including clearing collection results and reference
   designations, and permits observation of the transition without a modified guard.
+- Eligible multiply written dictionaries of atomic structs stage invalidation so that publishing
+  then invalidating an unset output wakes no subscriber (TIME-7, #1812).
 - Left: unsupported output shapes follow TYPE-9.
 
 ## END-5
@@ -1148,10 +1150,14 @@ transpiler: planned
 
 ## SET-1
 
-transpiler: done
+transpiler: partial
 
 - The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update.
 - Core's private `_dict_keys` binds to the value candidate's provider.
+- Staged dictionaries of atomic structs keep keys silent when a whole write
+  cancels or a clear or invalidation restores the same membership (#1812).
+- Left: direct invalidation and restoration of a scalar dictionary with the same
+  keys can wake a key-set subscriber (hgraph#2198).
 - Boolean-keyed dictionary cases cover both membership changes and silent value-only updates on the SDK.
 - A captured key set, direct or through an HGL graph, publishes the same changes and is silent on a value-only update (ERR-7, #897).
 

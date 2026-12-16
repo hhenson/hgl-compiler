@@ -8,12 +8,14 @@ mod capture;
 mod children;
 mod inputs;
 mod lifting;
+mod mapping;
 pub mod readers;
 mod reads;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Parts, Replacement, SavedParents, Selector};
 pub use lifting::{Admits, Lifted, lifted};
+pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
 pub use anonymous::{anonymous_arguments, anonymous_signature};
@@ -21,9 +23,6 @@ pub use inputs::{Reading, reader_inner, reader_operand, widened_from};
 
 use std::borrow::Cow;
 
-use crate::calls::{
-    KeyedMap, KeyedMapProblem, OrderedReduction, keyed_map_call, ordered_list_reduction,
-};
 use crate::reasons::{self, Reason, SELECTION};
 use crate::selection::{self, Output, Site, Step};
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, Stmt};
@@ -163,8 +162,8 @@ pub enum Wired {
     /// Bind, rebind or return an existing connection.
     #[non_exhaustive]
     Alias {
-        /// The existing connection.
-        of: Operand,
+        /// The existing connection or the refusal at its source.
+        of: Result<Operand, Unwritten>,
     },
     /// A temporal function, candidate or anonymous graph (GEN-5, FN-17).
     #[non_exhaustive]
@@ -318,8 +317,8 @@ pub fn connection(site: &Site, expr: &Expr, ty: &Type) -> Result<Run, Unwritten>
 /// A call made by a harness or by a child with inputs held already.
 pub fn held_call(site: &Site, expr: &Expr, held: Held) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
-    let result = if mapping(site.program, expr).is_some() {
-        hir(expr)
+    let result = if let Some(result) = builder.mapping(expr, &held) {
+        result?
     } else {
         builder.call(expr, held)?
     };
@@ -415,7 +414,7 @@ pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Stat
     } else {
         builder.steps.push(Step::Wire(Wire {
             at,
-            what: Wired::Alias { of: source },
+            what: Wired::Alias { of: Ok(source) },
             gives,
             sequenced: false,
             declares,
@@ -433,33 +432,6 @@ fn temporal(program: &Program, callee: &Callee) -> bool {
                 .role()
                 == Some(Role::Temporal)
         })
-}
-
-/// MAP-1, RED-5: callbacks still handled by their own families until move 4.
-pub enum Mapping<'a> {
-    /// A map or an unresolved operator exposing a map problem.
-    Map(&'a Expr, Result<KeyedMap, KeyedMapProblem>),
-    /// A growing ordered reduction.
-    Reduction(OrderedReduction),
-}
-
-/// Resolve the two descriptions that already have analysed callbacks.
-pub fn mapping<'a>(program: &Program, value: &'a Expr) -> Option<Mapping<'a>> {
-    if let Some(map) = keyed_map_call(program, value) {
-        return Some(Mapping::Map(value, map));
-    }
-    if let ExprKind::Call {
-        callee: Callee::DeferredOperator(_),
-        arguments,
-        ..
-    } = &value.kind
-    {
-        return arguments.iter().find_map(|arg| {
-            let problem = keyed_map_call(program, &arg.value)?.err()?;
-            Some(Mapping::Map(&arg.value, Err(problem)))
-        });
-    }
-    ordered_list_reduction(program, value).map(Mapping::Reduction)
 }
 
 fn hir(expr: &Expr) -> Operand {
@@ -556,6 +528,11 @@ impl<'a, 'p> Builder<'a, 'p> {
 
     fn lower_port(&mut self, expr: &Expr) -> Result<Operand, Unwritten> {
         let site = self.site;
+        if !expr.is_lifted()
+            && let Some(result) = self.mapping(expr, &Held::default())
+        {
+            return result;
+        }
         match &expr.kind {
             ExprKind::Local(local) if (site.is_connection)(*local) => {
                 // ERR-12: a refined local still holds its declared connection.
@@ -595,11 +572,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                 statements,
                 value: Some(tail),
             } if statements.is_empty() => self.connection(tail, &expr.ty),
-            ExprKind::Call { callee, .. }
-                if !expr.is_lifted()
-                    && temporal(site.program, callee)
-                    && mapping(site.program, expr).is_none() =>
-            {
+            ExprKind::Call { callee, .. } if temporal(site.program, callee) => {
                 self.call(expr, Held::default())
             }
             _ => {
