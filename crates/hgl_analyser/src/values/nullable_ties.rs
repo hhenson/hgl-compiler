@@ -19,7 +19,7 @@ use super::fit::whole as is_whole;
 use super::inference::placed;
 use super::operands::SourceUse;
 use super::requirement_solver::Tested;
-use super::requirements::{Condition, category_holds, holds, strip_null};
+use super::requirements::{Condition, category_holds, holds, strip_null_where_resolved};
 use crate::body::terms::Predicate;
 
 /// One requirement, where a candidate's condition writes it, that had no
@@ -454,10 +454,8 @@ pub(super) fn held_for_reading(
                 if let Some(written) = written.as_ref().filter(|ty| mentions_any(ty, &read)) {
                     // GEN-3: resolved as the requirement solver resolves
                     // the operand it asks with, or the two do not compare.
-                    // One that does not resolve keeps its whole type.
-                    if let Some(ty) = strip_null(placed(substitute_within(written, &map), &own)) {
-                        *operand = ty;
-                    }
+                    *operand =
+                        strip_null_where_resolved(placed(substitute_within(written, &map), &own));
                 }
             }
             tied

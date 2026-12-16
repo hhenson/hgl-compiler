@@ -17,6 +17,20 @@ const RED_ZONE: usize = 256 * 1024;
 /// some dozens of levels.
 const STACK_GROWTH: usize = 4 * 1024 * 1024;
 
+/// GEN-3: `strip_null(T)` is T without its outer `?`, read from a type
+/// that is resolved, and binds nothing. Where a T is not yet resolved
+/// the type it stands in supplies none.
+pub(in crate::values) fn strip_null(ty: Type) -> Option<Type> {
+    without_strip_null(ty, false)
+}
+
+/// GEN-3: `ty` with each `strip_null(T)` of a resolved T read, and each
+/// other left as it is written. A requirement as stated and a query of
+/// it are both read so before they are compared (GEN-7).
+pub(in crate::values) fn strip_null_where_resolved(ty: Type) -> Type {
+    without_strip_null(ty.clone(), true).unwrap_or(ty)
+}
+
 /// Facts available only at the place this requirement is tested.
 #[derive(Default)]
 pub(super) struct TrialFacts<'a> {
@@ -526,15 +540,14 @@ impl<'a> Typer<'a> {
         result: Option<&Type>,
         site: &SourceUse,
     ) -> Option<bool> {
-        // GEN-3, GEN-16: the types supplied are the resolved ones, so
-        // `strip_null(C)` of a `bool` is asked as that `bool`, as
-        // [`Typer::requirements_read`] reads it. One that does not
-        // resolve is left as it is.
+        // GEN-3, GEN-7, GEN-16: the types supplied and the arrow are
+        // asked resolved, so `strip_null(C)` of a `bool` is that `bool`,
+        // as the requirements they are compared with are read.
         for (_, ty) in &mut supplied.1 {
-            if let Some(resolved) = strip_null(ty.clone()) {
-                *ty = resolved;
-            }
+            *ty = strip_null_where_resolved(ty.clone());
         }
+        let result = result.cloned().map(strip_null_where_resolved);
+        let result = result.as_ref();
         // GEN-5, GEN-16: one that tied with a `T?` operand is not answered
         // by reading it.
         if self.nullable_ties.blocks(site, &supplied.1) {

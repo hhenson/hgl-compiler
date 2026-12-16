@@ -1689,3 +1689,110 @@ fn a_requirement_operand_written_with_strip_null_is_asked_resolved() {
         assert!(no_candidate(&checked), "{second}: {}", checked.report);
     }
 }
+
+/// GEN-3, GEN-7: a stated requirement is evidence for a query of the
+/// same resolved types, whichever of the two is written with
+/// `strip_null`.
+#[test]
+fn a_stated_requirement_and_a_query_of_it_are_compared_resolved() {
+    let spellings = ["bool", "strip_null(bool?)"];
+    for stated in spellings {
+        for queried in spellings {
+            for call in ["", "const fn use_it(x: str) -> i64 => relay(x)\n"] {
+                let checked = module(&format!(
+                    "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
+                     impl const fn marked(x: str, y: bool) -> bool => true\n\
+                     operator select_value<T>(x: T) -> i64\n\
+                     impl const fn select_value<T>(x: T) -> i64\n    \
+                         requires marked(T, {queried}) -> bool => 31\n\
+                     const fn relay<U>(x: U) -> i64\n    \
+                         requires marked(U, {stated}) -> bool => select_value(x)\n{call}"
+                ));
+                assert!(
+                    !checked.rejected,
+                    "{stated} / {queried} / {call}: {}",
+                    checked.report
+                );
+            }
+        }
+    }
+}
+
+/// GEN-3, GEN-7: the same of an arrow.
+#[test]
+fn a_stated_arrow_and_a_query_of_it_are_compared_resolved() {
+    let spellings = ["bool", "strip_null(bool?)"];
+    for stated in spellings {
+        for queried in spellings {
+            let checked = module(&format!(
+                "{GRADE}operator marked<X, Y>(x: X) -> Y\n\
+                 impl const fn marked(x: str) -> bool => true\n\
+                 operator select_value<T>(x: T) -> i64\n\
+                 impl const fn select_value<T>(x: T) -> i64\n    \
+                     requires marked(T) -> {queried} => 31\n\
+                 const fn relay<U>(x: U) -> i64\n    \
+                     requires marked(U) -> {stated} => select_value(x)\n\
+                 const fn use_it(x: str) -> i64 => relay(x)\n"
+            ));
+            assert!(
+                !checked.rejected,
+                "{stated} / {queried}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-3, GEN-7: a part that resolves is compared resolved beside a
+/// `strip_null` of a generic parameter, which stays as written.
+#[test]
+fn a_stated_requirement_resolves_beside_an_unresolved_strip_null() {
+    let spellings = ["bool", "strip_null(bool?)"];
+    for stated in spellings {
+        for queried in spellings {
+            let checked = module(&format!(
+                "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
+                 impl const fn marked<X>(x: X, y: tuple<str, bool>) -> bool => true\n\
+                 operator select_value<T>(x: T) -> i64\n\
+                 impl const fn select_value<T>(x: T) -> i64\n    \
+                     requires marked(T, tuple<strip_null(T), {queried}>) => 31\n\
+                 const fn relay<U>(x: U) -> i64\n    \
+                     requires marked(U, tuple<strip_null(U), {stated}>) => select_value(x)\n"
+            ));
+            assert!(
+                !checked.rejected,
+                "{stated} / {queried}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-3, GEN-7: a `strip_null` of the candidate's own binding is asked
+/// with the binding in place, and a statement of another type is no
+/// evidence for it.
+#[test]
+fn a_query_with_strip_null_of_a_binding_takes_only_its_resolved_evidence() {
+    for (stated, admitted) in [
+        ("bool", true),
+        ("strip_null(bool?)", true),
+        ("i64", false),
+        ("strip_null(i64?)", false),
+    ] {
+        let checked = module(&format!(
+            "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked(x: str, y: bool) -> bool => true\n\
+             impl const fn marked(x: str, y: i64) -> bool => true\n\
+             operator select_value<T, C>(x: T, c: C) -> i64\n\
+             impl const fn select_value<T, C>(x: T, c: C) -> i64\n    \
+                 requires marked(T, strip_null(C)) -> bool => 31\n\
+             const fn relay<U>(x: U, c: bool) -> i64\n    \
+                 requires marked(U, {stated}) -> bool => select_value(x, c)\n"
+        ));
+        if admitted {
+            assert!(!checked.rejected, "{stated}: {}", checked.report);
+        } else {
+            assert!(no_candidate(&checked), "{stated}: {}", checked.report);
+        }
+    }
+}
