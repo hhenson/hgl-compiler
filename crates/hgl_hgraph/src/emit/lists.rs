@@ -27,7 +27,7 @@
 //! reported. FN-11 gives a lifted helper a fixed list only where it
 //! is `all_valid`, which the lifted call's node asks first (`lifting`).
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, ValueCategory};
 use hgl_analyser::{ConstantValue, NamedKind, Type};
 use hgl_lower::types::fixed_list_size;
 
@@ -144,6 +144,43 @@ fn native(operation: EndpointOperation) -> Option<&'static str> {
 }
 
 impl Emitter<'_> {
+    /// CTRL-17, EXPR-17: evaluate an ordinary iterable once. The same
+    /// bindings supply an ordinary entry and an entry that wires a port.
+    fn ordinary_comprehension_header(
+        &mut self,
+        scope: &mut Scope,
+        bindings: &[usize],
+        sequence: &Expr,
+    ) -> String {
+        let names: Vec<_> = bindings.iter().map(|&local| scope.local(local)).collect();
+        if let (ExprKind::Range { lower, upper }, [name]) = (&sequence.kind, names.as_slice()) {
+            self.range_header(scope, lower, upper, name)
+        } else {
+            let source = self.expression(scope, sequence);
+            // CTRL-12: a dictionary that is a place is visited where it
+            // is, as `for` visits it, not in a copy: copying a dictionary
+            // can change its order of traversal on some libraries. A
+            // snapshot is held only where a name could change it.
+            let in_place = matches!(sequence.ty, Type::Dict { .. })
+                && !bindings.iter().any(|&local| scope.copies.copied(local))
+                && self.refers(sequence);
+            let source_value = if in_place {
+                source
+            } else {
+                let held = names::temporary("comprehension_source", self.temporary());
+                scope.before.push(format!("const auto {held} = {source};"));
+                held
+            };
+            // CTRL-12: a dictionary's key and value bind as a `for`
+            // statement's do, by a structured binding.
+            let bound = match names.as_slice() {
+                [name] => name.clone(),
+                _ => format!("[{}]", names.join(", ")),
+            };
+            format!("for ([[maybe_unused]] const auto& {bound} : {source_value}) {{")
+        }
+    }
+
     /// Write the evaluation of an ordinary list comprehension (EXPR-17).
     /// Collect its entries before making a fixed array so even its
     /// elements with no default construction can be built in order.
@@ -175,37 +212,9 @@ impl Emitter<'_> {
             |(_, element)| format!("::std::vector<{element}>"),
         );
         let items = names::temporary("comprehension_items", self.temporary());
-        let names: Vec<_> = bindings.iter().map(|&local| scope.local(local)).collect();
         let saved = std::mem::take(&mut scope.before);
         scope.conditional += 1;
-        let header = if let (ExprKind::Range { lower, upper }, [name]) =
-            (&sequence.kind, names.as_slice())
-        {
-            self.range_header(scope, lower, upper, name)
-        } else {
-            let source = self.expression(scope, sequence);
-            // CTRL-12: a dictionary that is a place is visited where it
-            // is, as `for` visits it, not in a copy: copying a dictionary
-            // can change its order of traversal on some libraries. A
-            // snapshot is held only where a name could change it.
-            let in_place = matches!(sequence.ty, Type::Dict { .. })
-                && !bindings.iter().any(|&local| scope.copies.copied(local))
-                && self.refers(sequence);
-            let source_value = if in_place {
-                source
-            } else {
-                let held = names::temporary("comprehension_source", self.temporary());
-                scope.before.push(format!("const auto {held} = {source};"));
-                held
-            };
-            // CTRL-12: a dictionary's key and value bind as a `for`
-            // statement's do, by a structured binding.
-            let bound = match names.as_slice() {
-                [name] => name.clone(),
-                _ => format!("[{}]", names.join(", ")),
-            };
-            format!("for ([[maybe_unused]] const auto& {bound} : {source_value}) {{")
-        };
+        let header = self.ordinary_comprehension_header(scope, bindings, sequence);
         let begin = std::mem::take(&mut scope.before).join("\n");
         let entry =
             self.with_unrolled_bindings(bindings, |emitter| emitter.expression(scope, entry));
@@ -227,8 +236,8 @@ impl Emitter<'_> {
     }
 
     /// Compose one connection per pass and combine them into the fixed
-    /// list's structural port (EXPR-17). A range carries ordinary values
-    /// and a fixed input list carries child connections.
+    /// list's structural port (EXPR-17). Only a list connection supplies
+    /// child connections. Ordinary iterables supply values.
     /// Core's fixed map uses the range position to fit each child's
     /// arguments (MAP-1, MAP-2, MAP-6, MAP-9). The structural result
     /// keeps the child ports and their publications (MAP-7, MAP-10).
@@ -238,11 +247,6 @@ impl Emitter<'_> {
         value: &Expr,
         (bindings, sequence, entry): (&[usize], &Expr, &Expr),
     ) -> String {
-        // CTRL-12, EXPR-17: only a dictionary takes two names, and a
-        // composed list comprehension over one is #1634's.
-        let [binding] = *bindings else {
-            return self.missing(value.at, "a composed list comprehension over a dictionary");
-        };
         let Some(Shape::Fixed(element, count)) = shape(&value.ty) else {
             return self.missing(
                 value.at,
@@ -252,26 +256,22 @@ impl Emitter<'_> {
         let Some(schema) = self.temporal_schema(&value.ty, value.at) else {
             return "0".to_string();
         };
-        let input_count = match &sequence.kind {
-            ExprKind::Range { .. } => count,
-            _ => match shape(&sequence.ty) {
-                Some(Shape::Fixed(_, count)) => count,
-                _ => {
-                    return self.missing(
-                        sequence.at,
-                        "a comprehension over a list without a fixed size",
-                    );
-                }
-            },
+        let input = match (sequence.category, bindings, shape(&sequence.ty)) {
+            (ValueCategory::Value, _, _) => None,
+            (ValueCategory::Connection, [binding], Some(Shape::Fixed(_, n))) => Some((*binding, n)),
+            _ => {
+                return self.missing(
+                    sequence.at,
+                    "a comprehension over a connection without a fixed size",
+                );
+            }
         };
-        let name = scope.local(binding);
         let children = names::temporary("comprehension_children", self.temporary());
-        let cursor = names::temporary("comprehension_position", self.temporary());
         let saved = std::mem::take(&mut scope.before);
         scope.conditional += 1;
-        let header = if let ExprKind::Range { lower, upper } = &sequence.kind {
-            self.range_header(scope, lower, upper, &name)
-        } else {
+        let header = if let Some((binding, input_count)) = input {
+            let name = scope.local(binding);
+            let cursor = names::temporary("comprehension_position", self.temporary());
             let source = self.wiring_form(scope, sequence);
             let source_port = names::temporary("comprehension_source", self.temporary());
             scope
@@ -281,6 +281,8 @@ impl Emitter<'_> {
                 "for (::hgraph::Int {cursor} = 0; {cursor} < {input_count}; ++{cursor}) {{ [[maybe_unused]] const auto {name} = ::{}::element_port({source_port}, {cursor});",
                 runtime::NAMESPACE
             )
+        } else {
+            self.ordinary_comprehension_header(scope, bindings, sequence)
         };
         let begin = std::mem::take(&mut scope.before).join("\n");
         // TIME-7: a constant publishes the empty fixed list, which has no
@@ -289,7 +291,7 @@ impl Emitter<'_> {
             scope.before = saved;
             (String::new(), String::new())
         } else {
-            let entry = self.with_unrolled_bindings(&[binding], |emitter| {
+            let entry = self.with_unrolled_bindings(bindings, |emitter| {
                 emitter.comprehension_entry_port(scope, entry, element)
             });
             let before_entry = std::mem::replace(&mut scope.before, saved).join("\n");

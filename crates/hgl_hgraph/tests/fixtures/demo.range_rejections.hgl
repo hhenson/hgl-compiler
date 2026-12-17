@@ -85,8 +85,8 @@ impl fn fixed_items(value: i64) -> list<i64, 2> {
 fn selected_list<T>(const value: T) -> list<i64, 2> =>
     [for item in fixed_items(value): item + 1]
 
+# EXPR-17, GEN-7: fixed_items selects the ordinary candidate in this instance.
 test iterable_settles_to_value {
-    # expect-error(type, "list.size")
     assert eval selected_list(value: "ordinary") == [[3, 4]]
 }
 

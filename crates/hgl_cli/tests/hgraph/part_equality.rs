@@ -711,6 +711,80 @@ fn a_generic_wrapper_has_its_part_equality_selected_in_the_instance() {
     }
 }
 
+/// OPS-2, GEN-7 (I1), GEN-13: selecting equality for the `Tag<N>` part
+/// in the instance must give the same answer as writing `Tag<2>` directly,
+/// both for a call of `same` and for `same` as a callback (#1795).
+#[test]
+fn a_value_argument_selects_the_part_equality_in_the_instance() {
+    let root = scratch("part-equality-value");
+    let crossed = concat!(
+        "impl const fn eq_<T>(lhs: T, rhs: Tag<2>) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: Tag<2>, rhs: T) -> bool => false\n",
+    );
+    let sole = "impl const fn eq_(lhs: Tag<2>, rhs: Tag<2>) -> bool => lhs.rank == rhs.rank\n";
+    for (wrapper, inner, invoke) in [
+        ("concrete", "inner(x: Tag<2>)", "inner(x)"),
+        ("generic", "inner<const N: i64>(x: Tag<N>)", "inner(x)"),
+        (
+            "expression",
+            "inner<const N: i64>(x: Tag<N + 1>)",
+            "inner<1>(x)",
+        ),
+    ] {
+        for (form, call) in [
+            ("direct", "same((x, 1), (x, 1))"),
+            ("callback", "apply(same, (x, 1))"),
+        ] {
+            for (candidates, equality) in [("sole", sole), ("crossed", crossed)] {
+                let name = format!("{wrapper}-{form}-{candidates}");
+                let source = format!(
+                    "module wrapper\n\
+                     struct Tag<const N: i64> {{\n    rank: i64\n}}\n\
+                     {equality}\
+                     const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                     const fn apply<T>(f: const fn(T, T) -> bool, x: T) -> bool => f(x, x)\n\
+                     const fn {inner} -> bool => {call}\n\
+                     export const fn j(x: Tag<2>) -> bool => {invoke}\n"
+                );
+                let file = write(&root, &format!("{name}/wrapper.hgl"), &source);
+                let out = root.join(&name).join("out");
+                let check = |args: &[&str]| {
+                    let output = hgl_in(args, &[], &[]);
+                    let stderr = text(&output.stderr);
+                    let case = format!("{name} {}: {stderr}", args[0]);
+                    if equality == crossed {
+                        assert_eq!(output.status.code(), Some(1), "{case}");
+                        assert_eq!(stderr.matches("error[").count(), 1, "{case}");
+                        assert!(
+                            stderr.contains("error[operator/operator.no_candidate]"),
+                            "{case}"
+                        );
+                        assert!(stderr.contains("part of `Tag<2>`"), "{case}");
+                    } else {
+                        assert!(output.status.success(), "{case}");
+                    }
+                };
+                check(&["check", &file]);
+                check(&[
+                    "emit",
+                    &file,
+                    "--target",
+                    "hgraph",
+                    "--out",
+                    &argument(&out),
+                ]);
+                if equality == sole {
+                    let cpp = std::fs::read_to_string(out.join("modules/mod-wrapper.cpp")).unwrap();
+                    assert!(
+                        cpp.contains("::c_::eq_"),
+                        "{name}: missing call to Tag<2>'s eq_"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// OPS-2, GEN-7: a part of a generic wrapper's comparison that is
 /// concrete in the declaration, as the `Grade` of `tuple<T, Grade>`, is
 /// reported where the declaration is read and not again by each instance

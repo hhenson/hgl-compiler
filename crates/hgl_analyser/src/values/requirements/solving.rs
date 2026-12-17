@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::values::fit::fixed_list_for_unsized;
+use crate::values::nullable_ties::holds_nullable;
 use crate::values::requirement_solver::{
     AdmissionFrame, Answered, REQUIRING, ReplayVerdict, SpecRoot, Step, Tested, Testing,
 };
@@ -15,6 +16,20 @@ const RED_ZONE: usize = 256 * 1024;
 /// How much more stack a thread is given where it runs low: room for
 /// some dozens of levels.
 const STACK_GROWTH: usize = 4 * 1024 * 1024;
+
+/// GEN-3: `strip_null(T)` is T without its outer `?`, read from a type
+/// that is resolved, and binds nothing. Where a T is not yet resolved
+/// the type it stands in supplies none.
+pub(in crate::values) fn strip_null(ty: Type) -> Option<Type> {
+    without_strip_null(ty, false)
+}
+
+/// GEN-3: `ty` with each `strip_null(T)` of a resolved T read, and each
+/// other left as it is written. A requirement as stated and a query of
+/// it are both read so before they are compared (GEN-7).
+pub(in crate::values) fn strip_null_where_resolved(ty: Type) -> Type {
+    without_strip_null(ty.clone(), true).unwrap_or(ty)
+}
 
 /// Facts available only at the place this requirement is tested.
 #[derive(Default)]
@@ -29,6 +44,8 @@ pub(super) struct TrialFacts<'a> {
     pub(super) value_types: &'a [(usize, Type)],
     /// GEN-7c: records that the tested condition used a stated type.
     pub(super) used_value_type: Option<&'a Cell<bool>>,
+    /// The part of the condition to judge, where not the whole of it.
+    pub(super) part: Option<&'a SourceUse>,
 }
 
 impl<'a> Typer<'a> {
@@ -132,6 +149,24 @@ impl<'a> Typer<'a> {
             .and_then(|(_, held, _)| held)
     }
 
+    /// Whether `part`, one part of the `requires` of `callee`, holds with
+    /// the generic arguments given.
+    pub(in crate::values) fn condition_part_holds(
+        &mut self,
+        callee: (usize, usize),
+        generics: (&[Argument], &[hir::TypePackArgument]),
+        (laws, options): (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
+        part: &SourceUse,
+    ) -> Option<bool> {
+        let trial = TrialFacts {
+            laws,
+            options,
+            part: Some(part),
+            ..TrialFacts::default()
+        };
+        self.requires_for_trial(callee, generics, None, trial)?.1
+    }
+
     /// The same requirement with GEN-18 answers supplied by the call's
     /// static function arguments.
     pub(in crate::values) fn requires_told_with_laws(
@@ -187,6 +222,7 @@ impl<'a> Typer<'a> {
     ) -> Option<(SourceUse, Option<bool>, bool)> {
         let program = self.env.program;
         let (parameters, condition) = required(program, (module, declaration))?;
+        let condition = trial.part.cloned().unwrap_or(condition);
         let declared = &program.modules[module].declarations[declaration];
         let file = declared.at.file;
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
@@ -521,10 +557,23 @@ impl<'a> Typer<'a> {
     pub(in crate::values) fn callable(
         &mut self,
         operator: OperatorRef,
-        supplied: (FileId, Vec<(SourceUse, Type)>),
+        mut supplied: (FileId, Vec<(SourceUse, Type)>),
         result: Option<&Type>,
         site: &SourceUse,
     ) -> Option<bool> {
+        // GEN-3, GEN-7, GEN-16: the types supplied and the arrow are
+        // asked resolved, so `strip_null(C)` of a `bool` is that `bool`,
+        // as the requirements they are compared with are read.
+        for (_, ty) in &mut supplied.1 {
+            *ty = strip_null_where_resolved(ty.clone());
+        }
+        let result = result.cloned().map(strip_null_where_resolved);
+        let result = result.as_ref();
+        // GEN-5, GEN-16: one that ties on a `T?` operand is not answered by
+        // reading it.
+        if self.nullable_ties.blocks(site, &supplied.1, result) {
+            return Some(false);
+        }
         // Where no test is underway, this requirement begins the whole
         // test, and a cycle found under it reports here (GEN-16), not at
         // a requirement tested on the way. A call that began the test
@@ -560,9 +609,13 @@ impl<'a> Typer<'a> {
             Step::Test => {}
         }
         let negated = testing.negated;
+        let ties =
+            self.nullable_ties
+                .begin_requirement(self.env.program, site, &supplied.1, result);
         self.solver.push_test(testing);
         let answered = self.answered(operator, supplied, result, true, negated);
         self.solver.pop_test();
+        let outcome = self.nullable_ties.end_requirement(ties);
         if rooted {
             self.solver.leave_root(None);
             // GEN-10, GEN-16: a repeat met on the way that flips a
@@ -581,7 +634,8 @@ impl<'a> Typer<'a> {
             answered.map(|answered| !matches!(answered, Answered::Unmet))
         };
         self.solver.record_verdict(chain, verdict);
-        verdict
+        self.nullable_ties
+            .judged(self.env.program, site, outcome, verdict)
     }
 
     /// GEN-10, GEN-16: where a test of a requirement comes, with no `!`
@@ -1142,8 +1196,11 @@ impl<'a> Typer<'a> {
             .as_ref()
             .and_then(|key| self.solver.known_answer(key, negated))
         {
+            self.nullable_ties.kept(key.as_ref());
             return answer;
         }
+        let ties_before = self.nullable_ties.count();
+        let nullable_operand = operands.iter().any(|(_, ty)| holds_nullable(ty));
         // Each operand as an argument in its place, of the type
         // supplied: there is no expression to read.
         let given: Vec<Given> = operands
@@ -1188,6 +1245,8 @@ impl<'a> Typer<'a> {
         if untold {
             return None;
         }
+        self.nullable_ties
+            .answered(ties_before, selected.len(), nullable_operand, key.as_ref());
         // GEN-5: "Select exactly one most-specific admitted candidate."
         let answered = match (selected.pop(), selected.is_empty()) {
             (Some(chosen), true) if !chosen.ambiguous_reads => Answered::Selected {

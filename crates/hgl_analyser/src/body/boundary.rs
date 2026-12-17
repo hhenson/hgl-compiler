@@ -83,6 +83,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     // Slice 5 (#1441), C3: operators.
     "values/symbols.rs",
     "values/operators.rs",
+    "values/nullable_ties.rs",
     "values/part_equalities.rs",
     // Slice 5 (#1441), C3: requirements.
     "values/requirements.rs",
@@ -210,6 +211,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 5 (#1441), C3: operators.
     ("values/symbols.rs", 0),
     ("values/operators.rs", 0),
+    ("values/nullable_ties.rs", 0),
     ("values/part_equalities.rs", 0),
     // Slice 5 (#1441), C3: requirements.
     ("values/requirements.rs", 1),

@@ -4,7 +4,7 @@
 
 use super::SourceUse;
 use crate::body::{
-    Term, TokenSite, Use,
+    Slot, Term, TokenSite, Use,
     terms::{Head, Match, Operand, Predicate, Primitive},
 };
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
@@ -78,7 +78,7 @@ pub(super) fn comprehension_extent_error(at: Location) -> Diagnostic {
         Category::Type,
         codes::LIST_SIZE,
         at,
-        "a list comprehension in composition takes a range with constant bounds or a fixed-size list connection".to_string(),
+        "the number of passes of this list comprehension is not known at compile time".to_string(),
         "EXPR-17",
     )
 }
@@ -92,6 +92,19 @@ pub(super) fn fixed_list_extent(ty: &Type) -> Option<&Constant> {
         return None;
     };
     (!matches!(size.value, ConstantValue::Unbounded)).then_some(size)
+}
+
+/// EXPR-17: a graph instance may recover a fixed list type, or use
+/// the count proved by the constant reader. A connection can only use
+/// its type. An arbitrary sequence's written length is no such proof.
+pub(super) fn composed_extent<'a>(
+    ty: &'a Type,
+    over: ValueCategory,
+    collection_size: Option<&'a Constant>,
+) -> Option<&'a Constant> {
+    fixed_list_extent(ty)
+        .filter(|extent| crate::constant::worked_out(&extent.value))
+        .or_else(|| collection_size.filter(|_| over == ValueCategory::Value))
 }
 
 /// Show a symbolic range extent as an expression instead of a range type.
@@ -1361,27 +1374,40 @@ impl<'a> Typer<'a> {
         self.flow.present.truncate(present);
         self.flow.assigned = restored(&before, self.flow.locals.len(), true);
         self.flow.returned = returned;
-        let size = if sequence_reported {
-            fixed.cloned()
-        } else if self.modes.graph || fixed.is_some() {
-            self.comprehension_size(&sequence_node, &sequence, over, fixed)
+        // GEN-8c: prove a constant collection once, while its lexical
+        // scope is available. Keep that proof through graph settlement.
+        let collection_size = if self.modes.graph
+            && !sequence_reported
+            && over != ValueCategory::Connection
+            && fixed_list_extent(&sequence.ty).is_none()
+        {
+            self.ordinary_collection_extent(&sequence_node, &mut sequence)
         } else {
             None
         };
-        // EXPR-17: an ordinary range result has the same list shape as
-        // its entries written out. A temporal result uses the pass count.
-        let range_entry = (self.modes.graph
-            && fixed.is_none()
-            && matches!(sequence.kind, ExprKind::Range { .. }))
-        .then(|| self.category(&value));
-        let pending_range =
-            range_entry == Some(ValueCategory::Unsettled) && !sequence_reported && size.is_some();
-        if pending_range && let Type::List { size: extent, .. } = &mut sequence.ty {
-            // Keep the pass count on the range until the result's
-            // category settles. The range's type is projected as usual.
+        let size = if sequence_reported {
+            fixed.cloned()
+        } else if let Some(size) = &collection_size {
+            Some(size.clone())
+        } else if self.modes.graph || fixed.is_some() {
+            self.comprehension_size(&sequence_node, &sequence, fixed)
+        } else {
+            None
+        };
+        // EXPR-17: ordinary entries over an ordinary iterable make the
+        // list they would make written out. A connection keeps the count.
+        let category = (self.modes.graph && fixed.is_none())
+            .then(|| super::lifting::join_categories(over, self.category(&value)));
+        let pending = category == Some(ValueCategory::Unsettled) && !sequence_reported;
+        if pending
+            && matches!(sequence.kind, ExprKind::Range { .. })
+            && let Type::List { size: extent, .. } = &mut sequence.ty
+        {
+            // A range has no collection type of its own. Keep the bounds'
+            // count here so generic placement projects it with the type.
             *extent = size.clone();
         }
-        let ty = if pending_range
+        let ty = if pending
             || self.modes.graph && !sequence_reported && size.is_none() && open(&sequence.ty)
         {
             // The fixed list's size and the type of the binding can
@@ -1390,7 +1416,7 @@ impl<'a> Typer<'a> {
         } else {
             Type::List {
                 element: Box::new(element.cloned().unwrap_or_else(|| value.ty.clone())),
-                size: if range_entry == Some(ValueCategory::Value) {
+                size: if category == Some(ValueCategory::Value) {
                     expected_size.cloned()
                 } else {
                     size
@@ -1403,7 +1429,8 @@ impl<'a> Typer<'a> {
                 names: bindings,
                 sequence: Box::new(sequence),
                 entry: Box::new(value),
-                ordinary_size: expected_size.filter(|_| pending_range).cloned(),
+                ordinary_size: expected_size.filter(|_| pending).cloned(),
+                collection_size: collection_size.map(Box::new),
             },
             ty,
         )
@@ -1415,7 +1442,6 @@ impl<'a> Typer<'a> {
         &mut self,
         node: &SourceUse,
         sequence: &Expr,
-        over: ValueCategory,
         expected: Option<&Constant>,
     ) -> Option<Constant> {
         let size = if matches!(sequence.kind, ExprKind::Range { .. }) {
@@ -1434,9 +1460,7 @@ impl<'a> Typer<'a> {
                 }
                 _ => None,
             }
-        } else if (!self.modes.graph || over != ValueCategory::Value)
-            && let Some(size) = fixed_list_extent(&sequence.ty)
-        {
+        } else if let Some(size) = fixed_list_extent(&sequence.ty) {
             if crate::constant::worked_out(&size.value) {
                 return Some(Constant {
                     text: size.value.key().unwrap_or_else(|| size.text.clone()),
@@ -1461,7 +1485,12 @@ impl<'a> Typer<'a> {
             None
         };
         let Some(value) = size.filter(crate::constant::worked_out) else {
-            if open(&sequence.ty) {
+            // A literal's elements may be open, but its use of a
+            // runtime parameter already rules out a constant count.
+            if open(&sequence.ty)
+                && (!self.modes.graph
+                    || !matches!(sequence.kind, ExprKind::Sequence(_) | ExprKind::Pairs(_)))
+            {
                 return expected.cloned();
             }
             if self.modes.graph {
@@ -1476,6 +1505,175 @@ impl<'a> Typer<'a> {
             text: value.key().unwrap_or_else(|| extent_text(node, &value)),
             value,
         })
+    }
+
+    /// EXPR-17, GEN-8c: an unsized ordinary collection has a static
+    /// count only if it is a compile-time constant.
+    fn ordinary_collection_extent(
+        &self,
+        node: &SourceUse,
+        sequence: &mut Expr,
+    ) -> Option<Constant> {
+        if let ExprKind::GenericValue { at, .. } = sequence.kind
+            && iterates(&sequence.ty)
+        {
+            // GEN-7 I6: only an unbound parameter can defer the check.
+            // A module constant held by name still has its own initializer.
+            let Some((_, given)) = self.env.instance().iter().find(|(param, _)| *param == at)
+            else {
+                return Some(self.deferred_collection_extent(node));
+            };
+            let Argument::Constant(Constant {
+                value:
+                    ConstantValue::Named {
+                        module,
+                        declaration,
+                    },
+                ..
+            }) = given
+            else {
+                return None;
+            };
+            sequence.kind = ExprKind::Constant {
+                module: *module,
+                declaration: *declaration,
+            };
+        }
+
+        match (&sequence.kind, &sequence.ty) {
+            (
+                ExprKind::Constant {
+                    module,
+                    declaration,
+                },
+                _,
+            ) => self.module_collection_extent(*module, *declaration),
+            // A set written here has individual members to read. A
+            // substituted set argument instead has the parameter's spelling.
+            (ExprKind::Sequence(items), ty @ Type::Set(_))
+                if node.view().ungrouped().aggregate().is_some() =>
+            {
+                self.literal_key_extent(node, ty, items.len())
+            }
+            (ExprKind::Sequence(_), ty) => {
+                let constant = self.given_constant(node, Some(ty)).ok()?;
+                if !crate::constant::worked_out(&constant) {
+                    return None;
+                }
+                match constant {
+                    ConstantValue::List(items) => Self::pass_count(items.len()),
+                    ConstantValue::StringSet(items) => Self::pass_count(items.len()),
+                    _ => None,
+                }
+            }
+            (ExprKind::Pairs(items), ty @ Type::Dict { value, .. }) => {
+                for pair in node.view().ungrouped().entries() {
+                    let read = self
+                        .read_value(pair.operand(Operand::Value)?, Some(value))
+                        .ok()?;
+                    if !crate::constant::worked_out(&read) {
+                        return None;
+                    }
+                }
+                self.literal_key_extent(node, ty, items.len())
+            }
+            _ => None,
+        }
+    }
+
+    /// EXPR-9, EXPR-17: the duplicate check guarantees one pass per entry
+    /// only when every set member or dictionary key has a known identity.
+    /// A generic key defers that check without hiding a runtime key.
+    fn literal_key_extent(
+        &self,
+        node: &SourceUse,
+        collection: &Type,
+        entries: usize,
+    ) -> Option<Constant> {
+        let mut deferred = false;
+        let mut count = 0;
+        for entry in node.view().ungrouped().entries() {
+            let (key, ty) = match collection {
+                Type::Set(element) => (entry, element),
+                Type::Dict { key, .. } => (entry.operand(Operand::Key)?, key),
+                _ => return None,
+            };
+            let value = self.read_value(key, Some(ty)).ok()?;
+            if value.key().is_none() {
+                if !self.env.signature.generics.iter().any(|generic| {
+                    value.names_one_of(&[generic.at])
+                        && !self.env.instance().iter().any(|(at, _)| *at == generic.at)
+                }) {
+                    return None;
+                }
+                deferred = true;
+            }
+            count += 1;
+        }
+        if count != entries {
+            return None;
+        }
+        if deferred {
+            return Some(self.deferred_collection_extent(node));
+        }
+        Self::pass_count(count)
+    }
+
+    /// GEN-7 I6: read the loop again with the collection or key supplied.
+    fn deferred_collection_extent(&self, node: &SourceUse) -> Constant {
+        self.env.program.defer_to_instances(
+            self.env.declaration.typing_owner(),
+            (node.owner, node.used),
+            crate::obligations::Entry::Pass,
+            node.at(),
+        );
+        Constant {
+            text: node.text().to_string(),
+            value: ConstantValue::Unknown,
+        }
+    }
+
+    fn pass_count(count: usize) -> Option<Constant> {
+        Some(Constant {
+            text: count.to_string(),
+            value: ConstantValue::Int(i64::try_from(count).ok()?),
+        })
+    }
+
+    /// UNIT-13, EXPR-9: a list keeps every position. Set members and
+    /// dictionary keys can coalesce unless their identities are known.
+    /// Only then does the duplicate check guarantee one pass per entry.
+    fn module_collection_extent(
+        &self,
+        mut module: usize,
+        mut declaration: usize,
+    ) -> Option<Constant> {
+        let program = self.env.program;
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert((module, declaration)) {
+            let unit = &program.modules[module];
+            let value = &unit.constants.get(declaration)?.as_ref()?.value;
+            let source = || unit.declarations[declaration].source_root(program, Slot::Value);
+            if let ExprKind::Constant {
+                module: next,
+                declaration: index,
+            } = value.kind
+            {
+                (module, declaration) = (next, index);
+                continue;
+            }
+            return match (&value.kind, &value.ty) {
+                (ExprKind::Sequence(entries), Type::List { .. }) => Self::pass_count(entries.len()),
+                (ExprKind::Sequence(entries), Type::Set(_)) => {
+                    self.literal_key_extent(&source()?, &value.ty, entries.len())
+                }
+                (ExprKind::Pairs(entries), Type::Dict { .. }) => {
+                    self.literal_key_extent(&source()?, &value.ty, entries.len())
+                }
+                _ => None,
+            };
+        }
+        None
     }
 
     /// The source check for a `for` sequence and its binding types.

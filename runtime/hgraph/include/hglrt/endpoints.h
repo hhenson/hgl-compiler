@@ -539,6 +539,16 @@ bool fn_is_active(const E& input) {
     return input.active();
 }
 
+/// `is_active` of the node's direct input in `stop` (TIME-5: "Every input
+/// is passive in `stop`"). hgraph passivates a node's inputs only after its
+/// stop callback returns, so the binding's own flag still says what it was
+/// in the last evaluation; the hook reads the language's answer instead.
+template <class E>
+    requires requires(const E& input) { input.active(); }
+bool fn_is_active_in_stop(const E&) {
+    return false;
+}
+
 /// `activate<T>(input: endpoint<T>)` (END-5, TIME-9): makes the node's
 /// direct input active, so that each publication of it wakes the node.
 template <class E>

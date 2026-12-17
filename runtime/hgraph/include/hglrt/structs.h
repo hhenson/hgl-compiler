@@ -760,6 +760,16 @@ namespace hglrt {
 template <class E, std::size_t N = hgraph::unbounded_tsl_size>
 struct list_value {};
 
+/// The value schema of a tuple field in a struct's nominal bundle (TYPE-9):
+/// the one hgraph holds the field's temporal form, the tuple's `UnNamedTSB`,
+/// as, which a bundle's held field must be (hgraph's `TypeRegistry::tsb`):
+/// its structural bundle of a field for each position `E`, named by the
+/// position, `"0"`, `"1"`. Only a schema, as `list_value` is: the struct's
+/// value is read and published field by field, a tuple field as its own
+/// form does.
+template <class... E>
+struct tuple_value {};
+
 /// TYPE-11: the positions of the list a window of maximum `Max` is held as
 /// in a bundle: its tick count, or none (a growing list) for a duration.
 /// Written where a generic struct's window maximum is its own parameter.
@@ -790,6 +800,9 @@ struct bundle_value<list<T>> { using type = list_value<typename bundle_value<T>:
 
 template <class T, std::size_t N>
 struct bundle_value<std::array<T, N>> { using type = list_value<typename bundle_value<T>::type, N>; };
+
+template <class... T>
+struct bundle_value<std::tuple<T...>> { using type = tuple_value<typename bundle_value<T>::type...>; };
 
 template <class K>
 struct bundle_value<set<K>> { using type = hgraph::Set<K>; };
@@ -1003,6 +1016,13 @@ inline constexpr auto nominal_struct_name = detail::make_nominal_struct_name<Nam
 template <class... Args>
 std::string applied_struct_name(std::string_view name) {
     std::string result{name};
+    // GEN-10: an application with no type argument at all, an empty
+    // pack and nothing else, is the bare name, as the analyser writes it:
+    // `Tagged`, not `Tagged<>`. A fixed argument beside an empty pack
+    // stays: `Fixed<i64>`.
+    if constexpr (sizeof...(Args) == 0) {
+        return result;
+    }
     const char* separator = "<";
     ((result += std::exchange(separator, ", "), result += detail::format_applied_arg<Args>()), ...);
     return result + ">";
@@ -1021,6 +1041,40 @@ struct hgraph::scalar_descriptor<hglrt::list_value<E, N>> {
         }
     }
 };
+
+namespace hglrt::detail {
+
+/// The name of the position `I` of a tuple's bundle, `"0"`, `"1"`, as the
+/// emitter names a tuple's `UnNamedTSB` fields.
+template <std::size_t I>
+inline constexpr auto position_name = signed_decimal_fixed<static_cast<std::int64_t>(I)>();
+
+/// hgraph's structural bundle of the value schemas `E...`, a field for each
+/// position, named by it (`tuple_value`).
+template <class Indices, class... E>
+struct tuple_bundle;
+template <std::size_t... I, class... E>
+struct tuple_bundle<std::index_sequence<I...>, E...> {
+    using type = hgraph::UnNamedBundle<hgraph::Field<position_name<I>, E>...>;
+};
+
+/// The temporal form of a tuple member `std::tuple<T...>` held as
+/// `tuple_value<E...>`: hgraph's `UnNamedTSB` of each position's own form.
+template <class Indices, class Members, class Schemas>
+struct tuple_series;
+template <std::size_t... I, class... T, class... E>
+struct tuple_series<std::index_sequence<I...>, std::tuple<T...>, std::tuple<E...>> {
+    using type = hgraph::UnNamedTSB<
+        hgraph::Field<position_name<I>, typename hgraph::static_schema_detail::native_ts_field<T, E>::type>...>;
+};
+
+} // namespace hglrt::detail
+
+/// A tuple field's held schema is hgraph's structural bundle of its
+/// positions (TYPE-9).
+template <class... E>
+struct hgraph::scalar_descriptor<hglrt::tuple_value<E...>>
+    : hgraph::scalar_descriptor<typename hglrt::detail::tuple_bundle<std::index_sequence_for<E...>, E...>::type> {};
 
 // ---- Collection fields across hgraph's whole-value boundary ---------------
 //
@@ -1095,10 +1149,15 @@ inline constexpr bool list_member = is_fixed_list<T>::value || is_list<T>::value
 template <class T>
 hgraph::Value list_member_value(const T& value, const hgraph::ValueTypeMetaData& schema);
 
+template <class... T>
+hgraph::Value tuple_member_value(const std::tuple<T...>& value, hgraph::ValueTypeRef target);
+
 template <class T>
 hgraph::Value list_member_element(const T& value, const hgraph::ValueTypeMetaData& schema) {
     if constexpr (list_member<T>) {
         return list_member_value(value, schema);
+    } else if constexpr (is_tuple<T>::value) {
+        return tuple_member_value(value, hgraph::ValuePlanFactory::instance().type_for(&schema));
     } else if constexpr (is_set<T>::value || is_dict<T>::value) {
         return keyed_member<T>::pack(value, schema);
     } else if constexpr (is_optional<T>::value) {
@@ -1159,10 +1218,33 @@ T list_member_unpack(const hgraph::ValueView& view) {
     }
 }
 
+/// The tuple `value`, packed as hgraph's structural bundle `target` of its
+/// positions (`tuple_value`), each position as its own value schema.
+template <class... T>
+hgraph::Value tuple_member_value(const std::tuple<T...>& value, hgraph::ValueTypeRef target) {
+    hgraph::BundleBuilder bundle{target};
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+        (bundle.set(I, list_member_element(std::get<I>(value), *bundle.field_binding(I).schema())), ...);
+    }(std::index_sequence_for<T...>{});
+    return bundle.build();
+}
+
+/// The tuple `view`, hgraph's structural bundle of its positions, unpacked
+/// into its C++ value.
+template <class T>
+T tuple_member_unpack(const hgraph::ValueView& view) {
+    const hgraph::BundleView bundle = view.as_bundle();
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return T{list_member_read<std::tuple_element_t<I, T>>(bundle.at(I))...};
+    }(std::make_index_sequence<std::tuple_size_v<T>>{});
+}
+
 template <class T>
 T list_member_read(const hgraph::ValueView& view) {
     if constexpr (list_member<T>) {
         return list_member_unpack<T>(view);
+    } else if constexpr (is_tuple<T>::value) {
+        return tuple_member_unpack<T>(view);
     } else if constexpr (is_set<T>::value || is_dict<T>::value) {
         return keyed_member<T>::read(view);
     } else if constexpr (is_optional<T>::value) {
@@ -1260,6 +1342,12 @@ struct canonical_scalar_schema<::hglrt::list<T>> {
     using type = canonical_scalar_schema_t<::hglrt::list_value<T>>;
 };
 
+/// A tuple field matches its `std::tuple` member position by position.
+template <class... E>
+struct canonical_scalar_schema<::hglrt::tuple_value<E...>> {
+    using type = FixedTuple<canonical_scalar_schema_t<E>...>;
+};
+
 /// A list field's temporal form: the `lists` family's `TSL` of the element's
 /// own form.
 template <class T, std::size_t N, class E>
@@ -1269,6 +1357,14 @@ struct native_ts_field<std::array<T, N>, ::hglrt::list_value<E, N>> {
 template <class T, class E>
 struct native_ts_field<::hglrt::list<T>, ::hglrt::list_value<E>> {
     using type = TSL<typename native_ts_field<T, E>::type>;
+};
+
+/// A tuple field's temporal form: the tuple's `UnNamedTSB` of each
+/// position's own form.
+template <class... T, class... E>
+struct native_ts_field<std::tuple<T...>, ::hglrt::tuple_value<E...>> {
+    using type = typename ::hglrt::detail::tuple_series<std::index_sequence_for<T...>, std::tuple<T...>,
+                                                         std::tuple<E...>>::type;
 };
 
 } // namespace hgraph::static_schema_detail
@@ -1312,6 +1408,19 @@ struct field_access<std::array<T, N>, ::hglrt::list_value<E, N>> {
     static void write(const Output& output, const Member& value) {
         ::hglrt::detail::list_member_publish(output, value);
     }
+};
+
+/// A tuple field's member across hgraph's whole-value boundary: packed as
+/// the structural bundle of its positions and read from its fields.
+template <class... T, class... E>
+struct field_access<std::tuple<T...>, ::hglrt::tuple_value<E...>> {
+    using Member = std::tuple<T...>;
+
+    static void pack(BundleBuilder& builder, std::size_t index, const Member& value) {
+        builder.set(index, ::hglrt::detail::tuple_member_value(value, builder.field_binding(index)));
+    }
+
+    static Member unbox(const ValueView& value) { return ::hglrt::detail::list_member_read<Member>(value); }
 };
 
 /// A growing list field's member across hgraph's whole-value boundary.

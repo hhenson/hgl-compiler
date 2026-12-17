@@ -1,0 +1,19 @@
+module notes.tuple_fields
+
+struct Tick<...Ts> { cells: tuple<str, ...Ts> }
+
+const fn quote(price: f64, size: i64) -> Tick<f64, i64> => Tick<f64, i64>(cells: ("AAPL", price, size))
+
+const fn notional(tick: Tick<f64, i64>) -> f64 => tick.cells[1] * convert<f64>(tick.cells[2])
+
+fn quotes(price: f64, size: i64) -> Tick<f64, i64> => quote(price, size)
+
+fn notionals(price: f64, size: i64) -> f64 => notional(quotes(price, size))
+
+test a_struct_with_a_tuple_field_is_published {
+    assert eval quotes(price: [10.0, 10.5], size: [100, 200]) == [
+        Tick<f64, i64>(cells: ("AAPL", 10.0, 100)),
+        Tick<f64, i64>(cells: ("AAPL", 10.5, 200)),
+    ]
+    assert eval notionals(price: [10.0, 10.5], size: [100, 200]) == [1000.0, 2100.0]
+}
