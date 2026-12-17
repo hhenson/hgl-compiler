@@ -6,6 +6,7 @@ mod anonymous;
 mod calls;
 mod capture;
 mod children;
+mod comprehension;
 mod inputs;
 mod lifting;
 mod mapping;
@@ -73,7 +74,7 @@ pub enum Operand {
     /// An omitted nullable ordinary parameter (UNIT-8).
     #[non_exhaustive]
     Null {},
-    /// A connection still written by another family during the move.
+    /// An ordinary conditional or a block with statements awaiting the graph walk.
     #[non_exhaustive]
     Hir {
         /// Its analysed form.
@@ -434,12 +435,6 @@ fn temporal(program: &Program, callee: &Callee) -> bool {
         })
 }
 
-fn hir(expr: &Expr) -> Operand {
-    Operand::Hir {
-        value: Box::new(expr.clone()),
-    }
-}
-
 struct Builder<'a, 'p> {
     site: &'a Site<'p>,
     // EXPR-2: a run can bind additional locals between arguments.
@@ -477,6 +472,12 @@ impl<'a, 'p> Builder<'a, 'p> {
             discarded: false,
         }));
         Operand::Temp { name }
+    }
+
+    // EXPR-15: preserve the initializer's refusal until its use, so the
+    // declaration still reaches the target for a separate type check.
+    fn refused(&mut self, value: &Expr, error: Unwritten) -> Operand {
+        self.push(value.at, Wired::Alias { of: Err(error) }, &value.ty, false)
     }
 
     fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
@@ -548,6 +549,13 @@ impl<'a, 'p> Builder<'a, 'p> {
             ExprKind::Field { .. } | ExprKind::Index { .. } => self
                 .child(expr)
                 .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_CHILD)),
+            ExprKind::ListComprehension {
+                composition: true,
+                names,
+                sequence,
+                entry,
+                ..
+            } => Ok(self.comprehension(expr, names, sequence, entry)),
             ExprKind::Sequence(entries) => self
                 .list(expr, entries)
                 .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_SEQUENCE)),
@@ -586,7 +594,25 @@ impl<'a, 'p> Builder<'a, 'p> {
                     ));
                     return Ok(Operand::Temp { name });
                 }
-                Ok(hir(expr))
+                // CTRL-1, CTRL-10: only these two forms await the graph walk.
+                let reason = match &expr.kind {
+                    ExprKind::If { condition, .. } if !condition.is_connection() => {
+                        return Ok(Operand::Hir {
+                            value: Box::new(expr.clone()),
+                        });
+                    }
+                    ExprKind::Block { statements, .. } if !statements.is_empty() => {
+                        return Ok(Operand::Hir {
+                            value: Box::new(expr.clone()),
+                        });
+                    }
+                    ExprKind::Block { .. } => &reasons::WIRE_BLOCK,
+                    ExprKind::Call { .. } => &reasons::WIRE_NATIVE,
+                    ExprKind::Construct { .. } | ExprKind::Tuple(_) => &reasons::WIRE_SEQUENCE,
+                    ExprKind::Widen(_) => &reasons::WIRE_WIDEN,
+                    _ => &reasons::WIRE_CONNECTION,
+                };
+                Ok(self.refused(expr, Unwritten::new(expr.at, reason)))
             }
         }
     }
