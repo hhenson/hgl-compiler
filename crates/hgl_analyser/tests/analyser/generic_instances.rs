@@ -4980,7 +4980,7 @@ const fn text() -> bool => body_only("s")
         "== (Tag<type(descriptor(values<T>()))>",
         "== (Tag<type(true)>",
     );
-    rejects_str_member(&format!("{TAG_QUERY}{fixed}"), "==", "OPS-2");
+    rejects_member(&format!("{TAG_QUERY}{fixed}"), "==", "OPS-2", "str");
 }
 
 /// GEN-7 D2/D4, TYPE-18, OPS-2: hoisting the constructor keeps the
@@ -5005,7 +5005,44 @@ const fn text(a: Tag<type("")>) -> bool => hoisted("s", a)
     let checked = module(&format!("{TAG_QUERY}{extra}"));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let fixed = declaration.replace("== (a, 1)", "== (Tag<type(true)>(rank: 1), 1)");
-    rejects_str_member(&format!("{TAG_QUERY}{fixed}"), "==", "OPS-2");
+    rejects_member(&format!("{TAG_QUERY}{fixed}"), "==", "OPS-2", "str");
+}
+
+/// ERR-12, TYPE-18, GEN-7 D2/D4, OPS-2: only the guarded query sees
+/// the payload. Replaying either query with the other's type picks the
+/// wrong descriptor. Check both the declaration and the two instances.
+#[test]
+fn tuple_equality_replays_non_null_reads_only_inside_the_guard() {
+    for (order, first) in [("i64, str", "i64"), ("str, i64", "str")] {
+        for (parameter, local, int_arg, text_arg) in [
+            ("", "let xs: list<T>? = values<T>()", "", ""),
+            (", xs: list<T>?", "", ", values<i64>()", ", values<str>()"),
+        ] {
+            let declaration = format!(
+                r#"{TAG_QUERY}impl const fn descriptor<T>(input: list<T>?) -> i64 => 9
+const fn probe<T>(v: T, a: Tag<type(descriptor(values<T>()))>{parameter}) -> bool
+    requires T in {{{order}}} {{
+    {local}
+    if xs != null {{
+        let tag = Tag<type(descriptor(xs))>(rank: 1)
+        return (tag, 1) == (a, 1)
+    }}
+    let fallback = Tag<type(descriptor(xs))>(rank: 1)
+    return (fallback, 1) == (Tag<type(0)>(rank: 1), 1)
+}}
+"#
+            );
+            let checked = module(&format!(
+                r#"{declaration}
+const fn flag(a: Tag<type(true)>) -> bool => probe(1, a{int_arg})
+const fn text(a: Tag<type("")>) -> bool => probe("s", a{text_arg})
+"#,
+            ));
+            assert_eq!(checked.summary(), NONE, "{}", checked.report);
+            let wrong = declaration.replace("type(descriptor(values<T>()))", "type(0)");
+            rejects_member(&wrong, "==", "OPS-2", first);
+        }
+    }
 }
 
 /// GEN-5, GEN-7 D2, TYPE-18: both a contextual request and an explicit
@@ -5047,13 +5084,12 @@ const fn text(a: Tag<type("")>) -> Tag<type("")> => contextual("s", a)
                 [format!("recover(tuple<Tag<{ty}>, i64>)")]
             );
         }
-        rejects_str_member(&declaration("Tag<type(true)>"), "recover", "GEN-5");
+        rejects_member(&declaration("Tag<type(true)>"), "recover", "GEN-5", "str");
     }
 }
 
-/// GEN-7 D2: a fixed bool tag fits the first member only. Check that
-/// the uncalled declaration rejects for the second member at the operator.
-fn rejects_str_member(source: &str, operator: &str, rule: &str) {
+/// GEN-7 D2: check the failing member at the operator in an uncalled declaration.
+fn rejects_member(source: &str, operator: &str, rule: &str, member: &str) {
     let checked = module(source);
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     let finding = &checked.findings[0];
@@ -5061,7 +5097,7 @@ fn rejects_str_member(source: &str, operator: &str, rule: &str) {
     assert_eq!(finding.rule, rule);
     assert_eq!(finding.primary, operator);
     assert!(
-        checked.report.contains("for `T` = `str`"),
+        checked.report.contains(&format!("for `T` = `{member}`")),
         "{}",
         checked.report
     );

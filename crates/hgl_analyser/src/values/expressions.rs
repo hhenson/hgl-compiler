@@ -1032,14 +1032,8 @@ impl<'a> Typer<'a> {
                 ),
             );
         }
-        // ERR-12: "Refine that same binding to T on paths proving a
-        // non-null T? value".
-        let present = self.flow.present.contains(&Fact::Present(local));
-        let ty = match &self.flow.locals[local].ty {
-            Type::Nullable(inner) if present => inner.as_ref().clone(),
-            ty => ty.clone(),
-        };
-        let ty = self.membership_type(ty);
+        let (ty, present) = self.flow.local_read_type(local);
+        let ty = self.membership_type(ty.clone());
         if let Some((_, Argument::Constant(value))) = self
             .flow
             .field_passes

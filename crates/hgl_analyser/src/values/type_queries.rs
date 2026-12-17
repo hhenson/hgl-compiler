@@ -184,9 +184,12 @@ fn query_type_with_bindings_inner(
             };
             let mut typer = Typer::from_env(env, found.selecting, diagnostics);
             for parameter in &signature.parameters {
-                let ty = match parameter.pack {
-                    Some(_) => Type::Unknown,
-                    None => program.specialize_type(&parameter.ty, &map),
+                // ERR-12: a guarded parameter's captured type is already
+                // specialized and more precise than its signature.
+                let ty = match instance.iter().find(|(at, _)| *at == parameter.at) {
+                    Some((_, Argument::Type(ty))) => ty.clone(),
+                    _ if parameter.pack.is_some() => Type::Unknown,
+                    _ => program.specialize_type(&parameter.ty, &map),
                 };
                 let kind = if parameter.var {
                     LocalKind::Var
@@ -1130,17 +1133,23 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
-            if !used.insert(*at) || signature.parameters.iter().any(|p| p.at == *at) {
+            if !used.insert(*at) {
                 continue;
             }
             if let Some(&id) = self.flow.declared.get(at) {
+                // TYPE-18, ERR-12: replay starts outside the enclosing
+                // guard. Only unrefined parameters can use the signature.
+                let (ty, present) = self.flow.local_read_type(id);
+                if !present && signature.parameters.iter().any(|p| p.at == *at) {
+                    continue;
+                }
                 // GEN-7 I3: a provisional operator result can change when
                 // its initializer is read in the instance. Keep the body
                 // dependent on its generics until that reading.
                 if self.flow.provisional_locals.contains_key(&id) {
                     return signature.generics.iter().map(query_binding).collect();
                 }
-                locals.push(&self.flow.locals[id]);
+                locals.push((*at, ty));
             }
         }
         let visible = signature.generics.iter().filter(|generic| {
@@ -1150,16 +1159,15 @@ impl<'a> Typer<'a> {
                     .parameters
                     .iter()
                     .any(|p| used.contains(&p.at) && mentions(&p.ty))
-                || locals.iter().any(|local| mentions(&local.ty))
+                || locals.iter().any(|(_, ty)| mentions(ty))
         });
-        // The signature supplies parameter types on replay. Earlier locals
-        // supply only their types, so no initializer runs in the query.
+        // Capture only types, so no initializer runs in the query.
         visible
             .map(query_binding)
             .chain(
                 locals
                     .iter()
-                    .map(|local| (local.at, Argument::Type(local.ty.clone()))),
+                    .map(|&(at, ty)| (at, Argument::Type(ty.clone()))),
             )
             .collect()
     }
