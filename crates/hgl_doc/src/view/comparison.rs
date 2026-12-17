@@ -29,8 +29,13 @@ fn comment_span(node: &SyntaxNode) -> Option<Span> {
 
 fn default_span(node: &SyntaxNode) -> Option<Span> {
     // LEX-17: the parser leaves the glued token in the annotation.
-    if matches!(node.kind(), K::Param | K::GenericParam) {
-        let mut children = node.children();
+    if matches!(
+        node.kind(),
+        K::Param | K::GenericParam | K::StructMember | K::ConstantDecl
+    ) {
+        let mut children = node
+            .children()
+            .filter(|child| child.kind() != K::WarningAnnotation);
         if children
             .next()
             .and_then(|ty| ty.last_token())
@@ -523,4 +528,36 @@ fn missing_parameter_default() {
     let decl = &program.modules[0].declarations[0];
     check_declaration(&program, decl, &mut Counts::default());
     assert_eq!(decl.written(&program).parameters[0].default, None);
+}
+
+/// LEX-17, SDOC-4: the assignment can be part of the type's closing
+/// token in both a field default and a constant initializer.
+#[test]
+fn recovered_item_initializers() {
+    for value in ["[]", "([] junk)", ""] {
+        let (program, diagnostics) = fixture(&format!(
+            "module m\nstruct S {{ values: list<i64>={value} }}\nconst values: list<i64>={value}\n"
+        ));
+        assert_eq!(
+            diagnostics
+                .as_slice()
+                .iter()
+                .filter(|d| d.rule == Some("LEX-17"))
+                .count(),
+            2
+        );
+        let declarations = &program.modules[0].declarations;
+        let field = &declarations[0];
+        let constant = &declarations[1];
+        for (decl, initializer) in [
+            (field, field.written(&program).members[0].item.initializer),
+            (constant, constant.written(&program).item.initializer),
+        ] {
+            check_declaration(&program, decl, &mut Counts::default());
+            assert_eq!(
+                initializer.map(|span| decl.written_slice(&program, span).unwrap()),
+                (!value.is_empty()).then_some(value)
+            );
+        }
+    }
 }

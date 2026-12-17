@@ -61,3 +61,38 @@ fn injection(statement: &SyntaxNode) -> Option<RunConfig> {
         entries,
     })
 }
+
+/// RUN-6, ERR-9: keep the whole grouped value through recovery. A
+/// missing expression after the colon contributes no replacement span.
+#[test]
+fn recovered_configuration_values() {
+    for value in ["(2s junk)", "((2s junk))", ""] {
+        let mut sources = SourceMap::new();
+        let source =
+            format!("application demo.app\ninject run_config{{length: {value}}}\neval once()\n");
+        let file = sources.add("app.hgl", source).unwrap();
+        let mut diagnostics = Diagnostics::new();
+        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+        let tree = hgl_parser::parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::SourceFile,
+            Limits::DEFAULT,
+            &mut diagnostics,
+        );
+        assert!(diagnostics.has_errors());
+        let program = hgl_analyser::analyse(&[ParsedFile::new(file, &tree)], &mut diagnostics);
+        check(&program, "demo.app");
+        let statement = &program.module("demo.app").unwrap().store[0];
+        let config = statement.written(&program).run_config.unwrap();
+        if value.is_empty() {
+            assert!(config.entries.is_empty());
+        } else {
+            assert_eq!(config.entries.len(), 1);
+            let entry = &config.entries[0];
+            assert_eq!(sources.file(file).slice(entry.label), "length");
+            assert_eq!(sources.file(file).slice(entry.value), value);
+        }
+    }
+}

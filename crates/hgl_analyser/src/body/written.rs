@@ -9,7 +9,7 @@ use hgl_diagnostics::Location;
 use hgl_source::{FileId, Span};
 
 use super::origin::Origin;
-use super::terms::{Binder, Head, Primitive, Role};
+use super::terms::{Binder, Head, Primitive, Role, Use};
 use super::{OriginId, OwnerBody, OwnerId, OwnerRole, Slot, Term, TokenRole, WrittenForm};
 use crate::{Program, RUN_CONFIG, program};
 
@@ -45,7 +45,7 @@ pub struct Item {
     pub names: Vec<Name>,
     /// The attached documentation comment, including delimiters (SDOC-1).
     pub comment: Option<Span>,
-    /// The expression after a written equals sign.
+    /// The initializer, including one recovered after `>=` (LEX-17).
     pub initializer: Option<Span>,
 }
 
@@ -181,12 +181,9 @@ impl program::Declaration {
                     Some(Parameter {
                         at: Location::new(file, binder.name.as_ref()?.span),
                         span: body.origin(binder.at).span,
-                        default: binder.default.and_then(|value| {
-                            let origin = body.origin(value.at);
-                            // ERR-9: Recovered retains the entire expression.
-                            // Only Missing stands for an insertion point.
-                            (origin.form != WrittenForm::Missing).then_some(origin.span)
-                        }),
+                        default: binder
+                            .default
+                            .and_then(|value| expression_span(body, value.at)),
                     })
                 })
                 .collect()
@@ -201,12 +198,12 @@ impl program::Declaration {
                 Some(Member {
                     at: Location::new(file, binding),
                     span: body.origin(member.at).span,
-                    item: item(body, member.at, binding),
+                    item: item(body, member.at, binding, member.default),
                 })
             })
             .collect();
         Declaration {
-            item: item(body, body.at, self.at.span),
+            item: item(body, body.at, self.at.span, body.root(Slot::Value)),
             generics: parameters(&descriptor.generics),
             configuration: parameters(&descriptor.configuration),
             parameters: parameters(&descriptor.parameters),
@@ -240,7 +237,7 @@ impl program::Test {
     pub fn written(&self, program: &Program) -> Test {
         let body = program.body_tree.owner(self.owner);
         Test {
-            item: item(body, body.at, self.at.span),
+            item: item(body, body.at, self.at.span, None),
         }
     }
 }
@@ -257,20 +254,16 @@ fn children(body: &OwnerBody, at: OriginId) -> impl Iterator<Item = &Origin> {
     })
 }
 
-// SDOC-4 item initializers follow a direct '='. Parameter defaults above
-// use the binder's recorded site to include LEX-17 recovery.
-fn initializer(body: &OwnerBody, at: OriginId) -> Option<Span> {
-    let (_, equals) = body
-        .origin(at)
-        .tokens
-        .iter()
-        .find(|(role, _)| *role == TokenRole::Equals)?;
-    children(body, at)
-        .find(|child| child.span.start >= equals.span.end)
-        .map(|child| child.span)
+// ERR-9: Recovered retains the entire expression, including grouping.
+// Only Missing stands for an insertion point.
+fn expression_span(body: &OwnerBody, at: OriginId) -> Option<Span> {
+    let origin = body.origin(at);
+    (origin.form != WrittenForm::Missing).then_some(origin.span)
 }
 
-fn item(body: &OwnerBody, at: OriginId, binding: Span) -> Item {
+// LEX-17: the recorded value covers a glued assignment as well as a
+// separate equals token, for both constants and member defaults.
+fn item(body: &OwnerBody, at: OriginId, binding: Span, initializer: Option<Use>) -> Item {
     use WrittenForm as F;
     let origin = body.origin(at);
     let end = match origin.form {
@@ -290,7 +283,7 @@ fn item(body: &OwnerBody, at: OriginId, binding: Span) -> Item {
         header,
         names,
         comment: body.comment(at).map(|token| token.span),
-        initializer: initializer(body, at),
+        initializer: initializer.and_then(|value| expression_span(body, value.at)),
     }
 }
 
@@ -373,10 +366,9 @@ fn run_config(body: &OwnerBody) -> Option<RunConfig> {
             let Role::Configuration(label) = &input.role else {
                 return None;
             };
-            let value = body.origin(body.origin(input.at).wrapped?);
-            value.is_written().then_some(ConfigEntry {
+            Some(ConfigEntry {
                 label: label.span,
-                value: value.span,
+                value: expression_span(body, body.origin(input.at).wrapped?)?,
             })
         })
         .collect();
