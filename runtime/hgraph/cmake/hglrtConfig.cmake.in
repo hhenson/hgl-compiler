@@ -1,10 +1,236 @@
 # The CMake package of libhglrt: the target `hglrt::hglrt`, which brings
-# hgraph's runtime and wiring libraries with it. The SDK and the dependency
-# prefix the library was built against are where they are looked for.
+# hgraph's runtime and wiring libraries with it. hgraph's package and its
+# dependencies' are those the library was configured with, in the SDK and
+# the dependency prefix recorded here, and no other (hgl-compiler#1805).
+#
+# What a package does when it is loaded cannot be undone, and neither can what
+# a consumer's package redirect or hook does while one is looked for. Nor can
+# either be predicted without doing it. So the lookup has one boundary:
+#
+# 1. Before it, everything that can be told by looking: the request, the
+#    recorded files, versions and paths, the targets the consumer has
+#    already, and the searches it has disabled. Nothing of the consumer's is
+#    run or changed. Where something is wrong, hglrt is not found: an
+#    optional lookup does without it, and a REQUIRED one says why.
+# 2. Threads, which hgraph's and spdlog's packages ask for, is found by the
+#    consumer's own search. Where it is not, hglrt is not found, nothing has
+#    been imported, and what that search did is the consumer's own.
+# 3. Then the packages are imported, here and once, with the consumer's
+#    redirects and hooks as they are, and each import is held to what was
+#    recorded. From here hglrt cannot be declined: a dependency that is
+#    missing or is another stops the configure, QUIET or not.
+# 4. Only when all of it holds are `hglrt::hglrt`, the prefix path and the
+#    cached package directories published.
+
+# The captures of the consumer's last regular expression, before anything
+# here matches one. The search for Threads starts with them, and from there
+# they are what CMake leaves. Where hglrt is not found, they are the
+# consumer's still.
+foreach(_hglrt_capture COUNT 0 1 2 3 4 5 6 7 8 9)
+    unset(_hglrt_capture_${_hglrt_capture})
+    if(DEFINED CMAKE_MATCH_${_hglrt_capture})
+        set(_hglrt_capture_${_hglrt_capture} "${CMAKE_MATCH_${_hglrt_capture}}")
+    endif()
+endforeach()
 @PACKAGE_INIT@
 
-include(CMakeFindDependencyMacro)
+# The canonical prefixes, and the versions of the dependencies found in them,
+# as the library was configured.
+set(_hglrt_sdk "@sdk_prefix@")
+set(_hglrt_deps "@deps_prefix@")
+set(_hglrt_version_fmt "@fmt_VERSION@")
+set(_hglrt_version_spdlog "@spdlog_VERSION@")
+set(_hglrt_version_simdjson "@simdjson_VERSION@")
+# Where the two prefixes' headers were.
+set(_hglrt_include_sdk "@sdk_include@")
+set(_hglrt_include_deps "@deps_include@")
+include("${CMAKE_CURRENT_LIST_DIR}/hglrtImports.cmake")
+# The files of each package, and what each of their targets imported: its
+# library files and its headers.
+@hglrt_recorded_imports@
+macro(_hglrt_restore_captures)
+    foreach(_hglrt_capture COUNT 0 1 2 3 4 5 6 7 8 9)
+        if(DEFINED _hglrt_capture_${_hglrt_capture})
+            set(CMAKE_MATCH_${_hglrt_capture} "${_hglrt_capture_${_hglrt_capture}}")
+        else()
+            unset(CMAKE_MATCH_${_hglrt_capture})
+        endif()
+    endforeach()
+endmacro()
+
+# Leaves this file, the package not found, where `why` is not empty: `return`
+# in a macro returns from what calls it. For before the boundary only.
+macro(_hglrt_refuse_if why remedy)
+    if(NOT "${why}" STREQUAL "")
+        _hglrt_restore_captures()
+        set(hglrt_FOUND FALSE)
+        set(hglrt_NOT_FOUND_MESSAGE "hglrt was built against the hgraph SDK in ${_hglrt_sdk} and the dependencies in \
+${_hglrt_deps}, but ${why}\n  remedy:   ${remedy}")
+        return()
+    endif()
+endmacro()
+
+set(_hglrt_rebuild "restore what hglrt was built against, or build hglrt again against the SDK and dependencies to \
+use and give its package as hglrt_DIR.")
+
+# 1. By looking. A component, of which the package has none:
+set(_hglrt_wrong "")
+foreach(_hglrt_component IN LISTS hglrt_FIND_COMPONENTS)
+    if(hglrt_FIND_REQUIRED_${_hglrt_component})
+        _hglrt_mismatch(_hglrt_wrong "it has no components, and ${_hglrt_component} is required"
+            "no required components" "${_hglrt_component}")
+        break()
+    endif()
+endforeach()
+_hglrt_refuse_if("${_hglrt_wrong}" "ask for hglrt without COMPONENTS, or with OPTIONAL_COMPONENTS.")
+
+# Headers that are no longer where they were.
+foreach(_hglrt_prefix sdk deps)
+    set(_hglrt_dir "${_hglrt_${_hglrt_prefix}}/include")
+    set(_hglrt_wrong "")
+    if(NOT IS_DIRECTORY "${_hglrt_dir}")
+        _hglrt_mismatch(_hglrt_wrong "${_hglrt_dir} is not there" "${_hglrt_include_${_hglrt_prefix}}" "no such directory")
+    else()
+        _hglrt_real_path("${_hglrt_dir}" _hglrt_resolved)
+        if(NOT _hglrt_resolved STREQUAL _hglrt_include_${_hglrt_prefix})
+            _hglrt_mismatch(_hglrt_wrong "${_hglrt_dir} now resolves to ${_hglrt_resolved}"
+                "${_hglrt_include_${_hglrt_prefix}}" "${_hglrt_resolved}")
+        endif()
+    endif()
+    _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
+endforeach()
+
+# A package directory that is gone, which would have `find_package` look
+# elsewhere, or config or version files that are others, so that CMake may
+# choose or run another.
+foreach(_hglrt_package IN LISTS _hglrt_packages)
+    set(_hglrt_dir "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
+    set(_hglrt_wrong "")
+    if(NOT IS_DIRECTORY "${_hglrt_dir}")
+        _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} is not there"
+            "${_hglrt_dir}" "no such directory")
+    else()
+        _hglrt_real_path("${_hglrt_dir}" _hglrt_resolved)
+        if(NOT _hglrt_resolved STREQUAL _hglrt_dir)
+            _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} now resolves to ${_hglrt_resolved}"
+                "${_hglrt_dir}" "${_hglrt_resolved}")
+        else()
+            _hglrt_check_files(${_hglrt_package} _hglrt_wrong)
+        endif()
+    endif()
+    _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
+endforeach()
+
+# A library or a directory of headers that is gone, or now leads to another,
+# by the path the recorded targets give it.
+_hglrt_check_paths(_hglrt_wrong)
+_hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
+
+# A target the consumer has already, from another package.
+set(_hglrt_preloaded "find hglrt before the package that defines that target, or have that package come from the \
+recorded prefix.")
+_hglrt_check_versions(_hglrt_wrong)
+_hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_preloaded}")
+_hglrt_check_imports(_hglrt_wrong)
+_hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_preloaded}")
+
+# A search that will be needed and that the consumer has disabled. hgraph's
+# package is searched for, and asks for Threads, whatever the consumer has; a
+# dependency where its target is not defined, and fmt also where spdlog's
+# package will be loaded, which asks for it unless a search has found it in
+# this scope.
+set(_hglrt_searches hgraph Threads)
+foreach(_hglrt_package IN LISTS _hglrt_dependencies)
+    if(NOT TARGET ${_hglrt_targets_${_hglrt_package}})
+        list(APPEND _hglrt_searches ${_hglrt_package})
+    endif()
+endforeach()
+if(NOT TARGET spdlog::spdlog AND NOT fmt_FOUND)
+    list(APPEND _hglrt_searches fmt)
+    list(REMOVE_DUPLICATES _hglrt_searches)
+endif()
+foreach(_hglrt_package IN LISTS _hglrt_searches)
+    set(_hglrt_switch CMAKE_DISABLE_FIND_PACKAGE_${_hglrt_package})
+    set(_hglrt_wrong "")
+    if(${_hglrt_switch})
+        _hglrt_mismatch(_hglrt_wrong "${_hglrt_switch} is set, and ${_hglrt_package} has to be searched for"
+            "${_hglrt_switch} unset or false" "${${_hglrt_switch}}")
+    endif()
+    _hglrt_refuse_if("${_hglrt_wrong}" "unset ${_hglrt_switch} for the lookup of hglrt.")
+endforeach()
+
+# 2. Threads, by the consumer's own search. A module is asked once: it need
+# not answer a second time as it did the first, so later searches that would
+# take a module are answered for it. A redirect or a config file that answers
+# ahead of a module answers each time.
+_hglrt_restore_captures()
+find_package(Threads QUIET)
+set(_hglrt_wrong "")
+if(NOT Threads_FOUND OR NOT TARGET Threads::Threads)
+    _hglrt_mismatch(_hglrt_wrong "Threads, which hgraph's package asks for, is not found here"
+        "find_package(Threads) to define Threads::Threads" "Threads_FOUND is [${Threads_FOUND}]")
+endif()
+_hglrt_refuse_if("${_hglrt_wrong}" "make find_package(Threads) succeed in this project.")
+set(_hglrt_modules "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hglrt-modules")
+file(WRITE "${_hglrt_modules}/FindThreads.cmake" "# Found already, by hglrtConfig.cmake.\nset(Threads_FOUND TRUE)\n")
+
+# 3. The boundary: the packages are imported. `find_package` caches the
+# directory of whatever answers it, a redirect's too, so the cached package
+# directories are kept as they were and given back where the configure stops.
+foreach(_hglrt_package IN LISTS _hglrt_packages)
+    set(_hglrt_entry ${_hglrt_package}_DIR)
+    unset(_hglrt_cached_${_hglrt_package})
+    if(DEFINED CACHE{${_hglrt_entry}})
+        foreach(_hglrt_property VALUE TYPE HELPSTRING ADVANCED STRINGS)
+            get_property(_hglrt_kept_${_hglrt_property}_${_hglrt_package}
+                CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property})
+            get_property(_hglrt_had_${_hglrt_property}_${_hglrt_package}
+                CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property} SET)
+        endforeach()
+        set(_hglrt_cached_${_hglrt_package} "${_hglrt_kept_VALUE_${_hglrt_package}}")
+    endif()
+    set(${_hglrt_package}_DIR "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
+endforeach()
+list(PREPEND CMAKE_MODULE_PATH "${_hglrt_modules}")
+_hglrt_take(_hglrt_wrong)
+list(REMOVE_ITEM CMAKE_MODULE_PATH "${_hglrt_modules}")
+if(NOT "${_hglrt_wrong}" STREQUAL "")
+    foreach(_hglrt_package IN LISTS _hglrt_packages)
+        set(_hglrt_entry ${_hglrt_package}_DIR)
+        if(DEFINED _hglrt_cached_${_hglrt_package})
+            # Made anew: a property can be given to an entry and not taken
+            # from it, so one it did not have would otherwise stay, empty.
+            unset(${_hglrt_entry} CACHE)
+            set(${_hglrt_entry} "" CACHE STRING "")
+            foreach(_hglrt_property VALUE TYPE HELPSTRING ADVANCED STRINGS)
+                if(_hglrt_had_${_hglrt_property}_${_hglrt_package})
+                    set_property(CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property}
+                        "${_hglrt_kept_${_hglrt_property}_${_hglrt_package}}")
+                endif()
+            endforeach()
+        else()
+            unset(${_hglrt_entry} CACHE)
+        endif()
+    endforeach()
+    message(FATAL_ERROR "hglrt stopped the configure. It had begun to import the hgraph SDK in ${_hglrt_sdk} and the \
+dependencies in ${_hglrt_deps}, which cannot be undone, so it cannot be declined, QUIET or not: ${_hglrt_wrong}\n  \
+remedy:   make the package redirect, hook or dependency provider that answers for it load the recorded package, or \
+remove it; or build hglrt again against the SDK and dependencies to use. Then configure again.")
+endif()
+
+# 4. All of it holds.
 list(APPEND CMAKE_PREFIX_PATH "@HGL_HGRAPH_SDK@" "@HGL_HGRAPH_DEPS@")
-find_dependency(hgraph CONFIG)
+foreach(_hglrt_package IN LISTS _hglrt_packages)
+    set(_hglrt_dir "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
+    if(NOT hglrt_FIND_QUIETLY AND NOT "${_hglrt_cached_${_hglrt_package}}" STREQUAL ""
+            AND NOT "${_hglrt_cached_${_hglrt_package}}" STREQUAL "${_hglrt_dir}")
+        message(STATUS "${_hglrt_package}_DIR ${_hglrt_cached_${_hglrt_package}} is not hglrt's: ${_hglrt_dir} is taken")
+    endif()
+    set(${_hglrt_package}_DIR "${_hglrt_dir}" CACHE PATH "The ${_hglrt_package} package hglrt was built against" FORCE)
+    # Under CMP0126 NEW a variable the lookup left is still what is read.
+    if(NOT "${${_hglrt_package}_DIR}" STREQUAL "${_hglrt_dir}")
+        set(${_hglrt_package}_DIR "${_hglrt_dir}")
+    endif()
+endforeach()
 include("${CMAKE_CURRENT_LIST_DIR}/hglrtTargets.cmake")
 check_required_components(hglrt)

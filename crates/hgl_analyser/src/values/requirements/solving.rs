@@ -46,6 +46,10 @@ pub(super) struct TrialFacts<'a> {
     pub(super) used_value_type: Option<&'a Cell<bool>>,
     /// The part of the condition to judge, where not the whole of it.
     pub(super) part: Option<&'a SourceUse>,
+    /// GEN-10, GEN-16: a named requirement that spells a type pack is
+    /// supplied with the trial's types for it. Set for the conditions of
+    /// an operator candidate at a call.
+    pub(super) supplied_packs: bool,
 }
 
 impl<'a> Typer<'a> {
@@ -162,6 +166,7 @@ impl<'a> Typer<'a> {
             laws,
             options,
             part: Some(part),
+            supplied_packs: true,
             ..TrialFacts::default()
         };
         self.requires_for_trial(callee, generics, None, trial)?.1
@@ -206,6 +211,7 @@ impl<'a> Typer<'a> {
             TrialFacts {
                 laws,
                 options,
+                supplied_packs: true,
                 ..TrialFacts::default()
             },
         )
@@ -227,6 +233,10 @@ impl<'a> Typer<'a> {
         let file = declared.at.file;
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
+        // As `admits_call` supplies them, for a condition that does not
+        // come through it whole.
+        let packs = (trial.supplied_packs && !type_packs.is_empty())
+            .then(|| PackTypes::new(parameters, type_packs));
         // What a constant the condition compares with comes to, read
         // where the declaration is written (`crate::constant`). The
         // values the call gives are `generics`, each read as a value of
@@ -257,7 +267,11 @@ impl<'a> Typer<'a> {
                 let typer = typer.borrow();
                 let written = |operand: &SourceUse| -> Option<Type> {
                     let read = program.written_of(operand.owner, operand.used)?;
-                    let ty = placed(substitute_within(&read.ty, &map), &own);
+                    let ty = match &packs {
+                        Some(packs) => packs.project_operand(&read.ty, &map).ok()?,
+                        None => substitute_within(&read.ty, &map),
+                    };
+                    let ty = placed(ty, &own);
                     whole(&ty).then_some(ty)
                 };
                 read_requirement(typer.env.program, node, &written)
