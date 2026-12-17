@@ -3000,3 +3000,143 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         "the library of hgraph::runtime, is not there",
     );
 }
+
+/// The resolver the package and the library's configure hold paths with
+/// (`hglrtPaths.cmake`) takes a path or a link's target as absolute only from
+/// a leading `/`, as Unix does. CMake's `IS_ABSOLUTE` takes a leading `~` for
+/// absolute too, where it is the first character of an ordinary name
+/// (hgl-compiler#1847).
+#[cfg(unix)]
+#[test]
+#[ignore = "needs the CMake of hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_leading_tilde_is_part_of_a_relative_name() {
+    if !sdk_named() {
+        return;
+    }
+    let cmake = std::env::var_os("HGL_HGRAPH_DEPS")
+        .map(|deps| Path::new(&deps).join("bin/cmake"))
+        .filter(|own| own.exists())
+        .unwrap_or_else(|| "cmake".into());
+    let root = std::fs::canonicalize(scratch("hglrt-paths")).unwrap();
+    for directory in ["actual", "~", "~plain/below"] {
+        std::fs::create_dir_all(root.join(directory)).unwrap();
+    }
+    let link = |name: &str, target: &Path| {
+        std::os::unix::fs::symlink(target, root.join(name)).unwrap();
+    };
+    link("~current", Path::new("actual"));
+    link("to-link", Path::new("~current"));
+    link("to-directory", Path::new("~plain"));
+    link("to-below", Path::new("~plain/below"));
+    link("to-tilde", Path::new("~"));
+    link("dotted", Path::new("./~current"));
+    link("~absolute", &root.join("actual"));
+    link("to-absolute", Path::new("~absolute"));
+    let script = root.join("resolve.cmake");
+    std::fs::write(
+        &script,
+        "include(\"${PATHS}\")\n_hglrt_real_path(\"${GIVEN}\" resolved)\nmessage(\"${resolved}\")\n",
+    )
+    .unwrap();
+    let paths = crate::common::workspace().join("runtime/hgraph/cmake/hglrtPaths.cmake");
+    let resolved = |given: &str| {
+        let output = Command::new(&cmake)
+            // A relative `given` is from here.
+            .current_dir(&root)
+            .arg(format!("-DPATHS={}", paths.display()))
+            .arg(format!("-DGIVEN={given}"))
+            .arg("-P")
+            .arg(&script)
+            .output()
+            .expect("CMake runs");
+        assert!(output.status.success(), "{given}: {}", text(&output.stderr));
+        PathBuf::from(text(&output.stderr).trim_end())
+    };
+    let absolute = |name: &str| root.join(name).to_str().unwrap().to_string();
+    let cases = [
+        // A link's target.
+        (absolute("to-link"), "actual"),
+        (absolute("to-directory"), "~plain"),
+        (absolute("to-below"), "~plain/below"),
+        (absolute("to-tilde"), "~"),
+        (absolute("dotted"), "actual"),
+        (absolute("to-absolute"), "actual"),
+        // The path given.
+        ("~current".to_string(), "actual"),
+        ("~plain/below".to_string(), "~plain/below"),
+        ("~".to_string(), "~"),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(given, leads)| {
+            let found = resolved(given);
+            let wanted = root.join(leads);
+            (found != wanted).then(|| format!("{given}: {found:?}, not {wanted:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    // A relative path is from the source directory, whether it is there or
+    // not included: an out-of-tree configure, launched from a third
+    // directory that has other things by these names.
+    let [launch, source] = ["launch", "source"].map(|name| root.join(name));
+    std::fs::create_dir_all(source.join("actual/inner")).unwrap();
+    std::fs::create_dir_all(launch.join("~both")).unwrap();
+    std::fs::create_dir(launch.join("~stray")).unwrap();
+    for name in ["~current", "~both", "plain"] {
+        std::os::unix::fs::symlink("actual", source.join(name)).unwrap();
+    }
+    std::fs::write(
+        source.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.25)\nproject(paths LANGUAGES NONE)\n\
+         include(\"${PATHS}\")\n_hglrt_real_path(\"${GIVEN}\" resolved)\n\
+         file(WRITE \"${CMAKE_BINARY_DIR}/resolved.txt\" \"${resolved}\")\n",
+    )
+    .unwrap();
+    let ninja = cmake
+        .parent()
+        .map(|bin| bin.join("ninja"))
+        .filter(|own| own.is_file());
+    let configured = |given: &str| {
+        let output = Command::new(&cmake)
+            .current_dir(&launch)
+            .arg("-S")
+            .arg(&source)
+            .arg("-B")
+            .arg(root.join("build"))
+            .args(["-G", "Ninja"])
+            .args(
+                ninja
+                    .iter()
+                    .map(|ninja| format!("-DCMAKE_MAKE_PROGRAM={}", ninja.display())),
+            )
+            .arg(format!("-DPATHS={}", paths.display()))
+            .arg(format!("-DGIVEN={given}"))
+            .output()
+            .expect("CMake runs");
+        assert!(output.status.success(), "{given}: {}", text(&output.stderr));
+        std::fs::read_to_string(root.join("build/resolved.txt")).unwrap()
+    };
+    let led = |to: &str| source.join(to).to_str().unwrap().to_string();
+    let cases = [
+        // In the source directory alone.
+        ("~current", led("actual")),
+        ("~current/inner", led("actual/inner")),
+        ("plain", led("actual")),
+        // In both: the source directory's.
+        ("~both", led("actual")),
+        // In the launch directory alone, in neither, and no path at all:
+        // nothing is there, and the path is as given.
+        ("~stray", "~stray".to_string()),
+        ("~missing", "~missing".to_string()),
+        ("", String::new()),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(given, wanted)| {
+            let found = configured(given);
+            (found != *wanted).then(|| format!("{given:?}: {found:?}, not {wanted:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

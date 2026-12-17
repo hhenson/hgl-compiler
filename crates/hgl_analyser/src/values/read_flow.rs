@@ -104,6 +104,17 @@ pub(super) struct Flow {
 }
 
 impl Flow {
+    /// ERR-12: the type visible at this read and whether the path proves
+    /// presence. A generic graph can have that proof before it knows the type.
+    pub(super) fn local_read_type(&self, local: LocalId) -> (&Type, bool) {
+        let present = self.present.contains(&Fact::Present(local));
+        let ty = match &self.locals[local].ty {
+            Type::Nullable(inner) if present => inner.as_ref(),
+            ty => ty,
+        };
+        (ty, present)
+    }
+
     /// Restores the snapshot, optionally retaining assignment and return
     /// effects on the enclosing path (EXPR-5, CTRL-5, CTRL-11, TIME-8).
     pub(super) fn restore(&mut self, saved: Self, keep_flow: bool) {

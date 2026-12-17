@@ -649,12 +649,12 @@ impl Eq for Constant {}
 pub enum ConstantValue {
     /// A type's identity, fixed at compilation (TYPE-18, GEN-13).
     Type(Box<Type>),
-    /// A cold declaration query whose operand selects its result only after
+    /// A cold query whose operand selects its result only after
     /// generic arguments are known (TYPE-18, GEN-7).
     InstanceTypeQuery {
         /// Location of the lexical type query.
         at: Location,
-        /// Type and value arguments in that declaration's environment.
+        /// Generic arguments and types of referenced locals, keyed by declaration.
         bindings: Vec<(Location, Argument)>,
     },
     /// An `i64`.
