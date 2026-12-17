@@ -159,7 +159,7 @@ mod quantifiers;
 mod read_flow;
 mod read_results;
 mod reports;
-pub(crate) use reports::Reports;
+pub(crate) use reports::{Reports, TestEqualities};
 // Readings kept by node, expected type and context, to be used again (#1039; EXPR-5, FN-17).
 mod readings;
 mod requirement_solver;
@@ -214,6 +214,9 @@ pub(crate) fn check(
     reports: Option<&Reports>,
 ) -> crate::store_keys::KeyUses {
     let tree = program.body_tree.clone();
+    if reports.is_some() {
+        program.instance_set.get_mut().test_equalities = Some(Box::default());
+    }
     program.instance_sites = program
         .modules
         .iter()
@@ -713,7 +716,19 @@ pub(crate) fn reread_instance_body(
         ..Env::new(program, owner, declared, &reading, found)
             .with_test_candidates(inputs.test_candidates)
     };
-    let mut typer = Typer::read(env, found.selecting, diagnostics);
+    // TST-1: observe the equality in the actual reread of a concrete
+    // core inequality default, including when that equality is rejected.
+    let comparison = inputs
+        .test_candidates
+        .filter(|_| {
+            owner.path == Program::CORE
+                && declared.name == "ne_"
+                && reading.generics.is_empty()
+                && program.instances().test_equalities.is_some()
+        })
+        .map(|scope| (scope, Reports::default()));
+    let mut typer = Typer::read(env, found.selecting, diagnostics)
+        .report_calls(comparison.as_ref().map(|(_, reports)| reports), Part::Body);
     let selected = RefCell::new(Vec::new());
     typer.results.selected_pack_branches = Some(&selected);
     // FN-17, GEN-17: a concrete pack may reveal a pair that the source
@@ -736,6 +751,11 @@ pub(crate) fn reread_instance_body(
             ReadSources::default(),
         )
     };
+    if let Some((scope, reports)) = comparison
+        && let Some(equalities) = &mut program.instance_set.borrow_mut().test_equalities
+    {
+        equalities.record(scope, reports);
+    }
     Some(InstanceRead {
         body: body?,
         branches: selected.into_inner(),

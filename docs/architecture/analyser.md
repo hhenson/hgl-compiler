@@ -873,13 +873,16 @@ literal reading. An `any` slot keeps the operand's own reading. Admission
 counts distinct visible declarations, including those excluded by phase.
 A GEN-6 operator default owns its independent calls once. Calls relying
 on an enclosing generic parameter or requirement await GEN-7 reporting.
+This includes bare callbacks whose FN-17 template depends on that parameter.
 Where selection stops early, a separate reader checks remaining candidates
 for payload and literal fits without spending the caller's reread allowance.
 The results mark truncates observations on rollback. A pure cached reading
 and a retained dependent callback replay their observations with their
 typed expressions. FMT-5 conversions and OPS-12 comparison defaults carry
 the rule that introduced the call. A concrete inequality default reuses
-the equality selection in its checked core body.
+the equality decision in its checked core body. For TST-1, the instance
+table temporarily retains that decision from the reread with the calling
+module's test candidates. The report consumes it at the end of analysis.
 
 ### Symbols
 

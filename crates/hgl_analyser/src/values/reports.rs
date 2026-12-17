@@ -9,20 +9,52 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 
 use super::Typer;
-use crate::{Declaration, DeclarationKind, Module, OperatorRef, Type, selections::*};
+use crate::{
+    Declaration, DeclarationKind, Module, OperatorRef, TestCandidateScope, Type, selections::*,
+};
+
+/// The requested output and the decision made with that request.
+type Decision = (Option<Requested>, Outcome);
 
 #[derive(Clone)]
 pub(super) enum Event {
     /// Open a written site even when checking exits before admission (ERR-9).
     Site(Rc<Call>),
     /// The decision for the name or symbol at this location.
-    Decision(Location, Rc<(Option<Requested>, Outcome)>),
+    Decision(Location, Option<TestCandidateScope>, Rc<Decision>),
     /// GEN-7: this default's call depends on an enclosing parameter.
     PerInstance(Location),
     /// An implicit result read at a whole expression (ERR-12, ERR-15).
     Read(Location, Read),
     /// A comparison called by a default at this operator token (OPS-12).
     Comparison(Location, Rc<(Identity, bool, Selected)>),
+}
+
+/// OPS-12: the equality checked in each concrete inequality default
+/// for a particular module's visible candidates (TST-1).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TestEqualities(HashMap<(TestCandidateScope, Location), Decision>);
+
+impl TestEqualities {
+    pub(super) fn record(&mut self, scope: TestCandidateScope, reports: Reports) {
+        for call in reports.finish(None) {
+            if direct_equality(&call) {
+                self.0.insert(
+                    (scope, call.enclosing.identity.at),
+                    (call.requested, call.outcome),
+                );
+            }
+        }
+    }
+}
+
+fn direct_equality(call: &Call) -> bool {
+    call.enclosing.kind == Kind::Candidate
+        && call.enclosing.part == Part::Body
+        && call.enclosing.identity.module == crate::Program::CORE
+        && call.enclosing.identity.name == "ne_"
+        && call.operator.module == crate::Program::CORE
+        && call.operator.name == "eq_"
 }
 
 /// Optional selection output shared by the lexical body readers.
@@ -52,7 +84,8 @@ impl Reports {
 
     /// Join each committed decision to its source site. The last reading
     /// stands where a graph settled the same operator more than once.
-    pub(crate) fn finish(self) -> Vec<Call> {
+    pub(crate) fn finish(self, equalities: Option<&TestEqualities>) -> Vec<Call> {
+        let mut scopes = HashMap::new();
         let mut records = Vec::<Call>::new();
         let mut sites = HashMap::new();
         let mut expressions = HashMap::new();
@@ -74,8 +107,11 @@ impl Reports {
                         records[index] = site;
                     }
                 }
-                Event::Decision(at, decision) => {
+                Event::Decision(at, scope, decision) => {
                     if let Some(&i) = sites.get(&(at, Origin::Written)) {
+                        if let Some(scope) = scope {
+                            scopes.insert(at, scope);
+                        }
                         (records[i].requested, records[i].outcome) = Rc::unwrap_or_clone(decision);
                     }
                 }
@@ -94,9 +130,20 @@ impl Reports {
                         let (operator, exported, selected) = Rc::unwrap_or_clone(comparison);
                         let parent = &records[i];
                         if let Outcome::Selected(outer) = &parent.outcome {
+                            let requested = selected
+                                .result
+                                .given
+                                .clone()
+                                .map(|ty| Requested { ty, written: false });
                             implied.insert(
                                 (at, operator.at),
-                                implied_comparison(parent, outer, operator, exported, selected),
+                                implied_comparison(
+                                    parent,
+                                    outer,
+                                    operator,
+                                    exported,
+                                    (requested, Outcome::Selected(Box::new(selected))),
+                                ),
                             );
                         }
                     }
@@ -108,21 +155,27 @@ impl Reports {
         // Its enclosing declaration identifies the exact selected default.
         let direct: HashMap<_, _> = records
             .iter()
-            .filter(|call| {
-                call.enclosing.kind == Kind::Candidate
-                    && call.enclosing.part == Part::Body
-                    && call.enclosing.identity.module == crate::Program::CORE
-                    && call.enclosing.identity.name == "ne_"
-                    && call.operator.module == crate::Program::CORE
-                    && call.operator.name == "eq_"
-            })
+            .filter(|call| direct_equality(call))
             .map(|call| (call.enclosing.identity.at, call))
             .collect();
         for parent in &records {
             if let Outcome::Selected(outer) = &parent.outcome
                 && let Some(call) = direct.get(&outer.candidate.identity.at)
-                && let Outcome::Selected(selected) = &call.outcome
             {
+                // TST-1: a test may add candidates even to a core call.
+                // Never infer a test decision from the production body.
+                let decision = match scopes.get(&parent.operator_at) {
+                    None => (call.requested.clone(), call.outcome.clone()),
+                    Some(scope) => equalities
+                        .and_then(|checked| checked.0.get(&(*scope, outer.candidate.identity.at)))
+                        .cloned()
+                        .unwrap_or((
+                            None,
+                            Outcome::NotJudged {
+                                reason: "The default was not checked in this test scope.",
+                            },
+                        )),
+                };
                 implied.insert(
                     (parent.operator_at, call.operator.at),
                     implied_comparison(
@@ -130,7 +183,7 @@ impl Reports {
                         outer,
                         call.operator.clone(),
                         call.exported,
-                        *selected.clone(),
+                        decision,
                     ),
                 );
             }
@@ -157,18 +210,15 @@ fn implied_comparison(
     outer: &Selected,
     operator: Identity,
     exported: bool,
-    mut selected: Selected,
+    (requested, mut outcome): Decision,
 ) -> Call {
-    for (parameter, source) in selected.parameters.iter_mut().zip(&outer.parameters) {
-        for (argument, value) in parameter.arguments.iter_mut().zip(&source.arguments) {
-            argument.at = value.at;
+    if let Outcome::Selected(selected) = &mut outcome {
+        for (parameter, source) in selected.parameters.iter_mut().zip(&outer.parameters) {
+            for (argument, value) in parameter.arguments.iter_mut().zip(&source.arguments) {
+                argument.at = value.at;
+            }
         }
     }
-    let requested = selected
-        .result
-        .given
-        .clone()
-        .map(|ty| Requested { ty, written: false });
     Call {
         call: parent.call,
         operator_at: parent.operator_at,
@@ -179,7 +229,7 @@ fn implied_comparison(
         exported,
         setting: Setting::ValueBody,
         requested,
-        outcome: Outcome::Selected(Box::new(selected)),
+        outcome,
     }
 }
 

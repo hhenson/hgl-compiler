@@ -591,3 +591,122 @@ const fn use_it(xs: tuple<i64>) -> i64 => total(...xs, 3)
     assert_eq!(calls.len(), 1);
     assert!(matches!(calls[0].outcome, Outcome::NotJudged { .. }));
 }
+
+/// TST-1 and OPS-12: production and a named test use the same inequality
+/// default, but the test supplies a second equally good equality.
+#[test]
+fn comparison_default_uses_the_callers_candidates() {
+    let calls = check(
+        r#"module m
+const fn production(a: f64, b: f64) -> bool => a != b
+test scoped {
+    impl const fn eq_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: f64, rhs: f64) -> bool => true
+    assert 1.0 != 2.0
+}
+"#,
+        &[codes::OPERATOR_AMBIGUOUS],
+    );
+    assert_eq!(calls.len(), 4);
+    for [written, implied] in calls.as_chunks::<2>().0 {
+        assert_eq!(written.operator.name, "ne_");
+        assert_eq!(implied.operator.name, "eq_");
+        assert_eq!(implied.origin, Origin::Implied("OPS-12"));
+        assert_eq!(implied.operator_at, written.operator_at);
+        assert_eq!(implied.enclosing, written.enclosing);
+        selected(written);
+    }
+    let production = selected(&calls[1]);
+    assert!(production.candidate.native);
+    let Outcome::Rejected {
+        code,
+        tied,
+        not_admitted,
+    } = &calls[3].outcome
+    else {
+        panic!("test equality should be ambiguous");
+    };
+    assert_eq!(*code, codes::OPERATOR_AMBIGUOUS);
+    assert_eq!(*not_admitted, production.not_admitted);
+    assert_eq!(tied.len(), 2);
+    assert!(tied.contains(&production.candidate));
+    assert!(
+        tied.iter()
+            .any(|c| c.identity.test.as_deref() == Some("scoped"))
+    );
+}
+
+/// GEN-6, GEN-7 and FN-17: the bare callback takes its input from the
+/// receiving template. Only a closed template has a lexical selection.
+#[test]
+fn dependent_default_callback() {
+    let calls = check(
+        r#"module m
+operator id<T>(x: T) -> i64
+impl const fn id<T>(x: T) -> i64 => 1
+impl const fn id(x: i64) -> i64 => 2
+const fn use_callback<T>(f: const fn(T) -> i64) -> i64 => 1
+operator choose<T>{fallback: i64 = use_callback<T>(id)}(value: T) -> i64
+impl const fn choose{fallback: i64}(value: i64) -> i64 => fallback
+impl const fn choose{fallback: i64}(value: bool) -> i64 => fallback
+const fn use_it() -> i64 => choose(1)
+const fn use_bool() -> i64 => choose(true)
+const fn closed() -> i64 => use_callback<i64>(id)
+"#,
+        &[],
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .map(|c| c.operator.name.as_str())
+            .collect::<Vec<_>>(),
+        ["choose", "choose", "id"]
+    );
+    assert_eq!(calls[2].form, Form::Bare);
+    assert_eq!(calls[2].enclosing.identity.name, "closed");
+    assert!(selected(&calls[2]).generics.is_empty());
+}
+
+/// TST-1 and OPS-12: a test-only candidate can change the admission
+/// count without changing the winner. Sibling tests see it too.
+#[test]
+fn scoped_equality_keeps_its_admission_count() {
+    let calls = check(
+        r#"module m
+const fn production(a: i64, b: i64) -> bool => a != b
+test candidates {
+    impl const fn eq_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: f64, rhs: f64) -> bool => true
+}
+test scoped { assert 1 != 2 }
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 4);
+    let production = selected(&calls[1]);
+    let scoped = selected(&calls[3]);
+    assert_eq!(production.candidate, scoped.candidate);
+    assert_eq!(scoped.not_admitted, production.not_admitted + 1);
+}
+
+/// GEN-6, GEN-7 and FN-17: the closed template is independent even
+/// when a sibling option needs the enclosing operator's type.
+#[test]
+fn closed_default_callback() {
+    let calls = check(
+        r#"module m
+operator id<T>(x: T) -> i64
+impl const fn id<T>(x: T) -> i64 => 1
+impl const fn id(x: i64) -> i64 => 2
+const fn use_callback<T>(f: const fn(T) -> i64) -> i64 => 1
+operator choose<T>{fallback: i64 = use_callback<T>(id), more: i64 = use_callback<i64>(id)}(value: T) -> i64
+impl const fn choose{fallback: i64, more: i64}(value: bool) -> i64 => fallback
+const fn use_bool() -> i64 => choose(true)
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].enclosing.kind, Kind::Operator);
+    assert_eq!(calls[0].enclosing.part, Part::Default);
+    assert_eq!(calls[0].form, Form::Bare);
+    assert!(selected(&calls[0]).generics.is_empty());
+    assert_eq!(calls[1].operator.name, "choose");
+}

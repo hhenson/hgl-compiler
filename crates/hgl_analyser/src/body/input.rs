@@ -107,8 +107,9 @@ pub fn analyse_with_selections(
     diagnostics: &mut Diagnostics,
 ) -> (Program, Vec<crate::selections::Call>) {
     let reports = crate::values::Reports::default();
-    let (program, _) = analyse_with_test_candidates(files, diagnostics, true, Some(&reports));
-    let mut calls = reports.finish();
+    let (mut program, _) = analyse_with_test_candidates(files, diagnostics, true, Some(&reports));
+    let equalities = program.instance_set.get_mut().test_equalities.take();
+    let mut calls = reports.finish(equalities.as_deref());
     calls.retain(|call| {
         files
             .iter()

@@ -817,6 +817,6 @@ const fn show() -> str => format(P, 1)
     assert_eq!(program.pattern_mark(), 0);
     typer.committed_expression(&call, &expected);
     assert_eq!(reports.len(), trial);
-    assert_eq!(reports.finish().len(), 1);
+    assert_eq!(reports.finish(None).len(), 1);
     assert_eq!(program.pattern_mark(), 1);
 }

@@ -642,13 +642,27 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> Option<(Callee, FunctionType)> {
+        let token = Location::new(self.env.file, name.span);
         self.report_site(
             operator,
             node.at(),
-            Location::new(self.env.file, name.span),
+            token,
             crate::selections::Form::Bare,
             template.result.as_ref(),
         );
+        // FN-17, GEN-7: the receiving template is evidence for the
+        // selection. A generic input or result can change the winner.
+        if self.results.reports.is_some() && !self.env.signature.generics.is_empty() {
+            let own = self.env.generic_locations();
+            if template.types().any(|ty| mentions(ty, &own))
+                || template
+                    .named_pack
+                    .as_ref()
+                    .is_some_and(|pack| own.contains(&pack.at))
+            {
+                self.report_per_instance(token);
+            }
+        }
         let unit = &self.env.program.modules[operator.module];
         let Detail::Callable(public) = &unit.details[operator.declaration] else {
             return None;

@@ -114,7 +114,11 @@ impl<'a> Typer<'a> {
                 written: wanted.explicit_result,
             });
         let outcome = self.report_outcome(operator, given, choices, excluded);
-        reports.push(Event::Decision(at, Rc::new((requested, outcome))));
+        reports.push(Event::Decision(
+            at,
+            self.env.test_candidates,
+            Rc::new((requested, outcome)),
+        ));
     }
 
     pub(in crate::values) fn report_outcome(
