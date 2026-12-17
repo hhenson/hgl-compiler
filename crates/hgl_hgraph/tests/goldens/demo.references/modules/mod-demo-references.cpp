@@ -437,10 +437,10 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> idx_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_slot_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> high_slot_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> high_hgl)
     {
-        const auto argument_02_ = flag_hgl;
-        const auto port_00_ = ::hgl::demo_hgl::references_hgl::m_::w_::set_item_hgl(wiring_, low_slot_hgl, low_hgl);
-        const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::set_item_hgl(wiring_, high_slot_hgl, high_hgl);
-        const auto port_03_ = ::hgl::demo_hgl::references_hgl::m_::w_::pick_list_hgl(wiring_, argument_02_, port_00_, port_01_);
+        const auto argument_00_ = flag_hgl;
+        const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::set_item_hgl(wiring_, low_slot_hgl, low_hgl);
+        const auto port_02_ = ::hgl::demo_hgl::references_hgl::m_::w_::set_item_hgl(wiring_, high_slot_hgl, high_hgl);
+        const auto port_03_ = ::hgl::demo_hgl::references_hgl::m_::w_::pick_list_hgl(wiring_, argument_00_, port_01_, port_02_);
         const auto port_04_ = ::hgl::demo_hgl::references_hgl::m_::w_::route_hgl(wiring_, idx_hgl, port_03_);
         return ::hgl::demo_hgl::references_hgl::m_::w_::follow_hgl(wiring_, port_04_);
     }
@@ -493,7 +493,7 @@ struct impl_
 {
     // The entry of a dictionary its key selects, on line 144: a
     // designation of it (EXPR-7, TIME-10).
-    struct selected_01_
+    struct selected_00_
     {
         static constexpr auto name = "demo.references:entry";
         static void start(::hgraph::State<::hgraph::Int> state_) { state_.set(::hgraph::Int{0}); }
@@ -505,8 +505,8 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> changed_key_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> price_hgl)
     {
-        const auto port_00_ = ::hgl::demo_hgl::references_hgl::m_::w_::write_entry_hgl(wiring_, changed_key_hgl, price_hgl);
-        const auto port_02_ = ::hgraph::wire<selected_01_>(wiring_, port_00_, key_hgl).as<::hgraph::TS<::hgraph::Int>>();
+        const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::write_entry_hgl(wiring_, changed_key_hgl, price_hgl);
+        const auto port_02_ = ::hgraph::wire<selected_00_>(wiring_, port_01_, key_hgl).as<::hgraph::TS<::hgraph::Int>>();
         return ::hgl::demo_hgl::references_hgl::m_::w_::follow_hgl(wiring_, port_02_);
     }
 };
@@ -554,7 +554,7 @@ struct impl_
 {
     // The entry of a dictionary its key selects, on line 159: a
     // designation of it (EXPR-7, TIME-10).
-    struct selected_01_
+    struct selected_00_
     {
         static constexpr auto name = "demo.references:entry";
         static void start(::hgraph::State<::hgraph::Int> state_) { state_.set(::hgraph::Int{0}); }
@@ -566,8 +566,8 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> changed_key_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> price_hgl)
     {
-        const auto port_00_ = ::hgl::demo_hgl::references_hgl::m_::w_::write_entry_hgl(wiring_, changed_key_hgl, price_hgl);
-        const auto port_02_ = ::hgraph::wire<selected_01_>(wiring_, port_00_, key_hgl).as<::hgraph::TS<::hgraph::Int>>();
+        const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::write_entry_hgl(wiring_, changed_key_hgl, price_hgl);
+        const auto port_02_ = ::hgraph::wire<selected_00_>(wiring_, port_01_, key_hgl).as<::hgraph::TS<::hgraph::Int>>();
         return ::hgl::demo_hgl::references_hgl::m_::w_::present_item_hgl(wiring_, probe_hgl, port_02_);
     }
 };
@@ -588,7 +588,7 @@ struct impl_
 {
     // The entry of a dictionary its key selects, on line 171: a
     // designation of it (EXPR-7, TIME-10).
-    struct selected_02_
+    struct selected_00_
     {
         static constexpr auto name = "demo.references:entry";
         static void start(::hgraph::State<::hgraph::Int> state_) { state_.set(::hgraph::Int{0}); }
@@ -600,9 +600,9 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> changed_key_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> price_hgl)
     {
-        const auto port_00_ = ::hgl::demo_hgl::references_hgl::m_::w_::write_entry_hgl(wiring_, changed_key_hgl, price_hgl);
-        const auto port_01_ = ::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{"A"});
-        const auto port_03_ = ::hgraph::wire<selected_02_>(wiring_, port_00_, port_01_).as<::hgraph::TS<::hgraph::Int>>();
+        const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::write_entry_hgl(wiring_, changed_key_hgl, price_hgl);
+        const auto port_02_ = ::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{"A"});
+        const auto port_03_ = ::hgraph::wire<selected_00_>(wiring_, port_01_, port_02_).as<::hgraph::TS<::hgraph::Int>>();
         return ::hgl::demo_hgl::references_hgl::m_::w_::follow_hgl(wiring_, port_03_);
     }
 };

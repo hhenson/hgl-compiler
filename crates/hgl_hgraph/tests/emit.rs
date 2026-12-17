@@ -1679,9 +1679,9 @@ fn a_window_given_to_a_lifted_default_is_read_as_its_list() {
         .unwrap()
         .text;
     for written in [
-        "::hgraph::In<\"values\", ::hgraph::TSW<::hgraph::Int, 2, 2>, ::hgraph::InputValidity::Unchecked> input_01_",
-        "if (::hglrt::fn_valid(input_01_) && !::hglrt::fn_all_valid(input_01_))",
-        "const ::hglrt::list<::hgraph::Int> values_hgl = ::hglrt::fn_valid(input_01_) ? ::hglrt::list<::hgraph::Int>{::hglrt::window_value(input_01_)} : ::hglrt::list<::hgraph::Int>{::hglrt::list<::hgraph::Int>{0}};",
+        "::hgraph::In<\"values\", ::hgraph::TSW<::hgraph::Int, 2, 2>, ::hgraph::InputValidity::Unchecked> input_00_",
+        "if (::hglrt::fn_valid(input_00_) && !::hglrt::fn_all_valid(input_00_))",
+        "const ::hglrt::list<::hgraph::Int> values_hgl = ::hglrt::fn_valid(input_00_) ? ::hglrt::list<::hgraph::Int>{::hglrt::window_value(input_00_)} : ::hglrt::list<::hgraph::Int>{::hglrt::list<::hgraph::Int>{0}};",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
@@ -2175,9 +2175,9 @@ fn a_field_assignment_rebinds_the_var() {
     let (before, after) = ordered
         .split_once("current_hgl = ::hglrt::selection_field")
         .unwrap();
-    assert!(before.contains("const auto argument_08_ = current_hgl;"));
+    assert!(before.contains("const auto argument_00_ = current_hgl;"));
     assert!(after.contains("const auto argument_09_ = current_hgl;"));
-    assert!(after.contains("digits_hgl(wiring_, argument_09_, port_07_, argument_08_)"));
+    assert!(after.contains("digits_hgl(wiring_, argument_09_, port_08_, argument_00_)"));
     for test in [
         "earlier_alias",
         "nested_field",
@@ -6378,12 +6378,12 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
         "::hgraph::In<\"list\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> list_",
         "::hgraph::In<\"index\", ::hgraph::TS<::hgraph::Int>> index_",
         "::hglrt::select_element(list_, index_, out_);",
-        "const auto port_00_ = ::hglrt::constant<::hgraph::Int>(wiring_, ::hglrt::neg__i64(1));",
-        "::hgraph::wire<selected_01_>(wiring_, values_hgl, port_00_).as<::hgraph::TS<::hgraph::Int>>()",
+        "const auto port_01_ = ::hglrt::constant<::hgraph::Int>(wiring_, ::hglrt::neg__i64(1));",
+        "::hgraph::wire<selected_00_>(wiring_, values_hgl, port_01_).as<::hgraph::TS<::hgraph::Int>>()",
         // A `const` parameter's value is not known where the graph is
         // written, so its read is the selection too, the value wired as
         // a constant connection (FN-3).
-        "const auto port_00_ = ::hglrt::constant<::hgraph::Int>(wiring_, n_hgl);",
+        "const auto port_01_ = ::hglrt::constant<::hgraph::Int>(wiring_, n_hgl);",
         // A nonnegative constant is a direct child selection, no node
         // (Core #209's control).
         "::hglrt::element_port(values_hgl, 1)",

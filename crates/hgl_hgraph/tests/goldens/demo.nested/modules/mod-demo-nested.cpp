@@ -397,7 +397,7 @@ struct impl_
 {
     // The entry of a dictionary its key selects, on line 192: a
     // designation of it (EXPR-7, TIME-10).
-    struct selected_02_
+    struct selected_00_
     {
         static constexpr auto name = "demo.nested:entry";
         static void start(::hgraph::State<::hgraph::Int> state_) { state_.set(::hgraph::Int{0}); }
@@ -409,9 +409,9 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> book_hgl)
     {
-        const auto port_00_ = ::hgl::demo_hgl::nested_hgl::m_::w_::relay_book_hgl(wiring_, book_hgl);
-        const auto port_01_ = ::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{"x"});
-        return ::hgraph::wire<selected_02_>(wiring_, port_00_, port_01_).as<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>();
+        const auto port_01_ = ::hgl::demo_hgl::nested_hgl::m_::w_::relay_book_hgl(wiring_, book_hgl);
+        const auto port_02_ = ::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{"x"});
+        return ::hgraph::wire<selected_00_>(wiring_, port_01_, port_02_).as<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>();
     }
 };
 }  // namespace n_::entry_x_hgl

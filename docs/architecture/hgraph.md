@@ -174,12 +174,13 @@ so that a module, a type or a parameter named `std` hides none of it;
 a specialization of `std::hash`, written in the global namespace, names
 it as it is.
 
-**Graph wiring** (EXPR-2, FN-3). `graphs::Printer` walks the steps in
-order. Each temporary gets one `const auto` declaration. Its slot keeps
-the statements that produce it and any diagnostics until its single
-reader takes it. This puts ordinary arguments between the right producers
-and lets a refused call skip its inputs. A named call fills its parameter
-slots in written order. A child graph or comprehension pass has its own
+**Graph wiring** (EXPR-2, FN-3). `graphs::Printer` visits operands in
+written order. When a reader takes a temporary, the printer takes its
+producer from the corresponding step slot and emits one `const auto`
+declaration. A nested selection then sees the bindings established by
+earlier operands, including ordinary choices (CTRL-7, CTRL-11). A refused
+call can skip its inputs. A named call fills its parameter slots in
+written order. A child graph or comprehension pass has its own
 slots and emits its declarations inside its own body.
 
 **Child connections** (EXPR-7, TIME-9) arrive as `Wired::Child`.

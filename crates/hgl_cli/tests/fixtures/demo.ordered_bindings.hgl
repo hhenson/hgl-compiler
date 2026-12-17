@@ -1,0 +1,54 @@
+module demo.ordered_bindings
+
+fn digits(a: i64, b: i64) -> i64 => a * 10 + b
+fn pass(x: i64) -> i64 => x
+
+# EXPR-2, CTRL-7, CTRL-11. Both arms bind current before the second
+# argument's call wires its temporal choice.
+fn ordered(first: i64, other: i64, flag: bool, const gate: bool) -> i64 {
+    var current: i64
+    return digits(
+        a: if gate {
+            current = first
+            first
+        } else {
+            current = other
+            other
+        },
+        b: pass(if gate {
+            if flag { current } else { other }
+        } else { first })
+    )
+}
+
+test captures_before_later_call {
+    assert eval ordered(first: [1, 2], other: [3, 4], flag: [true, false], gate: true) == [11, 24]
+}
+
+# CTRL-4, EXPR-2. The later selection cannot supply an input to the
+# earlier choice, which assigns current without reading its old value.
+fn inverse(first: i64, other: i64, flag: bool, const gate: bool) -> i64 {
+    var current: i64
+    return digits(
+        a: if gate {
+            if flag {
+                current = first
+                first
+            } else {
+                current = other
+                other
+            }
+        } else { first },
+        b: if flag {
+            current = other
+            other
+        } else {
+            current = first
+            first
+        }
+    )
+}
+
+test no_early_capture {
+    assert eval inverse(first: [1, 2], other: [3, 4], flag: [true, false], gate: true) == [13, 42]
+}

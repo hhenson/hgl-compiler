@@ -23,7 +23,7 @@ mod children;
 
 use hgl_analyser::hir::{Body, Callee, Expr, Stmt, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
-use hgl_diagnostics::{Diagnostic, Location};
+use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::wire::{self, Call, Operand, Run, Statement, Wire, Wired};
@@ -379,18 +379,11 @@ impl Emitter<'_> {
     }
 }
 
-/// A producer's statements travel with its one use. This lets an ordinary
-/// argument run between two producers (EXPR-2), and keeps refusals local
-/// to inputs the consumer actually visits (NATIVE-7, TYPE-14).
-struct Produced {
-    before: Vec<String>,
-    diagnostics: Vec<Diagnostic>,
-    port: Option<String>,
-}
-
-/// One flat run. Slots correspond to the step numbers assigned by lowering.
+/// EXPR-2: visit operands in written order, including ordinary operands
+/// between producers. Each step stays in its slot until its only reader
+/// asks for it, so a refused call also skips its operands' diagnostics.
 pub(super) struct Printer<'a> {
-    ports: Vec<Option<Produced>>,
+    steps: Vec<Option<Step>>,
     // GEN-21e.3: the left operand of a compound assignment supplies
     // both the leaf and the original parents for writeback in this run.
     pub(super) saved: wire::SavedParents<String>,
@@ -404,59 +397,47 @@ impl<'a> Printer<'a> {
         steps: Vec<Step>,
         held: HeldInputs<'a>,
     ) -> Self {
-        let mut printer = Self {
-            ports: Vec::with_capacity(steps.len()),
+        let mut steps: Vec<_> = steps.into_iter().map(Some).collect();
+        // EXPR-17: keep the leading statements' slots in the numbering
+        // of a comprehension pass even after writing them.
+        if matches!(steps.first(), Some(Some(Step::Hir(_)))) {
+            let statements = steps
+                .iter_mut()
+                .take_while(|slot| matches!(slot, Some(Step::Hir(_))))
+                .filter_map(Option::take);
+            let mut body = String::new();
+            emitter.write_steps(scope, statements, 0, &mut body);
+            scope.before.push(body);
+        }
+        Self {
+            steps,
             saved: wire::SavedParents::default(),
             held,
+        }
+    }
+
+    /// CTRL-4, CTRL-7, CTRL-11: rendering a producer can both use and
+    /// establish bindings. Do it after earlier operands, then write its
+    /// declaration before the next operand can change any of its inputs.
+    fn producer(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        slot: usize,
+    ) -> Option<String> {
+        let step = self.steps[slot].take().expect("a temp has one reader");
+        let port = match step {
+            Step::Wire(wire) => self.wire(emitter, scope, &wire)?,
+            Step::Selection(selection) => emitter.selection(scope, selection)?,
+            Step::Each(each) => emitter.list_comprehension_port(scope, self, each),
+            Step::KeyedMap(map) => emitter.keyed_map(scope, self, *map),
+            Step::Reduction(fold) => emitter.ordered_reduction(scope, self, *fold),
+            Step::Hir(_) => unreachable!("statements precede the pass result"),
         };
-        // A comprehension pass can start with ordinary statements. Their
-        // slots count towards the first temporary's number (EXPR-17).
-        let count = steps.len();
-        let prefix = steps
-            .iter()
-            .take_while(|step| matches!(step, Step::Hir(_)))
-            .count();
-        let mut steps = steps.into_iter();
-        if prefix != 0 {
-            let mut body = String::new();
-            emitter.write_steps(scope, steps.by_ref().take(prefix), 0, &mut body);
-            scope.before.push(body);
-            printer.ports.resize_with(prefix, || None);
+        if self.held.sink && slot + 1 == self.steps.len() {
+            return Some(port);
         }
-        for step in steps {
-            let slot = step.temp().expect("a producer names its result").0 as usize;
-            debug_assert_eq!(printer.ports.len(), slot);
-            let outer = std::mem::take(&mut scope.before);
-            let pending = emitter.deferred.replace(Vec::new());
-            let port = match step {
-                Step::Wire(wire) => printer.wire(emitter, scope, &wire),
-                Step::Selection(selection) => emitter.selection(scope, selection),
-                Step::Each(each) => {
-                    Some(emitter.list_comprehension_port(scope, &mut printer, each))
-                }
-                Step::KeyedMap(map) => Some(emitter.keyed_map(scope, &mut printer, *map)),
-                Step::Reduction(fold) => {
-                    Some(emitter.ordered_reduction(scope, &mut printer, *fold))
-                }
-                Step::Hir(_) => unreachable!("statements precede the pass result"),
-            };
-            let port = port.map(|text| {
-                if held.sink && slot + 1 == count {
-                    text
-                } else {
-                    Self::hold(emitter, scope, "port", "auto", text)
-                }
-            });
-            let before = std::mem::replace(&mut scope.before, outer);
-            let diagnostics = std::mem::replace(&mut emitter.deferred, pending)
-                .expect("a producer stages its own diagnostics");
-            printer.ports.push(Some(Produced {
-                before,
-                diagnostics,
-                port,
-            }));
-        }
-        printer
+        Some(Self::hold(emitter, scope, "port", "auto", port))
     }
 
     /// EXPR-2: snapshot a port or copy a value out of its proxy before
@@ -492,20 +473,7 @@ impl<'a> Printer<'a> {
             Operand::Default { value, .. } => emitter.write_default(&DefaultValue::Declared(value)),
             Operand::Null { .. } => Some("::std::nullopt".into()),
             Operand::Hir { value, .. } => Some(emitter.composed_value(scope, value)),
-            Operand::Temp { name, .. } => {
-                let produced = self.ports[name.0 as usize]
-                    .take()
-                    .expect("a temp has one reader");
-                if scope.before.is_empty() {
-                    scope.before = produced.before;
-                } else {
-                    scope.before.extend(produced.before);
-                }
-                for diagnostic in produced.diagnostics {
-                    emitter.report(diagnostic);
-                }
-                produced.port
-            }
+            Operand::Temp { name, .. } => self.producer(emitter, scope, name.0 as usize),
         }
     }
 

@@ -36,6 +36,59 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
     );
 }
 
+/// EXPR-2, CTRL-4, CTRL-7: a wiring-time argument can supply a later
+/// call's capture. A later assignment cannot supply an earlier capture.
+#[test]
+fn graph_arguments_capture_only_prior_bindings() {
+    let out = scratch("ordered-bindings").join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.ordered_bindings.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let code = std::fs::read_to_string(out.join("modules/mod-demo-ordered_bindings.cpp")).unwrap();
+    let (ordered, inverse) = code.split_once("namespace n_::inverse_hgl\n").unwrap();
+    assert!(ordered.contains("::wire_(wiring_, flag_hgl, other_hgl, current_hgl)"));
+    assert!(ordered.contains("inputs_{other_hgl.erased(), current_hgl.erased()}"));
+    assert_eq!(
+        inverse
+            .matches("::wire_(wiring_, flag_hgl, first_hgl, other_hgl)")
+            .count(),
+        2
+    );
+    assert!(!inverse.contains("current_hgl.erased()"));
+}
+
+/// CTRL-11, EXPR-3: one arm assigning current cannot supply the second
+/// argument's temporal choice.
+#[test]
+fn a_partial_binding_cannot_supply_a_later_argument() {
+    let directory = scratch("partial-argument");
+    let source = write(
+        &directory,
+        "m.hgl",
+        "module m
+fn digits(a: i64, b: i64) -> i64 => a * 10 + b
+fn pass(x: i64) -> i64 => x
+fn partial(first: i64, other: i64, flag: bool, const gate: bool) -> i64 {
+    var current: i64
+    return digits(if gate { current = first
+        first } else { other },
+        pass(if gate { if flag { current } else { other } } else { first }))
+}
+",
+    );
+    let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    assert!(
+        errors.contains("error[name/binding.unassigned]") && errors.contains("m.hgl:8:"),
+        "{errors}"
+    );
+}
+
 /// UNIT-12, CTRL-15, EXPR-17: the choice in each comprehension pass
 /// needs both ports, including the one bound in a nested ordinary case.
 #[test]
@@ -193,14 +246,11 @@ fn graph_calls(scenario: &str) -> String {
 #[test]
 fn static_callbacks_preserve_argument_holding() {
     let code = graph_calls("graph_callbacks");
-    assert_eq!(
-        code.matches("const auto port_01_ = ::hgraph::wire<lifted_00_>(wiring_, n_hgl,")
-            .count(),
-        2
-    );
+    assert!(code.contains("const auto port_01_ = ::hgraph::wire<lifted_00_>(wiring_, n_hgl,"));
     assert!(code.contains("return ::hgraph::wire<lifted_02_>(wiring_, port_01_);"));
+    assert!(code.contains("const auto port_02_ = ::hgraph::wire<lifted_01_>(wiring_, n_hgl,"));
     assert!(
-        code.contains("const auto port_05_ = ::hglrt::capture<captured_04_>(wiring_, port_01_);")
+        code.contains("const auto port_05_ = ::hglrt::capture<captured_04_>(wiring_, port_02_);")
     );
     assert!(code.contains("return ::hglrt::captured_value(port_05_);"));
     assert!(!code.contains("[&] { const auto argument_"));

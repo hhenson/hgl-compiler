@@ -1194,16 +1194,16 @@ struct impl_
     struct captured_02_
     {
         static constexpr auto name = "demo.lifting:capture(shown)";
-        static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> input_01_)
+        static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> input_00_)
         {
-            return ::hgl::demo_hgl::lifting_hgl::m_::w_::shown_hgl(wiring_, input_01_);
+            return ::hgl::demo_hgl::lifting_hgl::m_::w_::shown_hgl(wiring_, input_00_);
         }
     };
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
     {
-        const auto port_00_ = (x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
-        [[maybe_unused]] const auto boundary_hgl = ::hglrt::capture<captured_02_>(wiring_, port_00_);
+        const auto port_01_ = (x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
+        [[maybe_unused]] const auto boundary_hgl = ::hglrt::capture<captured_02_>(wiring_, port_01_);
         return ::hglrt::captured_value(boundary_hgl);
     }
 };
@@ -1298,16 +1298,16 @@ struct impl_
     struct captured_03_
     {
         static constexpr auto name = "demo.lifting:capture(pick)";
-        static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> input_02_)
+        static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_00_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> input_01_)
         {
-            return ::hgl::demo_hgl::lifting_hgl::m_::w_::pick_hgl(wiring_, input_01_, input_02_);
+            return ::hgl::demo_hgl::lifting_hgl::m_::w_::pick_hgl(wiring_, input_00_, input_01_);
         }
     };
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl)
     {
-        const auto port_00_ = (low_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
-        const auto port_04_ = ::hglrt::capture<captured_03_>(wiring_, flag_hgl, port_00_);
+        const auto port_02_ = (low_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
+        const auto port_04_ = ::hglrt::capture<captured_03_>(wiring_, flag_hgl, port_02_);
         const auto port_05_ = ::hglrt::captured_value(port_04_);
         return ::hgl::demo_hgl::lifting_hgl::m_::w_::shown_hgl(wiring_, port_05_);
     }

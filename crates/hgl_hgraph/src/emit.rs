@@ -166,7 +166,6 @@ pub(crate) fn module(
         instances,
         readers,
         diagnostics,
-        deferred: None,
         piece: Piece::default(),
         expanding: Vec::new(),
         temporaries: 0,
@@ -234,8 +233,6 @@ struct Emitter<'a> {
     readers: &'a Readers,
     /// Where what is not written yet is reported.
     diagnostics: &'a mut Diagnostics,
-    /// Graph producers stage their refusals until their operand is used.
-    deferred: Option<Vec<Diagnostic>>,
     /// The piece being written.
     piece: Piece,
     /// The defaults being written, each as the position of its
@@ -335,14 +332,6 @@ impl Emitter<'_> {
             at,
             format!("the hgraph target does not write {what} yet"),
         );
-        self.report(diagnostic);
-    }
-
-    fn report(&mut self, diagnostic: Diagnostic) {
-        if let Some(pending) = &mut self.deferred {
-            pending.push(diagnostic);
-            return;
-        }
         if self.piece.reach.broken.is_none() {
             self.piece.reach.broken = Some(diagnostic.clone());
         }
