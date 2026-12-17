@@ -1,9 +1,12 @@
 //! Source views of the analysed program for documentation and run overrides.
-//! These are projections of the frozen body store. All spans are in the
+//! The frozen store supplies written sites. Typed constructions distinguish
+//! struct labels from dictionary keys. All spans are in the
 //! record's file. Use the declaration's or test's `written_slice` for
 //! spelling, including trivia and the SDOC-9 mapping of runnable examples.
 
 mod names;
+
+use std::cell::LazyCell;
 
 use hgl_diagnostics::Location;
 use hgl_source::{FileId, Span};
@@ -170,9 +173,12 @@ impl program::Declaration {
 
     /// Reads this declaration's SDOC-4 interface from its containing program.
     pub fn written(&self, program: &Program) -> Declaration {
-        let body = program
-            .body_tree
-            .owner(self.owner.expect("published declaration"));
+        let owner = self.owner.expect("published declaration");
+        let body = program.body_tree.owner(owner);
+        // Only a keyed literal needs the typed reading. Share one walk
+        // of this declaration's values across the header and its members.
+        let constructors = LazyCell::new(|| names::constructions(program, owner, self));
+        let constructs = |span| constructors.contains(&span);
         let descriptor = &body.declaration;
         let file = self.at.file;
         let parameters = |list: &[Binder]| {
@@ -198,12 +204,18 @@ impl program::Declaration {
                 Some(Member {
                     at: Location::new(file, binding),
                     span: body.origin(member.at).span,
-                    item: item(body, member.at, binding, member.default),
+                    item: item(body, member.at, binding, member.default, &constructs),
                 })
             })
             .collect();
         Declaration {
-            item: item(body, body.at, self.at.span, body.root(Slot::Value)),
+            item: item(
+                body,
+                body.at,
+                self.at.span,
+                body.root(Slot::Value),
+                &constructs,
+            ),
             generics: parameters(&descriptor.generics),
             configuration: parameters(&descriptor.configuration),
             parameters: parameters(&descriptor.parameters),
@@ -244,7 +256,7 @@ impl program::Test {
             .as_ref()
             .map_or(self.at.span, |name| name.span);
         Test {
-            item: item(body, body.at, binding, None),
+            item: item(body, body.at, binding, None, &|_| false),
         }
     }
 }
@@ -270,7 +282,13 @@ fn expression_span(body: &OwnerBody, at: OriginId) -> Option<Span> {
 
 // LEX-17: the recorded value covers a glued assignment as well as a
 // separate equals token, for both constants and member defaults.
-fn item(body: &OwnerBody, at: OriginId, binding: Span, initializer: Option<Use>) -> Item {
+fn item(
+    body: &OwnerBody,
+    at: OriginId,
+    binding: Span,
+    initializer: Option<Use>,
+    constructs: &dyn Fn(Span) -> bool,
+) -> Item {
     use WrittenForm as F;
     let origin = body.origin(at);
     let end = match origin.form {
@@ -285,7 +303,7 @@ fn item(body: &OwnerBody, at: OriginId, binding: Span, initializer: Option<Use>)
         _ => None,
     }
     .unwrap_or(origin.span.end);
-    let (header, names) = names::header(body, at, binding, end);
+    let (header, names) = names::header(body, at, binding, end, constructs);
     Item {
         header,
         names,

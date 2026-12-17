@@ -84,6 +84,9 @@ with SDOC-9's mapped spelling, including synthetic example headers and
 helpers. SDOC-4 keeps the written scope of an anonymous function even
 when GEN-14 selects a shorter arrow for resolution. Qualified names
 retain both the display span and the spans to concatenate for lookup.
+For EXPR-9 braced pairs the same spelling can name a TYPE-5 field or
+read a dictionary key. The view checks typed construction spans in the
+declaration's constants and defaults to identify field labels.
 
 ## Resolution
 

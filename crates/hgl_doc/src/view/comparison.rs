@@ -418,6 +418,15 @@ fn header_name_classes() {
          const sample: dict<i64, i64> = {\n\
              let key = 1\n\
              [key: 2]\n\
+         }\n\
+         struct Record { key: i64 }\n\
+         const record: Record = {\n\
+             let key = 1\n\
+             {key: key}\n\
+         }\n\
+         const entries: dict<i64, i64> = {\n\
+             let key = 1\n\
+             {key: key}\n\
          }\n",
     );
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
@@ -459,6 +468,35 @@ fn header_name_classes() {
             ("key", Binder),
         ]
     );
+    // EXPR-9, TYPE-5: identical braces can introduce a field label or
+    // a dictionary key expression. The value is local in both cases.
+    for (index, key_class) in [(6, Label), (7, Binder)] {
+        let keys: Vec<_> = classes(&program, &declarations[index])
+            .into_iter()
+            .filter_map(|(name, class)| (name == "key").then_some(class))
+            .collect();
+        assert_eq!(keys, [Binder, key_class, Binder]);
+    }
+}
+
+/// EXPR-9, TYPE-5: only the outer pair names a field in this default.
+/// The identical inner pair belongs to a dictionary.
+#[test]
+fn nested_keyed_default() {
+    use written::NameClass::{Binder, Label};
+    let (program, diagnostics) = fixture(
+        "module m\nstruct Record { key: dict<i64, i64> }\n\
+         const fn read(r: Record = {\n\
+             let key = 1\n\
+             {key: {key: key}}\n\
+         }) -> Record => r\n",
+    );
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let keys: Vec<_> = classes(&program, &program.modules[0].declarations[1])
+        .into_iter()
+        .filter_map(|(name, class)| (name == "key").then_some(class))
+        .collect();
+    assert_eq!(keys, [Binder, Label, Binder, Binder]);
 }
 
 /// GEN-14 shortens the FN-14 scope for resolution. SDOC-4 still reads

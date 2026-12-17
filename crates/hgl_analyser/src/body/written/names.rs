@@ -6,16 +6,84 @@ use std::collections::HashSet;
 use hgl_source::Span;
 
 use super::{Name, NameClass, OriginId, OwnerBody, Term, TokenRole, WrittenForm};
-use crate::body::TokenSite;
+use crate::body::{OwnerId, TokenSite};
+use crate::hir::ExprKind;
+use crate::{Declaration, Program};
+
+/// EXPR-9, TYPE-5: use the existing typed reading of constants and
+/// defaults to distinguish a struct construction from a dictionary.
+pub(super) fn constructions(
+    program: &Program,
+    owner: OwnerId,
+    decl: &Declaration,
+) -> HashSet<Span> {
+    let mut spans = HashSet::new();
+    let Some(module) = program.module_of(owner) else {
+        return spans;
+    };
+    // Test helpers need not be in the module's declaration scope.
+    let index = module
+        .scope
+        .get(&decl.name)
+        .into_iter()
+        .flatten()
+        .copied()
+        .find(|&index| module.declarations[index].owner == Some(owner))
+        .or_else(|| {
+            module
+                .declarations
+                .iter()
+                .position(|d| d.owner == Some(owner))
+        });
+    let Some(index) = index else {
+        return spans;
+    };
+    let constant = module.constants.get(index).and_then(Option::as_ref);
+    let defaults = module.defaults.get(index).into_iter().flatten().flatten();
+    for value in constant
+        .into_iter()
+        .chain(defaults)
+        .filter(|v| decl.declares_default(v))
+    {
+        value.value.walk(&mut |expr| {
+            if matches!(expr.kind, ExprKind::Construct { .. }) {
+                spans.insert(expr.at.span);
+            }
+        });
+    }
+    spans
+}
 
 /// Collect SDOC-4 name sites up to the first excluded byte.
-pub(super) fn header(body: &OwnerBody, at: OriginId, binding: Span, end: u32) -> (Span, Vec<Name>) {
+pub(super) fn header(
+    body: &OwnerBody,
+    at: OriginId,
+    binding: Span,
+    end: u32,
+    constructs: &dyn Fn(Span) -> bool,
+) -> (Span, Vec<Name>) {
     let mut tokens = Vec::new();
     let bindings = Bindings::header(body, at, end);
-    for (_, origin) in body
+    let mut fields = HashSet::new();
+    for (id, origin) in body
         .written_subtree(at)
         .take_while(|(_, origin)| origin.span.start < end)
     {
+        // Only the direct pairs of these braces name fields. A nested
+        // keyed collection has its own EXPR-9 interpretation.
+        if origin.form == WrittenForm::Keyed
+            && constructs(origin.span)
+            && let Some(used) = body.use_at(id)
+            && let Term::Apply { inputs, .. } = body.term(used.term)
+        {
+            fields.extend(
+                inputs
+                    .iter()
+                    .map(|input| body.origin(input.at))
+                    .filter(|entry| entry.form == WrittenForm::SequencePair)
+                    .map(|entry| entry.span.start),
+            );
+        }
         tokens.extend(
             origin
                 .tokens
@@ -40,14 +108,16 @@ pub(super) fn header(body: &OwnerBody, at: OriginId, binding: Span, end: u32) ->
         {
             after += 2;
         }
-        // A member or argument label keeps its role even when it shares
-        // a local spelling. In an EXPR-9 pair the key is a value, so
-        // check local uses before the SDOC-4 reader's colon check.
+        // Members, argument labels and struct fields keep their roles
+        // even when they share a local spelling. An EXPR-9 dictionary
+        // key can refer to a local despite the following colon.
         let class = if first.span == binding || bindings.sites.contains(&first.span) {
             NameClass::Binder
         } else if index > 0 && tokens[index - 1].0 == TokenRole::Dot {
             NameClass::Member
-        } else if *role != TokenRole::Label && bindings.is_local(first) {
+        } else if *role == TokenRole::Label || fields.contains(&first.span.start) {
+            NameClass::Label
+        } else if bindings.is_local(first) {
             NameClass::Binder
         } else if tokens
             .get(after)
