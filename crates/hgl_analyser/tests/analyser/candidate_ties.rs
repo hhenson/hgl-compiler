@@ -2420,3 +2420,424 @@ fn a_nullable_tie_holds_under_strip_null_of_a_quantified_tuple() {
         assert!(!checked.rejected, "{fields}: {}", checked.report);
     }
 }
+
+/// GEN-5, GEN-10, GEN-16: a requirement that spells the candidate's
+/// inferred type pack ties as the same requirement with the pack's types
+/// written out, wherever the pack stands beside the read binding.
+#[test]
+fn a_nullable_tie_holds_in_a_requirement_that_spells_a_type_pack() {
+    let check = |first: &str, rest: &str, condition: &str, argument: &str| {
+        module(&format!(
+            "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked<T>(x: Grade, y: T) -> bool => true\n\
+             impl const fn marked<T>(x: T, y: tuple<{first}>) -> bool => false\n\
+             impl const fn marked(x: Grade, y: tuple<{rest}>) -> bool => true\n\
+             operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n\
+             impl const fn describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n    \
+                 requires {condition} => 31\n\
+             const fn use_it(rest: tuple<i64, bool>, a: {argument}) -> i64 => describe(a, rest)\n"
+        ))
+    };
+    let before = ("str?, i64, bool", "str, i64, bool");
+    let after = ("i64, bool, str?", "i64, bool, str");
+    for ((first, rest), condition) in [
+        (before, "marked(Grade, tuple<A, Ts>)"),
+        (before, "marked(Grade, tuple<A, i64, bool>)"),
+        (before, "marked(Grade, strip_null(tuple<A, Ts>))"),
+        // The binding is beside a later element than it is written as.
+        (after, "marked(Grade, tuple<Ts, A>)"),
+    ] {
+        let tied = check(first, rest, condition, "str?");
+        assert!(no_candidate(&tied), "{condition}: {}", tied.report);
+        let plain = check(first, rest, condition, "str");
+        assert!(!plain.rejected, "{condition}: {}", plain.report);
+    }
+}
+
+/// GEN-5, GEN-10, GEN-16: a requirement's candidate that asks with its own
+/// inferred type pack ties on what the outer read makes of that pack.
+#[test]
+fn a_nullable_tie_holds_below_a_requirement_with_a_type_pack() {
+    let check = |argument: &str| {
+        module(&format!(
+            "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked<T>(x: Grade, y: T) -> bool => true\n\
+             impl const fn marked<T>(x: T, y: tuple<str?, i64, bool>) -> bool => false\n\
+             impl const fn marked(x: Grade, y: tuple<str, i64, bool>) -> bool => true\n\
+             operator via<...Us>(value: tuple<Us>) -> bool\n\
+             impl const fn via<...Us>(value: tuple<Us>) -> bool\n    \
+                 requires marked(Grade, tuple<Us>) => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via(tuple<A, i64, bool>) => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let tied = check("str?");
+    assert!(no_candidate(&tied), "{}", tied.report);
+    let plain = check("str");
+    assert!(!plain.rejected, "{}", plain.report);
+}
+
+/// GEN-10, GEN-16: an operator candidate's requirement that spells its
+/// inferred type pack is tested with the pack's types, nullable or not.
+#[test]
+fn a_requirement_that_spells_a_type_pack_is_tested_at_admission() {
+    let check = |supplied: &str| {
+        module(&format!(
+            "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked(x: Grade, y: tuple<{supplied}>) -> bool => true\n\
+             operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n\
+             impl const fn describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n    \
+                 requires marked(Grade, tuple<A, Ts>) => 31\n\
+             const fn use_it(rest: tuple<i64, bool>, a: str) -> i64 => describe(a, rest)\n"
+        ))
+    };
+    let unmet = check("str, str, bool");
+    assert!(no_candidate(&unmet), "{}", unmet.report);
+    let met = check("str, i64, bool");
+    assert!(!met.rejected, "{}", met.report);
+}
+
+/// `marked`, with two generic candidates that tie on a `Grade` beside
+/// `tied`, and a concrete one that alone takes `read`.
+fn marked_tied_on(tied: &str, read: &str) -> String {
+    format!(
+        "{GRADE}struct Packed<T, ...Ps> {{\n    value: T\n}}\n\
+         operator marked<X, Y>(x: X, y: Y) -> bool\n\
+         impl const fn marked<T>(x: Grade, y: T) -> bool => true\n\
+         impl const fn marked<T>(x: T, y: {tied}) -> bool => false\n\
+         impl const fn marked(x: Grade, y: {read}) -> bool => true\n"
+    )
+}
+
+/// `marked`, with one candidate, which takes `taken`.
+fn marked_only(taken: &str) -> String {
+    format!(
+        "{GRADE}struct Packed<T, ...Ps> {{\n    value: T\n}}\n\
+         operator marked<X, Y>(x: X, y: Y) -> bool\n\
+         impl const fn marked(x: Grade, y: {taken}) -> bool => true\n"
+    )
+}
+
+/// A call of `describe`, whose candidate has an inferred type pack and
+/// requires `condition`, with `a` of the type `argument`.
+fn describe_with_pack(condition: &str, argument: &str) -> String {
+    format!(
+        "operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n\
+         impl const fn describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n    \
+             requires {condition} => 31\n\
+         const fn use_it(rest: tuple<i64, bool>, a: {argument}) -> i64 => describe(a, rest)\n"
+    )
+}
+
+/// GEN-10, GEN-16: a requirement outside a quantifier is tested with the
+/// pack's types where another conjunct of the condition quantifies over
+/// the pack.
+#[test]
+fn a_pack_requirement_beside_a_quantified_conjunct_is_tested() {
+    let tied = marked_tied_on("tuple<str?, i64, bool>", "tuple<str, i64, bool>");
+    let unmet = marked_only("tuple<str, i64>");
+    let each = "each E in types(Ts) { E in {i64, bool} }";
+    for condition in [
+        format!("marked(Grade, tuple<A, Ts>) && {each}"),
+        format!("{each} && marked(Grade, tuple<A, Ts>)"),
+        format!("marked(Grade, tuple<A, i64, bool>) && {each}"),
+    ] {
+        let describe = |argument| describe_with_pack(&condition, argument);
+        let checked = module(&format!("{tied}{}", describe("str?")));
+        assert!(no_candidate(&checked), "{condition}: {}", checked.report);
+        let checked = module(&format!("{tied}{}", describe("str")));
+        assert!(!checked.rejected, "{condition}: {}", checked.report);
+        let checked = module(&format!("{unmet}{}", describe("str")));
+        assert!(no_candidate(&checked), "{condition}: {}", checked.report);
+    }
+}
+
+/// GEN-5, GEN-10, GEN-16: an argument that a requirement's candidate
+/// captures in a type pack is that pack's entry, read or not, at any
+/// position in the pack.
+#[test]
+fn a_nullable_tie_holds_below_a_requirement_with_a_variadic_pack() {
+    let check = |first: &str, read: &str, supplied: &str, argument: &str| {
+        module(&format!(
+            "{}operator via<...Us>(items: ...Us) -> bool\n\
+             impl const fn via<...Us>(items: ...Us) -> bool\n    \
+                 requires marked(Grade, tuple<Us>) => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via({supplied}) => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n",
+            marked_tied_on(&format!("tuple<{first}>"), &format!("tuple<{read}>"))
+        ))
+    };
+    for (first, read, supplied) in [
+        ("str?, i64, bool", "str, i64, bool", "A, i64, bool"),
+        ("i64, bool, str?", "i64, bool, str", "i64, bool, A"),
+    ] {
+        let tied = check(first, read, supplied, "str?");
+        assert!(no_candidate(&tied), "{supplied}: {}", tied.report);
+        let plain = check(first, read, supplied, "str");
+        assert!(!plain.rejected, "{supplied}: {}", plain.report);
+    }
+}
+
+/// GEN-5, GEN-10, GEN-16: where one operand splits between two type packs
+/// only once another operand has decided the first, the outer read still
+/// changes the pack it falls in, in either order of the operands.
+#[test]
+fn a_nullable_tie_holds_in_a_pack_split_by_another_operand() {
+    let check = |marked: &str, parameters: &str, operands: &str, argument: &str| {
+        module(&format!(
+            "{marked}operator via<...Us, ...Vs>({parameters}) -> bool\n\
+             impl const fn via<...Us, ...Vs>({parameters}) -> bool\n    \
+                 requires marked(Grade, tuple<Vs>) => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via({operands}) => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let tied = marked_tied_on("tuple<str?, i64, bool>", "tuple<str, i64, bool>");
+    let unmet = marked_only("tuple<str, str, bool>");
+    for (parameters, operands) in [
+        (
+            "t: tuple<Us, Vs>, u: tuple<Us>",
+            "tuple<bool, A, i64, bool>, tuple<bool>",
+        ),
+        (
+            "u: tuple<Us>, t: tuple<Us, Vs>",
+            "tuple<bool>, tuple<bool, A, i64, bool>",
+        ),
+    ] {
+        let checked = check(&tied, parameters, operands, "str?");
+        assert!(no_candidate(&checked), "{parameters}: {}", checked.report);
+        let checked = check(&tied, parameters, operands, "str");
+        assert!(!checked.rejected, "{parameters}: {}", checked.report);
+        let checked = check(&unmet, parameters, operands, "str");
+        assert!(no_candidate(&checked), "{parameters}: {}", checked.report);
+    }
+}
+
+/// GEN-10d, GEN-16: a type pack expands in a struct application that a
+/// requirement supplies, as it does in a tuple.
+#[test]
+fn a_pack_requirement_expands_in_a_struct_application() {
+    let check = |taken: &str, operand: &str| {
+        let condition = format!("marked(Grade, {operand})");
+        module(&format!(
+            "{}{}",
+            marked_only(taken),
+            describe_with_pack(&condition, "str")
+        ))
+    };
+    let other = "Packed<bool, i64, bool, i64>";
+    for operand in ["Packed<bool, ...Ts, A>", "Packed<bool, i64, bool, A>"] {
+        let unmet = check(other, operand);
+        assert!(no_candidate(&unmet), "{operand}: {}", unmet.report);
+        let met = check("Packed<bool, i64, bool, str>", operand);
+        assert!(!met.rejected, "{operand}: {}", met.report);
+    }
+}
+
+/// GEN-5, GEN-10, GEN-16: a requirement that spells a type pack in a
+/// struct application ties as it does in a tuple.
+#[test]
+fn a_nullable_tie_holds_in_a_struct_application_with_a_type_pack() {
+    let tied = marked_tied_on(
+        "Packed<bool, i64, bool, str?>",
+        "Packed<bool, i64, bool, str>",
+    );
+    let direct = |argument: &str| {
+        let describe = describe_with_pack("marked(Grade, Packed<bool, ...Ts, A>)", argument);
+        module(&format!("{tied}{describe}"))
+    };
+    let checked = direct("str?");
+    assert!(no_candidate(&checked), "{}", checked.report);
+    let checked = direct("str");
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// GEN-5, GEN-10, GEN-16: an outer read changes a requirement candidate's
+/// type pack wherever the parameter's type captures it: bare, in a
+/// generic struct's argument, in a collection of one, and in such an
+/// argument that splits between two packs.
+#[test]
+fn a_nullable_tie_holds_in_a_pack_captured_in_a_named_argument() {
+    let check = |marked: &str, parameters: &str, asked: &str, operands: &str, argument: &str| {
+        let packs = if asked == "Vs" {
+            "...Us, ...Vs"
+        } else {
+            "...Us"
+        };
+        module(&format!(
+            "{marked}struct Boxed<T> {{\n    value: T\n}}\n\
+             operator via<{packs}>({parameters}) -> bool\n\
+             impl const fn via<{packs}>({parameters}) -> bool\n    \
+                 requires marked(Grade, tuple<...{asked}>) => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via({operands}) => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let tied = marked_tied_on("tuple<str?, i64, bool>", "tuple<str, i64, bool>");
+    let unmet = marked_only("tuple<str, str, bool>");
+    for (parameters, asked, operands) in [
+        ("t: Boxed<tuple<...Us>>", "Us", "Boxed<tuple<A, i64, bool>>"),
+        ("t: tuple<...Us>", "Us", "tuple<A, i64, bool>"),
+        (
+            "t: Boxed<Boxed<tuple<...Us>>>",
+            "Us",
+            "Boxed<Boxed<tuple<A, i64, bool>>>",
+        ),
+        (
+            "t: Boxed<list<tuple<...Us>>>",
+            "Us",
+            "Boxed<list<tuple<A, i64, bool>>>",
+        ),
+        (
+            "t: dict<str, Boxed<tuple<...Us>>>",
+            "Us",
+            "dict<str, Boxed<tuple<A, i64, bool>>>",
+        ),
+        (
+            "u: tuple<...Us>, t: Boxed<tuple<...Us, ...Vs>>",
+            "Vs",
+            "tuple<bool>, Boxed<tuple<bool, A, i64, bool>>",
+        ),
+    ] {
+        let checked = check(&tied, parameters, asked, operands, "str?");
+        assert!(no_candidate(&checked), "{parameters}: {}", checked.report);
+        let checked = check(&tied, parameters, asked, operands, "str");
+        assert!(!checked.rejected, "{parameters}: {}", checked.report);
+        let checked = check(&unmet, parameters, asked, operands, "str");
+        assert!(no_candidate(&checked), "{parameters}: {}", checked.report);
+    }
+}
+
+/// GEN-5, GEN-10, GEN-16: a type pack that the requested result binds
+/// leaves the rest of an operand to the other pack, so an outer read of
+/// that rest is that pack's, whichever arrow binds it and however much it
+/// takes. An arrow that the outer read changes binds its pack as read.
+#[test]
+fn a_nullable_tie_holds_in_a_pack_split_by_the_requested_result() {
+    let check = |marked: &str,
+                 parameter: &str,
+                 (result, body): (&str, &str),
+                 operand: &str,
+                 arrow: &str,
+                 argument: &str| {
+        module(&format!(
+            "{marked}operator via<...Us, ...Vs>(t: tuple<{parameter}>) -> {result}\n\
+             impl const fn via<...Us, ...Vs>(t: tuple<{parameter}>) -> {result}\n    \
+                 requires marked(Grade, tuple<...Vs>) => {body}\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64\n    \
+                 requires via(tuple<{operand}>) -> {arrow} => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let tied = marked_tied_on("tuple<str?, i64, bool>", "tuple<str, i64, bool>");
+    let unmet = marked_only("tuple<i64, i64, bool>");
+    let nullable = ("tuple<...Us>?", "null");
+    let fallible = ("result<tuple<...Us>, error>", "err(error(message: \"no\"))");
+    for (parameter, result, operand, arrow) in [
+        (
+            "...Us, ...Vs",
+            nullable,
+            "bool, A, i64, bool",
+            "tuple<bool>?",
+        ),
+        (
+            "...Us, ...Vs",
+            fallible,
+            "bool, A, i64, bool",
+            "result<tuple<bool>, error>",
+        ),
+        ("...Us, ...Vs", nullable, "A, i64, bool", "tuple<>?"),
+        (
+            "...Vs, ...Us",
+            nullable,
+            "A, i64, bool, bool",
+            "tuple<bool>?",
+        ),
+        ("...Us, ...Vs", nullable, "A, A, i64, bool", "tuple<A>?"),
+    ] {
+        let checked = check(&tied, parameter, result, operand, arrow, "str?");
+        assert!(no_candidate(&checked), "{arrow}: {}", checked.report);
+        let checked = check(&tied, parameter, result, operand, arrow, "str");
+        assert!(!checked.rejected, "{arrow}: {}", checked.report);
+        let checked = check(&unmet, parameter, result, operand, arrow, "str");
+        assert!(no_candidate(&checked), "{arrow}: {}", checked.report);
+    }
+}
+
+/// GEN-5, GEN-10, GEN-16: a type pack that only the requested result binds
+/// is read by no operand, so a tie on it leaves the outer operand its read,
+/// as a tie on a scalar result-only parameter does. One that an operand
+/// binds beside it is still read.
+#[test]
+fn a_nullable_tie_on_a_pack_bound_only_by_the_result_leaves_the_operand_its_read() {
+    let check = |marked: &str,
+                 (generics, parameter): (&str, &str),
+                 (result, body): (&str, &str),
+                 asked: &str,
+                 (operand, arrow): (&str, &str),
+                 argument: &str| {
+        module(&format!(
+            "{marked}operator via<{generics}>(t: {parameter}) -> {result}\n\
+             impl const fn via<{generics}>(t: {parameter}) -> {result}\n    \
+                 requires marked(Grade, tuple<{asked}, i64, bool>) => {body}\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64\n    \
+                 requires via({operand}) -> {arrow} => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let tied = marked_tied_on("tuple<str?, i64, bool>", "tuple<str, i64, bool>");
+    let unmet = marked_only("tuple<i64, i64, bool>");
+    let bare = ("T, ...Us", "T");
+    let both = ("...Us, ...Vs", "tuple<...Vs>");
+    let nullable = ("tuple<...Us>?", "null");
+    let fallible = ("result<tuple<...Us>, error>", "err(error(message: \"no\"))");
+    let scalar = ("tuple<R>?", "null");
+    let read = ("A", "tuple<A>?");
+    for (generics, result, asked, asking, argument) in [
+        (bare, nullable, "...Us", read, "str?"),
+        (
+            bare,
+            fallible,
+            "...Us",
+            ("A", "result<tuple<A>, error>"),
+            "str?",
+        ),
+        (("T, R", "T"), scalar, "R", read, "str?"),
+        (bare, nullable, "...Us", read, "str"),
+        (bare, nullable, "...Us", ("A", "tuple<str>?"), "str?"),
+        (both, nullable, "...Us", ("tuple<A>", "tuple<A>?"), "str?"),
+    ] {
+        let checked = check(&tied, generics, result, asked, asking, argument);
+        assert!(
+            !checked.rejected,
+            "{asking:?} {argument}: {}",
+            checked.report
+        );
+    }
+    let checked = check(
+        &tied,
+        bare,
+        nullable,
+        "...Us",
+        ("A", "tuple<str?>?"),
+        "str?",
+    );
+    assert!(no_candidate(&checked), "{}", checked.report);
+    let checked = check(&unmet, bare, nullable, "...Us", read, "str");
+    assert!(no_candidate(&checked), "{}", checked.report);
+    let checked = check(
+        &tied,
+        both,
+        nullable,
+        "...Vs",
+        ("tuple<A>", "tuple<A>?"),
+        "str?",
+    );
+    assert!(no_candidate(&checked), "{}", checked.report);
+}
