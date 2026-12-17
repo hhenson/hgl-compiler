@@ -123,25 +123,25 @@ pub(crate) fn instance_parameter_names(
 pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         let store = &program.body_tree;
-        // TYPE-16/18: whether the type written at `outer` holds `inner`,
-        // by owner and preorder (#1649). A delta construction's value
-        // arguments are no part of its written type.
-        let holds = |outer: TermKey, inner: TermKey| {
+        // TYPE-16/18: the subtrees the type written at `outer` holds, by
+        // owner and preorder (#1649). A delta construction's value
+        // arguments are no part of its written type. Found once per key.
+        let roots = |outer: TermKey| -> Vec<Site> {
             let body = store.owner(outer.owner());
             let used = Use {
                 term: outer.term(),
                 at: body.term_site(outer.term()),
             };
-            outer == inner
-                || crate::read::written_type_parts(body, used)
-                    .into_iter()
-                    .any(|part| {
-                        let part = Site {
-                            owner: outer.owner(),
-                            origin: part.at,
-                        };
-                        store.contains_term(part, inner)
-                    })
+            crate::read::written_type_parts(body, used)
+                .into_iter()
+                .map(|part| Site {
+                    owner: outer.owner(),
+                    origin: part.at,
+                })
+                .collect()
+        };
+        let holds = |(outer, roots): (TermKey, &[Site]), inner: TermKey| {
+            outer == inner || roots.iter().any(|&root| store.contains_term(root, inner))
         };
         // TYPE-16/18: atomic, result and window normalization may have
         // erased the Delta node. Check its saved operand after fields resolve.
@@ -149,7 +149,7 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
             .delta_inputs
             .iter()
             .filter(|input| holds_or_report(program, &input.payload, input.at, diagnostics))
-            .map(|input| (input.key, input.at))
+            .map(|input| (input.key, input.at, roots(input.key)))
             .collect();
         // TYPE-16/18: a forbidden application can nest, where its operand
         // itself holds a Type (`delta<delta<Type>>`). The outermost
@@ -158,12 +158,12 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
         // by owner and preorder, not by span (#1649).
         let mut rejected: Vec<_> = held
             .iter()
-            .filter(|&&(key, _)| {
-                !held
-                    .iter()
-                    .any(|&(containing, _)| containing != key && holds(containing, key))
+            .filter(|&&(key, _, _)| {
+                !held.iter().any(|(containing, _, parts)| {
+                    *containing != key && holds((*containing, parts), key)
+                })
             })
-            .copied()
+            .map(|&(key, at, _)| (key, at))
             .collect();
         for (key, written) in module.annotation_keys.iter().zip(module.annotations()) {
             let limits = std::cell::RefCell::new(Diagnostics::new());
@@ -176,9 +176,16 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
                     diagnostics.emit(report.clone());
                 }
             }
-            if forbidden && !rejected.iter().any(|&(inner, _)| holds(*key, inner)) {
-                // Keep checking normalized types too, without reporting a
-                // containing type again for an explicit application above.
+            if !forbidden {
+                continue;
+            }
+            // Keep checking normalized types too, without reporting a
+            // containing type again for an explicit application above.
+            let parts = roots(*key);
+            if !rejected
+                .iter()
+                .any(|&(inner, _)| holds((*key, &parts), inner))
+            {
                 rejected.push((*key, written.at));
             }
         }
