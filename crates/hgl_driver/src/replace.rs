@@ -414,12 +414,8 @@ pub(crate) fn replaced(
             }
         }
     }
-    let run = program
-        .modules
-        .iter()
-        .find(|module| module.path == path)
-        .and_then(|module| module.run_body.as_ref())
-        .ok_or_else(unread)?;
+    let application = program.module(path).ok_or_else(unread)?;
+    let run = application.run_body.as_ref().ok_or_else(unread)?;
     let file = run.at.file;
     let root = &files
         .iter()
@@ -474,12 +470,12 @@ pub(crate) fn replaced(
                 ));
             }
         }
-        let module = program
-            .modules
-            .iter()
-            .find(|module| module.path == path)
-            .ok_or_else(unread)?;
-        changes.push(configuration_change(module, run.at.span.start, config)?);
+        changes.push(configuration_change(
+            program,
+            application,
+            run.at.span.start,
+            config,
+        )?);
     }
 
     // Splice from the original text, recording the extent of each replacement.
@@ -537,54 +533,37 @@ fn run_config_fields(program: &Program) -> Option<Vec<&str>> {
 /// injects no `run_config`, an `inject run_config{...}` of the fields
 /// supplied is written before the run statement.
 fn configuration_change(
+    program: &Program,
     module: &hgl_analyser::Module,
     before: u32,
     config: &[Replacement],
 ) -> Result<(Span, String), String> {
-    // The application's `inject run_config`, and the braces written
-    // after the name, where it has them.
-    let injected = module.store.iter().find_map(|store| {
-        let inject = store
-            .syntax_node()
-            .children()
-            .find(|node| node.kind() == SyntaxKind::InjectDecl)?;
-        let mut elements = inject.children_with_tokens();
-        elements.find(|element| {
-            element.as_token().is_some_and(|token| {
-                token.kind() == SyntaxKind::Ident && token.text() == RUN_CONFIG
-            })
+    // RUN-6: preserve the order and spelling of untouched defaults.
+    let injected = module
+        .store
+        .iter()
+        .find_map(|statement| Some((statement.at.file, statement.written(program).run_config?)));
+    let mut entries = Vec::new();
+    let mut target = None;
+    if let Some((file, injection)) = injected {
+        let source = program.source(file).ok_or_else(|| {
+            format!(
+                "the run configuration of `{}` could not be read for a replacement",
+                module.path
+            )
         })?;
-        let name_end = elements
-            .clone()
-            .next()
-            .map_or(u32::from(inject.text_range().end()), |next| {
-                u32::from(next.text_range().start())
-            });
-        let braces = elements
-            .find(|element| !element.kind().is_trivia())
-            .and_then(|element| element.into_node())
-            .filter(|node| node.kind() == SyntaxKind::OperatorConfig);
-        Some((name_end, braces))
-    });
-    // The defaults written, each its field and the text of its value.
-    let mut entries: Vec<(String, String)> = injected
-        .as_ref()
-        .and_then(|(_, braces)| braces.as_ref())
-        .map(|braces| {
-            braces
-                .children()
-                .filter(|entry| entry.kind() == SyntaxKind::ConfigArg)
-                .filter_map(|entry| {
-                    let name = entry
-                        .children_with_tokens()
-                        .filter_map(|element| element.into_token())
-                        .find(|token| !token.kind().is_trivia())?;
-                    let value = entry.children().next()?;
-                    Some((name.text().to_string(), value.text().to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+        target = Some(
+            injection
+                .braces
+                .unwrap_or_else(|| Span::empty(injection.name_end)),
+        );
+        for entry in injection.entries {
+            entries.push((
+                source.slice(entry.label).to_owned(),
+                source.slice(entry.value).to_owned(),
+            ));
+        }
+    }
     for Replacement { name, value } in config {
         let value = format!("({value})");
         match entries.iter_mut().find(|(field, _)| field == name) {
@@ -603,15 +582,8 @@ fn configuration_change(
         .map(|(field, value)| format!("{field}: {value}"))
         .collect();
     let braces = format!("{{{}}}", written.join(", "));
-    Ok(match injected {
-        Some((_, Some(written))) => {
-            let range = written.text_range();
-            (
-                Span::new(u32::from(range.start()), u32::from(range.end())),
-                braces,
-            )
-        }
-        Some((name_end, None)) => (Span::empty(name_end), braces),
+    Ok(match target {
+        Some(span) => (span, braces),
         None => (
             Span::empty(before),
             format!("inject {RUN_CONFIG}{braces}\n"),
@@ -673,7 +645,7 @@ mod tests {
             files.push(ParsedFile::new(file, &parse).with_source(sources.file(file).clone()));
         }
         let program = hgl_analyser::analyse(&files, &mut diagnostics);
-        comparison::check(&program, "demo.app");
+        comparison::check(&program, "demo.app", &files);
         assert!(
             !diagnostics.has_errors(),
             "{:?}",

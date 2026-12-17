@@ -696,11 +696,7 @@ impl Resolver<'_> {
             }
             self.frames.pop();
         }
-        for (&(file, _), &owner) in module
-            .instantiations
-            .iter()
-            .zip(&module.instantiation_owners)
-        {
+        for &(file, owner) in &module.instantiations {
             self.enter(file, owner, false);
             self.roots(Within::default());
         }

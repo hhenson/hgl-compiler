@@ -1,17 +1,24 @@
-//! V1 of #1653. Compare the published store views with the syntax
-//! accessors and SDOC-4 signature reader before switching consumers.
+//! Check the published SDOC-4 view against independent parser inputs.
+//! Only this integration test keeps the inputs alongside the program.
 
+use std::collections::HashMap;
 use std::path::Path;
 
-use hgl_analyser::{CORE_FILES, ParsedFile, Program, analyse, written};
-use hgl_diagnostics::Diagnostics;
+use hgl_analyser::{CORE_FILES, Declaration, ModuleFile, ParsedFile, Program, analyse, written};
+use hgl_diagnostics::{Diagnostics, Location};
 use hgl_lexer::lex;
-use hgl_parser::ast::TestDecl;
+use hgl_parser::ast::{AstNode, SourceFile, TestDecl};
 use hgl_parser::documentation::{attached, parse_examples};
-use hgl_parser::{Entry, Limits, SyntaxKind as K, parse};
-use hgl_source::{FileId, SourceMap};
+use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind as K, SyntaxNode, parse};
+use hgl_source::{FileId, SourceMap, Span};
 
-use super::*;
+fn children(parent: &SyntaxNode, kind: K) -> impl Iterator<Item = SyntaxNode> {
+    parent.children().filter(move |item| item.kind() == kind)
+}
+
+fn child(parent: &SyntaxNode, kind: K) -> Option<SyntaxNode> {
+    children(parent, kind).next()
+}
 
 #[derive(Default, Debug)]
 struct Counts {
@@ -61,18 +68,8 @@ fn parameter_name(param: &SyntaxNode) -> Option<Span> {
         .map(|name| name.span())
 }
 
-// SDOC-9: a runnable example binds the name in its synthetic header.
-// The location of the opening fence is reserved for diagnostics.
-fn test_binding(test: &Test) -> Span {
-    TestDecl::cast(test.syntax_node().clone())
-        .unwrap()
-        .name()
-        .unwrap()
-        .span()
-}
-
-// SDOC-4: compare every byte of the retained signature and the positions,
-// lookup spellings and displayed text of all possible links.
+// SDOC-4: the signature starts after trivia and ends before a body
+// or member list. Compare the original bytes before LEX-15 normalization.
 fn check_item<'a>(
     node: &SyntaxNode,
     binding: Span,
@@ -83,69 +80,70 @@ fn check_item<'a>(
     assert_eq!(item.initializer, default_span(node));
     let original = node.text().to_string();
     assert_eq!(slice(node.span()), original);
-    let offset =
-        |start| line_endings(slice(Span::new(item.header.start, start)).trim_start()).len();
-    // The syntax reader leaves unannotated generic binders for SDOC-8
-    // link resolution to exclude. The store marks the binder site itself.
-    let mut generic_binders = Vec::new();
-    if let Some(list) = child(node, K::GenericParams) {
-        for param in children(&list, K::GenericParam) {
-            if let Some(name) = parameter_name(&param) {
-                generic_binders.push(offset(name.start));
-            }
-        }
-    }
-    let mut expected = String::new();
-    let mut references = Vec::new();
-    for part in signature::read(node, binding) {
-        match part {
-            SignaturePart::Text(text) => expected.push_str(&text),
-            SignaturePart::Reference { name, text } => {
-                if !generic_binders.contains(&expected.len()) {
-                    references.push((expected.len(), name, text.clone()));
-                }
-                expected.push_str(&text);
-            }
-        }
-    }
-    assert_eq!(
-        line_endings(slice(item.header).trim()),
-        expected,
-        "{original}"
-    );
-    // Include the plain names too. Qualified names retain each identifier.
-    let identifiers: Vec<_> = node
+    let header = node
+        .children_with_tokens()
+        .skip_while(|element| element.kind().is_trivia())
+        .take_while(|element| {
+            !matches!(
+                (node.kind(), element.kind()),
+                (
+                    K::FnDecl | K::NativeFnDecl | K::TestDecl,
+                    K::ArrowBody | K::Block | K::NativeContractBody
+                ) | (K::StructDecl | K::EnumDecl | K::NativeTypeDecl, K::LBrace)
+            )
+        })
+        .map(|element| element.to_string())
+        .collect::<String>();
+    assert_eq!(slice(item.header), header, "{original}");
+    // Include plain identifiers and every part of qualified names.
+    // TYPE-7's special enum member `error` is a keyword.
+    let tokens: Vec<_> = node
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| token.kind() == K::Ident && token.span().start < item.header.end)
+        .take_while(|token| token.span().start < item.header.end)
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    let identifiers: Vec<_> = tokens
+        .iter()
+        .filter(|token| token.kind() == K::Ident)
         .map(|token| token.span())
         .collect();
+    if identifiers.contains(&binding) {
+        assert!(
+            item.names
+                .iter()
+                .any(|name| name.span == binding && name.class == written::NameClass::Binder),
+            "{original}"
+        );
+    }
     let stored: Vec<_> = item
         .names
         .iter()
         .flat_map(|name| name.parts.iter().step_by(2).copied())
         .collect();
     assert_eq!(stored, identifiers, "{original}");
-    let mut actual = Vec::new();
     for name in &item.names {
         assert!(item.header.start <= name.span.start && name.span.end <= item.header.end);
         assert_eq!(name.span.start, name.parts.first().unwrap().start);
         assert_eq!(name.span.end, name.parts.last().unwrap().end);
-        if name.class == written::NameClass::Reference {
-            actual.push((
-                offset(name.span.start),
-                name.parts.iter().copied().map(slice).collect::<String>(),
-                line_endings(slice(name.span)),
-            ));
-        }
+        let first = tokens.partition_point(|token| token.span().start < name.span.start);
+        let parts: Vec<_> = tokens[first..]
+            .iter()
+            .take_while(|token| token.span().end <= name.span.end)
+            .map(|token| token.span())
+            .collect();
+        assert_eq!(name.parts, parts, "{original}");
     }
-    assert_eq!(actual, references, "{original}");
 }
 
-fn check_declaration(program: &Program, decl: &Declaration, counts: &mut Counts) {
+fn check_declaration(
+    program: &Program,
+    decl: &Declaration,
+    node: &SyntaxNode,
+    counts: &mut Counts,
+) {
     let view = decl.written(program);
     let slice = |span| decl.written_slice(program, span).unwrap();
-    let node = decl.syntax_node();
     check_item(node, decl.at.span, &view.item, slice);
     let span = |kind| child(node, kind).map(|child| child.span());
     assert_eq!(view.result, span(K::ReturnType));
@@ -209,9 +207,19 @@ fn check_declaration(program: &Program, decl: &Declaration, counts: &mut Counts)
     counts.declarations += 1;
 }
 
-fn check_file(file: &ModuleFile, view: written::ModuleFile, counts: &mut Counts) {
-    let root = file.syntax_node();
-    assert_eq!(view.path, module_file(file).0);
+fn check_file(
+    file: &ModuleFile,
+    root: &SyntaxNode,
+    view: written::ModuleFile,
+    counts: &mut Counts,
+) {
+    let source = SourceFile::cast(root.clone()).unwrap();
+    let path = source
+        .module_decl()
+        .and_then(|line| line.path())
+        .or_else(|| source.application_decl().and_then(|line| line.path()));
+    let span = path.map_or_else(|| root.span(), |path| path.syntax().span());
+    assert_eq!(view.path, Location::new(file.file, span));
     let line = child(root, K::ModuleDecl).or_else(|| child(root, K::ApplicationDecl));
     assert_eq!(view.comment, line.as_ref().and_then(comment_span));
     // SDOC-1, ERR-16: a code comment belongs to the literal in this part.
@@ -295,30 +303,52 @@ fn compare(label: &str, sources: &SourceMap, files: &[FileId], supplied: &[FileI
         &[]
     };
     assert_eq!(errors, expected, "{label}: {diagnostics:?}");
+    let counts = check_inputs(&program, &parsed);
+    assert_eq!(counts.files, files.len());
+    eprintln!("{label}: {counts:?}");
+}
+
+fn check_inputs(program: &Program, parsed: &[ParsedFile]) -> Counts {
     let mut counts = Counts::default();
+    let mut nodes = HashMap::new();
+    for file in parsed.iter().filter(|file| !file.compiler_supplied) {
+        // SDOC-9: examples have their own synthetic headers and trees.
+        for root in
+            std::iter::once(&file.root).chain(file.examples.iter().map(|example| &example.test))
+        {
+            for node in root.descendants().filter(|n| n.kind() != K::SourceFile) {
+                nodes
+                    .entry(Location::new(file.file, node.span()))
+                    .or_insert(node);
+            }
+        }
+    }
     for module in &program.modules {
-        if supplied.contains(&module.files[0].file) {
+        if parsed
+            .iter()
+            .any(|part| part.compiler_supplied && part.file == module.files[0].file)
+        {
             continue;
         }
         for file in &module.files {
-            check_file(file, file.written(&program), &mut counts);
+            let input = parsed.iter().find(|part| part.file == file.file).unwrap();
+            check_file(file, &input.root, file.written(program), &mut counts);
         }
         for declaration in &module.declarations {
-            check_declaration(&program, declaration, &mut counts);
+            let node = &nodes[&Location::new(declaration.at.file, declaration.span())];
+            check_declaration(program, declaration, node, &mut counts);
         }
         for test in &module.tests {
-            check_item(
-                test.syntax_node(),
-                test_binding(test),
-                &test.written(&program).item,
-                |span| test.written_slice(&program, span).unwrap(),
-            );
+            let node = &nodes[&Location::new(test.at.file, test.span())];
+            let binding = TestDecl::cast(node.clone()).unwrap().name().unwrap().span();
+            check_item(node, binding, &test.written(program).item, |span| {
+                test.written_slice(program, span).unwrap()
+            });
             counts.tests += 1;
             counts.examples += usize::from(test.documentation_example);
         }
     }
-    assert_eq!(counts.files, files.len());
-    eprintln!("{label}: {counts:?}");
+    counts
 }
 
 #[test]
@@ -380,7 +410,9 @@ fn fixture(source: &str) -> (Program, Diagnostics) {
         Limits::DEFAULT,
         &mut diagnostics,
     );
-    let program = analyse(&[input], &mut diagnostics);
+    let files = [input];
+    let program = analyse(&files, &mut diagnostics);
+    check_inputs(&program, &files);
     (program, diagnostics)
 }
 
@@ -388,7 +420,6 @@ fn classes<'a>(
     program: &'a Program,
     declaration: &Declaration,
 ) -> Vec<(&'a str, written::NameClass)> {
-    check_declaration(program, declaration, &mut Counts::default());
     declaration
         .written(program)
         .item
@@ -588,10 +619,7 @@ fn mapped_example_header() {
         test.at.span,
         Span::empty(source.find("~~~").unwrap() as u32)
     );
-    let binding = test_binding(test);
     assert_eq!(item.names[0].class, written::NameClass::Binder);
-    assert_eq!(item.names[0].span, binding);
-    check_item(test.syntax_node(), binding, &item, slice);
     assert_eq!(slice(item.header).trim(), "test x");
     let name = item.names[0].span;
     assert_eq!(slice(name), "x");
@@ -604,7 +632,6 @@ fn recovered_modifiers_are_not_parameters() {
     let (program, diagnostics) = fixture("module m\nconst fn f{ref}(var, x: i64) -> i64 => x\n");
     assert!(diagnostics.has_errors());
     let decl = &program.modules[0].declarations[0];
-    check_declaration(&program, decl, &mut Counts::default());
     let view = decl.written(&program);
     assert!(view.configuration.is_empty());
     assert_eq!(view.parameters.len(), 1);
@@ -622,7 +649,6 @@ fn recovered_parameter_default() {
             .any(|d| d.rule == Some("LEX-17"))
     );
     let decl = &program.modules[0].declarations[0];
-    check_declaration(&program, decl, &mut Counts::default());
     let default = decl.written(&program).parameters[0].default.unwrap();
     assert_eq!(decl.written_slice(&program, default), Some("[]"));
 }
@@ -636,7 +662,6 @@ fn grouped_recovered_law_default() {
             "module m\nconst fn bad<const law: i64 = {default}>(f: const fn(i64, i64) -> i64) -> i64 => law\n"
         ));
         let decl = &program.modules[0].declarations[0];
-        check_declaration(&program, decl, &mut Counts::default());
         let span = decl.written(&program).generics[0].default.unwrap();
         assert_eq!(decl.written_slice(&program, span), Some(default));
         let law = diagnostics
@@ -654,7 +679,6 @@ fn missing_parameter_default() {
     let (program, diagnostics) = fixture("module m\nfn f(x: i64 = ) -> i64 => x\n");
     assert!(diagnostics.has_errors());
     let decl = &program.modules[0].declarations[0];
-    check_declaration(&program, decl, &mut Counts::default());
     assert_eq!(decl.written(&program).parameters[0].default, None);
 }
 
@@ -681,7 +705,6 @@ fn recovered_item_initializers() {
             (field, field.written(&program).members[0].item.initializer),
             (constant, constant.written(&program).item.initializer),
         ] {
-            check_declaration(&program, decl, &mut Counts::default());
             assert_eq!(
                 initializer.map(|span| decl.written_slice(&program, span).unwrap()),
                 (!value.is_empty()).then_some(value)

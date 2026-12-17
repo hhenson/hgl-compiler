@@ -73,13 +73,14 @@ form, tokens, name (`walk::name`) and text (`walk::text`) of a written
 use. The constant reader takes an owner and a use and asks typing for a
 cold `type(e)` by its use (`values::query_type_of`).
 
-`body::boundary` checks all Rust outside the builder, including tests.
-The builder attaches opaque parse handles after analysis. Four
-`syntax_node` accessors in `body/accessors.rs` serve `hgl_doc`'s SDOC-4
-views and the driver's run-config replacement until #1653 V2.
-Alongside them, `written(&Program)` on a declaration, test, module file
-or store statement returns spans and classified names from the store
-(#1653 V1). For declarations and tests, `written_slice` reads the source
+`body::boundary` checks the analyser outside the builder, including
+tests, and checks `hgl_doc/src` for syntax reads. The builder borrows
+the parser inputs during lowering and verification. The resulting
+`Program` can move between threads and keeps no parser roots (#1653).
+
+The documentation stage and RUN-6 replacement read `written(&Program)`
+on a declaration, test, module file or store statement. It returns spans
+and classified names. For declarations and tests, `written_slice` reads the source
 with SDOC-9's mapped spelling, including synthetic example headers and
 helpers. SDOC-4 keeps the written scope of an anonymous function even
 when GEN-14 selects a shorter arrow for resolution. Qualified names

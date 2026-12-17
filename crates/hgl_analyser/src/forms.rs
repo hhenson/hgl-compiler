@@ -60,11 +60,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             // The test's statements: its block's.
             integer_range(body, body.root(Slot::Body), file, diagnostics);
         }
-        for ((file, _), owner) in module
-            .instantiations
-            .iter()
-            .zip(&module.instantiation_owners)
-        {
+        for (file, owner) in &module.instantiations {
             let body = store.owner(*owner);
             integer_range(body, roots(body), module.files[*file].file, diagnostics);
         }

@@ -19,7 +19,7 @@ use super::terms::{
     CollectionMode, Head, Input, Match, Operand, Primitive, ReadMode, Role, StaticChoice, Term,
     TypeConstructor,
 };
-use super::{BodyStore, Built, build, verify};
+use super::{BodyStore, build, verify};
 use crate::{ParsedFile, codes};
 
 /// The fixtures, each `goldens/NAME.hgl` with its golden `goldens/NAME.txt`.
@@ -80,7 +80,7 @@ pub(crate) fn analyse_files(
 }
 
 /// Builds the text alone, and verifies it.
-fn built(text: &str) -> (Vec<ParsedFile>, Built) {
+fn built(text: &str) -> (Vec<ParsedFile>, Arc<BodyStore>) {
     let mut sources = SourceMap::new();
     let files = vec![parsed(&mut sources, "fixture.hgl", text)];
     let built = build(&files);
@@ -90,7 +90,7 @@ fn built(text: &str) -> (Vec<ParsedFile>, Built) {
 
 /// Unit tests of readers receive only the verified store.
 pub(crate) fn store(text: &str) -> Arc<BodyStore> {
-    built(text).1.store
+    built(text).1
 }
 
 fn golden_path(name: &str) -> std::path::PathBuf {
@@ -105,7 +105,7 @@ fn every_fixture_prints_its_golden() {
     let mut stale = Vec::new();
     for (name, text) in GOLDENS {
         let (_, built) = built(text);
-        let printed = dump_store(&built.store, View::Full);
+        let printed = dump_store(&built, View::Full);
         let path = golden_path(name);
         if bless {
             std::fs::write(&path, &printed).expect("the golden is written");
@@ -176,7 +176,7 @@ fn every_tag_has_a_golden() {
 #[test]
 fn the_worked_example_lowers_as_the_design_prints_it() {
     let (_, built) = built(GOLDENS[0].1);
-    let printed = dump_store(&built.store, View::Compact);
+    let printed = dump_store(&built, View::Compact);
     let owner = printed
         .split_once("owner o0")
         .map(|(_, owner)| format!("owner o0{owner}"))
@@ -214,7 +214,7 @@ fn an_undecided_run_is_a_static_selection_with_every_recorded_site() {
     let text = "module m\nconst fn f() -> bool => g(a<b, c>(d))\n";
     let (_, built) = built(text);
     let start = text.find("a<").expect("the run") as u32;
-    let body = &built.store.owners[0];
+    let body = &built.owners[0];
     let select = body
         .terms
         .iter()
@@ -263,7 +263,7 @@ fn an_undecided_run_is_a_static_selection_with_every_recorded_site() {
 fn a_group_and_its_operand_are_one_term_at_two_origins() {
     // EXPR-1: `(x)` reuses its operand; the group's origin links to it.
     let (_, built) = built("module m\nconst fn f(x: i64) -> i64 => (x)\n");
-    let body = &built.store.owners[0];
+    let body = &built.owners[0];
     let Term::Region {
         tail: Some(tail), ..
     } = &body.terms[body.roots.last().expect("a body").1.term.index()]
@@ -282,7 +282,7 @@ fn a_compound_update_reads_its_place_once() {
     // EXPR-15: `x += 1` is `store` of `add_` over one place term.
     let (_, built) =
         built("module m\nconst fn f() -> i64 {\n    var x = 1\n    x += 1\n    return x\n}\n");
-    let body = &built.store.owners[0];
+    let body = &built.owners[0];
     let (place, value) = body
         .terms
         .iter()
@@ -312,7 +312,7 @@ fn the_site_index_answers_as_node_at_for_equal_spans_and_misses() {
     // outermost, the statement, answers, as `node_at`'s scan finds it.
     let text = "module m\ntest t {\n    f(x)\n}\n";
     let (files, built) = built(text);
-    let body = &built.store.owners[0];
+    let body = &built.owners[0];
     let file = files[0].file;
     let call = Span::new(22, 26);
     let site = body.sites.at(Location::new(file, call)).expect("a site");
@@ -346,9 +346,9 @@ fn rejection_checks_restore_only_the_requested_item() {
         ),
     );
     let built = build(std::slice::from_ref(&file));
-    let header = &built.store.files[0];
+    let header = &built.files[0];
     file.omit.push(header.origin(header.imports[0].at).span);
-    for owner in &built.store.owners {
+    for owner in &built.owners {
         if matches!(
             owner.declaration.role,
             OwnerRole::Function | OwnerRole::Test
@@ -393,7 +393,7 @@ fn a_test_indexes_its_helpers_as_node_at_scans_them() {
     // TST-1: a helper is an owner of its own, written inside the test.
     let text = "module m\ntest t {\n    fn h() -> i64 => 1\n    assert h() == 1\n}\n";
     let (files, built) = built(text);
-    let store = &built.store;
+    let store = &built;
     assert_eq!(store.owners.len(), 2);
     let test = &store.owners[0];
     let helper = &store.owners[1];
@@ -413,7 +413,7 @@ fn a_test_indexes_its_helpers_as_node_at_scans_them() {
 #[test]
 fn a_documentation_example_is_an_owner_in_the_original_comment() {
     let (files, built) = built(GOLDENS[7].1);
-    let store = &built.store;
+    let store = &built;
     let example = store.files[0].examples[0];
     let body = &store.owners[example.index()];
     assert_eq!(body.declaration.role, OwnerRole::Example);
@@ -449,7 +449,6 @@ fn a_documentation_example_is_an_owner_in_the_original_comment() {
 fn recovery_keeps_missing_children_and_readable_siblings() {
     let (_, built) = built(GOLDENS[6].1);
     let forms: Vec<WrittenForm> = built
-        .store
         .owners
         .iter()
         .flat_map(|owner| owner.origins.iter().map(|origin| origin.form))
@@ -457,7 +456,7 @@ fn recovery_keeps_missing_children_and_readable_siblings() {
     assert!(forms.contains(&WrittenForm::Missing));
     assert!(forms.contains(&WrittenForm::Error));
     assert!(forms.contains(&WrittenForm::Recovered));
-    let body = &built.store.owners[0];
+    let body = &built.owners[0];
     let missing = body
         .origins
         .iter()
@@ -473,7 +472,7 @@ fn recovery_keeps_missing_children_and_readable_siblings() {
 fn a_recovered_conditional_keeps_its_block_in_the_else_arm() {
     let text = "module demo\nconst fn f(flag: bool) -> i64 => if flag else { 1 }\n";
     let (_, built) = built(text);
-    let body = &built.store.owners[0];
+    let body = &built.owners[0];
     let arms = body
         .terms
         .iter()
@@ -501,7 +500,7 @@ fn a_recovered_conditional_keeps_its_block_in_the_else_arm() {
 fn a_recovered_else_if_keeps_its_selection_in_the_else_arm() {
     let text = "module demo\nconst fn f(flag: bool) -> i64 => if else if flag { 1 } else { 2 }\n";
     let (_, built) = built(text);
-    let body = &built.store.owners[0];
+    let body = &built.owners[0];
     let outer_else = text.find("else").expect("else") as u32;
     let arms = body
         .terms
@@ -551,7 +550,7 @@ fn constructed_inputs(body: &OwnerBody, wanted: fn(TypeConstructor) -> bool) -> 
 fn a_function_type_pack_keeps_its_bound_on_the_input() {
     let text = "module m\noperator pass<R, ...Ps>(f: fn(fixed: i64, ...{Ps}{1:*}) -> R) -> R\n";
     let (_, built) = built(text);
-    let body = &built.store.owners[0];
+    let body = &built.owners[0];
     let inputs = constructed_inputs(body, |kind| matches!(kind, TypeConstructor::Function(_)));
     let params: Vec<&Input> = inputs
         .iter()
@@ -585,7 +584,7 @@ fn a_function_type_pack_keeps_its_bound_on_the_input() {
 fn a_missing_type_operand_keeps_the_surviving_operand_in_its_slot() {
     let dict = |text: &str| {
         let (_, built) = built(text);
-        let body = built.store.owners[0].clone();
+        let body = built.owners[0].clone();
         let inputs = constructed_inputs(&body, |kind| kind == TypeConstructor::Dict).to_vec();
         (body, inputs)
     };
@@ -624,7 +623,7 @@ fn a_missing_type_operand_keeps_the_surviving_operand_in_its_slot() {
             .all(|input| body.origin(input.value.at).form != WrittenForm::Missing)
     );
     let (_, built) = built("module m\nconst fn f(x: tuple<>) -> i64 => 0\n");
-    let body = &built.store.owners[0];
+    let body = &built.owners[0];
     assert!(constructed_inputs(body, |kind| kind == TypeConstructor::Tuple).is_empty());
 }
 
@@ -634,7 +633,7 @@ fn a_missing_type_operand_keeps_the_surviving_operand_in_its_slot() {
 fn a_stray_child_fills_no_type_slot() {
     let edges = |text: &str, wanted: fn(TypeConstructor) -> bool| {
         let (_, built) = built(text);
-        let body = built.store.owners[0].clone();
+        let body = built.owners[0].clone();
         let forms: Vec<WrittenForm> = constructed_inputs(&body, wanted)
             .iter()
             .map(|input| body.origin(input.value.at).form)
@@ -693,7 +692,7 @@ fn a_windows_missing_operands_are_pinned_at_their_own_sites() {
     for (arguments, slots) in cases {
         let text = format!("module m\nconst fn f(x: rolling_window<{arguments}>) -> i64 => 0\n");
         let (_, built) = built(&text);
-        let body = &built.store.owners[0];
+        let body = &built.owners[0];
         let inputs = constructed_inputs(body, |kind| kind == TypeConstructor::RollingWindow);
         assert_eq!(inputs.len(), 3, "{text}");
         let opened = text.find("rolling_window<").expect("the window") as u32;
@@ -735,7 +734,7 @@ fn a_windows_missing_operands_are_pinned_at_their_own_sites() {
 fn a_list_extent_is_a_value_operand_in_its_slot() {
     let modes = |text: &str| {
         let (_, built) = built(text);
-        let body = &built.store.owners[0];
+        let body = &built.owners[0];
         constructed_inputs(body, |kind| kind == TypeConstructor::List)
             .iter()
             .map(|input| input.mode)
@@ -919,7 +918,7 @@ fn deep_nesting_builds_on_a_small_stack() {
         .stack_size(512 * 1024)
         .spawn(move || {
             let (_, built) = built(&text);
-            built.store.owners[0].terms.len()
+            built.owners[0].terms.len()
         })
         .expect("a thread");
     assert!(thread.join().expect("no overflow") > 300);
@@ -960,7 +959,7 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
     assert_eq!(module.uses.len(), module.bindings.len());
     for used in &module.uses {
         let found = module.bindings.iter().find(|(key, binding)| {
-            let body = &built.store.owners[key.owner().index()];
+            let body = &built.owners[key.owner().index()];
             let Term::Ref(super::terms::NameKey::Lexical(path)) = &body.terms[key.term().index()]
             else {
                 return false;
@@ -985,7 +984,7 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
     assert_eq!(module.decisions.len(), module.decided.len());
     for decision in &module.decisions {
         let found = module.decided.iter().find(|(key, constructor)| {
-            let body = &built.store.owners[key.owner().index()];
+            let body = &built.owners[key.owner().index()];
             let Term::Select { arms, .. } = body.term(key.term()) else {
                 return false;
             };
@@ -1011,7 +1010,6 @@ fn resolution_publishes_bindings_and_decisions_by_term_key() {
     // A reader that holds a use through a wrapper keys by its term, and
     // finds what the reference is bound to: `(a)` is the term of `a`.
     let (owner, body) = built
-        .store
         .owners
         .iter()
         .enumerate()
@@ -1098,12 +1096,12 @@ fn types_and_calls_read_only_the_published_term_bindings() {
 fn the_clean_parse_check_finds_recovery_and_nothing_else() {
     use super::clean::{FaultKind, counts, faults};
     let (files, recovered) = built(GOLDENS[6].1);
-    let found = faults(&recovered.store);
+    let found = faults(&recovered);
     let kinds: Vec<&FaultKind> = found.iter().map(|fault| &fault.kind).collect();
     assert!(kinds.contains(&&FaultKind::Recovered), "{found:?}");
     assert!(kinds.contains(&&FaultKind::Missing), "{found:?}");
     assert!(kinds.contains(&&FaultKind::Gap), "{found:?}");
-    let total = counts(&recovered.store);
+    let total = counts(&recovered);
     let count = |kind: &FaultKind| kinds.iter().filter(|each| **each == kind).count();
     assert_eq!(total.recovered, count(&FaultKind::Recovered));
     assert_eq!(total.missing, count(&FaultKind::Missing));
@@ -1119,7 +1117,7 @@ fn the_clean_parse_check_finds_recovery_and_nothing_else() {
             continue;
         }
         let (_, built) = built(text);
-        assert_eq!(faults(&built.store), Vec::new(), "{name}");
+        assert_eq!(faults(&built), Vec::new(), "{name}");
     }
 }
 
@@ -1150,8 +1148,8 @@ fn pack_clause(callable: &str, clause: &str) -> (Vec<String>, Vec<Role>, Vec<Bou
         clause = clause
     );
     let (_, built) = built(&text);
-    let body = &built.store.owners[0];
-    assert_eq!(super::clean::faults(&built.store), Vec::new(), "{clause}");
+    let body = &built.owners[0];
+    assert_eq!(super::clean::faults(&built), Vec::new(), "{clause}");
     let names: Vec<String> = body
         .terms
         .iter()
@@ -1278,7 +1276,7 @@ fn written_origins_record_their_uses() {
     let text =
         "module m\nconst fn f(x: i64) -> i64 {\n    var y = (x)\n    y += 1\n    return g(y)\n}\n";
     let (_, built) = built(text);
-    let body = &built.store.owners[0];
+    let body = &built.owners[0];
     let used = |form| body.use_at(first_form(body, form));
     let group = used(WrittenForm::Paren).expect("a group's use");
     let operand = body.use_at(body.origin(group.at).wrapped.unwrap()).unwrap();
@@ -1306,7 +1304,7 @@ fn written_origins_record_their_uses() {
 #[test]
 fn each_example_has_a_key_of_its_own() {
     let (_, built) = built(GOLDENS[7].1);
-    let store = &built.store;
+    let store = &built;
     let examples: Vec<&super::OwnerBody> = store.files[0]
         .example_targets
         .iter()
@@ -1342,7 +1340,7 @@ fn a_qualified_callee_is_the_use_of_its_name() {
         (0, WrittenForm::TypedConstructor),
         (1, WrittenForm::ConstraintCall),
     ] {
-        let body = &built.store.owners[index];
+        let body = &built.owners[index];
         let call = first_form(body, kind);
         let (name, _) = body
             .written_subtree(call)
@@ -1423,7 +1421,7 @@ fn a_binder_named_in_is_bound() {
 fn edges_keep_their_sites_places_and_modes() {
     let (_, built_types) =
         built("module m\nconst fn apply(f: const fn() -> ref i64) -> i64 => 1\n");
-    let body = &built_types.store.owners[0];
+    let body = &built_types.owners[0];
     let result = body
         .terms
         .iter()
@@ -1452,7 +1450,7 @@ fn edges_keep_their_sites_places_and_modes() {
         let (_, built) = built(&format!(
             "module m\nconst fn f<const Flag: bool>() -> i64 requires {requirement} => 1\n"
         ));
-        let body = &built.store.owners[0];
+        let body = &built.owners[0];
         let inputs = body
             .terms
             .iter()
@@ -1508,8 +1506,8 @@ fn files_that_share_a_syntax_tree_verify() {
     assert_eq!(stats.files, 2);
     // TYPE-18: identical input trees still have separate owners.
     for (header, file) in files.iter().enumerate() {
-        let owner = built.store.files[header].items[0];
-        let body = built.store.owner(owner);
+        let owner = built.files[header].items[0];
+        let body = built.owner(owner);
         assert_eq!(body.key.file as usize, header);
         let other = files[1 - header].file;
         assert!(
@@ -1612,7 +1610,7 @@ fn the_walk_reaches_each_term_once_in_written_order() {
         "}\n",
     );
     let (_, built) = built(text);
-    let body = &built.store.owners[0];
+    let body = &built.owners[0];
     let roots: Vec<_> = super::walk::roots(body).collect();
     let reached = super::walk::reached(body, roots.iter().copied());
     let mut terms: Vec<_> = reached.iter().map(|reached| reached.term).collect();
@@ -1649,7 +1647,7 @@ fn the_walk_reaches_each_term_once_in_written_order() {
 fn recovery_keeps_the_written_span() {
     let (_, recovered) = super::tests::built(GOLDENS[6].1);
     let mut gaps = 0;
-    for body in &recovered.store.owners {
+    for body in &recovered.owners {
         for &site in &body.term_sites {
             let origin = body.origin(site);
             if origin.form == WrittenForm::Recovered
@@ -1678,7 +1676,6 @@ fn a_use_answers_what_holds_it_and_how_it_is_written() {
     );
     let (_, built) = built(text);
     let body = built
-        .store
         .owners
         .iter()
         .find(|owner| owner.declaration.role == OwnerRole::Function)
@@ -1758,7 +1755,6 @@ fn an_empty_configuration_stays_among_its_operations_nodes() {
     let (_, built) = built("module m\nconst A: i64 = -{} 1\nconst B: i64 = -(1 +{x: 1} 2)\n");
     let configured = |name: &str| {
         let body = built
-            .store
             .owners
             .iter()
             .find(|owner| owner.declaration.name.as_ref().map(|name| &*name.text) == Some(name))
@@ -1786,108 +1782,31 @@ fn an_empty_configuration_stays_among_its_operations_nodes() {
     assert!(!configured("B"));
 }
 
-/// Semantic passes can finish with no live handles, even when external
-/// clients will need a declaration, test, module file or store statement (#1443).
+/// #1653: the analysed program can outlive its parser inputs and move
+/// to another thread. Check the four written views after dropping them.
 #[test]
-fn analysis_finishes_before_syntax_is_attached() {
+fn program_owns_its_written_views_without_parser_inputs() {
+    fn assert_send<T: Send>() {}
+    assert_send::<crate::Program>();
     for text in [GOLDENS[1].1, GOLDENS[5].1] {
-        let files = parsed_alone(text);
-        let built = build(&files);
-        let mut program = crate::analyse_store(
-            &built.store,
-            &[&[]],
-            &[false],
-            &mut Diagnostics::new(),
-            true,
-            None,
-        );
-        assert!(Arc::ptr_eq(&program.body_tree, &built.store));
+        let program = crate::analyse(&parsed_alone(text), &mut Diagnostics::new());
         let module = &program.modules[0];
-        assert!(!module.files[0].syntax.attached());
-        assert!(
-            module
-                .declarations
-                .iter()
-                .all(|decl| !decl.syntax.attached())
-        );
-        assert!(module.tests.iter().all(|test| !test.syntax.attached()));
-        assert!(module.store.iter().all(|stmt| !stmt.syntax.attached()));
-        built.attach(&files, &mut program);
-        let module = &program.modules[0];
-        assert_eq!(module.files[0].syntax_node(), &files[0].root);
+        let part = module.files[0].written(&program);
+        assert!(program.slice(part.path).is_some());
         for declaration in &module.declarations {
-            assert_eq!(declaration.syntax_node().span(), declaration.span());
+            let header = declaration.written(&program).item.header;
+            assert!(declaration.written_slice(&program, header).is_some());
         }
         for test in &module.tests {
-            assert_eq!(test.syntax_node().span(), test.span());
+            let header = test.written(&program).item.header;
+            assert!(test.written_slice(&program, header).is_some());
         }
         for statement in &module.store {
-            assert_eq!(statement.syntax_node().span(), statement.span());
+            if let Some(config) = statement.written(&program).run_config {
+                assert!(config.name_end <= statement.span().end);
+            }
         }
     }
-}
-
-/// A record of the program keeps the parse handle itself, so a converted
-/// pass gets no node from a record by inference either (#1554 review): a
-/// `Module`'s `instantiations` and `error_blocks`, and the `syntax` field
-/// of a file, declaration and test, are handles, and the typed bindings
-/// below do not compile against records that hold the parser's types.
-/// Each opens in the builder to its owner’s node.
-#[test]
-fn records_keep_opaque_parse_handles() {
-    use super::handle::ParseHandle;
-
-    let (files, built) = built(GOLDENS[1].1);
-    let mut diagnostics = Diagnostics::new();
-    let program = crate::analyse(&files, &mut diagnostics);
-    let module = &program.modules[0];
-    let owner_span = |owner: super::OwnerId| {
-        let body = built.store.owner(owner);
-        body.origin(body.at).span
-    };
-    let (_, item): &(usize, ParseHandle) = &module.instantiations[0];
-    assert_eq!(
-        item.syntax_node().span(),
-        owner_span(module.instantiation_owners[0])
-    );
-    let (_, block): &(usize, ParseHandle) = &module.error_blocks[0];
-    assert_eq!(
-        block.syntax_node().span(),
-        owner_span(module.error_block_owners[0])
-    );
-    let file: &ParseHandle = &module.files[0].syntax;
-    assert_eq!(file.syntax_node(), &files[0].root);
-    let declaration = &module.declarations[0];
-    let syntax: &ParseHandle = &declaration.syntax;
-    let owner = declaration.owner.expect("a written declaration");
-    assert_eq!(syntax.syntax_node().span(), owner_span(owner));
-    let test = &module.tests[0];
-    let syntax: &ParseHandle = &test.syntax;
-    assert_eq!(syntax.syntax_node().span(), owner_span(test.owner));
-}
-
-/// A handle's `Debug` prints no part of the node, plain or alternate, on
-/// its own or inside a record (#1554 review): rowan's alternate form
-/// prints the whole subtree, text included.
-#[test]
-fn a_parse_handle_debugs_without_its_node() {
-    let files = parsed_alone(GOLDENS[1].1);
-    let program = crate::analyse(&files, &mut Diagnostics::new());
-    let module = &program.modules[0];
-    let handle = &module.declarations[0].syntax;
-    assert!(format!("{:#?}", handle.syntax_node()).contains('@'));
-    assert_eq!(format!("{handle:?}"), "ParseHandle(..)");
-    assert_eq!(format!("{handle:#?}"), "ParseHandle(..)");
-    // The block's text is `errors { "order.lot", "order.price", }`.
-    let blocks = format!("{:#?}", module.error_blocks);
-    assert!(blocks.contains("ParseHandle(..)"), "{blocks}");
-    assert!(!blocks.contains("order.lot"), "{blocks}");
-    let declaration = format!("{:#?}", module.declarations[0]);
-    assert!(
-        declaration.contains("syntax: ParseHandle(..)"),
-        "{declaration}"
-    );
-    assert!(!declaration.contains('@'), "{declaration}");
 }
 
 /// UNIT-10, GEN-8: missing facts are optional. A use without its store
@@ -1953,7 +1872,7 @@ fn unfinished_group_keeps_the_last_written_parenthesis() {
     // EXPR-1, ERR-9: only a written operand can replace its group.
     let source = "module m\nconst fn incomplete() -> i64 => ((\n";
     let (_, built) = built(source);
-    let body = &built.store.owners[0];
+    let body = &built.owners[0];
     let Term::Region {
         tail: Some(tail), ..
     } = body.term(body.root(super::Slot::Body).unwrap().term)
@@ -2329,9 +2248,14 @@ mod dependent_indices {
             .position(|declaration| declaration.name == "concrete_anon")
             .unwrap();
         let declared = &unit.declarations[position];
-        let fn_span = declared
-            .syntax
-            .syntax_node()
+        let fn_span = parsed
+            .iter()
+            .find(|file| file.file == declared.at.file)
+            .unwrap()
+            .root
+            .descendants()
+            .find(|node| node.span() == declared.span())
+            .unwrap()
             .descendants()
             .find(|node| node.kind() == hgl_parser::SyntaxKind::FnExpr)
             .unwrap()

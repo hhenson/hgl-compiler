@@ -20,8 +20,9 @@
 //! * an **origin** for every rowan node, and for what has no node of its
 //!   own (`origin`): its written form, span, tokens and written node count;
 //! * a **site index** per owner for exact HIR locations (`sites`).
-//!   The builder retains just the roots needed to attach opaque parse
-//!   handles to the result after the passes finish (`handle`, `input`).
+//!
+//! The result keeps only the store and analysed facts. The written
+//! views read source spans and classified names from them (#1653).
 //!
 //! The builder is the one module of the analyser that reads rowan (rule
 //! 1). It resolves no name and decides no type. The store is frozen once
@@ -38,13 +39,11 @@
 //! the parser's tree once per build, before TST-13 item checks reuse it.
 //! `dump` prints the store for goldens.
 
-mod accessors;
 #[cfg(test)]
 mod boundary;
 mod build;
 pub(crate) mod clean;
 pub(crate) mod dump;
-mod handle;
 pub(crate) mod input;
 pub(crate) mod origin;
 pub(crate) mod owner;
@@ -58,7 +57,6 @@ mod verify;
 pub(crate) mod walk;
 pub mod written;
 
-pub(crate) use handle::ParseHandle;
 pub(crate) use origin::{OriginId, TokenRole, TokenSite, WrittenForm};
 pub(crate) use owner::{
     Documented, FileHeader, ForbiddenWord, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
@@ -109,12 +107,6 @@ impl BodyStore {
     }
 }
 
-/// Only the builder keeps parser roots. No origin-to-node table survives lowering.
-struct Built {
-    store: std::sync::Arc<BodyStore>,
-    roots: Vec<hgl_parser::SyntaxNode>,
-}
-
 /// The store is shared by reference across threads once built (rule 6):
 /// this fails to compile if it ever holds something that cannot be.
 const _: fn() = assert_send_sync::<BodyStore>;
@@ -124,7 +116,7 @@ fn assert_send_sync<T: Send + Sync>() {}
 
 /// Builds the store for `files`: each owner once, in file
 /// order and lexical preorder, each file's examples after its owners.
-fn build(files: &[ParsedFile]) -> Built {
+fn build(files: &[ParsedFile]) -> std::sync::Arc<BodyStore> {
     build::build(files)
 }
 
@@ -133,6 +125,6 @@ fn build(files: &[ParsedFile]) -> Built {
 /// index answers as `Typer::node_at` does, equal spans and misses
 /// included; every term is reached. Panics on a difference. Debug builds
 /// run it on every new analysis tree.
-fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
-    verify::verify(built, files)
+fn verify(store: &BodyStore, files: &[ParsedFile]) -> Stats {
+    verify::verify(store, files)
 }
