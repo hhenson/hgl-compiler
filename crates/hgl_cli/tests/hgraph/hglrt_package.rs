@@ -3075,4 +3075,68 @@ fn a_leading_tilde_is_part_of_a_relative_name() {
         })
         .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    // A relative path is from the source directory, whether it is there or
+    // not included: an out-of-tree configure, launched from a third
+    // directory that has other things by these names.
+    let [launch, source] = ["launch", "source"].map(|name| root.join(name));
+    std::fs::create_dir_all(source.join("actual/inner")).unwrap();
+    std::fs::create_dir_all(launch.join("~both")).unwrap();
+    std::fs::create_dir(launch.join("~stray")).unwrap();
+    for name in ["~current", "~both", "plain"] {
+        std::os::unix::fs::symlink("actual", source.join(name)).unwrap();
+    }
+    std::fs::write(
+        source.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.25)\nproject(paths LANGUAGES NONE)\n\
+         include(\"${PATHS}\")\n_hglrt_real_path(\"${GIVEN}\" resolved)\n\
+         file(WRITE \"${CMAKE_BINARY_DIR}/resolved.txt\" \"${resolved}\")\n",
+    )
+    .unwrap();
+    let ninja = cmake
+        .parent()
+        .map(|bin| bin.join("ninja"))
+        .filter(|own| own.is_file());
+    let configured = |given: &str| {
+        let output = Command::new(&cmake)
+            .current_dir(&launch)
+            .arg("-S")
+            .arg(&source)
+            .arg("-B")
+            .arg(root.join("build"))
+            .args(["-G", "Ninja"])
+            .args(
+                ninja
+                    .iter()
+                    .map(|ninja| format!("-DCMAKE_MAKE_PROGRAM={}", ninja.display())),
+            )
+            .arg(format!("-DPATHS={}", paths.display()))
+            .arg(format!("-DGIVEN={given}"))
+            .output()
+            .expect("CMake runs");
+        assert!(output.status.success(), "{given}: {}", text(&output.stderr));
+        std::fs::read_to_string(root.join("build/resolved.txt")).unwrap()
+    };
+    let led = |to: &str| source.join(to).to_str().unwrap().to_string();
+    let cases = [
+        // In the source directory alone.
+        ("~current", led("actual")),
+        ("~current/inner", led("actual/inner")),
+        ("plain", led("actual")),
+        // In both: the source directory's.
+        ("~both", led("actual")),
+        // In the launch directory alone, in neither, and no path at all:
+        // nothing is there, and the path is as given.
+        ("~stray", "~stray".to_string()),
+        ("~missing", "~missing".to_string()),
+        ("", String::new()),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(given, wanted)| {
+            let found = configured(given);
+            (found != *wanted).then(|| format!("{given:?}: {found:?}, not {wanted:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
