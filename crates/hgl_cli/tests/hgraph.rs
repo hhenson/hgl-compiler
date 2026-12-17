@@ -2819,6 +2819,29 @@ fn comprehension_phases_run_on_the_sdk() {
     );
 }
 
+/// UNIT-12, CTRL-15, EXPR-17: both flag values run through the
+/// temporal choice after an ordinary switch binds the pass local.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn switch_bindings_in_comprehensions_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("switch-entry");
+    let file = write(
+        &root,
+        "m.hgl",
+        include_str!("../../hgl_lower/src/tests/fixtures/comprehension/switch/m.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// EXPR-16 and EXPR-17: range bounds, value construction and graph ports.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]

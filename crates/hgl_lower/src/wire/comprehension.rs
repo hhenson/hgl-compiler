@@ -68,7 +68,7 @@ impl Builder<'_, '_> {
         } = &entry.kind
         {
             for statement in statements {
-                selection::bind_statement(&mut bound, statement);
+                selection::bind_statement(self.site.program, &mut bound, statement);
                 pass.push(Step::Hir(statement.clone()));
             }
             entry = tail;

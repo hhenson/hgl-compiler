@@ -906,7 +906,41 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
 
 /// CTRL-10, EXPR-17: the tail sees declarations and definite assignments
 /// of this pass, including first bindings on both arms of a selection.
-pub(crate) fn bind_statement(bound: &mut Vec<usize>, statement: &Stmt) {
+pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statement: &Stmt) {
+    // UNIT-12, CTRL-15: ordinary cases bind in the enclosing block,
+    // including nested cases. A temporal switch has separate child graphs.
+    if let Stmt::Switch {
+        selector,
+        cases,
+        default,
+        ..
+    } = statement
+        && !selector.is_connection()
+    {
+        let mut entry = Cow::Borrowed(bound.as_slice());
+        bind_expression(&mut entry, selector);
+        // CTRL-6, CTRL-11: only paths reaching the tail participate.
+        // An unmatched selector without a default fails.
+        let exits = cases
+            .iter()
+            .map(|case| case.body.as_slice())
+            .chain(default.as_deref())
+            .filter(|body| !always_returns(program, body))
+            .map(|body| {
+                let mut arm = entry.to_vec();
+                for statement in body {
+                    bind_statement(program, &mut arm, statement);
+                }
+                arm
+            });
+        if let Some(common) = exits.reduce(|mut common, arm| {
+            common.retain(|local| arm.contains(local));
+            common
+        }) {
+            *bound = common;
+        }
+        return;
+    }
     if let Stmt::Declare {
         local,
         value: Some(_),

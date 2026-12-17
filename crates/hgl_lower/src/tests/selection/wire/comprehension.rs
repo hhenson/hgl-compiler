@@ -52,6 +52,29 @@ fn comprehension_has_separate_source_and_entry_runs() {
     assert!(matches!(run.result, Operand::Temp { name: Temp(2) }));
 }
 
+/// UNIT-12, CTRL-15, EXPR-17: an ordinary switch case binds in the
+/// enclosing pass, even through a second ordinary switch.
+#[test]
+fn tail_selection_captures_the_case_binding() {
+    let source = include_str!("../../fixtures/comprehension/switch/m.hgl");
+    let program = program(&[("m.hgl", source)]);
+    for name in ["selected", "nested_selected"] {
+        let at = At::new(&program, name, 0);
+        let run = steps(&program, name);
+        let [Step::Each(each)] = run.as_slice() else {
+            panic!("expected a comprehension")
+        };
+        let [Step::Hir(_), Step::Selection(selection)] = each.pass.as_slice() else {
+            panic!("expected the ordinary switch and the temporal choice")
+        };
+        assert_eq!(
+            selection.captures.inputs,
+            at.locals(&["item", "saved"]),
+            "{name}"
+        );
+    }
+}
+
 /// EXPR-17, FN-3, TIME-7: a pass can wire a constant or bind a range
 /// position. Zero passes still have a source and a list result.
 #[test]

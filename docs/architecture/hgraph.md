@@ -289,15 +289,14 @@ is one (`sources`); an eval whose result's delta is no T keeps the value
 its result held, read by a node of the entry's own as its family reads
 it and given to `hglrt::testing::hold` (`tests`).
 
-**What no family writes** is reported, never written wrongly: a type
-lookup reports "a temporal value of", "a read of a temporal value of",
-"a publication of", "the delta of", "a constant connection of" or "a
-trace of" the type; a connection no family wires, by its form ("a
-`capture`", "an `if` that gives a connection", "a field of a
-connection", "this connection": `forms::unwired`); a statement or an
-expression no family claims falls to the value code's writer, which
-reports each form it does not write ("a hook", "a `yield`", "this
-expression"). Each reason is a key of `crates/hgl_hgraph/ci/unsupported_cases.toml`.
+**Reporting unsupported forms.** A type lookup names the operation and
+the type, for example "a temporal value of" or "a publication of".
+For a connection that lowering cannot express, `hgl_lower::wire` records
+an `Unwritten` with the source location and a named reason from
+`hgl_lower::reasons::WIRE`. The printer reports it at its use through
+`Emitter::unwritten_wire` in `emit/graphs.rs`. Statements and expressions
+that no family claims fall to the value writer, which reports any form it
+cannot write. Each reason is a key of `crates/hgl_hgraph/ci/unsupported_cases.toml`.
 
 **Adding a family**, as `nullables` adds `T?`:
 
