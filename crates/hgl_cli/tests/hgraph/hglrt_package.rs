@@ -113,7 +113,7 @@ fn the_exported_package_takes_only_its_recorded_sdk() {
         );
     };
     // The runtime library's build for `sdk`, in `build-NAME`.
-    let runtime_with = |name: &str, sdk: &Path, deps: &Path, given: &[String]| {
+    let runtime_configure = |name: &str, sdk: &Path, deps: &Path, given: &[String]| {
         let mut arguments = vec![
             "-DBUILD_TESTING=OFF".to_string(),
             "-DCMAKE_INSTALL_LIBDIR=lib".to_string(),
@@ -121,12 +121,14 @@ fn the_exported_package_takes_only_its_recorded_sdk() {
             format!("-DHGL_HGRAPH_DEPS={}", deps.display()),
         ];
         arguments.extend_from_slice(given);
-        let output = configure(
+        configure(
             &crate::common::workspace().join("runtime/hgraph"),
             &format!("build-{name}"),
             &arguments,
-        );
-        succeeded(name, output);
+        )
+    };
+    let runtime_with = |name: &str, sdk: &Path, deps: &Path, given: &[String]| {
+        succeeded(name, runtime_configure(name, sdk, deps, given));
         root.join(format!("build-{name}"))
     };
     let runtime = |name: &str, sdk: &Path, deps: &Path| runtime_with(name, sdk, deps, &[]);
@@ -2224,6 +2226,107 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
                 "actual:   a link to",
             ],
         );
+    }
+
+    // The library is not configured against a package whose config file
+    // CMake does not take for its version: its package could ask a consumer
+    // for no version, or for one nothing there answers to.
+    let runtime_refused = |name: &str, sdk: &Path, deps: &Path, given: &[String], of: &Path| {
+        let output = runtime_configure(name, sdk, deps, given);
+        let said = text(&output.stderr)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(!output.status.success(), "{name}: it configured: {said}");
+        let because = format!(
+            "package in {} has no version file that CMake takes for its config file",
+            of.display()
+        );
+        assert!(said.contains(&because), "{name}: no `{because}` in: {said}");
+    };
+    // hgraph's own package asks for fmt at a version, which fails first. This
+    // SDK's asks for any, so what refuses is the library's configure.
+    let any_fmt = private_sdk("any-fmt-sdk");
+    {
+        let file = any_fmt.join("lib/cmake/hgraph/HgraphNativeDependencies.cmake");
+        let given = std::fs::read_to_string(&file).unwrap();
+        let asked = "fmt ${HGRAPH_FMT_FETCH_VERSION} EXACT CONFIG";
+        assert!(given.contains(asked), "{given}");
+        std::fs::write(&file, given.replace(asked, "fmt CONFIG")).unwrap();
+    }
+    {
+        let bare = private_deps("versionless-deps");
+        let directory = bare.join("lib/cmake/fmt");
+        let version = directory.join("fmt-config-version.cmake");
+        let given = std::fs::read_to_string(&version).unwrap();
+        runtime("any-fmt", &any_fmt, &bare);
+        std::fs::remove_file(&version).unwrap();
+        runtime_refused("versionless", &any_fmt, &bare, &[], &directory);
+        // Nor where the config file says a version of its own.
+        let config = directory.join("fmt-config.cmake");
+        let mut saying = std::fs::read_to_string(&config).unwrap();
+        saying.push_str(&format!(
+            "\nset(fmt_VERSION \"{}\")\n",
+            fmt_version_number(&given)
+        ));
+        std::fs::write(&config, saying).unwrap();
+        runtime_refused("versionless-saying", &any_fmt, &bare, &[], &directory);
+    }
+    {
+        let without = private_sdk("no-version-file-sdk");
+        let directory = without.join("lib/cmake/hgraph");
+        std::fs::remove_file(directory.join("hgraphConfigVersion.cmake")).unwrap();
+        runtime_refused("hgraph-versionless", &without, &own_deps, &[], &directory);
+    }
+    // Of a link, which of the two version files is the config file's is
+    // CMake's to say. That one alone is enough, and the other alone is not.
+    {
+        let names = ["fmt-config-version.cmake", "fmt-actual-version.cmake"];
+        let installed = |name: &str, companions: &[&str]| {
+            let prefix = private_deps(name);
+            let directory = prefix.join("lib/cmake/fmt");
+            let version = directory.join("fmt-config-version.cmake");
+            let given = std::fs::read_to_string(&version).unwrap();
+            std::fs::remove_file(&version).unwrap();
+            link_config(&directory, "fmt-actual.cmake");
+            for companion in companions {
+                let marked = format!(
+                    "file(WRITE \"{}\" \"{companion}\")\n{given}",
+                    root.join("companion-run.txt").display()
+                );
+                std::fs::write(directory.join(companion), marked).unwrap();
+            }
+            (prefix, fmt_version_number(&given))
+        };
+        let (both, number) = installed("companions-deps", &names);
+        let direct = root.join("companions-direct");
+        std::fs::create_dir(&direct).unwrap();
+        std::fs::write(
+            direct.join("CMakeLists.txt"),
+            format!(
+                "cmake_minimum_required(VERSION 3.25)\nproject(direct LANGUAGES CXX)\n\
+                 find_package(fmt {number} EXACT CONFIG REQUIRED PATHS \"{}\" NO_DEFAULT_PATH)\n",
+                both.join("lib/cmake/fmt").display()
+            ),
+        )
+        .unwrap();
+        succeeded(
+            "companions-direct",
+            configure(&direct, "companions-direct-build", &resolving),
+        );
+        let native = std::fs::read_to_string(root.join("companion-run.txt")).unwrap();
+        for (at, companion) in names.iter().enumerate() {
+            let name = format!("companion-{at}");
+            let (prefix, _) = installed(&format!("{name}-deps"), &[companion]);
+            if *companion == native {
+                let built = runtime_with(&name, &any_fmt, &prefix, &resolving);
+                let consuming = format!("{name}-consumer");
+                succeeded(&consuming, consumer(&consuming, &built, &resolving));
+            } else {
+                let directory = prefix.join("lib/cmake/fmt");
+                runtime_refused(&name, &any_fmt, &prefix, &resolving, &directory);
+            }
+        }
     }
 
     // A directory where a recorded file was is not that file, and is known

@@ -805,8 +805,10 @@ it (`-Dhglrt_DIR=` the build directory, or its install prefix). The package
 takes hgraph's package, fmt, spdlog and simdjson from the SDK and dependency
 prefix the library was configured with, the three dependencies at their
 recorded versions, and records the library files and header directories
-their targets import. `find_package(hglrt)` has one boundary, the first
-import (#1805):
+their targets import. The library does not configure against one of the four
+packages unless CMake takes it, `EXACT`, at the version it was found at, which
+needs the version file CMake runs for its config file. `find_package(hglrt)`
+has one boundary, the first import (#1805):
 
 1. Before it, the package decides by looking, and runs and changes nothing
    of the consumer's: a version file is compared with the recorded one, not

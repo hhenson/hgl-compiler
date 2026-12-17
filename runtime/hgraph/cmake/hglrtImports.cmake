@@ -185,12 +185,37 @@ function(_hglrt_imported_headers target property result)
     set(${result} "${directories}" PARENT_SCOPE)
 endfunction()
 
+# Stops the library's configure unless CMake takes the recorded package of
+# `package` for exactly the version it was found at, as a consumer's lookup
+# will ask it to. That takes a version file for the config file, and which
+# file that is, of a config file that is a link, is for this CMake to say: so
+# it is asked. A config file may say a version with no version file there. A
+# function, so that what the package sets when it is loaded again ends with
+# it.
+function(_hglrt_require_version_file package)
+    set(directory "${_hglrt_prefix_${package}}/lib/cmake/${package}")
+    set(name ${package}_VERSION)
+    set(version "${${name}}")
+    set(taken FALSE)
+    if(NOT "${version}" STREQUAL "")
+        set(${package}_DIR "${directory}")
+        find_package(${package} ${version} EXACT CONFIG QUIET PATHS "${directory}" NO_DEFAULT_PATH)
+        set(taken "${${package}_FOUND}")
+    endif()
+    if(NOT taken)
+        message(FATAL_ERROR "the ${package} package in ${directory} has no version file that CMake takes for its \
+config file, at the version it was found at\n  expected: a version file that accepts ${package} [${version}] as exactly \
+that\n  actual:   none that CMake takes\n  remedy:   install ${package} with its version file.")
+    endif()
+endfunction()
+
 # Run where hgraph's package and its dependencies' have been found for the
 # library's own build: sets `result` to CMake code that says what each target
 # imports there, `_hglrt_libraries_<target>` for the library files, resolved,
 # and `_hglrt_headers_<target>_<property>` for the header directories; and each
 # package's config and version files (`_hglrt_record_files`). The package is
-# configured with that code in it.
+# configured with that code in it. Each package must have a version file
+# (`_hglrt_require_version_file`).
 function(_hglrt_record_imports result)
     set(code "")
     foreach(package IN LISTS _hglrt_packages)
@@ -213,6 +238,10 @@ function(_hglrt_record_imports result)
             _hglrt_quoted("${given}" given)
             string(APPEND code "set(_hglrt_headers_${id}_${property} ${given})\n")
         endforeach()
+    endforeach()
+    # Last: it loads the packages again.
+    foreach(package IN LISTS _hglrt_packages)
+        _hglrt_require_version_file(${package})
     endforeach()
     set(${result} "${code}" PARENT_SCOPE)
 endfunction()
