@@ -3,9 +3,9 @@
 //! Parser and rowan names are checked as tokens, including renamed imports
 //! and re-exports. The only exceptions are exact lines for comment text,
 //! test parsing in `tests/analyser/common/mod.rs` and test stack sizing.
-//! The builder alone can open a parse handle. Its four outside accessors
-//! are forbidden here even through type inference. They receive roots
-//! only after the passes finish. The lexical reader checks (#1553) apply
+//! The check also covers `hgl_doc/src`, allowing only text-based SDOC
+//! layout helpers. The former accessors stay forbidden even through type
+//! inference (#1653). The lexical reader checks (#1553) apply
 //! separately to the files in `CONVERTED`.
 //!
 //! A converted reader selects on the term and its head, and reads the
@@ -347,7 +347,7 @@ const FORBIDDEN: &[&str] = &[
     "ParsedFile",
 ];
 
-/// No caller may open a parse handle or restore a migration adapter.
+/// No caller may restore a syntax accessor or migration adapter.
 /// Match even raw identifiers and paths split across lines.
 const FORBIDDEN_TOKENS: &[&str] = &[
     "is_type_form",
@@ -448,6 +448,10 @@ const FORBIDDEN_TABLES: &[&str] = &[
 
 /// SDOC-2, SDOC-3: the comment layout reader works on text.
 const ALLOWED: &[&str] = &["use hgl_parser::documentation::Comment;"];
+
+// SDOC-2, SDOC-7: one comment type and two functions that read text.
+const DOC_LAYOUT: &str =
+    "use hgl_parser::documentation::{Comment, fenced_lines, markdown_examples};";
 
 const COMMON: &str = "tests/analyser/common/mod.rs";
 
@@ -820,6 +824,7 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
         let previous = index.checked_sub(1).map_or("", name);
         let code = lines[token.line - 1];
         let allowed = file == "src/documentation.rs" && ALLOWED.contains(&code)
+            || file == "hgl_doc/src/view/comment.rs" && code == DOC_LAYOUT
             || file == COMMON && PARSING.contains(&code)
             || integration && STACK.contains(&code);
         if !allowed {
@@ -1136,6 +1141,30 @@ mod tests {
             {
                 assert!(CONVERTED.contains(&path), "unchecked reader {path}");
             }
+        }
+    }
+
+    /// #1653: the documentation stage consumes only the written view.
+    /// Parser inputs used as an independent oracle live in integration tests.
+    #[test]
+    fn documentation_reads_no_syntax() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_doc/src");
+        for path in rust_files(&root, true) {
+            let text = std::fs::read_to_string(root.join(&path)).unwrap();
+            let file = format!("hgl_doc/src/{path}");
+            let found = violations_in(&file, &text);
+            assert!(found.is_empty(), "{file}: {found:?}");
+        }
+        let reader = "hgl_doc/src/view/comment.rs";
+        assert!(violations_in(reader, DOC_LAYOUT).is_empty());
+        assert!(!violations_in("hgl_doc/src/lib.rs", DOC_LAYOUT).is_empty());
+        for code in [
+            "use hgl_parser::documentation::{Comment, attached};",
+            "use hgl_parser::ast::SourceFile as Input;",
+            "let node = statement.syntax_node();",
+            "pub use rowan as tree;",
+        ] {
+            assert!(!violations_in(reader, code).is_empty(), "{code}");
         }
     }
 
@@ -1825,8 +1854,7 @@ mod tests {
             violations("fn declare(inputs: &[crate::ParsedFile]) {}"),
             [(1, "ParsedFile")]
         );
-        // A handle taken from a record, by index or by a pattern, opens
-        // only through `syntax_node`, which is found however it is called
+        // The former handle accessor stays forbidden however it is called
         // (#1554 review).
         let reader = "syntax_node";
         assert_eq!(

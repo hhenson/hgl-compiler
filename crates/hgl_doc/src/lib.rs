@@ -1,6 +1,6 @@
 //! The documentation stage. It writes a versioned JSON model and static
 //! HTML site from analysed interfaces and the documentation views it
-//! reads from their written syntax (`view`; SDOC-2, SDOC-3, SDOC-4,
+//! reads from the body store (`view`; SDOC-2, SDOC-3, SDOC-4,
 //! SDOC-6, SDOC-9).
 
 mod extract;

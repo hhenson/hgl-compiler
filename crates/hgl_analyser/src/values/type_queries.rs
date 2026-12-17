@@ -131,8 +131,9 @@ fn query_type_with_bindings_inner(
             return QueryType::Unresolved;
         };
         let owner = module
-            .instantiation_owners
-            .contains(&query.owner)
+            .instantiations
+            .iter()
+            .any(|&(_, owner)| owner == query.owner)
             .then_some(query.owner);
         let span = owner.map_or_else(|| query.span(), |item| program.body_tree.owner(item).span());
         stand_in = Declaration::stand_in(

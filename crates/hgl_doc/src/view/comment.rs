@@ -1,8 +1,7 @@
 //! Projects SDOC comments for publication using the parser's shared layout
 //! and fence reader. Each Markdown fragment retains the fences it will display.
 
-use hgl_parser::documentation::{Comment, attached, fenced_lines, markdown_examples};
-use hgl_parser::{SyntaxKind, SyntaxNode};
+use hgl_parser::documentation::{Comment, fenced_lines, markdown_examples};
 
 /// A comment's normalized text and SDOC-2, SDOC-3 and SDOC-9 layout.
 pub(crate) struct CommentDocumentation {
@@ -81,9 +80,8 @@ pub(crate) struct Fence {
     pub runnable: bool,
 }
 
-pub(super) fn read(syntax: &SyntaxNode) -> Option<CommentDocumentation> {
-    let token = attached(syntax)?;
-    let comment = Comment::read(&token);
+pub(super) fn read(text: &str, start: u32, is_struct: bool) -> CommentDocumentation {
+    let comment = Comment::of_text(text, start);
     let mut summary = String::new();
     let mut sections = Vec::new();
     prose_sections(
@@ -100,7 +98,7 @@ pub(super) fn read(syntax: &SyntaxNode) -> Option<CommentDocumentation> {
         let entries: Vec<_> = section
             .entries()
             // SDOC-3 does not give a spelling for struct field keys.
-            .filter(|_| syntax.kind() != SyntaxKind::StructDecl || heading != "Args:")
+            .filter(|_| !is_struct || heading != "Args:")
             .map(|entry| Entry {
                 key: entry.name.to_string(),
                 text: Markdown::read(entry.text(), false),
@@ -121,7 +119,7 @@ pub(super) fn read(syntax: &SyntaxNode) -> Option<CommentDocumentation> {
             entries,
         });
     }
-    Some(CommentDocumentation {
+    CommentDocumentation {
         text: comment.text(),
         summary: Markdown::read(summary, false),
         sections,
@@ -134,7 +132,7 @@ pub(super) fn read(syntax: &SyntaxNode) -> Option<CommentDocumentation> {
                 runnable: example.runnable,
             })
             .collect(),
-    })
+    }
 }
 
 /// Splits the prose left by SDOC-3 into a first-paragraph summary, plain

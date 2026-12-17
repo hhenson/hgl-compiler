@@ -32,7 +32,7 @@ use hgl_diagnostics::Location;
 use hgl_parser::HasSpan;
 use hgl_source::{FileId, Span};
 
-use super::Built;
+use super::BodyStore;
 use super::build::{form_of, is_owner_node};
 use super::origin::{OriginId, WrittenForm};
 use super::owner::OwnerId;
@@ -79,9 +79,8 @@ const LITERAL_ALL: usize = 256;
 /// How many literal scans a large owner gets.
 const LITERAL_SAMPLE: usize = 64;
 
-/// Checks `built` against `files`' trees. Panics on a difference.
-pub(super) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
-    let store = &built.store;
+/// Checks `store` against `files`' trees. Panics on a difference.
+pub(super) fn verify(store: &BodyStore, files: &[ParsedFile]) -> Stats {
     let mut stats = Stats {
         files: files.len(),
         owners: store.owners.len(),
@@ -114,7 +113,13 @@ pub(super) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
                     }
                 };
                 if is_owner_node(&node) {
-                    assert_eq!(built.roots[next_owner], node);
+                    sites(
+                        store,
+                        OwnerId(next_owner as u32),
+                        parsed.file,
+                        &node,
+                        &mut stats,
+                    );
                     assert_eq!(store.owners[next_owner].key.file as usize, file);
                     owners.push(next_owner);
                     next_owner += 1;
@@ -141,7 +146,6 @@ pub(super) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
         assert!(header.next().is_none(), "one origin per header node");
     }
     assert_eq!(next_owner, store.owners.len(), "one body per owner");
-    assert_eq!(next_owner, built.roots.len(), "one root per owner");
     for (body, written) in store.owners.iter().zip(counts) {
         assert_eq!(body.primary, written);
         let mut alternate = HashSet::new();
@@ -173,11 +177,7 @@ pub(super) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
         );
     }
 
-    for index in 0..store.owners.len() {
-        let owner = OwnerId(index as u32);
-        let body = &store.owners[index];
-        let file = store.files[body.key.file as usize].file;
-        sites(built, owner, file, &mut stats);
+    for (index, body) in store.owners.iter().enumerate() {
         reached(body, index);
         edges(body, index);
     }
@@ -213,10 +213,14 @@ pub(super) fn verify(built: &Built, files: &[ParsedFile]) -> Stats {
 
 /// The site index of `owner` against the preorder answer and `node_at`'s
 /// literal scan. Compare preorder positions to distinguish equal spans.
-fn sites(built: &Built, owner: OwnerId, file: FileId, stats: &mut Stats) {
-    let store = &built.store;
+fn sites(
+    store: &BodyStore,
+    owner: OwnerId,
+    file: FileId,
+    root: &hgl_parser::SyntaxNode,
+    stats: &mut Stats,
+) {
     let body = &store.owners[owner.index()];
-    let root = &built.roots[owner.index()];
     let start = body.origin(body.at).source_order;
     // `descendants().find` answers with the first node in preorder of a
     // span: the outermost.

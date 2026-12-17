@@ -60,10 +60,10 @@ that implements it.
 
 ## Documentation
 
-`hgl_doc` reads the analysed program's interfaces. Its views project
-written signatures and reference sites from the syntax each record keeps
-(`syntax_node`, until #1043), and use the parser's SDOC layout reader for
-comment sections and HGL fences. The stage uses the lexer to highlight
+`hgl_doc` reads written interfaces from the analysed program. The
+analyser supplies source spans and classified names for signatures
+and links. The parser's SDOC layout functions read comment text to
+identify sections and HGL fences. The stage uses the lexer to highlight
 fenced code in the [HTML reference](documentation.md). It also writes the
 JSON API model. Both are leaves of the pipeline (SDOC-6).
 

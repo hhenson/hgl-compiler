@@ -440,14 +440,10 @@ pub(crate) fn check(
             selected.push(calls);
             graph_return_checks.push(check_return);
         }
-        for ((file_index, _), &owner) in module
-            .instantiations
-            .iter()
-            .zip(&module.instantiation_owners)
-        {
+        for &(file_index, owner) in &module.instantiations {
             let body = tree.owner(owner);
-            let at = Location::new(module.files[*file_index].file, body.origin(body.at).span);
-            let stand_in = stand_in(&tree, "instantiate", at, *file_index, owner, false);
+            let at = Location::new(module.files[file_index].file, body.origin(body.at).span);
+            let stand_in = stand_in(&tree, "instantiate", at, file_index, owner, false);
             let mut header = Typer::bare(program, module, &stand_in, &empty, found, diagnostics);
             header.check_declaration_size_expressions();
         }

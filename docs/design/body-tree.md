@@ -124,7 +124,9 @@ flowchart TD
     U --> T["Lexical typing and instance reads"]
     S --> T
     T --> H["Typed HIR · checked instance set"]
-    P -.-> X["Outside analyser · four syntax_node accessors, for hgl_doc's views and the driver's run-config replacement; #1653 V2 retires them"]
+    U --> W["Written views · spans and classified names"]
+    H -->|"EXPR-9 construction sites"| W
+    W --> X["Documentation and run-config replacement"]
 ```
 
 ## Surface-to-core lowering
@@ -284,7 +286,7 @@ Fixed by #1438:
 - **Published by term.** `Module::bindings` keys each resolved reference by the `TermKey` of its `Ref`: its owner and term. `Module::decided` keys each GEN-14 decision by its `Select`'s. A `TermKey` has private fields and is made from an owner and a term only, so every use of a term, `(x)` or `x`, finds it (#1458 review, finding 1). The by-location `uses` and `decisions` stay for unconverted readers.
 - **Records.** `Declaration`, `Test`, `RunStatement` and `StoreStatement` carry their `OwnerId`; `ModuleFile` its header index; `Module::instantiation_owners` parallels `instantiations`. Each still carries its syntax handle for unconverted readers. A converted pass attaches it with `Bridge::handle`, which gives the builder's opaque `ParseHandle` (`body/handle.rs`, #1554), and the record keeps the handle itself: `Module::instantiations` and `error_blocks` too. It converts into nothing; its one reader, `syntax_node`, is a token the syntax-access check forbids however it is called, and the readers not yet converted call it. The bridge's tables and a `TokenSite`'s kind are private to the builder, and `declare` takes each file's omitted spans, not the parsed files. A stand-in for a written query outside every owner has no owner: `Declaration::owner` is an `Option`.
 - **Builder additions.** A `NameKey::Lexical` path holds token sites, `::` included, so a fault is reported at the segment written and `a::` stays qualified. Descriptor words (name, `export`, `const`, `impl`, integration, timeout) come from the parser's item accessors. Owners and headers keep attached documentation comments and their first token. Headers keep the module-path and import-path origins, the fallback source text and each example's documented site and fence. A struct's `requires` is a `Requires` root, and a qualified constraint call's callee is a reference at its `QualifiedName`. A second `properties<T>` clause stayed under a `Recovered` root until #1468.
-- **Outside analysis.** The SDOC-4 views are `hgl_doc`'s (`view`, #1557). They read the handle through `syntax_node` on `Declaration`, `Test` and `ModuleFile`, in the builder module, until #1653 V2. `Comment::of_text` reads a comment from its text.
+- **Outside analysis.** The SDOC-4 views are `hgl_doc`'s (`view`, #1557). Slice 2 read handles through `syntax_node` on `Declaration`, `Test` and `ModuleFile`. #1653 V2 replaced those reads. `Comment::of_text` reads a comment from its text.
 
 ### Clean-parse record
 
@@ -393,13 +395,19 @@ All value readers are checked. HIR with only a report location still enters thro
 
 `Program` shares the frozen `Arc<BodyStore>` with late readers. The builder drops node indexes as it lowers each owner. Its debug check walks the input independently and compares origins and exact-site answers by preorder. The bridge and `syntax.rs` are gone. C5 left no unused offset tables. Ordered public records still feed output and the exact-site index serves HIR locations.
 
-Only the builder receives parsed files. Semantic passes use stored spans and the header path (UNIT-14) and finish with empty parse handles. The builder then attaches file and owner roots for the four outside accessors. Unit fixtures return stores or analysed programs to readers. Integration tests parse only in `tests/analyser/common/mod.rs`, including SDOC-9 examples.
+Only the builder receives parsed files. Semantic passes use stored spans and the header path (UNIT-14). At the end of slice 7 the builder still attached file and owner roots for four outside accessors. Unit fixtures return stores or analysed programs to readers. Integration tests parse only in `tests/analyser/common/mod.rs`, including SDOC-9 examples.
 
 The syntax check discovers every Rust file outside `src/body.rs` and `src/body/`. Its exceptions are exact lines for documentation text, test input and stack sizing. The rule 7 rows are unchanged. Macro bodies are tokens. The check counts `WrittenForm::` paths and checks literal imports and renames there. Review covers aliases inside macros (#1592, option b).
 
+### Written consumers (#1653 V2)
+
+`Program` now owns no parser roots. The verifier checks each owner directly during its input walk. The module records each `instantiate` item and error block as a file index and an owner ID. A test requires `Program: Send` and reads its written views after dropping the parser inputs.
+
+`hgl_doc` builds SDOC-4 signatures from source slices, splitting at reference sites before normalizing line endings. SDOC-9 spelling comes from the owner's mapped source. `Comment::of_text` and the shared fence readers work on text. The driver takes RUN-6 labels, values and insertion sites from the store and still parses replacement expressions. Independent tests compare the views to their own parser inputs.
+
 ### Acceptance evidence
 
-**Mechanical boundary.** A check lists the converted files and grows with each slice. It fails if a listed file names `SyntaxNode` or `SyntaxKind`, uses rowan, the parser’s AST or its tokens directly, or reaches them through a renamed import or a re-export. After slice 7 the list is **all Rust in `crates/hgl_analyser`, tests included, except the builder module**, and the check requires zero matches; beyond today’s allowed line it allows only what #1443 gives `tests/`, listed line by line. Test fixtures enter through the builder. `documentation/` keeps no rowan reader (#1557). Slice 7 also runs analysis with the parse handles unreachable from every pass after building, and exercises `hgl_doc`’s extraction and the driver’s run-config replacement through the four accessors, which stay until #1653 V2.
+**Mechanical boundary.** A check lists the converted files and grows with each slice. It fails if a listed file names `SyntaxNode` or `SyntaxKind`, uses rowan, the parser’s AST or its tokens directly, or reaches them through a renamed import or a re-export. After slice 7 the list is **all Rust in `crates/hgl_analyser`, tests included, except the builder module**, and the check requires zero matches; beyond today’s allowed line it allows only what #1443 gives `tests/`, listed line by line. Test fixtures enter through the builder. `documentation/` keeps no rowan reader (#1557). The same check covers `crates/hgl_doc/src` with one exact import for the text-based documentation helpers.
 
 **Written-form count (rule 7).** `body/boundary.rs` holds `WRITTEN_FORMS`, a row for each converted file: the number of `WrittenForm::` paths in its code, read as tokens, so spacing, line breaks, comments and string literals do not change it. A count above its row fails, and so does one below it until the row is lowered, so the table stays exact. Raising a row is a visible table edit, and its pull request names the rule that judges the written form there, from the “Rule and origin evidence” column of the lowering tables. No file outside the builder imports a tag, renames or aliases the type, holds a tag in a constant or implements a method on it, which would read a tag without the counted path. The count is a measure: a predicate the builder defines on `WrittenForm` is outside it, and review holds each read to rule 7. Each family of slice 5 and each part of slice 6 reports its files’ counts. The rows were set before the rule: 315 reads in the 18 files of slices 2 to 4 on main `a416baf4`, and 2 in the three files of #1441’s family 1 (#1546).
 

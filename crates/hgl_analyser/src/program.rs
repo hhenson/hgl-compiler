@@ -9,7 +9,7 @@ use std::sync::Arc;
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
-use crate::body::{OwnerId, ParseHandle, Site, TermKey};
+use crate::body::{OwnerId, Site, TermKey};
 use crate::declared::names_one_of;
 use crate::hir::{Answer, Body, DefaultExpr, Run};
 use crate::types::{
@@ -639,14 +639,10 @@ pub struct Module {
     pub(crate) scope: HashMap<String, Vec<usize>>,
     /// The module's `instantiate` items, each with the position of its
     /// file in `files`. They declare nothing, and name what they request.
-    pub(crate) instantiations: Vec<(usize, ParseHandle)>,
-    /// The owner of each of `instantiations`, in the same order (#1254).
-    pub(crate) instantiation_owners: Vec<OwnerId>,
+    pub(crate) instantiations: Vec<(usize, OwnerId)>,
     /// The module's `errors` blocks, each with the position of its file
     /// in `files`, in file and source order (ERR-16).
-    pub(crate) error_blocks: Vec<(usize, ParseHandle)>,
-    /// The owner of each of `error_blocks`, in the same order (#1254).
-    pub(crate) error_block_owners: Vec<OwnerId>,
+    pub(crate) error_blocks: Vec<(usize, OwnerId)>,
     /// The codes the module's own `errors` block declares: the first
     /// block's, less each code the block writes twice or the catalogue
     /// already has as an execution code (ERR-16).
@@ -741,8 +737,6 @@ pub struct ModuleFile {
     pub imports: Vec<Import>,
     /// The module or application path from the file header (UNIT-14).
     pub(crate) path_at: Location,
-    /// The file's syntax tree.
-    pub(crate) syntax: ParseHandle,
     /// The position of the file's header in the body store
     /// (`crate::body::BodyStore::files`).
     pub(crate) header: usize,
@@ -976,8 +970,6 @@ pub struct Declaration {
     pub file: usize,
     /// The whole written range, recorded before analysis.
     pub(crate) span: Span,
-    /// The declaration's syntax tree.
-    pub(crate) syntax: ParseHandle,
     /// The declaration's owner in the body store (#1254), whose site
     /// index `Typer::node_at` answers as (#1469). A stand-in has the
     /// owner of what it reads: a test's, a store or run statement's, an
@@ -1027,7 +1019,6 @@ impl Declaration {
             test_owner: None,
             file,
             span,
-            syntax: ParseHandle::default(),
             owner,
         }
     }
@@ -1055,8 +1046,6 @@ pub struct Test {
     pub file: usize,
     /// The whole written range, recorded before analysis.
     pub(crate) span: Span,
-    /// The test's syntax tree.
-    pub(crate) syntax: ParseHandle,
     /// The test's owner in the body store (#1254).
     pub(crate) owner: OwnerId,
     /// Names private to this test, as positions in the module's declarations.
@@ -1080,8 +1069,6 @@ pub struct StoreStatement {
     pub file: usize,
     /// The whole written range, recorded before analysis.
     pub(crate) span: Span,
-    /// The statement's syntax tree: a `StoreStmt`.
-    pub(crate) syntax: ParseHandle,
     /// The statement's owner in the body store (#1254).
     pub(crate) owner: OwnerId,
 }
@@ -1102,8 +1089,6 @@ pub struct RunStatement {
     pub file: usize,
     /// The whole written range, recorded before analysis.
     pub(crate) span: Span,
-    /// The statement's syntax tree: a `RunStmt`.
-    pub(crate) syntax: ParseHandle,
     /// The statement's owner in the body store (#1254).
     pub(crate) owner: OwnerId,
 }

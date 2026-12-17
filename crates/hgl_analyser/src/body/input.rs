@@ -1,5 +1,5 @@
-//! Parser inputs at the analyser boundary. The builder retains the roots
-//! here while the passes work exclusively on the frozen store (#1443).
+//! Parser inputs at the analyser boundary. Only the builder and its
+//! verifier borrow the trees. The program retains the frozen store.
 
 use std::sync::Arc;
 
@@ -197,14 +197,14 @@ fn analyse_with_test_candidates<'a>(
     tests: bool,
     reports: Option<&crate::values::Reports>,
 ) -> (Program, RejectionChecks<'a>) {
-    let built = body::build(files);
+    let store = body::build(files);
     if cfg!(debug_assertions) {
-        body::verify(&built, files);
+        body::verify(&store, files);
     }
     let omitted: Vec<&[Span]> = files.iter().map(|file| file.omit.as_slice()).collect();
     let rejection_owners: Vec<bool> = files.iter().map(|file| file.rejection_owner).collect();
-    let mut program = crate::analyse_store(
-        &built.store,
+    let program = crate::analyse_store(
+        &store,
         &omitted,
         &rejection_owners,
         diagnostics,
@@ -212,12 +212,10 @@ fn analyse_with_test_candidates<'a>(
         reports,
     );
     let checks = RejectionChecks {
-        store: Arc::clone(&built.store),
+        store,
         omitted,
         rejection_owners,
     };
-    // No pass above has a live parse handle. Only outside clients need them.
-    built.attach(files, &mut program);
     (program, checks)
 }
 
@@ -225,13 +223,13 @@ fn analyse_with_test_candidates<'a>(
 /// full view adds every origin record.
 #[doc(hidden)]
 pub fn dump_body_tree(files: &[ParsedFile], full: bool) -> String {
-    let built = body::build(files);
+    let store = body::build(files);
     let view = if full {
         body::dump::View::Full
     } else {
         body::dump::View::Compact
     };
-    body::dump::store(&built.store, view)
+    body::dump::store(&store, view)
 }
 /// Test instrumentation: what `files` lower to that a clean parse must
 /// not (#1468): each `Recovered` origin, `Missing` origin, gap at a
@@ -239,12 +237,12 @@ pub fn dump_body_tree(files: &[ParsedFile], full: bool) -> String {
 /// as `file:line:column form fault: "text"`.
 #[doc(hidden)]
 pub fn body_tree_lowering_faults(files: &[ParsedFile]) -> Vec<String> {
-    let built = body::build(files);
-    body::clean::faults(&built.store)
+    let store = body::build(files);
+    body::clean::faults(&store)
         .into_iter()
         .map(|fault| {
-            let body = built.store.owner(fault.owner);
-            let source = &built.store.files[body.key.file as usize].source;
+            let body = store.owner(fault.owner);
+            let source = &store.files[body.key.file as usize].source;
             let what = match &fault.kind {
                 body::clean::FaultKind::Recovered => "recovered".to_string(),
                 body::clean::FaultKind::Missing => "missing".to_string(),
