@@ -618,6 +618,99 @@ fn composition_loops_counted_when_built_settle_in_the_instance() {
     }
 }
 
+/// EXPR-17, CTRL-12: once a deferred collection settles in the instance,
+/// the number of names must fit it: one over a list or a set, two over a
+/// dictionary (`type.mismatch`). GEN-7 I3: a fixed result over an
+/// iterable that awaits selection is fitted only in the instance, so a
+/// temporal candidate reports `list.size` alone at the call and an
+/// ordinary one `type.mismatch` (TYPE-10), returned directly or bound.
+#[test]
+fn deferred_composition_loops_check_names_and_fit_in_the_instance() {
+    let checked = module(concat!(
+        "operator appears<T>(value: T) -> bool\n",
+        "impl const fn appears<T>(value: T) -> bool => true\n",
+        "impl fn appears(value: i64) -> bool {\n",
+        "    when { return value > 0 }\n",
+        "}\n",
+        "operator items<T>(value: T) -> list<i64>\n",
+        "impl const fn items<T>(value: T) -> list<i64> => [10, 20]\n",
+        "impl fn items(value: i64) -> list<i64> {\n",
+        "    when { return [value, value + 1] }\n",
+        "}\n",
+        "fn list_two<T>(const seed: T, const xs: list<i64>, o: i64) -> list<i64> =>\n",
+        "    [for x, y in (if appears(seed) { xs }): o]\n",
+        "fn set_two<T>(const seed: T, const xs: set<i64>, o: i64) -> list<i64> =>\n",
+        "    [for x, y in (if appears(seed) { xs }): o]\n",
+        "fn dict_one<T>(const seed: T, const xs: dict<str, i64>, o: i64) -> list<i64> =>\n",
+        "    [for x in (if appears(seed) { xs }): o]\n",
+        "fn list_one<T>(const seed: T, const xs: list<i64>, o: i64) -> list<i64> =>\n",
+        "    [for x in (if appears(seed) { xs }): x + o]\n",
+        "fn dict_two<T>(const seed: T, const xs: dict<str, i64>, o: i64) -> list<i64> =>\n",
+        "    [for k, v in (if appears(seed) { xs }): v + o]\n",
+        "fn direct<T>(const seed: T, o: i64) -> list<i64, 2> => [for x in items(seed): x + 1]\n",
+        "fn bound<T>(const seed: T, o: i64) -> list<i64, 2> {\n",
+        "    let got = [for x in items(seed): x + 1]\n",
+        "    return got\n",
+        "}\n",
+        "fn a(const xs: list<i64>, o: i64) -> list<i64> => list_two(seed: \"s\", xs: xs, o: o)\n",
+        "fn b(const xs: set<i64>, o: i64) -> list<i64> => set_two(seed: \"s\", xs: xs, o: o)\n",
+        "fn c(const xs: dict<str, i64>, o: i64) -> list<i64> => dict_one(seed: \"s\", xs: xs, o: o)\n",
+        "fn d(const xs: list<i64>, o: i64) -> list<i64> => list_one(seed: \"s\", xs: xs, o: o)\n",
+        "fn e(const xs: dict<str, i64>, o: i64) -> list<i64> => dict_two(seed: \"s\", xs: xs, o: o)\n",
+        "fn f(o: i64) -> list<i64, 2> => direct(seed: 1, o: o)\n",
+        "fn g(o: i64) -> list<i64, 2> => direct(seed: \"s\", o: o)\n",
+        "fn h(o: i64) -> list<i64, 2> => bound(seed: 1, o: o)\n",
+        "fn i(o: i64) -> list<i64, 2> => bound(seed: \"s\", o: o)\n",
+    ));
+    let found: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|f| (f.primary.as_str(), f.code.as_str(), f.message.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "list_two(seed: \"s\", xs: xs, o: o)",
+                "type/type.mismatch",
+                "this is `list<i64>`, and `for` with two names loops over a dictionary"
+            ),
+            (
+                "set_two(seed: \"s\", xs: xs, o: o)",
+                "type/type.mismatch",
+                "this is `set<i64>`, and `for` with two names loops over a dictionary"
+            ),
+            (
+                "dict_one(seed: \"s\", xs: xs, o: o)",
+                "type/type.mismatch",
+                "this is `dict<str, i64>`, and `for` with one name loops over a list or a set"
+            ),
+            (
+                "direct(seed: 1, o: o)",
+                "type/list.size",
+                "the number of passes of this list comprehension is not known at compile time"
+            ),
+            (
+                "direct(seed: \"s\", o: o)",
+                "type/type.mismatch",
+                "this is `list<i64>`, and the expected list type is `list<i64, 2>`"
+            ),
+            (
+                "bound(seed: 1, o: o)",
+                "type/list.size",
+                "the number of passes of this list comprehension is not known at compile time"
+            ),
+            (
+                "bound(seed: \"s\", o: o)",
+                "type/type.mismatch",
+                "this is `list<i64>`, and the function's result is `list<i64, 2>`"
+            ),
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7 I6, EXPR-17: a generic list supplies its count even outside
 /// a test's candidate scope. Its elements are ordinary in each instance.
 #[test]

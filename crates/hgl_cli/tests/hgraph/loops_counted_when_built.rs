@@ -4,7 +4,8 @@
 
 use super::{hgl_in, scratch, text, write};
 
-/// `shifted_unsized` and the two rejections of `examples.loop_forms`.
+/// `shifted_unsized` and the two rejections of `examples.loop_forms`, and
+/// a fixed result over a call that selects a temporal candidate (GEN-7).
 const LOOPS: &str = concat!(
     "module demo.loops_counted\n",
     "\n",
@@ -18,6 +19,17 @@ const LOOPS: &str = concat!(
     "\n",
     "# expect-error(type, \"type.mismatch\")\n",
     "fn sized(const xs: list<i64>, offset: i64) -> list<i64, 2> => [for x in xs: x + offset]\n",
+    "\n",
+    "operator items<T>(value: T) -> list<i64>\n",
+    "impl const fn items<T>(value: T) -> list<i64> => [10, 20]\n",
+    "impl fn items(value: i64) -> list<i64> {\n",
+    "    when { return [value, value + 1] }\n",
+    "}\n",
+    "\n",
+    "fn direct<T>(const seed: T) -> list<i64, 2> => [for x in items(seed): x + 1]\n",
+    "\n",
+    "# expect-error(type, \"list.size\")\n",
+    "fn temporal() -> list<i64, 2> => direct(seed: 1)\n",
     "\n",
     "test shifted_unsized_runs {\n",
     "    assert eval shifted_unsized(xs: [10, 20], offset: [1, _, 2]) == [[11, 21], _, [12, 22]]\n",
@@ -43,9 +55,10 @@ fn a_loop_counted_when_built_checks_and_waits_for_1327() {
         format!(
             "passed   rejection   {file}:9 fn first\n\
              passed   rejection   {file}:12 fn sized\n\
+             passed   rejection   {file}:23 fn temporal\n\
              not run  executable  demo.loops_counted::shifted_unsized_runs\n    \
              {file}:4:5: the hgraph target does not write a value made of connections yet\n\
-             rejection cases: 2 passed, 0 failed\n\
+             rejection cases: 3 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 1 not run\n"
         )
     );

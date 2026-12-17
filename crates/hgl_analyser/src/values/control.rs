@@ -1513,11 +1513,12 @@ impl<'a> Typer<'a> {
             }
             // EXPR-17: the loop gives a `list<T>` with no size, which a
             // place that takes `list<T, N>` rejects (TYPE-10). Where the
-            // iterable awaits selection, the instance decides (GEN-7).
-            if self.modes.graph
-                && over != ValueCategory::Unsettled
-                && !counted_when_built(sequence, over)
-            {
+            // iterable awaits selection, the instance decides both the
+            // count and the fit, and the expected size stands in (GEN-7 I3).
+            if self.modes.graph && over == ValueCategory::Unsettled {
+                return expected.cloned();
+            }
+            if self.modes.graph && !counted_when_built(sequence, over) {
                 self.results
                     .diagnostics
                     .emit(comprehension_extent_error(sequence.at));

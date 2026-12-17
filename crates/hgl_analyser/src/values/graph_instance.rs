@@ -360,6 +360,7 @@ impl GraphDestinations {
                 kind:
                     ExprKind::ListComprehension {
                         composition: true,
+                        names,
                         sequence,
                         entry,
                         collection_size,
@@ -372,7 +373,7 @@ impl GraphDestinations {
                 self.fit_comprehension_sequence(
                     typer,
                     sequence,
-                    collection_size.as_deref(),
+                    (names.len(), collection_size.as_deref()),
                     ty,
                     *at,
                 );
@@ -630,7 +631,7 @@ impl GraphDestinations {
         &self,
         typer: &mut Typer<'_>,
         sequence: &mut Expr,
-        collection_size: Option<&Constant>,
+        (names, collection_size): (usize, Option<&Constant>),
         expected: &Type,
         at: Location,
     ) {
@@ -639,6 +640,13 @@ impl GraphDestinations {
         }
         if self.known(sequence) {
             *sequence = typer.received(sequence.clone(), iterates);
+            // EXPR-17, CTRL-12: the names fit the collection now known,
+            // as a `for` statement's do.
+            let before = typer.results.diagnostics.len();
+            typer.loop_bindings(sequence, names);
+            if typer.results.diagnostics.len() != before {
+                return;
+            }
         }
         let over = typer.category(sequence);
         if over == ValueCategory::Unsettled || open(&sequence.ty) {
