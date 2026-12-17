@@ -76,7 +76,17 @@ cold `type(e)` by its use (`values::query_type_of`).
 `body::boundary` checks all Rust outside the builder, including tests.
 The builder attaches opaque parse handles after analysis. Four
 `syntax_node` accessors in `body/accessors.rs` serve `hgl_doc`'s SDOC-4
-views and the driver's run-config replacement until #1043.
+views and the driver's run-config replacement until #1653 V2.
+Alongside them, `written(&Program)` on a declaration, test, module file
+or store statement returns spans and classified names from the store
+(#1653 V1). For declarations and tests, `written_slice` reads the source
+with SDOC-9's mapped spelling, including synthetic example headers and
+helpers. SDOC-4 keeps the written scope of an anonymous function even
+when GEN-14 selects a shorter arrow for resolution. Qualified names
+retain both the display span and the spans to concatenate for lookup.
+For EXPR-9 braced pairs the same spelling can name a TYPE-5 field or
+read a dictionary key. The view checks typed construction spans in the
+declaration's constants and defaults to identify field labels.
 
 ## Resolution
 

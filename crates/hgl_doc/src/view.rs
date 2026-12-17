@@ -3,9 +3,11 @@
 //! analysis for the model (`crate::extract`).
 //!
 //! Each view reads the syntax a record keeps, through the record's
-//! `syntax_node` accessor. #1043 retires that route.
+//! `syntax_node` accessor. #1653 V2 retires that route.
 
 mod comment;
+#[cfg(test)]
+mod comparison;
 mod signature;
 
 use std::collections::HashMap;
