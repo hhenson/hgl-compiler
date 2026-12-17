@@ -44,33 +44,87 @@ function(_hglrt_mismatch result headline expected actual)
     set(${result} "${headline}\n  expected: ${expected}\n  actual:   ${actual}" PARENT_SCOPE)
 endfunction()
 
-# Sets `result` to the names a config file of `package` and its version file
-# may have. For a config file `X.cmake`, CMake runs `X-version.cmake` where
-# that is a file, and otherwise `XVersion.cmake`.
-function(_hglrt_package_files package result)
-    string(TOLOWER "${package}" lower)
-    set(files "")
-    foreach(stem "${package}Config" "${lower}-config")
-        list(APPEND files "${stem}.cmake" "${stem}-version.cmake" "${stem}Version.cmake")
-    endforeach()
-    set(${result} "${files}" PARENT_SCOPE)
-endfunction()
-
 # Sets `result` to what there is at `path`: no file, a directory or a file,
-# and a version file with its hash. A config file's contents are not compared:
-# what it imports is, once it has.
-function(_hglrt_file_state path result)
+# with its hash where `hashed`, and where it is a link, what it leads to.
+function(_hglrt_file_state path hashed result)
     if(IS_DIRECTORY "${path}")
         set(state "a directory")
     elseif(NOT EXISTS "${path}")
         set(state "no such file")
-    elseif(NOT path MATCHES "[Vv]ersion\\.cmake$")
-        set(state "a file")
     else()
-        file(SHA256 "${path}" hash)
-        set(state "SHA-256 ${hash}")
+        set(state "")
+        if(hashed)
+            file(SHA256 "${path}" hash)
+            set(state "SHA-256 ${hash}")
+        endif()
+        if(IS_SYMLINK "${path}")
+            file(REAL_PATH "${path}" resolved)
+            if(NOT state STREQUAL "")
+                string(APPEND state ", ")
+            endif()
+            string(APPEND state "a link to ${resolved}")
+        elseif(state STREQUAL "")
+            set(state "a file")
+        endif()
     endif()
     set(${result} "${state}" PARENT_SCOPE)
+endfunction()
+
+# Adds what there is at `path` to the record of `package`'s files: `code`,
+# which holds `count` of them so far.
+function(_hglrt_record_file package path hashed)
+    _hglrt_file_state("${path}" ${hashed} state)
+    _hglrt_quoted("${path}" given)
+    string(APPEND code "set(_hglrt_path_${package}_${count} ${given})\n")
+    string(APPEND code "set(_hglrt_hashed_${package}_${count} ${hashed})\n")
+    _hglrt_quoted("${state}" given)
+    string(APPEND code "set(_hglrt_state_${package}_${count} ${given})\n")
+    math(EXPR count "${count} + 1")
+    set(code "${code}" PARENT_SCOPE)
+    set(count ${count} PARENT_SCOPE)
+endfunction()
+
+# Sets `result` to CMake code that says what there is wherever CMake may take
+# a config file of `package` or that file's version file from. For a config
+# file `X.cmake`, CMake runs `X-version.cmake` where that is a file, and
+# otherwise `XVersion.cmake`. Where `X.cmake` is a link and
+# `CMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS` is on, `X` is, from some versions of
+# CMake, the file it leads to. The setting and the CMake are the consumer's,
+# so both are recorded: every name, what each link leads to, and, of a
+# dependency, each version file's hash.
+function(_hglrt_record_files package result)
+    set(directory "${_hglrt_prefix_${package}}/lib/cmake/${package}")
+    set(hashed FALSE)
+    list(FIND _hglrt_dependencies ${package} at)
+    if(NOT at EQUAL -1)
+        set(hashed TRUE)
+    endif()
+    string(TOLOWER "${package}" lower)
+    set(code "")
+    set(count 0)
+    set(configs 0)
+    foreach(stem "${package}Config" "${lower}-config")
+        set(config "${directory}/${stem}.cmake")
+        _hglrt_record_file(${package} "${config}" FALSE)
+        foreach(suffix "-version.cmake" "Version.cmake")
+            _hglrt_record_file(${package} "${directory}/${stem}${suffix}" ${hashed})
+        endforeach()
+        if(EXISTS "${config}" AND NOT IS_DIRECTORY "${config}")
+            math(EXPR configs "${configs} + 1")
+            file(REAL_PATH "${config}" resolved)
+            if(NOT resolved STREQUAL config)
+                string(REGEX REPLACE "\\.[^./]*$" "" base "${resolved}")
+                foreach(suffix "-version.cmake" "Version.cmake")
+                    _hglrt_record_file(${package} "${base}${suffix}" ${hashed})
+                endforeach()
+            endif()
+        endif()
+    endforeach()
+    if(configs EQUAL 0)
+        message(FATAL_ERROR "the ${package} package in ${directory} has no config file")
+    endif()
+    string(APPEND code "set(_hglrt_count_${package} ${count})\n")
+    set(${result} "${code}" PARENT_SCOPE)
 endfunction()
 
 # Sets `result` to the files, resolved, that the defined target `target` may
@@ -134,45 +188,14 @@ endfunction()
 # Run where hgraph's package and its dependencies' have been found for the
 # library's own build: sets `result` to CMake code that says what each target
 # imports there, `_hglrt_libraries_<target>` for the library files, resolved,
-# and `_hglrt_headers_<target>_<property>` for the header directories; and what
-# files each package is: the config file `find_package` loaded,
-# `_hglrt_config_file_<package>`, the version file CMake runs for it,
-# `_hglrt_version_file_<package>`, and for a dependency what there was at each
-# name either could have, `_hglrt_files_<package>_<name>`. The package is
+# and `_hglrt_headers_<target>_<property>` for the header directories; and each
+# package's config and version files (`_hglrt_record_files`). The package is
 # configured with that code in it.
 function(_hglrt_record_imports result)
     set(code "")
     foreach(package IN LISTS _hglrt_packages)
-        set(directory "${_hglrt_prefix_${package}}/lib/cmake/${package}")
-        set(name ${package}_CONFIG)
-        if("${${name}}" STREQUAL "")
-            message(FATAL_ERROR "find_package(${package}) does not say which config file it loaded: ${name} is empty")
-        endif()
-        get_filename_component(file "${${name}}" NAME)
-        set(config "${directory}/${file}")
-        string(REGEX REPLACE "\\.cmake$" "" stem "${config}")
-        set(version "${stem}-version.cmake")
-        if(NOT EXISTS "${version}" OR IS_DIRECTORY "${version}")
-            set(version "${stem}Version.cmake")
-        endif()
-        foreach(file config version)
-            if(NOT EXISTS "${${file}}" OR IS_DIRECTORY "${${file}}")
-                message(FATAL_ERROR "the ${package} package in ${directory} lacks \
-its config file or its version file: ${${file}}")
-            endif()
-        endforeach()
-        _hglrt_quoted("${config}" given)
-        string(APPEND code "set(_hglrt_config_file_${package} ${given})\n")
-        _hglrt_quoted("${version}" given)
-        string(APPEND code "set(_hglrt_version_file_${package} ${given})\n")
-        list(FIND _hglrt_dependencies ${package} at)
-        if(NOT at EQUAL -1)
-            _hglrt_package_files(${package} names)
-            foreach(file IN LISTS names)
-                _hglrt_file_state("${directory}/${file}" state)
-                string(APPEND code "set(_hglrt_files_${package}_${file} \"${state}\")\n")
-            endforeach()
-        endif()
+        _hglrt_record_files(${package} files)
+        string(APPEND code "${files}")
     endforeach()
     foreach(target IN LISTS _hglrt_described)
         if(NOT TARGET ${target})
@@ -300,35 +323,36 @@ package gives" "${recorded}" "${library}")
     set(${result} "${wrong}" PARENT_SCOPE)
 endfunction()
 
-# Sets `result` to what is wrong with the recorded package of the dependency
-# `package` by its config and version files, or to nothing: each name one
-# could have must hold what it held, so CMake chooses and runs what it chose
-# and ran. A version file is read and compared, never run. It is a CMake
+# Sets `result` to what is wrong with the config and version files of the
+# recorded package of `package`, or to nothing: each place recorded must hold
+# what it held, so CMake chooses and runs what it could when hglrt was
+# configured. A version file is read and compared, never run. It is a CMake
 # script, which may do anything; only `find_package` runs it, once the imports
-# have begun, with what CMake gives one.
-function(_hglrt_check_version_file package result)
+# have begun, with what CMake gives one. A config file's contents are not
+# compared: what it imports is, once it has.
+function(_hglrt_check_files package result)
     set(${result} "" PARENT_SCOPE)
     set(directory "${_hglrt_prefix_${package}}/lib/cmake/${package}")
-    set(selected "${_hglrt_version_file_${package}}")
-    get_filename_component(name "${selected}" NAME)
-    set(recorded "${_hglrt_files_${package}_${name}}")
-    _hglrt_file_state("${selected}" found)
-    if(NOT found STREQUAL recorded)
-        _hglrt_mismatch(wrong "the ${package} package in ${directory} has another version file than the one hglrt was \
-built against" "${selected} with ${recorded}" "${found}")
+    math(EXPR last "${_hglrt_count_${package}} - 1")
+    foreach(at RANGE ${last})
+        set(path "${_hglrt_path_${package}_${at}}")
+        set(recorded "${_hglrt_state_${package}_${at}}")
+        _hglrt_file_state("${path}" ${_hglrt_hashed_${package}_${at}} found)
+        if(found STREQUAL recorded)
+            continue()
+        endif()
+        if(recorded MATCHES "^SHA-256 " AND found MATCHES "^SHA-256 ")
+            _hglrt_mismatch(wrong "the ${package} package in ${directory} has another version file than the one hglrt \
+was built against" "${path} with ${recorded}" "${found}")
+        elseif(NOT recorded STREQUAL "no such file" AND (found STREQUAL "no such file" OR found STREQUAL "a directory"))
+            _hglrt_mismatch(wrong "the ${package} package in ${directory} lacks its config file or its version file"
+                "the file ${path}" "${found}")
+        else()
+            _hglrt_mismatch(wrong "the ${package} package in ${directory} has other config or version files than hglrt \
+was built against: ${path}" "${recorded}" "${found}")
+        endif()
         set(${result} "${wrong}" PARENT_SCOPE)
         return()
-    endif()
-    _hglrt_package_files(${package} names)
-    foreach(name IN LISTS names)
-        set(recorded "${_hglrt_files_${package}_${name}}")
-        _hglrt_file_state("${directory}/${name}" found)
-        if(NOT found STREQUAL recorded)
-            _hglrt_mismatch(wrong "the ${package} package in ${directory} has other config or version files than hglrt \
-was built against: ${name}" "${recorded}" "${found}")
-            set(${result} "${wrong}" PARENT_SCOPE)
-            return()
-        endif()
     endforeach()
 endfunction()
 

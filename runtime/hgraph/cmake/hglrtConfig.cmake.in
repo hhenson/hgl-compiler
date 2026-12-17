@@ -100,8 +100,9 @@ foreach(_hglrt_prefix sdk deps)
     _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
 endforeach()
 
-# A package directory, a config file or a version file that is gone, which
-# would have `find_package` look elsewhere.
+# A package directory that is gone, which would have `find_package` look
+# elsewhere, or config or version files that are others, so that CMake may
+# choose or run another.
 foreach(_hglrt_package IN LISTS _hglrt_packages)
     set(_hglrt_dir "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
     set(_hglrt_wrong "")
@@ -114,19 +115,7 @@ foreach(_hglrt_package IN LISTS _hglrt_packages)
             _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} now resolves to ${_hglrt_resolved}"
                 "${_hglrt_dir}" "${_hglrt_resolved}")
         else()
-            foreach(_hglrt_file "${_hglrt_config_file_${_hglrt_package}}" "${_hglrt_version_file_${_hglrt_package}}")
-                set(_hglrt_kind "")
-                if(IS_DIRECTORY "${_hglrt_file}")
-                    set(_hglrt_kind "a directory")
-                elseif(NOT EXISTS "${_hglrt_file}")
-                    set(_hglrt_kind "no such file")
-                endif()
-                if(NOT _hglrt_kind STREQUAL "")
-                    _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} lacks its config file or its version file"
-                        "the file ${_hglrt_file}" "${_hglrt_kind}")
-                    break()
-                endif()
-            endforeach()
+            _hglrt_check_files(${_hglrt_package} _hglrt_wrong)
         endif()
     endif()
     _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
@@ -152,13 +141,6 @@ foreach(_hglrt_target IN LISTS _hglrt_described)
         endif()
         _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
     endforeach()
-endforeach()
-
-# A dependency whose config or version files are others, so that CMake may
-# choose or run another.
-foreach(_hglrt_package IN LISTS _hglrt_dependencies)
-    _hglrt_check_version_file(${_hglrt_package} _hglrt_wrong)
-    _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
 endforeach()
 
 # A target the consumer has already, from another package.

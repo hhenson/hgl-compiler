@@ -812,8 +812,10 @@ import (#1805):
    of the consumer's: a version file is compared with the recorded one, not
    run. hglrt is not found where a component is required; a recorded package
    is gone, or a config file, version file or library of it is gone or is a
-   directory; a dependency's version file is another, or a config or version
-   file CMake could choose for it has come or gone; `lib`, `include` or a
+   directory; a dependency's version file is another; a config or version
+   file CMake could choose has come, gone, or become a link or a link to
+   another, counting the version files of what a config file links to, which
+   `CMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS` can have it run; `lib`, `include` or a
    library has become a link to another; the consumer already has a target of
    theirs from another package; or it has disabled a search that is needed.
 2. Threads is found by the consumer's own search. Without it, hglrt is not

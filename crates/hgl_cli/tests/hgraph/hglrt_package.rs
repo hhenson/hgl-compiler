@@ -113,20 +113,23 @@ fn the_exported_package_takes_only_its_recorded_sdk() {
         );
     };
     // The runtime library's build for `sdk`, in `build-NAME`.
-    let runtime = |name: &str, sdk: &Path, deps: &Path| {
+    let runtime_with = |name: &str, sdk: &Path, deps: &Path, given: &[String]| {
+        let mut arguments = vec![
+            "-DBUILD_TESTING=OFF".to_string(),
+            "-DCMAKE_INSTALL_LIBDIR=lib".to_string(),
+            format!("-DHGL_HGRAPH_SDK={}", sdk.display()),
+            format!("-DHGL_HGRAPH_DEPS={}", deps.display()),
+        ];
+        arguments.extend_from_slice(given);
         let output = configure(
             &crate::common::workspace().join("runtime/hgraph"),
             &format!("build-{name}"),
-            &[
-                "-DBUILD_TESTING=OFF".to_string(),
-                "-DCMAKE_INSTALL_LIBDIR=lib".to_string(),
-                format!("-DHGL_HGRAPH_SDK={}", sdk.display()),
-                format!("-DHGL_HGRAPH_DEPS={}", deps.display()),
-            ],
+            &arguments,
         );
         succeeded(name, output);
         root.join(format!("build-{name}"))
     };
+    let runtime = |name: &str, sdk: &Path, deps: &Path| runtime_with(name, sdk, deps, &[]);
     // The library's two packages for `sdk`: its build tree's, and the one
     // it installs.
     let packages = |name: &str, sdk: &Path| {
@@ -2008,7 +2011,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     };
     // With `built` refused by looking: nothing has run, Threads' search
     // included.
-    let refused_unrun = |what: &str, built: &Path, because: &[&str]| {
+    let refused_unrun_with = |what: &str, built: &Path, given: &[String], because: &[&str]| {
         let _ = std::fs::remove_file(&ran);
         let _ = std::fs::remove_file(&records);
         let _ = std::fs::remove_file(&version_marker);
@@ -2018,7 +2021,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
             "file(WRITE \"{}\" searched)\nset(Threads_FOUND FALSE)\n",
             searched.display()
         ));
-        let (build, extra) = prepared(false, &[], Some(&format!("{waiting}{threads}")));
+        let (build, extra) = prepared(false, given, Some(&format!("{waiting}{threads}")));
         succeeded(what, consumer(&build, built, &extra));
         let said = std::fs::read_to_string(root.join(&build).join("said.txt")).unwrap();
         assert!(!said.contains("found\n"), "{what}: {said}");
@@ -2031,6 +2034,9 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         assert!(!records.exists(), "{what}: the hook ran");
         let cache = std::fs::read_to_string(root.join(&build).join("CMakeCache.txt")).unwrap();
         assert!(!cache.contains("VERSION_FILE_RAN"), "{what}: {cache}");
+    };
+    let refused_unrun = |what: &str, built: &Path, because: &[&str]| {
+        refused_unrun_with(what, built, &[], because);
     };
     let fmt_version_number = |given: &str| {
         given
@@ -2095,6 +2101,127 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
                 "has other config or version files",
                 "fmt-config-version.cmake",
                 "actual:   SHA-256",
+            ],
+        );
+    }
+
+    // With `CMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS`, a config file that is a link
+    // is loaded as what it leads to, and from some CMake versions that file's
+    // version file is run, not the link's.
+    let resolving = ["-DCMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS=ON".to_string()];
+    let link_config = |directory: &Path, target: &str| {
+        let config = directory.join("fmt-config.cmake");
+        std::fs::copy(&config, directory.join(target)).unwrap();
+        std::fs::remove_file(&config).unwrap();
+        std::os::unix::fs::symlink(target, &config).unwrap();
+    };
+    // Installed so, and unchanged: hglrt is found, having run the version
+    // files CMake itself runs for exactly this version.
+    {
+        let linked = private_deps("linked-deps");
+        let directory = linked.join("lib/cmake/fmt");
+        link_config(&directory, "fmt-actual.cmake");
+        let given = std::fs::read_to_string(directory.join("fmt-config-version.cmake")).unwrap();
+        let runs = root.join("version-files-run.txt");
+        for name in ["fmt-config-version.cmake", "fmt-actual-version.cmake"] {
+            let text = format!("file(APPEND \"{}\" \"{name}\\n\")\n{given}", runs.display());
+            std::fs::write(directory.join(name), text).unwrap();
+        }
+        let ran_for = |configured: &dyn Fn()| {
+            let _ = std::fs::remove_file(&runs);
+            configured();
+            let said = std::fs::read_to_string(&runs).unwrap();
+            let mut names: Vec<String> = said.lines().map(str::to_string).collect();
+            names.sort();
+            names.dedup();
+            names
+        };
+        let direct = root.join("linked-direct");
+        std::fs::create_dir(&direct).unwrap();
+        std::fs::write(
+            direct.join("CMakeLists.txt"),
+            format!(
+                "cmake_minimum_required(VERSION 3.25)\nproject(direct LANGUAGES CXX)\n\
+                 find_package(fmt {} EXACT CONFIG REQUIRED PATHS \"{}\" NO_DEFAULT_PATH)\n\
+                 get_filename_component(loaded \"${{fmt_CONFIG}}\" NAME)\n\
+                 if(NOT loaded STREQUAL \"fmt-actual.cmake\")\n\
+                 message(FATAL_ERROR \"loaded ${{loaded}}\")\nendif()\n",
+                fmt_version_number(&given),
+                directory.display()
+            ),
+        )
+        .unwrap();
+        let native = ran_for(&|| {
+            succeeded(
+                "linked-direct",
+                configure(&direct, "linked-direct-build", &resolving),
+            );
+        });
+        assert_eq!(native.len(), 1, "{native:?}");
+        let built = runtime_with("linked", &guarded, &linked, &resolving);
+        let taken = ran_for(&|| {
+            succeeded(
+                "linked-unchanged",
+                consumer("linked-unchanged", &built, &resolving),
+            );
+        });
+        assert_eq!(taken, native);
+        succeeded(
+            "linked-unresolved",
+            consumer("linked-unresolved", &built, &[]),
+        );
+
+        // What the link leads to has a version file of its own, which is held
+        // as recorded whether or not this CMake would run it.
+        let actual = directory.join("fmt-actual-version.cmake");
+        let recorded = std::fs::read(&actual).unwrap();
+        std::fs::write(&actual, marking(&given)).unwrap();
+        refused_unrun_with(
+            "the resolved version file changed",
+            &built,
+            &resolving,
+            &["has another version file", "fmt-actual-version.cmake"],
+        );
+        std::fs::write(&actual, recorded).unwrap();
+        // The link to another file with the same bytes.
+        let config = directory.join("fmt-config.cmake");
+        std::fs::copy(&config, directory.join("fmt-other.cmake")).unwrap();
+        std::fs::write(directory.join("fmt-other-version.cmake"), marking(&given)).unwrap();
+        std::fs::remove_file(&config).unwrap();
+        std::os::unix::fs::symlink("fmt-other.cmake", &config).unwrap();
+        refused_unrun_with(
+            "the config file linked elsewhere",
+            &built,
+            &resolving,
+            &[
+                "has other config or version files",
+                "fmt-config.cmake",
+                "actual:   a link to",
+                "fmt-other.cmake",
+            ],
+        );
+    }
+    // Installed as a file, and a link to the same bytes since.
+    {
+        let late = private_deps("late-link-deps");
+        let directory = late.join("lib/cmake/fmt");
+        let given = std::fs::read_to_string(directory.join("fmt-config-version.cmake")).unwrap();
+        let built = runtime_with("late-link", &guarded, &late, &resolving);
+        succeeded(
+            "late-link-unchanged",
+            consumer("late-link-unchanged", &built, &resolving),
+        );
+        link_config(&directory, "fmt-actual.cmake");
+        std::fs::write(directory.join("fmt-actual-version.cmake"), marking(&given)).unwrap();
+        refused_unrun_with(
+            "a config file become a link",
+            &built,
+            &resolving,
+            &[
+                "has other config or version files",
+                "fmt-config.cmake",
+                "expected: a file",
+                "actual:   a link to",
             ],
         );
     }
