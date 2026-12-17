@@ -91,6 +91,41 @@ fn comparison_operands_bind_in_written_order() {
     assert!(right.contains(&format!("{compare}[&]()")), "{right}");
 }
 
+/// CTRL-5, EXPR-2, LEX-12: a returning argument stays refused where a later
+/// argument calls a graph that places a zone, which building the continuing
+/// branch would check while the returning one is selected. A later graph
+/// call with no such literal lets it stand as a statement.
+#[test]
+fn a_later_graph_that_places_a_zone_keeps_the_argument_refused() {
+    let directory = scratch("zoned-later");
+    let source = write(
+        &directory,
+        "m.hgl",
+        "module m
+fn summed(a: i64, b: i64) -> i64 => a + b
+fn doubled(x: i64) -> i64 => x * 2
+fn placed(const zone: timezone, value: i64) -> i64 => value
+fn zoned(value: i64) -> i64 => placed(@[Nowhere/Atlantis], value)
+fn zoned_inside(flag: bool, value: i64) -> i64 {
+    return summed(if flag { return 1 } else { value }, zoned(value))
+}
+fn graph_after(flag: bool, value: i64) -> i64 {
+    return summed(if flag { return 1 } else { value }, doubled(value))
+}
+",
+    );
+    let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    let refused: Vec<_> = errors.split("error[").skip(1).collect();
+    assert_eq!(refused.len(), 1, "{errors}");
+    assert!(
+        refused[0].contains("a `return` in an `if` over a connection whose value is used here")
+            && refused[0].contains("m.hgl:7:19"),
+        "{errors}"
+    );
+}
+
 /// CTRL-11, EXPR-3: one arm assigning current cannot supply the second
 /// argument's temporal choice.
 #[test]

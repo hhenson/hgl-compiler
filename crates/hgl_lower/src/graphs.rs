@@ -184,9 +184,10 @@ pub(crate) struct ArgumentReturn<'s> {
 ///   is first read);
 /// - the condition or a continuing branch's statements name such a local, so
 ///   they could change it before the call reads it (EXPR-2, FN-15);
-/// - an argument written after it holds a literal that can fail (LEX-12): a
-///   continuing branch's child graph is built, and such a literal checked,
-///   even while the returning branch is selected (CTRL-5);
+/// - building an argument written after it, through the graphs it calls,
+///   can check a literal that can fail (LEX-12): a continuing branch's child
+///   graph is built, and such a literal checked, even while the returning
+///   branch is selected (CTRL-5);
 /// - a continuing branch can also return, or gives no value or an ordinary
 ///   one (CTRL-13, FN-6);
 /// - the `if` has no `else`, or is the statement's whole value, which the
@@ -234,7 +235,7 @@ pub(crate) fn argument_arms<'s>(
     };
     let arms = [arm(then)?, arm(otherwise)?];
     if earlier.iter().any(|local| named.contains(local))
-        || later_literal_may_fail(statement_value(statement)?, &path)
+        || later_literal_may_fail(program, statement_value(statement)?, &path)
     {
         return None;
     }
@@ -292,24 +293,85 @@ fn returning_argument<'e>(
     None
 }
 
-/// True where an argument after the one at `path`, at any depth of calls,
-/// holds a literal that can fail where it is evaluated (LEX-12).
-fn later_literal_may_fail(value: &Expr, path: &[usize]) -> bool {
+/// True where building an argument after the one at `path`, at any depth
+/// of calls, can check a literal that can fail (LEX-12): see
+/// [`builds_fallible_literal`].
+fn later_literal_may_fail(program: &Program, value: &Expr, path: &[usize]) -> bool {
     let mut at = value;
+    let mut seen = Vec::new();
     for &index in path {
         let ExprKind::Call { arguments, .. } = &at.kind else {
             return false;
         };
-        let mut fails = false;
-        for later in &arguments[index + 1..] {
-            later.value.walk(&mut |inner| {
-                fails |= matches!(inner.kind, ExprKind::Literal(_)) && may_fail(inner);
-            });
-        }
-        if fails {
+        if arguments[index + 1..]
+            .iter()
+            .any(|later| builds_fallible_literal(program, &[], Some(&later.value), &mut seen))
+        {
             return true;
         }
         at = &arguments[index].value;
+    }
+    false
+}
+
+/// LEX-12, FN-9: whether building `statements` and `value` can check a
+/// literal that can fail where it is evaluated. A graph called is composed
+/// while it is built, so its body is followed, once each (`seen`). A callee
+/// whose body is not known here, a callable parameter or an operator not
+/// yet selected, may hold one.
+fn builds_fallible_literal<'a>(
+    program: &Program,
+    statements: &'a [Stmt],
+    value: Option<&'a Expr>,
+    seen: &mut Vec<(usize, usize)>,
+) -> bool {
+    let mut found = false;
+    let mut called = Vec::new();
+    let mut bodies = Vec::new();
+    let mut visit = |node: Node<'a>| {
+        let Node::Expression(inner) = node else {
+            return;
+        };
+        match &inner.kind {
+            ExprKind::Literal(_) => found |= may_fail(inner),
+            ExprKind::Call { callee, .. } => match callee {
+                Callee::Anonymous(function) => bodies.push(&function.body),
+                _ => match callee.declaration() {
+                    Some(declared) => called.push(declared),
+                    None => found = true,
+                },
+            },
+            _ => {}
+        }
+    };
+    walk_statement_nodes(statements, &mut visit);
+    if let Some(value) = value {
+        value.walk_nodes(&mut visit);
+    }
+    if found {
+        return true;
+    }
+    if bodies
+        .into_iter()
+        .any(|body| builds_fallible_literal(program, &body.statements, None, seen))
+    {
+        return true;
+    }
+    for (module, declaration) in called {
+        if seen.contains(&(module, declaration)) {
+            continue;
+        }
+        seen.push((module, declaration));
+        let unit = &program.modules[module];
+        if unit.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
+            continue;
+        }
+        let Some(Some(body)) = unit.bodies.get(declaration) else {
+            continue;
+        };
+        if builds_fallible_literal(program, &body.statements, None, seen) {
+            return true;
+        }
     }
     false
 }

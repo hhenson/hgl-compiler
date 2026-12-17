@@ -229,6 +229,13 @@ fn ordinary_value(flag: bool) -> i64 {
 fn zoned_after(flag: bool, value: i64) -> i64 {
     return placed(value: if flag { return 1 } else { value }, zone: @[Nowhere/Atlantis])
 }
+fn zoned(value: i64) -> i64 => placed(@[Nowhere/Atlantis], value)
+fn zoned_inside(flag: bool, value: i64) -> i64 {
+    return summed(if flag { return 1 } else { value }, zoned(value))
+}
+fn graph_after(flag: bool, value: i64) -> i64 {
+    return summed(if flag { return 1 } else { value }, doubled(value))
+}
 fn refused_inside(const outer: bool, flag: bool, value: i64) -> i64 {
     if outer { record(summed(doubled(value), if flag { return 1 } else { value })) }
     return value
@@ -801,8 +808,9 @@ fn a_returning_argument_stands_as_a_statement() {
 /// CTRL-5, EXPR-2, FN-15, LEX-12, UNIT-13: the `if` stays a value, and
 /// refused there, where an argument before it could change or fail: a
 /// local a continuing branch or the condition names, a constant, a zoned
-/// literal, or a call. So it does where a zoned literal after it would be
-/// checked while the returning branch is selected, and where the
+/// literal, or a call. So it does where a zoned literal after it, or in a
+/// graph a later argument calls, would be checked while the returning
+/// branch is selected (`zoned_inside`), and where the
 /// continuing value is ordinary, which would leave a lifted call with no
 /// connection (CTRL-13, FN-6).
 #[test]
@@ -815,6 +823,7 @@ fn an_argument_that_could_change_or_fail_keeps_the_if_a_value() {
         ("constant_first", 0),
         ("zoned_first", 0),
         ("zoned_after", 0),
+        ("zoned_inside", 0),
         ("ordinary_value", 0),
     ] {
         let at = At::new(&program, name, index);
@@ -823,7 +832,9 @@ fn an_argument_that_could_change_or_fail_keeps_the_if_a_value() {
             crate::graphs::argument_arms(&program, &at.body.statements[index]).is_none(),
             "{name}"
         );
-    }
+    } // A later argument that calls a graph with no such literal goes on.
+    let at = At::new(&program, "graph_after", 0);
+    assert!(matches!(at.lower(0), Lowered::Continued(_)));
 }
 
 /// CTRL-5, CTRL-15: a refused returning argument is no return that an
