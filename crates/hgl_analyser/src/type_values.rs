@@ -117,6 +117,12 @@ pub(crate) fn instance_parameter_names(
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Containment roots built by [`check_deltas`] on this thread (#1649).
+    static ROOT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// TYPE-16 and TYPE-18, Proposed: a Type-containing value has no
 /// temporal form and therefore no delta. Struct fields are resolved
 /// before this check so declaration order does not affect it.
@@ -125,8 +131,13 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
         let store = &program.body_tree;
         // TYPE-16/18: the subtrees the type written at `outer` holds, by
         // owner and preorder (#1649). A delta construction's value
-        // arguments are no part of its written type. Found once per key.
-        let roots = |outer: TermKey| -> Vec<Site> {
+        // arguments are no part of its written type. Found once per key
+        // and shared by both passes: a construction is both a delta input
+        // and an annotation at one key.
+        let mut roots: HashMap<TermKey, Vec<Site>> = HashMap::new();
+        let written_roots = |outer: TermKey| -> Vec<Site> {
+            #[cfg(test)]
+            ROOT_BUILDS.set(ROOT_BUILDS.get() + 1);
             let body = store.owner(outer.owner());
             let used = Use {
                 term: outer.term(),
@@ -140,7 +151,7 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
                 })
                 .collect()
         };
-        let holds = |(outer, roots): (TermKey, &[Site]), inner: TermKey| {
+        let holds = |outer: TermKey, roots: &[Site], inner: TermKey| {
             outer == inner || roots.iter().any(|&root| store.contains_term(root, inner))
         };
         // TYPE-16/18: atomic, result and window normalization may have
@@ -149,21 +160,29 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
             .delta_inputs
             .iter()
             .filter(|input| holds_or_report(program, &input.payload, input.at, diagnostics))
-            .map(|input| (input.key, input.at, roots(input.key)))
+            .map(|input| (input.key, input.at))
             .collect();
+        for &(key, _) in &held {
+            roots.entry(key).or_insert_with(|| written_roots(key));
+        }
         // TYPE-16/18: a forbidden application can nest, where its operand
         // itself holds a Type (`delta<delta<Type>>`). The outermost
         // application stands for the ones inside it, so one such nesting
         // is reported once, at the operand as it is written. Nesting is
         // by owner and preorder, not by span (#1649).
+        // Each held delta's roots are looked up once, not per comparison.
+        let outer: Vec<_> = held
+            .iter()
+            .map(|&(key, _)| (key, roots[&key].as_slice()))
+            .collect();
         let mut rejected: Vec<_> = held
             .iter()
-            .filter(|&&(key, _, _)| {
-                !held.iter().any(|(containing, _, parts)| {
-                    *containing != key && holds((*containing, parts), key)
-                })
+            .filter(|&&(key, _)| {
+                !outer
+                    .iter()
+                    .any(|&(containing, parts)| containing != key && holds(containing, parts, key))
             })
-            .map(|&(key, at, _)| (key, at))
+            .copied()
             .collect();
         for (key, written) in module.annotation_keys.iter().zip(module.annotations()) {
             let limits = std::cell::RefCell::new(Diagnostics::new());
@@ -181,11 +200,8 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
             }
             // Keep checking normalized types too, without reporting a
             // containing type again for an explicit application above.
-            let parts = roots(*key);
-            if !rejected
-                .iter()
-                .any(|&(inner, _)| holds((*key, &parts), inner))
-            {
+            let parts = roots.entry(*key).or_insert_with(|| written_roots(*key));
+            if !rejected.iter().any(|&(inner, _)| holds(*key, parts, inner)) {
                 rejected.push((*key, written.at));
             }
         }
@@ -820,5 +836,54 @@ impl Type {
             | Type::StripNull(_)
             | Type::Unknown => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_diagnostics::Diagnostics;
+    use hgl_source::SourceMap;
+
+    use super::ROOT_BUILDS;
+
+    /// #1649: a forbidden struct delta construction is both a delta
+    /// input and an annotation at one key. Its containment roots are
+    /// built once, shared by both passes, and its two reports remain.
+    #[test]
+    fn a_construction_builds_its_roots_once() {
+        let text = concat!(
+            "module m\n",
+            "struct Inner { value: Type }\n",
+            "test scope {\n",
+            "    let a = delta<Inner>(value: type(1))\n",
+            "    let b = delta<Inner>(value: type(2))\n",
+            "    let c = delta<delta<Inner>>(value: type(3))\n",
+            "}\n",
+        );
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", text).expect("a source file");
+        let mut diagnostics = Diagnostics::new();
+        ROOT_BUILDS.set(0);
+        crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
+        let builds = ROOT_BUILDS.get();
+        let reports: Vec<_> = diagnostics
+            .as_slice()
+            .iter()
+            .filter(|d| {
+                d.code == hgl_diagnostics::Code::Catalogued(crate::codes::DELTA_UNSUPPORTED_SHAPE)
+            })
+            .map(|d| d.primary.span.start)
+            .collect();
+        // Three constructions and the delta written inside the third.
+        assert_eq!(builds, 4, "{reports:?}");
+        let starts: Vec<u32> = [
+            "delta<Inner>(value: type(1",
+            "delta<Inner>(value: type(2",
+            "delta<delta",
+        ]
+        .iter()
+        .map(|at| text.find(at).expect("written") as u32)
+        .collect();
+        assert_eq!(reports, starts);
     }
 }
