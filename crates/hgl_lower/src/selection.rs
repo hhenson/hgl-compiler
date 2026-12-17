@@ -776,7 +776,10 @@ fn reads(statements: &[Stmt], local: usize) -> bool {
 /// in a branch of a temporal `if` makes the graph's result that value
 /// while the branch is selected and the continuation's otherwise": each
 /// branch is its statements and then `rest`, where it reaches them, and
-/// the graph returns what the selection gives.
+/// the graph returns what the selection gives. CTRL-5: "Work after a
+/// conditional early return belongs to the non-returning continuation and
+/// its lifetime": in a graph with no result the selection gives nothing,
+/// and a branch that returns composes nothing after its `return`.
 fn returned(
     site: &Site,
     (key, form): (&Expr, Form),
@@ -792,12 +795,6 @@ fn returned(
             reason: &reasons::UNROLLED_RETURN,
         });
     }
-    let Some(result) = site.result else {
-        return Err(Unwritten {
-            at,
-            reason: &reasons::NO_RESULT,
-        });
-    };
     let branches = branches
         .into_iter()
         .map(|(key, statements)| Pending {
@@ -815,7 +812,7 @@ fn returned(
         site.bound,
         (key, form),
         branches,
-        Some(Output::Returned(result.clone())),
+        site.result.map(|result| Output::Returned(result.clone())),
         at,
     )
 }

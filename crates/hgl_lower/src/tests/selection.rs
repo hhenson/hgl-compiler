@@ -710,8 +710,19 @@ fn what_is_not_expressed_is_reported() {
     let (unrolled, ends) = unwritten(at.lower_with(0, true, true));
     assert!(ends);
     assert_eq!(unrolled.reason, &reasons::UNROLLED_RETURN);
-    let (resultless, _) = unwritten(at.lower_with(0, false, false));
-    assert_eq!(resultless.reason, &reasons::NO_RESULT);
+}
+
+/// CTRL-5: in a graph with no result a `return` in a branch selected at
+/// runtime ends that branch, and the other runs what follows. The
+/// selection takes the rest of the body and gives nothing.
+#[test]
+fn a_graph_with_no_result_returns_from_a_branch() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "bypass", 0);
+    let (selected, ends) = selection(at.lower_with(0, false, false));
+    assert!(ends);
+    assert!(selected.gives.is_empty());
+    assert_eq!(selected.branches.len(), 2);
 }
 
 /// CTRL-5, CTRL-15: both ordinary outer forms pass the continuation to

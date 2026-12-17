@@ -1607,4 +1607,65 @@ namespace w_
 }
 }  // namespace w_
 
+namespace n_::mixed_hgl
+{
+// mixed(price: i64, const wide: bool) -> i64 (graph), module demo.control, line 327
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, [[maybe_unused]] ::hgraph::Bool wide_hgl)
+    {
+        return [&]() -> ::hgraph::Port<::hgraph::TS<::hgraph::Int>> {
+    if (wide_hgl)
+    {
+        [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> counted_hgl = ::hgl::demo_hgl::control_hgl::m_::w_::count_publications_hgl(wiring_, price_hgl);
+        return counted_hgl;
+    }
+    else
+    {
+        return ::hglrt::constant<::hgraph::Int>(wiring_, 5);
+    }
+}();
+    }
+};
+}  // namespace n_::mixed_hgl
+namespace w_
+{
+// mixed(price: i64, const wide: bool) -> i64 (graph), module demo.control, line 327
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> mixed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool wide_hgl)
+{
+    return ::hgl::demo_hgl::control_hgl::m_::n_::mixed_hgl::impl_::compose(wiring_, price_hgl, wide_hgl);
+}
+}  // namespace w_
+
+namespace n_::double_hgl
+{
+// double(value: i64) -> i64 (graph), module demo.control, line 345
+struct impl_
+{
+    // The call of `mul_` on line 345, lifted (FN-6).
+    struct lifted_00_
+    {
+        static constexpr auto name = "demo.control:mul_";
+        static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+        {
+            out_.set(::hglrt::mul__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            return;
+        }
+    };
+
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
+        return ::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::hgraph::Int>(2));
+    }
+};
+}  // namespace n_::double_hgl
+namespace w_
+{
+// double(value: i64) -> i64 (graph), module demo.control, line 345
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> double_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+{
+    return ::hgl::demo_hgl::control_hgl::m_::n_::double_hgl::impl_::compose(wiring_, value_hgl);
+}
+}  // namespace w_
+
 }  // namespace hgl::demo_hgl::control_hgl::m_

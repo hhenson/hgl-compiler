@@ -38,14 +38,6 @@ pub const UNROLLED_RETURN: Reason = Reason {
     issue: Some(1042),
 };
 
-/// CTRL-5: A `return` in an `if` or a `switch` of a graph with no result.
-pub const NO_RESULT: Reason = Reason {
-    name: "NO_RESULT",
-    text: "a `return` in an `if` or a `switch` of a graph with no result",
-    rule: Some("CTRL-5"),
-    issue: Some(1042),
-};
-
 /// CTRL-13: A `return` in an `if` over a connection that gives a `let` or a `var` its value, with a branch that has no value.
 pub const MISSING_VALUE: Reason = Reason {
     name: "MISSING_VALUE",
@@ -94,7 +86,6 @@ pub const SELECTION: &[&Reason] = &[
     &CASE_BINDING,
     &VALUE_RETURN,
     &UNROLLED_RETURN,
-    &NO_RESULT,
     &MISSING_VALUE,
     &ORDINARY_VAR,
     &OPEN_RETURN,
