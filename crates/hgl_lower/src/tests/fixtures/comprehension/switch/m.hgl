@@ -1,0 +1,22 @@
+module m
+
+# UNIT-12, CTRL-15, EXPR-17: the ordinary case binds in the pass.
+# The temporal choice captures the hoisted connection and the list child.
+fn selected(xs: list<i64, 2>, flag: bool, const route: i64) -> list<i64, 2> =>
+    [for item in xs: {
+        switch route { default: let saved = item + 1 }
+        if flag { saved } else { item }
+    }]
+
+fn nested_selected(xs: list<i64, 2>, flag: bool, const route: i64) -> list<i64, 2> =>
+    [for item in xs: {
+        switch route {
+            default: switch route { default: let saved = item + 2 }
+        }
+        if flag { saved } else { item }
+    }]
+
+test ordinary_switch_binds_before_temporal_choice {
+    assert eval selected([[2, 4], [6, 8]], [true, false], route: 0) == [[3, 5], [6, 8]]
+    assert eval nested_selected([[2, 4], [6, 8]], [true, false], route: 0) == [[4, 6], [6, 8]]
+}

@@ -191,6 +191,9 @@ impl Builder<'_, '_> {
         let target = match &last.what {
             Wired::Call { call } => call.as_ref(),
             Wired::Lifted { lifted } => &lifted.call,
+            Wired::Alias { of: Err(_), .. } => {
+                return Err(Unwritten::new(value.at, &reasons::CAPTURE_CALL));
+            }
             _ => unreachable!("capture ends in a call"),
         };
         let defaults = target

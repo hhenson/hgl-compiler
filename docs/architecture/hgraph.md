@@ -237,7 +237,13 @@ nothing, so a family implements only its own:
 | `statements(emitter, scope, statements, depth, text)` | For every run of statements written, a body's, a branch's, a loop's, from the top of `statements::statements` | `true` once it has written the run whole, each statement with what follows it, the statements not its own through `Emitter::statement`; `false` for a run not its own |
 | `statement(emitter, scope, statement, depth, text)` | For every statement written, of value code too, from the top of `statements::statement_text` | `true` once it has written the statement into `text`, `depth` levels in; `false` for one not its own |
 | `expression(emitter, scope, value)` | For every expression written, of value code too, from the top of `expressions::expression` | The C++ of `value`, or `None` for one not its own |
-| `wiring(emitter, scope, value)` | For a connection still held by `Operand::Hir`, through `Emitter::remaining_wiring` | The C++ of the `Port` it gives |
+
+Graph connections go through `hgl_lower::wire`. A composed comprehension
+is an `Each` step (EXPR-17). Its source belongs to the enclosing run.
+Its pass has its own temporaries, and `Entry::from` names the connection
+collected on each pass. `Entry::gives` names the list in the enclosing
+run. Only a choice over an ordinary condition and a block with statements
+remain in `Operand::Hir` for the graph walk.
 
 *Not mine* is `None` (or `false`): the next family is asked. A form that
 is the family's and that it cannot write yet is reported by the family,
@@ -283,15 +289,14 @@ is one (`sources`); an eval whose result's delta is no T keeps the value
 its result held, read by a node of the entry's own as its family reads
 it and given to `hglrt::testing::hold` (`tests`).
 
-**What no family writes** is reported, never written wrongly: a type
-lookup reports "a temporal value of", "a read of a temporal value of",
-"a publication of", "the delta of", "a constant connection of" or "a
-trace of" the type; a connection no family wires, by its form ("a
-`capture`", "an `if` that gives a connection", "a field of a
-connection", "this connection": `forms::unwired`); a statement or an
-expression no family claims falls to the value code's writer, which
-reports each form it does not write ("a hook", "a `yield`", "this
-expression"). Each reason is a key of `crates/hgl_hgraph/ci/unsupported_cases.toml`.
+**Reporting unsupported forms.** A type lookup names the operation and
+the type, for example "a temporal value of" or "a publication of".
+For a connection that lowering cannot express, `hgl_lower::wire` records
+an `Unwritten` with the source location and a named reason from
+`hgl_lower::reasons::WIRE`. The printer reports it at its use through
+`Emitter::unwritten_wire` in `emit/graphs.rs`. Statements and expressions
+that no family claims fall to the value writer, which reports any form it
+cannot write. Each reason is a key of `crates/hgl_hgraph/ci/unsupported_cases.toml`.
 
 **Adding a family**, as `nullables` adds `T?`:
 

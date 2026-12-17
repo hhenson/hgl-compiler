@@ -293,11 +293,59 @@ pub const REDUCTION_CAPTURE: Reason = Reason {
 };
 
 /// NATIVE-7: this call of connections.
-pub const CALLBACK_NATIVE: Reason = Reason {
-    name: "CALLBACK_NATIVE",
+pub const WIRE_NATIVE: Reason = Reason {
+    name: "WIRE_NATIVE",
     text: "this call of connections",
     rule: Some("NATIVE-7"),
     issue: None,
+};
+
+/// FN-3: this connection.
+pub const WIRE_CONNECTION: Reason = Reason {
+    name: "WIRE_CONNECTION",
+    text: "this connection",
+    rule: Some("FN-3"),
+    issue: None,
+};
+
+/// EXPR-5: a connection of `i64` taken as `f64`.
+pub const WIRE_WIDEN: Reason = Reason {
+    name: "WIRE_WIDEN",
+    text: "a connection of `i64` taken as `f64`",
+    rule: Some("EXPR-5"),
+    issue: None,
+};
+
+/// CTRL-10: a block that gives a connection.
+pub const WIRE_BLOCK: Reason = Reason {
+    name: "WIRE_BLOCK",
+    text: "a block that gives a connection",
+    rule: Some("CTRL-10"),
+    issue: None,
+};
+
+/// EXPR-17: a composed list comprehension without a supported fixed size.
+pub const COMPOSED_LIST_SIZE: Reason = Reason {
+    name: "COMPOSED_LIST_SIZE",
+    text: "a composed list comprehension without a supported fixed size",
+    rule: Some("EXPR-17"),
+    issue: None,
+};
+
+/// EXPR-17: a comprehension over a connection without a fixed size.
+pub const COMPOSED_SOURCE_SIZE: Reason = Reason {
+    name: "COMPOSED_SOURCE_SIZE",
+    text: "a comprehension over a connection without a fixed size",
+    rule: Some("EXPR-17"),
+    issue: None,
+};
+
+/// EXPR-17: a value made of connections.
+pub const UNSIZED_COMPOSED_LIST: Reason = Reason {
+    name: "UNSIZED_COMPOSED_LIST",
+    text: "a value made of connections",
+    rule: Some("EXPR-17"),
+    issue: Some(1327),
 };
 
 /// Refusals for wiring a graph in lowering.
@@ -318,7 +366,13 @@ pub const WIRE: &[&Reason] = &[
     &MAP_KEYS,
     &MAP_CAPTURE,
     &REDUCTION_CAPTURE,
-    &CALLBACK_NATIVE,
+    &WIRE_CONNECTION,
+    &WIRE_WIDEN,
+    &WIRE_BLOCK,
+    &COMPOSED_LIST_SIZE,
+    &COMPOSED_SOURCE_SIZE,
+    &UNSIZED_COMPOSED_LIST,
+    &WIRE_NATIVE,
     &WIRE_CALL,
     &WIRE_CAPTURE,
     &WIRE_INSTANCE,

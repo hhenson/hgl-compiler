@@ -6,13 +6,14 @@ use hgl_analyser::{ConstantValue, Type};
 use hgl_diagnostics::Location;
 
 use crate::reasons;
-use crate::selection::{Step, Unwritten};
+use crate::selection::{Output, Step, Unwritten};
 use crate::types::fixed_list_size;
+use crate::wire::{self, Operand};
 
 mod returns;
 pub use returns::expand_returning_loops;
 
-/// A graph statement loop composed one pass at a time (CTRL-15).
+/// A graph loop composed one pass at a time (CTRL-15, EXPR-17).
 #[derive(Debug, Clone)]
 pub struct Each {
     /// The location of the loop.
@@ -23,6 +24,19 @@ pub struct Each {
     pub names: Vec<LocalId>,
     /// The pass body shares the enclosing graph's locals (CTRL-7).
     pub pass: Vec<Step>,
+    /// EXPR-17: only a comprehension collects the pass results.
+    pub entry: Option<Entry>,
+}
+
+/// EXPR-17: each pass contributes one connection to the resulting list.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    /// The entry in the pass's own temporary space.
+    pub from: Operand,
+    /// The list in the enclosing run.
+    pub gives: Output,
+    /// TYPE-10: the extent required of the result, including zero.
+    pub count: i64,
 }
 
 /// What a graph iterates as it is built (CTRL-15).
@@ -34,6 +48,13 @@ pub enum Over {
         list: Expr,
         /// The fixed number of children (TYPE-4).
         count: u64,
+    },
+    /// EXPR-17: evaluate the source once in the enclosing run.
+    Children {
+        /// The connection supplying the positions, or its own refusal.
+        list: Result<Operand, wire::Unwritten>,
+        /// TYPE-10: the number of positions supplied by the source.
+        count: i64,
     },
     /// An ordinary half-open range (EXPR-16).
     Range {
@@ -57,6 +78,7 @@ pub(crate) fn lower(
         at,
         over,
         names: names.to_vec(),
+        entry: None,
         pass: body.iter().cloned().map(Step::Hir).collect(),
     }))
 }
@@ -80,13 +102,21 @@ fn classify(names: &[LocalId], sequence: &Expr, at: Location) -> Result<Option<O
             list: sequence.clone(),
             count: u64::try_from(count).unwrap_or(0),
         }
-    } else if let (ExprKind::Range { lower, upper }, [_]) = (&sequence.kind, names) {
+    } else {
+        ordinary(names, sequence)
+    };
+    Ok(Some(over))
+}
+
+/// CTRL-12, EXPR-17: an ordinary iterable supplies the same bindings in
+/// a statement loop and in a comprehension.
+pub(crate) fn ordinary(names: &[LocalId], sequence: &Expr) -> Over {
+    if let (ExprKind::Range { lower, upper }, [_]) = (&sequence.kind, names) {
         Over::Range {
             lower: lower.clone(),
             upper: upper.clone(),
         }
     } else {
         Over::Values(sequence.clone())
-    };
-    Ok(Some(over))
+    }
 }

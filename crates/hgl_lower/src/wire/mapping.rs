@@ -121,23 +121,17 @@ impl Builder<'_, '_> {
         if let Some(map) = keyed_map_call(program, value) {
             return Some(match map {
                 Ok(map) => self.keyed_map(value, arguments, map, held),
-                Err(issue) => Ok(self.refused_map(value, problem(issue))),
+                Err(issue) => Ok(self.refused(value, problem(issue))),
             });
         }
         if matches!(callee, Callee::DeferredOperator(_)) {
             let issue = arguments
                 .iter()
                 .find_map(|arg| keyed_map_call(program, &arg.value)?.err())?;
-            return Some(Ok(self.refused_map(value, problem(issue))));
+            return Some(Ok(self.refused(value, problem(issue))));
         }
         ordered_list_reduction(program, value)
             .map(|fold| self.reduction(value, arguments, fold, held))
-    }
-
-    // MAP-1, EXPR-15: keep an early refusal on the initializer so its
-    // declaration still reaches the target for a separate type check.
-    fn refused_map(&mut self, value: &Expr, error: Unwritten) -> Operand {
-        self.push(value.at, Wired::Alias { of: Err(error) }, &value.ty, false)
     }
 
     // EXPR-2: held positions apply only to this call, never to its operands.
@@ -201,7 +195,7 @@ impl Builder<'_, '_> {
             && !matches!(arguments[keys].value.ty, Type::Set(_))
         {
             let error = Unwritten::new(arguments[keys].value.at, &reasons::MAP_KEYS);
-            return Ok(self.refused_map(value, error));
+            return Ok(self.refused(value, error));
         }
         let ExprKind::Call {
             arguments: bound, ..
@@ -398,7 +392,7 @@ impl Builder<'_, '_> {
         } else {
             let error = target
                 .err()
-                .unwrap_or_else(|| Unwritten::new(call.at, &reasons::CALLBACK_NATIVE));
+                .unwrap_or_else(|| Unwritten::new(call.at, &reasons::WIRE_NATIVE));
             child.steps = vec![Step::Wire(super::Wire {
                 at: call.at,
                 what: Wired::Alias { of: Err(error) },

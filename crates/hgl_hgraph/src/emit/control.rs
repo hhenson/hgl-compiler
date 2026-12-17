@@ -56,6 +56,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::graphs::{
     always_returns, configured, key_read_as_value, may_return, named_in, parts, returning, taken,
 };
+use hgl_lower::reasons as lowering;
 use hgl_lower::selection::{self, Branch, Key, Lowered, Output, Selection, Site, Step};
 
 use super::Emitter;
@@ -204,28 +205,23 @@ impl Family for Control {
         }
         true
     }
-
-    fn wiring(
-        &self,
-        emitter: &mut Emitter<'_>,
-        scope: &mut Scope<'_>,
-        value: &Expr,
-    ) -> Option<String> {
-        let ExprKind::If {
-            condition,
-            then,
-            otherwise,
-            ..
-        } = &value.kind
-        else {
-            return None;
-        };
-        // CTRL-13: temporal conditions already produced Step::Selection.
-        Some(emitter.composed_if(scope, value, condition, then, otherwise.as_deref()))
-    }
 }
 
 impl Emitter<'_> {
+    /// CTRL-1, CTRL-10: the two control forms awaiting the graph walk.
+    pub(super) fn composed_value(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        match &value.kind {
+            ExprKind::If {
+                condition,
+                then,
+                otherwise,
+                ..
+            } => self.composed_if(scope, value, condition, then, otherwise.as_deref()),
+            ExprKind::Block { .. } => self.missing_reason(value.at, &lowering::WIRE_BLOCK),
+            _ => unreachable!("lowering retains only ordinary choices and blocks"),
+        }
+    }
+
     /// Bindings established only in this path are usable while it is
     /// emitted, but do not become definite in the enclosing graph (CTRL-11).
     pub(super) fn with_scoped_bindings<T>(&mut self, write: impl FnOnce(&mut Self) -> T) -> T {
