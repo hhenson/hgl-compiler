@@ -62,6 +62,48 @@ fn direct_equality(call: &Call) -> bool {
         && call.operator.name == "eq_"
 }
 
+/// GEN-4, GEN-8: the resolved members of each complete output set
+/// and the generic slot each member names before substitution.
+#[derive(Default)]
+pub(super) struct ResultOrigins {
+    sets: Vec<Vec<(Type, Option<usize>)>>,
+}
+
+impl ResultOrigins {
+    pub(super) fn record(&mut self, types: &[Type], slots: Vec<Option<usize>>) {
+        self.sets.push(types.iter().cloned().zip(slots).collect());
+    }
+
+    /// Only surviving results matter. For each one, at least one
+    /// conjunct must require a written destination. All ways of giving
+    /// that result in that conjunct must agree, even for equal bindings
+    /// of distinct parameters. A literal or inferred slot gives no proof.
+    pub(super) fn destination<'a>(
+        &self,
+        fixed: &'a [Option<Binding>],
+        among: Option<&[Type]>,
+    ) -> Option<&'a Type> {
+        fn same<'a>(mut choices: impl Iterator<Item = Option<&'a Type>>) -> Option<&'a Type> {
+            let first = choices.next().flatten()?;
+            choices.all(|choice| choice == Some(first)).then_some(first)
+        }
+
+        let supplied = |slot: Option<usize>| match fixed.get(slot?)?.as_ref()? {
+            Binding::Type(ty) => Some(ty),
+            _ => None,
+        };
+        same(among?.iter().map(|result| {
+            self.sets.iter().find_map(|set| {
+                same(
+                    set.iter()
+                        .filter(|(ty, _)| ty == result)
+                        .map(|(_, slot)| supplied(*slot)),
+                )
+            })
+        }))
+    }
+}
+
 /// Optional selection output shared by the lexical body readers.
 #[derive(Default)]
 pub(crate) struct Reports(RefCell<Vec<Event>>);
@@ -449,40 +491,6 @@ impl<'a> Typer<'a> {
         if let Some(reports) = self.results.reports {
             reports.push(Event::PerInstance(at));
         }
-    }
-
-    /// GEN-8: a written destination can constrain the output through
-    /// membership (convert<T> gives T or result<T, error>). This is
-    /// separate from the bare-result flag used by inference.
-    pub(super) fn report_destination<'b>(
-        &self,
-        operator: OperatorRef,
-        public: &crate::Signature,
-        fixed: &'b [Option<Binding>],
-        among: Option<&[Type]>,
-    ) -> Option<&'b Type> {
-        self.results.reports?;
-        let types = among?;
-        // Match the parameter *before* substitution. An input may
-        // have the same type as a literal member of the result set.
-        let sets = self.result_memberships(operator, public)?;
-        sets.iter().find_map(|set| {
-            // Every alternative must name the same destination. In
-            // particular, R in {A, f64} does not request A.
-            let mut parameters = set.parts().map(|member| {
-                let written = self.env.program.written_of(member.owner, member.used)?;
-                super::operators::output_parameter(public, &written.ty)
-            });
-            // The first member must exist and name a parameter.
-            let index = parameters.next().flatten()?;
-            if !parameters.all(|other| other == Some(index)) {
-                return None;
-            }
-            match fixed.get(index)?.as_ref()? {
-                Binding::Type(ty) if types.contains(ty) => Some(ty),
-                _ => None,
-            }
-        })
     }
 
     /// GEN-7, GEN-8: written arguments can forward a parameter even

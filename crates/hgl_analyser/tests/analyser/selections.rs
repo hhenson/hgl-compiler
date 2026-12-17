@@ -860,29 +860,14 @@ struct Box<T> {
     );
 }
 
-/// GEN-5, GEN-7, EXPR-8, EXPR-17: the lexical request for a closed
-/// position must agree with the selected call in the specialized HIR.
-#[test]
-fn specialized_field_requests() {
+/// GEN-7: check all default calls for Box<f64> and return the sites
+/// of the calls and the candidates chosen in the specialized HIR.
+fn specialized_box_calls(
+    program: &hgl_analyser::Program,
+) -> Vec<(hgl_diagnostics::Location, hgl_diagnostics::Location)> {
     use hgl_analyser::hir::{Callee, ExprKind};
     use hgl_analyser::{Argument, Detail, FieldRef, Scalar, Type, substitute_within};
-
-    let text = r#"module m
-operator seed<A, R>(x: A) -> R
-impl const fn seed(x: i64) -> i64 => x
-impl const fn seed(x: f64) -> f64 => x
-operator pick<A, B, R>(x: B) -> R requires R in {i64, f64}
-impl const fn pick(x: i64) -> i64 => x
-impl const fn pick(x: f64) -> f64 => x
-struct Box<T> {
-    marker: T
-    pair: tuple<f64, list<T>> = (seed(1), [seed(1)])
-    entries: list<T> = [for x in [1]: seed(1)]
-    values: list<T> = [pick<i64>(1)]
-}
-"#;
-    let (program, calls) = checked_program(text, &[]);
-    let module = program.modules.iter().position(|m| m.path == "m").unwrap();
+    let module = program.module_index("m").unwrap();
     let unit = &program.modules[module];
     let declaration = unit
         .declarations
@@ -928,6 +913,32 @@ struct Box<T> {
             }
         });
     }
+    specialized
+}
+
+/// GEN-5, GEN-7, EXPR-8, EXPR-17: the lexical request for a closed
+/// position must agree with the selected call in the specialized HIR.
+#[test]
+fn specialized_field_requests() {
+    use hgl_analyser::{Scalar, Type};
+
+    let text = r#"module m
+operator seed<A, R>(x: A) -> R
+impl const fn seed(x: i64) -> i64 => x
+impl const fn seed(x: f64) -> f64 => x
+operator pick<A, B, R>(x: B) -> R requires R in {i64, f64}
+impl const fn pick(x: i64) -> i64 => x
+impl const fn pick(x: f64) -> f64 => x
+struct Box<T> {
+    marker: T
+    pair: tuple<f64, list<T>> = (seed(1), [seed(1)])
+    entries: list<T> = [for x in [1]: seed(1)]
+    values: list<T> = [pick<i64>(1)]
+}
+"#;
+    let (program, calls) = checked_program(text, &[]);
+    let specialized = specialized_box_calls(&program);
+    let float = Type::Scalar(Scalar::F64);
     assert_eq!(specialized.len(), 4);
     assert_eq!(specialized[0].1, specialized[1].1);
     assert_eq!(specialized[0].1, specialized[2].1);
@@ -1026,6 +1037,86 @@ const fn b() -> f64 => pick<i64, f64, f64>(1)
     assert_eq!(calls.len(), 2);
     for (call, written) in calls.iter().zip([false, true]) {
         selected(call);
+        assert_eq!(
+            call.requested,
+            Some(Requested {
+                ty: Type::Scalar(Scalar::F64),
+                written
+            })
+        );
+    }
+}
+
+/// GEN-8, GEN-7, FN-17: after intersecting both requirements, only
+/// the explicitly supplied destination remains. It also closes a default.
+#[test]
+fn intersected_destinations() {
+    use hgl_analyser::{Scalar, Type};
+    let text = r#"module m
+operator select<A, R>(x: i64) -> R requires R in {A, i64} && R in {A, bool}
+impl const fn select(x: i64) -> i64 => x
+impl const fn select(x: i64) -> f64 => 2.5
+const fn apply(f: const fn(i64) -> f64) -> f64 => f(1)
+const fn named() -> i64 {
+    let value = select<f64>(1)
+    return 1
+}
+const fn bare() -> f64 => apply(select<f64>)
+struct Box<T> {
+    marker: T
+    entries: list<T> = [select<f64>(1)]
+}
+"#;
+    let (program, calls) = checked_program(text, &[]);
+    assert_eq!(
+        written_calls(text, &calls),
+        ["select<f64>(1)", "select<f64>", "select<f64>(1)"]
+    );
+    assert_eq!(calls[2].enclosing.part, Part::Default);
+    assert_eq!(
+        specialized_box_calls(&program),
+        [(calls[2].call, selected(&calls[2]).candidate.identity.at)]
+    );
+    for call in &calls {
+        assert_eq!(selected(call).result.given, Some(Type::Scalar(Scalar::F64)));
+        assert_eq!(
+            call.requested,
+            Some(Requested {
+                ty: Type::Scalar(Scalar::F64),
+                written: true
+            })
+        );
+    }
+}
+
+/// GEN-8 and FN-17: two slots can explicitly name one destination.
+/// A coincidentally equal input supplies no destination of its own.
+#[test]
+fn multiple_destination_bindings() {
+    use hgl_analyser::{Scalar, Type};
+    let calls = check(
+        r#"module m
+operator select<A, B, R>(x: i64) -> R requires R in {A, B}
+impl const fn select(x: i64) -> i64 => x
+impl const fn select(x: i64) -> f64 => 2.5
+operator other<A, B, R>(x: i64) -> R requires R in {i64, f64} && R in {f64, bool}
+impl const fn other(x: i64) -> f64 => 2.5
+const fn apply(f: const fn(i64) -> f64) -> f64 => f(1)
+const fn named() -> f64 => select<f64, f64>(1)
+const fn bare() -> f64 => apply(select<f64, f64>)
+const fn distinct() -> f64 => select<i64, f64>(1)
+const fn unrelated() -> f64 => apply(other<f64, f64>)
+operator same<A, B, R>(x: B) -> R requires R in {A, B}
+impl const fn same(x: f64) -> f64 => x
+const fn via_input() -> f64 => same<f64>(1.5)
+const fn receive(f: const fn(f64) -> f64) -> f64 => f(1.5)
+const fn via_template() -> f64 => receive(same<f64>)
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 6);
+    for (call, written) in calls.iter().zip([true, true, false, false, false, false]) {
+        assert_eq!(selected(call).result.given, Some(Type::Scalar(Scalar::F64)));
         assert_eq!(
             call.requested,
             Some(Requested {

@@ -1120,14 +1120,19 @@ impl<'a> Typer<'a> {
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
-        let among = self.result_among(operator, public, &map, &own);
+        let mut origins = super::reports::ResultOrigins::default();
+        let among = self.result_intersection(
+            operator,
+            public,
+            &map,
+            &own,
+            self.results.reports.map(|_| &mut origins),
+        );
         let fixed = &bindings.explicit.fixed;
         let written_result = self.results.reports.is_some()
             && (super::operators::bare_result_parameter(public)
                 .is_some_and(|index| matches!(fixed[index], Some(Argument::Type(_))))
-                || self
-                    .report_destination(operator, public, fixed, among.as_deref())
-                    .is_some());
+                || origins.destination(fixed, among.as_deref()).is_some());
         Some(OperatorReference {
             written_result,
             sources: bindings.explicit.sources.clone(),

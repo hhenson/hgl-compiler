@@ -29,6 +29,7 @@ use super::inference::{
 use super::lifting::contextual_type_is_pending;
 use super::operands::generic_default;
 use super::operands::ungrouped;
+use super::reports::ResultOrigins;
 use super::requirements::{cycle_reported, result_sets};
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
@@ -193,6 +194,17 @@ impl<'a> Typer<'a> {
         request.unfit.is_none().then_some(request.generics)
     }
 
+    /// GEN-4: symbols have no written type arguments to trace.
+    pub(super) fn result_among(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        map: &[(Location, &Argument)],
+        own: &[Location],
+    ) -> Option<Vec<Type>> {
+        self.result_intersection(operator, public, map, own, None)
+    }
+
     /// GEN-4: keep the original members so a selection report can
     /// distinguish an output parameter from a coincidentally equal input.
     pub(super) fn result_memberships(
@@ -333,7 +345,14 @@ impl<'a> Typer<'a> {
         // GEN-4: an operator "owns ... generic relationships, and
         // requirements". Where its requirement says what its result may
         // be, a candidate's result is one of those.
-        let among = self.result_among(operator, public, &map, &own_generics);
+        let mut origins = ResultOrigins::default();
+        let among = self.result_intersection(
+            operator,
+            public,
+            &map,
+            &own_generics,
+            (said && self.results.reports.is_some()).then_some(&mut origins),
+        );
         let keeps_call_arguments = public
             .parameters
             .iter()
@@ -342,6 +361,7 @@ impl<'a> Typer<'a> {
         Requested {
             place,
             among,
+            origins,
             generics: if witness || keeps_call_arguments {
                 explicit
             } else {
@@ -797,6 +817,7 @@ impl<'a> Typer<'a> {
         let Requested {
             place: mut requested,
             among,
+            origins,
             generics: operator_generics,
             call_generics,
             type_packs: mut operator_type_packs,
@@ -905,8 +926,7 @@ impl<'a> Typer<'a> {
             explicit_result: result_written,
             callback: None,
         };
-        let destination =
-            self.report_destination(operator, public, &explicit, wanted.among.as_deref());
+        let destination = origins.destination(&explicit, wanted.among.as_deref());
         let report = Wanted {
             place: destination.or(wanted.place),
             explicit_result: result_written || destination.is_some(),
@@ -3196,6 +3216,8 @@ pub(super) struct Requested {
     pub(super) place: Option<Type>,
     /// The types the operator's own requirement admits for its result.
     pub(super) among: Option<Vec<Type>>,
+    /// GEN-8: source slots for the optional selection report.
+    origins: ResultOrigins,
     /// Complete public inference, used by reflected pack constraints.
     pub(super) generics: Vec<Argument>,
     /// Arguments for inherited configuration defaults: an argument-derived
@@ -3212,6 +3234,7 @@ impl Requested {
         Self {
             place: None,
             among: None,
+            origins: ResultOrigins::default(),
             generics: Vec::new(),
             call_generics: Vec::new(),
             type_packs: Vec::new(),
