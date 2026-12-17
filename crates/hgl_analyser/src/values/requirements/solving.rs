@@ -1309,6 +1309,11 @@ impl<'a> Typer<'a> {
                 call.setting = Setting::ValueBody;
                 if !untold {
                     call.outcome = self.report_outcome(operator, &given, &selected, excluded);
+                    // FMT-5 diagnoses a missing unique conversion even
+                    // when GEN-5 has several survivors. Keep those ties.
+                    if let Outcome::Rejected { code, .. } = &mut call.outcome {
+                        *code = codes::OPERATOR_NO_CANDIDATE;
+                    }
                 }
                 reports.push(crate::values::reports::Event::Site(std::rc::Rc::new(call)));
             } else if Some(operator.module) == program.core()

@@ -17,6 +17,8 @@ pub(super) enum Event {
     Site(Rc<Call>),
     /// The decision for the name or symbol at this location.
     Decision(Location, Rc<(Option<Requested>, Outcome)>),
+    /// GEN-7: this default's call depends on an enclosing parameter.
+    PerInstance(Location),
     /// An implicit result read at a whole expression (ERR-12, ERR-15).
     Read(Location, Read),
     /// A comparison called by a default at this operator token (OPS-12).
@@ -55,6 +57,7 @@ impl Reports {
         let mut sites = HashMap::new();
         let mut expressions = HashMap::new();
         let mut implied = HashMap::new();
+        let mut per_instance = std::collections::HashSet::new();
         for event in self.0.into_inner() {
             match event {
                 Event::Site(site) => {
@@ -76,6 +79,9 @@ impl Reports {
                         (records[i].requested, records[i].outcome) = Rc::unwrap_or_clone(decision);
                     }
                 }
+                Event::PerInstance(at) => {
+                    per_instance.insert(at);
+                }
                 Event::Read(at, read) => {
                     if let Some(&i) = expressions.get(&at)
                         && let Outcome::Selected(selected) = &mut records[i].outcome
@@ -85,44 +91,52 @@ impl Reports {
                 }
                 Event::Comparison(at, comparison) => {
                     if let Some(&i) = sites.get(&(at, Origin::Written)) {
-                        let (operator, exported, mut selected) = Rc::unwrap_or_clone(comparison);
+                        let (operator, exported, selected) = Rc::unwrap_or_clone(comparison);
                         let parent = &records[i];
                         if let Outcome::Selected(outer) = &parent.outcome {
-                            for (parameter, source) in
-                                selected.parameters.iter_mut().zip(&outer.parameters)
-                            {
-                                for (argument, value) in
-                                    parameter.arguments.iter_mut().zip(&source.arguments)
-                                {
-                                    argument.at = value.at;
-                                }
-                            }
+                            implied.insert(
+                                (at, operator.at),
+                                implied_comparison(parent, outer, operator, exported, selected),
+                            );
                         }
-                        let requested = selected
-                            .result
-                            .given
-                            .clone()
-                            .map(|ty| Requested { ty, written: false });
-                        implied.insert(
-                            (at, operator.at),
-                            Call {
-                                call: parent.call,
-                                operator_at: at,
-                                enclosing: parent.enclosing.clone(),
-                                form: Form::Named,
-                                origin: Origin::Implied("OPS-12"),
-                                operator,
-                                exported,
-                                setting: Setting::ValueBody,
-                                requested,
-                                outcome: Outcome::Selected(Box::new(selected)),
-                            },
-                        );
                     }
                 }
             }
         }
+        // OPS-12: concrete inequality defaults call equality directly.
+        // Reuse the call checked in core before filtering supplied files.
+        // Its enclosing declaration identifies the exact selected default.
+        let direct: HashMap<_, _> = records
+            .iter()
+            .filter(|call| {
+                call.enclosing.kind == Kind::Candidate
+                    && call.enclosing.part == Part::Body
+                    && call.enclosing.identity.module == crate::Program::CORE
+                    && call.enclosing.identity.name == "ne_"
+                    && call.operator.module == crate::Program::CORE
+                    && call.operator.name == "eq_"
+            })
+            .map(|call| (call.enclosing.identity.at, call))
+            .collect();
+        for parent in &records {
+            if let Outcome::Selected(outer) = &parent.outcome
+                && let Some(call) = direct.get(&outer.candidate.identity.at)
+                && let Outcome::Selected(selected) = &call.outcome
+            {
+                implied.insert(
+                    (parent.operator_at, call.operator.at),
+                    implied_comparison(
+                        parent,
+                        outer,
+                        call.operator.clone(),
+                        call.exported,
+                        *selected.clone(),
+                    ),
+                );
+            }
+        }
         records.extend(implied.into_values());
+        records.retain(|record| !per_instance.contains(&record.operator_at));
         records.sort_by_key(|call| {
             (
                 call.call.file,
@@ -133,6 +147,39 @@ impl Reports {
             )
         });
         records
+    }
+}
+
+/// OPS-12: attribute the comparison to the trigger and its operands.
+/// The default supplies any options omitted at the written site.
+fn implied_comparison(
+    parent: &Call,
+    outer: &Selected,
+    operator: Identity,
+    exported: bool,
+    mut selected: Selected,
+) -> Call {
+    for (parameter, source) in selected.parameters.iter_mut().zip(&outer.parameters) {
+        for (argument, value) in parameter.arguments.iter_mut().zip(&source.arguments) {
+            argument.at = value.at;
+        }
+    }
+    let requested = selected
+        .result
+        .given
+        .clone()
+        .map(|ty| Requested { ty, written: false });
+    Call {
+        call: parent.call,
+        operator_at: parent.operator_at,
+        enclosing: parent.enclosing.clone(),
+        form: Form::Named,
+        origin: Origin::Implied("OPS-12"),
+        operator,
+        exported,
+        setting: Setting::ValueBody,
+        requested,
+        outcome: Outcome::Selected(Box::new(selected)),
     }
 }
 
@@ -147,7 +194,11 @@ pub(super) fn identity(module: &Module, declaration: &Declaration) -> Identity {
 
 impl<'a> Typer<'a> {
     pub(super) fn report_calls(mut self, reports: Option<&'a Reports>, part: Part) -> Self {
-        if self.env.signature.generics.is_empty() {
+        // GEN-6: independent calls in a public operator default are
+        // decided once, before its candidates inherit that default.
+        if self.env.signature.generics.is_empty()
+            || (part == Part::Default && self.env.declaration.kind == DeclarationKind::Operator)
+        {
             self.results.reports = reports;
             self.results.part = part;
         }
@@ -190,6 +241,14 @@ impl<'a> Typer<'a> {
             role: callable.then(|| owner.kind.role()).flatten(),
             part: self.results.part,
             signature: callable.then(|| self.env.signature.clone()),
+        }
+    }
+
+    /// GEN-7: a call relying on an enclosing generic parameter or
+    /// requirement has no single lexical decision.
+    pub(super) fn report_per_instance(&self, at: Location) {
+        if let Some(reports) = self.results.reports {
+            reports.push(Event::PerInstance(at));
         }
     }
 

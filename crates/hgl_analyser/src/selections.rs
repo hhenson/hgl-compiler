@@ -136,7 +136,7 @@ pub enum Outcome {
     Rejected {
         /// Catalogued operator diagnostic.
         code: &'static str,
-        /// Equally preferred declarations, empty for no candidate.
+        /// Equally preferred declarations, including FMT-5 conversion ties.
         tied: Vec<Candidate>,
         /// Candidates excluded by admission.
         not_admitted: usize,

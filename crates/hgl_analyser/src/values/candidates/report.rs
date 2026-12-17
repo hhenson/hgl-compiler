@@ -44,7 +44,12 @@ impl<'a> Typer<'a> {
         {
             self.count_alternatives(operator, candidates, given, wanted, options);
         }
-        (selection, candidates.len() - admitted.into_inner().len())
+        // GEN-5 A1 and FN-17: include visible declarations filtered out
+        // by phase or callback shape before the remaining admission steps.
+        let visible =
+            self.selection
+                .candidates(self.env.program, operator, true, self.env.test_candidates);
+        (selection, visible.len() - admitted.into_inner().len())
     }
 
     // Keep the private reader off the stack of an ordinary call.
@@ -101,10 +106,13 @@ impl<'a> Typer<'a> {
         let Some(reports) = self.results.reports else {
             return;
         };
-        let requested = wanted.place.map(|ty| out::Requested {
-            ty: ty.clone(),
-            written: wanted.explicit_result,
-        });
+        let requested = wanted
+            .place
+            .filter(|ty| whole(ty))
+            .map(|ty| out::Requested {
+                ty: ty.clone(),
+                written: wanted.explicit_result,
+            });
         let outcome = self.report_outcome(operator, given, choices, excluded);
         reports.push(Event::Decision(at, Rc::new((requested, outcome))));
     }
@@ -235,6 +243,13 @@ impl<'a> Typer<'a> {
         let value = &argument.value;
         let actual = argument.ty();
         let contextual = not_null(Some(expected)).unwrap_or(expected);
+        // TYPE-8: an any slot supplies no aggregate context. Its operand
+        // keeps the type it had before widening, also inside a pack.
+        let contextual = if matches!(contextual, Type::Scalar(Scalar::Any)) {
+            actual
+        } else {
+            contextual
+        };
         // The settled parameter (including the pack entry) carries the
         // interpretation, even when the initial, untyped read was taken back.
         let reading = argument.operand(self.env.program).and_then(|node| {

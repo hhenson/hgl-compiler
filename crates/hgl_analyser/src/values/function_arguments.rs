@@ -661,7 +661,6 @@ impl<'a> Typer<'a> {
         let reflected = template.named_pack.is_some();
         let candidates =
             self.with_callback_role(template, |typer, _| typer.value_candidates(operator));
-        let available = candidates.len();
         let candidates: Vec<_> = candidates
             .into_iter()
             .filter(|(_, _, signature)| {
@@ -790,7 +789,7 @@ impl<'a> Typer<'a> {
         let cycles_before = self.solver.cycles();
         let (mut matches, mut unknown) = self.operator_callback_matches(
             node,
-            (operator, public, &candidates, available),
+            (operator, public, &candidates),
             (template, inputs),
             (
                 &result_shapes,
@@ -808,7 +807,7 @@ impl<'a> Typer<'a> {
         {
             (matches, unknown) = self.operator_callback_matches(
                 node,
-                (operator, public, &candidates, available),
+                (operator, public, &candidates),
                 (template, inputs),
                 (&result_shapes, &[], false),
                 (explicit.as_ref(), &mut given),
@@ -920,12 +919,7 @@ impl<'a> Typer<'a> {
     fn operator_callback_matches(
         &mut self,
         node: &SourceUse,
-        (operator, public, candidates, available): (
-            OperatorRef,
-            &Signature,
-            &[Candidate<'a>],
-            usize,
-        ),
+        (operator, public, candidates): (OperatorRef, &Signature, &[Candidate<'a>]),
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
         (result_shapes, result_requirements, require_receiver_proof): (
             &[&Type],
@@ -1011,18 +1005,13 @@ impl<'a> Typer<'a> {
                 typer.with_call_requirements(operator, given, &wanted, at, |typer, frame| {
                     typer.admitted_for_callback(operator, candidates, given, &wanted, role, frame)
                 });
-            if !untold && selected.len() == 1 && typer.solver.cycles() == cycles_before {
+            // FN-17 diagnoses a failed template separately. Preserve the
+            // completed GEN-5 decision, including zero matches and ties.
+            if !untold && typer.solver.cycles() == cycles_before {
                 let token = node
                     .name()
                     .map_or(at, |name| Location::new(typer.env.file, name.span));
-                typer.report_decision(
-                    token,
-                    operator,
-                    &wanted,
-                    given,
-                    &selected,
-                    excluded + available - candidates.len(),
-                );
+                typer.report_decision(token, operator, &wanted, given, &selected, excluded);
             }
             // A cycle found under the callback's test leaves it untold,
             // as any call it rejects is (GEN-16).
@@ -2316,7 +2305,7 @@ fn reflected_arguments<'a>(
                     .is_some_and(|reference| {
                         let (matches, unknown) = typer.operator_callback_matches(
                             node,
-                            (operator, public, candidates, candidates.len()),
+                            (operator, public, candidates),
                             (template, inputs),
                             (&shapes, &trial_result.requirements, require_proof),
                             (Some(&reference), &mut given),

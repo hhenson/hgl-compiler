@@ -353,6 +353,7 @@ const fn use_it() -> i64 => apply(id, x: 1)
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[1].form, Form::Bare);
     assert_eq!(selected(&calls[1]).candidate.identity.name, "id");
+    assert!(calls[1].requested.is_none());
 }
 
 /// GEN-5, GEN-19 to GEN-21 and EXPR-18. Compound updates select no
@@ -373,4 +374,220 @@ const fn use_it(xs: list<Row>, i: i64) -> i64 {
     );
     assert_eq!(calls.len(), 2);
     assert!(calls.iter().all(|c| c.operator.name == "add_"));
+}
+
+/// GEN-5 A1: a visible temporal candidate fails admission in a value body.
+#[test]
+fn phase_exclusions() {
+    let calls = check(
+        r#"module m
+operator choose<T>(x: T) -> i64
+impl const fn choose(x: i64) -> i64 => x
+impl fn choose(x: i64) -> i64 => x
+const fn take(x: i64) -> i64 => choose(x)
+fn compose(x: i64) -> i64 => choose(x)
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 2);
+    assert_eq!(selected(&calls[0]).not_admitted, 1);
+    assert_eq!(selected(&calls[1]).not_admitted, 0);
+}
+
+/// FN-17 diagnoses both failed templates as type mismatches. GEN-5
+/// distinguishes their completed decisions.
+#[test]
+fn rejected_bare_callbacks() {
+    let calls = check(
+        r#"module m
+operator pick<A, B>(x: A, y: B) -> i64
+impl const fn pick<T>(x: i64, y: T) -> i64 => 1
+impl const fn pick<T>(x: T, y: i64) -> i64 => 2
+const fn ints(f: const fn(i64, i64) -> i64) -> i64 => f(1, 2)
+const fn bools(f: const fn(bool, bool) -> i64) -> i64 => f(true, true)
+const fn tie() -> i64 => ints(pick)
+const fn none() -> i64 => bools(pick)
+"#,
+        &[codes::TYPE_MISMATCH, codes::TYPE_MISMATCH],
+    );
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|c| c.form == Form::Bare));
+    assert!(
+        matches!(&calls[0].outcome, Outcome::Rejected { code: codes::OPERATOR_AMBIGUOUS, tied, not_admitted: 0 } if tied.len() == 2 && tied[0].identity.at != tied[1].identity.at)
+    );
+    assert!(
+        matches!(&calls[1].outcome, Outcome::Rejected { code: codes::OPERATOR_NO_CANDIDATE, tied, not_admitted: 2 } if tied.is_empty())
+    );
+}
+
+/// EXPR-9 and TYPE-8: erasure at the slot preserves the aggregate's reading.
+#[test]
+fn any_keeps_aggregate_readings() {
+    let calls = check(
+        r#"module m
+operator collect_one<T>(x: T) -> i64
+impl const fn collect_one(x: any) -> i64 => 1
+operator collect_many(xs: ...any) -> i64
+impl const fn collect_many(xs: ...any) -> i64 => 1
+const fn a() -> i64 => collect_one([1, 2])
+const fn b() -> i64 => collect_one((1, true))
+const fn c() -> i64 => collect_many([1, 2], (1, true))
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 3);
+    let pack = &selected(&calls[2]).parameters[0].arguments;
+    assert_eq!(pack.len(), 2);
+    for arg in [first(&calls[0]), &pack[0]] {
+        assert_eq!(arg.reading, Some(Reading::List));
+        assert!(matches!(arg.ty, hgl_analyser::Type::List { .. }));
+        assert_eq!(arg.taken, Taken::Widened(Widening::Any));
+    }
+    for arg in [first(&calls[1]), &pack[1]] {
+        assert_eq!(arg.reading, Some(Reading::Tuple));
+        assert!(matches!(arg.ty, hgl_analyser::Type::Tuple(_)));
+        assert_eq!(arg.taken, Taken::Widened(Widening::Any));
+    }
+}
+
+/// FMT-5 requires a unique conversion and diagnoses even a tie as missing.
+#[test]
+fn tied_conversion() {
+    let calls = check(
+        r#"module m
+struct Word { n: i64 }
+impl const fn convert{a: bool = true}(value: Word) -> str => "a"
+impl const fn convert{b: bool = true}(value: Word) -> str => "b"
+const fn show(word: Word) -> str => format("{}", word)
+"#,
+        &[codes::OPERATOR_NO_CANDIDATE],
+    );
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].origin, Origin::Implied("FMT-5"));
+    assert!(
+        matches!(&calls[1].outcome, Outcome::Rejected { code: codes::OPERATOR_NO_CANDIDATE, tied, .. } if tied.len() == 2 && tied[0].identity.at != tied[1].identity.at)
+    );
+}
+
+/// OPS-12: concrete inequality defaults forward their options directly.
+#[test]
+fn direct_comparison_defaults() {
+    let calls = check(
+        r#"module m
+const fn different(a: f64, b: f64) -> bool => a != b
+const fn later(a: zoned_datetime, b: zoned_datetime) -> bool => a != b
+const fn configured(a: i64, b: i64) -> bool => ne_{abs: 0.25}(a, b)
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 6);
+    for [written, implied] in calls.as_chunks::<2>().0 {
+        assert_eq!(written.operator.name, "ne_");
+        assert_eq!(implied.operator.name, "eq_");
+        assert_eq!(implied.origin, Origin::Implied("OPS-12"));
+        assert_eq!(written.call, implied.call);
+        assert_eq!(first(written).at, first(implied).at);
+        assert!(selected(implied).candidate.native);
+        assert_eq!(selected(implied).parameters[2].supplied, Supplied::Argument);
+    }
+    assert_eq!(
+        selected(&calls[4]).parameters[2].arguments[0].at,
+        selected(&calls[5]).parameters[2].arguments[0].at
+    );
+}
+
+/// GEN-6: a default belongs to the declaration writing it. Two candidates
+/// inherit the same expression and a candidate has its own option as well.
+#[test]
+fn declared_defaults() {
+    let calls = check(
+        r#"module m
+operator pick{fallback: i64 = 1 + 2}(value: any) -> i64
+impl const fn pick{fallback: i64, extra: i64 = 3 + 4}(value: bool) -> i64 => fallback
+impl const fn pick{fallback: i64}(value: i64) -> i64 => fallback
+const fn a() -> i64 => pick(true)
+const fn b() -> i64 => pick(2)
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 4);
+    for c in &calls[..2] {
+        assert_eq!(c.operator.name, "add_");
+        assert_eq!(c.enclosing.identity.name, "pick");
+        assert_eq!(c.enclosing.part, Part::Default);
+        selected(c);
+    }
+    assert_eq!(calls[0].enclosing.kind, Kind::Operator);
+    assert_eq!(calls[0].enclosing.role, None);
+    assert_eq!(calls[1].enclosing.kind, Kind::Candidate);
+    assert_eq!(calls[1].enclosing.role, Some(hgl_analyser::Role::Value));
+    assert_eq!(
+        calls[1].enclosing.identity.at,
+        selected(&calls[2]).candidate.identity.at
+    );
+    assert_ne!(
+        selected(&calls[2]).candidate.identity.at,
+        selected(&calls[3]).candidate.identity.at
+    );
+}
+
+/// GEN-6: the selection in this default does not depend on T.
+#[test]
+fn independent_operator_default() {
+    let calls = check(
+        r#"module m
+operator seed<T>(x: T) -> i64
+impl const fn seed(x: i64) -> i64 => x
+operator pick<T>{fallback: i64 = seed(1)}(value: T) -> i64
+impl const fn pick{fallback: i64}(value: i64) -> i64 => fallback
+const fn a() -> i64 => pick(1)
+const fn b() -> i64 => pick(2)
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].enclosing.kind, Kind::Operator);
+    assert_eq!(calls[0].enclosing.part, Part::Default);
+    assert_eq!(calls[0].enclosing.role, None);
+    assert_eq!(selected(&calls[0]).candidate.identity.name, "seed");
+}
+
+/// GEN-6 and GEN-7: a neighbouring default needs an instance. Only the
+/// independent selection belongs in this lexical report.
+#[test]
+fn dependent_operator_default() {
+    let calls = check(
+        r#"module m
+operator seed<T>() -> list<T>
+impl const fn seed() -> list<i64> => [5]
+impl const fn seed() -> list<f64> => [2.5]
+operator plain<T>{initial: list<T> = seed<T>(), count: i64 = 1 + 2}(item: T) -> i64
+    requires seed() -> list<T>
+impl const fn plain{initial: list<i64>, count: i64}(item: i64) -> i64 => initial[0]
+const fn use_it() -> i64 => plain(1)
+"#,
+        &[],
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .map(|c| c.operator.name.as_str())
+            .collect::<Vec<_>>(),
+        ["add_", "plain"]
+    );
+}
+
+/// FN-19: a spread error precedes admission, but the operator is bound.
+#[test]
+fn invalid_spread() {
+    let calls = check(
+        r#"module m
+operator total<T, U>(x: T, y: U) -> i64
+impl const fn total(x: i64, y: i64) -> i64 => 1
+const fn use_it(xs: tuple<i64>) -> i64 => total(...xs, 3)
+"#,
+        &[codes::TYPE_MISMATCH],
+    );
+    assert_eq!(calls.len(), 1);
+    assert!(matches!(calls[0].outcome, Outcome::NotJudged { .. }));
 }

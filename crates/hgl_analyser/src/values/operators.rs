@@ -395,6 +395,14 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         generics: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
+        // FN-19: spread validation can return before admission.
+        self.report_site(
+            operator,
+            list.at(),
+            Location::new(self.env.file, name.span),
+            crate::selections::Form::Named,
+            expected,
+        );
         let result = match &self.env.program.modules[operator.module].details[operator.declaration]
         {
             Detail::Callable(signature) => signature.result.as_ref(),
@@ -434,13 +442,6 @@ impl<'a> Typer<'a> {
         generics: Option<&CallArguments>,
         reading: OperatorRead<'_>,
     ) -> (ExprKind, Type) {
-        self.report_site(
-            operator,
-            list.at(),
-            Location::new(self.env.file, name.span),
-            crate::selections::Form::Named,
-            expected,
-        );
         let before_spread = matches!(reading, OperatorRead::BeforeSpread);
         let replay = match reading {
             OperatorRead::Replay(call) => Some(call),
@@ -852,6 +853,7 @@ impl<'a> Typer<'a> {
             self.check_reflected_public_callbacks(public, &given, None);
             given.retain(value_argument);
             let at = Location::new(self.env.file, name.span);
+            self.report_per_instance(at);
             let called = self.call_required(
                 operator,
                 result,

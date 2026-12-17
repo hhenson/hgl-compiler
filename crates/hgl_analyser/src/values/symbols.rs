@@ -141,6 +141,7 @@ impl<'a> Typer<'a> {
             && let Some(operator) = identity
             && let Some(result) = self.required(operator, &[&only], (None, expected), None)
         {
+            self.report_per_instance(symbol.at);
             return self.call_required(
                 operator,
                 result,
@@ -824,6 +825,7 @@ impl<'a> Typer<'a> {
             && let Some(operator) = identity
             && let Some(result) = self.required(operator, &[&left, &right], (None, place), None)
         {
+            self.report_per_instance(symbol.at);
             return self.call_required(
                 operator,
                 result,

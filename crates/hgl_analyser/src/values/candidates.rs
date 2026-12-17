@@ -3173,6 +3173,7 @@ impl<'a> Typer<'a> {
         {
             return Settled::Elsewhere;
         }
+        self.report_per_instance(name);
         let evidence_types: Vec<_> = given
             .iter()
             .map(Given::ty)

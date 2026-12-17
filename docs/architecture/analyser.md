@@ -869,13 +869,17 @@ leaves collection off. Neither entry point changes the diagnostic contract.
 
 The values pass records the site before admission and the GEN-5 decision
 before later call checks. The selected parameter and pack entry give the
-literal reading. Admission counts distinct declarations before ranking.
+literal reading. An `any` slot keeps the operand's own reading. Admission
+counts distinct visible declarations, including those excluded by phase.
+A GEN-6 operator default owns its independent calls once. Calls relying
+on an enclosing generic parameter or requirement await GEN-7 reporting.
 Where selection stops early, a separate reader checks remaining candidates
 for payload and literal fits without spending the caller's reread allowance.
 The results mark truncates observations on rollback. A pure cached reading
 and a retained dependent callback replay their observations with their
 typed expressions. FMT-5 conversions and OPS-12 comparison defaults carry
-the rule that introduced the call.
+the rule that introduced the call. A concrete inequality default reuses
+the equality selection in its checked core body.
 
 ### Symbols
 
