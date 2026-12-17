@@ -3489,7 +3489,7 @@ impl<'a> Typer<'a> {
         selecting: &Selecting,
         arguments: &[(Location, Argument)],
         values: Option<Vec<Expr>>,
-        in_place: &impl Fn(&Type) -> Type,
+        project: &impl Fn(&Type) -> Type,
     ) -> AtInstance<'a> {
         self.modes.graph = selecting.graph;
         let operator = selecting.operator;
@@ -3505,6 +3505,16 @@ impl<'a> Typer<'a> {
             return AtInstance::Untold;
         }
 
+        // GEN-5, GEN-7 D2, TYPE-18: a member can settle a query in
+        // either an operand or the result requested of the candidate.
+        let resolve = |ty| {
+            if self.modes.trying_member {
+                program.resolve_instance_type(ty)
+            } else {
+                ty
+            }
+        };
+        let in_place = |ty: &Type| resolve(project(ty));
         let mut values = values.map(Vec::into_iter);
         let instance: Vec<_> = arguments.iter().map(|(at, value)| (*at, value)).collect();
         let argument_in_place = |value: &Argument| match crate::instance::placed(value, &instance) {
@@ -3523,15 +3533,14 @@ impl<'a> Typer<'a> {
                 given.value = values
                     .as_mut()
                     .and_then(Iterator::next)
+                    .map(|value| Expr {
+                        ty: resolve(value.ty),
+                        ..value
+                    })
                     .unwrap_or_else(|| Expr {
                         ty: in_place(&given.value.ty),
                         ..given.value.clone()
                     });
-                // GEN-7 D2, TYPE-18: the member can decide the result of
-                // a query inside a tuple position's type.
-                if self.modes.trying_member {
-                    given.value.ty = program.resolve_instance_type(given.value.ty);
-                }
                 given.retried &= given.by_function;
                 if let Some(callback) = &mut given.dependent_callback {
                     if let Type::Function(template) =

@@ -481,14 +481,7 @@ impl<'a> Typer<'a> {
             // GEN-7, TYPE-18: an open generic body's provisional operator
             // result cannot settle a Type-valued argument or its requirements.
             // Reread the cold operand with the concrete body and its locals.
-            crate::constant::QueryType::InstanceDependent(
-                self.env
-                    .signature
-                    .generics
-                    .iter()
-                    .map(super::type_queries::query_binding)
-                    .collect(),
-            )
+            crate::constant::QueryType::InstanceDependent(self.query_bindings(query))
         } else if has_unknown {
             if self.results.diagnostics.has_errors() {
                 crate::constant::QueryType::Reported

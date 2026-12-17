@@ -96,6 +96,7 @@ transpiler: done
 
 analyser: partial
 
+- Under a membership, the analyser resolves queries in the requested result as well as the operands before selecting a candidate. The request can come from the context or an explicit output argument (GEN-7 D2, TYPE-18, #1836).
 - When list and set candidates admit the same inline sequence, select among the list candidates. A fixed list takes the literal's written extent. A failed extent or requirement can leave only the set reading. After ERR-15 chooses the fewest result payload reads, compare all ambiguous literal positions together. Crossed surviving readings and a tie within one reading are ambiguous. Within the selected reading, parameter and result type matches settle numeric literal precision before conditions, including when an exact match fails its condition.
 
 - In a value function, a call of an operator, by name or by the symbol that stands for it, selects among its value candidates: the requested output first, then the inputs; an integer literal selects as an `i64` before it is widened, which the candidates' types settle before their conditions, and candidates that tie in which literals they widen give way to the one that widens every one; no candidate and a tie rejected

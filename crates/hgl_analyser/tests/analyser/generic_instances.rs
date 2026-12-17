@@ -4960,6 +4960,113 @@ fn tuple_equality_rejects_the_member_with_a_different_query_result() {
     );
 }
 
+/// GEN-7 D2/D4, TYPE-18, EXPR-8, OPS-2: no signature contains a query
+/// in this module. Each tuple position must still use the member's type.
+#[test]
+fn tuple_equality_resolves_queries_found_only_in_the_body() {
+    let declaration = r#"const fn body_only<T>(v: T) -> bool requires T in {i64, str} {
+    let tag = Tag<type(descriptor(values<T>()))>(rank: 1)
+    return (tag, 1) == (Tag<type(descriptor(values<T>()))>(rank: 1), 1)
+}
+"#;
+    let checked = module(&format!(
+        r#"{TAG_QUERY}{declaration}
+const fn flag() -> bool => body_only(1)
+const fn text() -> bool => body_only("s")
+"#,
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let fixed = declaration.replace(
+        "== (Tag<type(descriptor(values<T>()))>",
+        "== (Tag<type(true)>",
+    );
+    rejects_str_member(&format!("{TAG_QUERY}{fixed}"), "==", "OPS-2");
+}
+
+/// GEN-7 D2/D4, TYPE-18, OPS-2: hoisting the constructor keeps the
+/// local read by its query. An unrelated generic can remain unbound.
+#[test]
+fn tuple_equality_keeps_the_local_in_a_hoisted_query() {
+    let declaration = r#"const fn hoisted<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> bool
+    requires T in {i64, str} {
+    let xs = values<T>()
+    let tag = Tag<type(descriptor(xs))>(rank: 1)
+    return (tag, 1) == (a, 1)
+}
+"#;
+    let checked = module(&format!(
+        r#"{TAG_QUERY}{declaration}
+const fn flag(a: Tag<type(true)>) -> bool => hoisted(1, a)
+const fn text(a: Tag<type("")>) -> bool => hoisted("s", a)
+"#,
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let extra = declaration.replace("hoisted<T>(", "hoisted<T, U>(unused: U, ");
+    let checked = module(&format!("{TAG_QUERY}{extra}"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let fixed = declaration.replace("== (a, 1)", "== (Tag<type(true)>(rank: 1), 1)");
+    rejects_str_member(&format!("{TAG_QUERY}{fixed}"), "==", "OPS-2");
+}
+
+/// GEN-5, GEN-7 D2, TYPE-18: both a contextual request and an explicit
+/// output argument select the overload for the same member as the input.
+#[test]
+fn tuple_membership_resolves_the_requested_operator_result() {
+    let tag = "Tag<type(descriptor(values<T>()))>";
+    for explicit in [false, true] {
+        let declaration = |result: &str| {
+            // An inferred local leaves only the explicit result request.
+            let body = if explicit {
+                format!(
+                    "{{\n    let r = recover<tuple<{tag}, i64>, {result}>((a, 1))\n    return r\n}}"
+                )
+            } else {
+                "=> recover((a, 1))".to_owned()
+            };
+            format!(
+                r#"{TAG_QUERY}operator recover<A, R>(a: A) -> R
+impl const fn recover(a: tuple<Tag<type(true)>, i64>) -> Tag<type(true)> => a[0]
+impl const fn recover(a: tuple<Tag<type("")>, i64>) -> Tag<type("")> => a[0]
+const fn contextual<T>(v: T, a: {tag})
+    -> {result} requires T in {{i64, str}} {body}
+"#
+            )
+        };
+        let checked = module(&format!(
+            r#"{}
+const fn flag(a: Tag<type(true)>) -> Tag<type(true)> => contextual(1, a)
+const fn text(a: Tag<type("")>) -> Tag<type("")> => contextual("s", a)
+"#,
+            declaration(tag)
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        for (caller, ty) in [("flag", "bool"), ("text", "str")] {
+            let instance = instance_called_by(&checked, body(&checked, caller));
+            assert_eq!(
+                called(&checked, &instance),
+                [format!("recover(tuple<Tag<{ty}>, i64>)")]
+            );
+        }
+        rejects_str_member(&declaration("Tag<type(true)>"), "recover", "GEN-5");
+    }
+}
+
+/// GEN-7 D2: a fixed bool tag fits the first member only. Check that
+/// the uncalled declaration rejects for the second member at the operator.
+fn rejects_str_member(source: &str, operator: &str, rule: &str) {
+    let checked = module(source);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "operator/operator.no_candidate");
+    assert_eq!(finding.rule, rule);
+    assert_eq!(finding.primary, operator);
+    assert!(
+        checked.report.contains("for `T` = `str`"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3, FN-17: the same inline list read in an anonymous function given
 /// to an operator. The callback's template, `fn(i64) -> i64`, is the same
 /// for each member of `T`; what its body reads is not. A callback's

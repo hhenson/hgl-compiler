@@ -195,6 +195,9 @@ fn query_type_with_bindings_inner(
                 };
                 typer.declare(&parameter.name, parameter.at, kind, ty, true);
             }
+            if !instance.is_empty() {
+                typer.declare_query_locals(query, instance);
+            }
             let Some(operand) = query.operand(crate::body::terms::Operand::Sole) else {
                 return QueryType::Unresolved;
             };
@@ -218,24 +221,7 @@ fn query_type_with_bindings_inner(
                 && !type_has_deferred_query(&ty)
                 && (!found.selecting.borrow().is_empty() || typer.results.nested_query_selects)
             {
-                // Capture only parameters used by the operand. The argument taking
-                // this default is not an input unless the default actually names it.
-                let used: HashSet<_> = crate::body::walk::references(query.body(), query.used)
-                    .filter_map(
-                        |reference| match program.binding_of(query.owner, reference)? {
-                            Binding::Local { at, .. } => Some(*at),
-                            _ => None,
-                        },
-                    )
-                    .collect();
-                let visible = signature.generics.iter().filter(|generic| {
-                    used.contains(&generic.at)
-                        || signature.parameters.iter().any(|parameter| {
-                            used.contains(&parameter.at)
-                                && super::inference::mentions(&parameter.ty, &[generic.at])
-                        })
-                });
-                QueryType::InstanceDependent(visible.map(query_binding).collect())
+                QueryType::InstanceDependent(typer.query_bindings(query))
             } else if has_unknown || type_has_deferred_query(&ty) {
                 QueryType::Unresolved
             } else {
@@ -246,7 +232,7 @@ fn query_type_with_bindings_inner(
 }
 
 /// Capture a generic parameter until a cold operand selects its concrete result.
-pub(super) fn query_binding(g: &crate::GenericParameter) -> (Location, Argument) {
+fn query_binding(g: &crate::GenericParameter) -> (Location, Argument) {
     let arg = if matches!(g.kind, GenericKind::Value(_)) {
         Argument::Constant(Constant {
             text: g.name.clone(),
@@ -1111,6 +1097,73 @@ impl Program {
 }
 
 impl<'a> Typer<'a> {
+    /// TYPE-18, GEN-7: restore the captured local types after substitution.
+    /// The resolved reference identifies the binding even under shadowing.
+    fn declare_query_locals(&mut self, query: &SourceUse, bindings: &[(Location, Argument)]) {
+        for reference in crate::body::walk::references(query.body(), query.used) {
+            let Some(Binding::Local { at, kind }) =
+                self.env.program.binding_of(query.owner, reference)
+            else {
+                continue;
+            };
+            if *kind == LocalKind::GenericParameter || self.flow.declared.contains_key(at) {
+                continue;
+            }
+            if let Some((_, Argument::Type(ty))) = bindings.iter().find(|(loc, _)| loc == at)
+                && let Some(name) = crate::body::walk::name(query.body(), reference)
+            {
+                self.declare(&name.text, *at, *kind, ty.clone(), true);
+            }
+        }
+    }
+
+    /// TYPE-18, GEN-7: capture only bindings the cold operand uses. An
+    /// unrelated generic may remain open in a membership trial. A default
+    /// likewise need not depend on the parameter it supplies.
+    pub(super) fn query_bindings(&self, query: &SourceUse) -> Vec<(Location, Argument)> {
+        let signature = self.env.signature;
+        let mut used = HashSet::new();
+        let mut locals = Vec::new();
+        for reference in crate::body::walk::references(query.body(), query.used) {
+            let Some(Binding::Local { at, .. }) =
+                self.env.program.binding_of(query.owner, reference)
+            else {
+                continue;
+            };
+            if !used.insert(*at) || signature.parameters.iter().any(|p| p.at == *at) {
+                continue;
+            }
+            if let Some(&id) = self.flow.declared.get(at) {
+                // GEN-7 I3: a provisional operator result can change when
+                // its initializer is read in the instance. Keep the body
+                // dependent on its generics until that reading.
+                if self.flow.provisional_locals.contains_key(&id) {
+                    return signature.generics.iter().map(query_binding).collect();
+                }
+                locals.push(&self.flow.locals[id]);
+            }
+        }
+        let visible = signature.generics.iter().filter(|generic| {
+            let mentions = |ty: &Type| super::inference::mentions(ty, &[generic.at]);
+            used.contains(&generic.at)
+                || signature
+                    .parameters
+                    .iter()
+                    .any(|p| used.contains(&p.at) && mentions(&p.ty))
+                || locals.iter().any(|local| mentions(&local.ty))
+        });
+        // The signature supplies parameter types on replay. Earlier locals
+        // supply only their types, so no initializer runs in the query.
+        visible
+            .map(query_binding)
+            .chain(
+                locals
+                    .iter()
+                    .map(|local| (local.at, Argument::Type(local.ty.clone()))),
+            )
+            .collect()
+    }
+
     /// Remember TYPE-18 queries before a deferred constant is evaluated.
     pub(super) fn constant_queries(
         &mut self,
