@@ -3,7 +3,7 @@ module demo.ordered_bindings
 fn digits(a: i64, b: i64) -> i64 => a * 10 + b
 fn pass(x: i64) -> i64 => x
 
-# EXPR-2, CTRL-7, CTRL-11. Both arms bind current before the second
+# EXPR-2, CTRL-11, CTRL-14. Both arms bind current before the second
 # argument's call wires its temporal choice.
 fn ordered(first: i64, other: i64, flag: bool, const gate: bool) -> i64 {
     var current: i64

@@ -416,7 +416,7 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// CTRL-4, CTRL-7, CTRL-11: rendering a producer can both use and
+    /// CTRL-4, CTRL-11, CTRL-14: rendering a producer can both use and
     /// establish bindings. Do it after earlier operands, then write its
     /// declaration before the next operand can change any of its inputs.
     fn producer(
@@ -626,7 +626,10 @@ impl<'a> Printer<'a> {
                         emitter.missing_reason(*at, reasons::with(&reasons::VALUE_TYPE, &[list])),
                     );
                 };
-                let entries = Self::hold(emitter, scope, "entries", "auto&", text);
+                // TYPE-10: hold the fixed list by value. A reference could
+                // name part of a temporary that dies at the end of its
+                // declaration, before the conversion reads it.
+                let entries = Self::hold(emitter, scope, "entries", "auto", text);
                 text = format!("{ty}({entries}.begin(), {entries}.end())");
             }
             if sequenced && !matches!(input.from, Ok(Operand::Temp { .. })) {

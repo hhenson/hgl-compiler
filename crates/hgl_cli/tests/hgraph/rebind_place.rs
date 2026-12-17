@@ -34,7 +34,7 @@ fn a_field_assignment_rebinds_the_var_on_the_sdk() {
     );
 }
 
-/// EXPR-2, CTRL-4, CTRL-7, CTRL-11: compile and run both capture orders.
+/// EXPR-2, CTRL-4, CTRL-11, CTRL-14: compile and run both capture orders.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn graph_operands_capture_at_their_evaluation_point() {

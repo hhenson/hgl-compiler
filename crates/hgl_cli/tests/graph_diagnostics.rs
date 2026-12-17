@@ -36,7 +36,7 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
     );
 }
 
-/// EXPR-2, CTRL-4, CTRL-7: a wiring-time argument can supply a later
+/// EXPR-2, CTRL-4, CTRL-14: a wiring-time argument can supply a later
 /// call's capture. A later assignment cannot supply an earlier capture.
 #[test]
 fn graph_arguments_capture_only_prior_bindings() {
