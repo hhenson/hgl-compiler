@@ -12,7 +12,7 @@ use crate::{LocalKind, codes, error};
 use super::arguments::Takes;
 use super::control::{
     RANGE_LOWER, RANGE_UPPER, bound_by_loop, composed_extent, comprehension_extent_error,
-    duplicate_switch_label, iterates, range_connection,
+    counted_when_built, duplicate_switch_label, iterates, range_connection,
 };
 use super::fit::{field_value_type, not_null, open, whole};
 use super::inference::type_pack;
@@ -644,13 +644,16 @@ impl GraphDestinations {
         if over == ValueCategory::Unsettled || open(&sequence.ty) {
             return;
         }
-        let Some(extent) = composed_extent(&sequence.ty, over, collection_size) else {
+        let extent = composed_extent(&sequence.ty, over, collection_size);
+        if extent.is_none() && !counted_when_built(sequence, over) {
             typer
                 .results
                 .diagnostics
                 .emit(comprehension_extent_error(sequence.at));
             return;
-        };
+        }
+        // EXPR-17: a count known only when the graph is built gives a
+        // `list<T>` with no size, which a fixed destination rejects.
         if let Type::List {
             element,
             size: Some(_),
@@ -658,7 +661,7 @@ impl GraphDestinations {
         {
             let actual = Type::List {
                 element: element.clone(),
-                size: Some(extent.clone()),
+                size: extent.cloned(),
             };
             typer.conforms(&actual, expected, at, "the expected list type");
         }

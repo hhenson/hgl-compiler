@@ -45,6 +45,8 @@ mod hgraph_0_9_36;
 mod instance_obligations;
 #[path = "hgraph/list_indices.rs"]
 mod list_indices;
+#[path = "hgraph/loops_counted_when_built.rs"]
+mod loops_counted_when_built;
 #[path = "hgraph/nullable_default.rs"]
 mod nullable_default;
 #[path = "hgraph/nullable_dict.rs"]

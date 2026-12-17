@@ -123,6 +123,7 @@ catalogue! {
     ABSTRACT_STRUCT_FIELD_NAME = "an abstract struct with a field of its own name", Some("TYPE-3"), None;
     VALUE_LIST_COMPREHENSION = "this list comprehension", Some("EXPR-9"), None;
     LIST_COMPREHENSION_SIZE = "a list comprehension with an unresolved fixed size", Some("TYPE-10"), None;
+    UNSIZED_COMPOSED_LIST = "a value made of connections", Some("EXPR-17"), Some(1327);
 }
 
 /// A named reason with the values its diagnostic displays at this site.

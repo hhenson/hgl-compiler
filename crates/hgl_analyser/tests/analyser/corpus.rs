@@ -159,11 +159,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "SVC-1 to SVC-31: services and adaptors syntax",
     ),
     (
-        "hgl_spec/spec/language/functions-and-phases.md",
-        "examples.loop_forms",
-        "EXPR-17: `shifted_unsized` has a count known only when the graph is built (#1637)",
-    ),
-    (
         "hgl_spec/spec/language/services-and-adaptors.md",
         "examples.services.desk",
         "SVC-1 to SVC-31: services and adaptors syntax",

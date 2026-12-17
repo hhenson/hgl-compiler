@@ -456,6 +456,82 @@ fn ordinary_iterables_keep_values_and_size_connections() {
     ));
 }
 
+/// EXPR-17, TYPE-10: over a `const` parameter of `list<T>`, `set<T>` or
+/// `dict<K, V>`, or a call of a value function that gives one, the count
+/// is known only when the graph is built. The connected result is
+/// `list<T>` with no size; ordinary entries give the ordinary `list<T>`.
+/// A place that takes `list<T, N>` rejects with `type.mismatch` (#1637).
+/// Over a connection of `list<T>` the loop keeps `list.size` (#1290).
+#[test]
+fn composition_loops_counted_when_built_give_unsized_lists() {
+    let checked = module(concat!(
+        "fn shifted_unsized(const xs: list<i64>, offset: i64) -> list<i64> =>\n",
+        "    [for x in xs: x + offset]\n",
+        "fn over_set(const xs: set<i64>, offset: i64) -> list<i64> => [for x in xs: x + offset]\n",
+        "fn over_dict(const prices: dict<str, i64>, offset: i64) -> list<i64> =>\n",
+        "    [for name, price in prices: price + offset]\n",
+        "const fn items() -> list<i64> => [1, 2]\n",
+        "fn over_call(offset: i64) -> list<i64> => [for x in items(): x + offset]\n",
+        "fn ordinary(const xs: list<i64>) -> list<i64> => [for x in xs: x * 2]\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (function, category) in [
+        ("shifted_unsized", ValueCategory::Connection),
+        ("over_set", ValueCategory::Connection),
+        ("over_dict", ValueCategory::Connection),
+        ("over_call", ValueCategory::Connection),
+        ("ordinary", ValueCategory::Value),
+    ] {
+        let graph = body(&checked, function);
+        let mut results = Vec::new();
+        walk_statements(&graph.statements, &mut |expr| {
+            if let ExprKind::ListComprehension { names, .. } = &expr.kind {
+                for &name in names {
+                    assert_eq!(graph.locals[name].category, ValueCategory::Value);
+                }
+                results.push((expr.ty.to_string(), expr.category));
+            }
+        });
+        assert_eq!(results, [("list<i64>".into(), category)], "{function}");
+    }
+
+    let rejected = module(concat!(
+        "fn first_fixed<N>(items: list<i64, N>) -> i64 => items[0]\n",
+        "fn argument(const xs: list<i64>, offset: i64) -> i64 =>\n",
+        "    first_fixed([for x in xs: x + offset])\n",
+        "fn sized(const xs: list<i64>, offset: i64) -> list<i64, 2> => [for x in xs: x + offset]\n",
+        "fn growing_list(values: list<i64>) -> list<i64, 4> => [for item in values: item]\n",
+    ));
+    assert_eq!(
+        rejected
+            .findings
+            .iter()
+            .map(|f| (f.primary.as_str(), f.code.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("[for x in xs: x + offset]", "type/type.mismatch"),
+            ("[for x in xs: x + offset]", "type/type.mismatch"),
+            ("values", "type/list.size"),
+        ],
+        "{}",
+        rejected.report
+    );
+    assert!(
+        rejected
+            .report
+            .contains("this is `list<i64>`, and the parameter `items` is `list<i64, N>`"),
+        "{}",
+        rejected.report
+    );
+    assert!(
+        rejected
+            .report
+            .contains("this is `list<i64>`, and the function's result is `list<i64, 2>`"),
+        "{}",
+        rejected.report
+    );
+}
+
 /// GEN-7 I6, EXPR-17: a generic list supplies its count even outside
 /// a test's candidate scope. Its elements are ordinary in each instance.
 #[test]
@@ -558,6 +634,8 @@ fn unknown(x: i64) -> list<i64, 3> => items<L>(x)
 
 /// GEN-8c, EXPR-17: a runtime const parameter does not prove a
 /// constant literal, including inside another collection or a generic.
+/// Its count is known only when the graph is built, so the loop gives
+/// `list<T>`, which the fixed result rejects (TYPE-10, #1637).
 /// EXPR-9 distinguishes a block `{a}` from a singleton set `{a,}`.
 #[test]
 fn graph_build_values_do_not_supply_constant_pass_counts() {
@@ -581,11 +659,16 @@ fn outer(const n: i64, x: i64) -> list<i64, 2> => by_type(n, x)
             .map(|f| (f.primary.as_str(), f.code.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("[{a}, {2}]", "type/list.size"),
-            (r#"{"a": {a}, "b": {2}}"#, "type/list.size"),
-            ("[{a,}, {2,}]", "type/list.size"),
-            (r#"{"a": {a,}, "b": {2,}}"#, "type/list.size"),
-            ("[a, a]", "type/list.size"),
+            ("[for v in [{a}, {2}]: x]", "type/type.mismatch"),
+            (
+                r#"[for k, v in {"a": {a}, "b": {2}}: x]"#,
+                "type/type.mismatch"
+            ),
+            ("[for v in [{a,}, {2,}]: x]", "type/type.mismatch"),
+            (
+                r#"[for k, v in {"a": {a,}, "b": {2,}}: x]"#,
+                "type/type.mismatch"
+            ),
             ("items", "type/type.mismatch")
         ],
         "{}",
@@ -625,8 +708,9 @@ fn wrong(x: i64) -> list<i64, 3> => triple<1>(x)
     );
 }
 
-/// EXPR-17, GEN-8c: a generic key cannot postpone rejection of a
-/// different key that is known only when building the graph.
+/// EXPR-17, GEN-8c: a generic key cannot make a literal with a key
+/// known only when building the graph a compile-time constant: the loop
+/// gives `list<T>`, which the fixed result rejects (TYPE-10, #1637).
 #[test]
 fn literal_members_and_keys_must_be_compile_time_constants() {
     let checked = module(
@@ -643,15 +727,17 @@ fn wrong(x: i64) -> list<i64, 3> => [for i in {10, 20}: i + x]
             .map(|f| (f.primary.as_str(), f.code.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("{n: 10, a: 20}", "type/list.size"),
-            ("{10, a}", "type/list.size"),
+            ("[for k, v in {n: 10, a: 20}: v + x]", "type/type.mismatch"),
+            ("[for i in {10, a}: i + x]", "type/type.mismatch"),
             ("[for i in {10, 20}: i + x]", "type/type.mismatch")
         ],
         "{}",
         checked.report
     );
     assert!(
-        checked.report.contains("not known at compile time"),
+        checked
+            .report
+            .contains("this is `list<i64>`, and the function's result is `list<i64, 2>`"),
         "{}",
         checked.report
     );
