@@ -2278,6 +2278,97 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         std::fs::remove_file(directory.join("hgraphConfigVersion.cmake")).unwrap();
         runtime_refused("hgraph-versionless", &without, &own_deps, &[], &directory);
     }
+    // The version file is the installed one. A config file that writes a
+    // redirect of its own, one that would answer for it at its version, has
+    // none, and a consumer of that prefix would not have the redirect.
+    {
+        let redirecting = private_deps("redirecting-deps");
+        let directory = redirecting.join("lib/cmake/fmt");
+        let version = directory.join("fmt-config-version.cmake");
+        let number = fmt_version_number(&std::fs::read_to_string(&version).unwrap());
+        std::fs::remove_file(&version).unwrap();
+        let config = directory.join("fmt-config.cmake");
+        let mut writing = std::fs::read_to_string(&config).unwrap();
+        writing.push_str(&format!(
+            "\nset(fmt_VERSION \"{number}\")\n\
+             file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config.cmake\"\n\
+             \x20   \"include([==[${{CMAKE_CURRENT_LIST_FILE}}]==])\\n\
+             set(fmt_DIR [==[${{CMAKE_CURRENT_LIST_DIR}}]==] CACHE PATH x FORCE)\\n\
+             set(fmt_DIR [==[${{CMAKE_CURRENT_LIST_DIR}}]==])\\n\")\n\
+             file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config-version.cmake\" [=[\n\
+             set(PACKAGE_VERSION \"{number}\")\n\
+             set(PACKAGE_VERSION_COMPATIBLE TRUE)\n\
+             set(PACKAGE_VERSION_EXACT TRUE)\n\
+             ]=])\n"
+        ));
+        std::fs::write(&config, writing).unwrap();
+        runtime_refused(
+            "versionless-redirecting",
+            &any_fmt,
+            &redirecting,
+            &[],
+            &directory,
+        );
+    }
+    // Looking for the version file loads no config file again: it is loaded
+    // as often as finding hgraph loads it, so one that would give other
+    // headers, or decline, when loaded once more does neither.
+    for (at, again) in [
+        "set_property(TARGET fmt::fmt PROPERTY INTERFACE_INCLUDE_DIRECTORIES \"/headers-of-a-second-load\")",
+        "set(fmt_FOUND FALSE)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("loaded-again-{at}");
+        let prefix = private_deps(&format!("{name}-deps"));
+        let config = prefix.join("lib/cmake/fmt/fmt-config.cmake");
+        let given = std::fs::read_to_string(&config).unwrap();
+        let loads = root.join(format!("{name}-loads.txt"));
+        let counting = format!(
+            "{given}\nget_property(fmt_loads GLOBAL PROPERTY fmt_loads)\n\
+             string(APPEND fmt_loads x)\n\
+             set_property(GLOBAL PROPERTY fmt_loads \"${{fmt_loads}}\")\n\
+             file(WRITE \"{}\" \"${{fmt_loads}}\")\n",
+            loads.display()
+        );
+        std::fs::write(&config, &counting).unwrap();
+        let plain = root.join(format!("{name}-plain"));
+        std::fs::create_dir(&plain).unwrap();
+        std::fs::write(
+            plain.join("CMakeLists.txt"),
+            format!(
+                "cmake_minimum_required(VERSION 3.25)\nproject(plain LANGUAGES CXX)\n\
+                 list(PREPEND CMAKE_PREFIX_PATH \"{}\" \"{}\")\n\
+                 find_package(hgraph CONFIG REQUIRED)\n",
+                guarded.display(),
+                prefix.display()
+            ),
+        )
+        .unwrap();
+        succeeded(
+            &name,
+            configure(&plain, &format!("{name}-plain-build"), &[]),
+        );
+        let ordinary = std::fs::read_to_string(&loads).unwrap();
+        assert!(!ordinary.is_empty());
+        std::fs::write(
+            &config,
+            format!("{counting}if(fmt_loads STREQUAL \"{ordinary}x\")\n{again}\nendif()\n"),
+        )
+        .unwrap();
+        std::fs::remove_file(&loads).unwrap();
+        let built = runtime(&name, &guarded, &prefix);
+        assert_eq!(
+            std::fs::read_to_string(&loads).unwrap(),
+            ordinary,
+            "{again}"
+        );
+        let ninja_file = std::fs::read_to_string(built.join("build.ninja")).unwrap();
+        assert!(!ninja_file.contains("/headers-of-a-second-load"), "{again}");
+        let consuming = format!("{name}-consumer");
+        succeeded(&consuming, consumer(&consuming, &built, &[]));
+    }
     // Of a link, which of the two version files is the config file's is
     // CMake's to say. That one alone is enough, and the other alone is not.
     {

@@ -185,27 +185,88 @@ function(_hglrt_imported_headers target property result)
     set(${result} "${directories}" PARENT_SCOPE)
 endfunction()
 
-# Stops the library's configure unless CMake takes the recorded package of
+# Makes `into` hold what `directory` holds, each entry a link to it: a version
+# file run from there finds what is beside it.
+function(_hglrt_link_entries directory into)
+    file(MAKE_DIRECTORY "${into}")
+    string(REGEX REPLACE "([][*?])" "[\\1]" pattern "${directory}")
+    file(GLOB names LIST_DIRECTORIES TRUE RELATIVE "${directory}" "${pattern}/*")
+    foreach(name IN LISTS names)
+        file(CREATE_LINK "${directory}/${name}" "${into}/${name}" SYMBOLIC)
+    endforeach()
+endfunction()
+
+# Makes `mirror` the package directory of `package` with its config files
+# empty, and a config file that is a link a link still, to an empty file with
+# the same version files beside it. CMake asked for the package there chooses
+# and runs the version file it would in `directory`, and loads nothing.
+function(_hglrt_mirror_package package directory mirror)
+    file(REMOVE_RECURSE "${mirror}")
+    _hglrt_link_entries("${directory}" "${mirror}")
+    string(TOLOWER "${package}" lower)
+    foreach(name "${package}Config.cmake" "${lower}-config.cmake")
+        set(config "${directory}/${name}")
+        if(NOT EXISTS "${config}" OR IS_DIRECTORY "${config}")
+            continue()
+        endif()
+        set(empty "${mirror}/${name}")
+        if(IS_SYMLINK "${config}")
+            file(REAL_PATH "${config}" resolved)
+            get_filename_component(beside "${resolved}" DIRECTORY)
+            get_filename_component(target "${resolved}" NAME)
+            set(empty "${mirror}/${target}")
+            if(NOT beside STREQUAL directory)
+                _hglrt_link_entries("${beside}" "${mirror}/.linked/${name}")
+                set(empty "${mirror}/.linked/${name}/${target}")
+            endif()
+            file(REMOVE "${mirror}/${name}")
+            file(CREATE_LINK "${empty}" "${mirror}/${name}" SYMBOLIC)
+        endif()
+        # Removed first: writing to the link that is there would write to the
+        # installed file.
+        file(REMOVE "${empty}")
+        file(WRITE "${empty}" "")
+    endforeach()
+endfunction()
+
+# Stops the library's configure unless CMake takes the installed package of
 # `package` for exactly the version it was found at, as a consumer's lookup
 # will ask it to. That takes a version file for the config file, and which
 # file that is, of a config file that is a link, is for this CMake to say: so
-# it is asked. A config file may say a version with no version file there. A
-# function, so that what the package sets when it is loaded again ends with
-# it.
+# it is asked. It is asked in a CMake of its own, of a mirror with empty
+# config files: a config file may say a version with no version file there or
+# write a redirect that answers in its place, and loading one again may
+# change the targets it gave.
 function(_hglrt_require_version_file package)
     set(directory "${_hglrt_prefix_${package}}/lib/cmake/${package}")
     set(name ${package}_VERSION)
     set(version "${${name}}")
-    set(taken FALSE)
+    set(said "it was found at no version")
+    set(status 1)
     if(NOT "${version}" STREQUAL "")
-        set(${package}_DIR "${directory}")
-        find_package(${package} ${version} EXACT CONFIG QUIET PATHS "${directory}" NO_DEFAULT_PATH)
-        set(taken "${${package}_FOUND}")
+        set(mirror "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hglrt-version-files/${package}")
+        _hglrt_mirror_package(${package} "${directory}" "${mirror}")
+        file(WRITE "${mirror}.cmake" [=[
+cmake_minimum_required(VERSION 3.25)
+set(${PACKAGE}_DIR "${DIRECTORY}")
+find_package(${PACKAGE} ${VERSION} EXACT CONFIG QUIET PATHS "${DIRECTORY}" NO_DEFAULT_PATH)
+if(NOT ${PACKAGE}_FOUND)
+    message(FATAL_ERROR "config files [${${PACKAGE}_CONSIDERED_CONFIGS}], versions [${${PACKAGE}_CONSIDERED_VERSIONS}]")
+endif()
+]=])
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" "-DPACKAGE=${package}" "-DVERSION=${version}" "-DDIRECTORY=${mirror}"
+                "-DCMAKE_SIZEOF_VOID_P=${CMAKE_SIZEOF_VOID_P}"
+                "-DCMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS=${CMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS}"
+                -P "${mirror}.cmake"
+            RESULT_VARIABLE status
+            OUTPUT_VARIABLE said
+            ERROR_VARIABLE said)
     endif()
-    if(NOT taken)
+    if(NOT status STREQUAL "0")
         message(FATAL_ERROR "the ${package} package in ${directory} has no version file that CMake takes for its \
 config file, at the version it was found at\n  expected: a version file that accepts ${package} [${version}] as exactly \
-that\n  actual:   none that CMake takes\n  remedy:   install ${package} with its version file.")
+that\n  actual:   ${said}\n  remedy:   install ${package} with its version file.")
     endif()
 endfunction()
 
@@ -239,7 +300,6 @@ function(_hglrt_record_imports result)
             string(APPEND code "set(_hglrt_headers_${id}_${property} ${given})\n")
         endforeach()
     endforeach()
-    # Last: it loads the packages again.
     foreach(package IN LISTS _hglrt_packages)
         _hglrt_require_version_file(${package})
     endforeach()
