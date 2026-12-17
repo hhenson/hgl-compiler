@@ -69,6 +69,7 @@ const UNIX_GATE_TESTS: &[&str] = &[
     "an_interrupt_of_hgl_alone_stops_a_run_in_real_time",
     "build_reuse::writes_ninjas_compilation_database_without_rebuilding",
     "hgraph_0_9_36::the_runtime_takes_only_the_sdk_of_the_locked_commit",
+    "hglrt_package::a_leading_tilde_is_part_of_a_relative_name",
     "hglrt_package::the_exported_package_takes_only_its_recorded_sdk",
 ];
 
