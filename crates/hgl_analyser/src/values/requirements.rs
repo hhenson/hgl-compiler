@@ -600,38 +600,35 @@ impl<'a> Typer<'a> {
     /// The requirement is read where it is `O in {types}` for the bare
     /// parameter `O` the result is, alone or joined to others by `&&`:
     /// where several are so joined, the result is in every set.
-    pub(super) fn result_among(
+    pub(super) fn result_intersection(
         &self,
         operator: OperatorRef,
         public: &Signature,
         map: &[(Location, &Argument)],
         own: &[Location],
+        mut origins: Option<&mut super::reports::ResultOrigins>,
     ) -> Option<Vec<Type>> {
-        let Some(Type::Parameter { at, .. }) = &public.result else {
-            return None;
-        };
-        let module = &self.env.program.modules[operator.module];
-        let declaration = &module.declarations[operator.declaration];
-        let condition = declaration.written_condition(self.env.program)?;
-        let mut sets = Vec::new();
-        result_sets(self.env.program, &condition, *at, &mut sets);
-        // The types one set admits; `None` for a set with a member that
-        // is no type, or that still names a generic parameter. Such a
-        // set says nothing here.
-        let types_of = |set: &SourceUse| -> Option<Vec<Type>> {
+        let sets = self.result_memberships(operator, public)?;
+        // An incomplete set contributes neither types nor origins.
+        let mut types_of = |set: &SourceUse| -> Option<Vec<Type>> {
             let mut types = Vec::new();
+            let mut slots = Vec::new();
             for member in set.parts() {
                 if !member.source_type() {
                     return None;
                 }
-                // What the `read` pass said the type written there
-                // means.
                 let written = self.env.program.written_of(member.owner, member.used)?;
+                if origins.is_some() {
+                    slots.push(super::operators::output_parameter(public, &written.ty));
+                }
                 let ty = placed(substitute_within(&written.ty, map), own);
                 if !whole(&ty) {
                     return None;
                 }
                 types.push(ty);
+            }
+            if let Some(origins) = origins.as_deref_mut() {
+                origins.record(&types, slots);
             }
             Some(types)
         };
@@ -3068,7 +3065,7 @@ pub(super) fn conjoined_terms(
 /// The set of each requirement `name in {...}` in `node`: the relation
 /// itself, the sides of an `&&`, and those in parentheses. Each must
 /// hold, so the name is in every one of them.
-fn result_sets(
+pub(super) fn result_sets(
     program: &Program,
     node: &SourceUse,
     parameter: Location,

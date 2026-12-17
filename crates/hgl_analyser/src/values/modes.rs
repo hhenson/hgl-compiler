@@ -50,6 +50,8 @@ pub(super) struct Modes {
     pub(super) trying_member: bool,
     /// Reads dependencies from both arms of a parameter default (UNIT-8).
     pub(super) lexical_default_dependencies: bool,
+    /// Private selection read of a partially known generic default (GEN-7).
+    pub(super) reporting_default_slots: bool,
     /// Reads a named callback whose structural part check waits (OPS-2):
     /// under a candidate's template to rank the candidates (GEN-5), where
     /// the selected candidate's callback is checked; or against a

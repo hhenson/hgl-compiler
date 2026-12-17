@@ -108,6 +108,7 @@ mod phases;
 mod program;
 mod read;
 mod resolve;
+pub mod selections;
 mod signals;
 mod signatures;
 mod store_keys;
@@ -696,6 +697,7 @@ fn analyse_store(
     rejection_owners: &[bool],
     diagnostics: &mut Diagnostics,
     tests: bool,
+    reports: Option<&values::Reports>,
 ) -> Program {
     let mut program = assemble::assemble(store, rejection_owners, diagnostics);
     for module in &mut program.modules {
@@ -716,7 +718,7 @@ fn analyse_store(
     signatures::check(&program, store, diagnostics, tests);
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
-    let store_key_uses = values::check(&mut program, diagnostics);
+    let store_key_uses = values::check(&mut program, diagnostics, reports);
     key_types::check_instantiations(&program, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
     resolve::warn_hidden_callables(&program, store, diagnostics);

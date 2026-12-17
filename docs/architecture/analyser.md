@@ -870,6 +870,30 @@ Each rejection has a row of the catalogue: `type.mismatch`,
 `binding.unassigned`, `binding.immutable`, the five `argument.` codes,
 `call.role`, `struct.abstract`, `member.unknown` and `operator.no_candidate`.
 
+### Operator selections
+
+`analyse_with_selections` returns the program and source-ordered
+`selections::Call` records for operator uses outside generic bodies
+(#1118, #1302). It omits compiler-supplied files. The usual `analyse`
+leaves collection off. Neither entry point changes the diagnostic contract.
+
+The values pass records the site before admission and the GEN-5 decision
+before later call checks. The selected parameter and pack entry give the
+literal reading. An `any` slot keeps the operand's own reading. Admission
+counts distinct visible declarations, including those excluded by phase.
+A GEN-6 operator default owns its independent calls once. Calls relying
+on an enclosing generic parameter or requirement await GEN-7 reporting.
+This includes bare callbacks whose FN-17 template depends on that parameter.
+Where selection stops early, a separate reader checks remaining candidates
+for payload and literal fits without spending the caller's reread allowance.
+The results mark truncates observations on rollback. A pure cached reading
+and a retained dependent callback replay their observations with their
+typed expressions. FMT-5 conversions and OPS-12 comparison defaults carry
+the rule that introduced the call. A concrete inequality default reuses
+the equality decision in its checked core body. For TST-1, the instance
+table temporarily retains that decision from the reread with the calling
+module's test candidates. The report consumes it at the end of analysis.
+
 ### Symbols
 
 The compiler has no table of what an operator admits. A symbol stands

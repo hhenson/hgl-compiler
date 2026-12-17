@@ -642,6 +642,27 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> Option<(Callee, FunctionType)> {
+        let token = Location::new(self.env.file, name.span);
+        self.report_site(
+            operator,
+            node.at(),
+            token,
+            crate::selections::Form::Bare,
+            template.result.as_ref(),
+        );
+        // FN-17, GEN-7: the receiving template is evidence for the
+        // selection. A generic input or result can change the winner.
+        if self.results.reports.is_some() && !self.env.signature.generics.is_empty() {
+            let own = self.env.generic_locations();
+            if template.types().any(|ty| mentions(ty, &own))
+                || template
+                    .named_pack
+                    .as_ref()
+                    .is_some_and(|pack| own.contains(&pack.at))
+            {
+                self.report_per_instance(token);
+            }
+        }
         let unit = &self.env.program.modules[operator.module];
         let Detail::Callable(public) = &unit.details[operator.declaration] else {
             return None;
@@ -652,18 +673,23 @@ impl<'a> Typer<'a> {
         }
         let at = node.at();
         let reflected = template.named_pack.is_some();
-        let candidates: Vec<_> = self.with_callback_role(template, |typer, _| {
-            typer
-                .value_candidates(operator)
-                .into_iter()
-                .filter(|(_, _, signature)| {
-                    plain_inputs(signature, template)
-                        && missing_callback_configuration(signature, Some(public)).is_none()
-                })
-                .collect()
-        });
+        let candidates =
+            self.with_callback_role(template, |typer, _| typer.value_candidates(operator));
+        let candidates: Vec<_> = candidates
+            .into_iter()
+            .filter(|(_, _, signature)| {
+                plain_inputs(signature, template)
+                    && missing_callback_configuration(signature, Some(public)).is_none()
+            })
+            .collect();
         let bindings = if node.reference() {
-            Some(self.reference_bindings(node, name, public)?)
+            let bindings = self.reference_bindings(node, name, public)?;
+            self.report_bindings(
+                token,
+                &bindings.explicit.fixed,
+                bindings.explicit.pack.as_ref(),
+            );
+            Some(bindings)
         } else {
             None
         };
@@ -822,7 +848,15 @@ impl<'a> Typer<'a> {
                 .role()
                 == Some(Role::Value);
             let actual = operator_callback_type(public, taken, value);
-            let requirements = self.answers(module, declaration, &chosen.generics);
+            let requirements = self.answers_at(
+                module,
+                declaration,
+                &chosen.generics,
+                &[],
+                self.results
+                    .reports
+                    .map(|_| Location::new(self.env.file, name.span)),
+            );
             // OPS-2, GEN-5: a callback that selects core's structural
             // `==`, or a candidate whose requirement it answers, has an
             // equality for each part, as a written `==` of the pair has.
@@ -987,10 +1021,26 @@ impl<'a> Typer<'a> {
         self.with_callback_role(template, |typer, role| {
             let at = node.at();
             let cycles_before = typer.solver.cycles();
-            let (selected, untold) =
+            let ((selected, untold), excluded) =
                 typer.with_call_requirements(operator, given, &wanted, at, |typer, frame| {
                     typer.admitted_for_callback(operator, candidates, given, &wanted, role, frame)
                 });
+            // FN-17 diagnoses a failed template separately. Preserve the
+            // completed GEN-5 decision, including zero matches and ties.
+            if !untold && typer.solver.cycles() == cycles_before {
+                let token = node
+                    .name()
+                    .map_or(at, |name| Location::new(typer.env.file, name.span));
+                // FN-17 checks the receiver's template. On rejection its
+                // result can differ from the destination written under GEN-8.
+                let destination = explicit.and_then(|reference| reference.written_result.as_ref());
+                let report = Wanted {
+                    place: destination.or(wanted.place),
+                    explicit_result: destination.is_some(),
+                    ..wanted
+                };
+                typer.report_decision(token, operator, &report, given, &selected, excluded);
+            }
             // A cycle found under the callback's test leaves it untold,
             // as any call it rejects is (GEN-16).
             (selected, untold || typer.solver.cycles() > cycles_before)
@@ -1072,8 +1122,22 @@ impl<'a> Typer<'a> {
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
-        let among = self.result_among(operator, public, &map, &own);
+        let mut origins = super::reports::ResultOrigins::default();
+        let among = self.result_intersection(
+            operator,
+            public,
+            &map,
+            &own,
+            self.results.reports.map(|_| &mut origins),
+        );
+        let fixed = &bindings.explicit.fixed;
+        let written_result = self.results.reports.and_then(|_| {
+            origins
+                .written(public, fixed, signature.result.as_ref(), among.as_deref())
+                .cloned()
+        });
         Some(OperatorReference {
+            written_result,
             sources: bindings.explicit.sources.clone(),
             signature,
             generics,
@@ -1891,6 +1955,7 @@ impl<'a> Typer<'a> {
 
 /// The public operator signature and its resolved generic arguments (FN-17).
 struct OperatorReference<'a> {
+    written_result: Option<Type>,
     sources: Vec<Option<super::Written<'a>>>,
     signature: FunctionType,
     generics: Vec<Argument>,
@@ -2312,8 +2377,9 @@ fn reflected_arguments<'a>(
                 }),
             };
             let possible = typer.with_callback_role(template, |typer, role| {
-                let (admitted, unknown) =
-                    typer.admitted_for_callback(operator, candidates, &given, &wanted, role, None);
+                let (admitted, unknown) = typer
+                    .admitted_for_callback(operator, candidates, &given, &wanted, role, None)
+                    .0;
                 if unknown || !admitted.is_empty() {
                     return true;
                 }
@@ -2326,8 +2392,9 @@ fn reflected_arguments<'a>(
                 for argument in &mut given {
                     argument.type_evidence = true;
                 }
-                let (admitted, unknown) =
-                    typer.admitted_for_callback(operator, candidates, &given, &wanted, role, None);
+                let (admitted, unknown) = typer
+                    .admitted_for_callback(operator, candidates, &given, &wanted, role, None)
+                    .0;
                 unknown || !admitted.is_empty()
             });
             typer.take_back(mark, false);

@@ -37,6 +37,8 @@ pub(super) enum Answered {
         /// own are answered; `None` for FMT-5's conversion, which is a
         /// call and not a requirement.
         tested: Option<Box<Tested>>,
+        /// OPS-12 comparison evidence follows a cached answer.
+        comparison: Option<Rc<crate::selections::Selected>>,
     },
 }
 

@@ -67,6 +67,8 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/arguments.rs",
     "values/function_arguments.rs",
     "values/candidates.rs",
+    "values/candidates/report.rs",
+    "values/reports.rs",
     "values/readings.rs",
     "values/candidate_contracts.rs",
     "values/candidate_contracts/ties.rs",
@@ -195,6 +197,8 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/arguments.rs", 0),
     ("values/function_arguments.rs", 0),
     ("values/candidates.rs", 0),
+    ("values/candidates/report.rs", 0),
+    ("values/reports.rs", 0),
     ("values/readings.rs", 0),
     ("values/candidate_contracts.rs", 0),
     ("values/candidate_contracts/ties.rs", 0),
@@ -973,6 +977,7 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
             (_, Some("EnumOf"), "written") => true,
             (_, Some("InstanceTypeQuery"), "bindings") => true,
             ("src/values/function_arguments.rs", Some("Operator"), "written") => true,
+            ("src/values/reports.rs", Some("Requested"), "written") => true,
             _ => false,
         }
     }
