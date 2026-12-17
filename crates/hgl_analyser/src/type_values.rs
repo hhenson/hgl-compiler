@@ -122,32 +122,30 @@ pub(crate) fn instance_parameter_names(
 /// before this check so declaration order does not affect it.
 pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
+        let store = &program.body_tree;
         // TYPE-16/18: atomic, result and window normalization may have
         // erased the Delta node. Check its saved operand after fields resolve.
-        let mut rejected: Vec<_> = module
+        let held: Vec<_> = module
             .delta_inputs
             .iter()
             .filter(|input| holds_or_report(program, &input.payload, input.at, diagnostics))
-            .map(|input| input.at)
+            .map(|input| (input.key, input.at))
             .collect();
         // TYPE-16/18: a forbidden application can nest, where its operand
         // itself holds a Type (`delta<delta<Type>>`). The outermost
         // application stands for the ones inside it, so one such nesting
-        // is reported once, at the operand as it is written.
-        let outermost: Vec<_> = rejected
+        // is reported once, at the operand as it is written. Nesting is
+        // by owner and preorder, not by span (#1649).
+        let mut rejected: Vec<_> = held
             .iter()
-            .filter(|at| {
-                !rejected.iter().any(|containing| {
-                    containing != *at
-                        && containing.file == at.file
-                        && containing.span.start <= at.span.start
-                        && at.span.end <= containing.span.end
+            .filter(|&&(key, _)| {
+                !held.iter().any(|&(containing, _)| {
+                    containing != key && store.contains_term(store.term_site(containing), key)
                 })
             })
             .copied()
             .collect();
-        rejected = outermost;
-        for written in module.annotations() {
+        for (key, written) in module.annotation_keys.iter().zip(module.annotations()) {
             let limits = std::cell::RefCell::new(Diagnostics::new());
             let forbidden = written.ty.any_part(
                 &|part| matches!(part, Type::Delta(payload) if holds_or_report(program, payload, written.at, &mut limits.borrow_mut())),
@@ -159,17 +157,16 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
                 }
             }
             if forbidden
-                && !rejected.iter().any(|at| {
-                    at.file == written.at.file
-                        && written.at.span.start <= at.span.start
-                        && at.span.end <= written.at.span.end
-                })
+                && !rejected
+                    .iter()
+                    .any(|&(inner, _)| store.contains_term(store.term_site(*key), inner))
             {
                 // Keep checking normalized types too, without reporting a
                 // containing type again for an explicit application above.
-                rejected.push(written.at);
+                rejected.push((*key, written.at));
             }
         }
+        let mut rejected: Vec<_> = rejected.into_iter().map(|(_, at)| at).collect();
         let files: HashMap<_, _> = module
             .files
             .iter()

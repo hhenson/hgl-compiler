@@ -416,15 +416,29 @@ impl Program {
 impl BodyStore {
     /// Membership in a written subtree by owner and preorder, even for
     /// a recovered or empty use sharing a neighbour's span.
-    pub(crate) fn contains_term(&self, root: crate::body::Site, key: TermKey) -> bool {
-        if key.owner() != root.owner {
-            return false;
+    pub(crate) fn contains_term(&self, root: Site, key: TermKey) -> bool {
+        self.contains_site(root, self.term_site(key))
+    }
+
+    /// [`Self::contains_term`] for a written occurrence: whether `site`
+    /// is in the subtree written at `root`, by owner and preorder (#1649).
+    pub(crate) fn contains_site(&self, root: Site, site: Site) -> bool {
+        site.owner == root.owner && self.subtree(root).contains(&self.origin(site).source_order)
+    }
+
+    /// The preorder positions of the subtree written at `root`. A
+    /// missing or generated node has none (`written_node_count`).
+    pub(crate) fn subtree(&self, root: Site) -> std::ops::Range<u32> {
+        let root = self.origin(root);
+        root.source_order..root.source_order.saturating_add(root.written_node_count)
+    }
+
+    /// The site a term was made at, where its membership is decided.
+    pub(crate) fn term_site(&self, key: TermKey) -> Site {
+        Site {
+            owner: key.owner(),
+            origin: self.owner(key.owner()).term_site(key.term()),
         }
-        let body = self.owner(root.owner);
-        let root = body.origin(root.origin);
-        let order = body.origin(body.term_site(key.term())).source_order;
-        (root.source_order..root.source_order.saturating_add(root.written_node_count))
-            .contains(&order)
     }
 
     /// A wrapper shares the enclosed term's annotation (EXPR-1, ERR-9).
@@ -502,5 +516,81 @@ impl Module {
     /// GEN-8, CTRL-12: whether the module recorded any field-name generic arguments.
     pub(crate) fn has_field_name_arguments(&self) -> bool {
         !self.field_name_arguments.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use crate::body::{OriginId, OwnerId, Site, walk};
+
+    /// #1649: what the term edges reach from a use is in its subtree by
+    /// owner and preorder, a missing child, whose span is empty, and a
+    /// recovered wrapper, which shares the span of what it wraps,
+    /// included. The subtree also holds what no edge reaches, such as
+    /// a switch case's pattern.
+    #[test]
+    fn what_the_term_edges_reach_is_in_the_subtree_by_preorder() {
+        let texts = [
+            include_str!("body/goldens/recovery.hgl"),
+            include_str!("body/goldens/expressions.hgl"),
+            include_str!("body/goldens/statements.hgl"),
+            "module demo\nconst fn g(rows: list<i64>) -> list<i64> => [for item in rows: ]\n",
+            "module demo\nconst fn g(a: i64) -> bool => a <\n",
+        ];
+        let (mut pairs, mut missing, mut recovered) = (0, 0, 0);
+        for text in texts {
+            let store = crate::body::tests::store(text);
+            for (index, body) in store.owners.iter().enumerate() {
+                let owner = OwnerId(index as u32);
+                let sites: HashSet<OriginId> = body.term_sites.iter().copied().collect();
+                for &root in &sites {
+                    // GEN-14: a comparison trial's terms reach the
+                    // undecided constructor that holds the trial.
+                    let Some(used) = body.use_at(root) else {
+                        continue;
+                    };
+                    if !body.origin(root).written || body.comparison_origin(root) {
+                        continue;
+                    }
+                    let reached: HashSet<OriginId> = walk::reached(body, [used])
+                        .iter()
+                        .map(|reached| body.term_site(reached.term))
+                        .collect();
+                    for &site in &sites {
+                        let inside = store.contains_site(
+                            Site {
+                                owner,
+                                origin: root,
+                            },
+                            Site {
+                                owner,
+                                origin: site,
+                            },
+                        );
+                        assert!(
+                            inside || !reached.contains(&site),
+                            "{root:?} reaches {site:?} outside its subtree in\n{text}"
+                        );
+                        pairs += 1;
+                        // A missing child is synthetic with an empty span;
+                        // a recovered wrapper, with the span it wraps.
+                        let origin = body.origin(site);
+                        if reached.contains(&site) && root != site && !origin.written {
+                            if origin.span.is_empty() {
+                                missing += 1;
+                            } else {
+                                recovered += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            pairs > 0 && missing > 0 && recovered > 0,
+            "{pairs} {missing} {recovered}"
+        );
     }
 }
