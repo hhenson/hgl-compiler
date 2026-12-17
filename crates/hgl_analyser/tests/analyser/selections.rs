@@ -846,6 +846,7 @@ fn mixed_element_requests() {
 operator seed<A, R>(x: A) -> R
 impl const fn seed(x: i64) -> i64 => x
 impl const fn seed(x: f64) -> f64 => x
+const fn wrap<T>(x:T) -> T => x
 struct Box<T> {
     item: T
     pair: tuple<i64, list<T>> = (seed(1), [seed(2)])
@@ -853,13 +854,15 @@ struct Box<T> {
     fixed: list<T> = [seed<i64, i64>(4)]
     entries: dict<i64, T> = [seed(5): seed(6)]
     unknown: T = [seed(7)]
+    wrapped: T = [wrap(seed(10))]
+    fixed_input: T = wrap<f64>(seed(11))
     branches: list<T> = [if true { seed(8) } else { seed(9) }]
 }
 "#;
     let calls = check(text, &[]);
     assert_eq!(
         written_calls(text, &calls),
-        ["seed(1)", "seed<i64, i64>(4)", "seed(5)"]
+        ["seed(1)", "seed<i64, i64>(4)", "seed(5)", "seed(11)"]
     );
 }
 
@@ -1280,5 +1283,183 @@ const fn callback() -> result<f64, error> => apply(choose<f64>)
                 })
             );
         }
+    }
+}
+
+/// GEN-5, GEN-7 and UNIT-8: exercise dependent and independent
+/// call sites in the same lexical module.
+const NESTED_REQUESTS: &str = r#"module m
+operator seed<A, R>(x: A) -> R
+impl const fn seed(x: i64) -> i64 => x
+impl const fn seed(x: f64) -> f64 => x
+const fn wrap<T>(x:T) -> T => x
+struct Holder<T> { x:T }
+struct Box<T> {
+ marker: T
+ a: T = wrap(seed(1))
+ b: result<Holder<T>,error> = ok(Holder(x:seed(2)))
+ c: tuple<f64,T> = (wrap(seed(3)),wrap(seed(4)))
+}
+operator items<T>(x:i64) -> list<T>
+impl const fn items(x:i64) -> list<i64> => [x]
+impl const fn items(x:i64) -> list<f64> => [2.5]
+const fn apply(f:const fn(i64) -> list<f64>) -> list<f64> => f(1)
+const fn a() -> list<f64> => items<f64>(1)
+const fn b() -> list<f64> => apply(items<f64>)
+const fn alone() -> i64 {
+ let v = items<f64>(1)
+ return 1
+}
+abstract struct Parent { n: i64 }
+struct Child: Parent { b: bool }
+operator take<T>(a: T) -> i64
+impl const fn take(a: Parent) -> i64 => 1
+operator deliver<T>(x: T) -> result<Child,error>
+impl const fn deliver(x: Child) -> result<Child,error> => ok(x)
+const fn from_result(x: Child) -> i64 => take(deliver(x))
+const fn g(x: Child?) -> i64 => take(x)
+operator pick<T>(x:T) -> i64
+impl const fn pick(x: i64?) -> i64 => 1
+const fn n() -> i64 => pick(null)
+operator held<T>(value:T) -> str
+impl const fn held<T>(value: delta<atomic<T?>>) -> str => "delta"
+const fn probe() -> str => held((1,true))
+const fn l() -> str => held([1,2])
+"#;
+
+/// GEN-2, GEN-7: a result request can determine the generic input of
+/// a function and the field of an inferred construction.
+#[test]
+fn default_argument_requests() {
+    use hgl_analyser::Scalar::{F64, I64};
+    let (program, calls) = checked_program(NESTED_REQUESTS, &[]);
+    let ints = specialized_box_calls(&program, I64, &[I64, I64, F64, I64]);
+    let floats = specialized_box_calls(&program, F64, &[F64; 4]);
+    let seeds: Vec<_> = calls
+        .into_iter()
+        .filter(|call| call.operator.name == "seed")
+        .collect();
+    assert_eq!(written_calls(NESTED_REQUESTS, &seeds), ["seed(3)"]);
+    assert_eq!(
+        seeds[0].requested,
+        Some(Requested {
+            ty: hgl_analyser::Type::Scalar(F64),
+            written: false
+        })
+    );
+    let site = (seeds[0].call, selected(&seeds[0]).candidate.identity.at);
+    assert_eq!(site, ints[2]);
+    assert_eq!(site, floats[2]);
+    for index in [0, 1, 3] {
+        assert_eq!(ints[index].0, floats[index].0);
+        assert_ne!(ints[index].1, floats[index].1);
+    }
+}
+
+/// GEN-8, FN-17: a written element fixes the list output even without
+/// a receiving template or in an otherwise open default.
+#[test]
+fn written_list_result() {
+    use hgl_analyser::{Scalar, Type};
+    let text =
+        format!("{NESTED_REQUESTS}struct Lists<T> {{ marker: T\n c: list<T> = items<f64>(1) }}\n");
+    let calls: Vec<_> = check(&text, &[])
+        .into_iter()
+        .filter(|call| call.operator.name == "items")
+        .collect();
+    let list = Type::List {
+        element: Box::new(Type::Scalar(Scalar::F64)),
+        size: None,
+    };
+    for call in &calls {
+        assert_eq!(
+            call.requested,
+            Some(Requested {
+                ty: list.clone(),
+                written: true
+            })
+        );
+        assert_eq!(selected(call).result.given.as_ref(), Some(&list));
+    }
+    assert_eq!(
+        calls.iter().map(|call| call.form).collect::<Vec<_>>(),
+        [Form::Named, Form::Bare, Form::Named, Form::Named]
+    );
+    assert_eq!(calls[3].enclosing.part, Part::Default);
+}
+
+/// TYPE-14: null has its nullable place's type before any widening.
+#[test]
+fn nullable_literal_type() {
+    use hgl_analyser::{Scalar, Type};
+    let calls = check(NESTED_REQUESTS, &[]);
+    let call = calls
+        .iter()
+        .find(|call| call.operator.name == "pick")
+        .unwrap();
+    assert_eq!(
+        first(call).ty,
+        Type::Nullable(Box::new(Type::Scalar(Scalar::I64)))
+    );
+    assert_eq!(first(call).taken, Taken::Exact);
+}
+
+/// ERR-12, ERR-15, GEN-5d: reading a payload precedes widening it.
+#[test]
+fn parent_after_read() {
+    let calls = check(NESTED_REQUESTS, &[]);
+    let args: Vec<_> = calls
+        .iter()
+        .filter(|call| call.operator.name == "take")
+        .map(first)
+        .collect();
+    assert_eq!(args.len(), 2);
+    for (arg, read) in args.iter().zip([Read::ResultValue, Read::NullableValue]) {
+        assert_eq!(arg.reads, [read]);
+        assert_eq!(arg.taken, Taken::Widened(Widening::Parent));
+    }
+}
+
+/// TYPE-16, EXPR-8, EXPR-9: a delta widening keeps the operand reading.
+#[test]
+fn delta_literal_readings() {
+    let calls = check(NESTED_REQUESTS, &[]);
+    let args: Vec<_> = calls
+        .iter()
+        .filter(|call| call.operator.name == "held")
+        .map(first)
+        .collect();
+    assert_eq!(args.len(), 2);
+    for (arg, reading) in args.iter().zip([Reading::Tuple, Reading::List]) {
+        assert_eq!(arg.taken, Taken::Widened(Widening::DeltaNullable));
+        assert_eq!(arg.reading, Some(reading));
+        assert!(matches!(
+            (&arg.ty, reading),
+            (hgl_analyser::Type::Tuple(_), Reading::Tuple)
+                | (hgl_analyser::Type::List { .. }, Reading::List)
+        ));
+    }
+}
+
+/// GEN-8, FN-17: writing only one element of a composite destination
+/// leaves the other element to the receiving context.
+#[test]
+fn partially_written_result() {
+    let calls = check(
+        r#"module m
+operator pair<A, B>(x: i64) -> tuple<A, B>
+impl const fn pair(x: i64) -> tuple<f64, bool> => (1.5, true)
+const fn apply(f: const fn(i64) -> tuple<f64, bool>) -> tuple<f64, bool> => f(1)
+const fn named() -> tuple<f64, bool> => pair<f64>(1)
+const fn bare() -> tuple<f64, bool> => apply(pair<f64>)
+const fn both() -> tuple<f64, bool> => pair<f64, bool>(1)
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 3);
+    for (call, written) in calls.iter().zip([false, false, true]) {
+        let request = call.requested.as_ref().unwrap();
+        assert_eq!(request.written, written);
+        assert_eq!(Some(&request.ty), selected(call).result.given.as_ref());
     }
 }

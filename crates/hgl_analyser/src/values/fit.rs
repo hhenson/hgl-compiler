@@ -549,6 +549,20 @@ pub(super) fn nullable(ty: Type) -> Type {
     }
 }
 
+/// TYPE-16: a contextual literal in a nullable delta is read as the
+/// non-null delta. An atomic payload publishes the value itself.
+pub(super) fn delta_payload(ty: &Type) -> Option<Type> {
+    let Type::Delta(of) = ty else { return None };
+    match of.as_ref() {
+        Type::Nullable(payload) => Some(Type::delta((**payload).clone())),
+        Type::Atomic(inner) => match inner.as_ref() {
+            Type::Nullable(payload) => Some((**payload).clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// True when a type is known all the way down: no part of it is
 /// `Type::Unknown`.
 pub(super) fn whole(ty: &Type) -> bool {

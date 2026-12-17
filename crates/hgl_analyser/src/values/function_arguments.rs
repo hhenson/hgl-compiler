@@ -1132,13 +1132,9 @@ impl<'a> Typer<'a> {
         );
         let fixed = &bindings.explicit.fixed;
         let written_result = self.results.reports.and_then(|_| {
-            if super::operators::bare_result_parameter(public)
-                .is_some_and(|index| matches!(fixed[index], Some(Argument::Type(_))))
-            {
-                signature.result.clone()
-            } else {
-                origins.destination(fixed, among.as_deref()).cloned()
-            }
+            origins
+                .written(public, fixed, signature.result.as_ref(), among.as_deref())
+                .cloned()
         });
         Some(OperatorReference {
             written_result,

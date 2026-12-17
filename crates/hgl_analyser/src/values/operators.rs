@@ -434,7 +434,7 @@ impl<'a> Typer<'a> {
         generics: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
         // FN-19: spread validation can return before admission.
-        self.report_site(
+        let expected = self.report_site(
             operator,
             list.at(),
             Location::new(self.env.file, name.span),
@@ -928,11 +928,14 @@ impl<'a> Typer<'a> {
         };
         // GEN-8: a directly supplied result takes precedence over the
         // success type a membership alone would identify (FN-17).
-        let destination = if result_written {
-            requested.as_ref()
-        } else {
-            origins.destination(&explicit, wanted.among.as_deref())
-        };
+        let destination = self.results.reports.and_then(|_| {
+            origins.written(
+                public,
+                &explicit,
+                requested.as_ref(),
+                wanted.among.as_deref(),
+            )
+        });
         let report = Wanted {
             place: destination.or(wanted.place),
             explicit_result: destination.is_some(),

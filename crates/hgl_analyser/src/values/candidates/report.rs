@@ -246,7 +246,17 @@ impl<'a> Typer<'a> {
     ) -> out::Argument {
         let value = &argument.value;
         let actual = argument.ty();
-        let contextual = not_null(Some(expected)).unwrap_or(expected);
+        // TYPE-14: null is typed by the entire nullable place. A written
+        // aggregate instead takes its shape before TYPE-16 widening.
+        let operand = argument.operand(self.env.program);
+        let contextual = if operand.is_some_and(|node| node.null()) {
+            expected
+        } else {
+            not_null(Some(expected)).unwrap_or(expected)
+        };
+        let aggregate = operand.and_then(|node| node.ungrouped().aggregate());
+        let payload = aggregate.and_then(|_| crate::values::fit::delta_payload(contextual));
+        let contextual = payload.as_ref().unwrap_or(contextual);
         // TYPE-8: an any slot supplies no aggregate context. Its operand
         // keeps the type it had before widening, also inside a pack.
         let contextual = if matches!(contextual, Type::Scalar(Scalar::Any)) {
@@ -256,27 +266,35 @@ impl<'a> Typer<'a> {
         };
         // The settled parameter (including the pack entry) carries the
         // interpretation, even when the initial, untyped read was taken back.
-        let reading = argument.operand(self.env.program).and_then(|node| {
-            node.ungrouped().aggregate()?;
-            match contextual {
-                Type::List { .. } => Some(out::Reading::List),
-                Type::Set(_) => Some(out::Reading::Set),
-                Type::Dict { .. } => Some(out::Reading::Dict),
-                Type::Tuple(_) => Some(out::Reading::Tuple),
-                _ => None,
-            }
+        let reading = aggregate.and(match contextual {
+            Type::List { .. } => Some(out::Reading::List),
+            Type::Set(_) => Some(out::Reading::Set),
+            Type::Dict { .. } => Some(out::Reading::Dict),
+            Type::Tuple(_) => Some(out::Reading::Tuple),
+            _ => None,
         });
         let ty = if reading.is_some() && argument.by_place || !whole(actual) {
             contextual
         } else {
             actual
         };
-        let reads = match self.taken(expected, ty) {
-            Some(Taken::Value) => vec![out::Read::ResultValue],
-            Some(Taken::Nullable) => vec![out::Read::ResultNullable],
-            Some(Taken::Read) => vec![out::Read::NullableValue],
-            Some(Taken::ValueRead) => vec![out::Read::ResultValue, out::Read::NullableValue],
-            None => Vec::new(),
+        // ERR-12, ERR-15: GEN-5d compares the payload after reads with
+        // the destination. A child can still widen to its parent there.
+        let (reads, payload) = match (self.taken(expected, ty), ty) {
+            (Some(Taken::Value), Type::Result { value, .. }) => {
+                (vec![out::Read::ResultValue], value.as_ref())
+            }
+            (Some(Taken::Nullable), Type::Result { value, .. }) => {
+                (vec![out::Read::ResultNullable], value.as_ref())
+            }
+            (Some(Taken::Read), Type::Nullable(value)) => {
+                (vec![out::Read::NullableValue], value.as_ref())
+            }
+            (Some(Taken::ValueRead), Type::Result { value, .. }) => (
+                vec![out::Read::ResultValue, out::Read::NullableValue],
+                not_null(Some(value)).unwrap_or(value),
+            ),
+            _ => (Vec::new(), ty),
         };
         use out::Widening::*;
         let widening = if let Type::Function(template) = expected {
@@ -303,7 +321,7 @@ impl<'a> Typer<'a> {
         {
             Some(LiteralF64)
         } else if !reads.is_empty() {
-            None
+            self.widens(payload, contextual).then_some(Parent)
         } else if reading == Some(out::Reading::List)
             && matches!(expected, Type::List { size: None, .. })
         {

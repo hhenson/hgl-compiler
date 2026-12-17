@@ -27,7 +27,7 @@ pub(super) enum Event {
     Decision(Location, Option<TestCandidateScope>, Rc<Decision>),
     /// GEN-7: this default's call depends on an enclosing parameter.
     PerInstance(Location),
-    /// GEN-7: this expression will receive a result request at specialization.
+    /// GEN-7: the destination depends on an enclosing type unless GEN-8 fixes it.
     OpenPlace(Location),
     /// An implicit result read at a whole expression (ERR-12, ERR-15).
     Read(Location, Read),
@@ -74,11 +74,38 @@ impl ResultOrigins {
         self.sets.push(types.iter().cloned().zip(slots).collect());
     }
 
+    /// GEN-8, FN-17: a written argument can determine the result inside
+    /// a type constructor. All the result's variables must be supplied,
+    /// and writing an unrelated input cannot make a fixed result written.
+    pub(super) fn written<'a>(
+        &self,
+        public: &crate::Signature,
+        fixed: &'a [Option<Binding>],
+        result: Option<&'a Type>,
+        among: Option<&[Type]>,
+    ) -> Option<&'a Type> {
+        let pattern = public.result.as_ref()?;
+        let mut supplied = false;
+        for (parameter, binding) in public.generics.iter().zip(fixed) {
+            if mentions(pattern, &[parameter.at]) {
+                if binding.is_none() {
+                    return self.destination(fixed, among);
+                }
+                supplied = true;
+            }
+        }
+        if supplied {
+            result
+        } else {
+            self.destination(fixed, among)
+        }
+    }
+
     /// Only surviving results matter. For each one, at least one
     /// conjunct must require a written destination. All ways of giving
     /// that result in that conjunct must agree, even for equal bindings
     /// of distinct parameters. A literal or inferred slot gives no proof.
-    pub(super) fn destination<'a>(
+    fn destination<'a>(
         &self,
         fixed: &'a [Option<Binding>],
         among: Option<&[Type]>,
@@ -101,6 +128,49 @@ impl ResultOrigins {
                 )
             })
         }))
+    }
+}
+
+/// EXPR-8/9, EXPR-17, ERR-2: when even the outer shape awaits
+/// specialization, propagate the symbolic parameter to each payload.
+/// These private contexts are only dependency markers, never HIR types
+/// returned by the analyser.
+pub(super) fn open_shape(node: Written<'_>, expected: Option<&Type>) -> Option<Type> {
+    use crate::body::{
+        Term,
+        terms::{Aggregate, CollectionMode},
+    };
+    let parameter @ (Type::Parameter { .. } | Type::PackMember { .. }) =
+        super::fit::not_null(expected)?
+    else {
+        return None;
+    };
+    let slot = || Box::new(parameter.clone());
+    match node.aggregate() {
+        Some(Aggregate::Product) => {
+            Some(Type::Tuple(vec![parameter.clone(); node.entries().count()]))
+        }
+        Some(Aggregate::Braces) if !node.keyed() => Some(Type::Set(slot())),
+        Some(_) if node.keyed() || node.entries().any(Written::pair) => Some(Type::Dict {
+            key: slot(),
+            value: slot(),
+        }),
+        Some(Aggregate::Sequence) => Some(Type::list(parameter.clone(), None)),
+        _ if matches!(
+            node.term(),
+            Term::Iterate {
+                collect: CollectionMode::List,
+                ..
+            }
+        ) =>
+        {
+            Some(Type::list(parameter.clone(), None))
+        }
+        _ if node.tagged_payload().is_some() => Some(Type::Result {
+            value: slot(),
+            error: slot(),
+        }),
+        _ => None,
     }
 }
 
@@ -129,91 +199,6 @@ impl Reports {
         self.0.borrow_mut().push(event);
     }
 
-    /// GEN-7, EXPR-8, EXPR-9: the lexical reader erases a generic
-    /// expectation. Follow the written entries that will receive it on
-    /// specialization, keeping closed positions in the same literal.
-    fn default_place(&self, written: Written<'_>, place: &Type, own: &[Location]) {
-        if !mentions(place, own) {
-            return;
-        }
-        let node = written.ungrouped();
-        let place = super::fit::not_null(Some(place)).unwrap_or(place);
-        // ERR-2: the tag passes only its chosen side to the payload.
-        if let Some((success, payload)) = node.tagged_payload() {
-            let side = match place {
-                Type::Result { value, error } => {
-                    super::results::tagged_side(success, value, error).0
-                }
-                Type::Parameter { .. } | Type::PackMember { .. } => place,
-                _ => return,
-            };
-            self.default_place(payload, side, own);
-        } else if node.aggregate().is_some() {
-            match place {
-                Type::List { element, .. } | Type::Set(element) => {
-                    for entry in node.entries() {
-                        self.default_place(entry, element, own);
-                    }
-                }
-                Type::Tuple(types) => {
-                    for (entry, ty) in node.entries().zip(types) {
-                        self.default_place(entry, ty, own);
-                    }
-                }
-                Type::Dict { key, value } => {
-                    for pair in node.entries().filter(|entry| entry.pair()) {
-                        for (entry, ty) in pair.entries().zip([key, value]) {
-                            self.default_place(entry, ty, own);
-                        }
-                    }
-                }
-                // The whole aggregate shape is still open.
-                Type::Parameter { .. } | Type::PackMember { .. } => {
-                    for entry in node.entries() {
-                        self.default_place(entry, place, own);
-                    }
-                }
-                _ => {}
-            }
-        } else {
-            match node.term() {
-                // EXPR-17: the collected expression takes the element
-                // request. The iteration domain has its own context.
-                crate::body::Term::Iterate {
-                    collect: crate::body::terms::CollectionMode::List,
-                    ..
-                } => {
-                    if let Some(entry) = node.retain().iteration_body() {
-                        match place {
-                            Type::List { element, .. } => {
-                                self.default_place(entry.view(), element, own)
-                            }
-                            Type::Parameter { .. } | Type::PackMember { .. } => {
-                                self.default_place(entry.view(), place, own)
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                // CTRL-10: only the branch results receive the request.
-                crate::body::Term::Region { .. } => {
-                    if let Some(tail) = node.retain().tail() {
-                        self.default_place(tail.view(), place, own);
-                    }
-                }
-                crate::body::Term::Select { .. } => {
-                    for branch in [true, false]
-                        .into_iter()
-                        .filter_map(|yes| node.retain().branch(yes))
-                    {
-                        self.default_place(branch.view(), place, own);
-                    }
-                }
-                _ => self.push(Event::OpenPlace(node.at())),
-            }
-        }
-    }
-
     /// Join each committed decision to its source site. The last reading
     /// stands where a graph settled the same operator more than once.
     pub(crate) fn finish(self, equalities: Option<&TestEqualities>) -> Vec<Call> {
@@ -222,6 +207,7 @@ impl Reports {
         let mut sites = HashMap::new();
         let mut expressions = HashMap::new();
         let mut implied = HashMap::new();
+        let mut pending_places = Vec::new();
         let mut per_instance = std::collections::HashSet::new();
         for event in self.0.into_inner() {
             match event {
@@ -250,13 +236,7 @@ impl Reports {
                 Event::PerInstance(at) => {
                     per_instance.insert(at);
                 }
-                Event::OpenPlace(at) => {
-                    if let Some(&i) = expressions.get(&at)
-                        && !matches!(records[i].requested, Some(Requested { written: true, .. }))
-                    {
-                        per_instance.insert(records[i].operator_at);
-                    }
-                }
+                Event::OpenPlace(at) => pending_places.push(at),
                 Event::Read(at, read) => {
                     if let Some(&i) = expressions.get(&at)
                         && let Outcome::Selected(selected) = &mut records[i].outcome
@@ -287,6 +267,13 @@ impl Reports {
                         }
                     }
                 }
+            }
+        }
+        for at in pending_places {
+            if let Some(&i) = sites.get(&(at, Origin::Written))
+                && !matches!(records[i].requested, Some(Requested { written: true, .. }))
+            {
+                per_instance.insert(at);
             }
         }
         // OPS-12: concrete inequality defaults call equality directly.
@@ -392,10 +379,10 @@ impl<'a> Typer<'a> {
         self
     }
 
-    /// UNIT-8, GEN-7: the lexical read drops a generic expectation
-    /// as a whole. Aggregates and tagged results can still contain
-    /// closed positions. Read their selections with the declared context in a
-    /// private reader, leaving the default's diagnostics and HIR alone.
+    /// UNIT-8, GEN-7: the lexical read erases a generic expectation.
+    /// Keep its HIR and diagnostics. In a private reader, let ordinary
+    /// GEN-2 inference carry the declared type through function inputs,
+    /// constructor fields and literal entries to each operator site.
     pub(super) fn default_expression(
         &mut self,
         written: Written<'_>,
@@ -409,55 +396,26 @@ impl<'a> Typer<'a> {
         else {
             return self.expression_use(written, Some(expected));
         };
-        let own = self.env.generic_locations();
-        if !mentions(declared, &own) {
+        if !matches!(expected, Type::Unknown) || !mentions(declared, &self.env.generic_locations())
+        {
             return self.expression_use(written, Some(expected));
         }
-        let contextual = matches!(expected, Type::Unknown)
-            && declared.any_part(
-                &|ty| {
-                    matches!(
-                        ty,
-                        Type::Tuple(_)
-                            | Type::Dict { .. }
-                            | Type::List { size: Some(_), .. }
-                            | Type::Result { .. }
-                    )
-                },
-                &|_| false,
-            );
-        let value = if contextual {
-            self.results.reports = None;
-            let value = self.expression_use(written, Some(expected));
-            self.results.reports = Some(reports);
-            self.report_default_slots(reports, written, declared, &own);
-            value
-        } else {
-            self.expression_use(written, Some(expected))
-        };
-        reports.default_place(written, declared, &own);
+        self.results.reports = None;
+        let value = self.expression_use(written, Some(expected));
+        self.results.reports = Some(reports);
+        self.report_default_slots(reports, written, declared);
         value
     }
 
-    // Give the ordinary literal reader the closed slots without
-    // introducing provisional requests in their open siblings.
-    fn report_default_slots(
-        &self,
-        reports: &Reports,
-        written: Written<'_>,
-        declared: &Type,
-        own: &[Location],
-    ) {
+    // Keep the private reader off the stack of an ordinary default.
+    fn report_default_slots(&self, reports: &Reports, written: Written<'_>, declared: &Type) {
         let selecting = RefCell::default();
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
         let mut reader = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics)
             .report_calls(Some(reports), Part::Default);
         reader.modes = self.modes.clone();
         reader.modes.reporting_default_slots = true;
-        let unknown = Binding::Type(Type::Unknown);
-        let map: Vec<_> = own.iter().map(|&at| (at, &unknown)).collect();
-        let context = crate::substitute_within(declared, &map);
-        reader.expression_use(written, Some(&context));
+        reader.expression_use(written, Some(declared));
     }
 
     fn enclosing(&self) -> Enclosing {
@@ -531,19 +489,28 @@ impl<'a> Typer<'a> {
         }
     }
 
-    pub(super) fn report_site(
+    /// GEN-7: a symbolic request marks an open site. Only a closed
+    /// context may constrain the selection made by the private reader.
+    pub(super) fn report_site<'t>(
         &self,
         operator: OperatorRef,
         call: Location,
         at: Location,
         form: Form,
-        expected: Option<&Type>,
-    ) {
+        expected: Option<&'t Type>,
+    ) -> Option<&'t Type> {
         if let Some(reports) = self.results.reports {
             reports.push(Event::Site(Rc::new(
                 self.report_header(operator, call, at, form, expected),
             )));
+            if self.modes.reporting_default_slots
+                && expected.is_some_and(|ty| mentions(ty, &self.env.generic_locations()))
+            {
+                reports.push(Event::OpenPlace(at));
+                return None;
+            }
         }
+        expected
     }
 
     pub(super) fn report_header(

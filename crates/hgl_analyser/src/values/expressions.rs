@@ -114,6 +114,12 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Use) {
+        let shape = if self.modes.reporting_default_slots {
+            super::reports::open_shape(node.view(), expected)
+        } else {
+            None
+        };
+        let expected = shape.as_ref().or(expected);
         self.expressing += 1;
         let reported = self.results.diagnostics.len();
         let (mut value, source) = self.expression_read(node, expected, value_use, fit);
@@ -199,15 +205,7 @@ impl<'a> Typer<'a> {
         // that a branch may give the whole optional delta, and each value
         // in them is read here in its turn. `null` is neither: it is left
         // to say so, or to leave the place out.
-        if let Some(Type::Delta(of)) = not_null(expected)
-            && let Some(lifted) = match &**of {
-                Type::Nullable(payload) => Some(Type::delta((**payload).clone())),
-                Type::Atomic(inner) => match &**inner {
-                    Type::Nullable(payload) => Some((**payload).clone()),
-                    _ => None,
-                },
-                _ => None,
-            }
+        if let Some(lifted) = not_null(expected).and_then(super::fit::delta_payload)
             // ERR-2: a member or result constructor also takes its type here.
             && (node.delta_literal() || takes_its_type(node))
             && !written_null(node)
