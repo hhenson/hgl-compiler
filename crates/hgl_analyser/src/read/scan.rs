@@ -2,6 +2,7 @@
 
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
+use std::ops::Range;
 
 use crate::body::terms::{
     CoreName, Head, Match, NameKey, Operand, Passing, Predicate, Primitive, Role, StaticChoice,
@@ -33,12 +34,22 @@ pub(crate) fn generic_entries(body: &OwnerBody, used: Use) -> Vec<Use> {
     })
 }
 
-/// TYPE-16/18, #1649: the uses a written type's nesting is judged in.
-/// Where `used` writes a generic list, its entries: a construction's
-/// configuration and arguments are no part of the type it writes.
-/// Otherwise the whole use.
-pub(crate) fn written_type_parts(body: &OwnerBody, used: Use) -> Vec<Use> {
-    generic_list(body, used).map_or_else(|| vec![used], |list| list.entries)
+/// TYPE-16/18, #1649: the preorder range a written type's nesting is
+/// judged in, in the owner of `used`. Where `used` writes a generic
+/// list, the list's written node: a construction's configuration and
+/// arguments are no part of the type it writes, and stand after it.
+/// Otherwise the whole subtree of the use.
+pub(crate) fn written_type_range(body: &OwnerBody, used: Use) -> Range<u32> {
+    generic_list(body, used).map_or_else(
+        || {
+            let origin = body.origin(used.at);
+            origin.source_order
+                ..origin
+                    .source_order
+                    .saturating_add(origin.written_node_count)
+        },
+        |list| list.range,
+    )
 }
 
 /// The generic arguments written in the list of the application `used`:
@@ -47,6 +58,8 @@ pub(crate) fn written_type_parts(body: &OwnerBody, used: Use) -> Vec<Use> {
 pub(super) struct GenericList {
     /// Where the list is written, `<` to `>`.
     pub(super) span: Span,
+    /// The preorder range of its written node, entries included.
+    range: Range<u32>,
     /// Its entries.
     pub(super) entries: Vec<Use>,
 }
@@ -93,6 +106,7 @@ pub(super) fn generic_list(body: &OwnerBody, used: Use) -> Option<GenericList> {
         .find(|origin| origin.form == WrittenForm::GenericArgs)?;
     Some(GenericList {
         span: list.span,
+        range: list.source_order..list.source_order.saturating_add(list.written_node_count),
         entries: inputs
             .iter()
             .filter(|input| input.role == Role::Generic)
