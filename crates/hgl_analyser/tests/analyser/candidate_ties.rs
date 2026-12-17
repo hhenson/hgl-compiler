@@ -2654,3 +2654,60 @@ fn a_nullable_tie_holds_in_a_struct_application_with_a_type_pack() {
     let checked = direct("str");
     assert!(!checked.rejected, "{}", checked.report);
 }
+
+/// GEN-5, GEN-10, GEN-16: an outer read changes a requirement candidate's
+/// type pack wherever the parameter's type captures it: bare, in a
+/// generic struct's argument, in a collection of one, and in such an
+/// argument that splits between two packs.
+#[test]
+fn a_nullable_tie_holds_in_a_pack_captured_in_a_named_argument() {
+    let check = |marked: &str, parameters: &str, asked: &str, operands: &str, argument: &str| {
+        let packs = if asked == "Vs" {
+            "...Us, ...Vs"
+        } else {
+            "...Us"
+        };
+        module(&format!(
+            "{marked}struct Boxed<T> {{\n    value: T\n}}\n\
+             operator via<{packs}>({parameters}) -> bool\n\
+             impl const fn via<{packs}>({parameters}) -> bool\n    \
+                 requires marked(Grade, tuple<...{asked}>) => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via({operands}) => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let tied = marked_tied_on("tuple<str?, i64, bool>", "tuple<str, i64, bool>");
+    let unmet = marked_only("tuple<str, str, bool>");
+    for (parameters, asked, operands) in [
+        ("t: Boxed<tuple<...Us>>", "Us", "Boxed<tuple<A, i64, bool>>"),
+        ("t: tuple<...Us>", "Us", "tuple<A, i64, bool>"),
+        (
+            "t: Boxed<Boxed<tuple<...Us>>>",
+            "Us",
+            "Boxed<Boxed<tuple<A, i64, bool>>>",
+        ),
+        (
+            "t: Boxed<list<tuple<...Us>>>",
+            "Us",
+            "Boxed<list<tuple<A, i64, bool>>>",
+        ),
+        (
+            "t: dict<str, Boxed<tuple<...Us>>>",
+            "Us",
+            "dict<str, Boxed<tuple<A, i64, bool>>>",
+        ),
+        (
+            "u: tuple<...Us>, t: Boxed<tuple<...Us, ...Vs>>",
+            "Vs",
+            "tuple<bool>, Boxed<tuple<bool, A, i64, bool>>",
+        ),
+    ] {
+        let checked = check(&tied, parameters, asked, operands, "str?");
+        assert!(no_candidate(&checked), "{parameters}: {}", checked.report);
+        let checked = check(&tied, parameters, asked, operands, "str");
+        assert!(!checked.rejected, "{parameters}: {}", checked.report);
+        let checked = check(&unmet, parameters, asked, operands, "str");
+        assert!(no_candidate(&checked), "{parameters}: {}", checked.report);
+    }
+}

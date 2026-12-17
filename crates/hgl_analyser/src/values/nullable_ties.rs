@@ -72,95 +72,6 @@ struct PackAsRead {
 }
 
 impl AsRead {
-    /// Note what each pack written in `template` takes in `read`, where an
-    /// operand supplied as `whole` is supplied as `read` once the reads
-    /// are made.
-    fn take_read(&mut self, template: &Type, whole: &Type, read: &Type) {
-        if whole == read {
-            return;
-        }
-        match (template, whole, read) {
-            (Type::StripNull(of), _, _) => self.take_read(of, whole, read),
-            (Type::Nullable(of), Type::Nullable(whole), Type::Nullable(read)) => {
-                self.take_read(of, whole, read);
-            }
-            (Type::Nullable(of), _, _) => self.take_read(of, whole, read),
-            (Type::Tuple(written), Type::Tuple(whole), Type::Tuple(read)) => {
-                self.take_read_elements(written, whole, read);
-            }
-            (
-                Type::List { element: of, .. },
-                Type::List { element: whole, .. },
-                Type::List { element: read, .. },
-            )
-            | (Type::Set(of), Type::Set(whole), Type::Set(read))
-            | (Type::Endpoint(of), Type::Endpoint(whole), Type::Endpoint(read))
-            | (Type::Atomic(of), Type::Atomic(whole), Type::Atomic(read))
-            | (Type::Delta(of), Type::Delta(whole), Type::Delta(read)) => {
-                self.take_read(of, whole, read);
-            }
-            (
-                Type::Dict {
-                    key: of_key,
-                    value: of,
-                },
-                Type::Dict {
-                    key: whole_key,
-                    value: whole,
-                },
-                Type::Dict {
-                    key: read_key,
-                    value: read,
-                },
-            ) => {
-                self.take_read(of_key, whole_key, read_key);
-                self.take_read(of, whole, read);
-            }
-            (
-                Type::Result {
-                    value: of,
-                    error: of_error,
-                },
-                Type::Result {
-                    value: whole,
-                    error: whole_error,
-                },
-                Type::Result {
-                    value: read,
-                    error: read_error,
-                },
-            ) => {
-                self.take_read(of, whole, read);
-                self.take_read(of_error, whole_error, read_error);
-            }
-            _ => {}
-        }
-    }
-
-    /// The same for the elements of a written tuple.
-    fn take_read_elements(&mut self, written: &[Type], whole: &[Type], read: &[Type]) {
-        if whole.len() != read.len() {
-            return;
-        }
-        let mut from = 0;
-        for template in written {
-            let pack = match template {
-                Type::Parameter { at, .. } => self.packs.iter().position(|pack| pack.at == *at),
-                _ => None,
-            };
-            let to = from + pack.map_or(1, |index| self.packs[index].length);
-            let (Some(whole), Some(read)) = (whole.get(from..to), read.get(from..to)) else {
-                return;
-            };
-            match pack {
-                Some(index) if whole != read => self.packs[index].read = Some(read.to_vec()),
-                Some(_) => {}
-                None => self.take_read(template, &whole[0], &read[0]),
-            }
-            from = to;
-        }
-    }
-
     fn map(&self) -> Vec<(Location, &Argument)> {
         self.changed
             .iter()
@@ -331,49 +242,81 @@ fn arguments_once_read(
 /// The inferred type packs of `trial`'s candidate, each with what it takes
 /// once the trial's operands are supplied as `read` (GEN-10). An argument
 /// that a pack captures is that pack's entry. A pack written inside a
-/// parameter's type takes the parts of the operand that the trial's split
-/// gives it.
+/// parameter's type is bound by the inference that bound it for the trial,
+/// so it is found under whatever that inference looks into.
 fn packs_once_read(trial: &CandidateTrial<'_>, read: &[Type]) -> Vec<PackAsRead> {
     let generics = &trial.declared.generics;
-    let slots: Vec<usize> = (trial.type_packs.iter())
-        .filter(|pack| pack.parameter < generics.len())
-        .map(|pack| pack.parameter)
-        .collect();
-    let mut packs = AsRead {
-        changed: Vec::new(),
-        packs: (trial.type_packs.iter())
-            .filter_map(|pack| {
-                Some(PackAsRead {
-                    at: generics.get(pack.parameter)?.at,
-                    length: pack.types.len(),
-                    read: None,
-                })
-            })
-            .collect(),
-    };
+    let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
+    // The operands whose parameter's type may bind a pack: those the reads
+    // change, and those they do not.
+    let mut changed: Vec<(&Type, &Type)> = Vec::new();
+    let mut unchanged: Vec<(&Type, &Type)> = Vec::new();
     for ((place, given), read) in trial.bound.iter().zip(trial.given).zip(read) {
-        let whole = given.ty();
-        let Some(slot) = place.parameter().filter(|_| whole != read) else {
+        let Some(slot) = place.parameter() else {
             continue;
         };
         let parameter = &trial.declared.parameters[slot];
-        let Some(generic) = type_pack(parameter, generics) else {
-            packs.take_read(&parameter.ty, whole, read);
-            continue;
-        };
-        let Place::Pack(_, position) = *place else {
-            continue;
-        };
-        let Some(index) = slots.iter().position(|&slot| slot == generic) else {
-            continue;
-        };
-        let pack = &mut packs.packs[index];
-        let types = (pack.read).get_or_insert_with(|| trial.type_packs[index].types.clone());
-        if let Some(entry) = types.get_mut(position) {
-            *entry = read.clone();
+        if let Some(generic) = type_pack(parameter, generics) {
+            let captured = trial.type_packs.iter().find(|p| p.parameter == generic);
+            if let (Place::Pack(_, position), Some(captured)) = (*place, captured) {
+                let types = found[generic]
+                    .get_or_insert_with(|| Argument::Type(Type::Tuple(captured.types.clone())));
+                if let Argument::Type(Type::Tuple(types)) = types
+                    && let Some(entry) = types.get_mut(position)
+                {
+                    *entry = read.clone();
+                }
+            }
+        } else if given.ty() != read {
+            changed.push((&parameter.ty, read));
+        } else {
+            unchanged.push((&parameter.ty, read));
         }
     }
-    packs.packs
+    let bound = |found: &[Option<Argument>]| {
+        (trial.type_packs.iter())
+            .filter(|pack| matches!(found.get(pack.parameter), Some(Some(_))))
+            .count()
+    };
+    loop {
+        // One operand can split between two packs only once another has
+        // bound one of them, so go on until none binds more.
+        loop {
+            let before = bound(&found);
+            for (pattern, actual) in &changed {
+                infer(pattern, actual, generics, &mut found);
+            }
+            if bound(&found) == before {
+                break;
+            }
+        }
+        // An operand the reads do not change binds a pack only where those
+        // they do change have not, and one at a time: what it decides may
+        // split one of them.
+        let before = bound(&found);
+        let decides = unchanged.iter().any(|(pattern, actual)| {
+            infer(pattern, actual, generics, &mut found);
+            bound(&found) > before
+        });
+        if !decides {
+            break;
+        }
+    }
+    (trial.type_packs.iter())
+        .filter_map(|pack| {
+            let types = match found.get(pack.parameter)? {
+                Some(Argument::Type(Type::Tuple(types))) if types.len() == pack.types.len() => {
+                    Some(types)
+                }
+                _ => None,
+            };
+            Some(PackAsRead {
+                at: generics.get(pack.parameter)?.at,
+                length: pack.types.len(),
+                read: types.filter(|types| **types != pack.types).cloned(),
+            })
+        })
+        .collect()
 }
 
 /// The same for a type written as `strip_null(inner)`. GEN-3: that is
