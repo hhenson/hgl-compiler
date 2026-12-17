@@ -7,7 +7,7 @@ use hgl_source::Span;
 
 use super::{Name, NameClass, OriginId, OwnerBody, Term, TokenRole, WrittenForm};
 use crate::body::{OwnerId, TokenSite};
-use crate::hir::ExprKind;
+use crate::hir::{self, Callee, ExprKind};
 use crate::{Declaration, Program};
 
 /// EXPR-9, TYPE-5: use the existing typed reading of constants and
@@ -40,18 +40,45 @@ pub(super) fn constructions(
     };
     let constant = module.constants.get(index).and_then(Option::as_ref);
     let defaults = module.defaults.get(index).into_iter().flatten().flatten();
+    let mut visit = |expr: &hir::Expr| collect_constructions(expr, &mut spans);
     for value in constant
         .into_iter()
         .chain(defaults)
         .filter(|v| decl.declares_default(v))
     {
-        value.value.walk(&mut |expr| {
-            if matches!(expr.kind, ExprKind::Construct { .. }) {
-                spans.insert(expr.at.span);
+        value.value.walk(&mut visit);
+        // Direct anonymous calls keep their checked bodies separately
+        // for UNIT-8. Only visit calls written within this initializer.
+        let at = value.value.at;
+        for call in &module.direct_anonymous {
+            if call.at.file == at.file
+                && at.span.start <= call.at.span.start
+                && call.at.span.end <= at.span.end
+            {
+                hir::walk_statements(&call.statements, &mut visit);
             }
-        });
+        }
     }
     spans
+}
+
+// FN-14, FN-17: the expression walk visits a call or static callback
+// but leaves its anonymous body's statements to the callee.
+fn collect_constructions(expr: &hir::Expr, spans: &mut HashSet<Span>) {
+    let callee = match &expr.kind {
+        ExprKind::Construct { .. } => {
+            spans.insert(expr.at.span);
+            return;
+        }
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        ExprKind::Call { callee, .. } => callee,
+        _ => return,
+    };
+    if let Callee::Anonymous(function) = callee {
+        hir::walk_statements(&function.body.statements, &mut |inner| {
+            collect_constructions(inner, spans);
+        });
+    }
 }
 
 /// Collect SDOC-4 name sites up to the first excluded byte.

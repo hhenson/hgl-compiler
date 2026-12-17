@@ -499,6 +499,37 @@ fn nested_keyed_default() {
     assert_eq!(keys, [Binder, Label, Binder, Binder]);
 }
 
+/// FN-14, FN-17: an anonymous body in a default has its own typed
+/// expressions. EXPR-9 and TYPE-5 still distinguish identical braces.
+#[test]
+fn keyed_callback_defaults() {
+    use written::NameClass::{Binder, Label};
+    for (ty, key_class) in [("Record", Label), ("dict<i64, i64>", Binder)] {
+        let (program, diagnostics) = fixture(&format!(
+            "module m\nstruct Record {{ key: i64 }}\n\
+             const fn apply(f: const fn(i64) -> {ty}) -> {ty} => f(1)\n\
+             const fn read(r: {ty} = apply(fn(key) => {{key: key}})) -> {ty} => r\n\
+             const fn nested(r: {ty} = apply(fn(x) => apply(fn(key) => {{key: key}}))) -> {ty} => r\n\
+             const fn direct(r: {ty} = (fn(key: i64) -> {ty} => {{key: key}})(1)) -> {ty} => r\n"
+        ));
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let declarations = &program.modules[0].declarations;
+        assert_eq!(declarations.len(), 5);
+        for declaration in &declarations[2..] {
+            let keys: Vec<_> = classes(&program, declaration)
+                .into_iter()
+                .filter_map(|(name, class)| (name == "key").then_some(class))
+                .collect();
+            assert_eq!(
+                keys,
+                [Binder, key_class, Binder],
+                "{ty} {}",
+                declaration.name
+            );
+        }
+    }
+}
+
 /// GEN-14 shortens the FN-14 scope for resolution. SDOC-4 still reads
 /// the original signature, where the second use of x is inside the arrow.
 #[test]
