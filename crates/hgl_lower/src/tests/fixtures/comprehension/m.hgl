@@ -1,0 +1,20 @@
+module m
+
+# EXPR-17, CTRL-7, CTRL-10: the temporal alternatives capture the child
+# and a connection made in this pass. The source runs outside the loop.
+fn pair(x: i64) -> list<i64, 2> => [x, x]
+fn copy(x: i64) -> i64 => x
+fn first(xs: list<i64, 2>) -> i64 => xs[0]
+fn nested(x: i64, flag: bool) -> i64 =>
+    first([for item in pair(x): {
+        let saved = copy(item)
+        if flag { saved } else { item }
+    }])
+
+# EXPR-17, FN-3: a fixed-list connection also makes an ordinary entry a port.
+fn constants(xs: list<i64, 2>) -> list<i64, 2> => [for item in xs: 7]
+fn configured(x: i64) -> list<i64, 2> => [for i in 0..<2: x + i]
+
+# EXPR-17, TIME-7: evaluate the source even when there is no entry.
+fn empty(xs: list<i64, 0>) -> list<i64, 0> => xs
+fn none(xs: list<i64, 0>) -> list<i64, 0> => [for item in empty(xs): copy(item)]

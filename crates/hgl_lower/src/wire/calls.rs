@@ -7,7 +7,7 @@ use hgl_diagnostics::Location;
 
 use super::{
     Builder, Call, Held, Input, Operand, Unwritten, Wired, anonymous_arguments,
-    anonymous_signature, hir, reader_operand,
+    anonymous_signature, reader_operand,
 };
 use crate::calls::{DefaultValue, LeftOut, left_out, may_fail, runtime_arguments};
 use crate::reasons;
@@ -76,7 +76,7 @@ impl Builder<'_, '_> {
                                     || arg.parameter.is_none_or(|i| i >= declared.parameters.len())
                             }))
                 {
-                    return Ok(hir(expr));
+                    return Ok(self.refused(expr, Unwritten::new(expr.at, &reasons::WIRE_NATIVE)));
                 }
                 let instance = if site.instances.instanced_call(program, callee) {
                     Some(

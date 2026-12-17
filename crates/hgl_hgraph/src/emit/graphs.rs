@@ -17,7 +17,7 @@
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
 //! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct is reported, hgraph widening a `TS` only |
 //!
-//! Other expression families still print the HIR operands they own.
+//! Only ordinary choices and blocks with statements await the graph walk.
 
 mod children;
 
@@ -426,7 +426,7 @@ impl<'a> Printer<'a> {
             Operand::Value { value, .. } => Some(emitter.expression(scope, value)),
             Operand::Default { value, .. } => emitter.write_default(&DefaultValue::Declared(value)),
             Operand::Null { .. } => Some("::std::nullopt".into()),
-            Operand::Hir { value, .. } => Some(emitter.remaining_wiring(scope, value)),
+            Operand::Hir { value, .. } => Some(emitter.composed_value(scope, value)),
             Operand::Temp { name, .. } => {
                 let step = self.steps[name.0 as usize]
                     .take()
@@ -441,12 +441,37 @@ impl<'a> Printer<'a> {
                 match step {
                     Step::Wire(wire) => self.wire(emitter, scope, &wire, form),
                     Step::Selection(selection) => emitter.selection(scope, selection),
+                    Step::Each(each) => Some(emitter.list_comprehension_port(scope, self, each)),
                     Step::KeyedMap(map) => Some(emitter.keyed_map(scope, self, *map)),
                     Step::Reduction(fold) => Some(emitter.ordered_reduction(scope, self, *fold)),
                     _ => unreachable!("only producers name a temp"),
                 }
             }
         }
+    }
+
+    /// CTRL-10, EXPR-17: print the pass statements before consuming its
+    /// tail. Leave their slots empty so the tail's temp indices stay valid.
+    pub(super) fn entry(
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        pass: Vec<Step>,
+        from: &Operand,
+    ) -> String {
+        let mut printer = Self::new(pass, HeldInputs::default());
+        let statements = printer
+            .steps
+            .iter_mut()
+            .take_while(|slot| matches!(slot, Some(Step::Hir(_))))
+            .filter_map(Option::take);
+        let mut body = String::new();
+        emitter.write_steps(scope, statements, 0, &mut body);
+        if !body.is_empty() {
+            scope.before.push(body);
+        }
+        printer
+            .operand(emitter, scope, from, ResultForm::Whole)
+            .unwrap_or_else(|| "0".into())
     }
 
     /// MAP-1, RED-5: begin a separate run with only the child's inputs.

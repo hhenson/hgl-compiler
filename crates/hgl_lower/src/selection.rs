@@ -160,10 +160,6 @@ pub struct Graph {
 
 /// A step in a graph. A child body retains its HIR until the walk visits it.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "HIR dominates these runs; keep its statements inline until the remaining families move"
-)]
 pub enum Step {
     /// One connection made or named (FN-3).
     Wire(Wire),
@@ -188,7 +184,8 @@ impl Step {
             Self::KeyedMap(map) => std::slice::from_ref(&map.gives),
             Self::Reduction(reduction) => std::slice::from_ref(&reduction.gives),
             Self::Selection(selection) => &selection.gives,
-            Self::Hir(_) | Self::Each(_) => return None,
+            Self::Each(each) => std::slice::from_ref(&each.entry.as_ref()?.gives),
+            Self::Hir(_) => return None,
         };
         outputs.iter().find_map(|output| match output {
             Output::Value { name, .. } => Some(*name),
@@ -905,6 +902,59 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
         false
     });
     bound
+}
+
+/// CTRL-10, EXPR-17: the tail sees declarations and definite assignments
+/// of this pass, including first bindings on both arms of a selection.
+pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statement: &Stmt) {
+    // UNIT-12, CTRL-15: ordinary cases bind in the enclosing block,
+    // including nested cases. A temporal switch has separate child graphs.
+    if let Stmt::Switch {
+        selector,
+        cases,
+        default,
+        ..
+    } = statement
+        && !selector.is_connection()
+    {
+        let mut entry = Cow::Borrowed(bound.as_slice());
+        bind_expression(&mut entry, selector);
+        // CTRL-6, CTRL-11: only paths reaching the tail participate.
+        // An unmatched selector without a default fails.
+        let exits = cases
+            .iter()
+            .map(|case| case.body.as_slice())
+            .chain(default.as_deref())
+            .filter(|body| !always_returns(program, body))
+            .map(|body| {
+                let mut arm = entry.to_vec();
+                for statement in body {
+                    bind_statement(program, &mut arm, statement);
+                }
+                arm
+            });
+        if let Some(common) = exits.reduce(|mut common, arm| {
+            common.retain(|local| arm.contains(local));
+            common
+        }) {
+            *bound = common;
+        }
+        return;
+    }
+    if let Stmt::Declare {
+        local,
+        value: Some(_),
+    }
+    | Stmt::Inject { local, .. } = statement
+    {
+        bound.push(*local);
+    }
+    let one = std::slice::from_ref(statement);
+    for var in assigned_outside(one, None) {
+        if !bound.contains(&var) && binds_on_exit(var, one, None) {
+            bound.push(var);
+        }
+    }
 }
 
 /// EXPR-2, CTRL-14: a later argument or child sees only first bindings
