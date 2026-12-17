@@ -119,6 +119,7 @@ mod type_values;
 pub use type_values::TypeStorageLimit;
 mod typed_dump;
 pub use body::input::*;
+pub use body::written;
 /// Test instrumentation: the typed program as text for `diff -u` (#1437).
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod types;
