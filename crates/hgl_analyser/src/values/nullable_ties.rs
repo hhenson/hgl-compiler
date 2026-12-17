@@ -279,9 +279,9 @@ fn packs_once_read(
             unchanged.push((&parameter.ty, read));
         }
     }
-    // What the result binds stays bound so, and leaves the rest of a
-    // sequence it splits to the other packs. Only the packs are taken: a
-    // parameter that the result alone decides is read by no operand.
+    // What the result binds splits a sequence an operand is matched
+    // against, leaving the rest to the other packs. It is no read of the
+    // pack: that is only what an operand gives it, below.
     if let (Some(result), Some(requested)) = (&trial.declared.result, requested) {
         let mut by_result = vec![None; generics.len()];
         infer_from_place(result, requested, false, generics, &mut by_result);
@@ -322,7 +322,23 @@ fn packs_once_read(
     }
     (trial.type_packs.iter())
         .filter_map(|pack| {
-            let types = match found.get(pack.parameter)? {
+            let generic = pack.parameter;
+            let captures = (trial.declared.parameters.iter())
+                .any(|parameter| type_pack(parameter, generics) == Some(generic));
+            let given = if captures {
+                found.get(generic)?.clone()
+            } else {
+                // A read of the pack is what an operand the reads change
+                // binds it to, the other packs split as they were found.
+                // One that only the requested result binds has none.
+                let mut own = found.clone();
+                *own.get_mut(generic)? = None;
+                for (pattern, actual) in &changed {
+                    infer(pattern, actual, generics, &mut own);
+                }
+                own.swap_remove(generic)
+            };
+            let types = match given {
                 Some(Argument::Type(Type::Tuple(types))) if types.len() == pack.types.len() => {
                     Some(types)
                 }
@@ -331,7 +347,7 @@ fn packs_once_read(
             Some(PackAsRead {
                 at: generics.get(pack.parameter)?.at,
                 length: pack.types.len(),
-                read: types.filter(|types| **types != pack.types).cloned(),
+                read: types.filter(|types| *types != pack.types),
             })
         })
         .collect()

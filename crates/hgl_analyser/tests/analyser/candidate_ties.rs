@@ -2768,3 +2768,76 @@ fn a_nullable_tie_holds_in_a_pack_split_by_the_requested_result() {
         assert!(no_candidate(&checked), "{arrow}: {}", checked.report);
     }
 }
+
+/// GEN-5, GEN-10, GEN-16: a type pack that only the requested result binds
+/// is read by no operand, so a tie on it leaves the outer operand its read,
+/// as a tie on a scalar result-only parameter does. One that an operand
+/// binds beside it is still read.
+#[test]
+fn a_nullable_tie_on_a_pack_bound_only_by_the_result_leaves_the_operand_its_read() {
+    let check = |marked: &str,
+                 (generics, parameter): (&str, &str),
+                 (result, body): (&str, &str),
+                 asked: &str,
+                 (operand, arrow): (&str, &str),
+                 argument: &str| {
+        module(&format!(
+            "{marked}operator via<{generics}>(t: {parameter}) -> {result}\n\
+             impl const fn via<{generics}>(t: {parameter}) -> {result}\n    \
+                 requires marked(Grade, tuple<{asked}, i64, bool>) => {body}\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64\n    \
+                 requires via({operand}) -> {arrow} => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let tied = marked_tied_on("tuple<str?, i64, bool>", "tuple<str, i64, bool>");
+    let unmet = marked_only("tuple<i64, i64, bool>");
+    let bare = ("T, ...Us", "T");
+    let both = ("...Us, ...Vs", "tuple<...Vs>");
+    let nullable = ("tuple<...Us>?", "null");
+    let fallible = ("result<tuple<...Us>, error>", "err(error(message: \"no\"))");
+    let scalar = ("tuple<R>?", "null");
+    let read = ("A", "tuple<A>?");
+    for (generics, result, asked, asking, argument) in [
+        (bare, nullable, "...Us", read, "str?"),
+        (
+            bare,
+            fallible,
+            "...Us",
+            ("A", "result<tuple<A>, error>"),
+            "str?",
+        ),
+        (("T, R", "T"), scalar, "R", read, "str?"),
+        (bare, nullable, "...Us", read, "str"),
+        (bare, nullable, "...Us", ("A", "tuple<str>?"), "str?"),
+        (both, nullable, "...Us", ("tuple<A>", "tuple<A>?"), "str?"),
+    ] {
+        let checked = check(&tied, generics, result, asked, asking, argument);
+        assert!(
+            !checked.rejected,
+            "{asking:?} {argument}: {}",
+            checked.report
+        );
+    }
+    let checked = check(
+        &tied,
+        bare,
+        nullable,
+        "...Us",
+        ("A", "tuple<str?>?"),
+        "str?",
+    );
+    assert!(no_candidate(&checked), "{}", checked.report);
+    let checked = check(&unmet, bare, nullable, "...Us", read, "str");
+    assert!(no_candidate(&checked), "{}", checked.report);
+    let checked = check(
+        &tied,
+        both,
+        nullable,
+        "...Vs",
+        ("tuple<A>", "tuple<A>?"),
+        "str?",
+    );
+    assert!(no_candidate(&checked), "{}", checked.report);
+}
