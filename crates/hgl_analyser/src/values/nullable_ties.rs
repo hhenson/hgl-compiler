@@ -27,7 +27,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
 use super::candidates::{Given, Place};
-use super::inference::{infer, mentions, placed, type_pack};
+use super::inference::{infer, infer_from_place, mentions, placed, type_pack};
 use super::operands::SourceUse;
 use super::requirement_solver::Tested;
 use super::requirements::{CandidateOption, category_disjunction, strip_null_where_resolved};
@@ -240,11 +240,17 @@ fn arguments_once_read(
 }
 
 /// The inferred type packs of `trial`'s candidate, each with what it takes
-/// once the trial's operands are supplied as `read` (GEN-10). An argument
-/// that a pack captures is that pack's entry. A pack written inside a
-/// parameter's type is bound by the inference that bound it for the trial,
-/// so it is found under whatever that inference looks into.
-fn packs_once_read(trial: &CandidateTrial<'_>, read: &[Type]) -> Vec<PackAsRead> {
+/// once the trial's operands are supplied as `read` and its result is
+/// asked as `requested` (GEN-10). An argument that a pack captures is that
+/// pack's entry. A pack written inside a type is bound by the inference
+/// that bound it for the trial, so it is found under whatever that
+/// inference looks into, and in the same order: the requested result
+/// before the parameters (GEN-5).
+fn packs_once_read(
+    trial: &CandidateTrial<'_>,
+    read: &[Type],
+    requested: Option<&Type>,
+) -> Vec<PackAsRead> {
     let generics = &trial.declared.generics;
     let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
     // The operands whose parameter's type may bind a pack: those the reads
@@ -271,6 +277,18 @@ fn packs_once_read(trial: &CandidateTrial<'_>, read: &[Type]) -> Vec<PackAsRead>
             changed.push((&parameter.ty, read));
         } else {
             unchanged.push((&parameter.ty, read));
+        }
+    }
+    // What the result binds stays bound so, and leaves the rest of a
+    // sequence it splits to the other packs. Only the packs are taken: a
+    // parameter that the result alone decides is read by no operand.
+    if let (Some(result), Some(requested)) = (&trial.declared.result, requested) {
+        let mut by_result = vec![None; generics.len()];
+        infer_from_place(result, requested, false, generics, &mut by_result);
+        for pack in trial.type_packs {
+            if let Some(found @ None) = found.get_mut(pack.parameter) {
+                *found = by_result[pack.parameter].take();
+            }
         }
     }
     let bound = |found: &[Option<Argument>]| {
@@ -421,6 +439,9 @@ pub(super) struct TieFrame {
     /// The types the requirement being tested is asked with once the
     /// outer reads are made, where those are other types.
     supplied_read: Option<Vec<Type>>,
+    /// The result it is asked to give once they are made, where that is
+    /// another type.
+    result_read: Option<Type>,
 }
 
 impl TieFrame {
@@ -511,6 +532,7 @@ impl NullableTies {
         };
         let below = TieFrame {
             supplied_read,
+            result_read: result_read.clone().filter(|read| Some(read) != result),
             ..TieFrame::default()
         };
         RequirementScope {
@@ -1363,7 +1385,8 @@ impl Typer<'_> {
             return AsRead::default();
         };
         let generics = &trial.declared.generics;
-        let packs = packs_once_read(trial, read);
+        let requested = self.nullable_ties.frame.result_read.as_ref();
+        let packs = packs_once_read(trial, read, requested.or(trial.place));
         // GEN-10: the trial has decided how a written sequence splits
         // between its packs. Seeded with that, inference binds what stands
         // beside them whichever operand it comes to first.

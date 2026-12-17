@@ -2711,3 +2711,60 @@ fn a_nullable_tie_holds_in_a_pack_captured_in_a_named_argument() {
         assert!(no_candidate(&checked), "{parameters}: {}", checked.report);
     }
 }
+
+/// GEN-5, GEN-10, GEN-16: a type pack that the requested result binds
+/// leaves the rest of an operand to the other pack, so an outer read of
+/// that rest is that pack's, whichever arrow binds it and however much it
+/// takes. An arrow that the outer read changes binds its pack as read.
+#[test]
+fn a_nullable_tie_holds_in_a_pack_split_by_the_requested_result() {
+    let check = |marked: &str,
+                 parameter: &str,
+                 (result, body): (&str, &str),
+                 operand: &str,
+                 arrow: &str,
+                 argument: &str| {
+        module(&format!(
+            "{marked}operator via<...Us, ...Vs>(t: tuple<{parameter}>) -> {result}\n\
+             impl const fn via<...Us, ...Vs>(t: tuple<{parameter}>) -> {result}\n    \
+                 requires marked(Grade, tuple<...Vs>) => {body}\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64\n    \
+                 requires via(tuple<{operand}>) -> {arrow} => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let tied = marked_tied_on("tuple<str?, i64, bool>", "tuple<str, i64, bool>");
+    let unmet = marked_only("tuple<i64, i64, bool>");
+    let nullable = ("tuple<...Us>?", "null");
+    let fallible = ("result<tuple<...Us>, error>", "err(error(message: \"no\"))");
+    for (parameter, result, operand, arrow) in [
+        (
+            "...Us, ...Vs",
+            nullable,
+            "bool, A, i64, bool",
+            "tuple<bool>?",
+        ),
+        (
+            "...Us, ...Vs",
+            fallible,
+            "bool, A, i64, bool",
+            "result<tuple<bool>, error>",
+        ),
+        ("...Us, ...Vs", nullable, "A, i64, bool", "tuple<>?"),
+        (
+            "...Vs, ...Us",
+            nullable,
+            "A, i64, bool, bool",
+            "tuple<bool>?",
+        ),
+        ("...Us, ...Vs", nullable, "A, A, i64, bool", "tuple<A>?"),
+    ] {
+        let checked = check(&tied, parameter, result, operand, arrow, "str?");
+        assert!(no_candidate(&checked), "{arrow}: {}", checked.report);
+        let checked = check(&tied, parameter, result, operand, arrow, "str");
+        assert!(!checked.rejected, "{arrow}: {}", checked.report);
+        let checked = check(&unmet, parameter, result, operand, arrow, "str");
+        assert!(no_candidate(&checked), "{arrow}: {}", checked.report);
+    }
+}
