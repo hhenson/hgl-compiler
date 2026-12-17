@@ -11,12 +11,11 @@ use crate::body::TokenSite;
 /// Collect SDOC-4 name sites up to the first excluded byte.
 pub(super) fn header(body: &OwnerBody, at: OriginId, binding: Span, end: u32) -> (Span, Vec<Name>) {
     let mut tokens = Vec::new();
-    let mut bindings = Bindings::default();
-    for (id, origin) in body
+    let bindings = Bindings::header(body, at, end);
+    for (_, origin) in body
         .written_subtree(at)
         .take_while(|(_, origin)| origin.span.start < end)
     {
-        bindings.collect(body, id);
         tokens.extend(
             origin
                 .tokens
@@ -68,14 +67,41 @@ pub(super) fn header(body: &OwnerBody, at: OriginId, binding: Span, end: u32) ->
 
 #[derive(Default)]
 struct Bindings<'a> {
+    parameters: HashSet<Span>,
     locals: HashSet<&'a str>,
     scoped: Vec<(&'a str, Span)>,
     separators: HashSet<Span>,
 }
 
 impl<'a> Bindings<'a> {
+    fn header(body: &'a OwnerBody, at: OriginId, end: u32) -> Self {
+        let mut bindings = Self::default();
+        if at == body.at {
+            let descriptor = &body.declaration;
+            bindings.parameters.extend(
+                descriptor
+                    .generics
+                    .iter()
+                    .chain(&descriptor.configuration)
+                    .chain(&descriptor.parameters)
+                    .filter_map(|binder| binder.name.as_ref().map(|name| name.span)),
+            );
+        }
+        // SDOC-4 follows the original scopes in the lossless prefix. The
+        // selected GEN-14 preorder can shorten an arrow at a comma without
+        // changing the tokens of the header.
+        for index in at.index()..body.primary {
+            if body.origins[index].span.start >= end {
+                break;
+            }
+            bindings.collect(body, OriginId(index as u32));
+        }
+        bindings
+    }
+
     fn contains(&self, token: &TokenSite) -> bool {
-        self.locals.contains(token.text.as_ref())
+        self.parameters.contains(&token.span)
+            || self.locals.contains(token.text.as_ref())
             || self.scoped.iter().any(|&(name, scope)| {
                 name == token.text.as_ref()
                     && scope.start <= token.span.start

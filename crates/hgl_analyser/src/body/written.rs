@@ -1,7 +1,7 @@
 //! Source views of the analysed program for documentation and run overrides.
 //! These are projections of the frozen body store. All spans are in the
-//! record's file. Read the spelling from that file, including any trivia
-//! between the tokens of a name.
+//! record's file. Use the declaration's or test's `written_slice` for
+//! spelling, including trivia and the SDOC-9 mapping of runnable examples.
 
 mod names;
 
@@ -10,7 +10,7 @@ use hgl_source::{FileId, Span};
 
 use super::origin::Origin;
 use super::terms::{Binder, Head, Primitive, Role};
-use super::{OriginId, OwnerBody, OwnerRole, Slot, Term, TokenRole, WrittenForm};
+use super::{OriginId, OwnerBody, OwnerId, OwnerRole, Slot, Term, TokenRole, WrittenForm};
 use crate::{Program, RUN_CONFIG, program};
 
 /// A declaration's written interface (SDOC-4).
@@ -80,7 +80,7 @@ pub struct Parameter {
     pub at: Location,
     /// The whole parameter.
     pub span: Span,
-    /// The expression after a written equals sign.
+    /// The written default, including one recovered after `>=` (LEX-17).
     pub default: Option<Span>,
 }
 
@@ -149,7 +149,25 @@ pub struct ConfigEntry {
     pub value: Span,
 }
 
+// SDOC-9 keeps file offsets even for the synthetic test header. Slice
+// within the owner's spelling so nested helpers see mapped margins too.
+fn written_slice(program: &Program, owner: OwnerId, span: Span) -> Option<&str> {
+    let body = program.body_tree.owner(owner);
+    let file = &program.body_tree.files[body.key.file as usize];
+    let whole = body.span();
+    let start = span.start.checked_sub(whole.start)?;
+    let end = span.end.checked_sub(whole.start)?;
+    file.spelling(owner, whole)
+        .get(start as usize..end as usize)
+}
+
 impl program::Declaration {
+    /// Reads a span from this declaration's written view, including when
+    /// it is a helper declared inside an SDOC-9 example.
+    pub fn written_slice<'a>(&self, program: &'a Program, span: Span) -> Option<&'a str> {
+        written_slice(program, self.owner?, span)
+    }
+
     /// Reads this declaration's SDOC-4 interface from its containing program.
     pub fn written(&self, program: &Program) -> Declaration {
         let body = program
@@ -163,7 +181,10 @@ impl program::Declaration {
                     Some(Parameter {
                         at: Location::new(file, binder.name.as_ref()?.span),
                         span: body.origin(binder.at).span,
-                        default: initializer(body, binder.at),
+                        default: binder.default.and_then(|value| {
+                            let origin = body.origin(value.at);
+                            origin.is_written().then_some(origin.span)
+                        }),
                     })
                 })
                 .collect()
@@ -206,6 +227,13 @@ impl program::Declaration {
 }
 
 impl program::Test {
+    /// Reads a span from this test's written view. For SDOC-9 examples
+    /// this returns the synthetic test header and mapped code at offsets
+    /// where [`Program::slice`] reads the original Markdown.
+    pub fn written_slice<'a>(&self, program: &'a Program, span: Span) -> Option<&'a str> {
+        written_slice(program, self.owner, span)
+    }
+
     /// Reads this test's SDOC-4 interface from its containing program.
     pub fn written(&self, program: &Program) -> Test {
         let body = program.body_tree.owner(self.owner);
@@ -227,8 +255,8 @@ fn children(body: &OwnerBody, at: OriginId) -> impl Iterator<Item = &Origin> {
     })
 }
 
-// SDOC-4 displays only a direct '=' and its following child. In particular
-// a glued '>=' in a type is not a separate equals token here (LEX-17).
+// SDOC-4 item initializers follow a direct '='. Parameter defaults above
+// use the binder's recorded site to include LEX-17 recovery.
 fn initializer(body: &OwnerBody, at: OriginId) -> Option<Span> {
     let (_, equals) = body
         .origin(at)

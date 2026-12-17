@@ -79,8 +79,11 @@ The builder attaches opaque parse handles after analysis. Four
 views and the driver's run-config replacement until #1653 V2.
 Alongside them, `written(&Program)` on a declaration, test, module file
 or store statement returns spans and classified names from the store
-(#1653 V1). The caller takes text from the source. Qualified names retain
-both the display span and the spans to concatenate for lookup.
+(#1653 V1). For declarations and tests, `written_slice` reads the source
+with SDOC-9's mapped spelling, including synthetic example headers and
+helpers. SDOC-4 keeps the written scope of an anonymous function even
+when GEN-14 selects a shorter arrow for resolution. Qualified names
+retain both the display span and the spans to concatenate for lookup.
 
 ## Resolution
 
