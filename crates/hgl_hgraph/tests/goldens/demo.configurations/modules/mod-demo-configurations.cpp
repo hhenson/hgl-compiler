@@ -627,7 +627,7 @@ namespace n_::both_hgl
 struct impl_
 {
     // The call of `add_` on line 142, lifted (FN-6).
-    struct lifted_00_
+    struct lifted_02_
     {
         static constexpr auto name = "demo.configurations:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::In<"rhs", ::hgraph::TS<::hgraph::Int>> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
@@ -639,7 +639,9 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
     {
-        return [&] { const auto argument_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::shifted_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Int, ::hgraph::Int>{1, 2}); const auto argument_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::shifted_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Int, ::hgraph::Int>{10, 20}); return ::hgraph::wire<lifted_00_>(wiring_, argument_01_, argument_02_); }();
+        const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::shifted_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Int, ::hgraph::Int>{1, 2});
+        const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::shifted_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Int, ::hgraph::Int>{10, 20});
+        return ::hgraph::wire<lifted_02_>(wiring_, port_00_, port_01_);
     }
 };
 }  // namespace n_::both_hgl
@@ -658,7 +660,7 @@ namespace n_::holders_hgl
 struct impl_
 {
     // The call of `add_` on line 146, lifted (FN-6).
-    struct lifted_00_
+    struct lifted_02_
     {
         static constexpr auto name = "demo.configurations:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::In<"rhs", ::hgraph::TS<::hgraph::Int>> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
@@ -670,7 +672,9 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl)
     {
-        return [&] { const auto argument_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::first_hgl(wiring_, probe_hgl, ::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl{::hglrt::list<::hgraph::Int>{5}, 1}); const auto argument_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::first_hgl(wiring_, probe_hgl, ::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl{::hglrt::list<::hgraph::Int>{50}, 10}); return ::hgraph::wire<lifted_00_>(wiring_, argument_01_, argument_02_); }();
+        const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::first_hgl(wiring_, probe_hgl, ::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl{::hglrt::list<::hgraph::Int>{5}, 1});
+        const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::first_hgl(wiring_, probe_hgl, ::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl{::hglrt::list<::hgraph::Int>{50}, 10});
+        return ::hgraph::wire<lifted_02_>(wiring_, port_00_, port_01_);
     }
 };
 }  // namespace n_::holders_hgl
@@ -716,7 +720,9 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
     {
-        return [&] { const auto argument_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::failed_label_hgl(wiring_, x_hgl, ::hglrt::make_error(::hgraph::Str{"bad"}, ::hgraph::Str{"a"})); const auto argument_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::failed_label_hgl(wiring_, x_hgl, ::hglrt::make_error(::hgraph::Str{"bad"}, ::hgraph::Str{"b"})); return ::hgl::demo_hgl::configurations_hgl::m_::w_::join_text_hgl(wiring_, argument_00_, argument_01_); }();
+        const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::failed_label_hgl(wiring_, x_hgl, ::hglrt::make_error(::hgraph::Str{"bad"}, ::hgraph::Str{"a"}));
+        const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::failed_label_hgl(wiring_, x_hgl, ::hglrt::make_error(::hgraph::Str{"bad"}, ::hgraph::Str{"b"}));
+        return ::hgl::demo_hgl::configurations_hgl::m_::w_::join_text_hgl(wiring_, port_00_, port_01_);
     }
 };
 }  // namespace n_::error_codes_hgl
@@ -1007,7 +1013,11 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl)
     {
-        return [&] { const auto argument_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, 0.0}); const auto argument_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, ::hglrt::neg__f64(0.0)}); const auto argument_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), 0.0}); const auto argument_03_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), ::hglrt::neg__f64(0.0)}); return ::hgl::demo_hgl::configurations_hgl::m_::w_::digits_hgl(wiring_, argument_00_, argument_01_, argument_02_, argument_03_); }();
+        const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, 0.0});
+        const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, ::hglrt::neg__f64(0.0)});
+        const auto port_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), 0.0});
+        const auto port_03_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), ::hglrt::neg__f64(0.0)});
+        return ::hgl::demo_hgl::configurations_hgl::m_::w_::digits_hgl(wiring_, port_00_, port_01_, port_02_, port_03_);
     }
 };
 }  // namespace n_::pair_signs_hgl
@@ -1027,7 +1037,11 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl)
     {
-        return [&] { const auto argument_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{0.0, 0.0}); const auto argument_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{0.0, ::hglrt::neg__f64(0.0)}); const auto argument_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{::hglrt::neg__f64(0.0), 0.0}); const auto argument_03_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{::hglrt::neg__f64(0.0), ::hglrt::neg__f64(0.0)}); return ::hgl::demo_hgl::configurations_hgl::m_::w_::digits_hgl(wiring_, argument_00_, argument_01_, argument_02_, argument_03_); }();
+        const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{0.0, 0.0});
+        const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{0.0, ::hglrt::neg__f64(0.0)});
+        const auto port_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{::hglrt::neg__f64(0.0), 0.0});
+        const auto port_03_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{::hglrt::neg__f64(0.0), ::hglrt::neg__f64(0.0)});
+        return ::hgl::demo_hgl::configurations_hgl::m_::w_::digits_hgl(wiring_, port_00_, port_01_, port_02_, port_03_);
     }
 };
 }  // namespace n_::list_signs_hgl
@@ -1047,7 +1061,11 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl)
     {
-        return [&] { const auto argument_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nullable_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, 0.0}); const auto argument_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nullable_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, ::hglrt::neg__f64(0.0)}); const auto argument_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nullable_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), 0.0}); const auto argument_03_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nullable_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), ::hglrt::neg__f64(0.0)}); return ::hgl::demo_hgl::configurations_hgl::m_::w_::digits_hgl(wiring_, argument_00_, argument_01_, argument_02_, argument_03_); }();
+        const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nullable_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, 0.0});
+        const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nullable_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, ::hglrt::neg__f64(0.0)});
+        const auto port_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nullable_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), 0.0});
+        const auto port_03_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nullable_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), ::hglrt::neg__f64(0.0)});
+        return ::hgl::demo_hgl::configurations_hgl::m_::w_::digits_hgl(wiring_, port_00_, port_01_, port_02_, port_03_);
     }
 };
 }  // namespace n_::nullable_signs_hgl
@@ -1102,7 +1120,11 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl)
     {
-        return [&] { const auto argument_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, 0.0}}, 1}); const auto argument_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, ::hglrt::neg__f64(0.0)}}, 1}); const auto argument_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), 0.0}}, 1}); const auto argument_03_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), ::hglrt::neg__f64(0.0)}}, 1}); return ::hgl::demo_hgl::configurations_hgl::m_::w_::digits_hgl(wiring_, argument_00_, argument_01_, argument_02_, argument_03_); }();
+        const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, 0.0}}, 1});
+        const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, ::hglrt::neg__f64(0.0)}}, 1});
+        const auto port_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), 0.0}}, 1});
+        const auto port_03_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), ::hglrt::neg__f64(0.0)}}, 1});
+        return ::hgl::demo_hgl::configurations_hgl::m_::w_::digits_hgl(wiring_, port_00_, port_01_, port_02_, port_03_);
     }
 };
 }  // namespace n_::nested_signs_hgl

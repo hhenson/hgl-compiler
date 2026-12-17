@@ -78,7 +78,7 @@ crates/hgl_hgraph/tests/fixtures/demo.packdepends_tests.hgl	12	compiler	baseline
 crates/hgl_hgraph/tests/fixtures/demo.packs.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.range_rejections.hgl	8	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.ranges.hgl	9	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.rebind_place.hgl	5	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.rebind_place.hgl	7	compiler	EXPR-2 and GEN-21e.2–3 graph wiring order
 crates/hgl_hgraph/tests/fixtures/demo.references.hgl	15	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.reflected_eval_inputs.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.store.child_start.hgl	12	compiler	FN-9 selection-time store and lowered callbacks #541

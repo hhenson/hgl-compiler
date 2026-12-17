@@ -29,7 +29,7 @@ fn a_field_assignment_rebinds_the_var_on_the_sdk() {
     );
     assert!(stdout.contains("rejection cases: 0 passed, 0 failed\n"));
     assert!(
-        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

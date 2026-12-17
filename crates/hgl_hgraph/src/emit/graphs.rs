@@ -23,7 +23,7 @@ mod children;
 
 use hgl_analyser::hir::{Body, Callee, Expr, Stmt, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
-use hgl_diagnostics::Location;
+use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::wire::{self, Call, Operand, Run, Statement, Wire, Wired};
@@ -50,6 +50,8 @@ pub(super) struct HeldInputs<'a> {
     pub(super) given: &'a [(usize, String)],
     /// Supplied defaults, indexed by parameter position.
     pub(super) defaults: &'a [(usize, String)],
+    /// CEVAL-1, CRUN-8: a void entry ends with a call statement.
+    pub(super) sink: bool,
 }
 
 impl Emitter<'_> {
@@ -149,7 +151,11 @@ impl Emitter<'_> {
         let mut text = format!("struct {name}\n{{\n");
         for lifted in &context.lifted {
             for line in lifted.lines() {
-                text.push_str(&format!("{INDENT}{line}\n"));
+                if !line.is_empty() {
+                    text.push_str(INDENT);
+                    text.push_str(line);
+                }
+                text.push('\n');
             }
             text.push('\n');
         }
@@ -167,13 +173,13 @@ impl Emitter<'_> {
     /// FN-3: lower the conversion at the use, including ordinary constants.
     pub(super) fn connection(&mut self, scope: &mut Scope, value: &Expr, ty: &Type) -> String {
         let run = self.at_site(scope, |site| wire::connection(site, value, ty));
-        self.print_run(scope, run, HeldInputs::default(), ResultForm::Whole)
+        self.print_run(scope, run, HeldInputs::default())
     }
 
     /// A connection requested by a family still walking HIR.
     pub(super) fn wiring_form(&mut self, scope: &mut Scope, value: &Expr) -> String {
         let run = self.at_site(scope, |site| wire::value(site, value));
-        self.print_run(scope, run, HeldInputs::default(), ResultForm::Whole)
+        self.print_run(scope, run, HeldInputs::default())
     }
 
     /// TYPE-14: hgraph widens a scalar port, not a struct bundle.
@@ -201,23 +207,13 @@ impl Emitter<'_> {
         value: &Expr,
         given: &[(usize, String)],
         defaults: &[(usize, String)],
+        result: Option<&Type>,
     ) -> String {
-        self.temporal_call_in_form(
-            scope,
-            value,
-            HeldInputs { given, defaults },
-            ResultForm::Whole,
-        )
-    }
-
-    /// A harness, callback or result reader supplies its boundary inputs (ERR-15).
-    pub(super) fn temporal_call_in_form(
-        &mut self,
-        scope: &mut Scope,
-        value: &Expr,
-        held: HeldInputs<'_>,
-        form: ResultForm,
-    ) -> String {
+        let held = HeldInputs {
+            given,
+            defaults,
+            sink: result.is_none(),
+        };
         let run = self.at_site(scope, |site| {
             wire::held_call(
                 site,
@@ -233,7 +229,7 @@ impl Emitter<'_> {
                 },
             )
         });
-        self.print_run(scope, run, held, form)
+        self.print_run(scope, run, held)
     }
 
     pub(super) fn print_run(
@@ -241,13 +237,12 @@ impl Emitter<'_> {
         scope: &mut Scope,
         run: Result<Run, wire::Unwritten>,
         held: HeldInputs,
-        form: ResultForm,
     ) -> String {
         match run {
             Ok(run) => {
-                let mut printer = Printer::new(run.steps, held);
+                let mut printer = Printer::run(self, scope, run.steps, held);
                 printer
-                    .operand(self, scope, &run.result, form)
+                    .operand(self, scope, &run.result)
                     .unwrap_or_else(|| "0".into())
             }
             Err(error) => self.unwritten_wire(&error),
@@ -323,8 +318,7 @@ impl Emitter<'_> {
         (self.provides)(&name).then(|| names::native(&name))
     }
 
-    /// Print the final step with its destination. Earlier steps in the
-    /// same run are printed at their sole uses.
+    /// Print the final step directly into its destination.
     pub(super) fn wire_statement(
         &mut self,
         scope: &mut Scope,
@@ -333,9 +327,9 @@ impl Emitter<'_> {
         depth: usize,
         text: &mut String,
     ) {
-        let mut printer = Printer::new(steps, HeldInputs::default());
+        let mut printer = Printer::run(self, scope, steps, HeldInputs::default());
         let port = printer
-            .wire(self, scope, &wire, ResultForm::Whole)
+            .wire(self, scope, &wire)
             .unwrap_or_else(|| "0".into());
         let indent = INDENT.repeat(depth);
         match wire.gives {
@@ -385,12 +379,18 @@ impl Emitter<'_> {
     }
 }
 
-/// Keep main's nested text and numbering while the graph walk still
-/// visits HIR. Taking a producer out of its slot enforces one use.
+/// A producer's statements travel with its one use. This lets an ordinary
+/// argument run between two producers (EXPR-2), and keeps refusals local
+/// to inputs the consumer actually visits (NATIVE-7, TYPE-14).
+struct Produced {
+    before: Vec<String>,
+    diagnostics: Vec<Diagnostic>,
+    port: Option<String>,
+}
+
+/// One flat run. Slots correspond to the step numbers assigned by lowering.
 pub(super) struct Printer<'a> {
-    steps: Vec<Option<Step>>,
-    // ERR-7: child ports printed while naming the capture's inputs.
-    pub(super) prepared: Vec<Option<String>>,
+    ports: Vec<Option<Produced>>,
     // GEN-21e.3: the left operand of a compound assignment supplies
     // both the leaf and the original parents for writeback in this run.
     pub(super) saved: wire::SavedParents<String>,
@@ -398,13 +398,79 @@ pub(super) struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-    pub(super) fn new(steps: Vec<Step>, held: HeldInputs<'a>) -> Self {
-        Self {
-            steps: steps.into_iter().map(Some).collect(),
-            prepared: Vec::new(),
+    fn run(
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        steps: Vec<Step>,
+        held: HeldInputs<'a>,
+    ) -> Self {
+        let mut printer = Self {
+            ports: Vec::with_capacity(steps.len()),
             saved: wire::SavedParents::default(),
             held,
+        };
+        // A comprehension pass can start with ordinary statements. Their
+        // slots count towards the first temporary's number (EXPR-17).
+        let count = steps.len();
+        let prefix = steps
+            .iter()
+            .take_while(|step| matches!(step, Step::Hir(_)))
+            .count();
+        let mut steps = steps.into_iter();
+        if prefix != 0 {
+            let mut body = String::new();
+            emitter.write_steps(scope, steps.by_ref().take(prefix), 0, &mut body);
+            scope.before.push(body);
+            printer.ports.resize_with(prefix, || None);
         }
+        for step in steps {
+            let slot = step.temp().expect("a producer names its result").0 as usize;
+            debug_assert_eq!(printer.ports.len(), slot);
+            let outer = std::mem::take(&mut scope.before);
+            let pending = emitter.deferred.replace(Vec::new());
+            let port = match step {
+                Step::Wire(wire) => printer.wire(emitter, scope, &wire),
+                Step::Selection(selection) => emitter.selection(scope, selection),
+                Step::Each(each) => {
+                    Some(emitter.list_comprehension_port(scope, &mut printer, each))
+                }
+                Step::KeyedMap(map) => Some(emitter.keyed_map(scope, &mut printer, *map)),
+                Step::Reduction(fold) => {
+                    Some(emitter.ordered_reduction(scope, &mut printer, *fold))
+                }
+                Step::Hir(_) => unreachable!("statements precede the pass result"),
+            };
+            let port = port.map(|text| {
+                if held.sink && slot + 1 == count {
+                    text
+                } else {
+                    Self::hold(emitter, scope, "port", "auto", text)
+                }
+            });
+            let before = std::mem::replace(&mut scope.before, outer);
+            let diagnostics = std::mem::replace(&mut emitter.deferred, pending)
+                .expect("a producer stages its own diagnostics");
+            printer.ports.push(Some(Produced {
+                before,
+                diagnostics,
+                port,
+            }));
+        }
+        printer
+    }
+
+    /// EXPR-2: snapshot a port or copy a value out of its proxy before
+    /// composing the next input.
+    pub(super) fn hold(
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        label: &str,
+        ty: &str,
+        text: String,
+    ) -> String {
+        let name = names::temporary(label, emitter.temporary());
+        scope.before.push(format!("const {ty} {name} = {text};"));
+        name
     }
 
     pub(super) fn operand(
@@ -412,7 +478,6 @@ impl<'a> Printer<'a> {
         emitter: &mut Emitter,
         scope: &mut Scope,
         operand: &Operand,
-        form: ResultForm,
     ) -> Option<String> {
         match operand {
             Operand::Local { local, .. } => Some(scope.local(*local)),
@@ -428,49 +493,31 @@ impl<'a> Printer<'a> {
             Operand::Null { .. } => Some("::std::nullopt".into()),
             Operand::Hir { value, .. } => Some(emitter.composed_value(scope, value)),
             Operand::Temp { name, .. } => {
-                let step = self.steps[name.0 as usize]
+                let produced = self.ports[name.0 as usize]
                     .take()
                     .expect("a temp has one reader");
-                if let Some(port) = self
-                    .prepared
-                    .get_mut(name.0 as usize)
-                    .and_then(Option::take)
-                {
-                    return Some(port);
+                if scope.before.is_empty() {
+                    scope.before = produced.before;
+                } else {
+                    scope.before.extend(produced.before);
                 }
-                match step {
-                    Step::Wire(wire) => self.wire(emitter, scope, &wire, form),
-                    Step::Selection(selection) => emitter.selection(scope, selection),
-                    Step::Each(each) => Some(emitter.list_comprehension_port(scope, self, each)),
-                    Step::KeyedMap(map) => Some(emitter.keyed_map(scope, self, *map)),
-                    Step::Reduction(fold) => Some(emitter.ordered_reduction(scope, self, *fold)),
-                    _ => unreachable!("only producers name a temp"),
+                for diagnostic in produced.diagnostics {
+                    emitter.report(diagnostic);
                 }
+                produced.port
             }
         }
     }
 
-    /// CTRL-10, EXPR-17: print the pass statements before consuming its
-    /// tail. Leave their slots empty so the tail's temp indices stay valid.
+    /// EXPR-17: each pass has its own run and result.
     pub(super) fn entry(
         emitter: &mut Emitter,
         scope: &mut Scope,
         pass: Vec<Step>,
         from: &Operand,
     ) -> String {
-        let mut printer = Self::new(pass, HeldInputs::default());
-        let statements = printer
-            .steps
-            .iter_mut()
-            .take_while(|slot| matches!(slot, Some(Step::Hir(_))))
-            .filter_map(Option::take);
-        let mut body = String::new();
-        emitter.write_steps(scope, statements, 0, &mut body);
-        if !body.is_empty() {
-            scope.before.push(body);
-        }
-        printer
-            .operand(emitter, scope, from, ResultForm::Whole)
+        Self::run(emitter, scope, pass, HeldInputs::default())
+            .operand(emitter, scope, from)
             .unwrap_or_else(|| "0".into())
     }
 
@@ -481,14 +528,19 @@ impl<'a> Printer<'a> {
         steps: Vec<Step>,
         call: &Wire,
         given: &[(usize, String)],
-    ) -> String {
+    ) -> (String, String) {
         let held = HeldInputs {
             given,
             ..HeldInputs::default()
         };
-        Printer::new(steps, held)
-            .wire(emitter, scope, call, ResultForm::Whole)
-            .unwrap_or_else(|| "0".into())
+        let mut body = String::new();
+        let mut result = String::new();
+        emitter.with_statement_prelude(scope, 2, &mut body, |emitter, scope, _| {
+            result = Printer::run(emitter, scope, steps, held)
+                .wire(emitter, scope, call)
+                .unwrap_or_else(|| "0".into());
+        });
+        (body, result)
     }
 
     pub(super) fn wire(
@@ -496,16 +548,15 @@ impl<'a> Printer<'a> {
         emitter: &mut Emitter,
         scope: &mut Scope,
         wire: &Wire,
-        form: ResultForm,
     ) -> Option<String> {
         let at = wire.at;
         match &wire.what {
             Wired::Alias { of, .. } => match of {
-                Ok(from) => self.operand(emitter, scope, from, form),
+                Ok(from) => self.operand(emitter, scope, from),
                 Err(error) => Some(emitter.unwritten_wire(error)),
             },
             Wired::Constant { value, ty, .. } => {
-                let written = self.operand(emitter, scope, value, ResultForm::Whole)?;
+                let written = self.operand(emitter, scope, value)?;
                 Some(emitter.temporal_constant(ty, &written, at))
             }
             Wired::Silent { ty, .. } => {
@@ -523,7 +574,7 @@ impl<'a> Printer<'a> {
                 }
                 // TYPE-14, NATIVE-7: a refused producer leaves no port to widen.
                 let port = match of {
-                    Ok(from) => self.operand(emitter, scope, from, ResultForm::Whole)?,
+                    Ok(from) => self.operand(emitter, scope, from)?,
                     Err(error) => emitter.unwritten_wire(error),
                 };
                 let schema = emitter.temporal_schema(ty, at)?;
@@ -544,7 +595,7 @@ impl<'a> Printer<'a> {
             }
             Wired::Captured { capture, error, .. } => {
                 let boundary = self
-                    .operand(emitter, scope, capture, ResultForm::Whole)
+                    .operand(emitter, scope, capture)
                     .unwrap_or_else(|| "0".into());
                 let field = if *error {
                     "captured_error"
@@ -565,7 +616,7 @@ impl<'a> Printer<'a> {
                     }
                     form
                 } else {
-                    form
+                    ResultForm::Whole
                 };
                 let called = emitter.called(at, call, form)?;
                 self.arguments(emitter, scope, call, wire.sequenced, called)
@@ -583,7 +634,7 @@ impl<'a> Printer<'a> {
     ) -> String {
         match from {
             Ok(from) => self
-                .operand(emitter, scope, from, ResultForm::Whole)
+                .operand(emitter, scope, from)
                 .unwrap_or_else(|| "0".into()),
             Err(error) => emitter.unwritten_wire(error),
         }
@@ -597,11 +648,9 @@ impl<'a> Printer<'a> {
         sequenced: bool,
         called: String,
     ) -> Option<String> {
-        // Print operand expressions in evaluation order so subgraphs and
-        // helpers get their names in the same order as before the move.
-        let order = call.evaluation_order();
         let mut written = vec![String::new(); call.inputs.len()];
-        for &(index, input) in &order {
+        // EXPR-2: evaluate in written order, then call in parameter order.
+        for (index, input) in call.evaluation_order() {
             let mut text = self.supply(emitter, scope, &input.from);
             if let Some((list, at)) = &input.entries {
                 let Some(ty) = emitter.named_type(list) else {
@@ -609,33 +658,20 @@ impl<'a> Printer<'a> {
                         emitter.missing_reason(*at, reasons::with(&reasons::VALUE_TYPE, &[list])),
                     );
                 };
-                text = format!(
-                    "[](const auto& entries_) {{ return {ty}(entries_.begin(), entries_.end()); }}({text})"
-                );
+                let entries = Self::hold(emitter, scope, "entries", "auto&", text);
+                text = format!("{ty}({entries}.begin(), {entries}.end())");
             }
-            written[index] = text;
-        }
-        let mut steps = String::new();
-        if sequenced {
-            // EXPR-2: snapshot values (including proxies) as the parameter
-            // type. C++ alone makes no promise about argument order.
-            for (index, input) in order {
-                let name = names::temporary("argument", emitter.temporary());
-                let held = std::mem::replace(&mut written[index], name.clone());
+            if sequenced && !matches!(input.from, Ok(Operand::Temp { .. })) {
                 let ty = match &input.constant {
                     Some((ty, at)) => emitter.written_type(ty, *at)?,
                     None => "auto".into(),
                 };
-                steps.push_str(&format!("const {ty} {name} = {held}; "));
+                text = Self::hold(emitter, scope, "argument", &ty, text);
             }
+            written[index] = text;
         }
         written.insert(0, WIRING.into());
-        let call = format!("{called}({})", written.join(", "));
-        Some(if sequenced {
-            format!("[&] {{ {steps}return {call}; }}()")
-        } else {
-            call
-        })
+        Some(format!("{called}({})", written.join(", ")))
     }
 }
 

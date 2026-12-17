@@ -892,6 +892,12 @@ impl Emitter<'_> {
                 format!("::{ns}::atomic_field<{index}, {schema}>({WIRING}, {port})")
             }
             Form::Struct(_) | Form::Tuple(_) => {
+                // GEN-21e.3: a compound RHS may rebind the original local.
+                let port = if save_parent && !matches!(of, Ok(Operand::Temp { .. })) {
+                    Printer::hold(self, scope, "parent", "auto", port)
+                } else {
+                    port
+                };
                 let child = format!("::{ns}::field_port<{index}>({port})");
                 if save_parent {
                     printer.saved.save(port, index);

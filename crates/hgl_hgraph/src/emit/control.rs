@@ -307,7 +307,9 @@ impl Emitter<'_> {
         };
         match self.at_site(scope, |site| selection::statement(site, statement, rest)) {
             Lowered::Step { step, ends } => {
-                self.write_step(scope, step, depth, text);
+                self.with_statement_prelude(scope, depth, text, |emitter, scope, text| {
+                    emitter.write_step(scope, step, depth, text);
+                });
                 ended(ends)
             }
             Lowered::Unwritten { unwritten, ends } => {
@@ -924,9 +926,9 @@ impl Emitter<'_> {
         // C++ call arguments can be evaluated in either order. If computing
         // the key runs statements, take the captured ports after those run.
         let key_arg = if selection.key_assigns {
-            "key_".to_string()
+            super::graphs::Printer::hold(self, scope, "key", "auto", key_port)
         } else {
-            key_port.clone()
+            key_port
         };
         let mut given = vec![WIRING.to_string(), key_arg];
         given.extend(ports.iter().map(|(port, _)| port.clone()));
@@ -940,11 +942,6 @@ impl Emitter<'_> {
             given.push(self.expression(scope, &read));
         }
         let call = format!("{name}::wire_({})", given.join(", "));
-        let call = if selection.key_assigns {
-            format!("[&] {{ const auto key_ = {key_port}; return {call}; }}()")
-        } else {
-            call
-        };
         // CTRL-4: every output variable now has a binding, including one
         // first assigned by all arms of this selection.
         for output in &selection.gives {
@@ -1070,7 +1067,14 @@ impl Emitter<'_> {
             }
             emitter.write_steps(&mut branch_scope, branch.body.steps.drain(..), 3, &mut text);
             if let Some(schema) = output {
-                emitter.branch_outputs(&mut branch_scope, branch, schema, schemas, &mut text);
+                emitter.with_statement_prelude(
+                    &mut branch_scope,
+                    3,
+                    &mut text,
+                    |emitter, scope, text| {
+                        emitter.branch_outputs(scope, branch, schema, schemas, text);
+                    },
+                );
             }
         });
         self.control.bound = before;
@@ -1108,7 +1112,10 @@ impl Emitter<'_> {
         let mut children = Vec::new();
         for ((source, output), field) in branch.sources.iter().zip(&branch.body.gives).zip(fields) {
             let port = match source {
-                Some(expr) => self.connection(scope, expr, output.ty(&scope.body.locals)),
+                Some(expr) => {
+                    let port = self.connection(scope, expr, output.ty(&scope.body.locals));
+                    super::graphs::Printer::hold(self, scope, "output", "auto", port)
+                }
                 None => format!("::hglrt::never<{field}>({WIRING})"),
             };
             children.push(format!("::hglrt::selection_reference({port}).erased()"));

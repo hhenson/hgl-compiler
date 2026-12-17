@@ -156,9 +156,9 @@ fn change(first: Holding, by: i64) -> Holding {
 }
 
 /// ERR-7, ERR-12: a graph reads the first nullable port inside the
-/// boundary. Its reader is named before the next child input (#1656).
+/// boundary. The reader runs once, in the child before the call (#1656).
 #[test]
-fn a_captured_reader_precedes_the_next_input() {
+fn a_captured_reader_precedes_the_child_call() {
     let directory = scratch("capture_read");
     let source = write(
         &directory,
@@ -172,11 +172,8 @@ fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
     let output = hgl(&["emit", &source, "--out", &argument(&out)]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let code = std::fs::read_to_string(out.join("modules/mod-m.cpp")).unwrap();
-    assert!(
-        code.contains(
-            "twice_hgl(wiring_, ::hgraph::wire<read_01_>(wiring_, input_00_), input_02_)"
-        )
-    );
+    assert_eq!(code.matches("::hgraph::wire<read_").count(), 1);
+    assert!(code.contains("const auto port_03_ = ::hgraph::wire<read_02_>(wiring_, input_00_);\n            return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, port_03_, input_01_);"));
 }
 
 fn graph_calls(scenario: &str) -> String {
@@ -191,15 +188,22 @@ fn graph_calls(scenario: &str) -> String {
     std::fs::read_to_string(out.join("modules/mod-demo-graph_calls.cpp")).unwrap()
 }
 
-/// FN-17, EXPR-2, ERR-7: count the static callback when deciding
-/// whether to hold the written arguments of a lift or a capture.
+/// FN-17, EXPR-2, ERR-7: a lift and a capture with a static callback
+/// both take the named port of the written argument.
 #[test]
 fn static_callbacks_preserve_argument_holding() {
     let code = graph_calls("graph_callbacks");
-    assert!(code.contains("return [&] { const auto argument_02_ = ::hgraph::wire<lifted_00_>"));
-    assert!(code.contains(
-        "return ::hglrt::captured_value([&] { const auto argument_04_ = ::hgraph::wire<lifted_01_>"
-    ));
+    assert_eq!(
+        code.matches("const auto port_01_ = ::hgraph::wire<lifted_00_>(wiring_, n_hgl,")
+            .count(),
+        2
+    );
+    assert!(code.contains("return ::hgraph::wire<lifted_02_>(wiring_, port_01_);"));
+    assert!(
+        code.contains("const auto port_05_ = ::hglrt::capture<captured_04_>(wiring_, port_01_);")
+    );
+    assert!(code.contains("return ::hglrt::captured_value(port_05_);"));
+    assert!(!code.contains("[&] { const auto argument_"));
 }
 
 /// GEN-2, ERR-12: the same read of two specialized producers has two
