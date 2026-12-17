@@ -801,8 +801,52 @@ Built with CMake, once for each SDK. A build is given:
 | `HGLRT_SANITIZE` | The library and its tests under the address and undefined-behaviour sanitizers, which what links it inherits (default off) |
 
 and gives `libhglrt.so` (`libhglrt.dylib` on macOS), the target `hglrt::hglrt`, and a CMake package of
-it (`-Dhglrt_DIR=` the build directory, or its install prefix). The unit
-tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
+it (`-Dhglrt_DIR=` the build directory, or its install prefix). The package
+takes hgraph's package, fmt, spdlog and simdjson from the SDK and dependency
+prefix the library was configured with, the three dependencies at their
+recorded versions, and records the library files and header directories
+their targets import. The library does not configure against one of the four
+packages unless CMake takes it, `EXACT`, at the version it was found at and by
+the config file it was found by, which needs the version file CMake runs for
+that file. CMake is asked in a
+process of its own, over a copy of the directory whose config files are empty:
+no config file is loaded again, and no redirect of the build's answers. `find_package(hglrt)`
+has one boundary, the first import (#1805):
+
+1. Before it, the package decides by looking, and runs and changes nothing
+   of the consumer's: a version file is compared with the recorded one, not
+   run. hglrt is not found where a component is required; a recorded package
+   is gone, or a config file, version file or library of it is gone or is a
+   directory, or a path to a library or to headers that the recorded targets
+   give no longer leads where it did; a dependency's version file is another; a config or version
+   file CMake could choose has come, gone, or become a link or a link to
+   another, counting the version files of what a config file links to, which
+   `CMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS` can have it run; `lib`, `include` or a
+   library has become a link to another; the consumer already has a target of
+   theirs from another package; or it has disabled a search that is needed.
+2. Threads is found by the consumer's own search. Without it, hglrt is not
+   found and nothing has been imported, but what that search did, with its
+   redirects and hooks, is the consumer's own and stays done.
+3. Then the packages are imported once, in the consumer's project, with its
+   package redirects, hooks and dependency provider as they are, lazy
+   `FetchContent` included. Each import is held to the recorded version,
+   libraries and headers. One that is missing or is another stops the
+   configure, `QUIET` or not, with what was expected, what there is and what
+   to do. A `REQUIRED` search of a dependency's own that fails stops it with
+   CMake's message.
+4. On success the package publishes `hglrt::hglrt`, its prefix paths and the
+   four `NAME_DIR` cache entries, replacing a consumer's cached or given
+   ones. Where hglrt stops the configure in step 3, those entries are as they
+   were. A `FATAL_ERROR` of a redirect's, a hook's or a dependency package's
+   own, a failed `REQUIRED` search included, ends the configure before hglrt
+   can give them back: what `find_package` had cached by then stays.
+
+So an optional lookup can fall back only up to the boundary. Whether a
+redirect or a hook will give the recorded packages cannot be known without
+running it, and what running it does cannot be undone, so the package does
+not try the lookup first.
+
+The unit tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
 Catch2, which its SDK does not install, and doctest is the smallest
 established framework, one header. An installed doctest is used, or its
 release is fetched. The library's own C++ is built with `-Wall -Wextra
