@@ -22,6 +22,9 @@ fn checked_program(text: &str, errors: &[&str]) -> (hgl_analyser::Program, Vec<C
     let (program, calls) = analyse_with_selections(&files, &mut diagnostics);
     assert_eq!(diagnostics, plain);
     for (before, after) in ordinary.modules.iter().zip(&program.modules) {
+        assert_eq!(before.bodies, after.bodies);
+        assert_eq!(before.constants, after.constants);
+        assert_eq!(before.test_bodies, after.test_bodies);
         assert_eq!(before.defaults, after.defaults);
     }
     let codes: Vec<_> = diagnostics
@@ -1122,6 +1125,70 @@ const fn via_template() -> f64 => receive(same<f64>)
             Some(Requested {
                 ty: Type::Scalar(Scalar::F64),
                 written
+            })
+        );
+    }
+}
+
+/// GEN-8, FN-17: a rejected reference keeps the destination forced by
+/// its written arguments even when the receiver asks for another type.
+#[test]
+fn rejected_callback_keeps_written_destination() {
+    use hgl_analyser::{Scalar, Type};
+    let calls = check(
+        r#"module m
+operator choose<A, R>(x: i64) -> R requires R in {A, i64} && R in {A, bool}
+impl const fn choose(x: i64) -> i64 => x
+impl const fn choose(x: i64) -> f64 => 2.5
+const fn use_callback(f: const fn(i64) -> f64) -> f64 => f(1)
+const fn wrong_output() -> f64 => choose<bool>(1)
+const fn wrong_callback() -> f64 => use_callback(choose<bool>)
+"#,
+        &[codes::OPERATOR_NO_CANDIDATE, codes::TYPE_MISMATCH],
+    );
+    assert_eq!(calls.len(), 2);
+    for (call, form) in calls.iter().zip([Form::Named, Form::Bare]) {
+        assert_eq!(call.form, form);
+        assert!(
+            matches!(&call.outcome, Outcome::Rejected { code: codes::OPERATOR_NO_CANDIDATE, tied, not_admitted: 2 } if tied.is_empty())
+        );
+        assert_eq!(
+            call.requested,
+            Some(Requested {
+                ty: Type::Scalar(Scalar::Bool),
+                written: true
+            })
+        );
+    }
+}
+
+/// GEN-8, FN-17: a fallible candidate can satisfy a written destination
+/// through its success type. Both forms report the same destination.
+#[test]
+fn fallible_callback_destination() {
+    use hgl_analyser::{Scalar, Type};
+    let calls = check(
+        r#"module m
+operator choose<A, R>(x: i64) -> R requires R in {A, result<A, error>}
+impl const fn choose(x: i64) -> result<f64, error> => ok(2.5)
+const fn apply(f: const fn(i64) -> result<f64, error>) -> result<f64, error> => f(1)
+const fn named() -> result<f64, error> => choose<f64>(1)
+const fn bare() -> result<f64, error> => apply(choose<f64>)
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 2);
+    for (call, form) in calls.iter().zip([Form::Named, Form::Bare]) {
+        assert_eq!(call.form, form);
+        assert!(matches!(
+            selected(call).result.given,
+            Some(Type::Result { .. })
+        ));
+        assert_eq!(
+            call.requested,
+            Some(Requested {
+                ty: Type::Scalar(Scalar::F64),
+                written: true
             })
         );
     }

@@ -1031,10 +1031,12 @@ impl<'a> Typer<'a> {
                 let token = node
                     .name()
                     .map_or(at, |name| Location::new(typer.env.file, name.span));
-                // FN-17: admission uses the whole explicit signature.
-                // GEN-8 tracks whether the caller wrote the output itself.
+                // FN-17 checks the receiver's template. On rejection its
+                // result can differ from the destination written under GEN-8.
+                let destination = explicit.and_then(|reference| reference.written_result.as_ref());
                 let report = Wanted {
-                    explicit_result: explicit.is_some_and(|reference| reference.written_result),
+                    place: destination.or(wanted.place),
+                    explicit_result: destination.is_some(),
                     ..wanted
                 };
                 typer.report_decision(token, operator, &report, given, &selected, excluded);
@@ -1129,10 +1131,15 @@ impl<'a> Typer<'a> {
             self.results.reports.map(|_| &mut origins),
         );
         let fixed = &bindings.explicit.fixed;
-        let written_result = self.results.reports.is_some()
-            && (super::operators::bare_result_parameter(public)
+        let written_result = self.results.reports.and_then(|_| {
+            if super::operators::bare_result_parameter(public)
                 .is_some_and(|index| matches!(fixed[index], Some(Argument::Type(_))))
-                || origins.destination(fixed, among.as_deref()).is_some());
+            {
+                signature.result.clone()
+            } else {
+                origins.destination(fixed, among.as_deref()).cloned()
+            }
+        });
         Some(OperatorReference {
             written_result,
             sources: bindings.explicit.sources.clone(),
@@ -1952,7 +1959,7 @@ impl<'a> Typer<'a> {
 
 /// The public operator signature and its resolved generic arguments (FN-17).
 struct OperatorReference<'a> {
-    written_result: bool,
+    written_result: Option<Type>,
     sources: Vec<Option<super::Written<'a>>>,
     signature: FunctionType,
     generics: Vec<Argument>,
