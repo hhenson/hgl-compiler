@@ -7,6 +7,8 @@
 # CMake before 3.28 does not have, so `lib/link/../x` would read as `lib/x`
 # wherever `link` leads. Where nothing is there, `result` is `path` as given:
 # that is for the caller to refuse, and resolving it is an error to CMake.
+# A path or a link's target is absolute from a leading `/` alone:
+# `IS_ABSOLUTE` takes a leading `~` too, which here is part of a name (#1847).
 function(_hglrt_real_path path result)
     set(${result} "${path}" PARENT_SCOPE)
     if(NOT EXISTS "${path}")
@@ -18,7 +20,7 @@ function(_hglrt_real_path path result)
         return()
     endif()
     set(rest "${path}")
-    if(NOT IS_ABSOLUTE "${rest}")
+    if(NOT rest MATCHES "^/")
         set(rest "${CMAKE_CURRENT_SOURCE_DIR}/${rest}")
     endif()
     # Taken a name at a time, as text: a name may hold a semicolon, which
@@ -48,7 +50,7 @@ function(_hglrt_real_path path result)
                 return()
             endif()
             file(READ_SYMLINK "${resolved}/${name}" target)
-            if(IS_ABSOLUTE "${target}")
+            if(target MATCHES "^/")
                 set(resolved "")
             endif()
             set(rest "${target}/${rest}")
