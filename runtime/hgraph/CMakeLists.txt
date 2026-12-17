@@ -216,6 +216,13 @@ foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
     endforeach()
 endforeach()
 
+# What each target of hgraph's and its dependencies' imports here, which the
+# CMake package holds a consumer's imports to (hgl-compiler#1805).
+set(_hglrt_sdk "${sdk_prefix}")
+set(_hglrt_deps "${deps_prefix}")
+include(cmake/hglrtImports.cmake)
+_hglrt_record_imports(hglrt_recorded_imports)
+
 include(GNUInstallDirs)
 
 add_library(hglrt SHARED

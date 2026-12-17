@@ -803,32 +803,36 @@ Built with CMake, once for each SDK. A build is given:
 and gives `libhglrt.so` (`libhglrt.dylib` on macOS), the target `hglrt::hglrt`, and a CMake package of
 it (`-Dhglrt_DIR=` the build directory, or its install prefix). The package
 takes hgraph's package, fmt, spdlog and simdjson from the SDK and dependency
-prefix the library was configured with: it replaces a consumer's cached or
-given `NAME_DIR`, and finds the three dependencies at their recorded
-versions before hgraph's package could search for or fetch them. It has no
-components, and is not found where one is required. It is not found where a
-recorded package, its config file or its version file has gone, where a
-dependency's version file, its loaded package or what hgraph's package kept
-of it gives another version than the recorded one, where `lib` or `include`
-has become a link to another prefix's, where the consumer cannot find
-Threads, or where one of their targets gives headers other than the recorded
-package's, or takes a library from elsewhere for any configuration CMake
-could take or map one to. The packages are loaded first in a CMake project
-of their own, run as a process of its own with the consumer's languages:
-once alone, and once with the consumer's targets, policies and names, each
-bound to a variable, a cache entry or both as it is for the consumer, and a
-copy of its package redirects that shares no file with them. That project
-sets its languages up without the consumer's toolchain file and asks for
-Threads in the order the consumer's project will. In place of each file the
-consumer has hooked into language or project setup, it is given that file
-without the commands that write files or run programs, under every name and
-in every copied redirect that gives its path: what a redirect compiles or
-configures there answers as it will for the consumer. No command of CMake's
-is changed. They are
-loaded in the consumer's project only once both have passed and the consumer
-has found Threads: a refused package leaves none of their targets, and the
-consumer's prefix path, `NAME_DIR` cache entries and package redirects as
-they were. The unit tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
+prefix the library was configured with, the three dependencies at their
+recorded versions, and records the library files and header directories
+their targets import. `find_package(hglrt)` has one boundary, the first
+import (#1805):
+
+1. Before it, the package decides by looking, and runs and changes nothing
+   of the consumer's. hglrt is not found where a component is required; a
+   recorded package, config file, version file or library has gone; a
+   version file gives another version; `lib`, `include` or a library has
+   become a link to another; the consumer already has a target of theirs
+   from another package; or it has disabled a search that is needed.
+2. Threads is found by the consumer's own search. Without it, hglrt is not
+   found.
+3. Then the packages are imported once, in the consumer's project, with its
+   package redirects, hooks and dependency provider as they are, lazy
+   `FetchContent` included. Each import is held to the recorded version,
+   libraries and headers. One that is missing or is another stops the
+   configure, `QUIET` or not, with what was expected, what there is and what
+   to do. A `REQUIRED` search of a dependency's own that fails stops it with
+   CMake's message.
+4. On success the package publishes `hglrt::hglrt`, its prefix paths and the
+   four `NAME_DIR` cache entries, replacing a consumer's cached or given
+   ones.
+
+So an optional lookup can fall back only up to the boundary. Whether a
+redirect or a hook will give the recorded packages cannot be known without
+running it, and what running it does cannot be undone, so the package does
+not try the lookup first.
+
+The unit tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
 Catch2, which its SDK does not install, and doctest is the smallest
 established framework, one header. An installed doctest is used, or its
 release is fetched. The library's own C++ is built with `-Wall -Wextra

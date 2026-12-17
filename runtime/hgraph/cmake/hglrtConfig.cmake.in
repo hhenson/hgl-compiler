@@ -3,26 +3,28 @@
 # dependencies' are those the library was configured with, in the SDK and
 # the dependency prefix recorded here, and no other (hgl-compiler#1805).
 #
-# What a package does when it is loaded cannot be undone: a target it imports
-# may be global, a property it sets may be on a target of the consumer's, and
-# a file it includes may allow one inclusion in a project. So whether they can
-# be taken is decided before any of them is loaded here:
+# What a package does when it is loaded cannot be undone, and neither can what
+# a consumer's package redirect or hook does while one is looked for. Nor can
+# either be predicted without doing it. So the lookup has one boundary:
 #
-# 1. By looking: the request, and the recorded directories.
-# 2. By loading them in a CMake project of their own, run as a process of its
-#    own, with the consumer's languages and nothing else of the consumer's.
-#    That says what the recorded packages give: their libraries and headers.
-# 3. By rehearsing the lookup here in another such project, which is given
-#    the consumer's context (`_hglrt_write_consumer`), makes the calls below
-#    in the same order, and is held to what 2 gave.
-# 4. By asking for Threads here.
-#
-# Only then are they loaded here, and the prefix path and the cached package
-# directories changed.
+# 1. Before it, everything that can be told by looking: the request, the
+#    recorded files, versions and paths, the targets the consumer has
+#    already, and the searches it has disabled. Nothing of the consumer's is
+#    run or changed. Where something is wrong, hglrt is not found: an
+#    optional lookup does without it, and a REQUIRED one says why.
+# 2. Threads, which hgraph's and spdlog's packages ask for, is found by the
+#    consumer's own search. Where it is not, hglrt is not found.
+# 3. Then the packages are imported, here and once, with the consumer's
+#    redirects and hooks as they are, and each import is held to what was
+#    recorded. From here hglrt cannot be declined: a dependency that is
+#    missing or is another stops the configure, QUIET or not.
+# 4. Only when all of it holds are `hglrt::hglrt`, the prefix path and the
+#    cached package directories published.
+
 # The captures of the consumer's last regular expression, before anything
-# here matches one. A rehearsal and the lookup here both start with them, at
-# the search for Threads, and from there they are what CMake leaves. A
-# refusal leaves the consumer's.
+# here matches one. The search for Threads starts with them, and from there
+# they are what CMake leaves. Where hglrt is not found, they are the
+# consumer's still.
 foreach(_hglrt_capture COUNT 0 1 2 3 4 5 6 7 8 9)
     unset(_hglrt_capture_${_hglrt_capture})
     if(DEFINED CMAKE_MATCH_${_hglrt_capture})
@@ -42,7 +44,8 @@ set(_hglrt_version_simdjson "@simdjson_VERSION@")
 set(_hglrt_include_sdk "@sdk_include@")
 set(_hglrt_include_deps "@deps_include@")
 include("${CMAKE_CURRENT_LIST_DIR}/hglrtImports.cmake")
-
+# What each of their targets imported: its library files and its headers.
+@hglrt_recorded_imports@
 macro(_hglrt_restore_captures)
     foreach(_hglrt_capture COUNT 0 1 2 3 4 5 6 7 8 9)
         if(DEFINED _hglrt_capture_${_hglrt_capture})
@@ -54,498 +57,140 @@ macro(_hglrt_restore_captures)
 endmacro()
 
 # Leaves this file, the package not found, where `why` is not empty: `return`
-# in a macro returns from what calls it.
-macro(_hglrt_refuse_if why)
+# in a macro returns from what calls it. For before the boundary only.
+macro(_hglrt_refuse_if why remedy)
     if(NOT "${why}" STREQUAL "")
         _hglrt_restore_captures()
         set(hglrt_FOUND FALSE)
         set(hglrt_NOT_FOUND_MESSAGE "hglrt was built against the hgraph SDK in ${_hglrt_sdk} and the dependencies in \
-${_hglrt_deps}, but ${why}")
+${_hglrt_deps}, but ${why}\n  remedy:   ${remedy}")
         return()
     endif()
 endmacro()
 
-# Copies what is in the directory `from` to the directory `to`, following
-# links: nothing in `to` is, or leads to, a file or directory of `from`, so
-# nothing written there is written here. `result` is what is wrong where a
-# file cannot be copied, or nothing.
-function(_hglrt_copy_apart from to result)
-    set(${result} "" PARENT_SCOPE)
-    file(MAKE_DIRECTORY "${to}")
-    if(NOT IS_DIRECTORY "${from}")
-        return()
-    endif()
-    file(GLOB_RECURSE _hglrt_entries FOLLOW_SYMLINKS LIST_DIRECTORIES TRUE RELATIVE "${from}" "${from}/*")
-    foreach(_hglrt_entry IN LISTS _hglrt_entries)
-        if(IS_DIRECTORY "${from}/${_hglrt_entry}")
-            file(MAKE_DIRECTORY "${to}/${_hglrt_entry}")
-        elseif(EXISTS "${from}/${_hglrt_entry}")
-            get_filename_component(_hglrt_parent "${to}/${_hglrt_entry}" DIRECTORY)
-            file(MAKE_DIRECTORY "${_hglrt_parent}")
-            file(COPY_FILE "${from}/${_hglrt_entry}" "${to}/${_hglrt_entry}" RESULT _hglrt_copied)
-            if(NOT _hglrt_copied STREQUAL "0")
-                set(${result} "the package redirect ${from}/${_hglrt_entry} cannot be copied: ${_hglrt_copied}"
-                    PARENT_SCOPE)
-                return()
-            endif()
-        endif()
-    endforeach()
-endfunction()
+set(_hglrt_rebuild "restore what hglrt was built against, or build hglrt again against the SDK and dependencies to \
+use and give its package as hglrt_DIR.")
 
-# Sets `result` to a pattern for the command name `name`, which CMake takes
-# in either case.
-function(_hglrt_command_pattern name result)
-    set(_hglrt_pattern "")
-    string(LENGTH "${name}" _hglrt_length)
-    math(EXPR _hglrt_last "${_hglrt_length} - 1")
-    foreach(_hglrt_at RANGE ${_hglrt_last})
-        string(SUBSTRING "${name}" ${_hglrt_at} 1 _hglrt_lower)
-        string(TOUPPER "${_hglrt_lower}" _hglrt_upper)
-        if(_hglrt_lower STREQUAL _hglrt_upper)
-            string(APPEND _hglrt_pattern "${_hglrt_lower}")
-        else()
-            string(APPEND _hglrt_pattern "[${_hglrt_lower}${_hglrt_upper}]")
-        endif()
-    endforeach()
-    set(${result} "${_hglrt_pattern}" PARENT_SCOPE)
-endfunction()
-
-# Writes `to`, the file a rehearsal has in place of the hook `from`: that
-# file, so that what it does to a compilation or a project it does there too,
-# without the commands it would write a file or run a program with. A hook
-# that has none of those and does not ask where it is, is copied as it is.
-function(_hglrt_write_stand_in from to)
-    get_filename_component(_hglrt_parent "${to}" DIRECTORY)
-    file(MAKE_DIRECTORY "${_hglrt_parent}")
-    file(READ "${from}" _hglrt_text)
-    set(_hglrt_start "(^|[^A-Za-z0-9_])")
-    _hglrt_command_pattern(file _hglrt_pattern)
-    string(REGEX REPLACE "${_hglrt_start}${_hglrt_pattern}([ \t]*\\([ \t\r\n]*\"?(WRITE|APPEND|TOUCH|TOUCH_NOCREATE|\
-MAKE_DIRECTORY|REMOVE|REMOVE_RECURSE|RENAME|COPY|COPY_FILE|INSTALL|GENERATE|CONFIGURE|DOWNLOAD|UPLOAD|CREATE_LINK|\
-CHMOD|CHMOD_RECURSE|LOCK|ARCHIVE_CREATE|ARCHIVE_EXTRACT)[^A-Za-z0-9_])" "\\1_hglrt_inert\\2"
-        _hglrt_inert "${_hglrt_text}")
-    foreach(_hglrt_command execute_process exec_program configure_file write_file make_directory)
-        _hglrt_command_pattern(${_hglrt_command} _hglrt_pattern)
-        string(REGEX REPLACE "${_hglrt_start}${_hglrt_pattern}([ \t]*\\()" "\\1_hglrt_inert\\2"
-            _hglrt_inert "${_hglrt_inert}")
-    endforeach()
-    if(_hglrt_inert STREQUAL _hglrt_text AND NOT _hglrt_text MATCHES "CMAKE_CURRENT_LIST_")
-        file(COPY_FILE "${from}" "${to}")
-    else()
-        get_filename_component(_hglrt_directory "${from}" DIRECTORY)
-        _hglrt_quoted("${from}" _hglrt_file)
-        _hglrt_quoted("${_hglrt_directory}" _hglrt_directory)
-        file(WRITE "${to}" "function(_hglrt_inert)\nendfunction()\nset(CMAKE_CURRENT_LIST_FILE ${_hglrt_file})\n\
-set(CMAKE_CURRENT_LIST_DIR ${_hglrt_directory})\n${_hglrt_inert}")
-    endif()
-endfunction()
-
-# Writes a stand-in, under `directory`, for each file that `value`, the value
-# of a hook, names, and adds it to the caller's `_hglrt_hook_count` pairs: the
-# name as it is given, `_hglrt_hook_from_<n>`, and the stand-in's path,
-# `_hglrt_hook_to_<n>`. A value that names no file, `OFF` for one, adds none.
-function(_hglrt_add_hooks value directory)
-    if(NOT value)
-        return()
-    endif()
-    # A CMake that takes a hook as one file takes a `;` in it as part of the
-    # name.
-    if(EXISTS "${value}" AND NOT IS_DIRECTORY "${value}")
-        string(REPLACE ";" "\\;" _hglrt_files "${value}")
-    else()
-        set(_hglrt_files "${value}")
-    endif()
-    foreach(_hglrt_file IN LISTS _hglrt_files)
-        set(_hglrt_path "${_hglrt_file}")
-        cmake_path(ABSOLUTE_PATH _hglrt_path BASE_DIRECTORY "${CMAKE_SOURCE_DIR}" NORMALIZE)
-        if(NOT EXISTS "${_hglrt_path}" OR IS_DIRECTORY "${_hglrt_path}")
-            continue()
-        endif()
-        string(REGEX REPLACE "^([A-Za-z]):" "/\\1" _hglrt_to "${_hglrt_path}")
-        set(_hglrt_to "${directory}${_hglrt_to}")
-        _hglrt_write_stand_in("${_hglrt_path}" "${_hglrt_to}")
-        set(_hglrt_n ${_hglrt_hook_count})
-        set(_hglrt_hook_from_${_hglrt_n} "${_hglrt_file}")
-        set(_hglrt_hook_to_${_hglrt_n} "${_hglrt_to}")
-        set(_hglrt_hook_from_${_hglrt_n} "${_hglrt_file}" PARENT_SCOPE)
-        set(_hglrt_hook_to_${_hglrt_n} "${_hglrt_to}" PARENT_SCOPE)
-        math(EXPR _hglrt_hook_count "${_hglrt_hook_count} + 1")
-    endforeach()
-    set(_hglrt_hook_count ${_hglrt_hook_count} PARENT_SCOPE)
-endfunction()
-
-# Sets `result` to `value` with each hook's file named as its stand-in. An
-# absolute path is replaced wherever it is, in the value of any name: a backup
-# of a hook's name still compares equal to it. A relative one is replaced only
-# as an element of a hook's own value, which `hook` says this is. The text
-# around a path is left as it is, the escape of a list separator included.
-function(_hglrt_with_stand_ins value hook result)
-    set(_hglrt_value "${value}")
-    set(_hglrt_n 0)
-    while(_hglrt_n LESS _hglrt_hook_count)
-        set(_hglrt_from "${_hglrt_hook_from_${_hglrt_n}}")
-        string(REPLACE ";" "\;" _hglrt_escaped "${_hglrt_from}")
-        if(IS_ABSOLUTE "${_hglrt_from}")
-            string(REPLACE "${_hglrt_escaped}" "<hglrt-hook-${_hglrt_n}-escaped>" _hglrt_value "${_hglrt_value}")
-            string(REPLACE "${_hglrt_from}" "<hglrt-hook-${_hglrt_n}>" _hglrt_value "${_hglrt_value}")
-        elseif(hook)
-            set(_hglrt_value ";${_hglrt_value};")
-            string(REPLACE ";${_hglrt_escaped};" ";<hglrt-hook-${_hglrt_n}-escaped>;" _hglrt_value "${_hglrt_value}")
-            string(LENGTH "${_hglrt_value}" _hglrt_length)
-            math(EXPR _hglrt_length "${_hglrt_length} - 2")
-            string(SUBSTRING "${_hglrt_value}" 1 ${_hglrt_length} _hglrt_value)
-        endif()
-        math(EXPR _hglrt_n "${_hglrt_n} + 1")
-    endwhile()
-    set(_hglrt_n 0)
-    while(_hglrt_n LESS _hglrt_hook_count)
-        set(_hglrt_to "${_hglrt_hook_to_${_hglrt_n}}")
-        string(REPLACE ";" "\;" _hglrt_escaped "${_hglrt_to}")
-        string(REPLACE "<hglrt-hook-${_hglrt_n}-escaped>" "${_hglrt_escaped}" _hglrt_value "${_hglrt_value}")
-        string(REPLACE "<hglrt-hook-${_hglrt_n}>" "${_hglrt_to}" _hglrt_value "${_hglrt_value}")
-        math(EXPR _hglrt_n "${_hglrt_n} + 1")
-    endwhile()
-    set(${result} "${_hglrt_value}" PARENT_SCOPE)
-endfunction()
-
-# Writes what a rehearsal is to have of the consumer's, into `_hglrt_try_dir`:
-#
-# - `policies.cmake`, the policies here: each set as it is set, and each that
-#   is not set left unset.
-# - `context.cmake`, every name bound here as it is bound: to a cache entry,
-#   to a variable or to both, the two with the same value or not.
-#
-# A path into the consumer's package redirects is one into their copy, and a
-# path to a hook, a file that CMake runs when it sets up a language or a
-# project, is one to its stand-in, in every value and in the copied redirects:
-# whatever a redirect compares it with, compiles, configures or passes it on
-# to, it finds what it would in the consumer, and a rehearsal writes nothing a
-# hook writes. No command of CMake's is changed for it. Left out are the names
-# that say which project, directory or command this is, and FetchContent's
-# directory, which is each project's own.
-#
-# A macro, run where the lookup is made, and every name it uses is the
-# package's: a function would have arguments and locals of its own, and they
-# would be read as the consumer's.
-macro(_hglrt_write_consumer)
-    # A policy version unsets what is newer than it, and nothing else unsets a
-    # policy. This is the oldest each CMake takes.
-    set(_hglrt_script "if(CMAKE_VERSION VERSION_LESS 4)\ncmake_policy(VERSION 2.4)\n\
-else()\ncmake_policy(VERSION 3.5)\nendif()\n")
-    foreach(_hglrt_number RANGE 0 999)
-        string(LENGTH "${_hglrt_number}" _hglrt_digits)
-        math(EXPR _hglrt_digits "4 - ${_hglrt_digits}")
-        string(REPEAT "0" ${_hglrt_digits} _hglrt_name)
-        set(_hglrt_name "CMP${_hglrt_name}${_hglrt_number}")
-        if(NOT POLICY ${_hglrt_name})
-            break()
-        endif()
-        cmake_policy(GET ${_hglrt_name} _hglrt_value)
-        if("${_hglrt_value}" MATCHES "^(OLD|NEW)$")
-            string(APPEND _hglrt_script "cmake_policy(SET ${_hglrt_name} ${_hglrt_value})\n")
-        endif()
-    endforeach()
-    file(WRITE "${_hglrt_try_dir}/policies.cmake" "${_hglrt_script}")
-
-    set(_hglrt_context "")
-    foreach(_hglrt_capture COUNT 0 1 2 3 4 5 6 7 8 9)
-        if(DEFINED _hglrt_capture_${_hglrt_capture})
-            _hglrt_quoted("${_hglrt_capture_${_hglrt_capture}}" _hglrt_value)
-            string(APPEND _hglrt_context "set(CMAKE_MATCH_${_hglrt_capture} ${_hglrt_value})\n")
-        else()
-            string(APPEND _hglrt_context "unset(CMAKE_MATCH_${_hglrt_capture})\n")
-        endif()
-    endforeach()
-    get_cmake_property(_hglrt_names CACHE_VARIABLES)
-    get_cmake_property(_hglrt_value VARIABLES)
-    list(APPEND _hglrt_names ${_hglrt_value})
-    list(REMOVE_DUPLICATES _hglrt_names)
-    list(FILTER _hglrt_names EXCLUDE REGEX "^(_hglrt_.*|_CMAKE_.*|FETCHCONTENT_BASE_DIR|CMAKE_(MATCH_.*|BINARY_DIR|\
-CACHEFILE_DIR|CACHE_.*|COMMAND|CPACK_COMMAND|CTEST_COMMAND|CURRENT_.*|DIRECTORY_LABELS|EDIT_COMMAND|\
-EXTRA_GENERATOR|FILES_DIRECTORY|FIND_PACKAGE_REDIRECTS_DIR|GENERATOR.*|HOME_DIRECTORY|MINIMUM_REQUIRED_VERSION|\
-NUMBER_OF_MAKEFILES|PARENT_LIST_FILE|PLATFORM_INFO_.*|PROJECT_NAME|PROJECT_VERSION.*|PROJECT_DESCRIPTION|\
-PROJECT_HOMEPAGE_URL|ROOT|SCRIPT_MODE_FILE|SOURCE_DIR))$")
-    # From CMake 4.4, two of the names warn where they are read or written
-    # under CMP0218 unset, as it is for a consumer of an older CMake.
-    set(_hglrt_reads "if(POLICY CMP0218)\ncmake_policy(SET CMP0218 NEW)\nendif()\n")
-    cmake_policy(PUSH)
-    if(POLICY CMP0218)
-        cmake_policy(SET CMP0218 NEW)
-    endif()
-    set(_hglrt_hook_count 0)
-    set(_hglrt_hooks "${_hglrt_names}")
-    list(FILTER _hglrt_hooks INCLUDE REGEX
-        "^CMAKE_(TOOLCHAIN_FILE|USER_MAKE_RULES_OVERRIDE.*|PROJECT_.*INCLUDE.*)$")
-    foreach(_hglrt_name IN LISTS _hglrt_hooks)
-        foreach(_hglrt_value "$CACHE{${_hglrt_name}}" "${${_hglrt_name}}")
-            if(NOT "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" STREQUAL "")
-                string(REPLACE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" "${_hglrt_consumer_redirects}"
-                    _hglrt_value "${_hglrt_value}")
-            endif()
-            _hglrt_add_hooks("${_hglrt_value}" "${_hglrt_try_dir}/hooks")
-        endforeach()
-    endforeach()
-    foreach(_hglrt_name IN LISTS _hglrt_names)
-        _hglrt_quoted("${_hglrt_name}" _hglrt_quoted_name)
-        set(_hglrt_context_of "unset(${_hglrt_quoted_name})\nunset(${_hglrt_quoted_name} CACHE)\n")
-        list(FIND _hglrt_hooks "${_hglrt_name}" _hglrt_hook)
-        if(_hglrt_hook EQUAL -1)
-            set(_hglrt_hook FALSE)
-        else()
-            set(_hglrt_hook TRUE)
-        endif()
-        _hglrt_find_variable()
-        if(DEFINED CACHE{${_hglrt_name}})
-            set(_hglrt_cached "$CACHE{${_hglrt_name}}")
-            get_property(_hglrt_type CACHE "${_hglrt_name}" PROPERTY TYPE)
-            if(NOT "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" STREQUAL "")
-                string(REPLACE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" "${_hglrt_consumer_redirects}"
-                    _hglrt_cached "${_hglrt_cached}")
-            endif()
-            _hglrt_with_stand_ins("${_hglrt_cached}" ${_hglrt_hook} _hglrt_cached)
-            _hglrt_quoted("${_hglrt_cached}" _hglrt_value)
-            if("${_hglrt_type}" MATCHES "^(BOOL|FILEPATH|PATH|STRING|INTERNAL|STATIC)$")
-                string(APPEND _hglrt_context_of
-                    "set(${_hglrt_quoted_name} ${_hglrt_value} CACHE ${_hglrt_type} \"\" FORCE)\n")
-            else()
-                string(APPEND _hglrt_context_of "set(${_hglrt_quoted_name} ${_hglrt_value} CACHE STRING \"\" FORCE)\n\
-set_property(CACHE ${_hglrt_quoted_name} PROPERTY TYPE UNINITIALIZED)\n")
-            endif()
-        endif()
-        if(_hglrt_variable)
-            set(_hglrt_value "${${_hglrt_name}}")
-            if(NOT "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" STREQUAL "")
-                string(REPLACE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" "${_hglrt_consumer_redirects}"
-                    _hglrt_value "${_hglrt_value}")
-            endif()
-            _hglrt_with_stand_ins("${_hglrt_value}" ${_hglrt_hook} _hglrt_value)
-            _hglrt_quoted("${_hglrt_value}" _hglrt_value)
-            string(APPEND _hglrt_context_of "set(${_hglrt_quoted_name} ${_hglrt_value})\n")
-        endif()
-        if("${_hglrt_name}" MATCHES "^CMAKE_(WARN|ERROR)_DEPRECATED$")
-            set(_hglrt_context_of "cmake_policy(PUSH)\n${_hglrt_reads}${_hglrt_context_of}cmake_policy(POP)\n")
-        endif()
-        string(APPEND _hglrt_context "${_hglrt_context_of}")
-    endforeach()
-    cmake_policy(POP)
-    file(WRITE "${_hglrt_try_dir}/context.cmake" "${_hglrt_context}")
-    if(_hglrt_hook_count GREATER 0)
-        file(GLOB_RECURSE _hglrt_files "${_hglrt_consumer_redirects}/*.cmake")
-        foreach(_hglrt_file IN LISTS _hglrt_files)
-            file(READ "${_hglrt_file}" _hglrt_text)
-            _hglrt_with_stand_ins("${_hglrt_text}" FALSE _hglrt_value)
-            if(NOT "${_hglrt_value}" STREQUAL "${_hglrt_text}")
-                file(WRITE "${_hglrt_file}" "${_hglrt_value}")
-            endif()
-        endforeach()
-    endif()
-endmacro()
-
-# Runs `_hglrt_check_packages` in a project of its own, in `mode`, `recorded`
-# or `rehearsal`, and sets what it found: `_hglrt_wrong`, and as recorded the
-# libraries and headers the packages give.
-macro(_hglrt_try mode)
-    set(_hglrt_try_dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hglrt-check")
-    file(REMOVE_RECURSE "${_hglrt_try_dir}")
-    set(_hglrt_mode "${mode}")
-    set(_hglrt_result "${_hglrt_try_dir}/result.cmake")
-    set(_hglrt_modules "${_hglrt_try_dir}/modules")
-    set(_hglrt_wrong "")
-    set(_hglrt_policies "")
-    # What the project is told. Of the consumer's, both modes have what says
-    # which configurations a target is read for.
-    set(_hglrt_told
-        _hglrt_sdk _hglrt_deps _hglrt_version_fmt _hglrt_version_spdlog _hglrt_version_simdjson
-        _hglrt_mode _hglrt_result _hglrt_modules _hglrt_try_dir CMAKE_BUILD_TYPE CMAKE_CONFIGURATION_TYPES)
-    if(_hglrt_mode STREQUAL "rehearsal")
-        set(_hglrt_consumer_targets)
-        foreach(_hglrt_target IN LISTS _hglrt_described ITEMS Threads::Threads)
-            if(TARGET ${_hglrt_target})
-                list(APPEND _hglrt_consumer_targets ${_hglrt_target})
-                string(MAKE_C_IDENTIFIER "${_hglrt_target}" _hglrt_id)
-                foreach(_hglrt_property IN LISTS _hglrt_header_properties)
-                    get_property(_hglrt_consumer_${_hglrt_id}_${_hglrt_property}
-                        TARGET ${_hglrt_target} PROPERTY ${_hglrt_property})
-                    list(APPEND _hglrt_told _hglrt_consumer_${_hglrt_id}_${_hglrt_property})
-                endforeach()
-            endif()
-        endforeach()
-        set(_hglrt_consumer_kept "")
-        if(TARGET simdjson::simdjson)
-            get_property(_hglrt_consumer_kept TARGET simdjson::simdjson PROPERTY _HGRAPH_SIMDJSON_VERSION)
-        endif()
-        # A copy: what a redirect writes beside itself, as FetchContent does
-        # for a dependency declared to override `find_package`, is not to
-        # reach the consumer from a rehearsal.
-        set(_hglrt_consumer_redirects "${_hglrt_try_dir}/redirects")
-        _hglrt_copy_apart("${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" "${_hglrt_consumer_redirects}" _hglrt_wrong)
-        _hglrt_write_consumer()
-        # Before the functions and macros of the project are defined: each
-        # keeps the policies it was defined under.
-        set(_hglrt_policies "include([====[${_hglrt_try_dir}/policies.cmake]====] NO_POLICY_SCOPE)")
-        list(APPEND _hglrt_told _hglrt_consumer_targets _hglrt_consumer_kept _hglrt_consumer_redirects)
-        foreach(_hglrt_target IN LISTS _hglrt_described)
-            string(MAKE_C_IDENTIFIER "${_hglrt_target}" _hglrt_id)
-            list(APPEND _hglrt_told _hglrt_libraries_${_hglrt_id})
-            foreach(_hglrt_property IN LISTS _hglrt_header_properties)
-                list(APPEND _hglrt_told _hglrt_headers_${_hglrt_id}_${_hglrt_property})
-            endforeach()
-        endforeach()
-    endif()
-    set(_hglrt_input "")
-    foreach(_hglrt_variable IN LISTS _hglrt_told)
-        if(DEFINED ${_hglrt_variable})
-            _hglrt_quoted("${${_hglrt_variable}}" _hglrt_value)
-            string(APPEND _hglrt_input "set(${_hglrt_variable} ${_hglrt_value})\n")
-        endif()
-    endforeach()
-    file(WRITE "${_hglrt_try_dir}/input.cmake" "${_hglrt_input}")
-    # The module that answers for Threads once one has been found, as in the
-    # consumer's project (below). This project links nothing.
-    file(WRITE "${_hglrt_modules}/FindThreads.cmake" [=[
-if(NOT TARGET Threads::Threads)
-    add_library(Threads::Threads INTERFACE IMPORTED)
-endif()
-set(Threads_FOUND TRUE)
-]=])
-    # The consumer's languages, with what it found out about its compilers: a
-    # package or a redirect may ask for either. Setting them up runs nothing
-    # of the consumer's: the project has none of its names yet, and what was
-    # found out is read without the toolchain file it was found out with.
-    get_property(_hglrt_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
-    list(REMOVE_ITEM _hglrt_languages NONE)
-    if("${_hglrt_languages}" STREQUAL "")
-        set(_hglrt_languages NONE)
-    endif()
-    list(JOIN _hglrt_languages " " _hglrt_languages)
-    set(_hglrt_platform "${CMAKE_PLATFORM_INFO_DIR}")
-    if("${_hglrt_platform}" STREQUAL "")
-        set(_hglrt_platform "${CMAKE_BINARY_DIR}/CMakeFiles/${CMAKE_VERSION}")
-    endif()
-    file(WRITE "${_hglrt_try_dir}/CMakeLists.txt" "cmake_minimum_required(VERSION 3.25)
-project(hglrt_check LANGUAGES ${_hglrt_languages})
-include([====[${_hglrt_try_dir}/input.cmake]====])
-${_hglrt_policies}
-include([====[${CMAKE_CURRENT_LIST_DIR}/hglrtImports.cmake]====])
-_hglrt_check_packages()
-")
-    set(_hglrt_command "${CMAKE_COMMAND}" -E env --unset=CMAKE_TOOLCHAIN_FILE "${CMAKE_COMMAND}"
-        -S "${_hglrt_try_dir}" -B "${_hglrt_try_dir}/build" -G "${CMAKE_GENERATOR}")
-    if(IS_DIRECTORY "${_hglrt_platform}")
-        set(_hglrt_found_out "${_hglrt_try_dir}/build/CMakeFiles/${CMAKE_VERSION}")
-        file(COPY "${_hglrt_platform}/" DESTINATION "${_hglrt_found_out}")
-        if(EXISTS "${_hglrt_found_out}/CMakeSystem.cmake")
-            file(READ "${_hglrt_found_out}/CMakeSystem.cmake" _hglrt_system)
-            string(REGEX REPLACE "(^|\n)[ \t]*include[ \t]*\\([^\n]*" "\\1" _hglrt_system "${_hglrt_system}")
-            file(WRITE "${_hglrt_found_out}/CMakeSystem.cmake" "${_hglrt_system}")
-        endif()
-        list(APPEND _hglrt_command -DCMAKE_PLATFORM_INFO_INITIALIZED:INTERNAL=1)
-    endif()
-    if(NOT "${CMAKE_GENERATOR_PLATFORM}" STREQUAL "")
-        list(APPEND _hglrt_command -A "${CMAKE_GENERATOR_PLATFORM}")
-    endif()
-    if(NOT "${CMAKE_GENERATOR_TOOLSET}" STREQUAL "")
-        list(APPEND _hglrt_command -T "${CMAKE_GENERATOR_TOOLSET}")
-    endif()
-    if(NOT "${CMAKE_MAKE_PROGRAM}" STREQUAL "")
-        list(APPEND _hglrt_command "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}")
-    endif()
-    if(_hglrt_wrong STREQUAL "")
-        execute_process(COMMAND ${_hglrt_command}
-            RESULT_VARIABLE _hglrt_status OUTPUT_QUIET ERROR_VARIABLE _hglrt_error)
-        if(_hglrt_status STREQUAL "0" AND EXISTS "${_hglrt_result}")
-            include("${_hglrt_result}")
-        else()
-            set(_hglrt_wrong "its packages do not load (${_hglrt_status}):\n${_hglrt_error}")
-        endif()
-    endif()
-    file(REMOVE_RECURSE "${_hglrt_try_dir}")
-endmacro()
-
-# What can be refused by looking is refused first: a component, of which the
-# package has none,
+# 1. By looking. A component, of which the package has none:
 set(_hglrt_wrong "")
 foreach(_hglrt_component IN LISTS hglrt_FIND_COMPONENTS)
     if(hglrt_FIND_REQUIRED_${_hglrt_component})
-        set(_hglrt_wrong "it has no components, and ${_hglrt_component} is required.")
+        _hglrt_mismatch(_hglrt_wrong "it has no components, and ${_hglrt_component} is required"
+            "no required components" "${_hglrt_component}")
         break()
     endif()
 endforeach()
-_hglrt_refuse_if("${_hglrt_wrong}")
-# headers that are no longer where they were,
+_hglrt_refuse_if("${_hglrt_wrong}" "ask for hglrt without COMPONENTS, or with OPTIONAL_COMPONENTS.")
+
+# Headers that are no longer where they were.
 foreach(_hglrt_prefix sdk deps)
     set(_hglrt_dir "${_hglrt_${_hglrt_prefix}}/include")
     set(_hglrt_wrong "")
     if(NOT IS_DIRECTORY "${_hglrt_dir}")
-        set(_hglrt_wrong "${_hglrt_dir} is not there.")
+        _hglrt_mismatch(_hglrt_wrong "${_hglrt_dir} is not there" "${_hglrt_include_${_hglrt_prefix}}" "no such directory")
     else()
         file(REAL_PATH "${_hglrt_dir}" _hglrt_resolved)
         if(NOT _hglrt_resolved STREQUAL _hglrt_include_${_hglrt_prefix})
-            set(_hglrt_wrong "${_hglrt_dir} now resolves to ${_hglrt_resolved}.")
+            _hglrt_mismatch(_hglrt_wrong "${_hglrt_dir} now resolves to ${_hglrt_resolved}"
+                "${_hglrt_include_${_hglrt_prefix}}" "${_hglrt_resolved}")
         endif()
     endif()
-    _hglrt_refuse_if("${_hglrt_wrong}")
+    _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
 endforeach()
-# and a package directory, a config file or its version file that is gone,
-# which would have `find_package` look elsewhere.
+
+# A package directory, a config file or a version file that is gone, which
+# would have `find_package` look elsewhere.
 foreach(_hglrt_package IN LISTS _hglrt_packages)
     set(_hglrt_dir "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
     set(_hglrt_wrong "")
     set(_hglrt_stem "${_hglrt_dir}/${_hglrt_package}")
     if(NOT IS_DIRECTORY "${_hglrt_dir}")
-        set(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} is not there.")
+        _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} is not there"
+            "${_hglrt_dir}" "no such directory")
     else()
         file(REAL_PATH "${_hglrt_dir}" _hglrt_resolved)
         if(NOT _hglrt_resolved STREQUAL _hglrt_dir)
-            set(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} now resolves to ${_hglrt_resolved}.")
+            _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} now resolves to ${_hglrt_resolved}"
+                "${_hglrt_dir}" "${_hglrt_resolved}")
         elseif(NOT (EXISTS "${_hglrt_stem}Config.cmake" AND EXISTS "${_hglrt_stem}ConfigVersion.cmake")
                 AND NOT (EXISTS "${_hglrt_stem}-config.cmake" AND EXISTS "${_hglrt_stem}-config-version.cmake"))
-            set(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} lacks its config file or its version file.")
+            _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} lacks its config file or its version file"
+                "a config file and its version file" "not both of them")
         endif()
     endif()
-    _hglrt_refuse_if("${_hglrt_wrong}")
+    _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
 endforeach()
-_hglrt_check_imports(_hglrt_wrong)
-_hglrt_refuse_if("${_hglrt_wrong}")
 
-# The recorded packages as they are now: each loads, each dependency is at
-# its recorded version, and their libraries are the recorded prefixes' own.
-_hglrt_try(recorded)
-_hglrt_refuse_if("${_hglrt_wrong}")
+# A recorded library that is gone, or is now a link to another.
+foreach(_hglrt_target IN LISTS _hglrt_described)
+    string(MAKE_C_IDENTIFIER "${_hglrt_target}" _hglrt_id)
+    foreach(_hglrt_library IN LISTS _hglrt_libraries_${_hglrt_id})
+        set(_hglrt_wrong "")
+        if(NOT EXISTS "${_hglrt_library}")
+            _hglrt_mismatch(_hglrt_wrong "${_hglrt_library}, the library of ${_hglrt_target}, is not there"
+                "${_hglrt_library}" "no such file")
+        else()
+            file(REAL_PATH "${_hglrt_library}" _hglrt_resolved)
+            if(NOT _hglrt_resolved STREQUAL _hglrt_library)
+                _hglrt_mismatch(_hglrt_wrong "${_hglrt_library}, the library of ${_hglrt_target}, now resolves to ${_hglrt_resolved}"
+                    "${_hglrt_library}" "${_hglrt_resolved}")
+            endif()
+        endif()
+        _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
+    endforeach()
+endforeach()
 
-# What the consumer has found already is those: at the recorded version,
-# where the version it was given is known, and with their libraries and
-# headers.
+# A dependency whose own version file gives another version.
+foreach(_hglrt_package IN LISTS _hglrt_dependencies)
+    _hglrt_check_version_file(${_hglrt_package} _hglrt_wrong)
+    _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
+endforeach()
+
+# A target the consumer has already, from another package.
+set(_hglrt_preloaded "find hglrt before the package that defines that target, or have that package come from the \
+recorded prefix.")
 _hglrt_check_versions(_hglrt_wrong)
-_hglrt_refuse_if("${_hglrt_wrong}")
+_hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_preloaded}")
 _hglrt_check_imports(_hglrt_wrong)
-_hglrt_refuse_if("${_hglrt_wrong}")
+_hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_preloaded}")
 
-# The lookup below, as it will be made.
-_hglrt_try(rehearsal)
-_hglrt_refuse_if("${_hglrt_wrong}")
+# A search that will be needed and that the consumer has disabled. hgraph's
+# package is searched for, and asks for Threads, whatever the consumer has; a
+# dependency only where its target is not defined.
+set(_hglrt_searches hgraph Threads)
+foreach(_hglrt_package IN LISTS _hglrt_dependencies)
+    if(NOT TARGET ${_hglrt_targets_${_hglrt_package}})
+        list(APPEND _hglrt_searches ${_hglrt_package})
+    endif()
+endforeach()
+foreach(_hglrt_package IN LISTS _hglrt_searches)
+    set(_hglrt_switch CMAKE_DISABLE_FIND_PACKAGE_${_hglrt_package})
+    set(_hglrt_wrong "")
+    if(${_hglrt_switch})
+        _hglrt_mismatch(_hglrt_wrong "${_hglrt_switch} is set, and ${_hglrt_package} has to be searched for"
+            "${_hglrt_switch} unset or false" "${${_hglrt_switch}}")
+    endif()
+    _hglrt_refuse_if("${_hglrt_wrong}" "unset ${_hglrt_switch} for the lookup of hglrt.")
+endforeach()
 
-# hgraph's package asks for Threads, and spdlog's requires it. Whether the
-# consumer has one is its to say, by its compiler and its modules, so it is
-# asked here, last: nothing of the other packages has been loaded yet. A
-# module is asked once: it need not answer a second time as it did the first,
-# and a required lookup it fails stops the configure. A redirect or a config
-# file that answers ahead of a module has been asked by the rehearsal, this
-# first time and each time after.
+# 2. Threads, by the consumer's own search. A module is asked once: it need
+# not answer a second time as it did the first, so later searches that would
+# take a module are answered for it. A redirect or a config file that answers
+# ahead of a module answers each time.
 _hglrt_restore_captures()
 find_package(Threads QUIET)
 set(_hglrt_wrong "")
 if(NOT Threads_FOUND OR NOT TARGET Threads::Threads)
-    set(_hglrt_wrong "Threads, which hgraph's package asks for, is not found here.")
+    _hglrt_mismatch(_hglrt_wrong "Threads, which hgraph's package asks for, is not found here"
+        "find_package(Threads) to define Threads::Threads" "Threads_FOUND is [${Threads_FOUND}]")
 endif()
-_hglrt_refuse_if("${_hglrt_wrong}")
+_hglrt_refuse_if("${_hglrt_wrong}" "make find_package(Threads) succeed in this project.")
 set(_hglrt_modules "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hglrt-modules")
 file(WRITE "${_hglrt_modules}/FindThreads.cmake" "# Found already, by hglrtConfig.cmake.\nset(Threads_FOUND TRUE)\n")
 
-# They are taken, with that answer for Threads. The package directories are
-# variables until that is done, so that the cache is changed only for a
-# package that is found; one of the consumer's own would shadow the cache
-# entry.
+# 3. The boundary: the packages are imported. The package directories are
+# variables until all of it holds; one of the consumer's own would shadow the
+# cache entry.
 foreach(_hglrt_package IN LISTS _hglrt_packages)
     set(_hglrt_cached_${_hglrt_package} "$CACHE{${_hglrt_package}_DIR}")
     set(${_hglrt_package}_DIR "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
@@ -553,7 +198,14 @@ endforeach()
 list(PREPEND CMAKE_MODULE_PATH "${_hglrt_modules}")
 _hglrt_take(_hglrt_wrong)
 list(REMOVE_ITEM CMAKE_MODULE_PATH "${_hglrt_modules}")
-_hglrt_refuse_if("${_hglrt_wrong}")
+if(NOT "${_hglrt_wrong}" STREQUAL "")
+    message(FATAL_ERROR "hglrt stopped the configure. It had begun to import the hgraph SDK in ${_hglrt_sdk} and the \
+dependencies in ${_hglrt_deps}, which cannot be undone, so it cannot be declined, QUIET or not: ${_hglrt_wrong}\n  \
+remedy:   make the package redirect, hook or dependency provider that answers for it load the recorded package, or \
+remove it; or build hglrt again against the SDK and dependencies to use. Then configure again.")
+endif()
+
+# 4. All of it holds.
 list(APPEND CMAKE_PREFIX_PATH "@HGL_HGRAPH_SDK@" "@HGL_HGRAPH_DEPS@")
 foreach(_hglrt_package IN LISTS _hglrt_packages)
     set(_hglrt_dir "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")

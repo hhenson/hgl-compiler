@@ -13,29 +13,22 @@ use super::{scratch, sdk_named, text};
 /// library was built against: fresh, given another SDK's package or other
 /// dependencies', configured again without what it was given, and in a
 /// build directory first configured for a library built against another
-/// SDK. A consumer that has already found another SDK's hgraph is refused,
-/// as is one whose hgraph target takes another SDK's library for Release,
-/// directly or through a mapping. So is a package whose recorded SDK or
-/// dependencies have lost a package or its files, or now lead through a
-/// link to others, or no longer hold a dependency at its recorded version,
-/// whether the consumer had found that dependency already or not. An
-/// optional lookup of it, offline, leaves the consumer what it had: its
-/// targets, global ones among them, and the properties of those it brought.
-/// That holds where a package redirect leads elsewhere, and where the
-/// refusal is at a later dependency or at a library known only once it is
-/// imported. A redirect to the recorded package is taken, one that may be
-/// included only once included. The lookup is judged as the consumer will
-/// make it: with the consumer's languages and policies, each of its names
-/// bound as it is for the consumer, to a variable, a cache entry or both,
-/// and a copy of its redirects that shares no file with them. The
-/// consumer's hooks into language setup do there what they do to a
-/// redirect's own `try_compile`, `enable_language` or nested `project`, and
-/// write nothing; no command a redirect runs is changed. Captures of a regular expression
-/// flow through the lookup as CMake leaves them, and a refusal leaves the
-/// consumer's. A search the consumer has disabled refuses it only where the
-/// search would be made, and Threads is found or not as it is for them. A
-/// dependency that says it is at another version once loaded is refused, as
-/// are headers from anywhere but the recorded packages', and a component.
+/// SDK.
+///
+/// What can be told by looking refuses the package before anything of the
+/// consumer's runs: a required component, a recorded package, file, library
+/// or version that has gone or changed, a path that now leads elsewhere, a
+/// target the consumer has already from another package, and a search it
+/// has disabled. So does a search of the consumer's that finds no Threads.
+/// An optional lookup is then not found and the consumer is left what it
+/// had; a required one says why.
+///
+/// After that the packages are imported once, in the consumer's project,
+/// with its redirects and hooks as they are: what a redirect compiles, reads
+/// or fetches is the consumer's to say, and is taken where it gives the
+/// recorded imports. Where it does not, the configure stops, QUIET or not,
+/// naming what was expected, what there is and what to do, and nothing of
+/// hglrt's is published.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn the_exported_package_takes_only_its_recorded_sdk() {
@@ -402,7 +395,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     let own_deps = private_deps("own-deps");
     let package = runtime("guarded", &guarded, &own_deps);
     let lookups = std::cell::Cell::new(0);
-    let optional_with = |fallback: bool, given: &[String], before: Option<&str>| {
+    let prepared = |fallback: bool, given: &[String], before: Option<&str>| {
         lookups.set(lookups.get() + 1);
         let build = format!("optional-{}", lookups.get());
         let mut extra = vec![
@@ -422,6 +415,10 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
             std::fs::write(&script, before).unwrap();
             extra.push(format!("-DBEFORE_HGLRT={}", script.display()));
         }
+        (build, extra)
+    };
+    let optional_with = |fallback: bool, given: &[String], before: Option<&str>| {
+        let (build, extra) = prepared(fallback, given, before);
         succeeded(&build, consumer(&build, &package, &extra));
         std::fs::read_to_string(root.join(build).join("said.txt")).unwrap()
     };
@@ -460,6 +457,39 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     };
     let left_unchanged =
         |what: &str, before: &str, because: &str| left_as(what, false, Some(before), because);
+    // The lookup has begun to import when it goes wrong: though it is QUIET,
+    // the configure stops there, saying what was expected, what there is and
+    // what to do, and nothing of hglrt's is published.
+    let stopped_with = |what: &str, given: &[String], before: &str, because: &str| {
+        let (build, extra) = prepared(false, given, Some(before));
+        let output = consumer(&build, &package, &extra);
+        // CMake wraps a message's lines.
+        let said = text(&output.stderr)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(!output.status.success(), "{what}: {said}");
+        for part in [
+            "hglrt stopped the configure.",
+            because,
+            "expected:",
+            "actual:",
+            "remedy:",
+        ] {
+            assert!(said.contains(part), "{what}: no `{part}` in: {said}");
+        }
+        let build = root.join(build);
+        assert!(!build.join("said.txt").exists(), "{what}: it went on");
+        let cache = std::fs::read_to_string(build.join("CMakeCache.txt")).unwrap();
+        assert!(
+            !cache.contains("package hglrt was built against"),
+            "{what}: published"
+        );
+        said
+    };
+    let stopped = |what: &str, before: &str, because: &str| {
+        stopped_with(what, &[], before, because);
+    };
 
     for (name, prefix) in [
         ("hgraph", &guarded),
@@ -569,7 +599,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
 
     // A package redirect is taken ahead of any path, `NO_DEFAULT_PATH` or
     // not. One to the recorded package is taken, and one to other
-    // dependencies is refused with their target nowhere to be seen.
+    // dependencies stops the configure.
     let redirect = |prefix: &Path| {
         format!(
             "file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config.cmake\"\n\
@@ -581,35 +611,37 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     };
     let said = optional_after(false, Some(&redirect(&own_deps)));
     assert!(said.contains("found\n"), "redirect to recorded: {said}");
-    left_unchanged(
+    stopped(
         "redirect to other dependencies",
         &redirect(&other_deps),
         "fmt::fmt is imported as",
     );
-    // The consumer's own targets stay its own through such a refusal.
-    left_unchanged(
+    // So it does where the consumer has another dependency already.
+    stopped(
         "redirect to other dependencies, simdjson preloaded",
         &format!("{}{}", preload(&["simdjson"]), redirect(&other_deps)),
         "fmt::fmt is imported as",
     );
 
-    // The last dependency refuses once fmt and spdlog have been loaded: its
+    // The last dependency fails once fmt and spdlog have been imported: its
     // version file is as recorded, and its config file gives nothing.
     let config = own_deps.join("lib/cmake/simdjson/simdjson-config.cmake");
     let recorded = std::fs::read(&config).unwrap();
     std::fs::write(&config, "set(simdjson_FOUND FALSE)\n").unwrap();
-    left_nothing(
+    stopped(
         "simdjson giving nothing",
+        "",
         "does not give simdjson::simdjson",
     );
-    left_unchanged(
+    stopped(
         "simdjson giving nothing, fmt preloaded",
         &preload(&["fmt"]),
         "does not give simdjson::simdjson",
     );
     std::fs::write(&config, recorded).unwrap();
 
-    // A redirect may import for the whole project. Refused, it has not.
+    // A redirect may import for the whole project: what it imports is
+    // checked as any other.
     let global = format!(
         "file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config.cmake\" [=[\n\
          add_library(fmt::fmt SHARED IMPORTED GLOBAL)\n\
@@ -622,7 +654,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
          ]=])\n",
         other_deps.join(&fmt_library).display()
     );
-    left_unchanged(
+    stopped(
         "redirect importing fmt globally",
         &global,
         "fmt::fmt is imported as",
@@ -734,7 +766,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     left_unchanged(
         "fmt's search disabled",
         &disabled("fmt"),
-        "does not give fmt::fmt",
+        "CMAKE_DISABLE_FIND_PACKAGE_fmt is set",
     );
 
     // Threads is looked for by the packages themselves: by hgraph's
@@ -819,8 +851,8 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
 
     // A redirect may ask which languages the consumer builds, or anything
     // else of the consumer's. One that gives the recorded package in this
-    // consumer is taken, and one that gives nothing in it refuses with
-    // nothing loaded and no cache entry written.
+    // consumer is taken, and one that gives nothing in it stops the
+    // configure.
     for (what, condition) in [
         ("C++ compiler", "CMAKE_CXX_COMPILER_LOADED"),
         ("variable", "CONSUMER_TAKES_FMT"),
@@ -835,12 +867,12 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
             "fmt redirect on the {what}: {said}"
         );
     }
-    left_unchanged(
+    stopped(
         "simdjson redirect for a consumer without C++",
         &redirected("simdjson", "if(NOT CMAKE_CXX_COMPILER_LOADED)\n@\nendif()"),
         "does not give simdjson::simdjson",
     );
-    left_unchanged(
+    stopped(
         "simdjson redirect for a consumer without the C++ language",
         &redirected(
             "simdjson",
@@ -875,31 +907,10 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     assert!(said.contains("found\n"), "Threads required again: {said}");
 
     // The recorded simdjson, saying it is another once it is loaded.
-    left_unchanged(
+    stopped(
         "simdjson redirect saying 99.0.0",
         &redirected("simdjson", "@\nset(simdjson_VERSION 99.0.0)"),
         "simdjson_VERSION is 99.0.0",
-    );
-
-    // What a rehearsed redirect declares to FetchContent is redirected for
-    // the rehearsal only, where simdjson then refuses.
-    let helper = root.join("helper");
-    std::fs::create_dir(&helper).unwrap();
-    std::fs::write(helper.join("CMakeLists.txt"), "").unwrap();
-    let declares = format!(
-        "include(FetchContent)\n\
-         FetchContent_Declare(helper SOURCE_DIR \"{}\" OVERRIDE_FIND_PACKAGE)\n\
-         FetchContent_MakeAvailable(helper)\n@",
-        helper.display()
-    );
-    left_unchanged(
-        "fmt redirect declaring to FetchContent",
-        &format!(
-            "{}{}",
-            redirected("fmt", &declares),
-            redirected("simdjson", "set(simdjson_FOUND FALSE)")
-        ),
-        "does not give simdjson::simdjson",
     );
 
     // The recorded hgraph, its libraries as they are and its headers another
@@ -915,12 +926,12 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
             old.join("include").display()
         )
     };
-    left_unchanged(
+    stopped(
         "hgraph redirect with other headers",
         &other_headers("INTERFACE_INCLUDE_DIRECTORIES"),
         "hgraph::options gives headers",
     );
-    left_unchanged(
+    stopped(
         "hgraph redirect with other system headers",
         &other_headers("INTERFACE_SYSTEM_INCLUDE_DIRECTORIES"),
         "hgraph::options gives headers",
@@ -954,7 +965,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     // of its is not.
     let cached = "set(CONSUMER_HAS_SDK ON CACHE BOOL \"\")\n";
     let without_entry = "if(NOT DEFINED CACHE{CONSUMER_HAS_SDK})\n@\nendif()";
-    left_unchanged(
+    stopped(
         "simdjson redirect for a consumer without the cache entry",
         &format!("{cached}{}", redirected("simdjson", without_entry)),
         "does not give simdjson::simdjson",
@@ -1002,7 +1013,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         said.contains("found\n"),
         "fmt redirect on the preference: {said}"
     );
-    left_unchanged(
+    stopped(
         "simdjson redirect without the preference",
         &format!(
             "{prefers}{}",
@@ -1014,10 +1025,8 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         "does not give simdjson::simdjson",
     );
 
-    // A redirect for Threads answers ahead of any module, so it is asked as
-    // often and in the same order in the rehearsal as here. One that finds
-    // Threads and then fails a lookup that requires it, as spdlog's does,
-    // refuses, with nothing loaded.
+    // A redirect for Threads answers ahead of any module, each time Threads
+    // is asked for.
     let threads_redirect = |config: &str| {
         format!(
             "file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/threads-config.cmake\" [=[\n\
@@ -1028,15 +1037,22 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     let gives_threads = "if(NOT TARGET Threads::Threads)\n\
                          add_library(Threads::Threads INTERFACE IMPORTED)\nendif()\n\
                          set(Threads_FOUND TRUE)\n";
-    left_unchanged(
-        "Threads redirect refusing a second lookup",
-        &threads_redirect(&format!(
-            "get_property(asked GLOBAL PROPERTY consumer_asked_for_threads)\n\
-             set_property(GLOBAL PROPERTY consumer_asked_for_threads TRUE)\n\
-             if(asked AND Threads_FIND_REQUIRED)\nset(Threads_FOUND FALSE)\nelse()\n{gives_threads}endif()\n"
-        )),
-        "Threads",
+    // One that fails a later lookup which requires it, as spdlog's package
+    // does, fails after the imports have begun, and CMake's own error for a
+    // required package stops the configure.
+    let second = threads_redirect(&format!(
+        "get_property(asked GLOBAL PROPERTY consumer_asked_for_threads)\n\
+         set_property(GLOBAL PROPERTY consumer_asked_for_threads TRUE)\n\
+         if(asked AND Threads_FIND_REQUIRED)\nset(Threads_FOUND FALSE)\nelse()\n{gives_threads}endif()\n"
+    ));
+    let (build, extra) = prepared(false, &[], Some(&second));
+    let output = consumer(&build, &package, &extra);
+    assert!(
+        !output.status.success() && text(&output.stderr).contains("Threads"),
+        "Threads redirect refusing a second lookup: {}",
+        text(&output.stderr)
     );
+    assert!(!root.join(&build).join("said.txt").exists());
     left_unchanged(
         "Threads redirect finding none",
         &threads_redirect("set(Threads_FOUND FALSE)\n"),
@@ -1044,44 +1060,6 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     );
     let said = optional_after(false, Some(&threads_redirect(gives_threads)));
     assert!(said.contains("found\n"), "Threads redirect: {said}");
-
-    // A rehearsed redirect writes to its copy, also where the consumer's
-    // file or directory beside it is a link.
-    for (what, links, written) in [
-        (
-            "a linked file",
-            "file(WRITE \"${kept}/sidecar.txt\" original)\n\
-             file(CREATE_LINK \"${kept}/sidecar.txt\" \"${redirects}/linked.txt\" SYMBOLIC)\n",
-            "linked.txt",
-        ),
-        (
-            "a relatively linked file",
-            "file(WRITE \"${redirects}/sidecar.txt\" original)\n\
-             file(CREATE_LINK sidecar.txt \"${redirects}/linked.txt\" SYMBOLIC)\n",
-            "linked.txt",
-        ),
-        (
-            "a file in a linked directory",
-            "file(WRITE \"${kept}/sidecar.txt\" original)\n\
-             file(CREATE_LINK \"${kept}\" \"${redirects}/linked\" SYMBOLIC)\n",
-            "linked/sidecar.txt",
-        ),
-    ] {
-        let appends = format!(
-            "file(APPEND \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/{written}\" rehearsed)\n@"
-        );
-        left_unchanged(
-            &format!("fmt redirect writing to {what}"),
-            &format!(
-                "set(redirects \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}\")\n\
-                 set(kept \"${{CMAKE_BINARY_DIR}}/kept\")\n\
-                 {links}{}{}",
-                redirected("fmt", &appends),
-                redirected("simdjson", "set(simdjson_FOUND FALSE)")
-            ),
-            "does not give simdjson::simdjson",
-        );
-    }
 
     // A name may be bound to a variable and a cache entry at once, to the
     // same value or not. What a redirect then reads, also after it has
@@ -1093,7 +1071,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     let turns_off = |condition: &str| {
         format!("set(CONSUMER_FLAG OFF CACHE BOOL \"\" FORCE)\nif({condition})\n@\nendif()")
     };
-    left_unchanged(
+    stopped(
         "simdjson redirect behind a variable equal to its cache entry",
         &format!(
             "{}{}",
@@ -1151,7 +1129,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         "fmt redirect on the consumer's names: {said}"
     );
     let any_defined = names.map(|name| format!("DEFINED {name}")).join(" OR ");
-    left_unchanged(
+    stopped(
         "simdjson redirect on names the consumer has not bound",
         &redirected("simdjson", &format!("if({any_defined})\n@\nendif()")),
         "does not give simdjson::simdjson",
@@ -1170,8 +1148,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         "Threads redirect through FindThreads: {said}"
     );
 
-    // What the consumer has set to run during language setup, a toolchain
-    // file among it, runs for none of the projects a refused lookup tries.
+    // A hook that records where it ran.
     let records = root.join("language-setup.txt");
     let hook = root.join("language-setup.cmake");
     std::fs::write(
@@ -1182,64 +1159,18 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         ),
     )
     .unwrap();
-    let not_run_by_a_rehearsal = |what: &str| {
-        let recorded = std::fs::read_to_string(&records).unwrap_or_default();
-        assert!(!recorded.contains("hglrt-check"), "{what}: {recorded}");
-        let _ = std::fs::remove_file(&records);
-    };
-    for setting in [
-        "set(CMAKE_USER_MAKE_RULES_OVERRIDE \"@\" CACHE FILEPATH \"\")",
-        "set(CMAKE_USER_MAKE_RULES_OVERRIDE \"@\")",
-        "set(CMAKE_USER_MAKE_RULES_OVERRIDE_CXX \"@\" CACHE FILEPATH \"\")",
-        "set(CMAKE_PROJECT_INCLUDE \"@\" CACHE FILEPATH \"\")",
-        "set(CMAKE_PROJECT_INCLUDE_BEFORE \"@\" CACHE FILEPATH \"\")",
-        "set(CMAKE_PROJECT_hglrt_check_INCLUDE \"@\" CACHE FILEPATH \"\")",
-    ] {
-        left_unchanged(
-            setting,
-            &format!(
-                "{}\n{}",
-                setting.replace('@', &hook.display().to_string()),
-                redirected("simdjson", "set(simdjson_FOUND FALSE)")
-            ),
-            "does not give simdjson::simdjson",
-        );
-        not_run_by_a_rehearsal(setting);
-    }
-    {
-        lookups.set(lookups.get() + 1);
-        let build = format!("optional-{}", lookups.get());
-        let script = root.join(format!("{build}.cmake"));
-        std::fs::write(&script, redirected("simdjson", "set(simdjson_FOUND FALSE)")).unwrap();
-        let extra = [
-            "-DOPTIONAL_HGLRT=ON".to_string(),
-            "-DFETCHCONTENT_FULLY_DISCONNECTED=ON".to_string(),
-            format!("-DBEFORE_HGLRT={}", script.display()),
-            format!("-DCMAKE_TOOLCHAIN_FILE={}", hook.display()),
-        ];
-        succeeded(&build, consumer(&build, &package, &extra));
-        let said = std::fs::read_to_string(root.join(&build).join("said.txt")).unwrap();
-        assert!(said.contains("does not give simdjson::simdjson"), "{said}");
-        let recorded = std::fs::read_to_string(&records).unwrap_or_default();
-        assert!(
-            recorded.contains(&build),
-            "the toolchain file records: {recorded}"
-        );
-        not_run_by_a_rehearsal("a toolchain file");
-    }
 
     // A policy the consumer has not set is not set for a redirect either:
     // under an unset CMP0126, writing a cache entry unbinds the variable.
     let older = ["-DCONSUMER_MINIMUM=3.20".to_string()];
-    left_with(
+    stopped_with(
         "simdjson redirect under an unset CMP0126",
-        false,
         &older,
-        Some(&format!(
+        &format!(
             "{}{}",
             flag("ON", "ON"),
             redirected("simdjson", &turns_off("CONSUMER_FLAG"))
-        )),
+        ),
         "does not give simdjson::simdjson",
     );
     let said = optional_with(
@@ -1351,18 +1282,20 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
             ),
         ),
     ] {
-        left_unchanged(what, &script, "does not give fmt::fmt");
+        stopped(what, &script, "does not give fmt::fmt");
     }
     left_unchanged(
-        "captures through a refused rehearsal",
+        "captures through a refusal at Threads",
         &format!(
             "{matched}{}",
-            redirected("simdjson", "set(simdjson_FOUND FALSE)")
+            threads_redirect(
+                "string(REGEX MATCH \"(other)\" unused \"other\")\nset(Threads_FOUND FALSE)\n"
+            )
         ),
-        "does not give simdjson::simdjson",
+        "Threads, which hgraph's package asks for, is not found",
     );
     left_unchanged(
-        "captures through a refusal before any rehearsal",
+        "captures through a refusal by looking",
         &format!("{matched}set(HGLRT_ARGUMENTS COMPONENTS nonesuch)\n"),
         "it has no components",
     );
@@ -1389,7 +1322,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         said.contains("found\n"),
         "Threads redirect requiring a hook: {said}"
     );
-    left_unchanged(
+    stopped(
         "simdjson redirect declining what a Threads redirect saw",
         &format!(
             "{hooked}{}{}",
@@ -1417,7 +1350,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         )),
     );
     assert!(said.contains("found\n"), "a redirect's own command: {said}");
-    left_unchanged(
+    stopped(
         "a redirect declining its own command's output",
         &redirected(
             "simdjson",
@@ -1427,9 +1360,9 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     );
 
     // What a redirect itself compiles, enables or configures runs the
-    // consumer's hooks in the consumer's project and in no rehearsal. Each
-    // way in is taken twice: by a redirect that then gives the package, so
-    // that the hook is seen to run, and by one that then refuses.
+    // consumer's hooks, as it does for any package. Each way in is taken
+    // twice: by a redirect that then gives the package, and by one that then
+    // gives nothing, which stops the configure.
     let nested = root.join("nested-project");
     std::fs::create_dir(&nested).unwrap();
     std::fs::write(
@@ -1519,33 +1452,28 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         let said = optional_with(false, given, Some(&gives));
         assert!(said.contains("found\n"), "{entry}, then found: {said}");
         let recorded = std::fs::read_to_string(&records).unwrap_or_default();
-        assert!(!recorded.is_empty(), "{entry}: the hook did not run here");
-        not_run_by_a_rehearsal(&format!("{entry}, then found"));
+        assert!(!recorded.is_empty(), "{entry}: the hook did not run");
         let _ = std::fs::remove_file(&records);
         let refuses = format!(
             "{setting}{}",
             redirected("simdjson", &format!("{act}\nset(simdjson_FOUND FALSE)"))
         );
-        left_with(
-            &format!("{entry}, then refused"),
-            false,
+        stopped_with(
+            &format!("{entry}, then stopped"),
             given,
-            Some(&refuses),
+            &refuses,
             "does not give simdjson::simdjson",
         );
-        // A toolchain file has run already, for the consumer's own project.
         assert!(
-            !given.is_empty() || !records.exists(),
-            "{entry}, then refused: the hook ran"
+            records.exists(),
+            "{entry}, then stopped: the hook did not run"
         );
-        not_run_by_a_rehearsal(&format!("{entry}, then refused"));
     }
 
-    // What a hook does to what a redirect compiles, it does in a rehearsal
-    // too, without what it writes, and what a redirect reads of a hook's name
-    // is what it reads in the consumer. Each is taken twice: by a redirect
-    // that gives the package on the consumer's answer, and by one that gives
-    // it on the other answer and so refuses.
+    // What a redirect finds where a hook is involved is what the consumer's
+    // project gives it: the hook is the consumer's file, run as it is. Each
+    // is taken twice: by a redirect that gives the package on that answer,
+    // and by one that gives it on the other answer and so stops.
     let records_setup = format!(
         "file(APPEND \"{}\" \"${{CMAKE_BINARY_DIR}}\\n\")\n",
         records.display()
@@ -1576,6 +1504,38 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     .unwrap();
     let separated_hook = root.join("first;second.cmake");
     std::fs::write(&separated_hook, &records_setup).unwrap();
+    // A flag that only a command's output gives.
+    let command_hook = root.join("command-hook.cmake");
+    std::fs::write(
+        &command_hook,
+        format!(
+            "execute_process(COMMAND \"${{CMAKE_COMMAND}}\" -E echo -DHOOK_CAN_COMPILE=1\n\
+             OUTPUT_VARIABLE flag OUTPUT_STRIP_TRAILING_WHITESPACE)\n\
+             string(APPEND CMAKE_CXX_FLAGS_INIT \" ${{flag}}\")\n{records_setup}"
+        ),
+    )
+    .unwrap();
+    // Text of a hook's that reads as a command.
+    let literal_hook = root.join("literal-hook.cmake");
+    std::fs::write(
+        &literal_hook,
+        format!(
+            "set(HOOK_TEXT \"execute_process(\")\n\
+             if(HOOK_TEXT STREQUAL \"execute_process(\")\n\
+             string(APPEND CMAKE_CXX_FLAGS_INIT \" -DHOOK_CAN_COMPILE=1\")\nendif()\n{records_setup}"
+        ),
+    )
+    .unwrap();
+    // The flag and the record both from a file the hook includes.
+    let including_hook = root.join("including-hook.cmake");
+    std::fs::write(
+        &including_hook,
+        "include(\"${CMAKE_CURRENT_LIST_DIR}/flags-hook.cmake\")\n",
+    )
+    .unwrap();
+    // A file that is no hook, beside one and named after it.
+    let beside = root.join("language-setup.cmake.settings");
+    std::fs::write(&beside, "").unwrap();
     let probe = root.join("probe-project");
     std::fs::create_dir(&probe).unwrap();
     let needs_hook = "#ifndef HOOK_CAN_COMPILE\n#error \"without the hook\"\n#endif\n";
@@ -1612,7 +1572,46 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     };
     // What is set, what the redirect does, what it then finds to be so, and
     // whether the hook runs in the consumer's project.
-    let answers: [(&str, String, String, String, bool); 9] = [
+    let answers: [(&str, String, String, String, bool); 14] = [
+        (
+            "make-rule flags from a command's output",
+            rules(&command_hook),
+            project_compiles("CMAKE_USER_MAKE_RULES_OVERRIDE", "FILEPATH"),
+            "compiled".to_string(),
+            true,
+        ),
+        (
+            "literal text of a hook's",
+            rules(&literal_hook),
+            project_compiles("CMAKE_USER_MAKE_RULES_OVERRIDE", "FILEPATH"),
+            "compiled".to_string(),
+            true,
+        ),
+        (
+            "a file a hook includes",
+            rules(&including_hook),
+            project_compiles("CMAKE_USER_MAKE_RULES_OVERRIDE", "FILEPATH"),
+            "compiled".to_string(),
+            true,
+        ),
+        (
+            "a file beside a hook, named by a variable",
+            format!(
+                "{}set(consumer_settings \"{}\")\n",
+                included(&hook),
+                beside.display()
+            ),
+            String::new(),
+            "EXISTS \"${consumer_settings}\"".to_string(),
+            false,
+        ),
+        (
+            "a file beside a hook, named in the redirect",
+            included(&hook),
+            String::new(),
+            format!("EXISTS \"{}\"", beside.display()),
+            false,
+        ),
         (
             "make-rule flags in a whole project",
             rules(&flags_hook),
@@ -1706,19 +1705,18 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         );
         let said = optional_after(false, Some(&gives));
         assert!(said.contains("found\n"), "{what}, then found: {said}");
-        assert_eq!(records.exists(), *runs, "{what}: whether the hook ran here");
-        not_run_by_a_rehearsal(&format!("{what}, then found"));
+        assert_eq!(records.exists(), *runs, "{what}: whether the hook ran");
         let _ = std::fs::remove_file(&records);
         let refuses = format!(
             "{setting}{}",
             redirected("simdjson", &format!("{act}\nif(NOT ({so}))\n@\nendif()"))
         );
-        left_unchanged(
-            &format!("{what}, then refused"),
+        stopped(
+            &format!("{what}, then stopped"),
             &refuses,
             "does not give simdjson::simdjson",
         );
-        assert!(!records.exists(), "{what}, then refused: the hook ran");
+        assert_eq!(records.exists(), *runs, "{what}: whether the hook ran");
     }
 
     // A consumer of the oldest CMake this takes, for which developer warnings
@@ -1730,18 +1728,182 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         "developer warnings as errors: {said}"
     );
     left_with(
-        "developer warnings as errors, then refused",
+        "developer warnings as errors, then declined",
         false,
         &strict,
-        Some(&redirected("simdjson", "set(simdjson_FOUND FALSE)")),
+        Some("set(HGLRT_ARGUMENTS COMPONENTS nonesuch)\n"),
+        "it has no components",
+    );
+    stopped_with(
+        "developer warnings as errors, then stopped",
+        &strict,
+        &redirected("simdjson", "set(simdjson_FOUND FALSE)"),
         "does not give simdjson::simdjson",
     );
 
-    // What hgraph's package sets on a simdjson the consumer brought is not
-    // set where hgraph's library turns out to be another SDK's. (The
-    // library stays relinked from here on.)
+    // Before the imports begin, nothing of the consumer's is run: not a
+    // redirect, not a hook that a redirect would have compiled with, not what
+    // is declared to be fetched when first looked for. Each way of declining
+    // by looking, and a Threads that is not found, leaves all of them unrun.
+    let ran = root.join("ran.txt");
+    let lazy = |name: &str, library: &Path, include: &Path| {
+        let source = root.join(name);
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(
+            source.join("CMakeLists.txt"),
+            format!(
+                "file(APPEND \"{}\" \"fetched\\n\")\n\
+                 add_library(fmt::fmt SHARED IMPORTED GLOBAL)\n\
+                 set_target_properties(fmt::fmt PROPERTIES\n\
+                 IMPORTED_LOCATION \"{}\"\nINTERFACE_INCLUDE_DIRECTORIES \"{}\")\n",
+                ran.display(),
+                library.display(),
+                include.display()
+            ),
+        )
+        .unwrap();
+        format!(
+            "include(FetchContent)\n\
+             FetchContent_Declare(fmt SOURCE_DIR \"{}\" OVERRIDE_FIND_PACKAGE)\n",
+            source.display()
+        )
+    };
+    let lazy_recorded = lazy(
+        "lazy-recorded",
+        &own_deps.join(&fmt_library),
+        &own_deps.join("include"),
+    );
+    let lazy_other = lazy(
+        "lazy-other",
+        &other_deps.join(&fmt_library),
+        &other_deps.join("include"),
+    );
+    let simdjson_recording = redirected(
+        "simdjson",
+        &format!("file(APPEND \"{}\" \"redirect\\n\")\n@", ran.display()),
+    );
+    let waiting = format!("{}{lazy_recorded}{simdjson_recording}", rules(&flags_hook));
+    for (what, then, because) in [
+        (
+            "a required component",
+            "set(HGLRT_ARGUMENTS COMPONENTS nonesuch)\n".to_string(),
+            "it has no components",
+        ),
+        (
+            "a disabled search",
+            disabled("spdlog"),
+            "CMAKE_DISABLE_FIND_PACKAGE_spdlog is set",
+        ),
+        (
+            "no Threads",
+            threads_redirect("set(Threads_FOUND FALSE)\n"),
+            "Threads, which hgraph's package asks for, is not found",
+        ),
+    ] {
+        let _ = std::fs::remove_file(&ran);
+        let _ = std::fs::remove_file(&records);
+        left_unchanged(what, &format!("{waiting}{then}"), because);
+        assert!(!ran.exists(), "{what}: a redirect or a fetch ran");
+        assert!(!records.exists(), "{what}: the hook ran");
+    }
+    let version = own_deps.join("lib/cmake/fmt/fmt-config-version.cmake");
+    let recorded = std::fs::read(&version).unwrap();
+    std::fs::write(
+        &version,
+        "set(PACKAGE_VERSION 0.0.1)\nset(PACKAGE_VERSION_COMPATIBLE FALSE)\n",
+    )
+    .unwrap();
+    left_unchanged("another version", &waiting, "is at version 0.0.1");
+    assert!(!ran.exists(), "another version: a redirect or a fetch ran");
+    std::fs::write(&version, recorded).unwrap();
+
+    // What is declared to be fetched when first looked for is fetched by the
+    // lookup, and taken where it gives the recorded import.
+    let said = optional_after(false, Some(&lazy_recorded));
+    assert!(said.contains("found\n"), "lazy FetchContent: {said}");
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), "fetched\n");
+    std::fs::remove_file(&ran).unwrap();
+    stopped(
+        "lazy FetchContent of another fmt",
+        &lazy_other,
+        "fmt::fmt is imported as",
+    );
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), "fetched\n");
+
+    // A redirect may depend on what only the consumer's project has.
+    let on_a_target = redirected("simdjson", "if(TARGET consumer_ready)\n@\nendif()");
+    let said = optional_after(
+        false,
+        Some(&format!(
+            "add_library(consumer_ready INTERFACE)\n{on_a_target}"
+        )),
+    );
+    assert!(said.contains("found\n"), "a redirect on a target: {said}");
+    stopped(
+        "a redirect on a target that is not there",
+        &on_a_target,
+        "does not give simdjson::simdjson",
+    );
+
+    // What a stop says: the recorded library, the one there is instead, and
+    // what to do. A REQUIRED lookup stops with the same, and the same build
+    // directory is configured again once the redirect is put right.
+    let other_library = std::fs::canonicalize(other_deps.join(&fmt_library)).unwrap();
+    let recorded_library = std::fs::canonicalize(own_deps.join(&fmt_library)).unwrap();
+    let said = stopped_with(
+        "what a stop says",
+        &[],
+        &global,
+        &format!("expected: {}", recorded_library.display()),
+    );
+    assert!(
+        said.contains(&format!("actual: {}", other_library.display())),
+        "{said}"
+    );
+    assert!(said.contains("remedy: make the package redirect"), "{said}");
+    let script = root.join("required.cmake");
+    let redirect_to = |prefix: &Path| {
+        format!(
+            "file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config.cmake\"\n\
+             \x20   [=[include(\"{0}/lib/cmake/fmt/fmt-config.cmake\")]=])\n\
+             file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/fmt-config-version.cmake\"\n\
+             \x20   [=[include(\"{0}/lib/cmake/fmt/fmt-config-version.cmake\")]=])\n",
+            prefix.display()
+        )
+    };
+    let required = root.join("required-consumer");
+    std::fs::create_dir(&required).unwrap();
+    std::fs::write(required.join("use.cpp"), "int main() { return 0; }\n").unwrap();
+    std::fs::write(
+        required.join("CMakeLists.txt"),
+        format!(
+            "cmake_minimum_required(VERSION 3.25)\nproject(consumer LANGUAGES CXX)\n\
+             include(\"{}\")\nfind_package(hglrt CONFIG REQUIRED)\n\
+             add_executable(use use.cpp)\ntarget_link_libraries(use PRIVATE hglrt::hglrt)\n",
+            script.display()
+        ),
+    )
+    .unwrap();
+    let as_required = || {
+        configure(
+            &required,
+            "required-again",
+            &[format!("-Dhglrt_DIR={}", package.display())],
+        )
+    };
+    std::fs::write(&script, redirect_to(&other_deps)).unwrap();
+    let output = as_required();
+    assert!(
+        !output.status.success() && text(&output.stderr).contains("hglrt stopped the configure."),
+        "a required lookup: {}",
+        text(&output.stderr)
+    );
+    std::fs::write(&script, redirect_to(&own_deps)).unwrap();
+    succeeded("configured again after a stop", as_required());
+
     // One library replaced by a link to another SDK's, its package in place,
-    // is known once the package names it, and refused then.
+    // is known by looking, before anything is imported or set on a simdjson
+    // the consumer brought. (The library stays relinked from here on.)
     let library = format!("lib/libhgraph_runtime{}", std::env::consts::DLL_SUFFIX);
     std::fs::remove_file(guarded.join(&library)).unwrap();
     std::os::unix::fs::symlink(old.join(&library), guarded.join(&library)).unwrap();
@@ -1749,17 +1911,22 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         "library-relinked",
         &package,
         &[],
-        "hgraph::runtime is imported as",
+        "the library of hgraph::runtime, now resolves to",
     );
-    left_nothing("library relinked", "hgraph::runtime is imported as");
+    left_nothing(
+        "library relinked",
+        "the library of hgraph::runtime, now resolves to",
+    );
     left_unchanged(
         "library relinked, simdjson preloaded",
         &preload(&["simdjson"]),
-        "hgraph::runtime is imported as",
+        "the library of hgraph::runtime, now resolves to",
     );
 
-    // With that library gone altogether, hgraph's package stops the
-    // configure that loads it, which is not the consumer's.
+    // And one that is gone altogether.
     std::fs::remove_file(guarded.join(&library)).unwrap();
-    left_nothing("library gone", "its packages do not load");
+    left_nothing(
+        "library gone",
+        "the library of hgraph::runtime, is not there",
+    );
 }
