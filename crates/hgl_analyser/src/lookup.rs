@@ -523,15 +523,31 @@ impl Module {
 mod tests {
     use std::collections::HashSet;
 
-    use crate::body::{OriginId, OwnerId, Site, walk};
+    use hgl_source::Span;
 
-    /// #1649: what the term edges reach from a use is in its subtree by
-    /// owner and preorder, a missing child, whose span is empty, and a
-    /// recovered wrapper, which shares the span of what it wraps,
-    /// included. The subtree also holds what no edge reaches, such as
-    /// a switch case's pattern.
+    use crate::body::{BodyStore, OriginId, OwnerId, Site, walk};
+
+    /// The term sites of each owner, with its index.
+    fn owners(store: &BodyStore) -> impl Iterator<Item = (OwnerId, HashSet<OriginId>)> + '_ {
+        store.owners.iter().enumerate().map(|(index, body)| {
+            let id = OwnerId(index as u32);
+            (id, body.term_sites.iter().copied().collect())
+        })
+    }
+
+    /// Within two bytes of each other, or overlapping: a neighbour.
+    fn adjacent(a: Span, b: Span) -> bool {
+        a.start <= b.end.saturating_add(2) && b.start <= a.end.saturating_add(2)
+    }
+
+    /// #1649: membership by owner and preorder. Whatever the term edges
+    /// reach from a use is in its subtree. A missing child, whose span is
+    /// empty, and a recovered wrapper, which shares the span of what it
+    /// wraps, are in exactly the subtrees that reach them: a neighbour
+    /// holds neither. The subtree also holds what no edge reaches, such
+    /// as a switch case's pattern, so a written site is checked one way.
     #[test]
-    fn what_the_term_edges_reach_is_in_the_subtree_by_preorder() {
+    fn membership_by_preorder_is_what_the_term_edges_reach() {
         let texts = [
             include_str!("body/goldens/recovery.hgl"),
             include_str!("body/goldens/expressions.hgl"),
@@ -542,9 +558,8 @@ mod tests {
         let (mut pairs, mut missing, mut recovered) = (0, 0, 0);
         for text in texts {
             let store = crate::body::tests::store(text);
-            for (index, body) in store.owners.iter().enumerate() {
-                let owner = OwnerId(index as u32);
-                let sites: HashSet<OriginId> = body.term_sites.iter().copied().collect();
+            for (owner, sites) in owners(&store) {
+                let body = store.owner(owner);
                 for &root in &sites {
                     // GEN-14: a comparison trial's terms reach the
                     // undecided constructor that holds the trial.
@@ -558,6 +573,7 @@ mod tests {
                         .iter()
                         .map(|reached| body.term_site(reached.term))
                         .collect();
+                    let outer = body.origin(root).span;
                     for &site in &sites {
                         let inside = store.contains_site(
                             Site {
@@ -569,15 +585,23 @@ mod tests {
                                 origin: site,
                             },
                         );
-                        assert!(
-                            inside || !reached.contains(&site),
-                            "{root:?} reaches {site:?} outside its subtree in\n{text}"
-                        );
-                        pairs += 1;
-                        // A missing child is synthetic with an empty span;
-                        // a recovered wrapper, with the span it wraps.
                         let origin = body.origin(site);
-                        if reached.contains(&site) && root != site && !origin.written {
+                        pairs += 1;
+                        if origin.written {
+                            assert!(
+                                inside || !reached.contains(&site),
+                                "{root:?} reaches {site:?} outside its subtree in\n{text}"
+                            );
+                            continue;
+                        }
+                        assert_eq!(
+                            inside,
+                            reached.contains(&site),
+                            "{root:?} and synthetic {site:?} in\n{text}"
+                        );
+                        // A neighbour outside: an empty span is a missing
+                        // child, any other a recovered wrapper.
+                        if !inside && root != site && adjacent(outer, origin.span) {
                             if origin.span.is_empty() {
                                 missing += 1;
                             } else {
@@ -592,5 +616,42 @@ mod tests {
             pairs > 0 && missing > 0 && recovered > 0,
             "{pairs} {missing} {recovered}"
         );
+    }
+
+    /// #1649: a runnable example is an owner of its own, written inside
+    /// its declaration's comment, and its preorder starts again. Its
+    /// sites are in no subtree of the declaration, though both the
+    /// preorder range and the byte span would put them there.
+    #[test]
+    fn another_owners_site_is_in_no_subtree() {
+        let store = crate::body::tests::store(include_str!("body/goldens/documentation.hgl"));
+        let mut overlapping = 0;
+        for (owner, sites) in owners(&store) {
+            let body = store.owner(owner);
+            for &root in sites.iter().filter(|&&root| body.origin(root).written) {
+                let root = Site {
+                    owner,
+                    origin: root,
+                };
+                let (range, outer) = (store.subtree(root), store.origin(root).span);
+                for (other, others) in owners(&store).filter(|(other, _)| *other != owner) {
+                    for &site in &others {
+                        let site = Site {
+                            owner: other,
+                            origin: site,
+                        };
+                        let origin = store.origin(site);
+                        if range.contains(&origin.source_order)
+                            && outer.start <= origin.span.start
+                            && origin.span.end <= outer.end
+                        {
+                            overlapping += 1;
+                        }
+                        assert!(!store.contains_site(root, site), "{root:?} {site:?}");
+                    }
+                }
+            }
+        }
+        assert!(overlapping > 0, "an example lies in its declaration's span");
     }
 }

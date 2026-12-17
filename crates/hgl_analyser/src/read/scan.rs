@@ -33,6 +33,14 @@ pub(crate) fn generic_entries(body: &OwnerBody, used: Use) -> Vec<Use> {
     })
 }
 
+/// TYPE-16/18, #1649: the uses a written type's nesting is judged in.
+/// Where `used` writes a generic list, its entries: a construction's
+/// configuration and arguments are no part of the type it writes.
+/// Otherwise the whole use.
+pub(crate) fn written_type_parts(body: &OwnerBody, used: Use) -> Vec<Use> {
+    generic_list(body, used).map_or_else(|| vec![used], |list| list.entries)
+}
+
 /// The generic arguments written in the list of the application `used`:
 /// each `<…>` entry, in written order, the tokens the parser could not
 /// place included.

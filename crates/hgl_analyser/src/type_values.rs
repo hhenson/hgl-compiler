@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::body::{
-    Term,
+    Site, Term, TermKey, Use,
     terms::{Head, Primitive},
 };
 use hgl_diagnostics::{Category, Diagnostics, Location};
@@ -123,6 +123,26 @@ pub(crate) fn instance_parameter_names(
 pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         let store = &program.body_tree;
+        // TYPE-16/18: whether the type written at `outer` holds `inner`,
+        // by owner and preorder (#1649). A delta construction's value
+        // arguments are no part of its written type.
+        let holds = |outer: TermKey, inner: TermKey| {
+            let body = store.owner(outer.owner());
+            let used = Use {
+                term: outer.term(),
+                at: body.term_site(outer.term()),
+            };
+            outer == inner
+                || crate::read::written_type_parts(body, used)
+                    .into_iter()
+                    .any(|part| {
+                        let part = Site {
+                            owner: outer.owner(),
+                            origin: part.at,
+                        };
+                        store.contains_term(part, inner)
+                    })
+        };
         // TYPE-16/18: atomic, result and window normalization may have
         // erased the Delta node. Check its saved operand after fields resolve.
         let held: Vec<_> = module
@@ -139,9 +159,9 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
         let mut rejected: Vec<_> = held
             .iter()
             .filter(|&&(key, _)| {
-                !held.iter().any(|&(containing, _)| {
-                    containing != key && store.contains_term(store.term_site(containing), key)
-                })
+                !held
+                    .iter()
+                    .any(|&(containing, _)| containing != key && holds(containing, key))
             })
             .copied()
             .collect();
@@ -156,11 +176,7 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
                     diagnostics.emit(report.clone());
                 }
             }
-            if forbidden
-                && !rejected
-                    .iter()
-                    .any(|&(inner, _)| store.contains_term(store.term_site(*key), inner))
-            {
+            if forbidden && !rejected.iter().any(|&(inner, _)| holds(*key, inner)) {
                 // Keep checking normalized types too, without reporting a
                 // containing type again for an explicit application above.
                 rejected.push((*key, written.at));
