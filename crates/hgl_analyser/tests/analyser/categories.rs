@@ -532,6 +532,92 @@ fn composition_loops_counted_when_built_give_unsized_lists() {
     );
 }
 
+/// The comprehension results of an instance, as type and category.
+fn comprehension_results(graph: &Body) -> Vec<(String, ValueCategory)> {
+    let mut results = Vec::new();
+    walk_statements(&graph.statements, &mut |expr| {
+        if let ExprKind::ListComprehension { .. } = &expr.kind {
+            results.push((expr.ty.to_string(), expr.category));
+        }
+    });
+    results
+}
+
+/// GEN-7, EXPR-17, ERR-12: an iterable that awaits selection is counted
+/// in the instance. A call that selects a value candidate gives a count
+/// known only when the graph is built, so `list<T>`; a temporal candidate
+/// gives a changing-list connection, which keeps `list.size` (#1290).
+/// A nullable iterable is read as its list, and a fixed result then
+/// rejects the settled `list<T>` (TYPE-10, #1637).
+#[test]
+fn composition_loops_counted_when_built_settle_in_the_instance() {
+    let checked = module(concat!(
+        "operator items<T>(value: T) -> list<i64>\n",
+        "impl const fn items<T>(value: T) -> list<i64> => [10, 20]\n",
+        "impl fn items(value: i64) -> list<i64> {\n",
+        "    when { return [value, value + 1] }\n",
+        "}\n",
+        "operator appears<T>(value: T) -> bool\n",
+        "impl const fn appears<T>(value: T) -> bool => true\n",
+        "impl fn appears(value: i64) -> bool {\n",
+        "    when { return value > 0 }\n",
+        "}\n",
+        "fn selected<T>(const seed: T, offset: i64) -> list<i64> =>\n",
+        "    [for x in items(seed): x + offset]\n",
+        "fn ordinary_entries<T>(const seed: T) -> list<i64> => [for x in items(seed): x + 1]\n",
+        "fn late<T>(const seed: T, const xs: list<i64>, offset: i64) -> list<i64> {\n",
+        "    let shifted = [for x in (if appears(seed) { xs }): x + offset]\n",
+        "    return shifted\n",
+        "}\n",
+        "fn late_sized<T>(const seed: T, const xs: list<i64>, offset: i64) -> list<i64, 2> {\n",
+        "    let shifted = [for x in (if appears(seed) { xs }): x + offset]\n",
+        "    return shifted\n",
+        "}\n",
+        "fn live<T>(seed: T, offset: i64) -> list<i64> => [for x in items(seed): x + offset]\n",
+        "fn a(offset: i64) -> list<i64> => selected(seed: \"ordinary\", offset: offset)\n",
+        "fn b() -> list<i64> => ordinary_entries(seed: \"ordinary\")\n",
+        "fn c(const xs: list<i64>, offset: i64) -> list<i64> =>\n",
+        "    late(seed: \"ordinary\", xs: xs, offset: offset)\n",
+        "fn d(const xs: list<i64>, offset: i64) -> list<i64, 2> =>\n",
+        "    late_sized(seed: \"ordinary\", xs: xs, offset: offset)\n",
+        "fn e(seed: i64, offset: i64) -> list<i64> => live(seed: seed, offset: offset)\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|f| (f.primary.as_str(), f.code.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("items(seed)", "type/list.size"),
+            (
+                "late_sized(seed: \"ordinary\", xs: xs, offset: offset)",
+                "type/type.mismatch"
+            ),
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("this is `list<i64>`, and the function's result is `list<i64, 2>`"),
+        "{}",
+        checked.report
+    );
+    for (caller, category) in [
+        ("a", ValueCategory::Connection),
+        ("b", ValueCategory::Value),
+        ("c", ValueCategory::Connection),
+    ] {
+        assert_eq!(
+            comprehension_results(&instance_called_by(&checked, caller)),
+            [("list<i64>".to_string(), category)],
+            "{caller}"
+        );
+    }
+}
+
 /// GEN-7 I6, EXPR-17: a generic list supplies its count even outside
 /// a test's candidate scope. Its elements are ordinary in each instance.
 #[test]

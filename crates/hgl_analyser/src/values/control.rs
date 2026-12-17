@@ -113,10 +113,11 @@ pub(super) fn composed_extent<'a>(
 /// A constant (UNIT-13) or a generic value parameter is a compile-time
 /// constant (GEN-8c): a count the constant reader cannot prove for one
 /// stays `list.size`. A range is not among those listed and keeps it too,
-/// as does a connection, whose members change (#1290).
+/// as does a connection, whose members change (#1290). A nullable or
+/// result iterable is read as the collection it gives (ERR-12, ERR-15).
 pub(super) fn counted_when_built(sequence: &Expr, over: ValueCategory) -> bool {
     over == ValueCategory::Value
-        && iterates(&sequence.ty)
+        && iterates(super::forms::received_type(&sequence.ty, iterates))
         && !matches!(
             sequence.kind,
             ExprKind::Range { .. } | ExprKind::Constant { .. } | ExprKind::GenericValue { .. }
@@ -1511,8 +1512,12 @@ impl<'a> Typer<'a> {
                 return expected.cloned();
             }
             // EXPR-17: the loop gives a `list<T>` with no size, which a
-            // place that takes `list<T, N>` rejects (TYPE-10).
-            if self.modes.graph && !counted_when_built(sequence, over) {
+            // place that takes `list<T, N>` rejects (TYPE-10). Where the
+            // iterable awaits selection, the instance decides (GEN-7).
+            if self.modes.graph
+                && over != ValueCategory::Unsettled
+                && !counted_when_built(sequence, over)
+            {
                 self.results
                     .diagnostics
                     .emit(comprehension_extent_error(sequence.at));
