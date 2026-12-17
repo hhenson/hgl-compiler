@@ -34,7 +34,8 @@ fn a_field_assignment_rebinds_the_var_on_the_sdk() {
     );
 }
 
-/// EXPR-2, CTRL-4, CTRL-11, CTRL-14: compile and run both capture orders.
+/// EXPR-2, CTRL-4, CTRL-11, CTRL-14: compile and run both capture orders
+/// and both orders of a nullable comparison that rebinds its operand.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn graph_operands_capture_at_their_evaluation_point() {
@@ -51,7 +52,7 @@ fn graph_operands_capture_at_their_evaluation_point() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

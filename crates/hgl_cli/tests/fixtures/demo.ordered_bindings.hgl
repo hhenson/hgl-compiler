@@ -52,3 +52,32 @@ fn inverse(first: i64, other: i64, flag: bool, const gate: bool) -> i64 {
 test no_early_capture {
     assert eval inverse(first: [1, 2], other: [3, 4], flag: [true, false], gate: true) == [13, 42]
 }
+
+# EXPR-2, CTRL-14. A nullable comparison wires its left operand, which
+# rebinds current, before it reads current on the right.
+fn left_rebinds(const gate: bool, first: i64?, other: i64?) -> bool {
+    var current = first
+    return (if gate {
+        current = other
+        first
+    } else {
+        first
+    }) == current
+}
+
+# EXPR-2, CTRL-14. The left operand reads current before the right one
+# rebinds it.
+fn right_rebinds(const gate: bool, first: i64?, other: i64?) -> bool {
+    var current = first
+    return current == (if gate {
+        current = other
+        other
+    } else {
+        first
+    })
+}
+
+test comparison_operands_bind_in_order {
+    assert eval left_rebinds(gate: true, first: [1], other: [2]) == [false]
+    assert eval right_rebinds(gate: true, first: [1], other: [2]) == [false]
+}

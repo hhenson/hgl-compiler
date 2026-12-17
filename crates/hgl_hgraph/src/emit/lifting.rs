@@ -85,8 +85,18 @@ impl Emitter<'_> {
                 return Some(self.missing_reason(first.at, &reasons::NULLABLE_COMPARISON));
             };
             let mut port = printer.supply(self, scope, of);
-            if !matches!(of, Ok(Operand::Temp { .. }))
-                && matches!(other, Some(Ok(Operand::Temp { .. } | Operand::Hir { .. })))
+            // EXPR-2, CTRL-14: C++ leaves call arguments unsequenced. Hold
+            // the left port when either side can rebind a `var` the other
+            // reads; a temporary is already held.
+            let rebinds = |operand: Option<&Result<Operand, wire::Unwritten>>| {
+                matches!(
+                    operand,
+                    Some(Ok(Operand::Temp { .. } | Operand::Hir { .. }))
+                )
+            };
+            if other.is_some()
+                && !matches!(of, Ok(Operand::Temp { .. }))
+                && (rebinds(Some(of)) || rebinds(other))
             {
                 port = Printer::hold(self, scope, "left", "auto", port);
             }

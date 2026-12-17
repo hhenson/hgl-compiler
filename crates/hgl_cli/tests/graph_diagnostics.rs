@@ -50,6 +50,9 @@ fn graph_arguments_capture_only_prior_bindings() {
     assert!(output.status.success(), "{}", text(&output.stderr));
     let code = std::fs::read_to_string(out.join("modules/mod-demo-ordered_bindings.cpp")).unwrap();
     let (ordered, inverse) = code.split_once("namespace n_::inverse_hgl\n").unwrap();
+    let (inverse, _) = inverse
+        .split_once("namespace n_::left_rebinds_hgl\n")
+        .unwrap();
     assert!(ordered.contains("::wire_(wiring_, flag_hgl, other_hgl, current_hgl)"));
     assert!(ordered.contains("inputs_{other_hgl.erased(), current_hgl.erased()}"));
     assert_eq!(
@@ -59,6 +62,33 @@ fn graph_arguments_capture_only_prior_bindings() {
         2
     );
     assert!(!inverse.contains("current_hgl.erased()"));
+}
+
+/// EXPR-2, CTRL-14: a nullable comparison holds its left port before the
+/// right operand reads or rebinds the same `var`.
+#[test]
+fn comparison_operands_bind_in_written_order() {
+    let out = scratch("ordered-comparison").join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.ordered_bindings.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let code = std::fs::read_to_string(out.join("modules/mod-demo-ordered_bindings.cpp")).unwrap();
+    let (_, rebinds) = code.split_once("namespace n_::left_rebinds_hgl\n").unwrap();
+    let (left, right) = rebinds
+        .split_once("namespace n_::right_rebinds_hgl\n")
+        .unwrap();
+    let compare = "::hgraph::wire<::hglrt::CompareNullable<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>, true>>(wiring_, left_00_, ";
+    assert!(left.contains("const auto left_00_ = [&]()"), "{left}");
+    assert!(left.contains(&format!("{compare}current_hgl)")), "{left}");
+    assert!(
+        right.contains("const auto left_00_ = current_hgl;"),
+        "{right}"
+    );
+    assert!(right.contains(&format!("{compare}[&]()")), "{right}");
 }
 
 /// CTRL-11, EXPR-3: one arm assigning current cannot supply the second
