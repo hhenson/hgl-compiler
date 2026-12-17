@@ -214,7 +214,9 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, ty);
         };
         let (side, what) = tagged_side(success, value, error);
-        let payload = if complete {
+        // GEN-7: only the private report reader may follow a known
+        // side while the opposite side awaits specialization.
+        let payload = if complete || self.modes.reporting_default_slots {
             let payload = self.read_literal_part(&argument.retain(), side, fit);
             self.fit_literal_part(payload, side, what, fit)
         } else {

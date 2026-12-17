@@ -138,7 +138,17 @@ impl Reports {
         }
         let node = written.ungrouped();
         let place = super::fit::not_null(Some(place)).unwrap_or(place);
-        if node.aggregate().is_some() {
+        // ERR-2: the tag passes only its chosen side to the payload.
+        if let Some((success, payload)) = node.tagged_payload() {
+            let side = match place {
+                Type::Result { value, error } => {
+                    super::results::tagged_side(success, value, error).0
+                }
+                Type::Parameter { .. } | Type::PackMember { .. } => place,
+                _ => return,
+            };
+            self.default_place(payload, side, own);
+        } else if node.aggregate().is_some() {
             match place {
                 Type::List { element, .. } | Type::Set(element) => {
                     for entry in node.entries() {
@@ -383,8 +393,8 @@ impl<'a> Typer<'a> {
     }
 
     /// UNIT-8, GEN-7: the lexical read drops a generic expectation
-    /// as a whole. A tuple or dictionary can still contain closed
-    /// positions. Read their selections with the declared context in a
+    /// as a whole. Aggregates and tagged results can still contain
+    /// closed positions. Read their selections with the declared context in a
     /// private reader, leaving the default's diagnostics and HIR alone.
     pub(super) fn default_expression(
         &mut self,
@@ -408,7 +418,10 @@ impl<'a> Typer<'a> {
                 &|ty| {
                     matches!(
                         ty,
-                        Type::Tuple(_) | Type::Dict { .. } | Type::List { size: Some(_), .. }
+                        Type::Tuple(_)
+                            | Type::Dict { .. }
+                            | Type::List { size: Some(_), .. }
+                            | Type::Result { .. }
                     )
                 },
                 &|_| false,
@@ -440,6 +453,7 @@ impl<'a> Typer<'a> {
         let mut reader = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics)
             .report_calls(Some(reports), Part::Default);
         reader.modes = self.modes.clone();
+        reader.modes.reporting_default_slots = true;
         let unknown = Binding::Type(Type::Unknown);
         let map: Vec<_> = own.iter().map(|&at| (at, &unknown)).collect();
         let context = crate::substitute_within(declared, &map);

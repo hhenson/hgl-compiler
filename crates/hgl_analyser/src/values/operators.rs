@@ -926,10 +926,16 @@ impl<'a> Typer<'a> {
             explicit_result: result_written,
             callback: None,
         };
-        let destination = origins.destination(&explicit, wanted.among.as_deref());
+        // GEN-8: a directly supplied result takes precedence over the
+        // success type a membership alone would identify (FN-17).
+        let destination = if result_written {
+            requested.as_ref()
+        } else {
+            origins.destination(&explicit, wanted.among.as_deref())
+        };
         let report = Wanted {
             place: destination.or(wanted.place),
-            explicit_result: result_written || destination.is_some(),
+            explicit_result: destination.is_some(),
             among: None,
             callback: None,
         };

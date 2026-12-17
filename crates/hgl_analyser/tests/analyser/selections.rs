@@ -863,13 +863,15 @@ struct Box<T> {
     );
 }
 
-/// GEN-7: check all default calls for Box<f64> and return the sites
+/// GEN-7: check the default calls for a concrete Box and return the sites
 /// of the calls and the candidates chosen in the specialized HIR.
 fn specialized_box_calls(
     program: &hgl_analyser::Program,
+    argument: hgl_analyser::Scalar,
+    expected_outputs: &[hgl_analyser::Scalar],
 ) -> Vec<(hgl_diagnostics::Location, hgl_diagnostics::Location)> {
     use hgl_analyser::hir::{Callee, ExprKind};
-    use hgl_analyser::{Argument, Detail, FieldRef, Scalar, Type, substitute_within};
+    use hgl_analyser::{Argument, Detail, FieldRef, Type, substitute_within};
     let module = program.module_index("m").unwrap();
     let unit = &program.modules[module];
     let declaration = unit
@@ -880,8 +882,7 @@ fn specialized_box_calls(
     let Detail::Struct(boxed) = &unit.details[declaration] else {
         panic!()
     };
-    let float = Type::Scalar(Scalar::F64);
-    let args = [Argument::Type(float.clone())];
+    let args = [Argument::Type(Type::Scalar(argument))];
     let map = [(boxed.generics[0].at, &args[0])];
     let mut specialized = Vec::new();
     for (field, member) in boxed.fields.iter().enumerate().skip(1) {
@@ -908,7 +909,7 @@ fn specialized_box_calls(
                 ..
             } = &expr.kind
             {
-                assert_eq!(expr.ty, float);
+                assert_eq!(expr.ty, Type::Scalar(expected_outputs[specialized.len()]));
                 specialized.push((
                     expr.at,
                     program.modules[*module].declarations[*declaration].at,
@@ -916,6 +917,7 @@ fn specialized_box_calls(
             }
         });
     }
+    assert_eq!(specialized.len(), expected_outputs.len());
     specialized
 }
 
@@ -940,9 +942,8 @@ struct Box<T> {
 }
 "#;
     let (program, calls) = checked_program(text, &[]);
-    let specialized = specialized_box_calls(&program);
+    let specialized = specialized_box_calls(&program, Scalar::F64, &[Scalar::F64; 4]);
     let float = Type::Scalar(Scalar::F64);
-    assert_eq!(specialized.len(), 4);
     assert_eq!(specialized[0].1, specialized[1].1);
     assert_eq!(specialized[0].1, specialized[2].1);
     assert_ne!(specialized[0].1, specialized[3].1);
@@ -1077,7 +1078,7 @@ struct Box<T> {
     );
     assert_eq!(calls[2].enclosing.part, Part::Default);
     assert_eq!(
-        specialized_box_calls(&program),
+        specialized_box_calls(&program, Scalar::F64, &[Scalar::F64]),
         [(calls[2].call, selected(&calls[2]).candidate.identity.at)]
     );
     for call in &calls {
@@ -1191,5 +1192,93 @@ const fn bare() -> result<f64, error> => apply(choose<f64>)
                 written: true
             })
         );
+    }
+}
+
+/// GEN-7, ERR-2: only the selected side of the result supplies the
+/// payload request, including through nullable and list contexts.
+#[test]
+fn tagged_default_requests() {
+    use hgl_analyser::{
+        Scalar::{F64, I64},
+        Type,
+    };
+    let text = r#"module m
+operator seed<A, R>(x: A) -> R
+impl const fn seed(x: i64) -> i64 => x
+impl const fn seed(x: f64) -> f64 => x
+struct Box<T> {
+    marker: T
+    wrapped: result<T, error> = ok(seed(1))
+    closed: result<f64, T> = ok(seed(2))
+    nullable: result<T, error>? = ok(seed(3))
+    nested: list<result<T, error>> = [ok(seed(4))]
+    known: list<result<f64, T>?> = [ok(seed(5))]
+    payload: result<list<T>, error> = ok([seed(6)])
+    failure: result<f64, T> = err(seed(7))
+    fixed_failure: result<T, f64> = err(seed(8))
+    mixed: result<tuple<T, f64>, error> = ok((seed(9), seed(10)))
+}
+"#;
+    let (program, calls) = checked_program(text, &[]);
+    let ints = specialized_box_calls(
+        &program,
+        I64,
+        &[I64, F64, I64, I64, F64, I64, I64, F64, I64, F64],
+    );
+    let floats = specialized_box_calls(&program, F64, &[F64; 10]);
+    assert_eq!(
+        written_calls(text, &calls),
+        ["seed(2)", "seed(5)", "seed(8)", "seed(10)"]
+    );
+    for (call, index) in calls.iter().zip([1, 4, 7, 9]) {
+        assert_eq!(
+            call.requested,
+            Some(Requested {
+                ty: Type::Scalar(F64),
+                written: false
+            })
+        );
+        let selection = (call.call, selected(call).candidate.identity.at);
+        assert_eq!(selection, ints[index]);
+        assert_eq!(selection, floats[index]);
+    }
+}
+
+/// GEN-8, FN-17: a direct result argument gives the whole result
+/// request even where membership also determines its success type.
+#[test]
+fn directly_written_fallible_result() {
+    use hgl_analyser::{Scalar, Type};
+    let calls = check(
+        r#"module m
+operator choose<A, R>(x: i64) -> R requires R in {result<A, error>}
+impl const fn choose(x: i64) -> result<f64, error> => ok(2.5)
+const fn apply(f: const fn(i64) -> result<f64, error>) -> result<f64, error> => f(1)
+const fn named() -> result<f64, error> => choose<f64, result<f64, error>>(1)
+const fn bare() -> result<f64, error> => apply(choose<f64, result<f64, error>>)
+const fn inferred() -> result<f64, error> => choose<f64>(1)
+const fn callback() -> result<f64, error> => apply(choose<f64>)
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 4);
+    let payload = Type::Scalar(Scalar::F64);
+    let result = Type::Result {
+        value: Box::new(payload.clone()),
+        error: Box::new(Type::Error),
+    };
+    for (pair, ty) in calls.as_chunks::<2>().0.iter().zip([&result, &payload]) {
+        for (call, form) in pair.iter().zip([Form::Named, Form::Bare]) {
+            assert_eq!(call.form, form);
+            assert_eq!(selected(call).result.given.as_ref(), Some(&result));
+            assert_eq!(
+                call.requested,
+                Some(Requested {
+                    ty: ty.clone(),
+                    written: true
+                })
+            );
+        }
     }
 }
