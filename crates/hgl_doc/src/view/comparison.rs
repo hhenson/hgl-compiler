@@ -493,3 +493,34 @@ fn recovered_parameter_default() {
     let default = decl.written(&program).parameters[0].default.unwrap();
     assert_eq!(decl.written_slice(&program, default), Some("[]"));
 }
+
+/// SDOC-4, GEN-18, ERR-9: the grouped law defaults from #1527 retain
+/// the whole source group, even when lowering recovers inside it.
+#[test]
+fn grouped_recovered_law_default() {
+    for default in ["(associative(f) junk)", "((associative(f) junk))"] {
+        let (program, diagnostics) = fixture(&format!(
+            "module m\nconst fn bad<const law: i64 = {default}>(f: const fn(i64, i64) -> i64) -> i64 => law\n"
+        ));
+        let decl = &program.modules[0].declarations[0];
+        check_declaration(&program, decl, &mut Counts::default());
+        let span = decl.written(&program).generics[0].default.unwrap();
+        assert_eq!(decl.written_slice(&program, span), Some(default));
+        let law = diagnostics
+            .as_slice()
+            .iter()
+            .find(|d| d.rule == Some("GEN-18"))
+            .unwrap();
+        assert_eq!(law.primary.span, span);
+    }
+}
+
+/// SDOC-4, ERR-9: a missing expression has only an insertion point.
+#[test]
+fn missing_parameter_default() {
+    let (program, diagnostics) = fixture("module m\nfn f(x: i64 = ) -> i64 => x\n");
+    assert!(diagnostics.has_errors());
+    let decl = &program.modules[0].declarations[0];
+    check_declaration(&program, decl, &mut Counts::default());
+    assert_eq!(decl.written(&program).parameters[0].default, None);
+}

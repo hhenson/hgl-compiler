@@ -183,7 +183,9 @@ impl program::Declaration {
                         span: body.origin(binder.at).span,
                         default: binder.default.and_then(|value| {
                             let origin = body.origin(value.at);
-                            origin.is_written().then_some(origin.span)
+                            // ERR-9: Recovered retains the entire expression.
+                            // Only Missing stands for an insertion point.
+                            (origin.form != WrittenForm::Missing).then_some(origin.span)
                         }),
                     })
                 })
