@@ -159,6 +159,16 @@ impl<'a> Typer<'a> {
             }
             _ => return value,
         };
+        if let Some(reports) = self.results.reports {
+            use crate::selections::Read;
+            let read = match taken {
+                Taken::Value => Read::ResultValue,
+                Taken::Nullable => Read::ResultNullable,
+                Taken::Read => Read::NullableValue,
+                Taken::ValueRead => unreachable!("handled as two reads above"),
+            };
+            reports.push(super::reports::Event::Read(at, read));
+        }
         Expr {
             kind,
             ty,

@@ -760,6 +760,9 @@ impl Instance {
 /// The instances of a program, each made once ([`Program::make_instance`]).
 #[derive(Debug, Clone, Default)]
 pub struct InstanceSet {
+    /// TST-1, OPS-12: optional observations of direct equality calls
+    /// from test-scope rereads. Drained when the lexical report is built.
+    pub(crate) test_equalities: Option<Box<crate::values::TestEqualities>>,
     /// By [`InstanceId`], in the order first asked for.
     instances: Vec<Arc<Instance>>,
     /// Each key asked for, with its instance: `None` for a declaration

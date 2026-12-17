@@ -44,6 +44,7 @@ use crate::hir::{self, Local, LocalId, ValueCategory};
 use crate::program::{
     Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, Role,
 };
+use crate::selections::Part;
 use crate::types::{Argument, CallArguments, Detail, Scalar, Signature, Type};
 use anonymous::{Anonymous, AnonymousFlow, ImmediateBindings};
 use control::label;
@@ -157,6 +158,8 @@ mod provisional_types;
 mod quantifiers;
 mod read_flow;
 mod read_results;
+mod reports;
+pub(crate) use reports::{Reports, TestEqualities};
 // Readings kept by node, expected type and context, to be used again (#1039; EXPR-5, FN-17).
 mod readings;
 mod requirement_solver;
@@ -208,8 +211,12 @@ impl Declaration {
 pub(crate) fn check(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
+    reports: Option<&Reports>,
 ) -> crate::store_keys::KeyUses {
     let tree = program.body_tree.clone();
+    if reports.is_some() {
+        program.instance_set.get_mut().test_equalities = Some(Box::default());
+    }
     program.instance_sites = program
         .modules
         .iter()
@@ -247,6 +254,7 @@ pub(crate) fn check(
                     return None;
                 };
                 Typer::new(program, module, declaration, &empty, found, diagnostics)
+                    .report_calls(reports, Part::Body)
                     .record_resolved_written(&resolved_written)
                     .record_direct_anonymous(&direct)
                     .constant(ty)
@@ -320,6 +328,7 @@ pub(crate) fn check(
                 ) => {
                     let mut typer =
                         Typer::new(program, module, declaration, signature, found, diagnostics)
+                            .report_calls(reports, Part::Body)
                             .record_direct_anonymous(&direct);
                     typer.results.deferred_type_fit = Some(&deferred_fit);
                     typer.results.generic_field_loop = Some(&generic_field_loop);
@@ -342,6 +351,7 @@ pub(crate) fn check(
                 ) if module.phases.get(position) == Some(&Some(Phase::Node)) => {
                     let mut typer =
                         Typer::new(program, module, declaration, signature, found, diagnostics)
+                            .report_calls(reports, Part::Body)
                             .record_direct_anonymous(&direct);
                     typer.results.deferred_type_fit = Some(&deferred_fit);
                     typer.results.generic_field_loop = Some(&generic_field_loop);
@@ -364,6 +374,7 @@ pub(crate) fn check(
                 ) if module.phases.get(position) == Some(&Some(Phase::Graph)) => {
                     let mut typer =
                         Typer::new(program, module, declaration, signature, found, diagnostics)
+                            .report_calls(reports, Part::Body)
                             .record_direct_anonymous(&direct);
                     typer.results.deferred_type_fit = Some(&deferred_fit);
                     typer.results.generic_field_loop = Some(&generic_field_loop);
@@ -458,6 +469,7 @@ pub(crate) fn check(
                 ..Env::new(program, module, &stand_in, &empty, found)
             };
             let body = Typer::read(env, found.selecting, diagnostics)
+                .report_calls(reports, Part::Body)
                 .record_resolved_written(&resolved_written)
                 .test();
             test_bodies.push(body);
@@ -472,6 +484,7 @@ pub(crate) fn check(
                 ..Env::new(program, module, first, &empty, found)
             };
             Typer::read(env, found.selecting, diagnostics)
+                .report_calls(reports, Part::Body)
                 .record_resolved_written(&resolved_written)
                 .store(&module.store, &store_stand_ins)
         });
@@ -480,6 +493,7 @@ pub(crate) fn check(
         let mut run_body = module.run.as_ref().and_then(|run| {
             let stand_in = stand_in(&tree, "run", run.at, run.file, run.owner, false);
             Typer::new(program, module, &stand_in, &empty, found, diagnostics)
+                .report_calls(reports, Part::Body)
                 .record_resolved_written(&resolved_written)
                 .run_statement(store_body.as_ref())
         });
@@ -504,6 +518,7 @@ pub(crate) fn check(
                 {
                     let mut typer =
                         Typer::new(program, module, declaration, signature, found, diagnostics)
+                            .report_calls(reports, Part::Default)
                             .record_direct_anonymous(&direct);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
@@ -520,6 +535,7 @@ pub(crate) fn check(
                     let signature = Signature::of_struct(read);
                     let mut typer =
                         Typer::new(program, module, declaration, &signature, found, diagnostics)
+                            .report_calls(reports, Part::Default)
                             .record_direct_anonymous(&direct);
                     if signature.generics.is_empty() {
                         typer = typer.record_resolved_written(&resolved_written);
@@ -584,7 +600,7 @@ pub(crate) fn check(
     // FMT-3, UNIT-13: plan a module-constant pattern now that the typed
     // bodies it calls exist, before an operator's planned default is
     // inherited by its candidates (GEN-6, UNIT-7, #1709).
-    format_calls::retry_module_patterns(program, diagnostics);
+    format_calls::retry_module_patterns(program, diagnostics, reports);
     // GEN-3: a `requires` not told where a call passes on a generic
     // parameter of its own is told where each call gives that one.
     operators::inherit_configuration_defaults(program);
@@ -700,7 +716,19 @@ pub(crate) fn reread_instance_body(
         ..Env::new(program, owner, declared, &reading, found)
             .with_test_candidates(inputs.test_candidates)
     };
-    let mut typer = Typer::read(env, found.selecting, diagnostics);
+    // TST-1: observe the equality in the actual reread of a concrete
+    // core inequality default, including when that equality is rejected.
+    let comparison = inputs
+        .test_candidates
+        .filter(|_| {
+            owner.path == Program::CORE
+                && declared.name == "ne_"
+                && reading.generics.is_empty()
+                && program.instances().test_equalities.is_some()
+        })
+        .map(|scope| (scope, Reports::default()));
+    let mut typer = Typer::read(env, found.selecting, diagnostics)
+        .report_calls(comparison.as_ref().map(|(_, reports)| reports), Part::Body);
     let selected = RefCell::new(Vec::new());
     typer.results.selected_pack_branches = Some(&selected);
     // FN-17, GEN-17: a concrete pack may reveal a pair that the source
@@ -723,6 +751,11 @@ pub(crate) fn reread_instance_body(
             ReadSources::default(),
         )
     };
+    if let Some((scope, reports)) = comparison
+        && let Some(equalities) = &mut program.instance_set.borrow_mut().test_equalities
+    {
+        equalities.record(scope, reports);
+    }
     Some(InstanceRead {
         body: body?,
         branches: selected.into_inner(),

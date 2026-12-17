@@ -123,6 +123,7 @@ catalogue! {
     ABSTRACT_STRUCT_FIELD_NAME = "an abstract struct with a field of its own name", Some("TYPE-3"), None;
     VALUE_LIST_COMPREHENSION = "this list comprehension", Some("EXPR-9"), None;
     LIST_COMPREHENSION_SIZE = "a list comprehension with an unresolved fixed size", Some("TYPE-10"), None;
+    CHILD_OPERATION = "`{}` of a child", Some("END-8"), None;
 }
 
 /// A named reason with the values its diagnostic displays at this site.
@@ -198,6 +199,7 @@ mod tests {
             [
                 include_str!("../../../hgl_lower/src/wire.rs"),
                 include_str!("../../../hgl_lower/src/wire/calls.rs"),
+                include_str!("../../../hgl_lower/src/wire/comprehension.rs"),
                 include_str!("../../../hgl_lower/src/wire/mapping.rs"),
                 include_str!("../../../hgl_lower/src/wire/lifting.rs"),
                 include_str!("../../../hgl_lower/src/wire/capture.rs"),
@@ -217,16 +219,8 @@ mod tests {
             ],
         );
 
-        // These shared files still have a graph wiring fallback. List
-        // comprehensions also have a separate graph writer below the
-        // value writer. Their remaining refusals belong to those families.
-        for source in value_and_type_writers
-            .into_iter()
-            .map(|source| source.split("fn list_comprehension_port(").next().unwrap())
-        {
-            let source = source
-                .replace(".missing(at, otherwise)", "")
-                .replace(".missing(value.at, unwired(value))", "");
+        for source in value_and_type_writers {
+            let source = source.replace(".missing(at, otherwise)", "");
             assert!(!source.contains(".unsupported("));
             assert!(!source.contains(".missing("));
         }

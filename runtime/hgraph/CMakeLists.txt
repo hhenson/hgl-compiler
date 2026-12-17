@@ -119,8 +119,12 @@ endif()
 # `find_package`, and what it found is checked after it, as are the
 # libraries the linked targets import, each of which must be in its
 # prefix's own `lib`.
-file(REAL_PATH "${HGL_HGRAPH_SDK}" sdk_prefix)
-file(REAL_PATH "${HGL_HGRAPH_DEPS}" deps_prefix)
+include(cmake/hglrtPaths.cmake)
+_hglrt_real_path("${HGL_HGRAPH_SDK}" sdk_prefix)
+_hglrt_real_path("${HGL_HGRAPH_DEPS}" deps_prefix)
+# Where each prefix's headers are, which the CMake package holds them to.
+_hglrt_real_path("${sdk_prefix}/include" sdk_include)
+_hglrt_real_path("${deps_prefix}/include" deps_include)
 # Each package's prefix, kept whole beside its name: a prefix may hold `=`.
 set(hglrt_packages hgraph fmt spdlog simdjson)
 set(hglrt_prefix_hgraph "${sdk_prefix}")
@@ -146,7 +150,7 @@ find_package(hgraph CONFIG REQUIRED PATHS "${HGL_HGRAPH_SDK}" NO_DEFAULT_PATH)
 # symlink to anywhere else, another SDK's included, refuses.
 foreach(package IN LISTS hglrt_packages)
     if(${package}_DIR)
-        file(REAL_PATH "${${package}_DIR}" found)
+        _hglrt_real_path("${${package}_DIR}" found)
         set(wanted "${hglrt_prefix_${package}}/lib/cmake/${package}")
         if(NOT found STREQUAL wanted)
             message(FATAL_ERROR "${package} was found in ${found}, not in ${wanted}")
@@ -180,6 +184,8 @@ foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
     # empty mapping names no configuration (CMake then takes
     # `IMPORTED_LOCATION`, which is looked at in any case).
     get_property(imported TARGET ${target} PROPERTY IMPORTED_CONFIGURATIONS)
+    # However the list spells one, CMake reads its properties in upper case.
+    string(TOUPPER "${imported}" imported)
     set(configurations ${hglrt_active_configurations} DEBUG RELEASE RELWITHDEBINFO MINSIZEREL NOCONFIG)
     list(APPEND configurations ${imported})
     list(REMOVE_DUPLICATES configurations)
@@ -205,13 +211,20 @@ foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
         message(FATAL_ERROR "${target} imports no library from ${library_dir}")
     endif()
     foreach(location IN LISTS locations)
-        file(REAL_PATH "${location}" library)
+        _hglrt_real_path("${location}" library)
         cmake_path(GET library PARENT_PATH directory)
         if(NOT directory STREQUAL library_dir)
             message(FATAL_ERROR "${target} imports ${library}, not a library in ${library_dir}")
         endif()
     endforeach()
 endforeach()
+
+# What each target of hgraph's and its dependencies' imports here, which the
+# CMake package holds a consumer's imports to (hgl-compiler#1805).
+set(_hglrt_sdk "${sdk_prefix}")
+set(_hglrt_deps "${deps_prefix}")
+include(cmake/hglrtImports.cmake)
+_hglrt_record_imports(hglrt_recorded_imports)
 
 include(GNUInstallDirs)
 
@@ -247,9 +260,10 @@ target_link_libraries(hglrt PUBLIC hgraph::runtime hgraph::wiring fmt::fmt)
 # being built, `$<TARGET_FILE:...>`, are checked as above as part of every
 # link of a target that links them (PRE_LINK): a library's link changed
 # since the last build, even to an older file, is followed again.
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake" [=[
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake"
+    "include([==[${CMAKE_CURRENT_SOURCE_DIR}/cmake/hglrtPaths.cmake]==])\n" [=[
 foreach(library IN LISTS LIBRARIES)
-    file(REAL_PATH "${library}" resolved)
+    _hglrt_real_path("${library}" resolved)
     cmake_path(GET resolved PARENT_PATH directory)
     if(NOT directory STREQUAL DIRECTORY)
         message(FATAL_ERROR "the runtime links ${resolved}, not a library in ${DIRECTORY}")
@@ -288,6 +302,8 @@ include(CMakePackageConfigHelpers)
 configure_package_config_file(cmake/hglrtConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/hglrtConfig.cmake"
     INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hglrt"
 )
+configure_file(cmake/hglrtImports.cmake "${CMAKE_CURRENT_BINARY_DIR}/hglrtImports.cmake" COPYONLY)
+configure_file(cmake/hglrtPaths.cmake "${CMAKE_CURRENT_BINARY_DIR}/hglrtPaths.cmake" COPYONLY)
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/hglrtConfigVersion.cmake"
     COMPATIBILITY ExactVersion
 )
@@ -298,6 +314,8 @@ install(EXPORT hglrtTargets NAMESPACE hglrt:: DESTINATION "${CMAKE_INSTALL_LIBDI
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/hglrtConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/hglrtConfigVersion.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/hglrtImports.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/hglrtPaths.cmake"
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hglrt"
 )
 

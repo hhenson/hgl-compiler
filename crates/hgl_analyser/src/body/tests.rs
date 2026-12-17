@@ -1799,6 +1799,7 @@ fn analysis_finishes_before_syntax_is_attached() {
             &[false],
             &mut Diagnostics::new(),
             true,
+            None,
         );
         assert!(Arc::ptr_eq(&program.body_tree, &built.store));
         let module = &program.modules[0];

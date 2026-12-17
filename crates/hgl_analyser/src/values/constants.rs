@@ -188,19 +188,19 @@ impl<'a> Typer<'a> {
                             | DeclarationKind::NativeCandidate(Role::Value, _)
                             | DeclarationKind::NativeCandidateImplementation(Role::Value)
                     );
-                let expected = if borrowed_endpoint {
+                let declared = if borrowed_endpoint {
                     &parameter.ty
                 } else if invalid_shape {
                     &Type::Unknown
                 } else {
                     parameter_default_type(&parameter.ty, written.null())
                 };
-                let expected = if !borrowed_endpoint && names_parameter(expected) {
+                let expected = if !borrowed_endpoint && names_parameter(declared) {
                     &Type::Unknown
                 } else {
-                    expected
+                    declared
                 };
-                let value = self.expression_use(written, Some(expected));
+                let value = self.default_expression(written, expected, declared);
                 let place = format!("the parameter `{}`", parameter.name);
                 // TYPE-12: "A `signal` input takes no default but
                 // `null`": it has no payload a constant could supply.
@@ -322,7 +322,11 @@ impl<'a> Typer<'a> {
                 };
                 let invalid_shape = shaped(&ty);
                 let reported = self.results.diagnostics.len();
-                let value = self.expression_use(written, Some(&expected));
+                let value = self.default_expression(
+                    written,
+                    &expected,
+                    parameter_default_type(declared.unwrap_or(&Type::Unknown), field.null_default),
+                );
                 let place = format!("the field `{}`", field.name);
                 let value = self.fit_default(value, &ty, &expected, &place);
                 // UNIT-8, ERR-9: a field default is required constant,

@@ -21,7 +21,11 @@ use crate::hir::{
     self, Argument, Body, Callee, Expr, ExprKind, Form, TextCall, Value, ValueCategory,
 };
 use crate::program::{PatternKey, PendingPattern};
-use crate::{ConstantValue, DeclarationKind, Detail, Role, Scalar, Signature, Type, codes, error};
+use crate::selections::Part;
+use crate::{
+    ConstantValue, Declaration, DeclarationKind, Detail, Role, Scalar, Signature, Type, codes,
+    error,
+};
 
 /// CTRL-15, CTRL-16: use the arguments that reached this call in this
 /// pass, in binding order. A different pass may select another branch.
@@ -36,7 +40,11 @@ fn pattern_key(term: TermKey, arguments: &[Argument]) -> PatternKey {
 /// unread while their ordinary helpers' typed bodies were unavailable.
 /// Do this before the usual const-demand and instance checks, so any
 /// newly selected text conversion still receives those checks.
-pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &mut Diagnostics) {
+pub(super) fn retry_module_patterns(
+    program: &mut crate::Program,
+    diagnostics: &mut Diagnostics,
+    reports: Option<&super::Reports>,
+) {
     let pending = program.take_unplanned_module_patterns();
     if pending.is_empty() {
         return;
@@ -58,7 +66,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
         };
         // `owners` holds the stand-in a body is read under, or, for an
         // application's store, one for each statement (#1469).
-        let mut retry = |body: &Body, owners: &[crate::Declaration], signature: &Signature| {
+        let mut retry = |body: &Body, owners: &[Declaration], signature: &Signature, part| {
             let mut ready = std::collections::HashMap::new();
             let key_for = |at: Location, arguments: &[Argument]| {
                 owners
@@ -92,7 +100,8 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 return None;
             }
             let mut body = body.clone();
-            let mut typer = Typer::new(program, module, &owners[0], signature, found, diagnostics);
+            let mut typer = Typer::new(program, module, &owners[0], signature, found, diagnostics)
+                .report_calls(reports, part);
             fn visit<'a>(
                 value: &mut Expr,
                 typer: &mut Typer<'a>,
@@ -159,7 +168,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 _ => empty.clone(),
             };
             if let Some(body) = &module.bodies[position]
-                && let Some(body) = retry(body, std::slice::from_ref(owner), &signature)
+                && let Some(body) = retry(body, std::slice::from_ref(owner), &signature, Part::Body)
             {
                 bodies.push((position, body));
             }
@@ -168,6 +177,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                     &value.clone().into_body(),
                     std::slice::from_ref(owner),
                     &empty,
+                    Part::Body,
                 )
             {
                 constants.push((position, hir::DefaultExpr::from_body(body)));
@@ -178,6 +188,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                         &value.clone().into_body(),
                         std::slice::from_ref(owner),
                         &signature,
+                        Part::Default,
                     )
                 {
                     defaults.push((position, slot, hir::DefaultExpr::from_body(body)));
@@ -196,14 +207,14 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
             );
             owner.test_owner = Some(position);
             if let Some(body) = &module.test_bodies[position]
-                && let Some(body) = retry(body, std::slice::from_ref(&owner), &empty)
+                && let Some(body) = retry(body, std::slice::from_ref(&owner), &empty, Part::Body)
             {
                 tests.push((position, body));
             }
         }
         let store_owners = super::store_stand_ins(&program.body_tree, module);
         let store = match (&module.store_body, store_owners.is_empty()) {
-            (Some(body), false) => retry(body, &store_owners, &empty),
+            (Some(body), false) => retry(body, &store_owners, &empty, Part::Body),
             _ => None,
         };
         let run = module.run.as_ref().and_then(|source| {
@@ -220,7 +231,7 @@ pub(super) fn retry_module_patterns(program: &mut crate::Program, diagnostics: &
                 locals: run.locals.clone(),
                 statements: vec![hir::Stmt::Expr(run.call.clone())],
             };
-            let mut body = retry(&body, std::slice::from_ref(&owner), &empty)?;
+            let mut body = retry(&body, std::slice::from_ref(&owner), &empty, Part::Body)?;
             let hir::Stmt::Expr(call) = body.statements.remove(0) else {
                 unreachable!()
             };
@@ -791,13 +802,21 @@ const fn show() -> str => format(P, 1)
         },
         &mut diagnostics,
     );
+    let reports = super::Reports::default();
+    typer.results.reports = Some(&reports);
     let expected = Type::Scalar(Scalar::Str);
     let mark = typer.mark();
     let (_, clean) = typer.trial_expression(&call, &expected).unwrap();
     assert!(clean);
     assert_eq!(program.pattern_mark(), 1);
+    // GEN-5: verify the journal itself, before any grouping by source.
+    let trial = reports.len();
+    assert!(trial > 0);
     assert!(typer.take_back(mark, false));
+    assert_eq!(reports.len(), 0);
     assert_eq!(program.pattern_mark(), 0);
     typer.committed_expression(&call, &expected);
+    assert_eq!(reports.len(), trial);
+    assert_eq!(reports.finish(None).len(), 1);
     assert_eq!(program.pattern_mark(), 1);
 }

@@ -362,7 +362,7 @@ impl Expansion<'_> {
     fn passes(&mut self, item: LocalId, over: Over, body: &[Stmt], out: &mut Vec<Stmt>) -> bool {
         let at = self.locals[item].at;
         let values: Box<dyn Iterator<Item = Expr>> = match over {
-            Over::Values(_) => return false,
+            Over::Values(_) | Over::Children { .. } => return false,
             Over::Range { lower, upper } => {
                 let (Some(start), Some(end)) = (
                     self.program.range_bound(&lower, &self.known),

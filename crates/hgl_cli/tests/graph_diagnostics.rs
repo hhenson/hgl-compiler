@@ -36,6 +36,60 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
     );
 }
 
+/// UNIT-12, CTRL-15, EXPR-17: the choice in each comprehension pass
+/// needs both ports, including the one bound in a nested ordinary case.
+#[test]
+fn ordinary_switch_supplies_the_tail_selection() {
+    let directory = scratch("switch-entry");
+    let source = write(
+        &directory,
+        "m.hgl",
+        include_str!("../../hgl_lower/src/tests/fixtures/comprehension/switch/m.hgl"),
+    );
+    let out = directory.join("out");
+    let output = hgl(&["emit", &source, "--out", &argument(&out)]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let code = std::fs::read_to_string(out.join("modules/mod-m.cpp")).unwrap();
+    assert_eq!(
+        code.matches("::wire_(wiring_, flag_hgl, item_hgl, saved_hgl)")
+            .count(),
+        2
+    );
+    assert_eq!(
+        code.matches("inputs_{item_hgl.erased(), saved_hgl.erased()}")
+            .count(),
+        2
+    );
+}
+
+/// CTRL-11, EXPR-3: a continuing case without an assignment cannot
+/// supply a first binding to a temporal alternative.
+#[test]
+fn partial_switch_binding_is_rejected_before_the_tail_selection() {
+    let directory = scratch("partial-switch-entry");
+    let source = write(
+        &directory,
+        "m.hgl",
+        "module m
+fn partial(xs: list<i64, 2>, flag: bool, const route: i64) -> list<i64, 2> =>
+    [for item in xs: {
+        switch route {
+            case 0: let saved = item + 1
+            default: let other = item
+        }
+        if flag { saved } else { item }
+    }]
+",
+    );
+    let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    assert!(
+        errors.contains("error[name/binding.unassigned]") && errors.contains("m.hgl:8:19"),
+        "{errors}"
+    );
+}
+
 /// TYPE-14: both struct views are refused. MAP-6: an unsupported positional
 /// map is reported at the call, before trying to bind its argument pack.
 /// CTRL-5: a refused selection keeps its place between sibling views.

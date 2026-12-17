@@ -39,12 +39,17 @@ mod generic_equalities;
 mod generic_window_fields;
 #[path = "hgraph/graph_control.rs"]
 mod graph_control;
+#[cfg(unix)]
+#[path = "hgraph/hglrt_package.rs"]
+mod hglrt_package;
 #[path = "hgraph/hgraph_0_9_36.rs"]
 mod hgraph_0_9_36;
 #[path = "hgraph/instance_obligations.rs"]
 mod instance_obligations;
 #[path = "hgraph/list_indices.rs"]
 mod list_indices;
+#[path = "hgraph/loops_counted_when_built.rs"]
+mod loops_counted_when_built;
 #[path = "hgraph/nullable_default.rs"]
 mod nullable_default;
 #[path = "hgraph/nullable_dict.rs"]
@@ -2810,6 +2815,29 @@ fn comprehension_phases_run_on_the_sdk() {
     assert!(
         stdout.contains("rejection cases: 4 passed, 0 failed")
             && stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// UNIT-12, CTRL-15, EXPR-17: both flag values run through the
+/// temporal choice after an ordinary switch binds the pass local.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn switch_bindings_in_comprehensions_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("switch-entry");
+    let file = write(
+        &root,
+        "m.hgl",
+        include_str!("../../hgl_lower/src/tests/fixtures/comprehension/switch/m.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

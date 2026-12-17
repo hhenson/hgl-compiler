@@ -36,6 +36,10 @@ pub(super) struct Results<'a> {
     pub(super) unsettled_list_size: bool,
     /// Whether a nested cold operand selected an overload provisionally (TYPE-18).
     pub(super) nested_query_selects: bool,
+    /// Optional GEN-5 observations, independent of runtime selections.
+    pub(super) reports: Option<&'a super::Reports>,
+    /// The source region currently being typed.
+    pub(super) part: crate::selections::Part,
     changes: RefCell<Vec<Change>>,
 }
 
@@ -86,6 +90,8 @@ impl Change {
 /// Two equal marks taken around one reading say it recorded nothing.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ResultsMark {
+    /// First observation to truncate when this read is taken back.
+    pub(super) reports: usize,
     changes: usize,
     /// Number of ordered diagnostic reports before the read.
     pub(super) diagnostics: usize,
@@ -111,6 +117,8 @@ impl<'a> Results<'a> {
             capture_key_reads: None,
             unsettled_list_size: false,
             nested_query_selects: false,
+            reports: None,
+            part: crate::selections::Part::Body,
             changes: RefCell::new(Vec::new()),
         }
     }
@@ -118,9 +126,18 @@ impl<'a> Results<'a> {
     /// Saves one position in the results journal and the diagnostic sink.
     pub(super) fn mark(&self) -> ResultsMark {
         ResultsMark {
+            reports: self.reports.map_or(0, super::Reports::len),
             changes: self.changes.borrow().len(),
             diagnostics: self.diagnostics.len(),
             warnings: self.diagnostics.warning_mark(),
+        }
+    }
+
+    /// Selection observations replay with a pure cached reading (#1039).
+    pub(super) fn footprint(&self) -> ResultsMark {
+        ResultsMark {
+            reports: 0,
+            ..self.mark()
         }
     }
 
@@ -145,6 +162,9 @@ impl<'a> Results<'a> {
 
     /// Discards a tentative reading, keeping spent reading-limit reports (EXPR-5).
     pub(super) fn take_back(&mut self, mark: &ResultsMark) -> bool {
+        if let Some(reports) = self.reports {
+            reports.truncate(mark.reports);
+        }
         while self.changes.get_mut().len() > mark.changes {
             let change = self.changes.get_mut().pop().unwrap();
             self.undo(change);
@@ -367,6 +387,7 @@ impl<'a> Results<'a> {
 /// A debug snapshot of the results, including the contents of the driver sinks.
 #[cfg(debug_assertions)]
 pub(super) struct ResultsState {
+    reports: usize,
     changes: usize,
     selected_pack_branches: Option<Vec<Location>>,
     unsettled_list_size: bool,
@@ -387,6 +408,7 @@ impl Results<'_> {
     /// Captures the journal and its typed views for the rollback assertion.
     pub(super) fn snapshot(&self) -> ResultsState {
         ResultsState {
+            reports: self.reports.map_or(0, super::Reports::len),
             changes: self.changes.borrow().len(),
             selected_pack_branches: self
                 .selected_pack_branches
@@ -426,6 +448,7 @@ impl ResultsState {
             };
         }
         unchanged!(
+            reports,
             changes,
             selected_pack_branches,
             unsettled_list_size,

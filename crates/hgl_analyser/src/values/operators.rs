@@ -29,7 +29,8 @@ use super::inference::{
 use super::lifting::contextual_type_is_pending;
 use super::operands::generic_default;
 use super::operands::ungrouped;
-use super::requirements::cycle_reported;
+use super::reports::ResultOrigins;
+use super::requirements::{cycle_reported, result_sets};
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -193,6 +194,35 @@ impl<'a> Typer<'a> {
         request.unfit.is_none().then_some(request.generics)
     }
 
+    /// GEN-4: symbols have no written type arguments to trace.
+    pub(super) fn result_among(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        map: &[(Location, &Argument)],
+        own: &[Location],
+    ) -> Option<Vec<Type>> {
+        self.result_intersection(operator, public, map, own, None)
+    }
+
+    /// GEN-4: keep the original members so a selection report can
+    /// distinguish an output parameter from a coincidentally equal input.
+    pub(super) fn result_memberships(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+    ) -> Option<Vec<SourceUse>> {
+        let Some(Type::Parameter { at, .. }) = &public.result else {
+            return None;
+        };
+        let module = &self.env.program.modules[operator.module];
+        let declaration = &module.declarations[operator.declaration];
+        let condition = declaration.written_condition(self.env.program)?;
+        let mut sets = Vec::new();
+        result_sets(self.env.program, &condition, *at, &mut sets);
+        Some(sets)
+    }
+
     pub(super) fn request_output(
         &self,
         operator: OperatorRef,
@@ -315,7 +345,14 @@ impl<'a> Typer<'a> {
         // GEN-4: an operator "owns ... generic relationships, and
         // requirements". Where its requirement says what its result may
         // be, a candidate's result is one of those.
-        let among = self.result_among(operator, public, &map, &own_generics);
+        let mut origins = ResultOrigins::default();
+        let among = self.result_intersection(
+            operator,
+            public,
+            &map,
+            &own_generics,
+            (said && self.results.reports.is_some()).then_some(&mut origins),
+        );
         let keeps_call_arguments = public
             .parameters
             .iter()
@@ -324,6 +361,7 @@ impl<'a> Typer<'a> {
         Requested {
             place,
             among,
+            origins,
             generics: if witness || keeps_call_arguments {
                 explicit
             } else {
@@ -395,6 +433,14 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         generics: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
+        // FN-19: spread validation can return before admission.
+        self.report_site(
+            operator,
+            list.at(),
+            Location::new(self.env.file, name.span),
+            crate::selections::Form::Named,
+            expected,
+        );
         let result = match &self.env.program.modules[operator.module].details[operator.declaration]
         {
             Detail::Callable(signature) => signature.result.as_ref(),
@@ -536,6 +582,16 @@ impl<'a> Typer<'a> {
                 *argument = crate::instance::placed(argument, &map);
             }
         }
+        self.report_bindings(
+            Location::new(self.env.file, name.span),
+            &explicit,
+            pack.as_ref(),
+        );
+        let expected = if self.modes.reporting_default_slots {
+            expected.and_then(|ty| self.default_operator_place(operator, public, &explicit, ty))
+        } else {
+            expected
+        };
         let mut found = explicit.clone();
         from_place(public, expected, &mut found);
         let mut context = None;
@@ -766,6 +822,7 @@ impl<'a> Typer<'a> {
         let Requested {
             place: mut requested,
             among,
+            origins,
             generics: operator_generics,
             call_generics,
             type_packs: mut operator_type_packs,
@@ -845,6 +902,7 @@ impl<'a> Typer<'a> {
             self.check_reflected_public_callbacks(public, &given, None);
             given.retain(value_argument);
             let at = Location::new(self.env.file, name.span);
+            self.report_per_instance(at);
             let called = self.call_required(
                 operator,
                 result,
@@ -873,10 +931,26 @@ impl<'a> Typer<'a> {
             explicit_result: result_written,
             callback: None,
         };
+        // GEN-8: a directly supplied result takes precedence over the
+        // success type a membership alone would identify (FN-17).
+        let destination = self.results.reports.and_then(|_| {
+            origins.written(
+                public,
+                &explicit,
+                requested.as_ref(),
+                wanted.among.as_deref(),
+            )
+        });
+        let report = Wanted {
+            place: destination.or(wanted.place),
+            explicit_result: destination.is_some(),
+            among: None,
+            callback: None,
+        };
         let past_requiring = self.solver.past_requiring();
         let at = Location::new(self.env.file, name.span);
         let cycles_before = self.solver.cycles();
-        let ((mut selected, untold), function_errors) =
+        let (((mut selected, untold), function_errors), excluded) =
             self.with_call_requirements(operator, &given, &wanted, at, |typer, frame| {
                 typer.admitted_with_function_errors(
                     operator,
@@ -938,6 +1012,7 @@ impl<'a> Typer<'a> {
                         crate::laws::writes_predicate(program, &program.modules[*module].declarations[*declaration])
                     });
                 if formal_law {
+                    self.report_decision(at, operator, &report, &given, &selected, excluded);
                     self.results.diagnostics.emit(self.no_one_candidate(
                         (name.text.as_ref(), Location::new(self.env.file, name.span)),
                         public,
@@ -963,6 +1038,10 @@ impl<'a> Typer<'a> {
             }
             _ => None,
         };
+        // GEN-8: retain a real selection before any diagnostic-only retry.
+        if selected.len() == 1 {
+            self.report_decision(at, operator, &report, &given, &selected, excluded);
+        }
         if selected.is_empty() && function_errors.is_empty() && nullable_place.is_some() {
             // A nonfallible bare candidate may have no place-based
             // binding even for admission. Try the payload only to
@@ -982,6 +1061,7 @@ impl<'a> Typer<'a> {
                 self.report_failure(function_errors);
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
+            self.report_decision(at, operator, &report, &given, &selected, excluded);
             let diagnostic = self.no_one_candidate(
                 (name.text.as_ref(), at),
                 public,
@@ -3150,6 +3230,8 @@ pub(super) struct Requested {
     pub(super) place: Option<Type>,
     /// The types the operator's own requirement admits for its result.
     pub(super) among: Option<Vec<Type>>,
+    /// GEN-8: source slots for the optional selection report.
+    origins: ResultOrigins,
     /// Complete public inference, used by reflected pack constraints.
     pub(super) generics: Vec<Argument>,
     /// Arguments for inherited configuration defaults: an argument-derived
@@ -3166,6 +3248,7 @@ impl Requested {
         Self {
             place: None,
             among: None,
+            origins: ResultOrigins::default(),
             generics: Vec::new(),
             call_generics: Vec::new(),
             type_packs: Vec::new(),
@@ -3249,7 +3332,13 @@ pub(super) fn from_place(
 
 /// The public generic named by a bare result or bare fallible success.
 pub(super) fn bare_result_parameter(public: &Signature) -> Option<usize> {
-    let result = match public.result.as_ref()? {
+    output_parameter(public, public.result.as_ref()?)
+}
+
+/// GEN-8: the same destination can occur directly or as a fallible
+/// success in an output membership requirement.
+pub(super) fn output_parameter(public: &Signature, ty: &Type) -> Option<usize> {
+    let result = match ty {
         Type::Result { value, error } if **error == Type::Error => value.as_ref(),
         other => other,
     };

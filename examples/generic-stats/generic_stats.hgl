@@ -229,6 +229,10 @@ const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
 const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool
     requires eq_(T, T) -> bool => same((a, held), (b, wanted))
 
+/** Compare fills in whole or fractional units. */
+const fn same_fill<T>(a: Quote, b: Quote, held: T, wanted: T) -> bool
+    requires T in {i64, f64} => (a, held) == (b, wanted)
+
 test wrapped_lots_compare_by_quote_and_quantity {
     let price = Money(currency: "GBP", minor: 150)
     let first = Quote(venue: "north", price: price)
@@ -237,4 +241,8 @@ test wrapped_lots_compare_by_quote_and_quantity {
     assert same_lot(first, second, 10, 10)
     assert !same_lot(first, second, 10, 20)
     assert !same_lot(first, dearer, 10, 10)
+    assert same_fill(first, second, 10, 10)
+    assert same_fill(first, second, 0.5, 0.5)
+    assert !same_fill(first, second, 0.5, 0.25)
+    assert !same_fill(first, dearer, 0.5, 0.5)
 }

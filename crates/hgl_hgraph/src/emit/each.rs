@@ -26,10 +26,12 @@ impl Emitter<'_> {
             over,
             names,
             pass,
+            entry: _,
         } = each;
         self.with_statement_prelude(scope, depth, text, |emitter, scope, text| {
             let indent = INDENT.repeat(depth);
             let header = match over {
+                Over::Children { .. } => unreachable!("a comprehension supplies a temp"),
                 Over::Range { lower, upper } => {
                     let name = scope.local(names[0]);
                     emitter.range_header(scope, &lower, &upper, &name)

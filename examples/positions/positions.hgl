@@ -158,6 +158,21 @@ test both_scenarios_start_at_the_same_balance {
     assert eval trade_scenarios([100, 5]) == [[90, 110], [-5, 15]]
 }
 
+/** The sum of a list of amounts. */
+const fn total(amounts: list<i64>) -> i64 {
+    var sum = 0
+    for amount in amounts { sum += amount }
+    return sum
+}
+
+/** The balance after each configured fee is charged once per lot. */
+export fn after_fees(balance: i64, const fees: list<i64>, const lots: i64) -> i64 =>
+    balance - total([for fee in fees: fee * lots])
+
+test configured_fees_are_charged_per_lot {
+    assert eval after_fees(balance: [100, 50], fees: [1, 2], lots: 3) == [91, 41]
+}
+
 /** The first short position after a trade, or zero if the position stays covered. */
 export fn first_short(opening: i64, trades: list<i64, 2>) -> i64 {
     var position = opening
