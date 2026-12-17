@@ -68,12 +68,7 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
 /// execution codes; what is rejected is left out.
 fn registry(module: &Module, store: &BodyStore, diagnostics: &mut Diagnostics) -> Vec<ErrorCode> {
     let mut declared: Vec<ErrorCode> = Vec::new();
-    for (position, (&(file_index, _), &owner)) in module
-        .error_blocks
-        .iter()
-        .zip(&module.error_block_owners)
-        .enumerate()
-    {
+    for (position, &(file_index, owner)) in module.error_blocks.iter().enumerate() {
         let body = store.owner(owner);
         let file = store.files[body.key.file as usize].file;
         if position > 0 {

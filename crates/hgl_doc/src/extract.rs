@@ -76,7 +76,7 @@ pub(crate) fn build<'a>(
                 if private {
                     for test in data.tests.iter().filter(|test| !test.documentation_example) {
                         let part = &data.files[test.file];
-                        let written = view::test(test);
+                        let written = view::test(program, test);
                         declarations.push((
                             (test.file, test.at.span.start),
                             Declaration {
@@ -99,7 +99,7 @@ pub(crate) fn build<'a>(
                 // ERR-16, SDOC-10: error codes are not exported, so they
                 // appear only when private items are requested.
                 let error_codes = if private {
-                    let mut code_comments = view::error_codes(data);
+                    let mut code_comments = view::error_codes(program, data);
                     data.error_codes
                         .iter()
                         .map(|entry| {
@@ -151,7 +151,7 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
     }
 
     fn part(&self, module: &'a str, part: &'a ModuleFile) -> Part<'a> {
-        let (at, comment) = view::module_file(part);
+        let (at, comment) = view::module_file(self.program, part);
         Part {
             name: part.part.as_deref(),
             source: self.source(module, part, at),
@@ -164,7 +164,7 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
         let declaration = &data.declarations[index];
         let part = &data.files[declaration.file];
         let detail = data.details.get(index);
-        let mut written = view::declaration(declaration, detail);
+        let mut written = view::declaration(self.program, declaration);
         // GEN-4: a candidate's canonical name belongs to the operator,
         // whereas its file and text belong to the implementing module.
         let owner = declaration

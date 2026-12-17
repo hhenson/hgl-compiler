@@ -27,29 +27,26 @@ use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, SyntaxToken};
 use hgl_source::Span;
 use rowan::WalkEvent;
 
+use super::BodyStore;
 use super::origin::{Origin, OriginId, TokenRole, TokenSite, WrittenForm};
 use super::owner::{
     Descriptor, Documented, ExampleTarget, FileHeader, OwnerBody, OwnerId, OwnerRole, SourceOwner,
 };
 use super::sites::{Site, SiteIndex};
 use super::terms::{Literal, ReturnScope, Term, TermId, Use};
-use super::{BodyStore, Built};
 use crate::ParsedFile;
 
-/// Builds the store and owner roots for `files`, in their order, each
+/// Builds the store for `files`, in their order, each
 /// file's examples after its own owners.
-pub(super) fn build(files: &[ParsedFile]) -> Built {
+pub(super) fn build(files: &[ParsedFile]) -> Arc<BodyStore> {
     let mut builder = Builder::default();
     for (index, parsed) in files.iter().enumerate() {
         builder.file(index as u32, parsed);
     }
-    Built {
-        store: Arc::new(BodyStore {
-            files: builder.files,
-            owners: builder.owners.into_iter().map(Arc::new).collect(),
-        }),
-        roots: builder.roots,
-    }
+    Arc::new(BodyStore {
+        files: builder.files,
+        owners: builder.owners.into_iter().map(Arc::new).collect(),
+    })
 }
 
 /// The builder's state across files.
@@ -57,8 +54,6 @@ pub(super) fn build(files: &[ParsedFile]) -> Built {
 struct Builder {
     files: Vec<FileHeader>,
     owners: Vec<OwnerBody>,
-    /// Owner roots kept until the outside accessors are attached.
-    roots: Vec<SyntaxNode>,
     /// Scratch for this file's header and owners, discarded as they lower.
     header_nodes: Vec<SyntaxNode>,
     written: Vec<Vec<SyntaxNode>>,
@@ -437,7 +432,6 @@ impl Builder {
             first_token: first_token_span(node),
         });
         self.written.push(Vec::new());
-        self.roots.push(node.clone());
         self.owner_nodes.insert(node.clone(), id);
         id
     }

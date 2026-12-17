@@ -1,5 +1,5 @@
-//! V1 of #1653. Compare RUN-6 spans on every replacement fixture before
-//! switching the driver's reader to the body store.
+//! Compare RUN-6 sites with the driver's own parsed input on every
+//! replacement fixture, including applications without an injection.
 
 use hgl_analyser::written::{ConfigEntry, RunConfig};
 use hgl_parser::HasSpan;
@@ -7,12 +7,21 @@ use hgl_parser::HasSpan;
 use super::*;
 
 /// Check absence too, including an application with no store statements.
-pub(super) fn check(program: &Program, path: &str) {
+pub(super) fn check(program: &Program, path: &str, files: &[ParsedFile]) {
     let module = program.module(path).unwrap();
     let syntax: Vec<_> = module
-        .store
+        .files
         .iter()
-        .map(|s| injection(s.syntax_node()))
+        .flat_map(|part| {
+            files
+                .iter()
+                .find(|file| file.file == part.file)
+                .unwrap()
+                .root
+                .children()
+        })
+        .filter(|node| node.kind() == SyntaxKind::StoreStmt)
+        .map(|node| injection(&node))
         .collect();
     let stored: Vec<_> = module
         .store
@@ -82,8 +91,9 @@ fn recovered_configuration_values() {
             &mut diagnostics,
         );
         assert!(diagnostics.has_errors());
-        let program = hgl_analyser::analyse(&[ParsedFile::new(file, &tree)], &mut diagnostics);
-        check(&program, "demo.app");
+        let files = [ParsedFile::new(file, &tree)];
+        let program = hgl_analyser::analyse(&files, &mut diagnostics);
+        check(&program, "demo.app", &files);
         let statement = &program.module("demo.app").unwrap().store[0];
         let config = statement.written(&program).run_config.unwrap();
         if value.is_empty() {

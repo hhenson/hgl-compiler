@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::body::{OwnerId, TermKey};
 use hgl_diagnostics::{Diagnostics, Location};
@@ -83,7 +84,8 @@ type FollowedCall = (Callee, Option<Vec<PackInput>>, usize);
 #[derive(Clone, Debug)]
 pub(crate) enum SelectedDemand {
     Read(bool),
-    Calls(Rc<[FollowedCall]>),
+    // Cached on Program, which can move between threads after analysis.
+    Calls(Arc<[FollowedCall]>),
 }
 
 /// A deferred operator can select a body that only uses this value at run time.

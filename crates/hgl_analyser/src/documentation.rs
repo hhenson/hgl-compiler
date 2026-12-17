@@ -114,8 +114,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 documented(owner.comment(member), file, &Keys::none(), diagnostics);
             }
         }
-        for (&(file_index, _), &owner) in module.error_blocks.iter().zip(&module.error_block_owners)
-        {
+        for &(file_index, owner) in &module.error_blocks {
             let file = module.files[file_index].file;
             let owner = store.owner(owner);
             // SDOC-1 attaches the comment to the individual error code;

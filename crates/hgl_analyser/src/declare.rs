@@ -128,20 +128,8 @@ pub(crate) fn declare(
     module.declarations = walk.declarations;
     module.declarations.extend(walk.test_declarations);
     module.tests = walk.tests;
-    module.instantiations = walk
-        .instantiations
-        .iter()
-        .map(|&(file, _)| (file, Default::default()))
-        .collect();
-    module.instantiation_owners = walk
-        .instantiations
-        .iter()
-        .map(|&(_, owner)| owner)
-        .collect();
-    for &(file, owner) in &walk.error_blocks {
-        module.error_blocks.push((file, Default::default()));
-        module.error_block_owners.push(owner);
-    }
+    module.instantiations = walk.instantiations;
+    module.error_blocks = walk.error_blocks;
     check_reserved_names(module, diagnostics);
     bind_declarations(module, diagnostics);
     bind_native_implementations(module, diagnostics);
@@ -477,7 +465,6 @@ impl Walk<'_> {
                 test_owner: Some(owner),
                 file: test.file,
                 span: body.span(),
-                syntax: Default::default(),
                 owner: Some(child),
             });
         }
@@ -522,7 +509,6 @@ impl Walk<'_> {
                         at: Location::new(header.file, target.fence),
                         file: index,
                         span: store.owner(owner).span(),
-                        syntax: Default::default(),
                         owner,
                         scope: HashMap::new(),
                     },
@@ -563,7 +549,6 @@ impl Walk<'_> {
                             at: Location::new(file, span),
                             file: index,
                             span: body.span(),
-                            syntax: Default::default(),
                             owner,
                         },
                         followed: false,
@@ -581,7 +566,6 @@ impl Walk<'_> {
                             at: Location::new(file, body.first_token),
                             file: index,
                             span: body.span(),
-                            syntax: Default::default(),
                             owner,
                         },
                         followed: false,
@@ -631,7 +615,6 @@ impl Walk<'_> {
                             at: Location::new(file, name.span),
                             file: index,
                             span: body.span(),
-                            syntax: Default::default(),
                             owner,
                             scope: HashMap::new(),
                         },
@@ -703,7 +686,6 @@ impl Walk<'_> {
             test_owner: None,
             file: index,
             span: body.span(),
-            syntax: Default::default(),
             owner: Some(owner),
         });
     }
