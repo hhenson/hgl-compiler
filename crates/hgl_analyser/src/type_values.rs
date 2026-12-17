@@ -3,9 +3,10 @@
 //! declarations with the same name in different modules stay distinct.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 
 use crate::body::{
-    Term,
+    Term, TermKey, Use,
     terms::{Head, Primitive},
 };
 use hgl_diagnostics::{Category, Diagnostics, Location};
@@ -117,37 +118,76 @@ pub(crate) fn instance_parameter_names(
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Containment ranges built by [`check_deltas`] on this thread (#1649).
+    static ROOT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Containment checks made by [`check_deltas`] on this thread (#1649).
+    static CONTAINMENT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// TYPE-16 and TYPE-18, Proposed: a Type-containing value has no
 /// temporal form and therefore no delta. Struct fields are resolved
 /// before this check so declaration order does not affect it.
 pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
+        let store = &program.body_tree;
+        // TYPE-16/18: the preorder range the type written at `outer` holds,
+        // in its owner (#1649). A delta construction's value arguments are
+        // no part of its written type. Found once per key and shared by
+        // both passes: a construction is both a delta input and an
+        // annotation at one key. A check is then one range test, whatever
+        // the generic arity.
+        let mut ranges: HashMap<TermKey, Range<u32>> = HashMap::new();
+        let written_range = |outer: TermKey| -> Range<u32> {
+            #[cfg(test)]
+            ROOT_BUILDS.set(ROOT_BUILDS.get() + 1);
+            let body = store.owner(outer.owner());
+            let used = Use {
+                term: outer.term(),
+                at: body.term_site(outer.term()),
+            };
+            crate::read::written_type_range(body, used)
+        };
+        let order = |key: TermKey| store.origin(store.term_site(key)).source_order;
+        // Whether the type written at `outer` holds `inner` (its owner and
+        // preorder position): the key itself, or a term inside its range.
+        let holds = |outer: TermKey, range: &Range<u32>, (inner, at): (TermKey, u32)| {
+            #[cfg(test)]
+            CONTAINMENT_CHECKS.set(CONTAINMENT_CHECKS.get() + 1);
+            outer == inner || (outer.owner() == inner.owner() && range.contains(&at))
+        };
         // TYPE-16/18: atomic, result and window normalization may have
         // erased the Delta node. Check its saved operand after fields resolve.
-        let mut rejected: Vec<_> = module
+        let held: Vec<_> = module
             .delta_inputs
             .iter()
             .filter(|input| holds_or_report(program, &input.payload, input.at, diagnostics))
-            .map(|input| input.at)
+            .map(|input| (input.key, input.at, order(input.key)))
             .collect();
+        for &(key, _, _) in &held {
+            ranges.entry(key).or_insert_with(|| written_range(key));
+        }
         // TYPE-16/18: a forbidden application can nest, where its operand
         // itself holds a Type (`delta<delta<Type>>`). The outermost
         // application stands for the ones inside it, so one such nesting
-        // is reported once, at the operand as it is written.
-        let outermost: Vec<_> = rejected
+        // is reported once, at the operand as it is written. Nesting is
+        // by owner and preorder, not by span (#1649).
+        // Each held delta's range is looked up once, not per comparison.
+        let outer: Vec<_> = held
             .iter()
-            .filter(|at| {
-                !rejected.iter().any(|containing| {
-                    containing != *at
-                        && containing.file == at.file
-                        && containing.span.start <= at.span.start
-                        && at.span.end <= containing.span.end
+            .map(|&(key, _, _)| (key, ranges[&key].clone()))
+            .collect();
+        let mut rejected: Vec<_> = held
+            .iter()
+            .filter(|&&(key, _, at)| {
+                !outer.iter().any(|(containing, range)| {
+                    *containing != key && holds(*containing, range, (key, at))
                 })
             })
             .copied()
             .collect();
-        rejected = outermost;
-        for written in module.annotations() {
+        for (key, written) in module.annotation_keys.iter().zip(module.annotations()) {
             let limits = std::cell::RefCell::new(Diagnostics::new());
             let forbidden = written.ty.any_part(
                 &|part| matches!(part, Type::Delta(payload) if holds_or_report(program, payload, written.at, &mut limits.borrow_mut())),
@@ -158,18 +198,22 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
                     diagnostics.emit(report.clone());
                 }
             }
-            if forbidden
-                && !rejected.iter().any(|at| {
-                    at.file == written.at.file
-                        && written.at.span.start <= at.span.start
-                        && at.span.end <= written.at.span.end
-                })
+            if !forbidden {
+                continue;
+            }
+            // Keep checking normalized types too, without reporting a
+            // containing type again for an explicit application above. A
+            // construction's annotation is its own delta input's key, so
+            // it adds no second report.
+            let range = ranges.entry(*key).or_insert_with(|| written_range(*key));
+            if !rejected
+                .iter()
+                .any(|&(inner, _, at)| holds(*key, range, (inner, at)))
             {
-                // Keep checking normalized types too, without reporting a
-                // containing type again for an explicit application above.
-                rejected.push(written.at);
+                rejected.push((*key, written.at, order(*key)));
             }
         }
+        let mut rejected: Vec<_> = rejected.into_iter().map(|(_, at, _)| at).collect();
         let files: HashMap<_, _> = module
             .files
             .iter()
@@ -800,5 +844,90 @@ impl Type {
             | Type::StripNull(_)
             | Type::Unknown => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_diagnostics::{Code, Diagnostics};
+    use hgl_source::SourceMap;
+
+    use super::{CONTAINMENT_CHECKS, ROOT_BUILDS};
+    use crate::codes::DELTA_UNSUPPORTED_SHAPE;
+
+    /// Analyses `text` as one module: the TYPE-16 report starts, the
+    /// ranges built and the containment checks made.
+    fn delta_checks(text: &str) -> (Vec<u32>, usize, usize) {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", text).expect("a source file");
+        let mut diagnostics = Diagnostics::new();
+        ROOT_BUILDS.set(0);
+        CONTAINMENT_CHECKS.set(0);
+        crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
+        let reports = diagnostics
+            .as_slice()
+            .iter()
+            .filter(|d| d.code == Code::Catalogued(DELTA_UNSUPPORTED_SHAPE))
+            .map(|d| d.primary.span.start)
+            .collect();
+        (reports, ROOT_BUILDS.get(), CONTAINMENT_CHECKS.get())
+    }
+
+    /// #1649: a forbidden struct delta construction is both a delta
+    /// input and a forbidden annotation at one key. Its range is built
+    /// once and shared by both passes. The annotation holds its own key,
+    /// so it adds no report: one report per construction, at the
+    /// outermost delta, the one nested in the third standing for none.
+    #[test]
+    fn a_construction_builds_its_range_once_and_reports_once() {
+        let text = concat!(
+            "module m\n",
+            "struct Inner { value: Type }\n",
+            "test scope {\n",
+            "    let a = delta<Inner>(value: type(1))\n",
+            "    let b = delta<Inner>(value: type(2))\n",
+            "    let c = delta<delta<Inner>>(value: type(3))\n",
+            "}\n",
+        );
+        let (reports, builds, _) = delta_checks(text);
+        // Three constructions and the delta written inside the third.
+        assert_eq!(builds, 4, "{reports:?}");
+        let starts: Vec<u32> = [
+            "delta<Inner>(value: type(1",
+            "delta<Inner>(value: type(2",
+            "delta<delta",
+        ]
+        .iter()
+        .map(|at| text.find(at).expect("written") as u32)
+        .collect();
+        assert_eq!(reports, starts);
+    }
+
+    /// #1649: each containment check is one owner and preorder-range
+    /// test, so their number does not grow with the generic arity of
+    /// the annotations around the deltas.
+    #[test]
+    fn containment_checks_are_independent_of_generic_arity() {
+        let module = |arity: usize| {
+            let parameters: Vec<String> = (0..arity).map(|n| format!("T{n}")).collect();
+            let fields: Vec<String> = (0..arity).map(|n| format!("f{n}: T{n}")).collect();
+            let mut arguments = vec!["i64"; arity - 1];
+            arguments.push("delta<Inner>");
+            let wide = format!("Wide<{}>", arguments.join(", "));
+            let many: Vec<String> = (0..12).map(|n| format!("m{n}: {wide}")).collect();
+            format!(
+                "module m\nstruct Inner {{ value: Type }}\nstruct Wide<{}> {{\n    {}\n}}\n\
+                 struct Many {{\n    {}\n}}\n",
+                parameters.join(", "),
+                fields.join("\n    "),
+                many.join("\n    "),
+            )
+        };
+        let (narrow, _, narrow_checks) = delta_checks(&module(2));
+        let (wide, _, wide_checks) = delta_checks(&module(48));
+        assert_eq!(narrow.len(), 12, "one report per field");
+        assert_eq!(wide.len(), 12, "one report per field");
+        assert!(narrow_checks > 0);
+        assert_eq!(narrow_checks, wide_checks);
     }
 }

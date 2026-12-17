@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use super::Written;
 use crate::body::{
-    Term, TokenSite,
+    Site, Term, TermKey, TokenSite,
     terms::{CoreName, Head, NameKey, Operand, Primitive},
     walk,
 };
@@ -132,6 +132,8 @@ pub(crate) fn has_dependent_index(
     walk::roots(tree).any(|root| context.scan(program.operand_use(owner, root)))
 }
 
+/// FN-7: the unread nodes are typed HIR, known by location only, so
+/// this one membership test stays by span (#1649).
 fn contains_span(outer: Span, inner: Span) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
@@ -205,23 +207,26 @@ impl AnonymousIndexContext<'_> {
     }
 
     /// Only an indexed lambda needs lexical evidence. TYPE-18 queries
-    /// were skipped as whole subtrees, so their spans do not overlap.
-    fn dependent_annotations(&self, lambda: Written<'_>, cold: &mut [Span]) -> bool {
-        cold.sort_unstable_by_key(|span| span.start);
-        let live = |span: Span| {
-            let end = cold.partition_point(|outer| outer.start <= span.start);
-            contains_span(lambda.span(), span)
-                && !cold[..end]
-                    .last()
-                    .is_some_and(|&outer| contains_span(outer, span))
+    /// were skipped as whole subtrees, so they do not overlap. The
+    /// records are the lambda's own by preorder, and a cold query holds
+    /// one by owner and preorder too (#1649).
+    fn dependent_annotations(&self, lambda: Written<'_>, cold: &mut [Site]) -> bool {
+        let store = &self.program.body_tree;
+        let order = |site: Site| store.origin(site).source_order;
+        cold.sort_unstable_by_key(|&site| order(site));
+        let live = |key: TermKey| {
+            let end = cold.partition_point(|&outer| order(outer) <= order(store.term_site(key)));
+            !cold[..end]
+                .last()
+                .is_some_and(|&outer| store.contains_term(outer, key))
         };
         let depends = |ty: &Type| {
             crate::declared::names_parameter(ty) || crate::declared::mentions(ty, &self.own)
         };
         let (mut types, mut calls) = super::tables::lambda_sites(self.program, self.module, lambda);
-        types.any(|written| live(written.at.span) && depends(&written.ty))
-            || calls.any(|call| {
-                live(call.at.span)
+        types.any(|(key, written)| live(key) && depends(&written.ty))
+            || calls.any(|(key, call)| {
+                live(key)
                     && call.arguments.iter().any(|(_, argument)| match argument {
                         Argument::Type(ty) => depends(ty),
                         Argument::Constant(constant) => constant.value.names_one_of(&self.own),
@@ -245,7 +250,7 @@ impl AnonymousIndexContext<'_> {
                 head: Head::Primitive(Primitive::TypeQuery),
                 ..
             } => {
-                evidence.cold.push(node.ungrouped().span());
+                evidence.cold.push(node.ungrouped().site());
                 return;
             }
             Term::Apply {
@@ -282,7 +287,7 @@ impl AnonymousIndexContext<'_> {
 
 #[derive(Default)]
 struct IndexEvidence {
-    cold: Vec<Span>,
+    cold: Vec<Site>,
     index: bool,
     dependent: bool,
 }

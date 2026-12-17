@@ -190,6 +190,46 @@ const fn ordinary_struct(value: delta<atomic<Plain>>) {}
     );
 }
 
+/// TYPE-16/18, #1649: one forbidden delta stands for those nested in
+/// its written type only. A delta written in a construction's value
+/// argument is reported at its own operand, and a type around it does
+/// not take its report.
+#[test]
+fn a_delta_in_a_constructions_argument_is_reported_on_its_own() {
+    let program = |local: &str| {
+        format!(
+            "module m\nstruct Inner {{ value: Type }}\ntest scope {{\n    \
+             let d = delta<Inner>(value: type({{\n        \
+             let other: {local} = type(1)\n        other\n    }}))\n}}\n"
+        )
+    };
+    let summary = |text: String| {
+        let checked = check(&[("m.hgl", text.as_str())]);
+        checked
+            .findings
+            .iter()
+            .filter(|f| f.code == "shape/delta.unsupported_shape")
+            .map(|f| format!("{} {}", f.at, f.rule))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        summary(program("delta<atomic<Type>>")),
+        ["m.hgl:4:13 TYPE-16", "m.hgl:5:20 TYPE-16"]
+    );
+    assert_eq!(
+        summary(program("list<delta<Type>>")),
+        ["m.hgl:4:13 TYPE-16", "m.hgl:5:25 TYPE-16"]
+    );
+    // The control: a delta nested in the written type is reported once,
+    // at the outermost, as a construction and as a written type.
+    let nested = "module m\nconst fn written(value: delta<delta<Type>>) {}\n\
+                  test scope {\n    let d = delta<delta<Type>>(value: type(1))\n}\n";
+    assert_eq!(
+        summary(nested.to_string()),
+        ["m.hgl:2:25 TYPE-16", "m.hgl:4:13 TYPE-16"]
+    );
+}
+
 /// GEN-8, GEN-13, TYPE-18: local bindings, same-module calls and constructors,
 /// written struct type applications, and module Type constants derived from
 /// them are accepted as Type-valued generic arguments without evaluating the

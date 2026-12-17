@@ -376,6 +376,7 @@ fn key_diagnostic(at: Location, ty: &Type, dict: bool) -> Diagnostic {
 /// Checks every written `set<E>`, `dict<K, V>`, generic struct application,
 /// and `instantiate` request in the program once struct fields are finalized.
 pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
+    let store = &program.body_tree;
     for module in &program.modules {
         let files: HashMap<_, _> = module
             .files
@@ -394,17 +395,19 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
             )
         });
         let mut rejected: Vec<Location> = Vec::new();
+        // #1649: a rejected input inside this one, by owner and preorder.
+        let mut rejected_inputs: Vec<TermKey> = Vec::new();
         let mut pending: Vec<Diagnostic> = Vec::new();
         for input in inputs {
-            if rejected.iter().any(|at| {
-                at.file == input.at.file
-                    && input.at.span.start <= at.span.start
-                    && at.span.end <= input.at.span.end
-            }) {
+            if rejected_inputs
+                .iter()
+                .any(|&inner| store.contains_term(store.term_site(input.key), inner))
+            {
                 continue;
             }
             if holds_or_report(program, &input.ty, input.at, diagnostics) {
                 rejected.push(input.at);
+                rejected_inputs.push(input.key);
                 pending.push(key_diagnostic(input.at, &input.ty, input.dict));
             }
         }
@@ -637,9 +640,12 @@ pub(crate) fn instance_key_types(
 ) {
     let unit = &program.modules[declaration.0];
     let declared = &unit.declarations[declaration.1];
-    let body = program.body_tree.owner(declared.typing_owner());
+    let store = &program.body_tree;
+    let body = store.owner(declared.typing_owner());
     let in_body = |key: TermKey| body.parents.root(key.term()) == Some(Slot::Body);
     let mut rejected: Vec<Location> = Vec::new();
+    // #1649: a rejected input inside this one, by owner and preorder.
+    let mut rejected_inputs: Vec<TermKey> = Vec::new();
 
     let mut inputs: Vec<&KeyTypeInput> = declaration_key_inputs(program, declaration)
         .filter(|input| check_signature || in_body(input.key))
@@ -655,17 +661,17 @@ pub(crate) fn instance_key_types(
             // Concrete errors at the declaration were already reported.
             continue;
         }
-        if rejected.iter().any(|at| {
-            at.file == input.at.file
-                && input.at.span.start <= at.span.start
-                && at.span.end <= input.at.span.end
-        }) {
+        if rejected_inputs
+            .iter()
+            .any(|&inner| store.contains_term(store.term_site(input.key), inner))
+        {
             continue;
         }
         if let Some(projected) = project(&input.ty)
             && holds_or_report(program, &projected, input.at, diagnostics)
         {
             rejected.push(input.at);
+            rejected_inputs.push(input.key);
             diagnostics.emit(key_diagnostic(input.at, &projected, input.dict));
         }
     }
