@@ -30,9 +30,9 @@ use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
 
 use crate::graphs::{
-    alternative_statements, always_returns, assigned_outside, composes_store, computed_while_built,
-    configured, continued, may_return, named_in, nested_return, parts, returning_temporal_if,
-    taken, temporal_return,
+    alternative_statements, always_returns, argument_at, argument_return, assigned_outside,
+    composes_store, computed_while_built, configured, continued, may_return, named_in,
+    nested_return, parts, returning, returning_temporal_if, taken, temporal_return, with_argument,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -491,8 +491,77 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                 at: *at,
             })
         }
-        _ => Lowered::No,
+        _ => match argument_arms(site.program, statement) {
+            // CTRL-5, CTRL-14: a returning `if` given as an argument
+            // stands as a statement, each branch followed by the statement
+            // with that branch's value in its place, and then by `rest`.
+            Some((condition, arms)) => {
+                let at = condition.at;
+                let block = |statements: Vec<Stmt>| {
+                    Box::new(Expr {
+                        kind: ExprKind::Block {
+                            statements,
+                            value: None,
+                        },
+                        ty: Type::Unknown,
+                        category: ValueCategory::Value,
+                        at,
+                    })
+                };
+                let [then, other] = arms.map(|arm| continue_block(site.program, arm, rest, at));
+                // A run of its own, so the `if` is lowered as a selection.
+                let selected = Stmt::Expr(Expr {
+                    kind: ExprKind::If {
+                        condition: Box::new(condition.clone()),
+                        then: block(then),
+                        otherwise: Some(block(other)),
+                        inference: IfInference::None,
+                    },
+                    ty: Type::Unknown,
+                    category: ValueCategory::Value,
+                    at,
+                });
+                Lowered::Continued(statement_block(vec![selected], at))
+            }
+            None => Lowered::No,
+        },
     }
+}
+
+/// CTRL-5, EXPR-2: for a statement with a returning `if` over a
+/// connection as an argument (see [`argument_return`]), its condition and
+/// the statements of each branch. A branch that returns on every path is
+/// its statements. Another is the statement with the branch in place of
+/// the `if`: its value alone, or the whole branch where it has statements.
+/// `None` where a branch that goes on can also return, or the `if` has no
+/// `else`; those stay refused where the `if` is lowered as a value.
+fn argument_arms<'s>(program: &Program, statement: &'s Stmt) -> Option<(&'s Expr, [Vec<Stmt>; 2])> {
+    let path = argument_return(statement)?;
+    let ExprKind::If {
+        condition,
+        then,
+        otherwise: Some(otherwise),
+        ..
+    } = &argument_at(statement, &path)?.kind
+    else {
+        return None;
+    };
+    let arm = |branch: &Expr| {
+        let (statements, value) = parts(branch);
+        if always_returns(program, statements) {
+            return Some(statements.to_vec());
+        }
+        if may_return(statements) || returning(value) {
+            return None;
+        }
+        value?;
+        let by = match statements.is_empty() {
+            true => value?.clone(),
+            false => branch.clone(),
+        };
+        Some(vec![with_argument(statement, &path, by)])
+    };
+    Some((condition, [arm(then)?, arm(otherwise)?]))
 }
 
 /// CTRL-5, CTRL-14: the statement lists into each of which [`statement`]
@@ -587,7 +656,7 @@ pub(crate) fn continuation_arms(
         ) if temporal_return(std::slice::from_ref(statement)) => {
             Some(vec![alternative_statements(Some(block))])
         }
-        _ => None,
+        _ => argument_arms(program, statement).map(|(_, arms)| arms.to_vec()),
     }
 }
 

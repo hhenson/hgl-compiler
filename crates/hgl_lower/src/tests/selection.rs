@@ -8,7 +8,8 @@ use hgl_analyser::{LocalKind, Program};
 use crate::instances::{CallableLimits, Instances};
 use crate::reasons;
 use crate::selection::{
-    Form, Key, Lowered, Output, Selection, Site, Step, Unwritten, statement, value,
+    Form, Key, Lowered, Output, Selection, Site, Step, Unwritten, continuation_arms, statement,
+    value,
 };
 
 use super::{body, program, signature};
@@ -190,6 +191,14 @@ fn observed(select: bool, const input: i64) -> i64 {
         return value
     }
     return 0
+}
+fn doubled(x: i64) -> i64 => x * 2
+fn summed(a: i64, b: i64) -> i64 => a + b
+fn nested_return(flag: bool, value: i64) -> i64 {
+    return doubled(if flag { return 1 } else { value })
+}
+fn acting_first(flag: bool, value: i64) -> i64 {
+    return summed(doubled(value), if flag { return 1 } else { value })
 }
 fn continued_if(const outer: bool, inner: bool, value: i64) -> i64 {
     if outer { if inner { return value } }
@@ -672,6 +681,69 @@ fn ordinary_branches_continue_in_each_arm() {
             assert_eq!(arm.last(), at.body.statements.last());
         }
     }
+}
+
+/// CTRL-5, EXPR-2: a returning `if` given as an argument stands as a
+/// statement. Its returning branch is its own; the other gives the call
+/// its value. An argument that acts before it keeps it a value, which
+/// lowering refuses where the `if` is.
+#[test]
+fn a_returning_argument_stands_as_a_statement() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "nested_return", 0);
+    let Lowered::Continued(Stmt::Expr(Expr {
+        kind: ExprKind::Block { statements, .. },
+        ..
+    })) = at.lower(0)
+    else {
+        panic!("continued block")
+    };
+    let [
+        Stmt::Expr(Expr {
+            kind:
+                ExprKind::If {
+                    condition,
+                    then,
+                    otherwise: Some(other),
+                    ..
+                },
+            ..
+        }),
+    ] = statements.as_slice()
+    else {
+        panic!("one `if`")
+    };
+    assert!(matches!(condition.kind, ExprKind::Local(local) if local == at.local("flag")));
+    let [
+        Stmt::Return {
+            value: Some(one), ..
+        },
+    ] = crate::graphs::parts(then).0
+    else {
+        panic!("returning branch")
+    };
+    assert!(matches!(one.kind, ExprKind::Literal(_)));
+    let [
+        Stmt::Return {
+            value: Some(call), ..
+        },
+    ] = crate::graphs::parts(other).0
+    else {
+        panic!("continuing branch")
+    };
+    let ExprKind::Call { arguments, .. } = &call.kind else {
+        panic!("call")
+    };
+    assert!(
+        matches!(arguments[0].value.kind, ExprKind::Local(local) if local == at.local("value"))
+    );
+    assert_eq!(
+        continuation_arms(&program, &at.body.statements[0], &|_| false).map(|arms| arms.len()),
+        Some(2)
+    );
+
+    let at = At::new(&program, "acting_first", 0);
+    assert!(matches!(at.lower(0), Lowered::No));
 }
 
 /// CTRL-5, CTRL-13, CTRL-14 and UNIT-12: refuse incomplete child graphs

@@ -162,4 +162,16 @@ namespace w_
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> mixed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool wide_hgl);
 }  // namespace w_
 
+namespace w_
+{
+// double(value: i64) -> i64 (graph), module demo.control, line 345
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> double_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// nested_graph_return(flag: bool, value: i64) -> i64 (graph), module demo.control, line 347
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_graph_return_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl);
+}  // namespace w_
+
 }  // namespace hgl::demo_hgl::control_hgl::m_

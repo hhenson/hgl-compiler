@@ -221,10 +221,11 @@ fn change(first: Holding, by: i64) -> Holding {
         (view, "m.hgl:4:48"),
         (view, "m.hgl:4:51"),
         ("this call of connections", "m.hgl:6:55"),
+        // CTRL-5: a returning argument stands as a statement, so only the
+        // views of the continuing branch are refused.
         (view, "m.hgl:9:19"),
-        ("a `return` in an `if` over a connection", "m.hgl:9:22"),
         (view, "m.hgl:9:55"),
-        ("a `return` in an `if` over a connection", "m.hgl:12:19"),
+        (view, "m.hgl:12:47"),
         (view, "m.hgl:12:55"),
         ("this call of connections", "m.hgl:17:12"),
         ("this call of connections", "m.hgl:23:5"),
