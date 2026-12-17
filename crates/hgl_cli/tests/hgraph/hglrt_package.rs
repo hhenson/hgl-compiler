@@ -766,6 +766,43 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
 
     // Threads is looked for by the packages themselves: by hgraph's
     // whatever the consumer has, and as REQUIRED by spdlog's.
+    // spdlog's package looks for fmt, whether or not the consumer has fmt's
+    // target. Where spdlog will be looked for and no search has found fmt in
+    // this scope, a disabled search for fmt is one that is needed.
+    {
+        let searched = root.join("threads-before-spdlog.txt");
+        let _ = std::fs::remove_file(&searched);
+        let threads = format!(
+            "file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/threads-config.cmake\" [=[\n\
+             file(WRITE \"{}\" searched)\nset(Threads_FOUND FALSE)\n]=])\n\
+             file(WRITE \"${{CMAKE_FIND_PACKAGE_REDIRECTS_DIR}}/threads-config-version.cmake\" [=[\n\
+             set(PACKAGE_VERSION 1)\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n]=])\n\
+             set(CMAKE_FIND_PACKAGE_PREFER_CONFIG TRUE)\n",
+            searched.display()
+        );
+        left_unchanged(
+            "fmt preloaded in a function, its search disabled",
+            &format!(
+                "{threads}{}{}",
+                in_a_function(&preload(&["fmt"])),
+                disabled("fmt")
+            ),
+            "CMAKE_DISABLE_FIND_PACKAGE_fmt is set",
+        );
+        assert!(!searched.exists(), "Threads was searched for");
+        let said = optional_after(
+            false,
+            Some(&format!(
+                "{}{}",
+                in_a_function(&preload(&["fmt", "spdlog"])),
+                disabled("fmt")
+            )),
+        );
+        assert!(
+            said.contains("found\n"),
+            "fmt and spdlog preloaded in a function, fmt's search disabled: {said}"
+        );
+    }
     left_unchanged("Threads' search disabled", &disabled("Threads"), "Threads");
     left_unchanged(
         "Threads' search disabled, dependencies preloaded in a function",
@@ -1825,6 +1862,24 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     );
     assert_eq!(std::fs::read_to_string(&ran).unwrap(), "fetched\n");
 
+    // A configuration a target lists is looked at however the list spells
+    // it: CMake reads `IMPORTED_LOCATION_<CONFIG>` for it in upper case.
+    let another_case = format!(
+        "set_property(TARGET fmt::fmt PROPERTY IMPORTED_CONFIGURATIONS \"OtherCfg;Release\")\n\
+         set_property(TARGET fmt::fmt PROPERTY IMPORTED_LOCATION_OTHERCFG \"{}\")\n",
+        other_deps.join(&fmt_library).display()
+    );
+    left_unchanged(
+        "preloaded fmt with a configuration in mixed case",
+        &format!("{}{another_case}", preload(&["fmt"])),
+        "fmt::fmt is imported as",
+    );
+    stopped(
+        "redirected fmt with a configuration in mixed case",
+        &redirected("fmt", &format!("@\n{another_case}")),
+        "fmt::fmt is imported as",
+    );
+
     // A redirect may depend on what only the consumer's project has.
     let on_a_target = redirected("simdjson", "if(TARGET consumer_ready)\n@\nendif()");
     let said = optional_after(
@@ -2369,6 +2424,80 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         let consuming = format!("{name}-consumer");
         succeeded(&consuming, consumer(&consuming, &built, &[]));
     }
+    // Nor against a target that lists a configuration in mixed case and
+    // imports another prefix's library for it.
+    {
+        let mixed = private_deps("mixed-case-deps");
+        let config = mixed.join("lib/cmake/fmt/fmt-config.cmake");
+        let other = std::fs::canonicalize(other_deps.join(&fmt_library)).unwrap();
+        let mut given = std::fs::read_to_string(&config).unwrap();
+        given.push_str(&format!(
+            "\nset_property(TARGET fmt::fmt PROPERTY IMPORTED_CONFIGURATIONS \"OtherCfg;Release\")\n\
+             set_property(TARGET fmt::fmt PROPERTY IMPORTED_LOCATION_OTHERCFG \"{}\")\n",
+            other.display()
+        ));
+        std::fs::write(&config, given).unwrap();
+        let output = runtime_configure("mixed-case", &guarded, &mixed, &[]);
+        let said = text(&output.stderr)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            !output.status.success(),
+            "mixed case: it configured: {said}"
+        );
+        let because = format!("fmt::fmt imports {}, not a library in", other.display());
+        assert!(
+            said.contains(&because),
+            "mixed case: no `{because}` in: {said}"
+        );
+    }
+    // The version file is the loaded config file's. With both spellings and a
+    // version file for one, asking for no version loads the other, and a
+    // consumer, asking for one, would load this one.
+    let saying = |directory: &Path, name: &str, loaded: &str, number: &str| {
+        std::fs::write(
+            directory.join(format!("{name}Config.cmake")),
+            format!(
+                "set({name}_VERSION \"{number}\")\n\
+                 include(\"${{CMAKE_CURRENT_LIST_DIR}}/{loaded}\")\n"
+            ),
+        )
+        .unwrap();
+    };
+    {
+        let split = private_deps("split-spelling-deps");
+        let directory = split.join("lib/cmake/fmt");
+        let given = std::fs::read_to_string(directory.join("fmt-config-version.cmake")).unwrap();
+        saying(
+            &directory,
+            "fmt",
+            "fmt-config.cmake",
+            &fmt_version_number(&given),
+        );
+        runtime_refused("split-spelling", &any_fmt, &split, &[], &directory);
+    }
+    // So of hgraph's, which the library finds at no version.
+    {
+        let split = private_sdk("split-spelling-sdk");
+        let directory = split.join("lib/cmake/hgraph");
+        let version = directory.join("hgraph-config-version.cmake");
+        std::fs::rename(directory.join("hgraphConfigVersion.cmake"), &version).unwrap();
+        std::fs::rename(
+            directory.join("hgraphConfig.cmake"),
+            directory.join("hgraph-config.cmake"),
+        )
+        .unwrap();
+        runtime("one-spelling", &split, &own_deps);
+        let given = std::fs::read_to_string(&version).unwrap();
+        saying(
+            &directory,
+            "hgraph",
+            "hgraph-config.cmake",
+            &fmt_version_number(&given),
+        );
+        runtime_refused("split-spelling-hgraph", &split, &own_deps, &[], &directory);
+    }
     // Of a link, which of the two version files is the config file's is
     // CMake's to say. That one alone is enough, and the other alone is not.
     {
@@ -2519,6 +2648,11 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
             "",
         ),
         (
+            "a stop after a redirect remade a plain entry as it was",
+            "",
+            "",
+        ),
+        (
             "a stop after a redirect remade a plain entry as advanced with values",
             "",
             "mark_as_advanced(fmt_DIR)\nset_property(CACHE fmt_DIR PROPERTY STRINGS /redirect)\n",
@@ -2552,6 +2686,15 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
                 !had.is_empty(),
                 "{what}: `{property}` in:\n{cache}"
             );
+        }
+        // What the entry did not have it has not been given, empty or not.
+        if had.is_empty() {
+            for property in ["fmt_DIR-ADVANCED", "fmt_DIR-STRINGS"] {
+                assert!(
+                    !cache.contains(property),
+                    "{what}: `{property}` in:\n{cache}"
+                );
+            }
         }
         assert!(!cache.contains("=/redirect"), "{what}:\n{cache}");
     }

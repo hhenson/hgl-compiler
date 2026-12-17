@@ -183,6 +183,8 @@ foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
     # empty mapping names no configuration (CMake then takes
     # `IMPORTED_LOCATION`, which is looked at in any case).
     get_property(imported TARGET ${target} PROPERTY IMPORTED_CONFIGURATIONS)
+    # However the list spells one, CMake reads its properties in upper case.
+    string(TOUPPER "${imported}" imported)
     set(configurations ${hglrt_active_configurations} DEBUG RELEASE RELWITHDEBINFO MINSIZEREL NOCONFIG)
     list(APPEND configurations ${imported})
     list(REMOVE_DUPLICATES configurations)

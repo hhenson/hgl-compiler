@@ -144,7 +144,9 @@ function(_hglrt_imported_libraries target result)
     # A property is read into a name of this package's own: an unset one
     # leaves its variable unset, which would read a cache entry of that name.
     get_property(_hglrt_imported TARGET ${target} PROPERTY IMPORTED_CONFIGURATIONS)
-    list(APPEND configurations DEBUG RELEASE RELWITHDEBINFO MINSIZEREL NOCONFIG ${_hglrt_imported})
+    # However the list spells one, CMake reads its properties in upper case.
+    string(TOUPPER "${_hglrt_imported}" imported)
+    list(APPEND configurations DEBUG RELEASE RELWITHDEBINFO MINSIZEREL NOCONFIG ${imported})
     list(REMOVE_DUPLICATES configurations)
     # A property is tested as a string, never with `if(VALUE)`: a
     # configuration may be named `OFF`, which `if` takes as false.
@@ -229,11 +231,35 @@ function(_hglrt_mirror_package package directory mirror)
     endforeach()
 endfunction()
 
+# Sets `result` to `path` with its directory resolved and its name as it is:
+# one spelling for a file, a link not followed.
+function(_hglrt_in_place path result)
+    get_filename_component(directory "${path}" DIRECTORY)
+    get_filename_component(name "${path}" NAME)
+    file(REAL_PATH "${directory}" directory)
+    set(${result} "${directory}/${name}" PARENT_SCOPE)
+endfunction()
+
+# Sets `result` to the config file of the package in `directory` that `chosen`,
+# a config file in its mirror `mirror`, stands for.
+function(_hglrt_mirrored directory mirror chosen result)
+    _hglrt_in_place("${chosen}" chosen)
+    file(REAL_PATH "${mirror}" mirror)
+    file(RELATIVE_PATH name "${mirror}" "${chosen}")
+    if(name MATCHES "^\\.linked/([^/]+)/")
+        file(REAL_PATH "${directory}/${CMAKE_MATCH_1}" config)
+    else()
+        set(config "${directory}/${name}")
+    endif()
+    set(${result} "${config}" PARENT_SCOPE)
+endfunction()
+
 # Stops the library's configure unless CMake takes the installed package of
 # `package` for exactly the version it was found at, as a consumer's lookup
-# will ask it to. That takes a version file for the config file, and which
-# file that is, of a config file that is a link, is for this CMake to say: so
-# it is asked. It is asked in a CMake of its own, of a mirror with empty
+# will ask it to, by the config file that was loaded here: asked for no
+# version, CMake may load one config file, and asked for one, another. That
+# takes a version file for the config file, and which file that is, of a
+# config file that is a link, is for this CMake to say: so it is asked. It is asked in a CMake of its own, of a mirror with empty
 # config files: a config file may say a version with no version file there or
 # write a redirect that answers in its place, and loading one again may
 # change the targets it gave.
@@ -243,6 +269,8 @@ function(_hglrt_require_version_file package)
     set(version "${${name}}")
     set(said "it was found at no version")
     set(status 1)
+    set(name ${package}_CONFIG)
+    set(loaded "${${name}}")
     if(NOT "${version}" STREQUAL "")
         set(mirror "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hglrt-version-files/${package}")
         _hglrt_mirror_package(${package} "${directory}" "${mirror}")
@@ -253,15 +281,29 @@ find_package(${PACKAGE} ${VERSION} EXACT CONFIG QUIET PATHS "${DIRECTORY}" NO_DE
 if(NOT ${PACKAGE}_FOUND)
     message(FATAL_ERROR "config files [${${PACKAGE}_CONSIDERED_CONFIGS}], versions [${${PACKAGE}_CONSIDERED_VERSIONS}]")
 endif()
+file(WRITE "${CHOSEN}" "${${PACKAGE}_CONFIG}")
 ]=])
         execute_process(
             COMMAND "${CMAKE_COMMAND}" "-DPACKAGE=${package}" "-DVERSION=${version}" "-DDIRECTORY=${mirror}"
                 "-DCMAKE_SIZEOF_VOID_P=${CMAKE_SIZEOF_VOID_P}"
                 "-DCMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS=${CMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS}"
+                "-DCHOSEN=${mirror}.chosen"
                 -P "${mirror}.cmake"
             RESULT_VARIABLE status
             OUTPUT_VARIABLE said
             ERROR_VARIABLE said)
+        if(status STREQUAL "0")
+            file(READ "${mirror}.chosen" chosen)
+            _hglrt_mirrored("${directory}" "${mirror}" "${chosen}" chosen)
+            set(taken "")
+            if(NOT loaded STREQUAL "")
+                _hglrt_in_place("${loaded}" taken)
+            endif()
+            if(NOT chosen STREQUAL taken)
+                set(status 1)
+                set(said "asked for that version CMake takes ${chosen}, and the config file loaded here is [${loaded}]")
+            endif()
+        endif()
     endif()
     if(NOT status STREQUAL "0")
         message(FATAL_ERROR "the ${package} package in ${directory} has no version file that CMake takes for its \

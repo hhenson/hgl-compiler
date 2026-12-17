@@ -806,8 +806,9 @@ takes hgraph's package, fmt, spdlog and simdjson from the SDK and dependency
 prefix the library was configured with, the three dependencies at their
 recorded versions, and records the library files and header directories
 their targets import. The library does not configure against one of the four
-packages unless CMake takes it, `EXACT`, at the version it was found at, which
-needs the version file CMake runs for its config file. CMake is asked in a
+packages unless CMake takes it, `EXACT`, at the version it was found at and by
+the config file it was found by, which needs the version file CMake runs for
+that file. CMake is asked in a
 process of its own, over a copy of the directory whose config files are empty:
 no config file is loaded again, and no redirect of the build's answers. `find_package(hglrt)`
 has one boundary, the first import (#1805):

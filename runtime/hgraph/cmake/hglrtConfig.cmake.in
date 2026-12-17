@@ -153,13 +153,19 @@ _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_preloaded}")
 
 # A search that will be needed and that the consumer has disabled. hgraph's
 # package is searched for, and asks for Threads, whatever the consumer has; a
-# dependency only where its target is not defined.
+# dependency where its target is not defined, and fmt also where spdlog's
+# package will be loaded, which asks for it unless a search has found it in
+# this scope.
 set(_hglrt_searches hgraph Threads)
 foreach(_hglrt_package IN LISTS _hglrt_dependencies)
     if(NOT TARGET ${_hglrt_targets_${_hglrt_package}})
         list(APPEND _hglrt_searches ${_hglrt_package})
     endif()
 endforeach()
+if(NOT TARGET spdlog::spdlog AND NOT fmt_FOUND)
+    list(APPEND _hglrt_searches fmt)
+    list(REMOVE_DUPLICATES _hglrt_searches)
+endif()
 foreach(_hglrt_package IN LISTS _hglrt_searches)
     set(_hglrt_switch CMAKE_DISABLE_FIND_PACKAGE_${_hglrt_package})
     set(_hglrt_wrong "")
@@ -209,15 +215,14 @@ if(NOT "${_hglrt_wrong}" STREQUAL "")
     foreach(_hglrt_package IN LISTS _hglrt_packages)
         set(_hglrt_entry ${_hglrt_package}_DIR)
         if(DEFINED _hglrt_cached_${_hglrt_package})
-            if(NOT DEFINED CACHE{${_hglrt_entry}})
-                set(${_hglrt_entry} "" CACHE STRING "")
-            endif()
+            # Made anew: a property can be given to an entry and not taken
+            # from it, so one it did not have would otherwise stay, empty.
+            unset(${_hglrt_entry} CACHE)
+            set(${_hglrt_entry} "" CACHE STRING "")
             foreach(_hglrt_property VALUE TYPE HELPSTRING ADVANCED STRINGS)
                 if(_hglrt_had_${_hglrt_property}_${_hglrt_package})
                     set_property(CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property}
                         "${_hglrt_kept_${_hglrt_property}_${_hglrt_package}}")
-                else()
-                    set_property(CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property})
                 endif()
             endforeach()
         else()
