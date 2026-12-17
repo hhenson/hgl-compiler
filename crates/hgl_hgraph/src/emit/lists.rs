@@ -63,10 +63,11 @@ fn check_extent(items: &str, count: i64) -> String {
     )
 }
 
-/// The fixed list's structural port, made from its wired children.
+/// The fixed list's structural port, made from its wired children. It
+/// names its type so a held `const auto` declaration can take it.
 fn structural_list_port(schema: &str, children: &str) -> String {
     format!(
-        "{{&{WIRING}, ::hgraph::WiringPortRef::structural_source(::hgraph::schema_descriptor<{schema}>::ts_meta(), ::std::move({children}))}}"
+        "::hgraph::Port<{schema}>{{&{WIRING}, ::hgraph::WiringPortRef::structural_source(::hgraph::schema_descriptor<{schema}>::ts_meta(), ::std::move({children}))}}"
     )
 }
 

@@ -2035,6 +2035,42 @@ fn child_designations_are_written() {
     }
 }
 
+/// EXPR-9, TYPE-10: an inner list literal's structural port is held before
+/// the next entry is composed (EXPR-2). It names its port type, since a
+/// `const auto` declaration cannot take a bare brace list.
+#[test]
+fn a_held_list_literal_port_names_its_type() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn nested(value: i64) -> list<list<i64, 2>, 2> =>\n",
+                "    [[value, value + 1], [value + 2, value]]\n",
+                "\n",
+                "test observed { assert eval nested([2]) == [[[2, 3], [4, 2]]] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let pair = "::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>";
+    for held in ["port_04_", "port_08_"] {
+        let written = format!("const auto {held} = ::hgraph::Port<{pair}>{{&wiring_, ");
+        assert!(unit.contains(&written), "{written} in\n{unit}");
+    }
+    assert!(!unit.contains("= {&wiring_"), "{unit}");
+    assert_eq!(emitted.blocked("observed"), None);
+}
+
 /// EXPR-7: a child of a fixed list selected by a live index,
 /// `values[index]`, is a node of its own (`element_port` of the index's
 /// port), which a reader follows as the index ticks (TIME-10). Where the
