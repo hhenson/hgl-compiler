@@ -481,14 +481,7 @@ impl<'a> Typer<'a> {
             // GEN-7, TYPE-18: an open generic body's provisional operator
             // result cannot settle a Type-valued argument or its requirements.
             // Reread the cold operand with the concrete body and its locals.
-            crate::constant::QueryType::InstanceDependent(
-                self.env
-                    .signature
-                    .generics
-                    .iter()
-                    .map(super::type_queries::query_binding)
-                    .collect(),
-            )
+            crate::constant::QueryType::InstanceDependent(self.query_bindings(query))
         } else if has_unknown {
             if self.results.diagnostics.has_errors() {
                 crate::constant::QueryType::Reported
@@ -1039,26 +1032,8 @@ impl<'a> Typer<'a> {
                 ),
             );
         }
-        // ERR-12: "Refine that same binding to T on paths proving a
-        // non-null T? value".
-        let present = self.flow.present.contains(&Fact::Present(local));
-        let ty = match &self.flow.locals[local].ty {
-            Type::Nullable(inner) if present => inner.as_ref().clone(),
-            ty => ty.clone(),
-        };
-        // GEN-3, GEN-7: while one member of a stated membership is tried,
-        // a read sees the member where its type names a generic parameter.
-        let ty = if self.modes.trying_member {
-            let map: Vec<_> = self
-                .env
-                .instance()
-                .iter()
-                .map(|(at, arg)| (*at, arg))
-                .collect();
-            crate::declared::substitute_within(&ty, &map)
-        } else {
-            ty
-        };
+        let (ty, present) = self.flow.local_read_type(local);
+        let ty = self.membership_type(ty.clone());
         if let Some((_, Argument::Constant(value))) = self
             .flow
             .field_passes

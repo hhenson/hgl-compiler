@@ -1102,7 +1102,8 @@ impl<'a> Typer<'a> {
                         found[position] = Some(match argument {
                             Argument::Type(ty) => {
                                 let ty = self.resolve_deferred_in_type(*at, ty);
-                                Argument::Type(self.project_pack_pass_type(&ty, *at))
+                                let ty = self.project_pack_pass_type(&ty, *at);
+                                Argument::Type(self.membership_type(ty))
                             }
                             Argument::Constant(_) | Argument::NoResult => argument.clone(),
                         });

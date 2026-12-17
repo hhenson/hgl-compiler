@@ -989,7 +989,9 @@ impl Program {
     }
 
     pub(crate) fn resolve_query_types(&self, ty: Type, resolve: &QueryResolver<'_>) -> Type {
-        if self.has_dependent_type_queries && crate::constant::type_has_instance_query(&ty) {
+        // TYPE-18: the first dependent query can occur in a body, after
+        // the declaration pass has finished looking for layout queries.
+        if crate::constant::type_has_instance_query(&ty) {
             substitute(&ty, &[], &|_, _, _| None, &|_| None, false, Some(resolve))
         } else {
             ty
