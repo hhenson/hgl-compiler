@@ -414,7 +414,11 @@ fn header_name_classes() {
              let side = buy\n\
              Order(side: side)\n\
          }\n\
-         fn id<T>{n: i64}(x: T) -> T => x\n",
+         fn id<T>{n: i64}(x: T) -> T => x\n\
+         const sample: dict<i64, i64> = {\n\
+             let key = 1\n\
+             [key: 2]\n\
+         }\n",
     );
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let declarations = &program.modules[0].declarations;
@@ -443,6 +447,16 @@ fn header_name_classes() {
             ("x", Binder),
             ("T", Reference),
             ("T", Reference)
+        ]
+    );
+    // EXPR-9: a dictionary key is a value use even before a colon.
+    assert_eq!(
+        classes(&program, &declarations[4]),
+        [
+            ("const", Reference),
+            ("sample", Binder),
+            ("key", Binder),
+            ("key", Binder),
         ]
     );
 }

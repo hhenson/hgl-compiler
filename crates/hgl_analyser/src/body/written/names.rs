@@ -28,7 +28,7 @@ pub(super) fn header(body: &OwnerBody, at: OriginId, binding: Span, end: u32) ->
     let mut names = Vec::new();
     let mut index = 0;
     while index < tokens.len() {
-        let (_, first) = tokens[index];
+        let (role, first) = tokens[index];
         if !first.is_identifier() {
             index += 1;
             continue;
@@ -40,19 +40,20 @@ pub(super) fn header(body: &OwnerBody, at: OriginId, binding: Span, end: u32) ->
         {
             after += 2;
         }
-        // An exact binder can precede a colon. A local spelling alone
-        // cannot turn a label or a member into a binder.
+        // A member or argument label keeps its role even when it shares
+        // a local spelling. In an EXPR-9 pair the key is a value, so
+        // check local uses before the SDOC-4 reader's colon check.
         let class = if first.span == binding || bindings.sites.contains(&first.span) {
+            NameClass::Binder
+        } else if index > 0 && tokens[index - 1].0 == TokenRole::Dot {
+            NameClass::Member
+        } else if *role != TokenRole::Label && bindings.is_local(first) {
             NameClass::Binder
         } else if tokens
             .get(after)
             .is_some_and(|(_, next)| next.is_colon() && !bindings.separators.contains(&next.span))
         {
             NameClass::Label
-        } else if index > 0 && tokens[index - 1].0 == TokenRole::Dot {
-            NameClass::Member
-        } else if bindings.is_local(first) {
-            NameClass::Binder
         } else {
             NameClass::Reference
         };
