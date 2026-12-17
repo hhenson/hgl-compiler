@@ -154,8 +154,8 @@ foreach(_hglrt_target IN LISTS _hglrt_described)
     endforeach()
 endforeach()
 
-# A dependency whose version file is another, and so may give another
-# version.
+# A dependency whose config or version files are others, so that CMake may
+# choose or run another.
 foreach(_hglrt_package IN LISTS _hglrt_dependencies)
     _hglrt_check_version_file(${_hglrt_package} _hglrt_wrong)
     _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
@@ -210,9 +210,11 @@ foreach(_hglrt_package IN LISTS _hglrt_packages)
     set(_hglrt_entry ${_hglrt_package}_DIR)
     unset(_hglrt_cached_${_hglrt_package})
     if(DEFINED CACHE{${_hglrt_entry}})
-        foreach(_hglrt_property VALUE TYPE HELPSTRING)
+        foreach(_hglrt_property VALUE TYPE HELPSTRING ADVANCED STRINGS)
             get_property(_hglrt_kept_${_hglrt_property}_${_hglrt_package}
                 CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property})
+            get_property(_hglrt_had_${_hglrt_property}_${_hglrt_package}
+                CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property} SET)
         endforeach()
         set(_hglrt_cached_${_hglrt_package} "${_hglrt_kept_VALUE_${_hglrt_package}}")
     endif()
@@ -228,9 +230,13 @@ if(NOT "${_hglrt_wrong}" STREQUAL "")
             if(NOT DEFINED CACHE{${_hglrt_entry}})
                 set(${_hglrt_entry} "" CACHE STRING "")
             endif()
-            foreach(_hglrt_property VALUE TYPE HELPSTRING)
-                set_property(CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property}
-                    "${_hglrt_kept_${_hglrt_property}_${_hglrt_package}}")
+            foreach(_hglrt_property VALUE TYPE HELPSTRING ADVANCED STRINGS)
+                if(_hglrt_had_${_hglrt_property}_${_hglrt_package})
+                    set_property(CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property}
+                        "${_hglrt_kept_${_hglrt_property}_${_hglrt_package}}")
+                else()
+                    set_property(CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property})
+                endif()
             endforeach()
         else()
             unset(${_hglrt_entry} CACHE)

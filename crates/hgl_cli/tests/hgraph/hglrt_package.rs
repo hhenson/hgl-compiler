@@ -1979,6 +1979,126 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         );
     }
 
+    // The config file recorded is the one CMake loads, and the version file
+    // the one CMake runs for it, whichever names a package has. Asked here
+    // of CMake itself, for exactly the version.
+    let loads = |name: &str, prefix: &Path, number: &str, config: &str| {
+        let direct = root.join(name);
+        std::fs::create_dir(&direct).unwrap();
+        std::fs::write(
+            direct.join("CMakeLists.txt"),
+            format!(
+                "cmake_minimum_required(VERSION 3.25)\nproject(direct LANGUAGES CXX)\n\
+                 find_package(fmt {number} EXACT CONFIG REQUIRED PATHS \"{}\" NO_DEFAULT_PATH)\n\
+                 get_filename_component(loaded \"${{fmt_CONFIG}}\" NAME)\n\
+                 if(NOT loaded STREQUAL \"{config}\")\n\
+                 message(FATAL_ERROR \"loaded ${{loaded}}\")\nendif()\n",
+                prefix.join("lib/cmake/fmt").display()
+            ),
+        )
+        .unwrap();
+        succeeded(name, configure(&direct, &format!("{name}-build"), &[]));
+    };
+    let version_marker = root.join("version-file-ran.txt");
+    let marking = |given: &str| {
+        format!(
+            "file(WRITE \"{}\" ran)\nset(VERSION_FILE_RAN ON CACHE BOOL \"\" FORCE)\n{given}",
+            version_marker.display()
+        )
+    };
+    // With `built` refused by looking: nothing has run, Threads' search
+    // included.
+    let refused_unrun = |what: &str, built: &Path, because: &[&str]| {
+        let _ = std::fs::remove_file(&ran);
+        let _ = std::fs::remove_file(&records);
+        let _ = std::fs::remove_file(&version_marker);
+        let searched = root.join("threads-searched.txt");
+        let _ = std::fs::remove_file(&searched);
+        let threads = threads_redirect(&format!(
+            "file(WRITE \"{}\" searched)\nset(Threads_FOUND FALSE)\n",
+            searched.display()
+        ));
+        let (build, extra) = prepared(false, &[], Some(&format!("{waiting}{threads}")));
+        succeeded(what, consumer(&build, built, &extra));
+        let said = std::fs::read_to_string(root.join(&build).join("said.txt")).unwrap();
+        assert!(!said.contains("found\n"), "{what}: {said}");
+        for because in because {
+            assert!(said.contains(because), "{what}: no `{because}` in: {said}");
+        }
+        assert!(!searched.exists(), "{what}: Threads was searched for");
+        assert!(!version_marker.exists(), "{what}: the version file ran");
+        assert!(!ran.exists(), "{what}: a redirect or a fetch ran");
+        assert!(!records.exists(), "{what}: the hook ran");
+        let cache = std::fs::read_to_string(root.join(&build).join("CMakeCache.txt")).unwrap();
+        assert!(!cache.contains("VERSION_FILE_RAN"), "{what}: {cache}");
+    };
+    let fmt_version_number = |given: &str| {
+        given
+            .split_once("set(PACKAGE_VERSION \"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .expect("fmt's version file says its version")
+            .0
+            .to_string()
+    };
+    // Both spellings: CMake loads `fmtConfig.cmake`, and runs its
+    // `fmtConfig-version.cmake`.
+    {
+        let both = private_deps("both-deps");
+        let directory = both.join("lib/cmake/fmt");
+        let given = std::fs::read_to_string(directory.join("fmt-config-version.cmake")).unwrap();
+        std::fs::write(
+            directory.join("fmtConfig.cmake"),
+            "include(\"${CMAKE_CURRENT_LIST_DIR}/fmt-config.cmake\")\n",
+        )
+        .unwrap();
+        let version = directory.join("fmtConfig-version.cmake");
+        std::fs::write(&version, &given).unwrap();
+        loads(
+            "both-direct",
+            &both,
+            &fmt_version_number(&given),
+            "fmtConfig.cmake",
+        );
+        let built = runtime("both", &guarded, &both);
+        succeeded("both-unchanged", consumer("both-unchanged", &built, &[]));
+        std::fs::write(&version, marking(&given)).unwrap();
+        refused_unrun(
+            "the selected version file changed",
+            &built,
+            &["has another version file", "fmtConfig-version.cmake"],
+        );
+    }
+    // The lower-case config file with the other name for its version file.
+    {
+        let other = private_deps("other-name-deps");
+        let directory = other.join("lib/cmake/fmt");
+        let version = directory.join("fmt-configVersion.cmake");
+        std::fs::rename(directory.join("fmt-config-version.cmake"), &version).unwrap();
+        let given = std::fs::read_to_string(&version).unwrap();
+        loads(
+            "other-name-direct",
+            &other,
+            &fmt_version_number(&given),
+            "fmt-config.cmake",
+        );
+        let built = runtime("other-name", &guarded, &other);
+        succeeded(
+            "other-name-unchanged",
+            consumer("other-name-unchanged", &built, &[]),
+        );
+        // A version file CMake would take ahead of the recorded one.
+        std::fs::write(directory.join("fmt-config-version.cmake"), marking(&given)).unwrap();
+        refused_unrun(
+            "a version file ahead of the recorded one",
+            &built,
+            &[
+                "has other config or version files",
+                "fmt-config-version.cmake",
+                "actual:   SHA-256",
+            ],
+        );
+    }
+
     // A directory where a recorded file was is not that file, and is known
     // by looking: a config file, a version file or a library.
     let mut recorded_files: Vec<(PathBuf, &str)> = Vec::new();
@@ -2068,6 +2188,51 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         for absent in ["fmt_DIR:", "simdjson_DIR:", "spdlog_DIR:", "hgraph_DIR:"] {
             assert!(!cache.contains(absent), "{what}: `{absent}` in:\n{cache}");
         }
+    }
+    // A redirect may make the entry again. Whether it is advanced, and the
+    // values it offers, are the consumer's too.
+    for (what, had, made) in [
+        (
+            "a stop after a redirect remade an advanced entry with values",
+            "mark_as_advanced(fmt_DIR)\nset_property(CACHE fmt_DIR PROPERTY STRINGS \"/one;/two\")\n",
+            "",
+        ),
+        (
+            "a stop after a redirect remade a plain entry as advanced with values",
+            "",
+            "mark_as_advanced(fmt_DIR)\nset_property(CACHE fmt_DIR PROPERTY STRINGS /redirect)\n",
+        ),
+    ] {
+        let remade = format!(
+            "unset(fmt_DIR CACHE)\nset(fmt_DIR /redirect/fmt CACHE STRING \"The redirect's\")\n{made}@"
+        );
+        let before = format!(
+            "set(fmt_DIR \"/consumer/fmt\" CACHE PATH \"The consumer's fmt\")\n{had}{}{}",
+            redirected("fmt", &remade),
+            redirected("simdjson", "set(simdjson_FOUND FALSE)")
+        );
+        let (build, extra) = prepared(false, &[], Some(&before));
+        let output = consumer(&build, &package, &extra);
+        let said = text(&output.stderr);
+        assert!(!output.status.success(), "{what}: {said}");
+        assert!(
+            said.contains("hglrt stopped the configure."),
+            "{what}: {said}"
+        );
+        let cache = std::fs::read_to_string(root.join(&build).join("CMakeCache.txt")).unwrap();
+        let entry = "//The consumer's fmt\nfmt_DIR:PATH=/consumer/fmt\n";
+        assert!(cache.contains(entry), "{what}: no `{entry}` in:\n{cache}");
+        for property in [
+            "fmt_DIR-ADVANCED:INTERNAL=1\n",
+            "fmt_DIR-STRINGS:INTERNAL=/one;/two\n",
+        ] {
+            assert_eq!(
+                cache.contains(property),
+                !had.is_empty(),
+                "{what}: `{property}` in:\n{cache}"
+            );
+        }
+        assert!(!cache.contains("=/redirect"), "{what}:\n{cache}");
     }
     // Found through redirects, each directory is the recorded one, in the
     // cache and as the consumer reads it, whichever way its policy has a

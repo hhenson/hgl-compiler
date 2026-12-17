@@ -812,7 +812,8 @@ import (#1805):
    of the consumer's: a version file is compared with the recorded one, not
    run. hglrt is not found where a component is required; a recorded package
    is gone, or a config file, version file or library of it is gone or is a
-   directory; a dependency's version file is another; `lib`, `include` or a
+   directory; a dependency's version file is another, or a config or version
+   file CMake could choose for it has come or gone; `lib`, `include` or a
    library has become a link to another; the consumer already has a target of
    theirs from another package; or it has disabled a search that is needed.
 2. Threads is found by the consumer's own search. Without it, hglrt is not
@@ -827,7 +828,10 @@ import (#1805):
    CMake's message.
 4. On success the package publishes `hglrt::hglrt`, its prefix paths and the
    four `NAME_DIR` cache entries, replacing a consumer's cached or given
-   ones. Where step 3 stops the configure, those entries are as they were.
+   ones. Where hglrt stops the configure in step 3, those entries are as they
+   were. A `FATAL_ERROR` of a redirect's, a hook's or a dependency package's
+   own, a failed `REQUIRED` search included, ends the configure before hglrt
+   can give them back: what `find_package` had cached by then stays.
 
 So an optional lookup can fall back only up to the boundary. Whether a
 redirect or a hook will give the recorded packages cannot be known without
