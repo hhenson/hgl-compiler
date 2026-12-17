@@ -456,6 +456,278 @@ fn ordinary_iterables_keep_values_and_size_connections() {
     ));
 }
 
+/// EXPR-17, TYPE-10: over a `const` parameter of `list<T>`, `set<T>` or
+/// `dict<K, V>`, or a call of a value function that gives one, the count
+/// is known only when the graph is built. The connected result is
+/// `list<T>` with no size; ordinary entries give the ordinary `list<T>`.
+/// A place that takes `list<T, N>` rejects with `type.mismatch` (#1637).
+/// Over a connection of `list<T>` the loop keeps `list.size` (#1290).
+#[test]
+fn composition_loops_counted_when_built_give_unsized_lists() {
+    let checked = module(concat!(
+        "fn shifted_unsized(const xs: list<i64>, offset: i64) -> list<i64> =>\n",
+        "    [for x in xs: x + offset]\n",
+        "fn over_set(const xs: set<i64>, offset: i64) -> list<i64> => [for x in xs: x + offset]\n",
+        "fn over_dict(const prices: dict<str, i64>, offset: i64) -> list<i64> =>\n",
+        "    [for name, price in prices: price + offset]\n",
+        "const fn items() -> list<i64> => [1, 2]\n",
+        "fn over_call(offset: i64) -> list<i64> => [for x in items(): x + offset]\n",
+        "fn ordinary(const xs: list<i64>) -> list<i64> => [for x in xs: x * 2]\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (function, category) in [
+        ("shifted_unsized", ValueCategory::Connection),
+        ("over_set", ValueCategory::Connection),
+        ("over_dict", ValueCategory::Connection),
+        ("over_call", ValueCategory::Connection),
+        ("ordinary", ValueCategory::Value),
+    ] {
+        let graph = body(&checked, function);
+        let mut results = Vec::new();
+        walk_statements(&graph.statements, &mut |expr| {
+            if let ExprKind::ListComprehension { names, .. } = &expr.kind {
+                for &name in names {
+                    assert_eq!(graph.locals[name].category, ValueCategory::Value);
+                }
+                results.push((expr.ty.to_string(), expr.category));
+            }
+        });
+        assert_eq!(results, [("list<i64>".into(), category)], "{function}");
+    }
+
+    let rejected = module(concat!(
+        "fn first_fixed<N>(items: list<i64, N>) -> i64 => items[0]\n",
+        "fn argument(const xs: list<i64>, offset: i64) -> i64 =>\n",
+        "    first_fixed([for x in xs: x + offset])\n",
+        "fn sized(const xs: list<i64>, offset: i64) -> list<i64, 2> => [for x in xs: x + offset]\n",
+        "fn growing_list(values: list<i64>) -> list<i64, 4> => [for item in values: item]\n",
+    ));
+    assert_eq!(
+        rejected
+            .findings
+            .iter()
+            .map(|f| (f.primary.as_str(), f.code.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("[for x in xs: x + offset]", "type/type.mismatch"),
+            ("[for x in xs: x + offset]", "type/type.mismatch"),
+            ("values", "type/list.size"),
+        ],
+        "{}",
+        rejected.report
+    );
+    assert!(
+        rejected
+            .report
+            .contains("this is `list<i64>`, and the parameter `items` is `list<i64, N>`"),
+        "{}",
+        rejected.report
+    );
+    assert!(
+        rejected
+            .report
+            .contains("this is `list<i64>`, and the function's result is `list<i64, 2>`"),
+        "{}",
+        rejected.report
+    );
+}
+
+/// The comprehension results of an instance, as type and category.
+fn comprehension_results(graph: &Body) -> Vec<(String, ValueCategory)> {
+    let mut results = Vec::new();
+    walk_statements(&graph.statements, &mut |expr| {
+        if let ExprKind::ListComprehension { .. } = &expr.kind {
+            results.push((expr.ty.to_string(), expr.category));
+        }
+    });
+    results
+}
+
+/// GEN-7, EXPR-17, ERR-12: an iterable that awaits selection is counted
+/// in the instance. A call that selects a value candidate gives a count
+/// known only when the graph is built, so `list<T>`; a temporal candidate
+/// gives a changing-list connection, which keeps `list.size` (#1290).
+/// A nullable iterable is read as its list, and a fixed result then
+/// rejects the settled `list<T>` (TYPE-10, #1637).
+#[test]
+fn composition_loops_counted_when_built_settle_in_the_instance() {
+    let checked = module(concat!(
+        "operator items<T>(value: T) -> list<i64>\n",
+        "impl const fn items<T>(value: T) -> list<i64> => [10, 20]\n",
+        "impl fn items(value: i64) -> list<i64> {\n",
+        "    when { return [value, value + 1] }\n",
+        "}\n",
+        "operator appears<T>(value: T) -> bool\n",
+        "impl const fn appears<T>(value: T) -> bool => true\n",
+        "impl fn appears(value: i64) -> bool {\n",
+        "    when { return value > 0 }\n",
+        "}\n",
+        "fn selected<T>(const seed: T, offset: i64) -> list<i64> =>\n",
+        "    [for x in items(seed): x + offset]\n",
+        "fn ordinary_entries<T>(const seed: T) -> list<i64> => [for x in items(seed): x + 1]\n",
+        "fn late<T>(const seed: T, const xs: list<i64>, offset: i64) -> list<i64> {\n",
+        "    let shifted = [for x in (if appears(seed) { xs }): x + offset]\n",
+        "    return shifted\n",
+        "}\n",
+        "fn late_sized<T>(const seed: T, const xs: list<i64>, offset: i64) -> list<i64, 2> {\n",
+        "    let shifted = [for x in (if appears(seed) { xs }): x + offset]\n",
+        "    return shifted\n",
+        "}\n",
+        "fn live<T>(seed: T, offset: i64) -> list<i64> => [for x in items(seed): x + offset]\n",
+        "fn a(offset: i64) -> list<i64> => selected(seed: \"ordinary\", offset: offset)\n",
+        "fn b() -> list<i64> => ordinary_entries(seed: \"ordinary\")\n",
+        "fn c(const xs: list<i64>, offset: i64) -> list<i64> =>\n",
+        "    late(seed: \"ordinary\", xs: xs, offset: offset)\n",
+        "fn d(const xs: list<i64>, offset: i64) -> list<i64, 2> =>\n",
+        "    late_sized(seed: \"ordinary\", xs: xs, offset: offset)\n",
+        "fn e(seed: i64, offset: i64) -> list<i64> => live(seed: seed, offset: offset)\n",
+    ));
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|f| (f.primary.as_str(), f.code.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("items(seed)", "type/list.size"),
+            (
+                "late_sized(seed: \"ordinary\", xs: xs, offset: offset)",
+                "type/type.mismatch"
+            ),
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("this is `list<i64>`, and the function's result is `list<i64, 2>`"),
+        "{}",
+        checked.report
+    );
+    for (caller, category) in [
+        ("a", ValueCategory::Connection),
+        ("b", ValueCategory::Value),
+        ("c", ValueCategory::Connection),
+    ] {
+        assert_eq!(
+            comprehension_results(&instance_called_by(&checked, caller)),
+            [("list<i64>".to_string(), category)],
+            "{caller}"
+        );
+    }
+}
+
+/// EXPR-17, CTRL-12: once a deferred collection settles in the instance,
+/// the number of names must fit it: one over a list or a set, two over a
+/// dictionary (`type.mismatch`). GEN-7 I3: a fixed result over an
+/// iterable that awaits selection is fitted only in the instance, so a
+/// temporal candidate reports `list.size` alone at the call and an
+/// ordinary one `type.mismatch` (TYPE-10), returned directly or bound,
+/// and with a connected entry, which settles the category but not the size.
+#[test]
+fn deferred_composition_loops_check_names_and_fit_in_the_instance() {
+    let checked = module(concat!(
+        "operator appears<T>(value: T) -> bool\n",
+        "impl const fn appears<T>(value: T) -> bool => true\n",
+        "impl fn appears(value: i64) -> bool {\n",
+        "    when { return value > 0 }\n",
+        "}\n",
+        "operator items<T>(value: T) -> list<i64>\n",
+        "impl const fn items<T>(value: T) -> list<i64> => [10, 20]\n",
+        "impl fn items(value: i64) -> list<i64> {\n",
+        "    when { return [value, value + 1] }\n",
+        "}\n",
+        "fn list_two<T>(const seed: T, const xs: list<i64>, o: i64) -> list<i64> =>\n",
+        "    [for x, y in (if appears(seed) { xs }): o]\n",
+        "fn set_two<T>(const seed: T, const xs: set<i64>, o: i64) -> list<i64> =>\n",
+        "    [for x, y in (if appears(seed) { xs }): o]\n",
+        "fn dict_one<T>(const seed: T, const xs: dict<str, i64>, o: i64) -> list<i64> =>\n",
+        "    [for x in (if appears(seed) { xs }): o]\n",
+        "fn list_one<T>(const seed: T, const xs: list<i64>, o: i64) -> list<i64> =>\n",
+        "    [for x in (if appears(seed) { xs }): x + o]\n",
+        "fn dict_two<T>(const seed: T, const xs: dict<str, i64>, o: i64) -> list<i64> =>\n",
+        "    [for k, v in (if appears(seed) { xs }): v + o]\n",
+        "fn direct<T>(const seed: T, o: i64) -> list<i64, 2> => [for x in items(seed): x + 1]\n",
+        "fn bound<T>(const seed: T, o: i64) -> list<i64, 2> {\n",
+        "    let got = [for x in items(seed): x + 1]\n",
+        "    return got\n",
+        "}\n",
+        "fn connected<T>(const seed: T, o: i64) -> list<i64, 2> {\n",
+        "    let got = [for x in items(seed): x + o]\n",
+        "    return got\n",
+        "}\n",
+        "fn a(const xs: list<i64>, o: i64) -> list<i64> => list_two(seed: \"s\", xs: xs, o: o)\n",
+        "fn b(const xs: set<i64>, o: i64) -> list<i64> => set_two(seed: \"s\", xs: xs, o: o)\n",
+        "fn c(const xs: dict<str, i64>, o: i64) -> list<i64> => dict_one(seed: \"s\", xs: xs, o: o)\n",
+        "fn d(const xs: list<i64>, o: i64) -> list<i64> => list_one(seed: \"s\", xs: xs, o: o)\n",
+        "fn e(const xs: dict<str, i64>, o: i64) -> list<i64> => dict_two(seed: \"s\", xs: xs, o: o)\n",
+        "fn f(o: i64) -> list<i64, 2> => direct(seed: 1, o: o)\n",
+        "fn g(o: i64) -> list<i64, 2> => direct(seed: \"s\", o: o)\n",
+        "fn h(o: i64) -> list<i64, 2> => bound(seed: 1, o: o)\n",
+        "fn i(o: i64) -> list<i64, 2> => bound(seed: \"s\", o: o)\n",
+        "fn j(o: i64) -> list<i64, 2> => connected(seed: 1, o: o)\n",
+        "fn k(o: i64) -> list<i64, 2> => connected(seed: \"s\", o: o)\n",
+    ));
+    let found: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|f| (f.primary.as_str(), f.code.as_str(), f.message.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "list_two(seed: \"s\", xs: xs, o: o)",
+                "type/type.mismatch",
+                "this is `list<i64>`, and `for` with two names loops over a dictionary"
+            ),
+            (
+                "set_two(seed: \"s\", xs: xs, o: o)",
+                "type/type.mismatch",
+                "this is `set<i64>`, and `for` with two names loops over a dictionary"
+            ),
+            (
+                "dict_one(seed: \"s\", xs: xs, o: o)",
+                "type/type.mismatch",
+                "this is `dict<str, i64>`, and `for` with one name loops over a list or a set"
+            ),
+            (
+                "direct(seed: 1, o: o)",
+                "type/list.size",
+                "the number of passes of this list comprehension is not known at compile time"
+            ),
+            (
+                "direct(seed: \"s\", o: o)",
+                "type/type.mismatch",
+                "this is `list<i64>`, and the expected list type is `list<i64, 2>`"
+            ),
+            (
+                "bound(seed: 1, o: o)",
+                "type/list.size",
+                "the number of passes of this list comprehension is not known at compile time"
+            ),
+            (
+                "bound(seed: \"s\", o: o)",
+                "type/type.mismatch",
+                "this is `list<i64>`, and the function's result is `list<i64, 2>`"
+            ),
+            (
+                "connected(seed: 1, o: o)",
+                "type/list.size",
+                "the number of passes of this list comprehension is not known at compile time"
+            ),
+            (
+                "connected(seed: \"s\", o: o)",
+                "type/type.mismatch",
+                "this is `list<i64>`, and the function's result is `list<i64, 2>`"
+            ),
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7 I6, EXPR-17: a generic list supplies its count even outside
 /// a test's candidate scope. Its elements are ordinary in each instance.
 #[test]
@@ -558,6 +830,8 @@ fn unknown(x: i64) -> list<i64, 3> => items<L>(x)
 
 /// GEN-8c, EXPR-17: a runtime const parameter does not prove a
 /// constant literal, including inside another collection or a generic.
+/// Its count is known only when the graph is built, so the loop gives
+/// `list<T>`, which the fixed result rejects (TYPE-10, #1637).
 /// EXPR-9 distinguishes a block `{a}` from a singleton set `{a,}`.
 #[test]
 fn graph_build_values_do_not_supply_constant_pass_counts() {
@@ -581,11 +855,16 @@ fn outer(const n: i64, x: i64) -> list<i64, 2> => by_type(n, x)
             .map(|f| (f.primary.as_str(), f.code.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("[{a}, {2}]", "type/list.size"),
-            (r#"{"a": {a}, "b": {2}}"#, "type/list.size"),
-            ("[{a,}, {2,}]", "type/list.size"),
-            (r#"{"a": {a,}, "b": {2,}}"#, "type/list.size"),
-            ("[a, a]", "type/list.size"),
+            ("[for v in [{a}, {2}]: x]", "type/type.mismatch"),
+            (
+                r#"[for k, v in {"a": {a}, "b": {2}}: x]"#,
+                "type/type.mismatch"
+            ),
+            ("[for v in [{a,}, {2,}]: x]", "type/type.mismatch"),
+            (
+                r#"[for k, v in {"a": {a,}, "b": {2,}}: x]"#,
+                "type/type.mismatch"
+            ),
             ("items", "type/type.mismatch")
         ],
         "{}",
@@ -625,8 +904,9 @@ fn wrong(x: i64) -> list<i64, 3> => triple<1>(x)
     );
 }
 
-/// EXPR-17, GEN-8c: a generic key cannot postpone rejection of a
-/// different key that is known only when building the graph.
+/// EXPR-17, GEN-8c: a generic key cannot make a literal with a key
+/// known only when building the graph a compile-time constant: the loop
+/// gives `list<T>`, which the fixed result rejects (TYPE-10, #1637).
 #[test]
 fn literal_members_and_keys_must_be_compile_time_constants() {
     let checked = module(
@@ -643,15 +923,17 @@ fn wrong(x: i64) -> list<i64, 3> => [for i in {10, 20}: i + x]
             .map(|f| (f.primary.as_str(), f.code.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("{n: 10, a: 20}", "type/list.size"),
-            ("{10, a}", "type/list.size"),
+            ("[for k, v in {n: 10, a: 20}: v + x]", "type/type.mismatch"),
+            ("[for i in {10, a}: i + x]", "type/type.mismatch"),
             ("[for i in {10, 20}: i + x]", "type/type.mismatch")
         ],
         "{}",
         checked.report
     );
     assert!(
-        checked.report.contains("not known at compile time"),
+        checked
+            .report
+            .contains("this is `list<i64>`, and the function's result is `list<i64, 2>`"),
         "{}",
         checked.report
     );

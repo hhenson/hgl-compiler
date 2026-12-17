@@ -289,11 +289,15 @@ analyser: partial
 - Takes the pass count from a fixed list type, a constant range, a constant literal or a module constant with written entries (UNIT-13). Counts set members and dictionary keys where EXPR-9 can establish their identities. Checks generic keys for duplicates and determines the count in each instance (GEN-7 I6).
 - Binds one name over a list, a set or a range, and two over a dictionary, as a `for` statement does. The wrong number of names is `type.mismatch` (CTRL-12) at the iterable.
 - In value code, a dictionary literal with constant keys gives the loop form its fixed extent. In composition the values must also be compile-time constants (GEN-8c).
-- Left: counts known only when building the graph and rejection at a sized consumer (`#1637`), and constants the constant reader cannot evaluate.
+- In composition, over a `const` parameter of a list, set or dictionary, a call of a value function that gives one, or a literal with an entry known only when building the graph, the count is known only when the graph is built. The loop gives `list<T>` with no size: a connection where an entry is one, else the ordinary list. A place that takes `list<T, N>` rejects it with `type.mismatch` (TYPE-10). An iterable that awaits selection, or a nullable one, is counted, its names checked (CTRL-12) and a fixed result fitted in the instance (GEN-7).
+- Over a connection of `list<T>` the loop keeps `list.size` until CTRL-15's `for.sequence` (`#1290`).
+- Left: a range whose bounds are known only when building the graph keeps `list.size`; EXPR-17 lists only collections and calls among such iterables. Constants the constant reader cannot evaluate also keep `list.size`.
 
 transpiler: partial
 
-- Builds growing and fixed ordinary lists. Composes fixed lists of connections over ranges, fixed list connections and ordinary collections of known size. Counts known only at graph build time remain (`#1637`).
+- Builds growing and fixed ordinary lists. Composes fixed lists of connections over ranges, fixed list connections and ordinary collections of known size.
+- Writes the ordinary `list<T>` a loop gives over a count known only when building the graph, built while the graph is built.
+- Left: the connected `list<T>` a loop gives over a count known only when building the graph. It is not written yet, with the text of a `list<T>` written out of connections (EXPR-9, `#1327`).
 - Over an ordinary dictionary, binds the key and the value by one structured binding. Over a dictionary place the form visits in place, and holds a copy where its entry changes the place (CTRL-17).
 - Temporal conditionals and switches in an entry capture that pass's range binding or list child.
 - Cold constant initializers and field defaults keep their comprehension bindings. The target visits the source's extent and checks the count before constructing a fixed result.

@@ -12,7 +12,7 @@ use crate::{LocalKind, codes, error};
 use super::arguments::Takes;
 use super::control::{
     RANGE_LOWER, RANGE_UPPER, bound_by_loop, composed_extent, comprehension_extent_error,
-    duplicate_switch_label, iterates, range_connection,
+    counted_when_built, duplicate_switch_label, iterates, range_connection,
 };
 use super::fit::{field_value_type, not_null, open, whole};
 use super::inference::type_pack;
@@ -360,6 +360,7 @@ impl GraphDestinations {
                 kind:
                     ExprKind::ListComprehension {
                         composition: true,
+                        names,
                         sequence,
                         entry,
                         collection_size,
@@ -372,7 +373,7 @@ impl GraphDestinations {
                 self.fit_comprehension_sequence(
                     typer,
                     sequence,
-                    collection_size.as_deref(),
+                    (names.len(), collection_size.as_deref()),
                     ty,
                     *at,
                 );
@@ -630,7 +631,7 @@ impl GraphDestinations {
         &self,
         typer: &mut Typer<'_>,
         sequence: &mut Expr,
-        collection_size: Option<&Constant>,
+        (names, collection_size): (usize, Option<&Constant>),
         expected: &Type,
         at: Location,
     ) {
@@ -639,18 +640,28 @@ impl GraphDestinations {
         }
         if self.known(sequence) {
             *sequence = typer.received(sequence.clone(), iterates);
+            // EXPR-17, CTRL-12: the names fit the collection now known,
+            // as a `for` statement's do.
+            let before = typer.results.diagnostics.len();
+            typer.loop_bindings(sequence, names);
+            if typer.results.diagnostics.len() != before {
+                return;
+            }
         }
         let over = typer.category(sequence);
         if over == ValueCategory::Unsettled || open(&sequence.ty) {
             return;
         }
-        let Some(extent) = composed_extent(&sequence.ty, over, collection_size) else {
+        let extent = composed_extent(&sequence.ty, over, collection_size);
+        if extent.is_none() && !counted_when_built(sequence, over) {
             typer
                 .results
                 .diagnostics
                 .emit(comprehension_extent_error(sequence.at));
             return;
-        };
+        }
+        // EXPR-17: a count known only when the graph is built gives a
+        // `list<T>` with no size, which a fixed destination rejects.
         if let Type::List {
             element,
             size: Some(_),
@@ -658,7 +669,7 @@ impl GraphDestinations {
         {
             let actual = Type::List {
                 element: element.clone(),
-                size: Some(extent.clone()),
+                size: extent.cloned(),
             };
             typer.conforms(&actual, expected, at, "the expected list type");
         }

@@ -248,6 +248,14 @@ impl Emitter<'_> {
         (bindings, sequence, entry): (&[usize], &Expr, &Expr),
     ) -> String {
         let Some(Shape::Fixed(element, count)) = shape(&value.ty) else {
+            // EXPR-17: over an ordinary iterable whose count is known only
+            // when the graph is built, the entries are the connections a
+            // `list<T>` written out is made of (EXPR-9), not written yet (#1327).
+            if let Some(Shape::Growing(_)) = shape(&value.ty)
+                && sequence.category == ValueCategory::Value
+            {
+                return self.missing_reason(value.at, &reasons::UNSIZED_COMPOSED_LIST);
+            }
             return self.missing(
                 value.at,
                 "a composed list comprehension without a supported fixed size",

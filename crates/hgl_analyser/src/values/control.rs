@@ -107,6 +107,23 @@ pub(super) fn composed_extent<'a>(
         .or_else(|| collection_size.filter(|_| over == ValueCategory::Value))
 }
 
+/// EXPR-17: "Any other ordinary iterable has a count known only when the
+/// graph is built, a `const` parameter of `list<T>`, `set<T>`, or
+/// `dict<K, V>` and a call of a value function that gives one among them".
+/// A constant (UNIT-13) or a generic value parameter is a compile-time
+/// constant (GEN-8c): a count the constant reader cannot prove for one
+/// stays `list.size`. A range is not among those listed and keeps it too,
+/// as does a connection, whose members change (#1290). A nullable or
+/// result iterable is read as the collection it gives (ERR-12, ERR-15).
+pub(super) fn counted_when_built(sequence: &Expr, over: ValueCategory) -> bool {
+    over == ValueCategory::Value
+        && iterates(super::forms::received_type(&sequence.ty, iterates))
+        && !matches!(
+            sequence.kind,
+            ExprKind::Range { .. } | ExprKind::Constant { .. } | ExprKind::GenericValue { .. }
+        )
+}
+
 /// Show a symbolic range extent as an expression instead of a range type.
 fn extent_text(node: &SourceUse, value: &ConstantValue) -> String {
     if let ConstantValue::RangeLength(lower, _) = value
@@ -1390,7 +1407,7 @@ impl<'a> Typer<'a> {
         } else if let Some(size) = &collection_size {
             Some(size.clone())
         } else if self.modes.graph || fixed.is_some() {
-            self.comprehension_size(&sequence_node, &sequence, fixed)
+            self.comprehension_size(&sequence_node, &sequence, fixed, over)
         } else {
             None
         };
@@ -1398,7 +1415,13 @@ impl<'a> Typer<'a> {
         // list they would make written out. A connection keeps the count.
         let category = (self.modes.graph && fixed.is_none())
             .then(|| super::lifting::join_categories(over, self.category(&value)));
-        let pending = category == Some(ValueCategory::Unsettled) && !sequence_reported;
+        // GEN-7 I3: a collection that awaits selection decides the size,
+        // even where a connected entry already decides the category.
+        let pending = category.is_some_and(|category| {
+            category == ValueCategory::Unsettled
+                || over == ValueCategory::Unsettled
+                    && !matches!(sequence.kind, ExprKind::Range { .. })
+        }) && !sequence_reported;
         if pending
             && matches!(sequence.kind, ExprKind::Range { .. })
             && let Type::List { size: extent, .. } = &mut sequence.ty
@@ -1443,6 +1466,7 @@ impl<'a> Typer<'a> {
         node: &SourceUse,
         sequence: &Expr,
         expected: Option<&Constant>,
+        over: ValueCategory,
     ) -> Option<Constant> {
         let size = if matches!(sequence.kind, ExprKind::Range { .. }) {
             let read = |slot| {
@@ -1493,7 +1517,14 @@ impl<'a> Typer<'a> {
             {
                 return expected.cloned();
             }
-            if self.modes.graph {
+            // EXPR-17: the loop gives a `list<T>` with no size, which a
+            // place that takes `list<T, N>` rejects (TYPE-10). Where the
+            // iterable awaits selection, the instance decides both the
+            // count and the fit, and the expected size stands in (GEN-7 I3).
+            if self.modes.graph && over == ValueCategory::Unsettled {
+                return expected.cloned();
+            }
+            if self.modes.graph && !counted_when_built(sequence, over) {
                 self.results
                     .diagnostics
                     .emit(comprehension_extent_error(sequence.at));

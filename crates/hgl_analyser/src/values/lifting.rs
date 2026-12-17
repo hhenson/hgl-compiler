@@ -11,7 +11,8 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::calls::pending_function_inference;
 use super::control::{
-    bound_by_loop, composed_extent, iterates, iteration_types, no_else_type, while_connection,
+    bound_by_loop, composed_extent, counted_when_built, iterates, iteration_types, no_else_type,
+    while_connection,
 };
 use super::expressions::sequence_element;
 use super::fit::{field_value_type, is_atomic_field, open, whole};
@@ -900,12 +901,13 @@ pub(super) fn record_with(
                             }
                             let size = if result == ValueCategory::Connection {
                                 let source = received_type(&sequence.ty, iterates);
-                                let Some(extent) =
-                                    composed_extent(source, over, collection_size.as_deref())
-                                else {
-                                    return;
-                                };
-                                Some(extent.clone())
+                                match composed_extent(source, over, collection_size.as_deref()) {
+                                    Some(extent) => Some(extent.clone()),
+                                    // EXPR-17: a count known only when the
+                                    // graph is built gives `list<T>`.
+                                    None if counted_when_built(sequence, over) => None,
+                                    None => return,
+                                }
                             } else {
                                 ordinary_size.clone()
                             };
