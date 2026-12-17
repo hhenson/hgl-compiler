@@ -222,6 +222,13 @@ fn constant_first(flag: bool, value: i64) -> i64 {
 fn zoned_first(flag: bool, value: i64) -> i64 {
     return placed(@[Europe/London], if flag { return 1 } else { value })
 }
+const fn twice(x: i64) -> i64 => x * 2
+fn ordinary_value(flag: bool) -> i64 {
+    return twice(if flag { return 1 } else { 7 })
+}
+fn zoned_after(flag: bool, value: i64) -> i64 {
+    return placed(value: if flag { return 1 } else { value }, zone: @[Nowhere/Atlantis])
+}
 fn refused_inside(const outer: bool, flag: bool, value: i64) -> i64 {
     if outer { record(summed(doubled(value), if flag { return 1 } else { value })) }
     return value
@@ -794,7 +801,10 @@ fn a_returning_argument_stands_as_a_statement() {
 /// CTRL-5, EXPR-2, FN-15, LEX-12, UNIT-13: the `if` stays a value, and
 /// refused there, where an argument before it could change or fail: a
 /// local a continuing branch or the condition names, a constant, a zoned
-/// literal, or a call.
+/// literal, or a call. So it does where a zoned literal after it would be
+/// checked while the returning branch is selected, and where the
+/// continuing value is ordinary, which would leave a lifted call with no
+/// connection (CTRL-13, FN-6).
 #[test]
 fn an_argument_that_could_change_or_fail_keeps_the_if_a_value() {
     let program = program(&[("m.hgl", SOURCE)]);
@@ -804,6 +814,8 @@ fn an_argument_that_could_change_or_fail_keeps_the_if_a_value() {
         ("condition_writes", 1),
         ("constant_first", 0),
         ("zoned_first", 0),
+        ("zoned_after", 0),
+        ("ordinary_value", 0),
     ] {
         let at = At::new(&program, name, index);
         assert!(matches!(at.lower(index), Lowered::No), "{name}");

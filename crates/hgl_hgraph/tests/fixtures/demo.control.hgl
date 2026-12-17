@@ -356,7 +356,15 @@ fn shifted_graph_return(flag: bool, value: i64) -> i64 {
     })
 }
 
+# A lifted helper keeps its connection on the continuing branch (FN-6).
+const fn twice(value: i64) -> i64 => value * 2
+
+fn lifted_graph_return(flag: bool, value: i64) -> i64 {
+    return twice(if flag { return 1 } else { value })
+}
+
 test a_returning_argument_skips_the_call {
     assert eval nested_graph_return(flag: [true, false], value: [3, 7]) == [1, 14]
     assert eval shifted_graph_return(flag: [true, false], value: [3, 7]) == [1, 16]
+    assert eval lifted_graph_return(flag: [true, false], value: [3, 7]) == [1, 14]
 }

@@ -1577,4 +1577,34 @@ namespace w_
 }
 }  // namespace w_
 
+namespace n_::gated_by_config_hgl
+{
+// gated_by_config(price: i64, const open: bool) -> i64 (graph), module demo.control, line 322
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, [[maybe_unused]] ::hgraph::Bool open_hgl)
+    {
+        [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> chosen_hgl = [&]() -> ::hgraph::Port<::hgraph::TS<::hgraph::Int>> {
+    if (open_hgl)
+    {
+        return price_hgl;
+    }
+    else
+    {
+        return ::hglrt::never<::hgraph::TS<::hgraph::Int>>(wiring_);
+    }
+}();
+        return chosen_hgl;
+    }
+};
+}  // namespace n_::gated_by_config_hgl
+namespace w_
+{
+// gated_by_config(price: i64, const open: bool) -> i64 (graph), module demo.control, line 322
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> gated_by_config_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool open_hgl)
+{
+    return ::hgl::demo_hgl::control_hgl::m_::n_::gated_by_config_hgl::impl_::compose(wiring_, price_hgl, open_hgl);
+}
+}  // namespace w_
+
 }  // namespace hgl::demo_hgl::control_hgl::m_

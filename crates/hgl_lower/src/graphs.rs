@@ -184,7 +184,11 @@ pub(crate) struct ArgumentReturn<'s> {
 ///   is first read);
 /// - the condition or a continuing branch's statements name such a local, so
 ///   they could change it before the call reads it (EXPR-2, FN-15);
-/// - a continuing branch can also return, or gives no value;
+/// - an argument written after it holds a literal that can fail (LEX-12): a
+///   continuing branch's child graph is built, and such a literal checked,
+///   even while the returning branch is selected (CTRL-5);
+/// - a continuing branch can also return, or gives no value or an ordinary
+///   one (CTRL-13, FN-6);
 /// - the `if` has no `else`, or is the statement's whole value, which the
 ///   statement forms lower as they stand.
 ///
@@ -216,17 +220,22 @@ pub(crate) fn argument_arms<'s>(
         if may_return(statements) || returning(value) {
             return None;
         }
+        // CTRL-13, FN-6: an ordinary value in the `if`'s place could leave a
+        // lifted call with no connection to run on.
+        let value = value.filter(|value| value.is_connection())?;
         walk_statement_nodes(statements, &mut |node| {
             named_in(node, &mut named, &mut declared);
         });
         // As a `let` given a returning `if` has it: the branch's statements,
         // then what it gives.
         let mut arm = statements.to_vec();
-        arm.push(with_argument(statement, &path, value?.clone()));
+        arm.push(with_argument(statement, &path, value.clone()));
         Some(arm)
     };
     let arms = [arm(then)?, arm(otherwise)?];
-    if earlier.iter().any(|local| named.contains(local)) {
+    if earlier.iter().any(|local| named.contains(local))
+        || later_literal_may_fail(statement_value(statement)?, &path)
+    {
         return None;
     }
     Some(ArgumentReturn {
@@ -281,6 +290,28 @@ fn returning_argument<'e>(
         }
     }
     None
+}
+
+/// True where an argument after the one at `path`, at any depth of calls,
+/// holds a literal that can fail where it is evaluated (LEX-12).
+fn later_literal_may_fail(value: &Expr, path: &[usize]) -> bool {
+    let mut at = value;
+    for &index in path {
+        let ExprKind::Call { arguments, .. } = &at.kind else {
+            return false;
+        };
+        let mut fails = false;
+        for later in &arguments[index + 1..] {
+            later.value.walk(&mut |inner| {
+                fails |= matches!(inner.kind, ExprKind::Literal(_)) && may_fail(inner);
+            });
+        }
+        if fails {
+            return true;
+        }
+        at = &arguments[index].value;
+    }
+    false
 }
 
 /// `statement` with the argument at `path` (from [`returning_argument`])

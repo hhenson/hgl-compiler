@@ -210,6 +210,13 @@ fn change(first: Holding, by: i64) -> Holding {
     next.price += by
     return next
 }
+fn pick(p: Quote) -> Quote => p
+fn mixed_after_call(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
+    return middle(pick(p), if flag { return n } else { n }, q)
+}
+fn widened_ordinary(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
+    return middle(if flag { return n } else { Quote(amount: 1) }, n, q)
+}
 ",
     );
     let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
@@ -229,6 +236,14 @@ fn change(first: Holding, by: i64) -> Holding {
         (view, "m.hgl:12:55"),
         ("this call of connections", "m.hgl:17:12"),
         ("this call of connections", "m.hgl:23:5"),
+        // CTRL-5: a returning argument after a call stays refused, between
+        // its sibling views; so does one whose continuing value is ordinary,
+        // before the view after it.
+        (view, "m.hgl:28:19"),
+        ("a `return` in an `if` over a connection", "m.hgl:28:28"),
+        (view, "m.hgl:28:61"),
+        ("a `return` in an `if` over a connection", "m.hgl:31:19"),
+        (view, "m.hgl:31:70"),
     ] {
         let message = messages.next().expect(&errors);
         assert!(
