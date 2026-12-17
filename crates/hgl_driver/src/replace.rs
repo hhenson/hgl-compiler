@@ -620,6 +620,9 @@ fn configuration_change(
 }
 
 #[cfg(test)]
+mod comparison;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -670,6 +673,7 @@ mod tests {
             files.push(ParsedFile::new(file, &parse).with_source(sources.file(file).clone()));
         }
         let program = hgl_analyser::analyse(&files, &mut diagnostics);
+        comparison::check(&program, "demo.app");
         assert!(
             !diagnostics.has_errors(),
             "{:?}",
@@ -903,6 +907,21 @@ mod tests {
         assert_eq!(
             rewritten("eval once()", &["upto=3"], &[]).unwrap_err(),
             "the entry `once` has no parameter `upto`: it has none"
+        );
+    }
+
+    /// RUN-6: the CLI also replaces multiline configurations and an
+    /// injection in a later position. Keep the grouped value intact.
+    #[test]
+    fn configuration_sites_among_other_injections() {
+        assert_eq!(
+            rewritten(
+                "inject global_state, run_config{\n    start: (opening), length: 2s\n}\neval once()",
+                &[],
+                &["length=4s"]
+            )
+            .unwrap(),
+            "inject global_state, run_config{start: (opening), length: (4s)} / eval once()"
         );
     }
 

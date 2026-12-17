@@ -76,7 +76,11 @@ cold `type(e)` by its use (`values::query_type_of`).
 `body::boundary` checks all Rust outside the builder, including tests.
 The builder attaches opaque parse handles after analysis. Four
 `syntax_node` accessors in `body/accessors.rs` serve `hgl_doc`'s SDOC-4
-views and the driver's run-config replacement until #1043.
+views and the driver's run-config replacement until #1653 V2.
+Alongside them, `written(&Program)` on a declaration, test, module file
+or store statement returns spans and classified names from the store
+(#1653 V1). The caller takes text from the source. Qualified names retain
+both the display span and the spans to concatenate for lookup.
 
 ## Resolution
 

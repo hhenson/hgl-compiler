@@ -1,0 +1,140 @@
+//! SDOC-4 name sites in a retained header. Origins own their direct
+//! tokens, so merge those tokens in byte order before grouping paths.
+
+use std::collections::HashSet;
+
+use hgl_source::Span;
+
+use super::{Name, NameClass, OriginId, OwnerBody, Term, TokenRole, WrittenForm};
+use crate::body::TokenSite;
+
+/// Collect SDOC-4 name sites up to the first excluded byte.
+pub(super) fn header(body: &OwnerBody, at: OriginId, binding: Span, end: u32) -> (Span, Vec<Name>) {
+    let mut tokens = Vec::new();
+    let mut bindings = Bindings::default();
+    for (id, origin) in body
+        .written_subtree(at)
+        .take_while(|(_, origin)| origin.span.start < end)
+    {
+        bindings.collect(body, id);
+        tokens.extend(
+            origin
+                .tokens
+                .iter()
+                .take_while(|(_, token)| token.span.start < end),
+        );
+    }
+    tokens.sort_unstable_by_key(|(_, token)| token.span.start);
+    let start = tokens.first().map_or(end, |(_, token)| token.span.start);
+    let mut names = Vec::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        let (_, first) = tokens[index];
+        if !first.is_identifier() {
+            index += 1;
+            continue;
+        }
+        let mut after = index + 1;
+        while after + 1 < tokens.len()
+            && matches!(tokens[after].0, TokenRole::Qualifier | TokenRole::Dot)
+            && tokens[after + 1].1.is_identifier()
+        {
+            after += 2;
+        }
+        let class = if first.span == binding || bindings.contains(first) {
+            NameClass::Binder
+        } else if tokens
+            .get(after)
+            .is_some_and(|(_, next)| next.is_colon() && !bindings.separators.contains(&next.span))
+        {
+            NameClass::Label
+        } else if index > 0 && tokens[index - 1].0 == TokenRole::Dot {
+            NameClass::Member
+        } else {
+            NameClass::Reference
+        };
+        names.push(Name {
+            span: Span::new(first.span.start, tokens[after - 1].1.span.end),
+            parts: tokens[index..after]
+                .iter()
+                .map(|(_, token)| token.span)
+                .collect(),
+            class,
+        });
+        index = after;
+    }
+    (Span::new(start, end), names)
+}
+
+#[derive(Default)]
+struct Bindings<'a> {
+    locals: HashSet<&'a str>,
+    scoped: Vec<(&'a str, Span)>,
+    separators: HashSet<Span>,
+}
+
+impl<'a> Bindings<'a> {
+    fn contains(&self, token: &TokenSite) -> bool {
+        self.locals.contains(token.text.as_ref())
+            || self.scoped.iter().any(|&(name, scope)| {
+                name == token.text.as_ref()
+                    && scope.start <= token.span.start
+                    && token.span.end <= scope.end
+            })
+    }
+
+    fn collect(&mut self, body: &'a OwnerBody, id: OriginId) {
+        use WrittenForm as F;
+        let origin = body.origin(id);
+        let pair = origin
+            .tokens
+            .iter()
+            .any(|(role, _)| *role == TokenRole::Comma);
+        let pattern = origin
+            .tokens
+            .iter()
+            .map(|(_, token)| token)
+            .filter(|token| token.is_identifier());
+        match origin.form {
+            // EXPR-3, CTRL-12, FN-19: keep these spellings plain throughout
+            // the header, including both names of a dictionary iteration.
+            F::LocalDecl | F::For | F::PackComprehension => {
+                let count = if origin.form == F::For && pair { 2 } else { 1 };
+                self.locals
+                    .extend(pattern.take(count).map(|name| name.text.as_ref()));
+            }
+            // EXPR-17: the pattern scopes only the entry. The colon after
+            // the iterable is a separator, so its last name can still link.
+            F::ListComprehension => {
+                if let Some((_, colon)) = origin.tokens.iter().find(|(_, token)| token.is_colon()) {
+                    self.separators.insert(colon.span);
+                    let entry = Span::new(colon.span.end, origin.span.end);
+                    for name in pattern.take(if pair { 2 } else { 1 }) {
+                        self.bind(name, entry);
+                    }
+                }
+            }
+            // FN-14: include captured uses in nested closures, and stop at
+            // the end of this lambda's body.
+            F::Fn => {
+                if let Some(used) = body.use_at(id)
+                    && let Term::Lambda {
+                        params,
+                        body: region,
+                        ..
+                    } = body.term(used.term)
+                {
+                    for name in params.iter().filter_map(|param| param.name.as_ref()) {
+                        self.bind(name, body.origin(region.at).span);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn bind(&mut self, name: &'a TokenSite, scope: Span) {
+        self.scoped.push((&name.text, name.span));
+        self.scoped.push((&name.text, scope));
+    }
+}

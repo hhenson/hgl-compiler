@@ -1,7 +1,7 @@
 //! The syntax a record of the program keeps, for the callers outside the
 //! analyser: `hgl_doc`'s views and the driver's configuration
 //! replacement. They are here because a signature that names a parser
-//! type belongs to the builder module (body-tree design, #1043). No
+//! type belongs to the builder module (body-tree design, #1653). No
 //! analyser pass calls them.
 
 use hgl_parser::SyntaxNode;

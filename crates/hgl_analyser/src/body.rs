@@ -56,6 +56,7 @@ pub(crate) mod terms;
 pub(crate) mod tests;
 mod verify;
 pub(crate) mod walk;
+pub mod written;
 
 pub(crate) use handle::ParseHandle;
 pub(crate) use origin::{OriginId, TokenRole, TokenSite, WrittenForm};

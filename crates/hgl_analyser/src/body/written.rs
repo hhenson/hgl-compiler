@@ -1,0 +1,358 @@
+//! Source views of the analysed program for documentation and run overrides.
+//! These are projections of the frozen body store. All spans are in the
+//! record's file. Read the spelling from that file, including any trivia
+//! between the tokens of a name.
+
+mod names;
+
+use hgl_diagnostics::Location;
+use hgl_source::{FileId, Span};
+
+use super::origin::Origin;
+use super::terms::{Binder, Head, Primitive, Role};
+use super::{OriginId, OwnerBody, OwnerRole, Slot, Term, TokenRole, WrittenForm};
+use crate::{Program, RUN_CONFIG, program};
+
+/// A declaration's written interface (SDOC-4).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Declaration {
+    /// The declaration itself.
+    pub item: Item,
+    /// Generic parameters in source order.
+    pub generics: Vec<Parameter>,
+    /// Configuration parameters in source order.
+    pub configuration: Vec<Parameter>,
+    /// Ordinary parameters in source order.
+    pub parameters: Vec<Parameter>,
+    /// The whole return annotation, including the arrow.
+    pub result: Option<Span>,
+    /// The whole requirement clause, including its keyword.
+    pub requires: Option<Span>,
+    /// Operator property clauses in source order (GEN-9).
+    pub properties: Vec<Span>,
+    /// Whether the declaration is an abstract struct (TYPE-6).
+    pub abstract_struct: bool,
+    /// Struct fields, enum members or native properties in source order.
+    pub members: Vec<Member>,
+}
+
+/// A declaration, member or test as displayed by SDOC-4.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Item {
+    /// From the first non-trivia token up to the body or member list.
+    pub header: Span,
+    /// Names in the header, in source order.
+    pub names: Vec<Name>,
+    /// The attached documentation comment, including delimiters (SDOC-1).
+    pub comment: Option<Span>,
+    /// The expression after a written equals sign.
+    pub initializer: Option<Span>,
+}
+
+/// A name in an SDOC-4 header, possibly qualified.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Name {
+    /// The entire spelling, including internal trivia.
+    pub span: Span,
+    /// Concatenate these spans for lookup without trivia, retaining dots and `::`.
+    pub parts: Vec<Span>,
+    /// How documentation treats the name.
+    pub class: NameClass,
+}
+
+/// A name's role in an SDOC-4 signature, before link resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameClass {
+    /// A possible link in the source scope.
+    Reference,
+    /// The documented binding or a name kept local to this header.
+    Binder,
+    /// A name before a labelling colon.
+    Label,
+    /// A member after a standalone dot.
+    Member,
+}
+
+/// A parameter of any of the three lists (SDOC-4).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Parameter {
+    /// The parameter's name.
+    pub at: Location,
+    /// The whole parameter.
+    pub span: Span,
+    /// The expression after a written equals sign.
+    pub default: Option<Span>,
+}
+
+/// A field, enum member or native property (SDOC-4).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Member {
+    /// The member's name.
+    pub at: Location,
+    /// The whole member, including its comment.
+    pub span: Span,
+    /// Its signature, comment and default.
+    pub item: Item,
+}
+
+/// A named test or an SDOC-9 example (whose header is synthetic).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Test {
+    /// The test's written interface.
+    pub item: Item,
+}
+
+/// A module or application file (SDOC-1, UNIT-14).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ModuleFile {
+    /// The written module path, falling back to the file on recovery.
+    pub path: Location,
+    /// The comment attached to the module or application line.
+    pub comment: Option<Span>,
+    /// Codes declared in this file, in source order (ERR-16).
+    pub error_codes: Vec<ErrorCode>,
+}
+
+/// An entry of an ERR-16 block.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ErrorCode {
+    /// The code literal.
+    pub at: Location,
+    /// Its attached documentation comment (SDOC-1).
+    pub comment: Option<Span>,
+}
+
+/// A store statement's contribution to run configuration (RUN-6).
+#[derive(Debug, PartialEq, Eq)]
+pub struct StoreStatement {
+    /// Present only for an injection of `run_config`.
+    pub run_config: Option<RunConfig>,
+}
+
+/// The written injection, before command-line replacements (RUN-6).
+#[derive(Debug, PartialEq, Eq)]
+pub struct RunConfig {
+    /// Insertion point immediately after the name.
+    pub name_end: u32,
+    /// The entire braced list when written, even if empty.
+    pub braces: Option<Span>,
+    /// Written defaults in source order.
+    pub entries: Vec<ConfigEntry>,
+}
+
+/// A default in the application's run configuration (RUN-6).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConfigEntry {
+    /// Field name.
+    pub label: Span,
+    /// The entire value expression.
+    pub value: Span,
+}
+
+impl program::Declaration {
+    /// Reads this declaration's SDOC-4 interface from its containing program.
+    pub fn written(&self, program: &Program) -> Declaration {
+        let body = program
+            .body_tree
+            .owner(self.owner.expect("published declaration"));
+        let descriptor = &body.declaration;
+        let file = self.at.file;
+        let parameters = |list: &[Binder]| {
+            list.iter()
+                .filter_map(|binder| {
+                    Some(Parameter {
+                        at: Location::new(file, binder.name.as_ref()?.span),
+                        span: body.origin(binder.at).span,
+                        default: initializer(body, binder.at),
+                    })
+                })
+                .collect()
+        };
+        let members = descriptor
+            .members
+            .iter()
+            // GEN-9 operator properties belong to their clauses.
+            .filter(|_| descriptor.role != OwnerRole::Operator)
+            .filter_map(|member| {
+                let binding = member.name.as_ref()?.span;
+                Some(Member {
+                    at: Location::new(file, binding),
+                    span: body.origin(member.at).span,
+                    item: item(body, member.at, binding),
+                })
+            })
+            .collect();
+        Declaration {
+            item: item(body, body.at, self.at.span),
+            generics: parameters(&descriptor.generics),
+            configuration: parameters(&descriptor.configuration),
+            parameters: parameters(&descriptor.parameters),
+            result: descriptor.result_at.map(|id| body.origin(id).span),
+            // The requirement root points inside the clause, past its keyword.
+            requires: body.root(Slot::Requires).and_then(|_| {
+                children(body, body.at)
+                    .find(|child| child.form == WrittenForm::RequiresClause)
+                    .map(|child| child.span)
+            }),
+            properties: descriptor
+                .properties
+                .iter()
+                .map(|p| body.origin(p.at).span)
+                .collect(),
+            abstract_struct: descriptor.abstract_struct,
+            members,
+        }
+    }
+}
+
+impl program::Test {
+    /// Reads this test's SDOC-4 interface from its containing program.
+    pub fn written(&self, program: &Program) -> Test {
+        let body = program.body_tree.owner(self.owner);
+        Test {
+            item: item(body, body.at, self.at.span),
+        }
+    }
+}
+
+// A child's written count includes all its descendants, even nested owners.
+fn children(body: &OwnerBody, at: OriginId) -> impl Iterator<Item = &Origin> {
+    let mut next = body.origin(at).source_order + 1;
+    body.written_subtree(at).filter_map(move |(_, origin)| {
+        if origin.source_order < next {
+            return None;
+        }
+        next = origin.source_order + origin.written_node_count;
+        Some(origin)
+    })
+}
+
+// SDOC-4 displays only a direct '=' and its following child. In particular
+// a glued '>=' in a type is not a separate equals token here (LEX-17).
+fn initializer(body: &OwnerBody, at: OriginId) -> Option<Span> {
+    let (_, equals) = body
+        .origin(at)
+        .tokens
+        .iter()
+        .find(|(role, _)| *role == TokenRole::Equals)?;
+    children(body, at)
+        .find(|child| child.span.start >= equals.span.end)
+        .map(|child| child.span)
+}
+
+fn item(body: &OwnerBody, at: OriginId, binding: Span) -> Item {
+    use WrittenForm as F;
+    let origin = body.origin(at);
+    let end = match origin.form {
+        F::FnDecl | F::NativeFnDecl | F::TestDecl => children(body, at)
+            .find(|child| matches!(child.form, F::ArrowBody | F::Block | F::NativeContractBody))
+            .map(|child| child.span.start),
+        F::StructDecl | F::EnumDecl | F::NativeTypeDecl => origin
+            .tokens
+            .iter()
+            .find(|(role, token)| *role == TokenRole::Open && token.text.as_ref() == "{")
+            .map(|(_, token)| token.span.start),
+        _ => None,
+    }
+    .unwrap_or(origin.span.end);
+    let (header, names) = names::header(body, at, binding, end);
+    Item {
+        header,
+        names,
+        comment: body.comment(at).map(|token| token.span),
+        initializer: initializer(body, at),
+    }
+}
+
+impl program::ModuleFile {
+    /// Reads this file's SDOC-1 sites from its containing program.
+    pub fn written(&self, program: &Program) -> ModuleFile {
+        let store = &program.body_tree;
+        let file = &store.files[self.header];
+        let line = file.module.as_ref();
+        let path = file.origin(line.and_then(|line| line.path_at).unwrap_or(file.root));
+        let error_codes = file
+            .items
+            .iter()
+            .map(|&owner| store.owner(owner))
+            .filter(|body| body.declaration.role == OwnerRole::ErrorCodes)
+            .flat_map(|body| codes(body, self.file))
+            .collect();
+        ModuleFile {
+            path: Location::new(self.file, path.span),
+            comment: line
+                .and_then(|line| file.comment(line.at))
+                .map(|token| token.span),
+            error_codes,
+        }
+    }
+}
+
+fn codes(body: &OwnerBody, file: FileId) -> impl Iterator<Item = ErrorCode> {
+    body.roots.iter().filter_map(move |(slot, used)| {
+        if !matches!(slot, Slot::ErrorCode(_)) {
+            return None;
+        }
+        let (_, literal) = body
+            .origin(used.at)
+            .tokens
+            .iter()
+            .find(|(_, token)| token.is_string())?;
+        Some(ErrorCode {
+            at: Location::new(file, literal.span),
+            comment: body.comment(used.at).map(|token| token.span),
+        })
+    })
+}
+
+impl program::StoreStatement {
+    /// Reads this statement's RUN-6 sites from its containing program.
+    pub fn written(&self, program: &Program) -> StoreStatement {
+        StoreStatement {
+            run_config: run_config(program.body_tree.owner(self.owner)),
+        }
+    }
+}
+
+fn run_config(body: &OwnerBody) -> Option<RunConfig> {
+    let root = body.root(Slot::Body)?;
+    let Term::Apply {
+        head: Head::Primitive(Primitive::Capability),
+        inputs,
+    } = body.term(root.term)
+    else {
+        return None;
+    };
+    let mut inputs = inputs.iter();
+    let (binder, name_end) = inputs.find_map(|input| {
+        let Term::Bind { binder } = body.term(input.value.term) else {
+            return None;
+        };
+        let name = binder.name.as_ref()?;
+        (input.role == Role::Binder && name.text.as_ref() == RUN_CONFIG)
+            .then_some((input.value.term, name.span.end))
+    })?;
+    let braces = body
+        .run_configurations
+        .get(&binder)
+        .map(|&at| body.origin(at).span);
+    // RUN-6: entries belong to the preceding injection name.
+    let entries = inputs
+        .take_while(|input| input.role != Role::Binder)
+        .filter_map(|input| {
+            let Role::Configuration(label) = &input.role else {
+                return None;
+            };
+            let value = body.origin(body.origin(input.at).wrapped?);
+            value.is_written().then_some(ConfigEntry {
+                label: label.span,
+                value: value.span,
+            })
+        })
+        .collect();
+    Some(RunConfig {
+        name_end,
+        braces,
+        entries,
+    })
+}
