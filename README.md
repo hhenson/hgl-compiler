@@ -8,8 +8,8 @@ against the [core conformance cases](https://github.com/hhenson/hgl_core).
 The specification is the authority; this project owns no language rule.
 
 [Release 2026.12.5](docs/releases/2026.12.5.md) uses hgraph 0.9.36.
-The examples show how to pass a struct with a tuple field between nodes
-and how to calculate fees from a list supplied when the graph is built.
+The examples show how to pass a struct with a nonempty tuple field between
+nodes and how to calculate fees from a list supplied when the graph is built.
 
 ## Pipeline
 
@@ -54,8 +54,11 @@ install one, check it, unpack it where you choose and put its `bin` on
 `PATH`; to upgrade, install the new release the same way and take the old
 one off `PATH`.
 
+The commands below install the published 2026.12.4 bundle. For another
+version, set `VERSION` to its published tag.
+
 ```text
-VERSION=2026.12.5
+VERSION=2026.12.4
 case "$(uname -s)" in
   Darwin) PLATFORM=macos-arm64; sha() { shasum -a 256 "$@"; } ;;
   *) PLATFORM=linux-x86_64; sha() { sha256sum "$@"; } ;;

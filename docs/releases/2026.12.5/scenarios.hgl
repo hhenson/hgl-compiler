@@ -1,0 +1,8 @@
+module notes.scenarios
+
+fn trade_scenarios(balance: i64) -> list<i64, 2> =>
+    [for change in [-10, 10]: balance + change]
+
+test both_scenarios_start_at_the_same_balance {
+    assert eval trade_scenarios([100, 5]) == [[90, 110], [-5, 15]]
+}
