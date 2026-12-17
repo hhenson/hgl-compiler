@@ -623,7 +623,8 @@ fn composition_loops_counted_when_built_settle_in_the_instance() {
 /// dictionary (`type.mismatch`). GEN-7 I3: a fixed result over an
 /// iterable that awaits selection is fitted only in the instance, so a
 /// temporal candidate reports `list.size` alone at the call and an
-/// ordinary one `type.mismatch` (TYPE-10), returned directly or bound.
+/// ordinary one `type.mismatch` (TYPE-10), returned directly or bound,
+/// and with a connected entry, which settles the category but not the size.
 #[test]
 fn deferred_composition_loops_check_names_and_fit_in_the_instance() {
     let checked = module(concat!(
@@ -652,6 +653,10 @@ fn deferred_composition_loops_check_names_and_fit_in_the_instance() {
         "    let got = [for x in items(seed): x + 1]\n",
         "    return got\n",
         "}\n",
+        "fn connected<T>(const seed: T, o: i64) -> list<i64, 2> {\n",
+        "    let got = [for x in items(seed): x + o]\n",
+        "    return got\n",
+        "}\n",
         "fn a(const xs: list<i64>, o: i64) -> list<i64> => list_two(seed: \"s\", xs: xs, o: o)\n",
         "fn b(const xs: set<i64>, o: i64) -> list<i64> => set_two(seed: \"s\", xs: xs, o: o)\n",
         "fn c(const xs: dict<str, i64>, o: i64) -> list<i64> => dict_one(seed: \"s\", xs: xs, o: o)\n",
@@ -661,6 +666,8 @@ fn deferred_composition_loops_check_names_and_fit_in_the_instance() {
         "fn g(o: i64) -> list<i64, 2> => direct(seed: \"s\", o: o)\n",
         "fn h(o: i64) -> list<i64, 2> => bound(seed: 1, o: o)\n",
         "fn i(o: i64) -> list<i64, 2> => bound(seed: \"s\", o: o)\n",
+        "fn j(o: i64) -> list<i64, 2> => connected(seed: 1, o: o)\n",
+        "fn k(o: i64) -> list<i64, 2> => connected(seed: \"s\", o: o)\n",
     ));
     let found: Vec<_> = checked
         .findings
@@ -702,6 +709,16 @@ fn deferred_composition_loops_check_names_and_fit_in_the_instance() {
             ),
             (
                 "bound(seed: \"s\", o: o)",
+                "type/type.mismatch",
+                "this is `list<i64>`, and the function's result is `list<i64, 2>`"
+            ),
+            (
+                "connected(seed: 1, o: o)",
+                "type/list.size",
+                "the number of passes of this list comprehension is not known at compile time"
+            ),
+            (
+                "connected(seed: \"s\", o: o)",
                 "type/type.mismatch",
                 "this is `list<i64>`, and the function's result is `list<i64, 2>`"
             ),

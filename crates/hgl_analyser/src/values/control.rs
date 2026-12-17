@@ -1415,7 +1415,13 @@ impl<'a> Typer<'a> {
         // list they would make written out. A connection keeps the count.
         let category = (self.modes.graph && fixed.is_none())
             .then(|| super::lifting::join_categories(over, self.category(&value)));
-        let pending = category == Some(ValueCategory::Unsettled) && !sequence_reported;
+        // GEN-7 I3: a collection that awaits selection decides the size,
+        // even where a connected entry already decides the category.
+        let pending = category.is_some_and(|category| {
+            category == ValueCategory::Unsettled
+                || over == ValueCategory::Unsettled
+                    && !matches!(sequence.kind, ExprKind::Range { .. })
+        }) && !sequence_reported;
         if pending
             && matches!(sequence.kind, ExprKind::Range { .. })
             && let Type::List { size: extent, .. } = &mut sequence.ty

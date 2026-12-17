@@ -33,6 +33,8 @@ and not the whole book each time.
   [MAP-2][core-mapping]).
 - A loop form with two names over a dictionary, one reporting row for each
   entry ([EXPR-17][expressions], [CTRL-12][control]).
+- A loop form over fees fixed when the graph is built, an ordinary list
+  given to a value function ([EXPR-17][expressions], [FN-1][functions]).
 - Tests that compare whole values and the deltas a reader sees
   ([TST-5][tests], [TST-6][tests]).
 - Sources that replay fills and price changes, and an application that
@@ -343,6 +345,28 @@ test both_scenarios_start_at_the_same_balance {
 }
 ```
 
+To charge the broker's fees, scale each configured fee by the number of
+lots. The fees are fixed when the graph is built, so their count is known
+only then: the loop gives the ordinary `list<i64>` with one entry per fee,
+and a value function totals it ([EXPR-17][expressions], [FN-1][functions]).
+
+```hgl
+/** The sum of a list of amounts. */
+const fn total(amounts: list<i64>) -> i64 {
+    var sum = 0
+    for amount in amounts { sum += amount }
+    return sum
+}
+
+/** The balance after each configured fee is charged once per lot. */
+export fn after_fees(balance: i64, const fees: list<i64>, const lots: i64) -> i64 =>
+    balance - total([for fee in fees: fee * lots])
+
+test configured_fees_are_charged_per_lot {
+    assert eval after_fees(balance: [100, 50], fees: [1, 2], lots: 3) == [91, 41]
+}
+```
+
 To find the first trade that leaves the position short, carry the balance
 across both passes. A negative balance returns immediately. If both trades
 leave it covered, the graph returns zero. [CTRL-5][sources], [CTRL-15][sources]
@@ -468,12 +492,13 @@ passed   executable  examples.positions::the_instruments_change_only_when_one_ar
 passed   executable  examples.positions::the_last_fill_of_each_instrument_is_kept_whole
 passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
 passed   executable  examples.positions::both_scenarios_start_at_the_same_balance
+passed   executable  examples.positions::configured_fees_are_charged_per_lot
 passed   executable  examples.positions::the_first_short_position_ends_the_search
 passed   executable  examples.positions::a_snapshot_arrives_whole
 passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
 passed   executable  examples.positions::a_returning_price_starts_a_new_session
 rejection cases: 0 passed, 0 failed
-executable cases: 12 passed, 0 failed, 0 not run
+executable cases: 13 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
