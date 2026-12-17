@@ -131,6 +131,14 @@ impl ResultOrigins {
     }
 }
 
+/// TYPE-14, GEN-7: a nullable wrapper still leaves its payload open.
+pub(super) fn open_slot(ty: &Type) -> bool {
+    matches!(
+        super::fit::not_null(Some(ty)),
+        Some(Type::Parameter { .. } | Type::PackMember { .. })
+    )
+}
+
 /// EXPR-8/9, EXPR-17, ERR-2: when even the outer shape awaits
 /// specialization, propagate the symbolic parameter to each payload.
 /// These private contexts are only dependency markers, never HIR types
@@ -489,16 +497,16 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-7: a symbolic request marks an open site. Only a closed
-    /// context may constrain the selection made by the private reader.
-    pub(super) fn report_site<'t>(
+    /// GEN-7: a symbolic request leaves the site open unless GEN-8
+    /// supplies an independent written destination.
+    pub(super) fn report_site(
         &self,
         operator: OperatorRef,
         call: Location,
         at: Location,
         form: Form,
-        expected: Option<&'t Type>,
-    ) -> Option<&'t Type> {
+        expected: Option<&Type>,
+    ) {
         if let Some(reports) = self.results.reports {
             reports.push(Event::Site(Rc::new(
                 self.report_header(operator, call, at, form, expected),
@@ -507,10 +515,44 @@ impl<'a> Typer<'a> {
                 && expected.is_some_and(|ty| mentions(ty, &self.env.generic_locations()))
             {
                 reports.push(Event::OpenPlace(at));
+            }
+        }
+    }
+
+    /// GEN-2, GEN-7: an open component cannot decide its own call.
+    /// Keep compound contexts for operand inference so their closed
+    /// components still reach the corresponding inputs.
+    pub(super) fn default_operator_place<'t>(
+        &self,
+        operator: OperatorRef,
+        public: &crate::Signature,
+        fixed: &[Option<Binding>],
+        expected: &'t Type,
+    ) -> Option<&'t Type> {
+        if !mentions(expected, &self.env.generic_locations()) {
+            return Some(expected);
+        }
+        if open_slot(expected) {
+            return None;
+        }
+        // GEN-8: a membership can already determine the destination.
+        // Do not let a symbolic context bind its result parameter first.
+        if fixed.iter().any(Option::is_some)
+            && matches!(public.result, Some(Type::Parameter { .. }))
+        {
+            let own: Vec<_> = public.generics.iter().map(|g| g.at).collect();
+            let map: Vec<_> = own
+                .iter()
+                .zip(fixed)
+                .filter_map(|(&at, arg)| Some((at, arg.as_ref()?)))
+                .collect();
+            let mut origins = ResultOrigins::default();
+            let among = self.result_intersection(operator, public, &map, &own, Some(&mut origins));
+            if origins.destination(fixed, among.as_deref()).is_some() {
                 return None;
             }
         }
-        expected
+        Some(expected)
     }
 
     pub(super) fn report_header(

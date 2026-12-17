@@ -873,6 +873,20 @@ fn specialized_box_calls(
     argument: hgl_analyser::Scalar,
     expected_outputs: &[hgl_analyser::Scalar],
 ) -> Vec<(hgl_diagnostics::Location, hgl_diagnostics::Location)> {
+    let types = expected_outputs
+        .iter()
+        .copied()
+        .map(hgl_analyser::Type::Scalar)
+        .collect::<Vec<_>>();
+    specialized_box_results(program, argument, &types)
+}
+
+/// GEN-7: include the outer operator when its result is an aggregate.
+fn specialized_box_results(
+    program: &hgl_analyser::Program,
+    argument: hgl_analyser::Scalar,
+    expected_outputs: &[hgl_analyser::Type],
+) -> Vec<(hgl_diagnostics::Location, hgl_diagnostics::Location)> {
     use hgl_analyser::hir::{Callee, ExprKind};
     use hgl_analyser::{Argument, Detail, FieldRef, Type, substitute_within};
     let module = program.module_index("m").unwrap();
@@ -912,7 +926,7 @@ fn specialized_box_calls(
                 ..
             } = &expr.kind
             {
-                assert_eq!(expr.ty, Type::Scalar(expected_outputs[specialized.len()]));
+                assert_eq!(expr.ty, expected_outputs[specialized.len()]);
                 specialized.push((
                     expr.at,
                     program.modules[*module].declarations[*declaration].at,
@@ -1462,4 +1476,98 @@ const fn both() -> tuple<f64, bool> => pair<f64, bool>(1)
         assert_eq!(request.written, written);
         assert_eq!(Some(&request.ty), selected(call).result.given.as_ref());
     }
+}
+
+/// GEN-2, GEN-7, UNIT-8: the first tuple position has a closed
+/// destination even though the enclosing operator awaits specialization.
+#[test]
+fn mixed_operator_default() {
+    use hgl_analyser::{
+        Scalar::{F64, I64},
+        Type,
+    };
+    let float = Type::Scalar(F64);
+    for (field, nested, nullable) in [
+        ("value: tuple<f64, T> = relay((seed(1), 2))", false, false),
+        (
+            "value: tuple<f64, T> = relay((seed(1), seed(2)))",
+            true,
+            false,
+        ),
+        ("value: tuple<f64, T?> = relay((seed(1), 2))", false, true),
+    ] {
+        let text = format!(
+            r#"module m
+operator seed<A, R>(x: A) -> R
+impl const fn seed(x: i64) -> i64 => x
+impl const fn seed(x: f64) -> f64 => x
+operator relay<A, B>(x: tuple<A, B>) -> tuple<A, B>
+impl const fn relay<A, B>(x: tuple<A, B>) -> tuple<A, B> => x
+struct Box<T> {{
+ marker: T
+ {field}
+}}
+"#
+        );
+        let (program, calls) = checked_program(&text, &[]);
+        assert_eq!(written_calls(&text, &calls), ["seed(1)"], "{field}");
+        let seed = &calls[0];
+        assert_eq!(
+            seed.requested,
+            Some(Requested {
+                ty: float.clone(),
+                written: false
+            })
+        );
+        assert_eq!(selected(seed).result.given.as_ref(), Some(&float));
+        for argument in [I64, F64] {
+            let mut second = Type::Scalar(argument);
+            if nullable {
+                second = Type::Nullable(Box::new(second));
+            }
+            let outer = Type::Tuple(vec![float.clone(), second]);
+            let mut outputs = vec![outer, float.clone()];
+            if nested {
+                outputs.push(Type::Scalar(argument));
+            }
+            let sites = specialized_box_results(&program, argument, &outputs);
+            assert_eq!(
+                (seed.call, selected(seed).candidate.identity.at),
+                sites[1],
+                "{field}"
+            );
+        }
+    }
+}
+
+/// GEN-8: a membership fixes the entire list before the open place
+/// can supply its own element type to the public result parameter.
+#[test]
+fn structured_membership_default() {
+    use hgl_analyser::{Scalar, Type};
+    let text = r#"module m
+operator select<A, R>(x: i64) -> R requires R in {A, i64} && R in {A, bool}
+impl const fn select(x: i64) -> list<f64> => [2.5]
+struct Box<T> {
+    marker: T
+    values: list<T> = select<list<f64>>(1)
+}
+"#;
+    let (program, calls) = checked_program(text, &[]);
+    assert_eq!(written_calls(text, &calls), ["select<list<f64>>(1)"]);
+    let list = Type::List {
+        element: Box::new(Type::Scalar(Scalar::F64)),
+        size: None,
+    };
+    assert_eq!(
+        calls[0].requested,
+        Some(Requested {
+            ty: list.clone(),
+            written: true
+        })
+    );
+    assert_eq!(
+        specialized_box_results(&program, Scalar::F64, &[list]),
+        [(calls[0].call, selected(&calls[0]).candidate.identity.at)]
+    );
 }

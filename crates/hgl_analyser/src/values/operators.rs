@@ -434,7 +434,7 @@ impl<'a> Typer<'a> {
         generics: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
         // FN-19: spread validation can return before admission.
-        let expected = self.report_site(
+        self.report_site(
             operator,
             list.at(),
             Location::new(self.env.file, name.span),
@@ -587,6 +587,11 @@ impl<'a> Typer<'a> {
             &explicit,
             pack.as_ref(),
         );
+        let expected = if self.modes.reporting_default_slots {
+            expected.and_then(|ty| self.default_operator_place(operator, public, &explicit, ty))
+        } else {
+            expected
+        };
         let mut found = explicit.clone();
         from_place(public, expected, &mut found);
         let mut context = None;
