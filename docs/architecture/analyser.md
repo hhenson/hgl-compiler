@@ -860,6 +860,23 @@ Each rejection has a row of the catalogue: `type.mismatch`,
 `binding.unassigned`, `binding.immutable`, the five `argument.` codes,
 `call.role`, `struct.abstract`, `member.unknown` and `operator.no_candidate`.
 
+### Operator selections
+
+`analyse_with_selections` returns the program and source-ordered
+`selections::Call` records for operator uses outside generic bodies
+(#1118, #1302). It omits compiler-supplied files. The usual `analyse`
+leaves collection off. Neither entry point changes the diagnostic contract.
+
+The values pass records the site before admission and the GEN-5 decision
+before later call checks. The selected parameter and pack entry give the
+literal reading. Admission counts distinct declarations before ranking.
+Where selection stops early, a separate reader checks remaining candidates
+for payload and literal fits without spending the caller's reread allowance.
+The results mark truncates observations on rollback. A pure cached reading
+and a retained dependent callback replay their observations with their
+typed expressions. FMT-5 conversions and OPS-12 comparison defaults carry
+the rule that introduced the call.
+
 ### Symbols
 
 The compiler has no table of what an operator admits. A symbol stands

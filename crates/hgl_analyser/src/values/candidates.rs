@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::program::Program;
+mod report;
 mod sequence_readings;
 use super::nullable_ties::{CandidateTrial, TieFrame};
 use sequence_readings::CandidateGroup;
@@ -61,6 +62,7 @@ use super::operators::{
     ReflectedCall, Requested, core_dictionary_fallback, dictionary_fallback_type, from_place,
     unreadable,
 };
+use super::reports::Event;
 use super::requirement_solver::AdmissionFrame;
 use super::requirements::holds;
 use super::requirements::{Condition, passes_value_on};
@@ -124,6 +126,8 @@ struct FunctionTrials<'a> {
 }
 
 struct FunctionTrial<'a> {
+    // The dependent callback is kept from this trial, including its reports.
+    reports: Vec<Event>,
     candidate: Candidate<'a>,
     given: Vec<Given>,
     request: Option<Requested>,
@@ -131,6 +135,8 @@ struct FunctionTrial<'a> {
 
 #[derive(Clone, Copy, Default)]
 struct AdmissionOptions<'a> {
+    // Distinct declarations that passed admission, before any ranking.
+    admitted: Option<&'a RefCell<HashSet<(usize, usize)>>>,
     template_role: Option<Role>,
     pending_default: Option<&'a ReflectedCall>,
     requirement_probe: bool,
@@ -184,8 +190,17 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         frame: Option<AdmissionFrame>,
     ) -> (Vec<Chosen<'a>>, bool) {
-        self.admitted_with_function_errors(operator, candidates, given, wanted, None, frame)
-            .0
+        self.admit_candidates(
+            operator,
+            candidates,
+            given,
+            wanted,
+            AdmissionOptions {
+                frame,
+                ..Default::default()
+            },
+        )
+        .0
     }
 
     /// Test a named requirement with every supplied result or nullable
@@ -198,10 +213,10 @@ impl<'a> Typer<'a> {
         given: &[Given],
         wanted: &Wanted,
         frame: Option<AdmissionFrame>,
-    ) -> (Vec<Chosen<'a>>, bool) {
-        self.admit_reading(
+    ) -> ((Vec<Chosen<'a>>, bool), usize) {
+        let (selection, excluded) = self.observed_admission(
             operator,
-            CandidateGroup::all(candidates),
+            candidates,
             given,
             wanted,
             AdmissionOptions {
@@ -209,8 +224,8 @@ impl<'a> Typer<'a> {
                 frame,
                 ..AdmissionOptions::default()
             },
-        )
-        .0
+        );
+        (selection.0, excluded)
     }
 
     /// FN-17: the receiving template supplies the phase of a callback.
@@ -223,8 +238,8 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         role: Role,
         frame: Option<AdmissionFrame>,
-    ) -> (Vec<Chosen<'a>>, bool) {
-        self.admit_candidates(
+    ) -> ((Vec<Chosen<'a>>, bool), usize) {
+        let (selection, excluded) = self.observed_admission(
             operator,
             candidates,
             given,
@@ -234,8 +249,8 @@ impl<'a> Typer<'a> {
                 frame,
                 ..AdmissionOptions::default()
             },
-        )
-        .0
+        );
+        (selection.0, excluded)
     }
 
     /// A named call can report what rejected its callback when the rest
@@ -248,8 +263,8 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         pending_default: Option<&ReflectedCall>,
         frame: Option<AdmissionFrame>,
-    ) -> Selection<'a> {
-        self.admit_candidates(
+    ) -> (Selection<'a>, usize) {
+        self.observed_admission(
             operator,
             candidates,
             given,
@@ -270,7 +285,8 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         options: AdmissionOptions<'_>,
     ) -> Selection<'a> {
-        if sequence_readings::may_compete(self.env.program, candidates, given, wanted)
+        if !options.requirement_probe
+            && sequence_readings::may_compete(self.env.program, candidates, given, wanted)
             && let Some(selection) =
                 self.sequence_candidates(operator, candidates, given, wanted, options)
         {
@@ -346,8 +362,9 @@ impl<'a> Typer<'a> {
                             reflected.as_ref().unwrap_or(wanted),
                             (widening, form, options),
                         );
-                        if let Some(request) = &trial.request {
-                            for chosen in next.known.iter_mut().map(|(_, chosen)| chosen) {
+                        for (_, chosen) in &mut next.known {
+                            chosen.callback_reports.clone_from(&trial.reports);
+                            if let Some(request) = &trial.request {
                                 chosen.public_generics = Some(request.call_generics.clone());
                                 chosen.public_type_packs = request.type_packs.clone();
                             }
@@ -523,11 +540,13 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
+            let mut reports = Vec::new();
             match self.candidate_functions(
                 operator,
                 (module, declaration, signature),
                 (given, &slots),
                 wanted,
+                &mut reports,
             ) {
                 Some(Ok(mut arguments)) => {
                     let call = arguments
@@ -557,6 +576,7 @@ impl<'a> Typer<'a> {
                         None => None,
                     };
                     trials.prepared.push(FunctionTrial {
+                        reports,
                         candidate: (module, declaration, signature),
                         given: arguments,
                         request,
@@ -1084,6 +1104,7 @@ impl<'a> Typer<'a> {
                     inferred_inputs,
                     public_generics: None,
                     public_type_packs: Vec::new(),
+                    callback_reports: Vec::new(),
                     dependent_callbacks: given
                         .iter()
                         .enumerate()
@@ -1121,6 +1142,9 @@ impl<'a> Typer<'a> {
                 admitted.possible.push((fewest, possible));
             }
             if let Some((reads, chosen)) = best {
+                if let Some(known) = options.admitted {
+                    known.borrow_mut().insert((module, declaration));
+                }
                 admitted.known.push((reads, chosen));
             }
         }
@@ -1874,6 +1898,7 @@ impl<'a> Typer<'a> {
             bound,
             callbacks,
             dependent_callbacks,
+            callback_reports,
             public_generics,
             public_type_packs,
             mut selecting,
@@ -1881,6 +1906,9 @@ impl<'a> Typer<'a> {
             success,
             ..
         } = chosen;
+        if let Some(reports) = self.results.reports {
+            reports.replay(&callback_reports);
+        }
         let operator_generics = public_generics.unwrap_or(operator_generics);
         let signature: &Signature = &taken;
         for warning in sequence_warnings {
@@ -2127,7 +2155,13 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        let requirements = self.answers(module, declaration, &generics);
+        let requirements = self.answers_at(
+            module,
+            declaration,
+            &generics,
+            &[],
+            self.results.reports.map(|_| at),
+        );
         // OPS-2: core's structural `==` has an equality for each part.
         self.check_structural((module, declaration), &generics, &requirements, at);
         let mut kind = ExprKind::Call {
@@ -2811,6 +2845,7 @@ impl<'a> Typer<'a> {
         (module, declaration, signature): Candidate<'_>,
         (given, bound): (&[Given], &[Place]),
         wanted: &Wanted,
+        reports: &mut Vec<Event>,
     ) -> Option<Result<Vec<Given>, Failure>> {
         let program = self.env.program;
         let candidate = &program.modules[module].declarations[declaration];
@@ -2974,6 +3009,13 @@ impl<'a> Typer<'a> {
             } else {
                 self.ranking_callback(source, &template, &CallbackInputs::default())
             };
+            // FN-17: only dependent callbacks reuse this trial's HIR.
+            // Other callbacks are typed again after selection.
+            if given.dependent_callback.is_some()
+                && let Some(sink) = self.results.reports
+            {
+                reports.extend(sink.since(mark.results.reports));
+            }
             let mut errors = self.results.diagnostics.as_slice()[reported..].to_vec();
             let parts = self
                 .env
@@ -5069,6 +5111,8 @@ pub(super) struct Chosen<'s> {
     callbacks: Vec<(usize, hir::TypePackArgument)>,
     /// The trial's bare callback reads. Only the admitted candidate supplies them.
     dependent_callbacks: Vec<(usize, Expr)>,
+    /// Observations made while reading those same callbacks (FN-17).
+    callback_reports: Vec<Event>,
     /// The dependent callback slot and the inputs inferred in this trial (GEN-5m).
     inferred_inputs: Option<Box<InferredInputs>>,
     /// Public defaults and generics as resolved with this candidate's callback.

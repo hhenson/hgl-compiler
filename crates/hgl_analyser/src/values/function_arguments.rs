@@ -642,6 +642,13 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> Option<(Callee, FunctionType)> {
+        self.report_site(
+            operator,
+            node.at(),
+            Location::new(self.env.file, name.span),
+            crate::selections::Form::Bare,
+            template.result.as_ref(),
+        );
         let unit = &self.env.program.modules[operator.module];
         let Detail::Callable(public) = &unit.details[operator.declaration] else {
             return None;
@@ -652,16 +659,16 @@ impl<'a> Typer<'a> {
         }
         let at = node.at();
         let reflected = template.named_pack.is_some();
-        let candidates: Vec<_> = self.with_callback_role(template, |typer, _| {
-            typer
-                .value_candidates(operator)
-                .into_iter()
-                .filter(|(_, _, signature)| {
-                    plain_inputs(signature, template)
-                        && missing_callback_configuration(signature, Some(public)).is_none()
-                })
-                .collect()
-        });
+        let candidates =
+            self.with_callback_role(template, |typer, _| typer.value_candidates(operator));
+        let available = candidates.len();
+        let candidates: Vec<_> = candidates
+            .into_iter()
+            .filter(|(_, _, signature)| {
+                plain_inputs(signature, template)
+                    && missing_callback_configuration(signature, Some(public)).is_none()
+            })
+            .collect();
         let bindings = if node.reference() {
             Some(self.reference_bindings(node, name, public)?)
         } else {
@@ -783,7 +790,7 @@ impl<'a> Typer<'a> {
         let cycles_before = self.solver.cycles();
         let (mut matches, mut unknown) = self.operator_callback_matches(
             node,
-            (operator, public, &candidates),
+            (operator, public, &candidates, available),
             (template, inputs),
             (
                 &result_shapes,
@@ -801,7 +808,7 @@ impl<'a> Typer<'a> {
         {
             (matches, unknown) = self.operator_callback_matches(
                 node,
-                (operator, public, &candidates),
+                (operator, public, &candidates, available),
                 (template, inputs),
                 (&result_shapes, &[], false),
                 (explicit.as_ref(), &mut given),
@@ -822,7 +829,15 @@ impl<'a> Typer<'a> {
                 .role()
                 == Some(Role::Value);
             let actual = operator_callback_type(public, taken, value);
-            let requirements = self.answers(module, declaration, &chosen.generics);
+            let requirements = self.answers_at(
+                module,
+                declaration,
+                &chosen.generics,
+                &[],
+                self.results
+                    .reports
+                    .map(|_| Location::new(self.env.file, name.span)),
+            );
             // OPS-2, GEN-5: a callback that selects core's structural
             // `==`, or a candidate whose requirement it answers, has an
             // equality for each part, as a written `==` of the pair has.
@@ -905,7 +920,12 @@ impl<'a> Typer<'a> {
     fn operator_callback_matches(
         &mut self,
         node: &SourceUse,
-        (operator, public, candidates): (OperatorRef, &Signature, &[Candidate<'a>]),
+        (operator, public, candidates, available): (
+            OperatorRef,
+            &Signature,
+            &[Candidate<'a>],
+            usize,
+        ),
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
         (result_shapes, result_requirements, require_receiver_proof): (
             &[&Type],
@@ -987,10 +1007,23 @@ impl<'a> Typer<'a> {
         self.with_callback_role(template, |typer, role| {
             let at = node.at();
             let cycles_before = typer.solver.cycles();
-            let (selected, untold) =
+            let ((selected, untold), excluded) =
                 typer.with_call_requirements(operator, given, &wanted, at, |typer, frame| {
                     typer.admitted_for_callback(operator, candidates, given, &wanted, role, frame)
                 });
+            if !untold && selected.len() == 1 && typer.solver.cycles() == cycles_before {
+                let token = node
+                    .name()
+                    .map_or(at, |name| Location::new(typer.env.file, name.span));
+                typer.report_decision(
+                    token,
+                    operator,
+                    &wanted,
+                    given,
+                    &selected,
+                    excluded + available - candidates.len(),
+                );
+            }
             // A cycle found under the callback's test leaves it untold,
             // as any call it rejects is (GEN-16).
             (selected, untold || typer.solver.cycles() > cycles_before)
@@ -2283,7 +2316,7 @@ fn reflected_arguments<'a>(
                     .is_some_and(|reference| {
                         let (matches, unknown) = typer.operator_callback_matches(
                             node,
-                            (operator, public, candidates),
+                            (operator, public, candidates, candidates.len()),
                             (template, inputs),
                             (&shapes, &trial_result.requirements, require_proof),
                             (Some(&reference), &mut given),
@@ -2312,8 +2345,9 @@ fn reflected_arguments<'a>(
                 }),
             };
             let possible = typer.with_callback_role(template, |typer, role| {
-                let (admitted, unknown) =
-                    typer.admitted_for_callback(operator, candidates, &given, &wanted, role, None);
+                let (admitted, unknown) = typer
+                    .admitted_for_callback(operator, candidates, &given, &wanted, role, None)
+                    .0;
                 if unknown || !admitted.is_empty() {
                     return true;
                 }
@@ -2326,8 +2360,9 @@ fn reflected_arguments<'a>(
                 for argument in &mut given {
                     argument.type_evidence = true;
                 }
-                let (admitted, unknown) =
-                    typer.admitted_for_callback(operator, candidates, &given, &wanted, role, None);
+                let (admitted, unknown) = typer
+                    .admitted_for_callback(operator, candidates, &given, &wanted, role, None)
+                    .0;
                 unknown || !admitted.is_empty()
             });
             typer.take_back(mark, false);

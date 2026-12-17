@@ -97,13 +97,30 @@ pub fn stack_size(limits: hgl_parser::Limits) -> usize {
 /// (UNIT-1). A file whose `module` line the parser could not read belongs
 /// to no module and is left out; the parser has reported it.
 pub fn analyse(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {
-    analyse_with_test_candidates(files, diagnostics, true).0
+    analyse_with_test_candidates(files, diagnostics, true, None).0
+}
+
+/// Analyse the same program as [`analyse`], retaining GEN-5 decisions
+/// in source order. Compiler-supplied files and generic bodies are omitted.
+pub fn analyse_with_selections(
+    files: &[ParsedFile],
+    diagnostics: &mut Diagnostics,
+) -> (Program, Vec<crate::selections::Call>) {
+    let reports = crate::values::Reports::default();
+    let (program, _) = analyse_with_test_candidates(files, diagnostics, true, Some(&reports));
+    let mut calls = reports.finish();
+    calls.retain(|call| {
+        files
+            .iter()
+            .any(|file| file.file == call.call.file && !file.compiler_supplied)
+    });
+    (program, calls)
 }
 
 /// Analyse for a production build or run, retaining diagnostics from every body.
 /// Test-view instances are kept out of the resulting production units (TST-1).
 pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {
-    analyse_with_test_candidates(files, diagnostics, false).0
+    analyse_with_test_candidates(files, diagnostics, false, None).0
 }
 
 /// Analyse the surviving source and retain the unbound bodies for TST-13.
@@ -112,7 +129,7 @@ pub fn analyse_for_rejections<'a>(
     files: &'a [ParsedFile],
     diagnostics: &mut Diagnostics,
 ) -> (Program, RejectionChecks<'a>) {
-    analyse_with_test_candidates(files, diagnostics, true)
+    analyse_with_test_candidates(files, diagnostics, true, None)
 }
 
 /// The original builder output, before name resolution and GEN-14 choices.
@@ -168,6 +185,7 @@ impl RejectionChecks<'_> {
             &self.rejection_owners,
             diagnostics,
             true,
+            None,
         );
     }
 }
@@ -176,6 +194,7 @@ fn analyse_with_test_candidates<'a>(
     files: &'a [ParsedFile],
     diagnostics: &mut Diagnostics,
     tests: bool,
+    reports: Option<&crate::values::Reports>,
 ) -> (Program, RejectionChecks<'a>) {
     let built = body::build(files);
     if cfg!(debug_assertions) {
@@ -189,6 +208,7 @@ fn analyse_with_test_candidates<'a>(
         &rejection_owners,
         diagnostics,
         tests,
+        reports,
     );
     let checks = RejectionChecks {
         store: Arc::clone(&built.store),

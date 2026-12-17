@@ -434,6 +434,13 @@ impl<'a> Typer<'a> {
         generics: Option<&CallArguments>,
         reading: OperatorRead<'_>,
     ) -> (ExprKind, Type) {
+        self.report_site(
+            operator,
+            list.at(),
+            Location::new(self.env.file, name.span),
+            crate::selections::Form::Named,
+            expected,
+        );
         let before_spread = matches!(reading, OperatorRead::BeforeSpread);
         let replay = match reading {
             OperatorRead::Replay(call) => Some(call),
@@ -873,10 +880,32 @@ impl<'a> Typer<'a> {
             explicit_result: result_written,
             callback: None,
         };
+        // GEN-8: a written destination can also constrain the result
+        // through membership (e.g. convert<T> gives T or result<T, error>).
+        // That is distinct from the bare-result flag used by inference.
+        let destination = self.results.reports.and_then(|_| {
+            explicit.iter().flatten().find_map(|binding| match binding {
+                Argument::Type(ty)
+                    if wanted
+                        .among
+                        .as_ref()
+                        .is_some_and(|types| types.contains(ty)) =>
+                {
+                    Some(ty)
+                }
+                _ => None,
+            })
+        });
+        let report = Wanted {
+            place: destination.or(wanted.place),
+            explicit_result: result_written || destination.is_some(),
+            among: None,
+            callback: None,
+        };
         let past_requiring = self.solver.past_requiring();
         let at = Location::new(self.env.file, name.span);
         let cycles_before = self.solver.cycles();
-        let ((mut selected, untold), function_errors) =
+        let (((mut selected, untold), function_errors), excluded) =
             self.with_call_requirements(operator, &given, &wanted, at, |typer, frame| {
                 typer.admitted_with_function_errors(
                     operator,
@@ -938,6 +967,7 @@ impl<'a> Typer<'a> {
                         crate::laws::writes_predicate(program, &program.modules[*module].declarations[*declaration])
                     });
                 if formal_law {
+                    self.report_decision(at, operator, &report, &given, &selected, excluded);
                     self.results.diagnostics.emit(self.no_one_candidate(
                         (name.text.as_ref(), Location::new(self.env.file, name.span)),
                         public,
@@ -963,6 +993,10 @@ impl<'a> Typer<'a> {
             }
             _ => None,
         };
+        // GEN-8: retain a real selection before any diagnostic-only retry.
+        if selected.len() == 1 {
+            self.report_decision(at, operator, &report, &given, &selected, excluded);
+        }
         if selected.is_empty() && function_errors.is_empty() && nullable_place.is_some() {
             // A nonfallible bare candidate may have no place-based
             // binding even for admission. Try the payload only to
@@ -982,6 +1016,7 @@ impl<'a> Typer<'a> {
                 self.report_failure(function_errors);
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
+            self.report_decision(at, operator, &report, &given, &selected, excluded);
             let diagnostic = self.no_one_candidate(
                 (name.text.as_ref(), at),
                 public,

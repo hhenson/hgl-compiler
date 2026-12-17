@@ -134,6 +134,8 @@ enum Read {
 
 /// One kept reading.
 struct Reading<'a> {
+    // GEN-5 observations follow the HIR without making a pure read impure.
+    reports: Box<[super::reports::Event]>,
     expected: Expected,
     context: Context<'a>,
     read: Read,
@@ -170,6 +172,8 @@ pub(super) struct Context<'a> {
     /// Whether the construct's allowance was spent: a reading made then
     /// reads less.
     spent: bool,
+    /// First selection observation of this reading.
+    reports: usize,
     /// First deferred format call made by this reading.
     patterns: usize,
     /// What the reading may change besides the flow: compared after it.
@@ -227,6 +231,7 @@ impl<'a> Typer<'a> {
             sinks: self.results.sinks(),
             solver,
             spent: self.spent,
+            reports: self.results.reports.map_or(0, super::Reports::len),
             patterns: self.env.program.pattern_mark(),
             footprint: self.footprint(),
         })
@@ -244,7 +249,8 @@ impl<'a> Typer<'a> {
 
     fn footprint(&self) -> Footprint {
         Footprint {
-            results: self.results.mark(),
+            // Observations are replayable, like FMT-3 patterns.
+            results: self.results.footprint(),
             type_queries: self.type_query_locations.len(),
             immediate_calls: self
                 .anonymous_flow
@@ -309,6 +315,9 @@ impl<'a> Typer<'a> {
     /// context. Using an impure one is counted ([`Readings::unapplied`]).
     fn reading(&mut self, at: Site, expected: &Expected, pure: bool) -> Option<(Read, bool)> {
         let found = self.kept_reading(at, expected, pure)?;
+        if let Some(reports) = self.results.reports {
+            reports.replay(&found.reports);
+        }
         if !found.patterns.is_empty() {
             self.env
                 .program
@@ -349,6 +358,12 @@ impl<'a> Typer<'a> {
             Box::default()
         };
         self.readings.by_node.entry(at).or_default().push(Reading {
+            reports: self
+                .results
+                .reports
+                .filter(|_| pure)
+                .map(|reports| reports.since(context.reports))
+                .unwrap_or_default(),
             patterns,
             expected,
             context,

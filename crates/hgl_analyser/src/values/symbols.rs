@@ -86,6 +86,15 @@ impl<'a> Typer<'a> {
                 }
                 let operator = UnaryOperator::Negate;
                 let identity = self.symbol_operator(operator.identity(), at);
+                if let Some(operator) = identity {
+                    self.report_site(
+                        operator,
+                        node.at(),
+                        at,
+                        crate::selections::Form::Unary,
+                        expected,
+                    );
+                }
                 // EXPR-13: "Unary configuration precedes its operand."
                 let (given, faulty) = match (&config, identity) {
                     (Some(config), Some(identity)) => {
@@ -305,6 +314,15 @@ impl<'a> Typer<'a> {
         } else {
             self.symbol_operator(operator.identity(), operator_at)
         };
+        if let Some(identity) = identity {
+            self.report_site(
+                identity,
+                node.at(),
+                operator_at,
+                crate::selections::Form::Binary,
+                place,
+            );
+        }
         // The generics chapter: a symbol's "operands are read as that
         // call's arguments are". Each is read with nothing expected of
         // it, and one with no type of its own, a `.member` or a
@@ -552,6 +570,14 @@ impl<'a> Typer<'a> {
                     Given::read(position, given.into_source(), value)
                 })
                 .collect();
+        }
+        if !scalar {
+            let written = if matches!(form, Form::Unary(_)) {
+                crate::selections::Form::Unary
+            } else {
+                crate::selections::Form::Binary
+            };
+            self.report_site(identity, node.at(), at, written, Some(&BOOL));
         }
         if self.results.diagnostics.len() != reported {
             // EXPR-6, ERR-12: a failed scalar Boolean probe still has a
@@ -1584,9 +1610,16 @@ impl<'a> Typer<'a> {
         };
         let past_requiring = self.solver.past_requiring();
         let cycles_before = self.solver.cycles();
-        let (mut selected, untold) =
+        let (((mut selected, untold), _), excluded) =
             self.with_call_requirements(operator, &given, &wanted, symbol.at, |typer, frame| {
-                typer.admitted(operator, &candidates, &given, &wanted, frame)
+                typer.admitted_with_function_errors(
+                    operator,
+                    &candidates,
+                    &given,
+                    &wanted,
+                    None,
+                    frame,
+                )
             });
         // GEN-16: a cycle found under this symbol's test is its
         // rejection, already reported at the symbol (`requires.cycle`):
@@ -1668,8 +1701,16 @@ impl<'a> Typer<'a> {
             }
             _ => None,
         };
-        if selected.is_empty() && unsettled.is_empty() && nullable_place.is_some() {
-            selected.extend(self.nullable_result_candidate(operator, &candidates, &given, &wanted));
+        if selected.is_empty()
+            && unsettled.is_empty()
+            && nullable_place.is_some()
+            && let Some(provisional) =
+                self.nullable_result_candidate(operator, &candidates, &given, &wanted)
+        {
+            // GEN-8: this binding only explains the unresolved result.
+            selected.push(provisional);
+        } else {
+            self.report_decision(symbol.at, operator, &wanted, &given, &selected, excluded);
         }
         if selected.len() == 1
             && let Some(chosen) = selected.pop()

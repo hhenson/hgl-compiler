@@ -380,6 +380,32 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         uses: &[(usize, Location)],
     ) -> Vec<hir::Answer> {
+        self.answers_at(module, declaration, generics, uses, None)
+    }
+
+    /// OPS-12: only a selected comparison default introduces a call at
+    /// the user's site. Other requirement tests are not source calls.
+    pub(in crate::values) fn answers_at(
+        &mut self,
+        module: usize,
+        declaration: usize,
+        generics: &[Argument],
+        uses: &[(usize, Location)],
+        at: Option<Location>,
+    ) -> Vec<hir::Answer> {
+        let site = at.filter(|_| {
+            let unit = &self.env.program.modules[module];
+            let declared = &unit.declarations[declaration];
+            Some(module) == self.env.program.core()
+                && matches!(
+                    declared.kind,
+                    DeclarationKind::Implementation(Role::Value, _)
+                )
+                && matches!(
+                    declared.name.as_str(),
+                    "eq_" | "ne_" | "lt_" | "le_" | "gt_" | "ge_"
+                )
+        });
         // OPS-2: core's structural `==` compares each part by what `==`
         // selects for the part's type.
         self.note_parts((module, declaration), generics);
@@ -455,7 +481,7 @@ impl<'a> Typer<'a> {
                 self.solver.push_test(testing);
                 let answer = self.answer(
                     (module, declaration),
-                    (index, operator),
+                    (index, operator, site),
                     (file, operands),
                     result.as_ref(),
                     negated,
@@ -483,7 +509,7 @@ impl<'a> Typer<'a> {
     fn answer(
         &mut self,
         (module, declaration): (usize, usize),
-        (index, operator): (usize, OperatorRef),
+        (index, operator, site): (usize, OperatorRef, Option<Location>),
         (file, operands): (FileId, Vec<(SourceUse, Type)>),
         result: Option<&Type>,
         negated: bool,
@@ -506,14 +532,29 @@ impl<'a> Typer<'a> {
                 generics,
                 type_packs,
                 tested,
+                comparison,
             }) => {
+                if let (Some(site), Some(comparison), Some(reports)) =
+                    (site, comparison, self.results.reports)
+                {
+                    let unit = &program.modules[operator.module];
+                    let op = &unit.declarations[operator.declaration];
+                    reports.push(crate::values::reports::Event::Comparison(
+                        site,
+                        std::rc::Rc::new((
+                            crate::values::reports::identity(unit, op),
+                            op.exported,
+                            std::rc::Rc::unwrap_or_clone(comparison),
+                        )),
+                    ));
+                }
                 // The candidate's own requirements are answered
                 // with this one under test, as they were tested
                 // when it was selected: one that comes back to it,
                 // or goes past [`REQUIRING`], is not answered.
                 let pushed = tested.map(|tested| self.solver.push_key(*tested)).is_some();
                 let requirements = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-                    self.answers(module, declaration, &generics)
+                    self.answers_at(module, declaration, &generics, &[], site)
                 });
                 if pushed {
                     self.solver.pop_key();
@@ -1252,10 +1293,32 @@ impl<'a> Typer<'a> {
         let frame = admission.frame;
         // Each requirement under test is a level of the typer calling
         // itself; `stacker` gives the thread more stack where it runs low.
-        let (mut selected, untold) = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-            self.admitted_for_requirement(operator, &candidates, &given, &wanted, frame)
-        });
+        let ((mut selected, untold), excluded) =
+            stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
+                self.admitted_for_requirement(operator, &candidates, &given, &wanted, frame)
+            });
         self.solver.end_admission(admission);
+        let mut comparison = None;
+        if let Some(reports) = self.results.reports {
+            use crate::selections::{Form, Origin, Outcome, Setting};
+            let op = &program.modules[operator.module].declarations[operator.declaration];
+            if !testing_requirement && let Some(arg) = given.first() {
+                let at = arg.value.at;
+                let mut call = self.report_header(operator, at, at, Form::Named, wanted.place);
+                call.origin = Origin::Implied("FMT-5");
+                call.setting = Setting::ValueBody;
+                if !untold {
+                    call.outcome = self.report_outcome(operator, &given, &selected, excluded);
+                }
+                reports.push(crate::values::reports::Event::Site(std::rc::Rc::new(call)));
+            } else if Some(operator.module) == program.core()
+                && matches!(op.name.as_str(), "eq_" | "compare_")
+                && let Outcome::Selected(report) =
+                    self.report_outcome(operator, &given, &selected, excluded)
+            {
+                comparison = Some(std::rc::Rc::from(report));
+            }
+        }
         if untold {
             return None;
         }
@@ -1269,6 +1332,7 @@ impl<'a> Typer<'a> {
                 generics: chosen.generics,
                 type_packs: chosen.type_packs,
                 tested: key.clone().map(Box::new),
+                comparison,
             },
             _ => Answered::Unmet,
         };
