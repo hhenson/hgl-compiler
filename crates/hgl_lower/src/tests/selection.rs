@@ -236,6 +236,24 @@ fn zoned_inside(flag: bool, value: i64) -> i64 {
 fn graph_after(flag: bool, value: i64) -> i64 {
     return summed(if flag { return 1 } else { value }, doubled(value))
 }
+fn zoned_outer(flag: bool, value: i64) -> i64 {
+    return zoned(if flag { return 1 } else { value })
+}
+fn zoned_around(flag: bool, value: i64) -> i64 {
+    return summed(zoned(if flag { return 1 } else { value }), value)
+}
+fn zoned_continuing(flag: bool, value: i64) -> i64 {
+    return doubled(if flag { return 1 } else { placed(@[Nowhere/Atlantis], value) })
+}
+fn zoned_branch_call(flag: bool, value: i64) -> i64 {
+    return doubled(if flag { return 1 } else { zoned(value) })
+}
+fn zoned_branch_statement(flag: bool, value: i64) -> i64 {
+    return doubled(if flag { return 1 } else {
+        let placed_value = zoned(value)
+        placed_value
+    })
+}
 fn refused_inside(const outer: bool, flag: bool, value: i64) -> i64 {
     if outer { record(summed(doubled(value), if flag { return 1 } else { value })) }
     return value
@@ -809,8 +827,10 @@ fn a_returning_argument_stands_as_a_statement() {
 /// refused there, where an argument before it could change or fail: a
 /// local a continuing branch or the condition names, a constant, a zoned
 /// literal, or a call. So it does where a zoned literal after it, or in a
-/// graph a later argument calls, would be checked while the returning
-/// branch is selected (`zoned_inside`), and where the
+/// graph a later argument calls (`zoned_inside`), a call around it
+/// (`zoned_outer`, `zoned_around`) or the continuing branch
+/// (`zoned_continuing`, `zoned_branch_call`, `zoned_branch_statement`),
+/// would be checked while the returning branch is selected, and where the
 /// continuing value is ordinary, which would leave a lifted call with no
 /// connection (CTRL-13, FN-6).
 #[test]
@@ -824,6 +844,11 @@ fn an_argument_that_could_change_or_fail_keeps_the_if_a_value() {
         ("zoned_first", 0),
         ("zoned_after", 0),
         ("zoned_inside", 0),
+        ("zoned_outer", 0),
+        ("zoned_around", 0),
+        ("zoned_continuing", 0),
+        ("zoned_branch_call", 0),
+        ("zoned_branch_statement", 0),
         ("ordinary_value", 0),
     ] {
         let at = At::new(&program, name, index);

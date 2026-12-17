@@ -92,9 +92,10 @@ fn comparison_operands_bind_in_written_order() {
 }
 
 /// CTRL-5, EXPR-2, LEX-12: a returning argument stays refused where a later
-/// argument calls a graph that places a zone, which building the continuing
-/// branch would check while the returning one is selected. A later graph
-/// call with no such literal lets it stand as a statement.
+/// argument, the call around it or the continuing branch calls a graph that
+/// places a zone, which building the continuing branch would check while
+/// the returning one is selected. A later graph call with no such literal
+/// lets it stand as a statement.
 #[test]
 fn a_later_graph_that_places_a_zone_keeps_the_argument_refused() {
     let directory = scratch("zoned-later");
@@ -112,18 +113,29 @@ fn zoned_inside(flag: bool, value: i64) -> i64 {
 fn graph_after(flag: bool, value: i64) -> i64 {
     return summed(if flag { return 1 } else { value }, doubled(value))
 }
+fn zoned_outer(flag: bool, value: i64) -> i64 {
+    return zoned(if flag { return 1 } else { value })
+}
+fn zoned_continuing(flag: bool, value: i64) -> i64 {
+    return doubled(if flag { return 1 } else { zoned(value) })
+}
 ",
     );
     let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
     let errors = text(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{errors}");
     let refused: Vec<_> = errors.split("error[").skip(1).collect();
-    assert_eq!(refused.len(), 1, "{errors}");
-    assert!(
-        refused[0].contains("a `return` in an `if` over a connection whose value is used here")
-            && refused[0].contains("m.hgl:7:19"),
-        "{errors}"
-    );
+    assert_eq!(refused.len(), 3, "{errors}");
+    for (refused, at) in refused
+        .iter()
+        .zip(["m.hgl:7:19", "m.hgl:13:18", "m.hgl:16:20"])
+    {
+        assert!(
+            refused.contains("a `return` in an `if` over a connection whose value is used here")
+                && refused.contains(at),
+            "{at}: {errors}"
+        );
+    }
 }
 
 /// CTRL-11, EXPR-3: one arm assigning current cannot supply the second

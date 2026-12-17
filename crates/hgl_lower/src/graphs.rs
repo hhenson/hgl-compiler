@@ -184,10 +184,11 @@ pub(crate) struct ArgumentReturn<'s> {
 ///   is first read);
 /// - the condition or a continuing branch's statements name such a local, so
 ///   they could change it before the call reads it (EXPR-2, FN-15);
-/// - building an argument written after it, through the graphs it calls,
-///   can check a literal that can fail (LEX-12): a continuing branch's child
-///   graph is built, and such a literal checked, even while the returning
-///   branch is selected (CTRL-5);
+/// - building a continuing branch as rewritten, its statements and the
+///   statement with its value in the `if`'s place, through the graphs it
+///   calls, can check a literal that can fail (LEX-12): its child graph is
+///   built, and such a literal checked, even while the returning branch is
+///   selected (CTRL-5);
 /// - a continuing branch can also return, or gives no value or an ordinary
 ///   one (CTRL-13, FN-6);
 /// - the `if` has no `else`, or is the statement's whole value, which the
@@ -216,7 +217,7 @@ pub(crate) fn argument_arms<'s>(
     let mut arm = |branch: &Expr| {
         let (statements, value) = parts(branch);
         if always_returns(program, statements) {
-            return Some(statements.to_vec());
+            return Some((statements.to_vec(), false));
         }
         if may_return(statements) || returning(value) {
             return None;
@@ -231,18 +232,25 @@ pub(crate) fn argument_arms<'s>(
         // then what it gives.
         let mut arm = statements.to_vec();
         arm.push(with_argument(statement, &path, value.clone()));
-        Some(arm)
+        Some((arm, true))
     };
     let arms = [arm(then)?, arm(otherwise)?];
-    if earlier.iter().any(|local| named.contains(local))
-        || later_literal_may_fail(program, statement_value(statement)?, &path)
-    {
+    if earlier.iter().any(|local| named.contains(local)) {
         return None;
     }
+    // LEX-12: one pass over each continuing arm covers the arguments after
+    // the `if`, every call around it and the branch itself.
+    let mut seen = Vec::new();
+    if arms.iter().any(|(arm, continuing)| {
+        *continuing && builds_fallible_literal(program, arm, None, &mut seen)
+    }) {
+        return None;
+    }
+    let [(then, _), (otherwise, _)] = arms;
     Some(ArgumentReturn {
         at: found.at,
         condition,
-        arms,
+        arms: [then, otherwise],
     })
 }
 
@@ -293,32 +301,12 @@ fn returning_argument<'e>(
     None
 }
 
-/// True where building an argument after the one at `path`, at any depth
-/// of calls, can check a literal that can fail (LEX-12): see
-/// [`builds_fallible_literal`].
-fn later_literal_may_fail(program: &Program, value: &Expr, path: &[usize]) -> bool {
-    let mut at = value;
-    let mut seen = Vec::new();
-    for &index in path {
-        let ExprKind::Call { arguments, .. } = &at.kind else {
-            return false;
-        };
-        if arguments[index + 1..]
-            .iter()
-            .any(|later| builds_fallible_literal(program, &[], Some(&later.value), &mut seen))
-        {
-            return true;
-        }
-        at = &arguments[index].value;
-    }
-    false
-}
-
 /// LEX-12, FN-9: whether building `statements` and `value` can check a
 /// literal that can fail where it is evaluated. A graph called is composed
 /// while it is built, so its body is followed, once each (`seen`). A callee
 /// whose body is not known here, a callable parameter or an operator not
-/// yet selected, may hold one.
+/// yet selected (also one in a generic body not yet instantiated), may hold
+/// one.
 fn builds_fallible_literal<'a>(
     program: &Program,
     statements: &'a [Stmt],
@@ -341,6 +329,7 @@ fn builds_fallible_literal<'a>(
                     None => found = true,
                 },
             },
+            ExprKind::DeferredBinary { .. } | ExprKind::DeferredNegation { .. } => found = true,
             _ => {}
         }
     };

@@ -94,10 +94,11 @@ lowering and transpiler: partial
   EXPR-2). An argument written before it must be a literal or a local that
   cannot fail and that neither the condition nor those statements name.
   An earlier argument that acts or can fail, a constant or zoned literal
-  included (UNIT-13, LEX-12), a later argument whose building, through the
-  graphs it calls, checks a zoned literal, an `if` with no `else`, a
-  continuing branch that can also return or gives an ordinary value, and an
-  `if` anywhere but an argument keep the value refusal.
+  included (UNIT-13, LEX-12), a continuing branch whose building as
+  rewritten (its statements, later arguments and the calls around the `if`),
+  through the graphs it calls, checks a zoned literal, an `if` with no
+  `else`, a continuing branch that can also return or gives an ordinary
+  value, and an `if` anywhere but an argument keep the value refusal.
 - A `switch` with no `default` whose resolved labels cover its `bool` or enum
   selector, and every case body of which returns, returns on every path: it
   completes a returning branch's continuation, after a loop pass or inside one
