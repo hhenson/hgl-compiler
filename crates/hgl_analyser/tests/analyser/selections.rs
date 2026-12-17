@@ -35,6 +35,13 @@ fn selected(call: &Call) -> &Selected {
     selected
 }
 
+fn written_calls<'a>(text: &'a str, calls: &[Call]) -> Vec<&'a str> {
+    calls
+        .iter()
+        .map(|c| &text[c.call.span.start as usize..c.call.span.end as usize])
+        .collect()
+}
+
 fn first(call: &Call) -> &Argument {
     &selected(call).parameters[0].arguments[0]
 }
@@ -709,4 +716,139 @@ const fn use_bool() -> i64 => choose(true)
     assert_eq!(calls[0].form, Form::Bare);
     assert!(selected(&calls[0]).generics.is_empty());
     assert_eq!(calls[1].operator.name, "choose");
+}
+
+/// GEN-6, GEN-7: each closed default has one lexical owner even when
+/// the surrounding declaration takes type parameters.
+#[test]
+fn independent_defaults_in_generic_declarations() {
+    let calls = check(
+        r#"module m
+const fn f<T>(x: T, n: i64 = 1 + 2) -> i64 => n
+struct Box<T> {
+    item: T
+    n: i64 = 1 + 2
+}
+operator pick<T>(x: T) -> T
+impl const fn pick<T>{opt: i64 = 1 + 2}(x: T) -> T => x
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 3);
+    for (call, (name, kind)) in calls.iter().zip([
+        ("f", Kind::Function),
+        ("Box", Kind::Struct),
+        ("pick", Kind::Candidate),
+    ]) {
+        assert_eq!(call.enclosing.identity.name, name);
+        assert_eq!(call.enclosing.kind, kind);
+        assert_eq!(call.enclosing.part, Part::Default);
+        assert_eq!(call.operator.name, "add_");
+        selected(call);
+    }
+}
+
+/// GEN-6, GEN-7 and GEN-5: the element request can change the winner
+/// when the sequence is checked against list<f64>.
+#[test]
+fn dependent_element_request() {
+    let calls = check(
+        r#"module m
+operator seed<A, R>(x: A) -> R
+impl const fn seed(x: i64) -> i64 => x
+impl const fn seed(x: f64) -> f64 => x
+operator choose<T>{fallback: list<T> = [seed(1)], other: i64 = 1 + 2}(value: T) -> i64
+impl const fn choose{fallback: list<f64>, other: i64}(value: f64) -> i64 => other
+const fn use_it() -> i64 => choose(1.0)
+"#,
+        &[],
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .map(|c| c.operator.name.as_str())
+            .collect::<Vec<_>>(),
+        ["add_", "choose"]
+    );
+    selected(&calls[0]);
+}
+
+/// GEN-7 and FN-17: a closed receiving template does not close a
+/// forwarded constant. Concrete options work in both call forms.
+#[test]
+fn forwarded_default_arguments() {
+    let text = r#"module m
+operator bias<const N: i64>(x: i64) -> i64
+impl const fn bias(x: i64) -> i64 => x
+const fn use_callback(f: const fn(i64) -> i64) -> i64 => f(1)
+operator choose<const N: i64>{
+    a: i64 = use_callback(bias<N>), b: i64 = bias<N>(1),
+    c: i64 = use_callback(bias<2>), d: i64 = bias<2>(1)
+}(x: i64) -> i64
+operator tag<T>(x: i64) -> i64
+impl const fn tag(x: i64) -> i64 => x
+const fn tagged<T>(x: T, a: i64 = use_callback(tag<T>), b: i64 = tag<T>(1), c: i64 = use_callback(tag<i64>)) -> i64 => c
+"#;
+    let calls = check(text, &[]);
+    assert_eq!(
+        written_calls(text, &calls),
+        ["bias<2>", "bias<2>(1)", "tag<i64>"]
+    );
+    for call in &calls {
+        selected(call);
+        assert!(!call.requested.as_ref().unwrap().written);
+    }
+}
+
+/// FN-17 and GEN-8: an explicit option supplies no result request.
+/// A type argument naming the result does.
+#[test]
+fn callback_result_source() {
+    let calls = check(
+        r#"module m
+operator bias<const enabled: bool>(x: i64) -> i64
+impl const fn bias<const enabled: bool>(x: i64) -> i64 => x
+operator pick<R>(x: i64) -> R
+impl const fn pick(x: i64) -> i64 => x
+const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)
+const fn a() -> i64 => apply(bias<true>)
+const fn b() -> i64 => apply(pick<i64>)
+const fn to_float(f: const fn(i64) -> f64) -> f64 => f(1)
+const fn c() -> f64 => to_float(convert<f64>)
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 3);
+    for call in &calls {
+        assert_eq!(call.form, Form::Bare);
+        selected(call);
+    }
+    assert!(!calls[0].requested.as_ref().unwrap().written);
+    assert!(calls[1].requested.as_ref().unwrap().written);
+    assert!(calls[2].requested.as_ref().unwrap().written);
+}
+
+/// GEN-7, EXPR-8, EXPR-9, CTRL-10: only open entries take a request
+/// from specialization. A written destination takes precedence (GEN-8).
+#[test]
+fn mixed_element_requests() {
+    let text = r#"module m
+operator seed<A, R>(x: A) -> R
+impl const fn seed(x: i64) -> i64 => x
+impl const fn seed(x: f64) -> f64 => x
+struct Box<T> {
+    item: T
+    pair: tuple<i64, list<T>> = (seed(1), [seed(2)])
+    more: list<T>? = [seed(3)]
+    fixed: list<T> = [seed<i64, i64>(4)]
+    entries: dict<i64, T> = [seed(5): seed(6)]
+    unknown: T = [seed(7)]
+    branches: list<T> = [if true { seed(8) } else { seed(9) }]
+}
+"#;
+    let calls = check(text, &[]);
+    assert_eq!(
+        written_calls(text, &calls),
+        ["seed(1)", "seed<i64, i64>(4)", "seed(5)"]
+    );
 }

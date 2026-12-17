@@ -544,6 +544,11 @@ impl<'a> Typer<'a> {
                 *argument = crate::instance::placed(argument, &map);
             }
         }
+        self.report_bindings(
+            Location::new(self.env.file, name.span),
+            &explicit,
+            pack.as_ref(),
+        );
         let mut found = explicit.clone();
         from_place(public, expected, &mut found);
         let mut context = None;
@@ -882,22 +887,7 @@ impl<'a> Typer<'a> {
             explicit_result: result_written,
             callback: None,
         };
-        // GEN-8: a written destination can also constrain the result
-        // through membership (e.g. convert<T> gives T or result<T, error>).
-        // That is distinct from the bare-result flag used by inference.
-        let destination = self.results.reports.and_then(|_| {
-            explicit.iter().flatten().find_map(|binding| match binding {
-                Argument::Type(ty)
-                    if wanted
-                        .among
-                        .as_ref()
-                        .is_some_and(|types| types.contains(ty)) =>
-                {
-                    Some(ty)
-                }
-                _ => None,
-            })
-        });
+        let destination = self.report_destination(&explicit, wanted.among.as_deref());
         let report = Wanted {
             place: destination.or(wanted.place),
             explicit_result: result_written || destination.is_some(),

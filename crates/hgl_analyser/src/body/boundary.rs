@@ -977,6 +977,7 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
             (_, Some("EnumOf"), "written") => true,
             (_, Some("InstanceTypeQuery"), "bindings") => true,
             ("src/values/function_arguments.rs", Some("Operator"), "written") => true,
+            ("src/values/reports.rs", Some("Requested"), "written") => true,
             _ => false,
         }
     }

@@ -683,7 +683,13 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let bindings = if node.reference() {
-            Some(self.reference_bindings(node, name, public)?)
+            let bindings = self.reference_bindings(node, name, public)?;
+            self.report_bindings(
+                token,
+                &bindings.explicit.fixed,
+                bindings.explicit.pack.as_ref(),
+            );
+            Some(bindings)
         } else {
             None
         };
@@ -1025,7 +1031,13 @@ impl<'a> Typer<'a> {
                 let token = node
                     .name()
                     .map_or(at, |name| Location::new(typer.env.file, name.span));
-                typer.report_decision(token, operator, &wanted, given, &selected, excluded);
+                // FN-17: admission uses the whole explicit signature.
+                // GEN-8 tracks whether the caller wrote the output itself.
+                let report = Wanted {
+                    explicit_result: explicit.is_some_and(|reference| reference.written_result),
+                    ..wanted
+                };
+                typer.report_decision(token, operator, &report, given, &selected, excluded);
             }
             // A cycle found under the callback's test leaves it untold,
             // as any call it rejects is (GEN-16).
@@ -1109,7 +1121,13 @@ impl<'a> Typer<'a> {
             return None;
         }
         let among = self.result_among(operator, public, &map, &own);
+        let fixed = &bindings.explicit.fixed;
+        let written_result = self.results.reports.is_some()
+            && (super::operators::bare_result_parameter(public)
+                .is_some_and(|index| matches!(fixed[index], Some(Argument::Type(_))))
+                || self.report_destination(fixed, among.as_deref()).is_some());
         Some(OperatorReference {
+            written_result,
             sources: bindings.explicit.sources.clone(),
             signature,
             generics,
@@ -1927,6 +1945,7 @@ impl<'a> Typer<'a> {
 
 /// The public operator signature and its resolved generic arguments (FN-17).
 struct OperatorReference<'a> {
+    written_result: bool,
     sources: Vec<Option<super::Written<'a>>>,
     signature: FunctionType,
     generics: Vec<Argument>,

@@ -8,7 +8,10 @@ use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
-use super::Typer;
+use super::{Typer, Written};
+use crate::declared::mentions;
+use crate::hir::TypePackArgument;
+use crate::types::Argument as Binding;
 use crate::{
     Declaration, DeclarationKind, Module, OperatorRef, TestCandidateScope, Type, selections::*,
 };
@@ -24,6 +27,8 @@ pub(super) enum Event {
     Decision(Location, Option<TestCandidateScope>, Rc<Decision>),
     /// GEN-7: this default's call depends on an enclosing parameter.
     PerInstance(Location),
+    /// GEN-7: this expression will receive a result request at specialization.
+    OpenPlace(Location),
     /// An implicit result read at a whole expression (ERR-12, ERR-15).
     Read(Location, Read),
     /// A comparison called by a default at this operator token (OPS-12).
@@ -82,6 +87,63 @@ impl Reports {
         self.0.borrow_mut().push(event);
     }
 
+    /// GEN-7, EXPR-8, EXPR-9: the lexical reader erases a generic
+    /// expectation. Follow the written entries that will receive it on
+    /// specialization, keeping closed positions in the same literal.
+    pub(super) fn default_place(&self, written: Written<'_>, place: &Type, own: &[Location]) {
+        if !mentions(place, own) {
+            return;
+        }
+        let node = written.ungrouped();
+        let place = super::fit::not_null(Some(place)).unwrap_or(place);
+        if node.aggregate().is_some() {
+            match place {
+                Type::List { element, .. } | Type::Set(element) => {
+                    for entry in node.entries() {
+                        self.default_place(entry, element, own);
+                    }
+                }
+                Type::Tuple(types) => {
+                    for (entry, ty) in node.entries().zip(types) {
+                        self.default_place(entry, ty, own);
+                    }
+                }
+                Type::Dict { key, value } => {
+                    for pair in node.entries().filter(|entry| entry.pair()) {
+                        for (entry, ty) in pair.entries().zip([key, value]) {
+                            self.default_place(entry, ty, own);
+                        }
+                    }
+                }
+                // The whole aggregate shape is still open.
+                Type::Parameter { .. } | Type::PackMember { .. } => {
+                    for entry in node.entries() {
+                        self.default_place(entry, place, own);
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            // CTRL-10: only the branch results receive the request.
+            match node.term() {
+                crate::body::Term::Region { .. } => {
+                    if let Some(tail) = node.retain().tail() {
+                        self.default_place(tail.view(), place, own);
+                    }
+                }
+                crate::body::Term::Select { .. } => {
+                    for branch in [true, false]
+                        .into_iter()
+                        .filter_map(|yes| node.retain().branch(yes))
+                    {
+                        self.default_place(branch.view(), place, own);
+                    }
+                }
+                _ => self.push(Event::OpenPlace(node.at())),
+            }
+        }
+    }
+
     /// Join each committed decision to its source site. The last reading
     /// stands where a graph settled the same operator more than once.
     pub(crate) fn finish(self, equalities: Option<&TestEqualities>) -> Vec<Call> {
@@ -117,6 +179,13 @@ impl Reports {
                 }
                 Event::PerInstance(at) => {
                     per_instance.insert(at);
+                }
+                Event::OpenPlace(at) => {
+                    if let Some(&i) = expressions.get(&at)
+                        && !matches!(records[i].requested, Some(Requested { written: true, .. }))
+                    {
+                        per_instance.insert(records[i].operator_at);
+                    }
                 }
                 Event::Read(at, read) => {
                     if let Some(&i) = expressions.get(&at)
@@ -244,11 +313,9 @@ pub(super) fn identity(module: &Module, declaration: &Declaration) -> Identity {
 
 impl<'a> Typer<'a> {
     pub(super) fn report_calls(mut self, reports: Option<&'a Reports>, part: Part) -> Self {
-        // GEN-6: independent calls in a public operator default are
-        // decided once, before its candidates inherit that default.
-        if self.env.signature.generics.is_empty()
-            || (part == Part::Default && self.env.declaration.kind == DeclarationKind::Operator)
-        {
+        // GEN-6, GEN-7: independent defaults are decided once at their
+        // declaration. Generic bodies still await their instances.
+        if self.env.signature.generics.is_empty() || part == Part::Default {
             self.results.reports = reports;
             self.results.part = part;
         }
@@ -299,6 +366,46 @@ impl<'a> Typer<'a> {
     pub(super) fn report_per_instance(&self, at: Location) {
         if let Some(reports) = self.results.reports {
             reports.push(Event::PerInstance(at));
+        }
+    }
+
+    /// GEN-8: a written destination can constrain the output through
+    /// membership (convert<T> gives T or result<T, error>). This is
+    /// separate from the bare-result flag used by inference.
+    pub(super) fn report_destination<'b>(
+        &self,
+        fixed: &'b [Option<Binding>],
+        among: Option<&[Type]>,
+    ) -> Option<&'b Type> {
+        self.results.reports?;
+        let types = among?;
+        fixed.iter().flatten().find_map(|binding| match binding {
+            Binding::Type(ty) if types.contains(ty) => Some(ty),
+            _ => None,
+        })
+    }
+
+    /// GEN-7, GEN-8: written arguments can forward a parameter even
+    /// when the operands and the receiving template are concrete.
+    pub(super) fn report_bindings(
+        &self,
+        at: Location,
+        fixed: &[Option<Binding>],
+        pack: Option<&TypePackArgument>,
+    ) {
+        if self.results.reports.is_none() || self.env.signature.generics.is_empty() {
+            return;
+        }
+        let own = self.env.generic_locations();
+        if fixed.iter().flatten().any(|binding| match binding {
+            Binding::Type(ty) => mentions(ty, &own),
+            Binding::Constant(c) => c.value.names_one_of(&own),
+            Binding::NoResult => false,
+        }) || pack.is_some_and(|pack| {
+            pack.types.iter().any(|ty| mentions(ty, &own))
+                || pack.forwarded_from.is_some_and(|at| own.contains(&at))
+        }) {
+            self.report_per_instance(at);
         }
     }
 
