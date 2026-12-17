@@ -1967,6 +1967,147 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         Away(file.to_path_buf(), aside)
     };
 
+    // A path is followed as the system follows it: a link where it is met,
+    // and `..` from where the path has led by then. This one reads as the
+    // recorded library and is another prefix's.
+    {
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                std::fs::remove_file(&self.0).unwrap();
+            }
+        }
+        std::fs::create_dir(other_deps.join("lib/below")).unwrap();
+        let jump = own_deps.join("lib/jump");
+        std::os::unix::fs::symlink(other_deps.join("lib/below"), &jump).unwrap();
+        let _removed = Gone(jump.clone());
+        let recorded = std::fs::canonicalize(own_deps.join(&fmt_library)).unwrap();
+        let name = recorded.file_name().unwrap();
+        let spelled = jump.join("..").join(name);
+        let other = std::fs::canonicalize(other_deps.join("lib").join(name)).unwrap();
+        assert_eq!(std::fs::canonicalize(&spelled).unwrap(), other);
+        let through = format!(
+            "set_property(TARGET fmt::fmt PROPERTY IMPORTED_LOCATION_RELEASE \"{}\")\n",
+            spelled.display()
+        );
+        let because = format!("fmt::fmt is imported as {}", other.display());
+        left_unchanged(
+            "preloaded fmt through a link and ..",
+            &format!("{}{through}", preload(&["fmt"])),
+            &because,
+        );
+        stopped(
+            "redirected fmt through a link and ..",
+            &redirected("fmt", &format!("@\n{through}")),
+            &because,
+        );
+        // So is what the library's own build looks at each time it links.
+        let linking = |library: &Path| {
+            run(Command::new(&cmake)
+                .arg(format!("-DLIBRARIES={}", library.display()))
+                .arg(format!("-DDIRECTORY={}", own_deps.join("lib").display()))
+                .arg("-P")
+                .arg(package.join("hglrt-check-linked.cmake")))
+        };
+        succeeded("linking the recorded fmt", linking(&recorded));
+        let output = linking(&spelled);
+        let said = text(&output.stderr)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(!output.status.success(), "linking through ..: {said}");
+        let because = format!("the runtime links {}", other.display());
+        assert!(said.contains(&because), "linking through ..: {said}");
+        // And what the library is configured against.
+        let through_deps = private_deps("through-deps");
+        std::os::unix::fs::symlink(other_deps.join("lib/below"), through_deps.join("lib/jump"))
+            .unwrap();
+        let config = through_deps.join("lib/cmake/fmt/fmt-config.cmake");
+        let mut given = std::fs::read_to_string(&config).unwrap();
+        given.push_str(&format!(
+            "\nset_property(TARGET fmt::fmt PROPERTY IMPORTED_LOCATION_RELEASE \"{}\")\n",
+            through_deps.join("lib/jump/..").join(name).display()
+        ));
+        std::fs::write(&config, given).unwrap();
+        let output = runtime_configure("through", &guarded, &through_deps, &[]);
+        let said = text(&output.stderr)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            !output.status.success(),
+            "through ..: it configured: {said}"
+        );
+        let because = format!("fmt::fmt imports {}, not a library in", other.display());
+        assert!(
+            said.contains(&because),
+            "through ..: no `{because}` in: {said}"
+        );
+    }
+
+    // A target must have a library for the configuration being built: where
+    // it maps one, among what it maps to. The consumer here builds Debug.
+    {
+        let mapped = |to: &str| {
+            format!("set_property(TARGET fmt::fmt PROPERTY MAP_IMPORTED_CONFIG_DEBUG \"{to}\")\n")
+        };
+        let because = "fmt::fmt has no library for the configuration Debug";
+        left_unchanged(
+            "preloaded fmt mapped to what it lacks",
+            &format!("{}{}", preload(&["fmt"]), mapped("RelWithDebInfo")),
+            because,
+        );
+        stopped(
+            "redirected fmt mapped to what it lacks",
+            &redirected("fmt", &format!("@\n{}", mapped("RelWithDebInfo"))),
+            because,
+        );
+        for (what, before) in [
+            (
+                "preloaded",
+                format!("{}{}", preload(&["fmt"]), mapped("RelWithDebInfo;Release")),
+            ),
+            (
+                "redirected",
+                redirected("fmt", &format!("@\n{}", mapped("RelWithDebInfo;Release"))),
+            ),
+        ] {
+            let said = optional_after(false, Some(&before));
+            assert!(
+                said.contains("found\n"),
+                "{what} fmt mapped to what it has: {said}"
+            );
+        }
+    }
+
+    // A path that is not there is not resolved to be refused: declining says
+    // nothing CMake could make an error of.
+    for (what, property, value, because) in [
+        (
+            "a library that is not there",
+            "IMPORTED_LOCATION_RELEASE",
+            "/hglrt-test-nowhere/lib/libfmt.so",
+            "fmt::fmt is imported as /hglrt-test-nowhere/lib/libfmt.so",
+        ),
+        (
+            "headers that are not there",
+            "INTERFACE_INCLUDE_DIRECTORIES",
+            "/hglrt-test-nowhere/include",
+            "fmt::fmt gives headers from [/hglrt-test-nowhere/include]",
+        ),
+    ] {
+        left_with(
+            what,
+            false,
+            &["-Werror=dev".to_string()],
+            Some(&format!(
+                "{}set_property(TARGET fmt::fmt PROPERTY {property} \"{value}\")\n",
+                preload(&["fmt"])
+            )),
+            because,
+        );
+    }
+
     // Looking is all that is done before the imports begin: a version file
     // is not run to be asked its version. One that has changed, and would
     // write a file and a cache entry if it were run, is not run.
@@ -2497,6 +2638,64 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
             &fmt_version_number(&given),
         );
         runtime_refused("split-spelling-hgraph", &split, &own_deps, &[], &directory);
+    }
+    // The path a target imports is kept as it is spelled, and looked at
+    // before anything is imported. Here it leads by a link to the library,
+    // which stays where it is while the link goes, or leads elsewhere.
+    {
+        let spelled = private_sdk("spelled-sdk");
+        let library = format!("lib/libhgraph_runtime{}", std::env::consts::DLL_SUFFIX);
+        let link = std::fs::canonicalize(spelled.join(&library)).unwrap();
+        let mut kept = link.clone().into_os_string();
+        kept.push(".1");
+        std::fs::rename(&link, &kept).unwrap();
+        std::os::unix::fs::symlink(&kept, &link).unwrap();
+        let built = runtime("spelled", &spelled, &own_deps);
+        succeeded(
+            "spelled-unchanged",
+            consumer("spelled-unchanged", &built, &[]),
+        );
+        std::fs::remove_file(&link).unwrap();
+        refused_unrun(
+            "an imported path that is gone",
+            &built,
+            &["the library of hgraph::runtime, is not there"],
+        );
+        std::os::unix::fs::symlink(std::fs::canonicalize(old.join(&library)).unwrap(), &link)
+            .unwrap();
+        refused_unrun(
+            "an imported path that leads elsewhere",
+            &built,
+            &["the library of hgraph::runtime, now resolves to"],
+        );
+    }
+    // So is each directory of headers a target gives, not only `include`.
+    {
+        let headed = private_sdk("headed-sdk");
+        let directory = headed.join("include/third_party");
+        let built = runtime("headed", &headed, &own_deps);
+        succeeded(
+            "headed-unchanged",
+            consumer("headed-unchanged", &built, &[]),
+        );
+        std::fs::rename(&directory, headed.join("third-party-aside")).unwrap();
+        refused_unrun(
+            "a header directory that is gone",
+            &built,
+            &[
+                "/include/third_party, a header directory of",
+                "is not there",
+            ],
+        );
+        std::os::unix::fs::symlink(old.join("include/third_party"), &directory).unwrap();
+        refused_unrun(
+            "a header directory that leads elsewhere",
+            &built,
+            &[
+                "/include/third_party, a header directory of",
+                "now resolves to",
+            ],
+        );
     }
     // Of a link, which of the two version files is the config file's is
     // CMake's to say. That one alone is enough, and the other alone is not.

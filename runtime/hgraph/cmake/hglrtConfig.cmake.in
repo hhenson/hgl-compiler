@@ -91,7 +91,7 @@ foreach(_hglrt_prefix sdk deps)
     if(NOT IS_DIRECTORY "${_hglrt_dir}")
         _hglrt_mismatch(_hglrt_wrong "${_hglrt_dir} is not there" "${_hglrt_include_${_hglrt_prefix}}" "no such directory")
     else()
-        file(REAL_PATH "${_hglrt_dir}" _hglrt_resolved)
+        _hglrt_real_path("${_hglrt_dir}" _hglrt_resolved)
         if(NOT _hglrt_resolved STREQUAL _hglrt_include_${_hglrt_prefix})
             _hglrt_mismatch(_hglrt_wrong "${_hglrt_dir} now resolves to ${_hglrt_resolved}"
                 "${_hglrt_include_${_hglrt_prefix}}" "${_hglrt_resolved}")
@@ -110,7 +110,7 @@ foreach(_hglrt_package IN LISTS _hglrt_packages)
         _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} is not there"
             "${_hglrt_dir}" "no such directory")
     else()
-        file(REAL_PATH "${_hglrt_dir}" _hglrt_resolved)
+        _hglrt_real_path("${_hglrt_dir}" _hglrt_resolved)
         if(NOT _hglrt_resolved STREQUAL _hglrt_dir)
             _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} now resolves to ${_hglrt_resolved}"
                 "${_hglrt_dir}" "${_hglrt_resolved}")
@@ -121,27 +121,10 @@ foreach(_hglrt_package IN LISTS _hglrt_packages)
     _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
 endforeach()
 
-# A recorded library that is gone, or is now a link to another.
-foreach(_hglrt_target IN LISTS _hglrt_described)
-    string(MAKE_C_IDENTIFIER "${_hglrt_target}" _hglrt_id)
-    foreach(_hglrt_library IN LISTS _hglrt_libraries_${_hglrt_id})
-        set(_hglrt_wrong "")
-        if(IS_DIRECTORY "${_hglrt_library}")
-            _hglrt_mismatch(_hglrt_wrong "${_hglrt_library}, the library of ${_hglrt_target}, is not there"
-                "the file ${_hglrt_library}" "a directory")
-        elseif(NOT EXISTS "${_hglrt_library}")
-            _hglrt_mismatch(_hglrt_wrong "${_hglrt_library}, the library of ${_hglrt_target}, is not there"
-                "the file ${_hglrt_library}" "no such file")
-        else()
-            file(REAL_PATH "${_hglrt_library}" _hglrt_resolved)
-            if(NOT _hglrt_resolved STREQUAL _hglrt_library)
-                _hglrt_mismatch(_hglrt_wrong "${_hglrt_library}, the library of ${_hglrt_target}, now resolves to ${_hglrt_resolved}"
-                    "${_hglrt_library}" "${_hglrt_resolved}")
-            endif()
-        endif()
-        _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
-    endforeach()
-endforeach()
+# A library or a directory of headers that is gone, or now leads to another,
+# by the path the recorded targets give it.
+_hglrt_check_paths(_hglrt_wrong)
+_hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
 
 # A target the consumer has already, from another package.
 set(_hglrt_preloaded "find hglrt before the package that defines that target, or have that package come from the \

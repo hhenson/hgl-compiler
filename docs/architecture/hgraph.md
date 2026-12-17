@@ -817,7 +817,8 @@ has one boundary, the first import (#1805):
    of the consumer's: a version file is compared with the recorded one, not
    run. hglrt is not found where a component is required; a recorded package
    is gone, or a config file, version file or library of it is gone or is a
-   directory; a dependency's version file is another; a config or version
+   directory, or a path to a library or to headers that the recorded targets
+   give no longer leads where it did; a dependency's version file is another; a config or version
    file CMake could choose has come, gone, or become a link or a link to
    another, counting the version files of what a config file links to, which
    `CMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS` can have it run; `lib`, `include` or a
