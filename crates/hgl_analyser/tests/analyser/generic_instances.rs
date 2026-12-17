@@ -4904,6 +4904,62 @@ fn a_membership_authorises_a_dependent_inline_list_argument() {
     assert_eq!(called(&checked, &instance("c3")), ["score(list<f64, 1>)"]);
 }
 
+/// TYPE-18: the descriptor overload gives each member a different tag.
+const TAG_QUERY: &str = r#"struct Tag<const K: Type> { rank: i64 }
+const fn values<T>() -> list<T> => []
+operator descriptor<I, O>(input: I) -> O
+impl const fn descriptor(input: list<i64>) -> bool => true
+impl const fn descriptor(input: list<str>) -> str => ""
+"#;
+
+/// GEN-7 D2/D4, TYPE-18, OPS-2: each membership alternative supplies the
+/// type of the first tuple position, including on a contextual reread of
+/// the constructor. I1 selects the same equality as the concrete body.
+#[test]
+fn tuple_equality_resolves_a_query_for_each_member() {
+    let checked = module(&format!(
+        r#"{TAG_QUERY}const fn self_equal<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> bool
+    requires T in {{i64, str}} => (a, 1) == (a, 1)
+export const fn probe(a: Tag<type(true)>) -> bool => self_equal(1, a)
+export const fn other(a: Tag<type("")>) -> bool => self_equal("s", a)
+const fn flag(a: Tag<type(true)>) -> bool => (a, 1) == (a, 1)
+const fn text(a: Tag<type("")>) -> bool => (a, 1) == (a, 1)
+const fn compare<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> bool
+    requires T in {{i64, str}} => (a, 1) == (Tag<type(descriptor(values<T>()))>(rank: 1), 1)
+"#,
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (caller, concrete) in [("probe", "flag"), ("other", "text")] {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        assert_eq!(
+            called(&checked, &instance),
+            called(&checked, body(&checked, concrete))
+        );
+    }
+}
+
+/// GEN-7 D2/D4, TYPE-18, OPS-2: the fixed tag fits the first member
+/// only. The declaration must fail even without a call.
+#[test]
+fn tuple_equality_rejects_the_member_with_a_different_query_result() {
+    let checked = module(&format!(
+        r#"{TAG_QUERY}const fn compare<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> bool
+    requires T in {{i64, str}} => (a, 1) == (Tag<type(true)>(rank: 1), 1)
+"#,
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:40 operator/operator.no_candidate OPS-2"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("for `T` = `str`"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3, FN-17: the same inline list read in an anonymous function given
 /// to an operator. The callback's template, `fn(i64) -> i64`, is the same
 /// for each member of `T`; what its body reads is not. A callback's

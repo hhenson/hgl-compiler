@@ -3047,6 +3047,22 @@ impl<'a> Typer<'a> {
         }))
     }
 
+    /// GEN-7 D2/D4, TYPE-18: when rereading a literal for one member,
+    /// its locals and written type arguments see the same bindings.
+    /// Those bindings can settle a query inside a tuple position's type.
+    pub(super) fn membership_type(&self, ty: Type) -> Type {
+        if !self.modes.trying_member {
+            return ty;
+        }
+        let map: Vec<_> = self
+            .env
+            .instance()
+            .iter()
+            .map(|(at, arg)| (*at, arg))
+            .collect();
+        self.env.program.specialize_type(&ty, &map)
+    }
+
     /// What a call of `operator` with the arguments `given`, which asks
     /// `wanted` of its result, comes to in the body of the generic
     /// declaration being read, where which candidates admit it is not
@@ -3078,10 +3094,9 @@ impl<'a> Typer<'a> {
     /// rejected here, at the declaration: no candidate is known to admit
     /// it.
     ///
-    /// While one member is tried, a read of a parameter or local sees the
-    /// member in its type. An argument read as the type of its place settles
-    /// the check where it is a constant or a sequence written out, whose
-    /// entries are read again as the candidate's parameter (#1015).
+    /// GEN-7 D2/D4, EXPR-8, OPS-2: a sequence or tuple literal can take
+    /// its type from a candidate even when its entries are not constants.
+    /// Each trial reads the entries against that member's candidate.
     pub(super) fn select_per_instance(
         &mut self,
         operator: OperatorRef,
@@ -3219,9 +3234,10 @@ impl<'a> Typer<'a> {
                 crate::INSTANCES
             ))
         };
-        let constants = given.iter().all(|given| {
+        let can_try = given.iter().all(|given| {
             !given.by_place
                 || given.source().ungrouped().sequence()
+                || super::symbols::written_tuple(given.source())
                 || !matches!(
                     self.source_constant(given.source(), None),
                     Err(Fault::NotConstant)
@@ -3231,7 +3247,7 @@ impl<'a> Typer<'a> {
         if memberships.is_empty() && uses_member {
             ordinary_trials.push(Vec::new());
         }
-        if !constants || ordinary_trials.is_empty() {
+        if !can_try || ordinary_trials.is_empty() {
             return Settled::Rejected(unsettled(self));
         }
         if ordinary_trials.len() > crate::INSTANCES {
@@ -3511,6 +3527,11 @@ impl<'a> Typer<'a> {
                         ty: in_place(&given.value.ty),
                         ..given.value.clone()
                     });
+                // GEN-7 D2, TYPE-18: the member can decide the result of
+                // a query inside a tuple position's type.
+                if self.modes.trying_member {
+                    given.value.ty = program.resolve_instance_type(given.value.ty);
+                }
                 given.retried &= given.by_function;
                 if let Some(callback) = &mut given.dependent_callback {
                     if let Type::Function(template) =

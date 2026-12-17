@@ -1942,7 +1942,7 @@ pub(super) fn symbol_span(node: &SourceUse) -> Option<Span> {
 }
 
 /// True where `node` is a tuple written out: a product that is no pair.
-fn written_tuple(node: &SourceUse) -> bool {
+pub(super) fn written_tuple(node: &SourceUse) -> bool {
     let view = node.view().ungrouped();
     view.aggregate() == Some(Aggregate::Product) && !view.pair()
 }

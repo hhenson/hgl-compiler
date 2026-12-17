@@ -451,7 +451,11 @@ A lot is a quote and a quantity. `same_lot` wraps each quote in a tuple
 with its quantity and compares the tuples. Which `==` the quote part
 takes is selected in the instance, where `T` is `Quote`, so two lots
 match on price and quantity ([GEN-7][generics], [GEN-16][generics],
-[OPS-2][core-scalar]):
+[OPS-2][core-scalar]).
+
+`same_fill` compares the tuples directly. A fill can have a whole or
+fractional quantity. The compiler checks the comparison for both
+`i64` and `f64` at the declaration ([GEN-7][generics]).
 
 ```hgl
 /** Whether two values of any type that has `==` are equal. */
@@ -461,6 +465,10 @@ const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
 const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool
     requires eq_(T, T) -> bool => same((a, held), (b, wanted))
 
+/** Compare fills in whole or fractional units. */
+const fn same_fill<T>(a: Quote, b: Quote, held: T, wanted: T) -> bool
+    requires T in {i64, f64} => (a, held) == (b, wanted)
+
 test wrapped_lots_compare_by_quote_and_quantity {
     let price = Money(currency: "GBP", minor: 150)
     let first = Quote(venue: "north", price: price)
@@ -469,6 +477,10 @@ test wrapped_lots_compare_by_quote_and_quantity {
     assert same_lot(first, second, 10, 10)
     assert !same_lot(first, second, 10, 20)
     assert !same_lot(first, dearer, 10, 10)
+    assert same_fill(first, second, 10, 10)
+    assert same_fill(first, second, 0.5, 0.5)
+    assert !same_fill(first, second, 0.5, 0.25)
+    assert !same_fill(first, dearer, 0.5, 0.5)
 }
 ```
 

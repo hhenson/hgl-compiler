@@ -1046,19 +1046,7 @@ impl<'a> Typer<'a> {
             Type::Nullable(inner) if present => inner.as_ref().clone(),
             ty => ty.clone(),
         };
-        // GEN-3, GEN-7: while one member of a stated membership is tried,
-        // a read sees the member where its type names a generic parameter.
-        let ty = if self.modes.trying_member {
-            let map: Vec<_> = self
-                .env
-                .instance()
-                .iter()
-                .map(|(at, arg)| (*at, arg))
-                .collect();
-            crate::declared::substitute_within(&ty, &map)
-        } else {
-            ty
-        };
+        let ty = self.membership_type(ty);
         if let Some((_, Argument::Constant(value))) = self
             .flow
             .field_passes
