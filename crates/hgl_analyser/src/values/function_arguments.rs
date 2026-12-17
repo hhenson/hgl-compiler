@@ -1125,7 +1125,9 @@ impl<'a> Typer<'a> {
         let written_result = self.results.reports.is_some()
             && (super::operators::bare_result_parameter(public)
                 .is_some_and(|index| matches!(fixed[index], Some(Argument::Type(_))))
-                || self.report_destination(fixed, among.as_deref()).is_some());
+                || self
+                    .report_destination(operator, public, fixed, among.as_deref())
+                    .is_some());
         Some(OperatorReference {
             written_result,
             sources: bindings.explicit.sources.clone(),

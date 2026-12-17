@@ -200,12 +200,7 @@ impl<'a> Typer<'a> {
                 } else {
                     declared
                 };
-                let value = self.expression_use(written, Some(expected));
-                if let Some(reports) = self.results.reports
-                    && !self.env.signature.generics.is_empty()
-                {
-                    reports.default_place(written, declared, &self.env.generic_locations());
-                }
+                let value = self.default_expression(written, expected, declared);
                 let place = format!("the parameter `{}`", parameter.name);
                 // TYPE-12: "A `signal` input takes no default but
                 // `null`": it has no payload a constant could supply.
@@ -327,16 +322,11 @@ impl<'a> Typer<'a> {
                 };
                 let invalid_shape = shaped(&ty);
                 let reported = self.results.diagnostics.len();
-                let value = self.expression_use(written, Some(&expected));
-                if let (Some(reports), Some(ty)) = (self.results.reports, declared)
-                    && !own.is_empty()
-                {
-                    reports.default_place(
-                        written,
-                        parameter_default_type(ty, field.null_default),
-                        &own,
-                    );
-                }
+                let value = self.default_expression(
+                    written,
+                    &expected,
+                    parameter_default_type(declared.unwrap_or(&Type::Unknown), field.null_default),
+                );
                 let place = format!("the field `{}`", field.name);
                 let value = self.fit_default(value, &ty, &expected, &place);
                 // UNIT-8, ERR-9: a field default is required constant,

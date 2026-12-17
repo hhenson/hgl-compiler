@@ -90,7 +90,7 @@ impl Reports {
     /// GEN-7, EXPR-8, EXPR-9: the lexical reader erases a generic
     /// expectation. Follow the written entries that will receive it on
     /// specialization, keeping closed positions in the same literal.
-    pub(super) fn default_place(&self, written: Written<'_>, place: &Type, own: &[Location]) {
+    fn default_place(&self, written: Written<'_>, place: &Type, own: &[Location]) {
         if !mentions(place, own) {
             return;
         }
@@ -124,8 +124,26 @@ impl Reports {
                 _ => {}
             }
         } else {
-            // CTRL-10: only the branch results receive the request.
             match node.term() {
+                // EXPR-17: the collected expression takes the element
+                // request. The iteration domain has its own context.
+                crate::body::Term::Iterate {
+                    collect: crate::body::terms::CollectionMode::List,
+                    ..
+                } => {
+                    if let Some(entry) = node.retain().iteration_body() {
+                        match place {
+                            Type::List { element, .. } => {
+                                self.default_place(entry.view(), element, own)
+                            }
+                            Type::Parameter { .. } | Type::PackMember { .. } => {
+                                self.default_place(entry.view(), place, own)
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                // CTRL-10: only the branch results receive the request.
                 crate::body::Term::Region { .. } => {
                     if let Some(tail) = node.retain().tail() {
                         self.default_place(tail.view(), place, own);
@@ -322,6 +340,70 @@ impl<'a> Typer<'a> {
         self
     }
 
+    /// UNIT-8, GEN-7: the lexical read drops a generic expectation
+    /// as a whole. A tuple or dictionary can still contain closed
+    /// positions. Read their selections with the declared context in a
+    /// private reader, leaving the default's diagnostics and HIR alone.
+    pub(super) fn default_expression(
+        &mut self,
+        written: Written<'_>,
+        expected: &Type,
+        declared: &Type,
+    ) -> crate::hir::Expr {
+        let Some(reports) = self
+            .results
+            .reports
+            .filter(|_| !self.env.signature.generics.is_empty())
+        else {
+            return self.expression_use(written, Some(expected));
+        };
+        let own = self.env.generic_locations();
+        if !mentions(declared, &own) {
+            return self.expression_use(written, Some(expected));
+        }
+        let contextual = matches!(expected, Type::Unknown)
+            && declared.any_part(
+                &|ty| {
+                    matches!(
+                        ty,
+                        Type::Tuple(_) | Type::Dict { .. } | Type::List { size: Some(_), .. }
+                    )
+                },
+                &|_| false,
+            );
+        let value = if contextual {
+            self.results.reports = None;
+            let value = self.expression_use(written, Some(expected));
+            self.results.reports = Some(reports);
+            self.report_default_slots(reports, written, declared, &own);
+            value
+        } else {
+            self.expression_use(written, Some(expected))
+        };
+        reports.default_place(written, declared, &own);
+        value
+    }
+
+    // Give the ordinary literal reader the closed slots without
+    // introducing provisional requests in their open siblings.
+    fn report_default_slots(
+        &self,
+        reports: &Reports,
+        written: Written<'_>,
+        declared: &Type,
+        own: &[Location],
+    ) {
+        let selecting = RefCell::default();
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let mut reader = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics)
+            .report_calls(Some(reports), Part::Default);
+        reader.modes = self.modes.clone();
+        let unknown = Binding::Type(Type::Unknown);
+        let map: Vec<_> = own.iter().map(|&at| (at, &unknown)).collect();
+        let context = crate::substitute_within(declared, &map);
+        reader.expression_use(written, Some(&context));
+    }
+
     fn enclosing(&self) -> Enclosing {
         let module = self.env.module;
         let owner = self.env.declaration;
@@ -374,14 +456,32 @@ impl<'a> Typer<'a> {
     /// separate from the bare-result flag used by inference.
     pub(super) fn report_destination<'b>(
         &self,
+        operator: OperatorRef,
+        public: &crate::Signature,
         fixed: &'b [Option<Binding>],
         among: Option<&[Type]>,
     ) -> Option<&'b Type> {
         self.results.reports?;
         let types = among?;
-        fixed.iter().flatten().find_map(|binding| match binding {
-            Binding::Type(ty) if types.contains(ty) => Some(ty),
-            _ => None,
+        // Match the parameter *before* substitution. An input may
+        // have the same type as a literal member of the result set.
+        let sets = self.result_memberships(operator, public)?;
+        sets.iter().find_map(|set| {
+            // Every alternative must name the same destination. In
+            // particular, R in {A, f64} does not request A.
+            let mut parameters = set.parts().map(|member| {
+                let written = self.env.program.written_of(member.owner, member.used)?;
+                super::operators::output_parameter(public, &written.ty)
+            });
+            // The first member must exist and name a parameter.
+            let index = parameters.next().flatten()?;
+            if !parameters.all(|other| other == Some(index)) {
+                return None;
+            }
+            match fixed.get(index)?.as_ref()? {
+                Binding::Type(ty) if types.contains(ty) => Some(ty),
+                _ => None,
+            }
         })
     }
 

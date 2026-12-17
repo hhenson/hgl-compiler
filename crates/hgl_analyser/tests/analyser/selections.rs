@@ -6,6 +6,10 @@ use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
 
 fn check(text: &str, errors: &[&str]) -> Vec<Call> {
+    checked_program(text, errors).1
+}
+
+fn checked_program(text: &str, errors: &[&str]) -> (hgl_analyser::Program, Vec<Call>) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut files = crate::common::with_core(&mut sources, text, &mut diagnostics);
@@ -14,9 +18,12 @@ fn check(text: &str, errors: &[&str]) -> Vec<Call> {
     }
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let mut plain = diagnostics.clone();
-    analyse(&files, &mut plain);
-    let (_, calls) = analyse_with_selections(&files, &mut diagnostics);
+    let ordinary = analyse(&files, &mut plain);
+    let (program, calls) = analyse_with_selections(&files, &mut diagnostics);
     assert_eq!(diagnostics, plain);
+    for (before, after) in ordinary.modules.iter().zip(&program.modules) {
+        assert_eq!(before.defaults, after.defaults);
+    }
     let codes: Vec<_> = diagnostics
         .as_slice()
         .iter()
@@ -25,7 +32,7 @@ fn check(text: &str, errors: &[&str]) -> Vec<Call> {
         .collect();
     assert_eq!(codes, errors, "{diagnostics:?}");
     assert!(calls.iter().all(|call| call.call.file == files[0].file));
-    calls
+    (program, calls)
 }
 
 fn selected(call: &Call) -> &Selected {
@@ -851,4 +858,180 @@ struct Box<T> {
         written_calls(text, &calls),
         ["seed(1)", "seed<i64, i64>(4)", "seed(5)"]
     );
+}
+
+/// GEN-5, GEN-7, EXPR-8, EXPR-17: the lexical request for a closed
+/// position must agree with the selected call in the specialized HIR.
+#[test]
+fn specialized_field_requests() {
+    use hgl_analyser::hir::{Callee, ExprKind};
+    use hgl_analyser::{Argument, Detail, FieldRef, Scalar, Type, substitute_within};
+
+    let text = r#"module m
+operator seed<A, R>(x: A) -> R
+impl const fn seed(x: i64) -> i64 => x
+impl const fn seed(x: f64) -> f64 => x
+operator pick<A, B, R>(x: B) -> R requires R in {i64, f64}
+impl const fn pick(x: i64) -> i64 => x
+impl const fn pick(x: f64) -> f64 => x
+struct Box<T> {
+    marker: T
+    pair: tuple<f64, list<T>> = (seed(1), [seed(1)])
+    entries: list<T> = [for x in [1]: seed(1)]
+    values: list<T> = [pick<i64>(1)]
+}
+"#;
+    let (program, calls) = checked_program(text, &[]);
+    let module = program.modules.iter().position(|m| m.path == "m").unwrap();
+    let unit = &program.modules[module];
+    let declaration = unit
+        .declarations
+        .iter()
+        .position(|d| d.name == "Box")
+        .unwrap();
+    let Detail::Struct(boxed) = &unit.details[declaration] else {
+        panic!()
+    };
+    let float = Type::Scalar(Scalar::F64);
+    let args = [Argument::Type(float.clone())];
+    let map = [(boxed.generics[0].at, &args[0])];
+    let mut specialized = Vec::new();
+    for (field, member) in boxed.fields.iter().enumerate().skip(1) {
+        let expected = substitute_within(member.ty.as_ref().unwrap(), &map);
+        let default = program
+            .specialize_field_default(
+                FieldRef {
+                    module,
+                    declaration,
+                    field,
+                },
+                &args,
+                &expected,
+            )
+            .unwrap();
+        default.value.walk(&mut |expr| {
+            if let ExprKind::Call {
+                callee:
+                    Callee::Candidate {
+                        module,
+                        declaration,
+                        ..
+                    },
+                ..
+            } = &expr.kind
+            {
+                assert_eq!(expr.ty, float);
+                specialized.push((
+                    expr.at,
+                    program.modules[*module].declarations[*declaration].at,
+                ));
+            }
+        });
+    }
+    assert_eq!(specialized.len(), 4);
+    assert_eq!(specialized[0].1, specialized[1].1);
+    assert_eq!(specialized[0].1, specialized[2].1);
+    assert_ne!(specialized[0].1, specialized[3].1);
+    assert_eq!(written_calls(text, &calls), ["seed(1)"]);
+    assert_eq!(calls[0].call, specialized[0].0);
+    assert_eq!(selected(&calls[0]).candidate.identity.at, specialized[0].1);
+    assert_eq!(
+        calls[0].requested,
+        Some(Requested {
+            ty: float,
+            written: false
+        })
+    );
+}
+
+/// FN-17, GEN-8: a written input can equal a permitted result without
+/// determining the output. The receiver supplies that request.
+#[test]
+fn callback_input_is_not_a_destination() {
+    use hgl_analyser::{Scalar, Type};
+    let calls = check(
+        r#"module m
+operator pick<A, R>(x: A) -> R requires R in {i64, f64}
+impl const fn pick(x: i64) -> i64 => x
+impl const fn pick(x: i64) -> f64 => 2.5
+const fn apply(f: const fn(i64) -> f64) -> f64 => f(1)
+const fn a() -> f64 => apply(pick<i64>)
+const fn b() -> f64 => apply(pick<i64, f64>)
+operator choose<A, R>(x: A) -> R requires R in {A, f64}
+impl const fn choose(x: i64) -> i64 => x
+impl const fn choose(x: i64) -> f64 => 2.5
+const fn c() -> f64 => apply(choose<i64>)
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 3);
+    for (call, written) in calls.iter().zip([false, true, false]) {
+        selected(call);
+        assert_eq!(
+            call.requested,
+            Some(Requested {
+                ty: Type::Scalar(Scalar::F64),
+                written
+            })
+        );
+    }
+}
+
+/// GEN-7, EXPR-17: only the collected expression takes the element
+/// request. Domains and explicitly requested outputs stay closed.
+#[test]
+fn comprehension_request_positions() {
+    use hgl_analyser::{Scalar, Type};
+    let text = r#"module m
+operator seed<A, R>(x: A) -> R
+impl const fn seed(x: i64) -> i64 => x
+impl const fn seed(x: f64) -> f64 => x
+const fn collect<T>(x: T, data: list<T> = [for i in [seed(1)]: seed(2)]) -> T => x
+struct Box<T> {
+    marker: T
+    pair: tuple<list<f64>, list<T>> = ([for i in [1]: seed(3)], [seed<i64, i64>(4)])
+    converted: tuple<i64, list<T>> = (1, [convert<f64>(5)])
+}
+"#;
+    let calls = check(text, &[]);
+    assert_eq!(
+        written_calls(text, &calls),
+        ["seed(1)", "seed(3)", "seed<i64, i64>(4)", "convert<f64>(5)"]
+    );
+    for (call, result) in calls
+        .iter()
+        .zip([Scalar::I64, Scalar::F64, Scalar::I64, Scalar::F64])
+    {
+        assert_eq!(selected(call).result.given, Some(Type::Scalar(result)));
+    }
+    assert!(calls[2].requested.as_ref().unwrap().written);
+    assert!(calls[3].requested.as_ref().unwrap().written);
+}
+
+/// GEN-8: equality with a literal in the allowed set does not supply
+/// an output. A written result parameter takes priority.
+#[test]
+fn named_input_is_not_a_destination() {
+    use hgl_analyser::{Scalar, Type};
+    let calls = check(
+        r#"module m
+operator pick<A, B, R>(x: B) -> R requires R in {i64, f64}
+impl const fn pick(x: i64) -> i64 => x
+impl const fn pick(x: f64) -> f64 => x
+const fn a() -> f64 => pick<i64>(1)
+const fn b() -> f64 => pick<i64, f64, f64>(1)
+"#,
+        &[],
+    );
+    assert_eq!(calls.len(), 2);
+    for (call, written) in calls.iter().zip([false, true]) {
+        selected(call);
+        assert_eq!(
+            call.requested,
+            Some(Requested {
+                ty: Type::Scalar(Scalar::F64),
+                written
+            })
+        );
+    }
 }

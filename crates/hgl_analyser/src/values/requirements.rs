@@ -607,14 +607,7 @@ impl<'a> Typer<'a> {
         map: &[(Location, &Argument)],
         own: &[Location],
     ) -> Option<Vec<Type>> {
-        let Some(Type::Parameter { at, .. }) = &public.result else {
-            return None;
-        };
-        let module = &self.env.program.modules[operator.module];
-        let declaration = &module.declarations[operator.declaration];
-        let condition = declaration.written_condition(self.env.program)?;
-        let mut sets = Vec::new();
-        result_sets(self.env.program, &condition, *at, &mut sets);
+        let sets = self.result_memberships(operator, public)?;
         // The types one set admits; `None` for a set with a member that
         // is no type, or that still names a generic parameter. Such a
         // set says nothing here.
@@ -3068,7 +3061,7 @@ pub(super) fn conjoined_terms(
 /// The set of each requirement `name in {...}` in `node`: the relation
 /// itself, the sides of an `&&`, and those in parentheses. Each must
 /// hold, so the name is in every one of them.
-fn result_sets(
+pub(super) fn result_sets(
     program: &Program,
     node: &SourceUse,
     parameter: Location,

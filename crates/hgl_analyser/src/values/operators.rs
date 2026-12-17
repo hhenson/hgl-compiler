@@ -29,7 +29,7 @@ use super::inference::{
 use super::lifting::contextual_type_is_pending;
 use super::operands::generic_default;
 use super::operands::ungrouped;
-use super::requirements::cycle_reported;
+use super::requirements::{cycle_reported, result_sets};
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -191,6 +191,24 @@ impl<'a> Typer<'a> {
             OutputInputs::DeclarationWitness,
         );
         request.unfit.is_none().then_some(request.generics)
+    }
+
+    /// GEN-4: keep the original members so a selection report can
+    /// distinguish an output parameter from a coincidentally equal input.
+    pub(super) fn result_memberships(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+    ) -> Option<Vec<SourceUse>> {
+        let Some(Type::Parameter { at, .. }) = &public.result else {
+            return None;
+        };
+        let module = &self.env.program.modules[operator.module];
+        let declaration = &module.declarations[operator.declaration];
+        let condition = declaration.written_condition(self.env.program)?;
+        let mut sets = Vec::new();
+        result_sets(self.env.program, &condition, *at, &mut sets);
+        Some(sets)
     }
 
     pub(super) fn request_output(
@@ -887,7 +905,8 @@ impl<'a> Typer<'a> {
             explicit_result: result_written,
             callback: None,
         };
-        let destination = self.report_destination(&explicit, wanted.among.as_deref());
+        let destination =
+            self.report_destination(operator, public, &explicit, wanted.among.as_deref());
         let report = Wanted {
             place: destination.or(wanted.place),
             explicit_result: result_written || destination.is_some(),
@@ -3276,7 +3295,13 @@ pub(super) fn from_place(
 
 /// The public generic named by a bare result or bare fallible success.
 pub(super) fn bare_result_parameter(public: &Signature) -> Option<usize> {
-    let result = match public.result.as_ref()? {
+    output_parameter(public, public.result.as_ref()?)
+}
+
+/// GEN-8: the same destination can occur directly or as a fallible
+/// success in an output membership requirement.
+pub(super) fn output_parameter(public: &Signature, ty: &Type) -> Option<usize> {
+    let result = match ty {
         Type::Result { value, error } if **error == Type::Error => value.as_ref(),
         other => other,
     };
