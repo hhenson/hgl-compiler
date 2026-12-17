@@ -136,13 +136,15 @@ impl Index {
 
 /// FN-7, GEN-8: use the two existing sorted indexes to restrict
 /// dependency evidence to this discarded lambda, even in a large module.
+/// Each record comes with its term, so a caller tests nesting by
+/// owner and preorder (#1649).
 pub(super) fn lambda_sites<'a>(
     program: &'a Program,
     module: usize,
     lambda: super::Written<'_>,
 ) -> (
-    impl Iterator<Item = &'a crate::types::WrittenType>,
-    impl Iterator<Item = &'a CallArguments>,
+    impl Iterator<Item = (TermKey, &'a crate::types::WrittenType)>,
+    impl Iterator<Item = (TermKey, &'a CallArguments)>,
 ) {
     let sites = &program.instance_sites[module];
     let unit = &program.modules[module];
@@ -151,11 +153,11 @@ pub(super) fn lambda_sites<'a>(
         sites
             .annotations
             .region(store, lambda.site())
-            .map(|i| unit.annotation(i)),
+            .map(|i| (unit.annotation_keys[i], unit.annotation(i))),
         sites
             .applications
             .region(store, lambda.site())
-            .map(|i| unit.application(i)),
+            .map(|i| (unit.application_keys[i], unit.application(i))),
     )
 }
 

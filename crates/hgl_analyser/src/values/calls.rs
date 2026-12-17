@@ -60,7 +60,8 @@ pub(super) struct PairPhases {
     /// The value signature's inferred result when checking a callback-dependent
     /// pair. A discarded reading has no flow or bindings to replay.
     independent_value_results: PairResults<Option<Type>>,
-    local_reads: OnceCell<HashMap<Location, Vec<Span>>>,
+    /// #1649: each local's reads by preorder, for membership in a call.
+    local_reads: OnceCell<HashMap<Location, Vec<u32>>>,
 }
 
 // Rollback compares the selection context, not the memoized probe answers.
@@ -100,47 +101,60 @@ impl PairPhases {
         self.call.site()
     }
 
+    /// Whether a local's declaration is in this pair root. A local is
+    /// known by where it is declared, so this one tests the span.
     fn contains(&self, at: Location) -> bool {
         at.file == self.scope.file
             && self.scope.span.start <= at.span.start
             && at.span.end <= self.scope.span.end
     }
 
+    /// Whether `call` is written in this pair root, by owner and
+    /// preorder (#1649).
+    fn contains_call(&self, call: &SourceUse) -> bool {
+        self.call.store.contains_site(self.call.site(), call.site())
+    }
+
     /// Find written uses of locals declared in this call (parameters,
     /// `let`, and `var` bindings whose category or assignment state may
     /// differ between a role probe and a committed read).
-    fn index_local_reads(&self, typer: &Typer<'_>) -> HashMap<Location, Vec<Span>> {
-        let mut reads = HashMap::<Location, Vec<Span>>::new();
+    fn index_local_reads(&self, typer: &Typer<'_>) -> HashMap<Location, Vec<u32>> {
+        let mut reads = HashMap::<Location, Vec<u32>>::new();
         for used in crate::body::walk::references(self.call.body(), self.call.used) {
             if let Some(Binding::Local { at, .. }) =
                 typer.env.program.binding_of(self.call.owner, used)
                 && self.contains(*at)
             {
+                let site = self.call.to(used).site();
                 reads
                     .entry(*at)
                     .or_default()
-                    .push(self.call.to(used).span());
+                    .push(self.call.store.origin(site).source_order);
             }
         }
-        for spans in reads.values_mut() {
-            spans.sort_unstable_by_key(|span| span.start);
+        for orders in reads.values_mut() {
+            orders.sort_unstable();
         }
         reads
     }
 
     /// True when `local` is declared inside this pair root and has no
-    /// resolved reference anywhere inside `call`.
-    fn local_unread_in(&self, typer: &Typer<'_>, local: &Local, call: Location) -> bool {
+    /// resolved reference anywhere inside `call`, by preorder (#1649).
+    fn local_unread_in(&self, typer: &Typer<'_>, local: &Local, call: &SourceUse) -> bool {
+        // A call in another owner holds none of this root's reads.
+        let within = if call.owner == self.call.owner {
+            self.call.store.subtree(call.site())
+        } else {
+            0..0
+        };
         self.contains(local.at)
             && self
                 .local_reads
                 .get_or_init(|| self.index_local_reads(typer))
                 .get(&local.at)
                 .is_none_or(|reads| {
-                    let first = reads.partition_point(|span| span.start < call.span.start);
-                    reads
-                        .get(first)
-                        .is_none_or(|span| span.start >= call.span.end)
+                    let first = reads.partition_point(|&order| order < within.start);
+                    reads.get(first).is_none_or(|&order| order >= within.end)
                 })
     }
 }
@@ -259,8 +273,7 @@ impl PairScope {
         &self,
         typer: &Typer<'_>,
         phases: &PairPhases,
-        call: Location,
-        call_node: &SourceUse,
+        call: &SourceUse,
         cached: ValueCategory,
         ignore_value_mode: bool,
     ) -> bool {
@@ -291,7 +304,7 @@ impl PairScope {
                             .anonymous_flow
                             .as_ref()
                             .and_then(|scope| scope.immediate_values.as_ref()))
-                    || (probed.first_local == current.first_local && !has_direct_return(call_node))
+                    || (probed.first_local == current.first_local && !has_direct_return(call))
             }
             _ => false,
         };
@@ -954,12 +967,11 @@ impl<'a> Typer<'a> {
         if let Some(ty) = self.cached_probe_type(list, expected) {
             return self.pair_probe_call((module, selected), Some(ty));
         }
-        let at = list.list_at();
         let scope = self
             .selection
             .pair_phases
             .as_ref()
-            .filter(|phases| phases.contains(at))
+            .filter(|phases| phases.contains_call(list))
             .map(|_| PairScope::of(self));
         let reported = self.results.diagnostics.len();
         let (kind, ty) = self.call_function(name, list, (module, selected), expected, generics);
@@ -985,24 +997,15 @@ impl<'a> Typer<'a> {
     /// verified as `ValueCategory::Value` with matching referenced locals
     /// match, so connection captures inside value callbacks are preserved.
     fn cached_probe_type(&self, list: &SourceUse, expected: Option<&Type>) -> Option<Type> {
-        let at = list.list_at();
-        let call_at = list.at();
         self.selection
             .pair_phases
             .as_ref()
-            .filter(|phases| phases.contains(at))
+            .filter(|phases| phases.contains_call(list))
             .and_then(|phases| {
                 phases.probe_types.get(&list.site())?.iter().find_map(
                     |(scope, cached_expected, cached_ty)| {
                         (cached_expected.as_ref() == expected
-                            && scope.matches(
-                                self,
-                                phases,
-                                call_at,
-                                list,
-                                ValueCategory::Value,
-                                true,
-                            ))
+                            && scope.matches(self, phases, list, ValueCategory::Value, true))
                         .then(|| cached_ty.clone())
                     },
                 )
@@ -1097,19 +1100,16 @@ impl<'a> Typer<'a> {
         module: usize,
         (value, temporal): (usize, usize),
     ) -> (ValueCategory, bool) {
-        let at = list.list_at();
-        let call_at = list.at();
         let cache = self
             .selection
             .pair_phases
             .as_ref()
-            .filter(|phases| phases.contains(at));
+            .filter(|phases| phases.contains_call(list));
         if let Some(phases) = cache
             && let Some(entries) = phases.categories.get(&list.site())
-            && let Some((_, category, all_fn_args_probed)) =
-                entries.iter().find(|(scope, category, _)| {
-                    scope.matches(self, phases, call_at, list, *category, false)
-                })
+            && let Some((_, category, all_fn_args_probed)) = entries
+                .iter()
+                .find(|(scope, category, _)| scope.matches(self, phases, list, *category, false))
         {
             return (*category, *all_fn_args_probed);
         }
@@ -1408,14 +1408,7 @@ impl<'a> Typer<'a> {
             && let Some(results) = phases.independent_value_results.get(&site)
             && let Some((_, _, ty)) = results.iter().find(|(scope, place, _)| {
                 place.as_ref() == expected
-                    && scope.matches(
-                        self,
-                        phases,
-                        call.at(),
-                        &call,
-                        ValueCategory::Unsettled,
-                        false,
-                    )
+                    && scope.matches(self, phases, &call, ValueCategory::Unsettled, false)
             })
         {
             return ty.clone();
