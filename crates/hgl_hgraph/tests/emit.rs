@@ -1064,6 +1064,18 @@ fn fixed_list_loop_wires_the_producer_once_before_both_positions() {
         .split_whitespace()
         .last()
         .unwrap();
+    let source = lines
+        .by_ref()
+        .find(|line| line.contains("const auto each_source_"))
+        .unwrap();
+    assert!(source.ends_with(&format!(" = {held};")), "{body}");
+    let held = source
+        .split_once(" = ")
+        .unwrap()
+        .0
+        .split_whitespace()
+        .last()
+        .unwrap();
     assert_eq!(body.matches("::hglrt::element_port(").count(), 2, "{body}");
     for position in 0..2 {
         let child = format!("::hglrt::element_port({held}, {position})");
@@ -1950,7 +1962,7 @@ fn references_are_written() {
         // entry; a value key a constant connection.
         "::hgraph::In<\"dictionary\", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_",
         "::hglrt::select_entry(dictionary_, key_, state_.modify(), out_);",
-        ".as<::hgraph::TS<::hgraph::Int>>())",
+        ".as<::hgraph::TS<::hgraph::Int>>();",
         "::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{\"A\"})",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
@@ -2023,6 +2035,42 @@ fn child_designations_are_written() {
     }
 }
 
+/// EXPR-9, TYPE-10: an inner list literal's structural port is held before
+/// the next entry is composed (EXPR-2). It names its port type, since a
+/// `const auto` declaration cannot take a bare brace list.
+#[test]
+fn a_held_list_literal_port_names_its_type() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn nested(value: i64) -> list<list<i64, 2>, 2> =>\n",
+                "    [[value, value + 1], [value + 2, value]]\n",
+                "\n",
+                "test observed { assert eval nested([2]) == [[[2, 3], [4, 2]]] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let pair = "::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>";
+    for held in ["port_04_", "port_08_"] {
+        let written = format!("const auto {held} = ::hgraph::Port<{pair}>{{&wiring_, ");
+        assert!(unit.contains(&written), "{written} in\n{unit}");
+    }
+    assert!(!unit.contains("= {&wiring_"), "{unit}");
+    assert_eq!(emitted.blocked("observed"), None);
+}
+
 /// EXPR-7: a child of a fixed list selected by a live index,
 /// `values[index]`, is a node of its own (`element_port` of the index's
 /// port), which a reader follows as the index ticks (TIME-10). Where the
@@ -2070,8 +2118,9 @@ fn a_live_index_selects_a_fixed_lists_child() {
         "return ::hglrt::element_port(values_hgl, index_hgl);",
         // The list wired first, held as a port, where either side may
         // fail (EXPR-2).
-        "[&]() { const auto list_0",
-        "return ::hglrt::element_port(list_0",
+        "const auto port_00_ = ::hgl::m_hgl::m_::w_::keep_hgl(wiring_, values_hgl);",
+        "const auto port_01_ = ::hgl::m_hgl::m_::w_::pick_hgl(wiring_, index_hgl);",
+        "return ::hglrt::element_port(port_00_, port_01_);",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
@@ -2123,17 +2172,56 @@ fn a_field_assignment_rebinds_the_var() {
         "const ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::rebind_place_hgl::m_::Point_hgl>> alias_hgl = chosen_hgl;",
         "chosen_hgl = ::hglrt::replaced_field<0>(chosen_hgl, second_hgl);",
         // The innermost field is replaced first, in the port of its parent.
-        "moved_hgl = ::hglrt::replaced_field<0>(moved_hgl, ::hglrt::replaced_field<1>(::hglrt::field_port<0>(moved_hgl), height_hgl));",
+        "const auto parent_00_ = ::hglrt::field_port<0>(moved_hgl);",
+        "moved_hgl = ::hglrt::replaced_field<0>(moved_hgl, ::hglrt::replaced_field<1>(parent_00_, height_hgl));",
         "held_hgl = ::hglrt::replaced_field<1>(held_hgl, second_hgl);",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
+    // GEN-21e.2–3: plain writeback reads after the selection. Compound
+    // writeback must reuse the one path read before it (EXPR-18).
+    let assignment = |name: &str| {
+        let start = unit
+            .split_once(&format!("namespace n_::{name}_hgl\n"))
+            .unwrap()
+            .1;
+        let body = start.split_once("current_hgl = first_hgl;").unwrap().1;
+        body.split_once("current_hgl = ::hglrt::replaced_field")
+            .unwrap()
+    };
+    let (plain, _) = assignment("plain");
+    assert!(
+        plain
+            .split_once("current_hgl = ::hglrt::selection_field")
+            .unwrap()
+            .1
+            .contains("::hglrt::field_port<0>(current_hgl)")
+    );
+    let (compound, writeback) = assignment("compound");
+    let (left, _) = compound
+        .split_once("current_hgl = ::hglrt::selection_field")
+        .unwrap();
+    assert!(left.contains("const auto parent_00_ = current_hgl;"));
+    assert!(left.contains("const auto port_01_ = ::hglrt::field_port<0>(parent_00_);"));
+    assert!(left.contains("::hglrt::field_port<1>(port_01_)"));
+    assert_eq!(compound.matches("::hglrt::field_port<").count(), 2);
+    assert!(writeback.starts_with("<0>(parent_00_, ::hglrt::replaced_field<1>(port_01_,"));
+    // EXPR-2: the first written argument is the last parameter.
+    let ordered = unit.split_once("namespace n_::ordered_hgl\n").unwrap().1;
+    let (before, after) = ordered
+        .split_once("current_hgl = ::hglrt::selection_field")
+        .unwrap();
+    assert!(before.contains("const auto argument_00_ = current_hgl;"));
+    assert!(after.contains("const auto argument_09_ = current_hgl;"));
+    assert!(after.contains("digits_hgl(wiring_, argument_09_, port_08_, argument_00_)"));
     for test in [
         "earlier_alias",
         "nested_field",
         "tuple_position",
         "compound_and_constant",
         "other_field_ticks",
+        "saved_parents",
+        "written_order",
     ] {
         assert_eq!(emitted.blocked(test), None, "{test}");
     }
@@ -2288,8 +2376,9 @@ fn an_applications_parts_are_evaluated_in_the_order_written() {
     assert!(at(every) < at("const ::hglrt::testing::Bounds bounds_ = "));
     // The entry, wired in the run, is given what was held.
     assert!(
-        at("argument_05_ = argument_03_; const ::hgraph::TimeDelta argument_06_ = argument_04_;")
-            > at("bounds_ = ")
+        at(
+            "argument_05_ = argument_03_;\n        const ::hgraph::TimeDelta argument_06_ = argument_04_;"
+        ) > at("bounds_ = ")
     );
 }
 
@@ -3758,7 +3847,9 @@ fn a_connection_of_t_is_widened_where_a_nullable_is_taken() {
         .unwrap()
         .text;
     assert!(
-        unit.contains("::hgl::m_hgl::m_::w_::shown_hgl(wiring_, (x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>())"),
+        unit.contains(
+            "const auto port_00_ = (x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();"
+        ) && unit.contains("::hgl::m_hgl::m_::w_::shown_hgl(wiring_, port_00_)"),
         "{unit}"
     );
     assert!(
@@ -3767,7 +3858,9 @@ fn a_connection_of_t_is_widened_where_a_nullable_is_taken() {
     );
     assert_eq!(emitted.blocked("designates"), None);
     assert!(
-        unit.contains("::hgl::m_hgl::m_::w_::pick_hgl(wiring_, flag_hgl, (low_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>())"),
+        unit.contains(
+            "const auto port_00_ = (low_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();"
+        ) && unit.contains("::hgl::m_hgl::m_::w_::pick_hgl(wiring_, flag_hgl, port_00_)"),
         "{unit}"
     );
 }
@@ -4207,7 +4300,7 @@ fn a_temporal_calls_defaults_are_held_in_order() {
         .expect("the graph `twice`");
     assert!(
         twice.contains(
-            "[&] { const auto argument_00_ = value_hgl; const ::hgraph::Int argument_01_ = ::hgl::m_hgl::m_::one_hgl(); const ::hgraph::Int argument_02_ = ::hgl::m_hgl::m_::one_hgl(); return ::hgl::m_hgl::m_::w_::scaled_hgl(wiring_, argument_00_, argument_01_, argument_02_); }()"
+            "const auto argument_00_ = value_hgl;\n        const ::hgraph::Int argument_01_ = ::hgl::m_hgl::m_::one_hgl();\n        const ::hgraph::Int argument_02_ = ::hgl::m_hgl::m_::one_hgl();\n        return ::hgl::m_hgl::m_::w_::scaled_hgl(wiring_, argument_00_, argument_01_, argument_02_);"
         ),
         "{twice}"
     );
@@ -4296,7 +4389,7 @@ fn a_lifted_calls_omitted_defaults_are_configuration() {
     // argument written, before the node is wired.
     assert!(
         twice.contains(
-            "[&] { const auto argument_01_ = value_hgl; const auto argument_02_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl()); const auto argument_03_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl()); const auto argument_04_ = static_cast<::hgraph::Int>(4); return ::hgraph::wire<lifted_00_>(wiring_, argument_01_, argument_02_, argument_03_, argument_04_); }()"
+            "const auto argument_00_ = value_hgl;\n        const auto argument_01_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_02_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_03_ = static_cast<::hgraph::Int>(4);\n        return ::hgraph::wire<lifted_04_>(wiring_, argument_00_, argument_01_, argument_02_, argument_03_);"
         ),
         "{twice}"
     );
@@ -6321,11 +6414,12 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
         "::hgraph::In<\"list\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> list_",
         "::hgraph::In<\"index\", ::hgraph::TS<::hgraph::Int>> index_",
         "::hglrt::select_element(list_, index_, out_);",
-        "::hgraph::wire<selected_00_>(wiring_, values_hgl, ::hglrt::constant<::hgraph::Int>(wiring_, ::hglrt::neg__i64(1))).as<::hgraph::TS<::hgraph::Int>>()",
+        "const auto port_01_ = ::hglrt::constant<::hgraph::Int>(wiring_, ::hglrt::neg__i64(1));",
+        "::hgraph::wire<selected_00_>(wiring_, values_hgl, port_01_).as<::hgraph::TS<::hgraph::Int>>()",
         // A `const` parameter's value is not known where the graph is
         // written, so its read is the selection too, the value wired as
         // a constant connection (FN-3).
-        "::hglrt::constant<::hgraph::Int>(wiring_, n_hgl)).as<::hgraph::TS<::hgraph::Int>>()",
+        "const auto port_01_ = ::hglrt::constant<::hgraph::Int>(wiring_, n_hgl);",
         // A nonnegative constant is a direct child selection, no node
         // (Core #209's control).
         "::hglrt::element_port(values_hgl, 1)",

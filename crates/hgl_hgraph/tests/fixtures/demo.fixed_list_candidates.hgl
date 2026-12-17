@@ -184,12 +184,18 @@ fn direct_node(trigger: bool, const values: list<i64, 2>) -> i64 =>
 fn direct_config(const values: list<i64, 2>) -> i64 => temporal_config{offset: 5}(values)
 fn forwarded_graph(const values: list<i64, 2>) -> i64 => capture(temporal_graph, values).value
 
+# TYPE-10: a fixed list selected from a temporary tuple outlives its
+# conversion to the candidate's unsized parameter.
+const fn pair(xs: list<i64, 2>) -> tuple<list<i64, 2>, i64> => (xs, 0)
+fn from_temporary(const xs: list<i64, 2>) -> i64 => temporal_graph(pair(xs)[0])
+
 test temporal_const_candidates_take_fixed_lists {
     assert eval direct_source(values: [3, 4]) == [3]
     assert eval arithmetic_source(values: [3, 4]) == [4]
     assert eval direct_graph(values: [5, 6]) == [5]
     assert eval direct_node(trigger: [true], values: [7, 8]) == [7]
     assert eval direct_config(values: [9, 10]) == [14]
+    assert eval from_temporary(xs: [3, 4]) == [3]
 }
 
 test forwarded_temporal_const_candidate_takes_a_fixed_list {

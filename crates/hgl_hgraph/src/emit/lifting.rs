@@ -29,7 +29,7 @@ use super::Emitter;
 use super::forms::Family;
 use super::graphs::{HeldInputs, Printer, WIRING};
 use super::names::{self, identifier};
-use super::nodes::{Context, Kind, OUT, ResultForm, Role};
+use super::nodes::{Context, Kind, OUT, Role};
 use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
@@ -84,7 +84,22 @@ impl Emitter<'_> {
             let Some(schema) = self.temporal_schema_of(&first.input) else {
                 return Some(self.missing_reason(first.at, &reasons::NULLABLE_COMPARISON));
             };
-            let port = printer.supply(self, scope, of);
+            let mut port = printer.supply(self, scope, of);
+            // EXPR-2, CTRL-14: C++ leaves call arguments unsequenced. Hold
+            // the left port when either side can rebind a `var` the other
+            // reads; a temporary is already held.
+            let rebinds = |operand: Option<&Result<Operand, wire::Unwritten>>| {
+                matches!(
+                    operand,
+                    Some(Ok(Operand::Temp { .. } | Operand::Hir { .. }))
+                )
+            };
+            if other.is_some()
+                && !matches!(of, Ok(Operand::Temp { .. }))
+                && (rebinds(Some(of)) || rebinds(other))
+            {
+                port = Printer::hold(self, scope, "left", "auto", port);
+            }
             scope.acted = true;
             return Some(if let Some(other) = other {
                 let right = printer.supply(self, scope, other);
@@ -246,8 +261,8 @@ impl Emitter<'_> {
             HeldInputs {
                 given: &supplied,
                 defaults,
+                sink: result.is_none(),
             },
-            ResultForm::Whole,
         )
     }
 
@@ -289,7 +304,7 @@ impl Emitter<'_> {
             let name = identifier(&local.name);
             let label = names::string(&local.name);
             let watched = watches_failure(&input.reads);
-            match admit {
+            let argument = match admit {
                 Some(admit) => {
                     let ty = &admit.input;
                     let schema = self.temporal_schema(ty, at)?;
@@ -358,8 +373,7 @@ impl Emitter<'_> {
                                 );
                             }
                             let cpp = self.written_type(&local.ty, at)?;
-                            let fallback =
-                                printer.operand(self, scope, fallback, ResultForm::Whole)?;
+                            let fallback = printer.operand(self, scope, fallback)?;
                             // "one that is valid and not all valid binds no
                             // fallback, its default included, and the
                             // helper is not invoked".
@@ -373,8 +387,8 @@ impl Emitter<'_> {
                             ));
                         }
                     }
-                    wired.push(printer.supply(self, scope, &input.from));
                     labels.push(None);
+                    printer.supply(self, scope, &input.from)
                 }
                 None => {
                     let ty = &local.ty;
@@ -384,15 +398,22 @@ impl Emitter<'_> {
                     roles.push(Role::Config);
                     let configured = printer.supply(self, scope, &input.from);
                     unique |= super::nodes::opaque_float_configuration(program, ty);
-                    wired.push(super::configuration::given(
+                    labels.push(Some(local.name.clone()));
+                    super::configuration::given(
                         program,
                         ty,
                         &cpp,
                         &format!("static_cast<{cpp}>({configured})"),
-                    ));
-                    labels.push(Some(local.name.clone()));
+                    )
                 }
-            }
+            };
+            wired.push(
+                if sequenced && !matches!(input.from, Ok(Operand::Temp { .. })) {
+                    Printer::hold(self, scope, "argument", "auto", argument)
+                } else {
+                    argument
+                },
+            );
         }
         let schema = match result {
             Some(result) => {
@@ -443,37 +464,12 @@ impl Emitter<'_> {
         if let Some(context) = self.temporal.as_mut() {
             context.lifted.push(text);
         }
-        // EXPR-2: the arguments in the order written, each held first
-        // where more than one may fail or one runs statements. What the
-        // caller wrote is a port or a value already.
-        let mut steps = String::new();
-        if sequenced {
-            for written in wired.iter_mut().skip(1) {
-                let held = names::temporary("argument", self.temporary());
-                steps.push_str(&format!("const auto {held} = {written}; "));
-                *written = held;
-            }
-        }
-        let held = |wiring: String| {
-            if steps.is_empty() {
-                wiring
-            } else {
-                format!("[&] {{ {steps}return {wiring}; }}()")
-            }
-        };
         if unique {
             let arguments: Vec<(Option<String>, String)> =
                 labels.into_iter().zip(wired.into_iter().skip(1)).collect();
-            return Some(held(super::nodes::unique(
-                &name,
-                schema.as_deref(),
-                &arguments,
-            )));
+            return Some(super::nodes::unique(&name, schema.as_deref(), &arguments));
         }
-        Some(held(format!(
-            "::hgraph::wire<{name}>({})",
-            wired.join(", ")
-        )))
+        Some(format!("::hgraph::wire<{name}>({})", wired.join(", ")))
     }
 
     /// `capture(callable, args...)` of the call `call` (ERR-7: "In
@@ -516,62 +512,44 @@ impl Emitter<'_> {
             unreachable!("capture ends in its call")
         };
         let mut given = Vec::new();
-        let mut prepared: Vec<Option<String>> = vec![None; producers.len()];
-        // ERR-7: name each child reader immediately after its physical
-        // input. Other producers (such as signal views) print at the call.
-        let mut readers = producers
-            .iter()
-            .filter_map(|step| {
-                let Step::Wire(wire) = step else { return None };
-                let wire::Wired::Read {
-                    of: Ok(of), reads, ..
-                } = &wire.what
-                else {
-                    return None;
-                };
-                Some((step.temp()?, of, reads))
-            })
-            .peekable();
         for (index, input) in capture.inputs.iter().enumerate() {
             let name = names::temporary("input", self.temporary());
             let ty = &input.ty;
-            let written = if let wire::CaptureSource::Configuration(label) = &input.source {
-                let cpp = self.written_type(ty, input.at)?;
-                let label = names::string(label);
-                let held = super::configuration::held(program, ty, &cpp);
-                parameters.push(format!(
-                    "[[maybe_unused]] ::hgraph::Scalar<{label}, {held}> {name}"
-                ));
-                let configured = printer.supply(self, scope, &input.from);
-                outer.push(super::configuration::given(
-                    program,
-                    ty,
-                    &cpp,
-                    &format!("static_cast<{cpp}>({configured})"),
-                ));
-                super::configuration::read(program, ty, &name)
-            } else {
-                // FN-3: an ordinary argument forms its constant in the
-                // parent before the child asks for the port schema.
-                let constant = matches!(input.source, wire::CaptureSource::Constant)
-                    .then(|| printer.supply(self, scope, &input.from));
-                let schema = self.temporal_schema(ty, input.at)?;
-                parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}"));
-                outer.push(constant.unwrap_or_else(|| printer.supply(self, scope, &input.from)));
-                name
-            };
-            while let Some(&(name, of, reads)) = readers.peek() {
-                let port = match of {
-                    Operand::Input { index: slot, .. } if *slot == index => written.as_str(),
-                    Operand::Temp { name, .. } => prepared[name.0 as usize]
-                        .as_deref()
-                        .expect("reads follow their inputs"),
-                    _ => break,
+            let (argument, written) =
+                if let wire::CaptureSource::Configuration(label) = &input.source {
+                    let cpp = self.written_type(ty, input.at)?;
+                    let label = names::string(label);
+                    let held = super::configuration::held(program, ty, &cpp);
+                    parameters.push(format!(
+                        "[[maybe_unused]] ::hgraph::Scalar<{label}, {held}> {name}"
+                    ));
+                    let configured = printer.supply(self, scope, &input.from);
+                    let argument = super::configuration::given(
+                        program,
+                        ty,
+                        &cpp,
+                        &format!("static_cast<{cpp}>({configured})"),
+                    );
+                    (argument, super::configuration::read(program, ty, &name))
+                } else {
+                    // FN-3: an ordinary argument forms its constant in the
+                    // parent before the child asks for the port schema.
+                    let constant = matches!(input.source, wire::CaptureSource::Constant)
+                        .then(|| printer.supply(self, scope, &input.from));
+                    let schema = self.temporal_schema(ty, input.at)?;
+                    parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}"));
+                    (
+                        constant.unwrap_or_else(|| printer.supply(self, scope, &input.from)),
+                        name,
+                    )
                 };
-                prepared[name.0 as usize] =
-                    Some(self.read_port(reads, port).unwrap_or_else(|| "0".into()));
-                readers.next();
-            }
+            outer.push(
+                if sequenced && !matches!(input.from, Ok(Operand::Temp { .. })) {
+                    Printer::hold(self, scope, "argument", "auto", argument)
+                } else {
+                    argument
+                },
+            );
             given.push((index, written));
         }
         let result = if let [Output::Returned(ty)] = capture.child.gives.as_slice() {
@@ -580,17 +558,7 @@ impl Emitter<'_> {
         } else {
             "void".to_string()
         };
-        let mut child = Printer::new(
-            producers.to_vec(),
-            HeldInputs {
-                given: &given,
-                ..HeldInputs::default()
-            },
-        );
-        child.prepared = prepared;
-        let inner = child
-            .wire(self, scope, call, ResultForm::Whole)
-            .unwrap_or_else(|| "0".into());
+        let (before, inner) = Printer::callback(self, scope, producers.to_vec(), call, &given);
         let statement = if call.gives.is_some() {
             format!("return {inner};")
         } else {
@@ -605,28 +573,14 @@ impl Emitter<'_> {
              // `try_except_` evaluates as its child.\n\
              struct {name}\n{{\n\
              {INDENT}static constexpr auto name = {};\n\
-             {INDENT}static {result} compose({})\n{INDENT}{{\n{INDENT}{INDENT}{statement}\n{INDENT}}}\n}};\n",
+             {INDENT}static {result} compose({})\n{INDENT}{{\n{before}{INDENT}{INDENT}{statement}\n{INDENT}}}\n}};\n",
             names::string(&format!("{graph}:capture({callee_name})")),
             parameters.join(", ")
         );
         if let Some(context) = self.temporal.as_mut() {
             context.lifted.push(text);
         }
-        // EXPR-2: the arguments in the order written, each held first
-        // where more than one may fail or one runs statements.
         let captured = format!("::{}::capture<{name}>", runtime::NAMESPACE);
-        if sequenced {
-            let mut steps = String::new();
-            for written in outer.iter_mut().skip(1) {
-                let held = names::temporary("argument", self.temporary());
-                steps.push_str(&format!("const auto {held} = {written}; "));
-                *written = held;
-            }
-            return Some(format!(
-                "[&] {{ {steps}return {captured}({}); }}()",
-                outer.join(", ")
-            ));
-        }
         Some(format!("{captured}({})", outer.join(", ")))
     }
 }

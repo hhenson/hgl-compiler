@@ -33,7 +33,7 @@ impl Emitter<'_> {
         let name = names::temporary("combiner", self.temporary());
         let mut given = vec![(0, "accumulator_".to_owned()), (1, "member_".to_owned())];
         let mut capture_types = Vec::new();
-        let mut capture_values = Vec::new();
+
         // FN-14: the tuple is wiring-time data. Captured ports remain connections.
         for (index, capture) in reduction.captures.iter().enumerate() {
             let position = index + 2;
@@ -49,10 +49,10 @@ impl Emitter<'_> {
                 cpp
             };
             capture_types.push(written_type);
-            capture_values.push(printer.supply(self, scope, &capture.from));
             given.push((position, format!("::std::get<{index}>(captures_.value())")));
         }
-        let call = Printer::callback(self, scope, reduction.child.steps, &combiner, &given);
+        let (before, call) =
+            Printer::callback(self, scope, reduction.child.steps, &combiner, &given);
         // TYPE-14, RED-5: the fold step selects the combiner in a switch of its
         // own, and hgraph 0.9.36 checks a branch's physical terminal against
         // the switch's output (hgraph#2189). A `T?` accumulator's combiner
@@ -65,6 +65,20 @@ impl Emitter<'_> {
         } else {
             call
         };
+        // EXPR-2: keep the source order even when the two inputs are named.
+        let mut inputs = [("items", &reduction.list), ("zero", &reduction.seed)];
+        inputs.sort_by_key(|(_, argument)| argument.position);
+        for (bound, argument) in inputs {
+            let input = printer.supply(self, scope, &argument.binding.from);
+            scope
+                .before
+                .push(format!("const auto {name}{bound}_ = {input};"));
+        }
+        let capture_values: Vec<_> = reduction
+            .captures
+            .iter()
+            .map(|capture| printer.supply(self, scope, &capture.from))
+            .collect();
         let (capture_definition, capture_parameter, capture_argument) = if capture_types.is_empty()
         {
             (String::new(), String::new(), String::new())
@@ -87,24 +101,16 @@ impl Emitter<'_> {
              {capture_definition}{INDENT}static ::hgraph::Port<{accumulator_schema}> compose(\n\
              {INDENT}{INDENT}::hgraph::Wiring& {WIRING}, ::hgraph::Port<{accumulator_schema}> accumulator_,\n\
              {INDENT}{INDENT}::hgraph::Port<{member_schema}> member_{capture_parameter})\n\
-             {INDENT}{{\n{INDENT}{INDENT}return {call};\n{INDENT}}}\n}};\n"
+             {INDENT}{{\n{before}{INDENT}{INDENT}return {call};\n{INDENT}}}\n}};\n"
         );
         let Some(context) = self.temporal.as_mut() else {
             return self.missing_reason(reduction.at, &reasons::REDUCTION_OUTSIDE);
         };
         context.lifted.push(definition);
 
-        // EXPR-2: keep the source order even when the two inputs are named.
-        let mut inputs = [("items_", reduction.list), ("zero_", reduction.seed)];
-        inputs.sort_by_key(|(_, argument)| argument.position);
-        let mut steps = String::new();
-        for (bound, argument) in inputs {
-            let input = printer.supply(self, scope, &argument.binding.from);
-            steps.push_str(&format!("const auto {bound} = {input}; "));
-        }
         let runtime = crate::runtime::NAMESPACE;
         format!(
-            "[&] {{ {steps}return ::{runtime}::ordered_list_reduce<{name}>({WIRING}, items_, zero_{capture_argument}); }}()"
+            "::{runtime}::ordered_list_reduce<{name}>({WIRING}, {name}items_, {name}zero_{capture_argument})"
         )
     }
 }

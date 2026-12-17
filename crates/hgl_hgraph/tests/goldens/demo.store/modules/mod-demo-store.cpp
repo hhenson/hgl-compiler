@@ -223,7 +223,8 @@ struct impl_
     {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         [[maybe_unused]] const ::hgraph::Int by_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"by"})), ::std::source_location::current());
-        return ::hgl::demo_hgl::store_hgl::m_::w_::bid_plus_hgl(wiring_, ::hgl::demo_hgl::store_hgl::m_::w_::ticks_hgl(wiring_, values_hgl), by_hgl);
+        const auto port_00_ = ::hgl::demo_hgl::store_hgl::m_::w_::ticks_hgl(wiring_, values_hgl);
+        return ::hgl::demo_hgl::store_hgl::m_::w_::bid_plus_hgl(wiring_, port_00_, by_hgl);
     }
 };
 }  // namespace n_::read_at_build_hgl
@@ -366,7 +367,8 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
     {
-        return ::hgl::demo_hgl::store_hgl::m_::w_::based_hgl(wiring_, ::hgl::demo_hgl::store_hgl::m_::w_::ticks_hgl(wiring_, values_hgl));
+        const auto port_00_ = ::hgl::demo_hgl::store_hgl::m_::w_::ticks_hgl(wiring_, values_hgl);
+        return ::hgl::demo_hgl::store_hgl::m_::w_::based_hgl(wiring_, port_00_);
     }
 };
 }  // namespace n_::quotes_hgl

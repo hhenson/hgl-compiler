@@ -26,7 +26,9 @@ transpiler: partial
 
 - Materializes arguments that can change state or fail in written order, before filling
   omitted defaults. Applies this to calls, constructors, lifted operands and entry
-  calls. A scalar output payload read in a hook can fail when unset (TIME-7).
+  calls. Graph wiring names each temporary before its use and holds earlier
+  arguments across a later rebinding, including in named calls (#1656).
+  A scalar output payload read in a hook can fail when unset (TIME-7).
 - Emits statement-block field defaults for concrete and specialized structs
   (UNIT-8, TYPE-5). In the emitted forms an omitted field default can propagate
   a failure. Calls with no resolved target or argument slot have defensive reports.
@@ -316,10 +318,10 @@ analyser: partial
 
 transpiler: partial
 
-- For graph compound assignments to fields and tuple positions, lowering
-  saves the left operand's parents for writeback even when the right operand
-  rebinds the root (GEN-21e.3, Core IDX-7). Ordering the emitted C++
-  and supporting other graph places remain open (`#1656`).
+- For graph compound assignments to fields and tuple positions, generated
+  wiring saves the left operand's parents before the right operand can
+  rebind the root (GEN-21e.3, Core IDX-7). Writes through list or dictionary
+  indices and atomic fields remain open.
 
 ## EXPR-19
 

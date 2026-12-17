@@ -36,6 +36,89 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
     );
 }
 
+/// EXPR-2, CTRL-4, CTRL-14: a wiring-time argument can supply a later
+/// call's capture. A later assignment cannot supply an earlier capture.
+#[test]
+fn graph_arguments_capture_only_prior_bindings() {
+    let out = scratch("ordered-bindings").join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.ordered_bindings.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let code = std::fs::read_to_string(out.join("modules/mod-demo-ordered_bindings.cpp")).unwrap();
+    let (ordered, inverse) = code.split_once("namespace n_::inverse_hgl\n").unwrap();
+    let (inverse, _) = inverse
+        .split_once("namespace n_::left_rebinds_hgl\n")
+        .unwrap();
+    assert!(ordered.contains("::wire_(wiring_, flag_hgl, other_hgl, current_hgl)"));
+    assert!(ordered.contains("inputs_{other_hgl.erased(), current_hgl.erased()}"));
+    assert_eq!(
+        inverse
+            .matches("::wire_(wiring_, flag_hgl, first_hgl, other_hgl)")
+            .count(),
+        2
+    );
+    assert!(!inverse.contains("current_hgl.erased()"));
+}
+
+/// EXPR-2, CTRL-14: a nullable comparison holds its left port before the
+/// right operand reads or rebinds the same `var`.
+#[test]
+fn comparison_operands_bind_in_written_order() {
+    let out = scratch("ordered-comparison").join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.ordered_bindings.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let code = std::fs::read_to_string(out.join("modules/mod-demo-ordered_bindings.cpp")).unwrap();
+    let (_, rebinds) = code.split_once("namespace n_::left_rebinds_hgl\n").unwrap();
+    let (left, right) = rebinds
+        .split_once("namespace n_::right_rebinds_hgl\n")
+        .unwrap();
+    let compare = "::hgraph::wire<::hglrt::CompareNullable<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>, true>>(wiring_, left_00_, ";
+    assert!(left.contains("const auto left_00_ = [&]()"), "{left}");
+    assert!(left.contains(&format!("{compare}current_hgl)")), "{left}");
+    assert!(
+        right.contains("const auto left_00_ = current_hgl;"),
+        "{right}"
+    );
+    assert!(right.contains(&format!("{compare}[&]()")), "{right}");
+}
+
+/// CTRL-11, EXPR-3: one arm assigning current cannot supply the second
+/// argument's temporal choice.
+#[test]
+fn a_partial_binding_cannot_supply_a_later_argument() {
+    let directory = scratch("partial-argument");
+    let source = write(
+        &directory,
+        "m.hgl",
+        "module m
+fn digits(a: i64, b: i64) -> i64 => a * 10 + b
+fn pass(x: i64) -> i64 => x
+fn partial(first: i64, other: i64, flag: bool, const gate: bool) -> i64 {
+    var current: i64
+    return digits(if gate { current = first
+        first } else { other },
+        pass(if gate { if flag { current } else { other } } else { first }))
+}
+",
+    );
+    let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    assert!(
+        errors.contains("error[name/binding.unassigned]") && errors.contains("m.hgl:8:"),
+        "{errors}"
+    );
+}
+
 /// UNIT-12, CTRL-15, EXPR-17: the choice in each comprehension pass
 /// needs both ports, including the one bound in a nested ordinary case.
 #[test]
@@ -156,9 +239,9 @@ fn change(first: Holding, by: i64) -> Holding {
 }
 
 /// ERR-7, ERR-12: a graph reads the first nullable port inside the
-/// boundary. Its reader is named before the next child input (#1656).
+/// boundary. The reader runs once, in the child before the call (#1656).
 #[test]
-fn a_captured_reader_precedes_the_next_input() {
+fn a_captured_reader_precedes_the_child_call() {
     let directory = scratch("capture_read");
     let source = write(
         &directory,
@@ -172,11 +255,8 @@ fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
     let output = hgl(&["emit", &source, "--out", &argument(&out)]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let code = std::fs::read_to_string(out.join("modules/mod-m.cpp")).unwrap();
-    assert!(
-        code.contains(
-            "twice_hgl(wiring_, ::hgraph::wire<read_01_>(wiring_, input_00_), input_02_)"
-        )
-    );
+    assert_eq!(code.matches("::hgraph::wire<read_").count(), 1);
+    assert!(code.contains("const auto port_03_ = ::hgraph::wire<read_02_>(wiring_, input_00_);\n            return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, port_03_, input_01_);"));
 }
 
 fn graph_calls(scenario: &str) -> String {
@@ -191,15 +271,19 @@ fn graph_calls(scenario: &str) -> String {
     std::fs::read_to_string(out.join("modules/mod-demo-graph_calls.cpp")).unwrap()
 }
 
-/// FN-17, EXPR-2, ERR-7: count the static callback when deciding
-/// whether to hold the written arguments of a lift or a capture.
+/// FN-17, EXPR-2, ERR-7: a lift and a capture with a static callback
+/// both take the named port of the written argument.
 #[test]
 fn static_callbacks_preserve_argument_holding() {
     let code = graph_calls("graph_callbacks");
-    assert!(code.contains("return [&] { const auto argument_02_ = ::hgraph::wire<lifted_00_>"));
-    assert!(code.contains(
-        "return ::hglrt::captured_value([&] { const auto argument_04_ = ::hgraph::wire<lifted_01_>"
-    ));
+    assert!(code.contains("const auto port_01_ = ::hgraph::wire<lifted_00_>(wiring_, n_hgl,"));
+    assert!(code.contains("return ::hgraph::wire<lifted_02_>(wiring_, port_01_);"));
+    assert!(code.contains("const auto port_02_ = ::hgraph::wire<lifted_01_>(wiring_, n_hgl,"));
+    assert!(
+        code.contains("const auto port_05_ = ::hglrt::capture<captured_04_>(wiring_, port_02_);")
+    );
+    assert!(code.contains("return ::hglrt::captured_value(port_05_);"));
+    assert!(!code.contains("[&] { const auto argument_"));
 }
 
 /// GEN-2, ERR-12: the same read of two specialized producers has two

@@ -299,15 +299,23 @@ impl Emitter<'_> {
             }
         }
         let mut target = String::new();
-        self.in_context(&mut context, |emitter| {
-            target = if temporal {
-                emitter.temporal_call_held(scope, call, &given, &defaults)
-            } else {
-                // TST-8: "A selected value helper uses ordinary lifting":
-                // a lifted node, given the replays as its inputs, which is
-                // written ahead of the test.
-                emitter.lifted(scope, call, &replayed, &defaults, wiring.result.as_ref())
-            };
+        self.with_statement_prelude(scope, 2, &mut text, |emitter, scope, _| {
+            emitter.in_context(&mut context, |emitter| {
+                target = if temporal {
+                    emitter.temporal_call_held(
+                        scope,
+                        call,
+                        &given,
+                        &defaults,
+                        wiring.result.as_ref(),
+                    )
+                } else {
+                    // TST-8: "A selected value helper uses ordinary lifting":
+                    // a lifted node, given the replays as its inputs, which is
+                    // written ahead of the test.
+                    emitter.lifted(scope, call, &replayed, &defaults, wiring.result.as_ref())
+                };
+            });
         });
         // A node written already, where the eval is written again, is
         // not written twice.

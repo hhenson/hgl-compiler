@@ -92,7 +92,8 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
     {
-        return ::hgl::demo_hgl::keyed_hgl::m_::w_::members_valid_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::write_members_hgl(wiring_, step_hgl));
+        const auto port_00_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_members_hgl(wiring_, step_hgl);
+        return ::hgl::demo_hgl::keyed_hgl::m_::w_::members_valid_hgl(wiring_, port_00_);
     }
 };
 }  // namespace n_::member_wakes_hgl
@@ -138,7 +139,8 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TSS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
     {
-        return ::hgl::demo_hgl::keyed_hgl::m_::w_::read_delta_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::write_members_hgl(wiring_, step_hgl));
+        const auto port_00_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_members_hgl(wiring_, step_hgl);
+        return ::hgl::demo_hgl::keyed_hgl::m_::w_::read_delta_hgl(wiring_, port_00_);
     }
 };
 }  // namespace n_::member_changes_hgl
@@ -168,7 +170,7 @@ namespace n_::total_of_members_hgl
 struct impl_
 {
     // The call of `sum_members` on line 46, lifted (FN-6).
-    struct lifted_00_
+    struct lifted_01_
     {
         static constexpr auto name = "demo.keyed:sum_members";
         static void eval([[maybe_unused]] ::hgraph::In<"members", ::hgraph::TSS<::hgraph::Int>> members_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
@@ -180,7 +182,8 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
     {
-        return ::hgraph::wire<lifted_00_>(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::write_members_hgl(wiring_, step_hgl));
+        const auto port_00_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_members_hgl(wiring_, step_hgl);
+        return ::hgraph::wire<lifted_01_>(wiring_, port_00_);
     }
 };
 }  // namespace n_::total_of_members_hgl
@@ -333,7 +336,8 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
     {
-        return ::hgl::demo_hgl::keyed_hgl::m_::w_::book_valid_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::write_book_hgl(wiring_, step_hgl));
+        const auto port_00_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_book_hgl(wiring_, step_hgl);
+        return ::hgl::demo_hgl::keyed_hgl::m_::w_::book_valid_hgl(wiring_, port_00_);
     }
 };
 }  // namespace n_::book_wakes_hgl
@@ -363,7 +367,7 @@ namespace n_::priced_hgl
 struct impl_
 {
     // The call of `price_of_a` on line 115, lifted (FN-6).
-    struct lifted_00_
+    struct lifted_01_
     {
         static constexpr auto name = "demo.keyed:price_of_a";
         static void eval([[maybe_unused]] ::hgraph::In<"book", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> book_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
@@ -375,7 +379,8 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
     {
-        return ::hgraph::wire<lifted_00_>(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::write_book_hgl(wiring_, step_hgl));
+        const auto port_00_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_book_hgl(wiring_, step_hgl);
+        return ::hgraph::wire<lifted_01_>(wiring_, port_00_);
     }
 };
 }  // namespace n_::priced_hgl
@@ -599,21 +604,23 @@ void a_set_ticks_only_where_it_changes_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_01_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto left_02_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{0, 0, 4, 0}, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::member_wakes_hgl(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto port_01_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::member_wakes_hgl(wiring_, input_00_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, port_01_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_02_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, false, true};
-        ::hglrt::testing::expect_same(left_01_, right_02_);
+        const auto right_03_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, false, true};
+        ::hglrt::testing::expect_same(left_02_, right_03_);
     }();
     ::hglrt::testing::statement();
     [&] {
-        const auto left_04_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{1, 1, 3, 2, 2}, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::member_wakes_hgl(wiring_, input_03_), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto left_06_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_04_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{1, 1, 3, 2, 2}, start_));
+        const auto port_05_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::member_wakes_hgl(wiring_, input_04_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, port_05_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_05_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, ::std::nullopt, true, ::std::nullopt};
-        ::hglrt::testing::expect_same(left_04_, right_05_);
+        const auto right_07_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, ::std::nullopt, true, ::std::nullopt};
+        ::hglrt::testing::expect_same(left_06_, right_07_);
     }();
 }
 
@@ -621,9 +628,10 @@ void two_writes_of_a_set_are_one_change_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_03_ = ::hglrt::testing::evaluate<::hglrt::set<::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto left_04_ = ::hglrt::testing::evaluate<::hglrt::set<::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{1, 5}, start_));
-        struct held_01_
+        const auto port_01_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::member_changes_hgl(wiring_, input_00_);
+        struct held_02_
         {
             static void eval(::hgraph::In<"result", ::hgraph::TSS<::hgraph::Int>> result_, ::hgraph::DateTime now_)
             {
@@ -642,12 +650,12 @@ void two_writes_of_a_set_are_one_change_hgl()
                 ::hglrt::testing::hold<::hglrt::set<::hgraph::Int>>(now_, ::std::move(whole_));
             }
         };
-        const auto result_02_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::member_changes_hgl(wiring_, input_00_);
-        ::hgraph::wire<held_01_>(wiring_, result_02_);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1set_1i64_1_1hgl(wiring_, result_02_, ::hgraph::Str{::hglrt::testing::run_output});
+        const auto result_03_ = port_01_;
+        ::hgraph::wire<held_02_>(wiring_, result_03_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1set_1i64_1_1hgl(wiring_, result_03_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_04_ = ::hglrt::testing::Dense<::hglrt::set<::hgraph::Int>>{::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{1}, ::hglrt::set<::hgraph::Int>{}}, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{3}, ::hglrt::set<::hgraph::Int>{1}}};
-        ::hglrt::testing::expect_same(left_03_, right_04_);
+        const auto right_05_ = ::hglrt::testing::Dense<::hglrt::set<::hgraph::Int>>{::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{1}, ::hglrt::set<::hgraph::Int>{}}, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{3}, ::hglrt::set<::hgraph::Int>{1}}};
+        ::hglrt::testing::expect_same(left_04_, right_05_);
     }();
 }
 
@@ -655,12 +663,13 @@ void a_lifted_call_reads_the_set_whole_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_01_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto left_02_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{0, 1, 2, 5}, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::total_of_members_hgl(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto port_01_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::total_of_members_hgl(wiring_, input_00_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_01_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_02_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 1, 3, 3};
-        ::hglrt::testing::expect_same(left_01_, right_02_);
+        const auto right_03_ = ::hglrt::testing::Dense<::hgraph::Int>{0, 1, 3, 3};
+        ::hglrt::testing::expect_same(left_02_, right_03_);
     }();
 }
 
@@ -668,9 +677,10 @@ void a_set_relayed_whole_publishes_its_change_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_03_ = ::hglrt::testing::evaluate<::hglrt::set<::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto left_04_ = ::hglrt::testing::evaluate<::hglrt::set<::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TSS<::hgraph::Int>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1set_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::set<::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{1, 2}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{2, 3}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{2, 3}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{}}}, start_));
-        struct held_01_
+        const auto port_01_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::relay_members_hgl(wiring_, input_00_);
+        struct held_02_
         {
             static void eval(::hgraph::In<"result", ::hgraph::TSS<::hgraph::Int>> result_, ::hgraph::DateTime now_)
             {
@@ -689,18 +699,19 @@ void a_set_relayed_whole_publishes_its_change_hgl()
                 ::hglrt::testing::hold<::hglrt::set<::hgraph::Int>>(now_, ::std::move(whole_));
             }
         };
-        const auto result_02_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::relay_members_hgl(wiring_, input_00_);
-        ::hgraph::wire<held_01_>(wiring_, result_02_);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1set_1i64_1_1hgl(wiring_, result_02_, ::hgraph::Str{::hglrt::testing::run_output});
+        const auto result_03_ = port_01_;
+        ::hgraph::wire<held_02_>(wiring_, result_03_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1set_1i64_1_1hgl(wiring_, result_03_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_04_ = ::hglrt::testing::Dense<::hglrt::set<::hgraph::Int>>{::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{1, 2}, ::hglrt::set<::hgraph::Int>{}}, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{3}, ::hglrt::set<::hgraph::Int>{1}}, ::std::nullopt, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{2, 3}}};
-        ::hglrt::testing::expect_same(left_03_, right_04_);
+        const auto right_05_ = ::hglrt::testing::Dense<::hglrt::set<::hgraph::Int>>{::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{1, 2}, ::hglrt::set<::hgraph::Int>{}}, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{3}, ::hglrt::set<::hgraph::Int>{1}}, ::std::nullopt, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{2, 3}}};
+        ::hglrt::testing::expect_same(left_04_, right_05_);
     }();
     ::hglrt::testing::statement();
     [&] {
-        const auto left_08_ = ::hglrt::testing::evaluate<::hglrt::set<::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TSS<::hgraph::Int>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1set_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::set<::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{1, 2}}, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{3}, ::hglrt::set<::hgraph::Int>{}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{3}}}, start_));
-        struct held_06_
+        const auto left_010_ = ::hglrt::testing::evaluate<::hglrt::set<::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TSS<::hgraph::Int>> input_06_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1set_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::set<::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{1, 2}}, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{3}, ::hglrt::set<::hgraph::Int>{}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{3}}}, start_));
+        const auto port_07_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::relay_members_hgl(wiring_, input_06_);
+        struct held_08_
         {
             static void eval(::hgraph::In<"result", ::hgraph::TSS<::hgraph::Int>> result_, ::hgraph::DateTime now_)
             {
@@ -719,12 +730,12 @@ void a_set_relayed_whole_publishes_its_change_hgl()
                 ::hglrt::testing::hold<::hglrt::set<::hgraph::Int>>(now_, ::std::move(whole_));
             }
         };
-        const auto result_07_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::relay_members_hgl(wiring_, input_05_);
-        ::hgraph::wire<held_06_>(wiring_, result_07_);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1set_1i64_1_1hgl(wiring_, result_07_, ::hgraph::Str{::hglrt::testing::run_output});
+        const auto result_09_ = port_07_;
+        ::hgraph::wire<held_08_>(wiring_, result_09_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1set_1i64_1_1hgl(wiring_, result_09_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_09_ = ::hglrt::testing::Dense<::hglrt::set<::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{1, 2}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{1, 2, 3}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{3}}};
-        ::hglrt::testing::expect_same(left_08_, right_09_);
+        const auto right_011_ = ::hglrt::testing::Dense<::hglrt::set<::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{1, 2}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{1, 2, 3}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{3}}};
+        ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
 }
 
@@ -732,9 +743,10 @@ void a_set_of_texts_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_03_ = ::hglrt::testing::evaluate<::hglrt::set<::hgraph::Str>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto left_04_ = ::hglrt::testing::evaluate<::hglrt::set<::hgraph::Str>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TSS<::hgraph::Str>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1set_1str_1_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::set<::hgraph::Str>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Str>>{::hglrt::set<::hgraph::Str>{::hgraph::Str{"a"}, ::hgraph::Str{"b"}}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Str>>{::hglrt::set<::hgraph::Str>{::hgraph::Str{"b"}}}}, start_));
-        struct held_01_
+        const auto port_01_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::relay_texts_hgl(wiring_, input_00_);
+        struct held_02_
         {
             static void eval(::hgraph::In<"result", ::hgraph::TSS<::hgraph::Str>> result_, ::hgraph::DateTime now_)
             {
@@ -753,12 +765,12 @@ void a_set_of_texts_hgl()
                 ::hglrt::testing::hold<::hglrt::set<::hgraph::Str>>(now_, ::std::move(whole_));
             }
         };
-        const auto result_02_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::relay_texts_hgl(wiring_, input_00_);
-        ::hgraph::wire<held_01_>(wiring_, result_02_);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1set_1str_1_1hgl(wiring_, result_02_, ::hgraph::Str{::hglrt::testing::run_output});
+        const auto result_03_ = port_01_;
+        ::hgraph::wire<held_02_>(wiring_, result_03_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1set_1str_1_1hgl(wiring_, result_03_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_04_ = ::hglrt::testing::Dense<::hglrt::set<::hgraph::Str>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Str>>{::hglrt::set<::hgraph::Str>{::hgraph::Str{"a"}, ::hgraph::Str{"b"}}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Str>>{::hglrt::set<::hgraph::Str>{::hgraph::Str{"b"}}}};
-        ::hglrt::testing::expect_same(left_03_, right_04_);
+        const auto right_05_ = ::hglrt::testing::Dense<::hglrt::set<::hgraph::Str>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Str>>{::hglrt::set<::hgraph::Str>{::hgraph::Str{"a"}, ::hgraph::Str{"b"}}}, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Str>>{::hglrt::set<::hgraph::Str>{::hgraph::Str{"b"}}}};
+        ::hglrt::testing::expect_same(left_04_, right_05_);
     }();
 }
 
@@ -766,30 +778,33 @@ void a_dictionary_ticks_only_where_it_changes_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_01_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto left_02_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{0, 0, 4, 0}, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::book_wakes_hgl(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto port_01_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::book_wakes_hgl(wiring_, input_00_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, port_01_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_02_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, false, true};
-        ::hglrt::testing::expect_same(left_01_, right_02_);
+        const auto right_03_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, false, true};
+        ::hglrt::testing::expect_same(left_02_, right_03_);
     }();
     ::hglrt::testing::statement();
     [&] {
-        const auto left_04_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{1, 3, 2}, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::book_wakes_hgl(wiring_, input_03_), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto left_06_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_04_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{1, 3, 2}, start_));
+        const auto port_05_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::book_wakes_hgl(wiring_, input_04_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, port_05_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_05_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, true};
-        ::hglrt::testing::expect_same(left_04_, right_05_);
+        const auto right_07_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, true};
+        ::hglrt::testing::expect_same(left_06_, right_07_);
     }();
     ::hglrt::testing::statement();
     [&] {
-        const auto left_07_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_06_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{5, 5, 6, 6}, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::book_wakes_hgl(wiring_, input_06_), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto left_010_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_08_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{5, 5, 6, 6}, start_));
+        const auto port_09_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::book_wakes_hgl(wiring_, input_08_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, port_09_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_08_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, true, true};
-        ::hglrt::testing::expect_same(left_07_, right_08_);
+        const auto right_011_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, true, true};
+        ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
 }
 
@@ -797,9 +812,10 @@ void ignored_removals_establish_only_missing_dictionary_validity_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_03_ = ::hglrt::testing::evaluate<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto left_04_ = ::hglrt::testing::evaluate<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{3, 3}, start_));
-        struct held_01_
+        const auto port_01_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_book_hgl(wiring_, input_00_);
+        struct held_02_
         {
             static void eval(::hgraph::In<"result", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> result_, ::hgraph::DateTime now_)
             {
@@ -818,18 +834,19 @@ void ignored_removals_establish_only_missing_dictionary_validity_hgl()
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(now_, ::std::move(whole_));
             }
         };
-        const auto result_02_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_book_hgl(wiring_, input_00_);
-        ::hgraph::wire<held_01_>(wiring_, result_02_);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, result_02_, ::hgraph::Str{::hglrt::testing::run_output});
+        const auto result_03_ = port_01_;
+        ::hgraph::wire<held_02_>(wiring_, result_03_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, result_03_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_04_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}}, ::std::nullopt};
-        ::hglrt::testing::expect_same(left_03_, right_04_);
+        const auto right_05_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}}, ::std::nullopt};
+        ::hglrt::testing::expect_same(left_04_, right_05_);
     }();
     ::hglrt::testing::statement();
     [&] {
-        const auto left_08_ = ::hglrt::testing::evaluate<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{3, 1, 3, 4, 3, 3}, start_));
-        struct held_06_
+        const auto left_010_ = ::hglrt::testing::evaluate<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_06_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{3, 1, 3, 4, 3, 3}, start_));
+        const auto port_07_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_book_hgl(wiring_, input_06_);
+        struct held_08_
         {
             static void eval(::hgraph::In<"result", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> result_, ::hgraph::DateTime now_)
             {
@@ -848,27 +865,29 @@ void ignored_removals_establish_only_missing_dictionary_validity_hgl()
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(now_, ::std::move(whole_));
             }
         };
-        const auto result_07_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_book_hgl(wiring_, input_05_);
-        ::hgraph::wire<held_06_>(wiring_, result_07_);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, result_07_, ::hgraph::Str{::hglrt::testing::run_output});
+        const auto result_09_ = port_07_;
+        ::hgraph::wire<held_08_>(wiring_, result_09_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, result_09_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_09_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}}, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 7}})}, ::std::nullopt, ::std::nullopt, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}}, ::std::nullopt};
-        ::hglrt::testing::expect_same(left_08_, right_09_);
+        const auto right_011_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}}, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 7}})}, ::std::nullopt, ::std::nullopt, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}}, ::std::nullopt};
+        ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
     ::hglrt::testing::statement();
     [&] {
-        const auto left_011_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_010_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{3, 3, 1, 3, 4, 3, 3}, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::book_wakes_hgl(wiring_, input_010_), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto left_014_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_012_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{3, 3, 1, 3, 4, 3, 3}, start_));
+        const auto port_013_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::book_wakes_hgl(wiring_, input_012_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, port_013_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_012_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, true, ::std::nullopt, false, true, ::std::nullopt};
-        ::hglrt::testing::expect_same(left_011_, right_012_);
+        const auto right_015_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, true, ::std::nullopt, false, true, ::std::nullopt};
+        ::hglrt::testing::expect_same(left_014_, right_015_);
     }();
     ::hglrt::testing::statement();
     [&] {
-        const auto left_016_ = ::hglrt::testing::evaluate<::hglrt::set<::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_013_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{3, 3, 1, 3, 4, 3, 3}, start_));
-        struct held_014_
+        const auto left_020_ = ::hglrt::testing::evaluate<::hglrt::set<::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_016_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{3, 3, 1, 3, 4, 3, 3}, start_));
+        const auto port_017_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_members_hgl(wiring_, input_016_);
+        struct held_018_
         {
             static void eval(::hgraph::In<"result", ::hgraph::TSS<::hgraph::Int>> result_, ::hgraph::DateTime now_)
             {
@@ -887,12 +906,12 @@ void ignored_removals_establish_only_missing_dictionary_validity_hgl()
                 ::hglrt::testing::hold<::hglrt::set<::hgraph::Int>>(now_, ::std::move(whole_));
             }
         };
-        const auto result_015_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_members_hgl(wiring_, input_013_);
-        ::hgraph::wire<held_014_>(wiring_, result_015_);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1set_1i64_1_1hgl(wiring_, result_015_, ::hgraph::Str{::hglrt::testing::run_output});
+        const auto result_019_ = port_017_;
+        ::hgraph::wire<held_018_>(wiring_, result_019_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1set_1i64_1_1hgl(wiring_, result_019_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_017_ = ::hglrt::testing::Dense<::hglrt::set<::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{}}, ::std::nullopt, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{1}}, ::std::nullopt, ::std::nullopt, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{}}, ::std::nullopt};
-        ::hglrt::testing::expect_same(left_016_, right_017_);
+        const auto right_021_ = ::hglrt::testing::Dense<::hglrt::set<::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{}}, ::std::nullopt, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{1}}, ::std::nullopt, ::std::nullopt, ::hglrt::testing::Whole<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{}}, ::std::nullopt};
+        ::hglrt::testing::expect_same(left_020_, right_021_);
     }();
 }
 
@@ -900,12 +919,13 @@ void a_lifted_call_reads_the_dictionary_whole_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_01_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto left_02_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{0, 1, 4, 6}, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::priced_hgl(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto port_01_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::priced_hgl(wiring_, input_00_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_01_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_02_ = ::hglrt::testing::Dense<::hgraph::Int>{::hglrt::neg__i64(1), 7, ::std::nullopt, 7};
-        ::hglrt::testing::expect_same(left_01_, right_02_);
+        const auto right_03_ = ::hglrt::testing::Dense<::hgraph::Int>{::hglrt::neg__i64(1), 7, ::std::nullopt, 7};
+        ::hglrt::testing::expect_same(left_02_, right_03_);
     }();
 }
 
@@ -913,9 +933,10 @@ void a_dictionary_relayed_whole_publishes_each_entry_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_03_ = ::hglrt::testing::evaluate<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto left_04_ = ::hglrt::testing::evaluate<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"bid"}, 10}, {::hgraph::Str{"ask"}, 12}})}, ::std::nullopt, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"bid"}, 11}})}}, start_));
-        struct held_01_
+        const auto port_01_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::relay_book_hgl(wiring_, input_00_);
+        struct held_02_
         {
             static void eval(::hgraph::In<"result", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> result_, ::hgraph::DateTime now_)
             {
@@ -934,18 +955,19 @@ void a_dictionary_relayed_whole_publishes_each_entry_hgl()
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(now_, ::std::move(whole_));
             }
         };
-        const auto result_02_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::relay_book_hgl(wiring_, input_00_);
-        ::hgraph::wire<held_01_>(wiring_, result_02_);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, result_02_, ::hgraph::Str{::hglrt::testing::run_output});
+        const auto result_03_ = port_01_;
+        ::hgraph::wire<held_02_>(wiring_, result_03_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, result_03_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_04_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"bid"}, 10}, {::hgraph::Str{"ask"}, 12}})}, ::std::nullopt, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"bid"}, 11}})}};
-        ::hglrt::testing::expect_same(left_03_, right_04_);
+        const auto right_05_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"bid"}, 10}, {::hgraph::Str{"ask"}, 12}})}, ::std::nullopt, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"bid"}, 11}})}};
+        ::hglrt::testing::expect_same(left_04_, right_05_);
     }();
     ::hglrt::testing::statement();
     [&] {
-        const auto left_08_ = ::hglrt::testing::evaluate<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"bid"}, 10}})}, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{::hgraph::Str{"bid"}}}, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"ask"}, 3}})}}, start_));
-        struct held_06_
+        const auto left_010_ = ::hglrt::testing::evaluate<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_06_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"bid"}, 10}})}, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{::hgraph::Str{"bid"}}}, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"ask"}, 3}})}}, start_));
+        const auto port_07_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::book_changes_hgl(wiring_, input_06_);
+        struct held_08_
         {
             static void eval(::hgraph::In<"result", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> result_, ::hgraph::DateTime now_)
             {
@@ -964,12 +986,12 @@ void a_dictionary_relayed_whole_publishes_each_entry_hgl()
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(now_, ::std::move(whole_));
             }
         };
-        const auto result_07_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::book_changes_hgl(wiring_, input_05_);
-        ::hgraph::wire<held_06_>(wiring_, result_07_);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, result_07_, ::hgraph::Str{::hglrt::testing::run_output});
+        const auto result_09_ = port_07_;
+        ::hgraph::wire<held_08_>(wiring_, result_09_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, result_09_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_09_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"bid"}, 10}}), ::hglrt::set<::hgraph::Str>{}}, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{::hgraph::Str{"bid"}}}, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"ask"}, 3}}), ::hglrt::set<::hgraph::Str>{}}};
-        ::hglrt::testing::expect_same(left_08_, right_09_);
+        const auto right_011_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"bid"}, 10}}), ::hglrt::set<::hgraph::Str>{}}, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{::hgraph::Str{"bid"}}}, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"ask"}, 3}}), ::hglrt::set<::hgraph::Str>{}}};
+        ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
 }
 
@@ -977,9 +999,10 @@ void a_dictionary_of_sets_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_03_ = ::hglrt::testing::evaluate<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto left_04_ = ::hglrt::testing::evaluate<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TSS<::hgraph::Int>>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1set_1i64_1_1_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>{::hglrt::dict_of<::hgraph::Str, ::hglrt::set<::hgraph::Int>>({{::hgraph::Str{"a"}, ::hglrt::set<::hgraph::Int>{1, 2}}})}, ::hglrt::dict_delta<::hgraph::Str, ::hglrt::set<::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hglrt::set_delta<::hgraph::Int>>({{::hgraph::Str{"a"}, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{1}}}}), ::hglrt::set<::hgraph::Str>{}}, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>{::hglrt::dict_of<::hgraph::Str, ::hglrt::set<::hgraph::Int>>({{::hgraph::Str{"b"}, ::hglrt::set<::hgraph::Int>{3}}})}}, start_));
-        struct held_01_
+        const auto port_01_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::relay_groups_hgl(wiring_, input_00_);
+        struct held_02_
         {
             static void eval(::hgraph::In<"result", ::hgraph::TSD<::hgraph::Str, ::hgraph::TSS<::hgraph::Int>>> result_, ::hgraph::DateTime now_)
             {
@@ -998,12 +1021,12 @@ void a_dictionary_of_sets_hgl()
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>(now_, ::std::move(whole_));
             }
         };
-        const auto result_02_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::relay_groups_hgl(wiring_, input_00_);
-        ::hgraph::wire<held_01_>(wiring_, result_02_);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1dict_1str_1_1set_1i64_1_1_1hgl(wiring_, result_02_, ::hgraph::Str{::hglrt::testing::run_output});
+        const auto result_03_ = port_01_;
+        ::hgraph::wire<held_02_>(wiring_, result_03_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1dict_1str_1_1set_1i64_1_1_1hgl(wiring_, result_03_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_04_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>{::hglrt::dict_of<::hgraph::Str, ::hglrt::set<::hgraph::Int>>({{::hgraph::Str{"a"}, ::hglrt::set<::hgraph::Int>{1, 2}}})}, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>{::hglrt::dict_of<::hgraph::Str, ::hglrt::set<::hgraph::Int>>({{::hgraph::Str{"a"}, ::hglrt::set<::hgraph::Int>{2}}})}, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>{::hglrt::dict_of<::hgraph::Str, ::hglrt::set<::hgraph::Int>>({{::hgraph::Str{"b"}, ::hglrt::set<::hgraph::Int>{3}}})}};
-        ::hglrt::testing::expect_same(left_03_, right_04_);
+        const auto right_05_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>{::hglrt::dict_of<::hgraph::Str, ::hglrt::set<::hgraph::Int>>({{::hgraph::Str{"a"}, ::hglrt::set<::hgraph::Int>{1, 2}}})}, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>{::hglrt::dict_of<::hgraph::Str, ::hglrt::set<::hgraph::Int>>({{::hgraph::Str{"a"}, ::hglrt::set<::hgraph::Int>{2}}})}, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>{::hglrt::dict_of<::hgraph::Str, ::hglrt::set<::hgraph::Int>>({{::hgraph::Str{"b"}, ::hglrt::set<::hgraph::Int>{3}}})}};
+        ::hglrt::testing::expect_same(left_04_, right_05_);
     }();
 }
 
@@ -1011,61 +1034,72 @@ void an_entry_of_a_dictionary_is_read_checked_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_01_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto left_02_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 1}})}, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"B"}, 2}})}, ::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 3}, {::hgraph::Str{"B"}, 2}})}}, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_a_hgl(wiring_, input_00_), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto port_01_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_a_hgl(wiring_, input_00_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_01_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_02_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, 3};
-        ::hglrt::testing::expect_same(left_01_, right_02_);
+        const auto right_03_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, 3};
+        ::hglrt::testing::expect_same(left_02_, right_03_);
     }();
     ::hglrt::testing::statement();
     [&] {
-        const auto left_09_ = [&]() {
-        const auto trace_03_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 1}, {::hgraph::Str{"B"}, 2}})}, ::std::nullopt};
-        const auto trace_05_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"B"}, ::hgraph::Str{"A"}};
+        const auto left_011_ = [&]() {
+        const auto trace_04_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 1}, {::hgraph::Str{"B"}, 2}})}, ::std::nullopt};
+        const auto trace_06_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"B"}, ::hgraph::Str{"A"}};
         return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_04_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(trace_03_, start_));
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_06_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_05_, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, [&] { const auto argument_07_ = input_04_; const auto argument_08_ = input_06_; return ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_at_hgl(wiring_, argument_07_, argument_08_); }(), ::hgraph::Str{::hglrt::testing::run_output});
+        const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_07_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_06_, start_));
+        const auto argument_08_ = input_05_;
+        const auto argument_09_ = input_07_;
+        const auto port_010_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_at_hgl(wiring_, argument_08_, argument_09_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_010_, ::hgraph::Str{::hglrt::testing::run_output});
     });
     }();
-        const auto right_010_ = ::hglrt::testing::Dense<::hgraph::Int>{2, 1};
-        ::hglrt::testing::expect_same(left_09_, right_010_);
+        const auto right_012_ = ::hglrt::testing::Dense<::hgraph::Int>{2, 1};
+        ::hglrt::testing::expect_same(left_011_, right_012_);
     }();
     ::hglrt::testing::statement();
     ::hglrt::testing::raises("value.unset_read", [&] {
         static_cast<void>([&]() {
-        const auto trace_011_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 1}})}};
-        const auto trace_013_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"C"}};
+        const auto trace_013_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 1}})}};
+        const auto trace_015_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"C"}};
         return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_012_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(trace_011_, start_));
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_014_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_013_, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, [&] { const auto argument_015_ = input_012_; const auto argument_016_ = input_014_; return ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_at_hgl(wiring_, argument_015_, argument_016_); }(), ::hgraph::Str{::hglrt::testing::run_output});
+        const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_014_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(trace_013_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_016_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_015_, start_));
+        const auto argument_017_ = input_014_;
+        const auto argument_018_ = input_016_;
+        const auto port_019_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_at_hgl(wiring_, argument_017_, argument_018_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_019_, ::hgraph::Str{::hglrt::testing::run_output});
     });
     }());
     });
     ::hglrt::testing::statement();
     [&] {
-        const auto left_023_ = [&]() {
-        const auto trace_017_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 1}})}, ::std::nullopt};
-        const auto trace_019_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"A"}, ::hgraph::Str{"C"}};
+        const auto left_027_ = [&]() {
+        const auto trace_020_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 1}})}, ::std::nullopt};
+        const auto trace_022_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"A"}, ::hgraph::Str{"C"}};
         return ::hglrt::testing::evaluate<::hgraph::Str>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_018_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(trace_017_, start_));
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_020_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_019_, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_str_hgl(wiring_, [&] { const auto argument_021_ = input_018_; const auto argument_022_ = input_020_; return ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_or_code_hgl(wiring_, argument_021_, argument_022_); }(), ::hgraph::Str{::hglrt::testing::run_output});
+        const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_021_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(trace_020_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_023_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_022_, start_));
+        const auto argument_024_ = input_021_;
+        const auto argument_025_ = input_023_;
+        const auto port_026_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_or_code_hgl(wiring_, argument_024_, argument_025_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_str_hgl(wiring_, port_026_, ::hgraph::Str{::hglrt::testing::run_output});
     });
     }();
-        const auto right_024_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"ok"}, ::hgraph::Str{"value.unset_read"}};
-        ::hglrt::testing::expect_same(left_023_, right_024_);
+        const auto right_028_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"ok"}, ::hgraph::Str{"value.unset_read"}};
+        ::hglrt::testing::expect_same(left_027_, right_028_);
     }();
     ::hglrt::testing::statement();
     [&] {
-        const auto left_026_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_025_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 1}})}, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"B"}, 3}}), ::hglrt::set<::hgraph::Str>{}}, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 4}}), ::hglrt::set<::hgraph::Str>{}}}, start_));
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_delta_hgl(wiring_, input_025_), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto left_031_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_029_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 1}})}, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"B"}, 3}}), ::hglrt::set<::hgraph::Str>{}}, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 4}}), ::hglrt::set<::hgraph::Str>{}}}, start_));
+        const auto port_030_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_delta_hgl(wiring_, input_029_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_030_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-        const auto right_027_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, 4};
-        ::hglrt::testing::expect_same(left_026_, right_027_);
+        const auto right_032_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, 4};
+        ::hglrt::testing::expect_same(left_031_, right_032_);
     }();
 }
 

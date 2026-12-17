@@ -235,9 +235,16 @@ impl Emitter<'_> {
             entry_arguments.locals.len(),
             scope.local_names.clone(),
         );
+        let result = run_result(program, run);
         let mut target = String::new();
         self.in_context(&mut context, |emitter| {
-            target = emitter.temporal_call_held(&mut called, &run.call, &given, &defaults);
+            target = emitter.temporal_call_held(
+                &mut called,
+                &run.call,
+                &given,
+                &defaults,
+                result.as_ref(),
+            );
         });
         for before in std::mem::take(&mut called.before) {
             for line in before.lines() {
@@ -249,7 +256,7 @@ impl Emitter<'_> {
         } else {
             "simulation"
         };
-        let ran = match run_result(program, run) {
+        let ran = match result {
             Some(result) => {
                 // CRUN-8: the run's output is a recording of the result,
                 // a trace of it, which a family may not write yet.

@@ -20,6 +20,7 @@ crates/hgl_cli/tests/fixtures/demo.collection_out_reads.hgl	7	compiler	Hgraph wh
 crates/hgl_cli/tests/fixtures/demo.generic_window_fields.hgl	2	compiler	Hgraph bundle schemas of generic struct window fields, read through a concrete struct #1504
 crates/hgl_cli/tests/fixtures/demo.map_boundaries.hgl	7	compiler	Hgraph direct and forwarded map child results and captured key-set boundary wiring #1798
 crates/hgl_cli/tests/fixtures/demo.negative_list_indices.hgl	9	compiler	Hgraph value, lifted, fixed-port and delta publication paths for list indices #1268
+crates/hgl_cli/tests/fixtures/demo.ordered_bindings.hgl	3	compiler	Hgraph temporal branch captures and held nullable comparison operands at each graph operand's evaluation point #1656
 crates/hgl_cli/tests/fixtures/demo.own_window_reads.hgl	6	compiler	baseline 2026-12-06
 crates/hgl_cli/tests/fixtures/demo.wake_sources.hgl	15	compiler	Hgraph sampled window links and generated timer guards for branch entry, active inputs, passive inputs and failure watches #1307 #1308
 crates/hgl_cli/tests/fixtures/demo.window_children.hgl	9	compiler	Hgraph child schemas, arrival deltas and endpoint readers for windows in temporal collections #1325
@@ -78,7 +79,7 @@ crates/hgl_hgraph/tests/fixtures/demo.packdepends_tests.hgl	12	compiler	baseline
 crates/hgl_hgraph/tests/fixtures/demo.packs.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.range_rejections.hgl	8	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.ranges.hgl	9	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.rebind_place.hgl	5	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.rebind_place.hgl	7	compiler	EXPR-2 and GEN-21e.2–3 graph wiring order
 crates/hgl_hgraph/tests/fixtures/demo.references.hgl	15	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.reflected_eval_inputs.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.store.child_start.hgl	12	compiler	FN-9 selection-time store and lowered callbacks #541

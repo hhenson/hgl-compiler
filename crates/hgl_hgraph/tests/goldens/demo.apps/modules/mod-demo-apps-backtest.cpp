@@ -26,7 +26,8 @@ namespace hgl::demo_hgl::apps_hgl::backtest_hgl::m_
     [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"limit"}; const ::hgraph::Int& argument_02_ = ::hgl::demo_hgl::apps_hgl::backtest_hgl::m_::limit_hgl(); return ::hglrt::put_GlobalState_str_V<::hgraph::Int>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
     const ::hglrt::testing::Bounds bounds_ = ::hglrt::testing::Bounds{};
     return ::hglrt::application::run<::hgraph::Int>(store_, [&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, ::hgl::demo_hgl::apps_hgl::m_::w_::bounded_hgl(wiring_, ::hglrt::list<::hgraph::Int>{1, 2, 3}), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto port_03_ = ::hgl::demo_hgl::apps_hgl::m_::w_::bounded_hgl(wiring_, ::hglrt::list<::hgraph::Int>{1, 2, 3});
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_03_, ::hgraph::Str{::hglrt::testing::run_output});
     }, bounds_, ::hglrt::testing::Mode::simulation);
 }
 
