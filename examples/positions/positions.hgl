@@ -187,6 +187,15 @@ test the_first_short_position_ends_the_search {
     assert eval first_short([5, 5, 5], [[-8, -4], [-3, -4], [-1, -2]]) == [-3, -2, 0]
 }
 
+/** The exposure of one position at its price, zero while the position is flat. */
+export fn open_exposure(position: i64, price: f64) -> f64 {
+    return exposure(if position == 0 { return 0.0 } else { position }, price)
+}
+
+test a_flat_position_has_no_exposure {
+    assert eval open_exposure(position: [100, 0, -40], price: [10.0, 10.0, 10.5]) == [1000.0, 0.0, -420.0]
+}
+
 /** An end-of-period position snapshot supplied as one event. */
 export struct PositionSnapshot { quantities: dict<str, i64> }
 

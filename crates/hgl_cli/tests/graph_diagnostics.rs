@@ -91,6 +91,53 @@ fn comparison_operands_bind_in_written_order() {
     assert!(right.contains(&format!("{compare}[&]()")), "{right}");
 }
 
+/// CTRL-5, EXPR-2, LEX-12: a returning argument stays refused where a later
+/// argument, the call around it or the continuing branch calls a graph that
+/// places a zone, which building the continuing branch would check while
+/// the returning one is selected. A later graph call with no such literal
+/// lets it stand as a statement.
+#[test]
+fn a_later_graph_that_places_a_zone_keeps_the_argument_refused() {
+    let directory = scratch("zoned-later");
+    let source = write(
+        &directory,
+        "m.hgl",
+        "module m
+fn summed(a: i64, b: i64) -> i64 => a + b
+fn doubled(x: i64) -> i64 => x * 2
+fn placed(const zone: timezone, value: i64) -> i64 => value
+fn zoned(value: i64) -> i64 => placed(@[Nowhere/Atlantis], value)
+fn zoned_inside(flag: bool, value: i64) -> i64 {
+    return summed(if flag { return 1 } else { value }, zoned(value))
+}
+fn graph_after(flag: bool, value: i64) -> i64 {
+    return summed(if flag { return 1 } else { value }, doubled(value))
+}
+fn zoned_outer(flag: bool, value: i64) -> i64 {
+    return zoned(if flag { return 1 } else { value })
+}
+fn zoned_continuing(flag: bool, value: i64) -> i64 {
+    return doubled(if flag { return 1 } else { zoned(value) })
+}
+",
+    );
+    let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    let refused: Vec<_> = errors.split("error[").skip(1).collect();
+    assert_eq!(refused.len(), 3, "{errors}");
+    for (refused, at) in refused
+        .iter()
+        .zip(["m.hgl:7:19", "m.hgl:13:18", "m.hgl:16:20"])
+    {
+        assert!(
+            refused.contains("a `return` in an `if` over a connection whose value is used here")
+                && refused.contains(at),
+            "{at}: {errors}"
+        );
+    }
+}
+
 /// CTRL-11, EXPR-3: one arm assigning current cannot supply the second
 /// argument's temporal choice.
 #[test]
@@ -210,6 +257,13 @@ fn change(first: Holding, by: i64) -> Holding {
     next.price += by
     return next
 }
+fn pick(p: Quote) -> Quote => p
+fn mixed_after_call(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
+    return middle(pick(p), if flag { return n } else { n }, q)
+}
+fn widened_ordinary(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
+    return middle(if flag { return n } else { Quote(amount: 1) }, n, q)
+}
 ",
     );
     let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
@@ -221,13 +275,22 @@ fn change(first: Holding, by: i64) -> Holding {
         (view, "m.hgl:4:48"),
         (view, "m.hgl:4:51"),
         ("this call of connections", "m.hgl:6:55"),
+        // CTRL-5: a returning argument stands as a statement, so only the
+        // views of the continuing branch are refused.
         (view, "m.hgl:9:19"),
-        ("a `return` in an `if` over a connection", "m.hgl:9:22"),
         (view, "m.hgl:9:55"),
-        ("a `return` in an `if` over a connection", "m.hgl:12:19"),
+        (view, "m.hgl:12:47"),
         (view, "m.hgl:12:55"),
         ("this call of connections", "m.hgl:17:12"),
         ("this call of connections", "m.hgl:23:5"),
+        // CTRL-5: a returning argument after a call stays refused, between
+        // its sibling views; so does one whose continuing value is ordinary,
+        // before the view after it.
+        (view, "m.hgl:28:19"),
+        ("a `return` in an `if` over a connection", "m.hgl:28:28"),
+        (view, "m.hgl:28:61"),
+        ("a `return` in an `if` over a connection", "m.hgl:31:19"),
+        (view, "m.hgl:31:70"),
     ] {
         let message = messages.next().expect(&errors);
         assert!(

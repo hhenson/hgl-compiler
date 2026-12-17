@@ -339,3 +339,32 @@ test a_wiring_time_if_composes_one_branch {
     assert eval mixed(price: [10, 20], wide: true) == [1, 2]
     assert eval mixed(price: [10, 20], wide: false) == [5, _]
 }
+
+# CTRL-5, EXPR-2: a returning `if` given as an argument returns from the
+# graph on its true branch. Only the other branch calls `double`.
+fn double(value: i64) -> i64 => value * 2
+
+fn nested_graph_return(flag: bool, value: i64) -> i64 {
+    return double(if flag { return 1 } else { value })
+}
+
+# A continuing branch's statements run before the call.
+fn shifted_graph_return(flag: bool, value: i64) -> i64 {
+    return double(if flag { return 1 } else {
+        let shifted = value + 1
+        shifted
+    })
+}
+
+# A lifted helper keeps its connection on the continuing branch (FN-6).
+const fn twice(value: i64) -> i64 => value * 2
+
+fn lifted_graph_return(flag: bool, value: i64) -> i64 {
+    return twice(if flag { return 1 } else { value })
+}
+
+test a_returning_argument_skips_the_call {
+    assert eval nested_graph_return(flag: [true, false], value: [3, 7]) == [1, 14]
+    assert eval shifted_graph_return(flag: [true, false], value: [3, 7]) == [1, 16]
+    assert eval lifted_graph_return(flag: [true, false], value: [3, 7]) == [1, 14]
+}
