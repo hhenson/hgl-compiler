@@ -105,10 +105,37 @@ endfunction()
 # Run where hgraph's package and its dependencies' have been found for the
 # library's own build: sets `result` to CMake code that says what each target
 # imports there, `_hglrt_libraries_<target>` for the library files, resolved,
-# and `_hglrt_headers_<target>_<property>` for the header directories. The
-# package is configured with that code in it.
+# and `_hglrt_headers_<target>_<property>` for the header directories; and what
+# files each package is, `_hglrt_config_file_<package>` and
+# `_hglrt_version_file_<package>`, with a dependency's version file's hash,
+# `_hglrt_version_hash_<package>`. The package is configured with that code in
+# it.
 function(_hglrt_record_imports result)
     set(code "")
+    foreach(package IN LISTS _hglrt_packages)
+        set(stem "${_hglrt_prefix_${package}}/lib/cmake/${package}/${package}")
+        set(config "${stem}Config.cmake")
+        set(version "${stem}ConfigVersion.cmake")
+        if(NOT EXISTS "${config}" OR NOT EXISTS "${version}")
+            set(config "${stem}-config.cmake")
+            set(version "${stem}-config-version.cmake")
+        endif()
+        foreach(file config version)
+            if(NOT EXISTS "${${file}}" OR IS_DIRECTORY "${${file}}")
+                message(FATAL_ERROR "the ${package} package in ${_hglrt_prefix_${package}}/lib/cmake/${package} lacks \
+its config file or its version file: ${${file}}")
+            endif()
+        endforeach()
+        _hglrt_quoted("${config}" given)
+        string(APPEND code "set(_hglrt_config_file_${package} ${given})\n")
+        _hglrt_quoted("${version}" given)
+        string(APPEND code "set(_hglrt_version_file_${package} ${given})\n")
+        list(FIND _hglrt_dependencies ${package} at)
+        if(NOT at EQUAL -1)
+            file(SHA256 "${version}" hash)
+            string(APPEND code "set(_hglrt_version_hash_${package} ${hash})\n")
+        endif()
+    endforeach()
     foreach(target IN LISTS _hglrt_described)
         if(NOT TARGET ${target})
             continue()
@@ -236,38 +263,17 @@ package gives" "${recorded}" "${library}")
 endfunction()
 
 # Sets `result` to what is wrong with the recorded package of the dependency
-# `package` by its own version file, or to nothing: the file is asked for the
-# recorded version exactly, as `find_package` asks one, and loads nothing. A
-# function, so that what the file sets ends with it.
+# `package` by its version file, or to nothing: the file is read and compared,
+# never run. It is a CMake script, which may do anything; only `find_package`
+# runs it, once the imports have begun, with what CMake gives one.
 function(_hglrt_check_version_file package result)
     set(${result} "" PARENT_SCOPE)
-    set(recorded "${_hglrt_version_${package}}")
-    if(recorded STREQUAL "")
-        return()
-    endif()
-    set(directory "${_hglrt_prefix_${package}}/lib/cmake/${package}")
-    set(file "${directory}/${package}ConfigVersion.cmake")
-    if(NOT EXISTS "${directory}/${package}Config.cmake" OR NOT EXISTS "${file}")
-        set(file "${directory}/${package}-config-version.cmake")
-    endif()
-    set(PACKAGE_FIND_NAME "${package}")
-    set(PACKAGE_FIND_VERSION "${recorded}")
-    string(REPLACE "." ";" parts "${recorded}")
-    list(LENGTH parts PACKAGE_FIND_VERSION_COUNT)
-    list(APPEND parts 0 0 0 0)
-    list(GET parts 0 PACKAGE_FIND_VERSION_MAJOR)
-    list(GET parts 1 PACKAGE_FIND_VERSION_MINOR)
-    list(GET parts 2 PACKAGE_FIND_VERSION_PATCH)
-    list(GET parts 3 PACKAGE_FIND_VERSION_TWEAK)
-    set(PACKAGE_VERSION "")
-    set(PACKAGE_VERSION_EXACT FALSE)
-    set(PACKAGE_VERSION_COMPATIBLE FALSE)
-    set(PACKAGE_VERSION_UNSUITABLE FALSE)
-    include("${file}")
-    if(PACKAGE_VERSION_UNSUITABLE OR NOT PACKAGE_VERSION_EXACT OR NOT "${PACKAGE_VERSION}" STREQUAL "${recorded}")
-        _hglrt_mismatch(wrong "the ${package} package in ${directory} is at version ${PACKAGE_VERSION}"
-            "${package} ${recorded}, accepted as exactly that by ${file}"
-            "${package} ${PACKAGE_VERSION} (exact: ${PACKAGE_VERSION_EXACT}, unsuitable: ${PACKAGE_VERSION_UNSUITABLE})")
+    set(file "${_hglrt_version_file_${package}}")
+    file(SHA256 "${file}" found)
+    if(NOT found STREQUAL _hglrt_version_hash_${package})
+        get_filename_component(directory "${file}" DIRECTORY)
+        _hglrt_mismatch(wrong "the ${package} package in ${directory} has another version file than the one hglrt was \
+built against" "${file} with SHA-256 ${_hglrt_version_hash_${package}}" "SHA-256 ${found}")
         set(${result} "${wrong}" PARENT_SCOPE)
     endif()
 endfunction()

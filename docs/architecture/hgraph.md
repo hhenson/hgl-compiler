@@ -809,13 +809,15 @@ their targets import. `find_package(hglrt)` has one boundary, the first
 import (#1805):
 
 1. Before it, the package decides by looking, and runs and changes nothing
-   of the consumer's. hglrt is not found where a component is required; a
-   recorded package, config file, version file or library has gone; a
-   version file gives another version; `lib`, `include` or a library has
-   become a link to another; the consumer already has a target of theirs
-   from another package; or it has disabled a search that is needed.
+   of the consumer's: a version file is compared with the recorded one, not
+   run. hglrt is not found where a component is required; a recorded package
+   is gone, or a config file, version file or library of it is gone or is a
+   directory; a dependency's version file is another; `lib`, `include` or a
+   library has become a link to another; the consumer already has a target of
+   theirs from another package; or it has disabled a search that is needed.
 2. Threads is found by the consumer's own search. Without it, hglrt is not
-   found.
+   found and nothing has been imported, but what that search did, with its
+   redirects and hooks, is the consumer's own and stays done.
 3. Then the packages are imported once, in the consumer's project, with its
    package redirects, hooks and dependency provider as they are, lazy
    `FetchContent` included. Each import is held to the recorded version,
@@ -825,7 +827,7 @@ import (#1805):
    CMake's message.
 4. On success the package publishes `hglrt::hglrt`, its prefix paths and the
    four `NAME_DIR` cache entries, replacing a consumer's cached or given
-   ones.
+   ones. Where step 3 stops the configure, those entries are as they were.
 
 So an optional lookup can fall back only up to the boundary. Whether a
 redirect or a hook will give the recorded packages cannot be known without

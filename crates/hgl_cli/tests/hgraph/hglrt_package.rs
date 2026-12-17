@@ -19,9 +19,10 @@ use super::{scratch, sdk_named, text};
 /// consumer's runs: a required component, a recorded package, file, library
 /// or version that has gone or changed, a path that now leads elsewhere, a
 /// target the consumer has already from another package, and a search it
-/// has disabled. So does a search of the consumer's that finds no Threads.
-/// An optional lookup is then not found and the consumer is left what it
-/// had; a required one says why.
+/// has disabled. An optional lookup is then not found and the consumer is
+/// left what it had; a required one says why. A search of the consumer's for
+/// Threads that finds none refuses it too, still with nothing imported, but
+/// what that search did is the consumer's own and stays done.
 ///
 /// After that the packages are imported once, in the consumer's project,
 /// with its redirects and hooks as they are: what a redirect compiles, reads
@@ -287,7 +288,13 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
 
     let for_old = packages("old", &old);
     for ((kind, package), (_, old_package)) in packages("current", &current).iter().zip(&for_old) {
-        bound(&format!("{kind}-fresh"), package, &current, &[]);
+        let fresh = format!("{kind}-fresh");
+        bound(&fresh, package, &current, &[]);
+        // And what it found links, and runs.
+        let output = run(Command::new(&cmake).arg("--build").arg(root.join(&fresh)));
+        succeeded(&fresh, output);
+        let output = run(&mut Command::new(root.join(&fresh).join("use")));
+        succeeded(&fresh, output);
 
         let given = format!("{kind}-given");
         bound(&given, package, &current, &[hgraph_dir(&old)]);
@@ -527,7 +534,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     .unwrap();
     left_nothing(
         "fmt refusing its version",
-        "/lib/cmake/fmt is at version 0.0.1",
+        "/lib/cmake/fmt has another version file than the one hglrt was built against",
     );
     std::fs::write(&version, recorded).unwrap();
 
@@ -585,7 +592,9 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
              if(PACKAGE_FIND_VERSION STREQUAL PACKAGE_VERSION)\nset(PACKAGE_VERSION_EXACT TRUE)\nendif()\n",
         )
         .unwrap();
-        let because = format!("/lib/cmake/{name} is at version 0.0.1");
+        let because = format!(
+            "/lib/cmake/{name} has another version file than the one hglrt was built against"
+        );
         left_nothing(&format!("{name} at 0.0.1"), &because);
         left_unchanged(
             &format!("{name} preloaded at 0.0.1"),
@@ -676,25 +685,6 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         said.contains("found\n") && said.contains("defined fmt::fmt\n"),
         "guarded redirect: {said}"
     );
-
-    // A version file is given what CMake gives one. This one is at the
-    // version asked for, where it is told the package and the major version.
-    let version = own_deps.join("lib/cmake/fmt/fmt-config-version.cmake");
-    let recorded = std::fs::read(&version).unwrap();
-    std::fs::write(
-        &version,
-        "if(PACKAGE_FIND_NAME STREQUAL \"fmt\" AND PACKAGE_FIND_VERSION_MAJOR MATCHES \"^[0-9]+$\")\n\
-         set(PACKAGE_VERSION \"${PACKAGE_FIND_VERSION}\")\n\
-         set(PACKAGE_VERSION_COMPATIBLE TRUE)\n\
-         set(PACKAGE_VERSION_EXACT TRUE)\n\
-         else()\n\
-         set(PACKAGE_VERSION_COMPATIBLE FALSE)\n\
-         endif()\n",
-    )
-    .unwrap();
-    let said = optional(false);
-    assert!(said.contains("found\n"), "standard version inputs: {said}");
-    std::fs::write(&version, recorded).unwrap();
 
     // fmt the consumer found for itself, from a package since gone, its
     // library in the recorded `lib` and the recorded version file as it was.
@@ -1813,7 +1803,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         "set(PACKAGE_VERSION 0.0.1)\nset(PACKAGE_VERSION_COMPATIBLE FALSE)\n",
     )
     .unwrap();
-    left_unchanged("another version", &waiting, "is at version 0.0.1");
+    left_unchanged("another version", &waiting, "has another version file");
     assert!(!ran.exists(), "another version: a redirect or a fetch ran");
     std::fs::write(&version, recorded).unwrap();
 
@@ -1900,6 +1890,258 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     );
     std::fs::write(&script, redirect_to(&own_deps)).unwrap();
     succeeded("configured again after a stop", as_required());
+
+    // Puts back, when it is dropped, a file that was moved away.
+    struct Away(PathBuf, PathBuf);
+    impl Drop for Away {
+        fn drop(&mut self) {
+            if self.0.is_dir() {
+                std::fs::remove_dir(&self.0).unwrap();
+            }
+            std::fs::rename(&self.1, &self.0).unwrap();
+        }
+    }
+    let away = |file: &Path| {
+        let aside = root.join("put-aside");
+        std::fs::rename(file, &aside).unwrap();
+        Away(file.to_path_buf(), aside)
+    };
+
+    // Looking is all that is done before the imports begin: a version file
+    // is not run to be asked its version. One that has changed, and would
+    // write a file and a cache entry if it were run, is not run.
+    {
+        let _ = std::fs::remove_file(&ran);
+        let version = own_deps.join("lib/cmake/fmt/fmt-config-version.cmake");
+        let _restored = away(&version);
+        std::fs::write(
+            &version,
+            format!(
+                "file(APPEND \"{}\" \"version file\\n\")\n\
+                 set(VERSION_FILE_RAN ON CACHE BOOL \"\" FORCE)\n\
+                 set(PACKAGE_VERSION 0.0.1)\nset(PACKAGE_VERSION_COMPATIBLE FALSE)\n",
+                ran.display()
+            ),
+        )
+        .unwrap();
+        let (build, extra) = prepared(false, &[], Some(&waiting));
+        succeeded(&build, consumer(&build, &package, &extra));
+        let said = std::fs::read_to_string(root.join(&build).join("said.txt")).unwrap();
+        assert!(said.contains("has another version file"), "{said}");
+        assert!(!said.contains("found\n"), "{said}");
+        assert!(!ran.exists(), "a version file, a redirect or a fetch ran");
+        let cache = std::fs::read_to_string(root.join(&build).join("CMakeCache.txt")).unwrap();
+        assert!(!cache.contains("VERSION_FILE_RAN"), "{cache}");
+    }
+
+    // The recorded version file is run by the lookup, with what CMake gives
+    // one. This one is exactly the version asked for only where it is told
+    // the package, the major version and the whole version as written.
+    {
+        let native = private_deps("native-deps");
+        let version = native.join("lib/cmake/fmt/fmt-config-version.cmake");
+        let given = std::fs::read_to_string(&version).unwrap();
+        let number = given
+            .split_once("set(PACKAGE_VERSION \"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .expect("fmt's version file says its version")
+            .0;
+        std::fs::write(
+            &version,
+            format!(
+                "set(PACKAGE_VERSION \"{number}\")\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n\
+                 if(PACKAGE_FIND_NAME STREQUAL \"fmt\" AND PACKAGE_FIND_VERSION_MAJOR MATCHES \"^[0-9]+$\"\n\
+                 AND PACKAGE_FIND_VERSION_COMPLETE STREQUAL \"{number}\")\n\
+                 set(PACKAGE_VERSION_EXACT TRUE)\nendif()\n"
+            ),
+        )
+        .unwrap();
+        // CMake itself takes it, asked for exactly.
+        let direct = root.join("native-direct");
+        std::fs::create_dir(&direct).unwrap();
+        std::fs::write(
+            direct.join("CMakeLists.txt"),
+            format!(
+                "cmake_minimum_required(VERSION 3.25)\nproject(direct LANGUAGES CXX)\n\
+                 find_package(fmt {number} EXACT CONFIG REQUIRED PATHS \"{}\" NO_DEFAULT_PATH)\n",
+                native.join("lib/cmake/fmt").display()
+            ),
+        )
+        .unwrap();
+        succeeded(
+            "native-direct",
+            configure(&direct, "native-direct-build", &[]),
+        );
+        let built = runtime("native", &guarded, &native);
+        succeeded(
+            "native-version-inputs",
+            consumer("native-version-inputs", &built, &[]),
+        );
+    }
+
+    // A directory where a recorded file was is not that file, and is known
+    // by looking: a config file, a version file or a library.
+    let mut recorded_files: Vec<(PathBuf, &str)> = Vec::new();
+    for (name, prefix) in [
+        ("hgraph", &guarded),
+        ("fmt", &own_deps),
+        ("spdlog", &own_deps),
+        ("simdjson", &own_deps),
+    ] {
+        let directory = prefix.join("lib/cmake").join(name);
+        for files in [
+            ["Config.cmake", "-config.cmake"],
+            ["ConfigVersion.cmake", "-config-version.cmake"],
+        ] {
+            let file = files
+                .iter()
+                .map(|file| directory.join(format!("{name}{file}")))
+                .find(|file| file.exists())
+                .unwrap();
+            recorded_files.push((file, "lacks its config file or its version file"));
+        }
+    }
+    for (name, prefix) in [
+        ("hgraph_runtime", &guarded),
+        ("hgraph_wiring", &guarded),
+        ("fmt", &own_deps),
+        ("spdlog", &own_deps),
+        ("simdjson", &own_deps),
+    ] {
+        let library = format!("lib/lib{name}{}", std::env::consts::DLL_SUFFIX);
+        let library = std::fs::canonicalize(prefix.join(library)).unwrap();
+        recorded_files.push((library, "is not there"));
+    }
+    for (file, because) in &recorded_files {
+        let _ = std::fs::remove_file(&ran);
+        let _ = std::fs::remove_file(&records);
+        let what = format!("a directory at {}", file.display());
+        let _restored = away(file);
+        std::fs::create_dir(file).unwrap();
+        let said = optional_after(false, Some(&waiting));
+        assert!(!said.contains("found\n"), "{what}: {said}");
+        assert!(said.contains(because), "{what}: {said}");
+        assert!(said.contains("actual:   a directory"), "{what}: {said}");
+        assert!(!said.contains("defined fmt::fmt"), "{what}: {said}");
+        assert!(!ran.exists(), "{what}: a redirect or a fetch ran");
+        assert!(!records.exists(), "{what}: the hook ran");
+    }
+
+    // The cached package directories are published with hglrt and not
+    // before. `find_package` writes one for each redirect it takes; where the
+    // lookup then stops, the consumer's are as they were.
+    let refusing = format!(
+        "{}{}",
+        redirect(&own_deps),
+        redirected("simdjson", "set(simdjson_FOUND FALSE)")
+    );
+    {
+        let what = "a stop after a redirect, with cached directories";
+        let before =
+            format!("set(fmt_DIR \"/consumer/fmt\" CACHE PATH \"The consumer's fmt\")\n{refusing}");
+        let given = ["-Dsimdjson_DIR=/consumer/simdjson".to_string()];
+        let (build, extra) = prepared(false, &given, Some(&before));
+        let output = consumer(&build, &package, &extra);
+        let said = text(&output.stderr);
+        assert!(!output.status.success(), "{what}: {said}");
+        assert!(
+            said.contains("hglrt stopped the configure."),
+            "{what}: {said}"
+        );
+        let cache = std::fs::read_to_string(root.join(&build).join("CMakeCache.txt")).unwrap();
+        for entry in [
+            "//The consumer's fmt\nfmt_DIR:PATH=/consumer/fmt\n",
+            "simdjson_DIR:UNINITIALIZED=/consumer/simdjson\n",
+        ] {
+            assert!(cache.contains(entry), "{what}: no `{entry}` in:\n{cache}");
+        }
+        for absent in ["spdlog_DIR:", "hgraph_DIR:"] {
+            assert!(!cache.contains(absent), "{what}: `{absent}` in:\n{cache}");
+        }
+    }
+    {
+        let what = "a stop after a redirect, with no cached directories";
+        let (build, extra) = prepared(false, &[], Some(&refusing));
+        let output = consumer(&build, &package, &extra);
+        assert!(!output.status.success(), "{what}");
+        let cache = std::fs::read_to_string(root.join(&build).join("CMakeCache.txt")).unwrap();
+        for absent in ["fmt_DIR:", "simdjson_DIR:", "spdlog_DIR:", "hgraph_DIR:"] {
+            assert!(!cache.contains(absent), "{what}: `{absent}` in:\n{cache}");
+        }
+    }
+    // Found through redirects, each directory is the recorded one, in the
+    // cache and as the consumer reads it, whichever way its policy has a
+    // cache write treat a variable.
+    for policy in ["NEW", "OLD"] {
+        let what = format!("directories after redirects, CMP0126 {policy}");
+        let before = format!(
+            "cmake_policy(SET CMP0126 {policy})\n\
+             set(fmt_DIR \"/consumer/fmt\" CACHE PATH \"\")\nset(fmt_DIR \"/consumer/normal\")\n\
+             {}{}\
+             function(consumer_directories)\nset(said \"\")\n\
+             foreach(package hgraph fmt spdlog simdjson)\n\
+             string(APPEND said \"${{package}} [${{${{package}}_DIR}}] [$CACHE{{${{package}}_DIR}}]\\n\")\n\
+             endforeach()\n\
+             file(WRITE \"${{CMAKE_BINARY_DIR}}/directories.txt\" \"${{said}}\")\nendfunction()\n\
+             cmake_language(DEFER CALL consumer_directories)\n",
+            redirect(&own_deps),
+            redirected("simdjson", "@"),
+        );
+        let (build, extra) = prepared(false, &[], Some(&before));
+        succeeded(&what, consumer(&build, &package, &extra));
+        let build = root.join(build);
+        let said = std::fs::read_to_string(build.join("said.txt")).unwrap();
+        assert!(said.contains("found\n"), "{what}: {said}");
+        let directories = std::fs::read_to_string(build.join("directories.txt")).unwrap();
+        let wanted: String = [
+            ("hgraph", &guarded),
+            ("fmt", &own_deps),
+            ("spdlog", &own_deps),
+            ("simdjson", &own_deps),
+        ]
+        .iter()
+        .map(|(name, prefix)| {
+            let directory = prefix.join("lib/cmake").join(name);
+            format!("{name} [{0}] [{0}]\n", directory.display())
+        })
+        .collect();
+        assert_eq!(directories, wanted, "{what}");
+    }
+
+    // The search for Threads is the consumer's own. Where it finds none,
+    // hglrt is not found and nothing of the SDK's has been looked for, and
+    // what the search did stays done.
+    {
+        let what = "a Threads search that writes and finds none";
+        let _ = std::fs::remove_file(&ran);
+        let _ = std::fs::remove_file(&records);
+        let marker = root.join("threads-ran.txt");
+        let threads = threads_redirect(&format!(
+            "file(APPEND \"{}\" \"searched\\n\")\n\
+             set(THREADS_MARKER kept CACHE STRING \"\" FORCE)\nset(Threads_FOUND FALSE)\n",
+            marker.display()
+        ));
+        let (build, extra) = prepared(false, &[], Some(&format!("{waiting}{threads}")));
+        succeeded(&build, consumer(&build, &package, &extra));
+        let said = std::fs::read_to_string(root.join(&build).join("said.txt")).unwrap();
+        assert!(
+            said.contains("Threads, which hgraph's package asks for, is not found"),
+            "{what}: {said}"
+        );
+        assert!(!said.contains("defined fmt::fmt"), "{what}: {said}");
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            "searched\n",
+            "{what}"
+        );
+        let cache = std::fs::read_to_string(root.join(&build).join("CMakeCache.txt")).unwrap();
+        assert!(
+            cache.contains("THREADS_MARKER:STRING=kept\n"),
+            "{what}: {cache}"
+        );
+        assert!(!ran.exists(), "{what}: an SDK redirect or fetch ran");
+        assert!(!records.exists(), "{what}: the hook ran");
+    }
 
     // One library replaced by a link to another SDK's, its package in place,
     // is known by looking, before anything is imported or set on a simdjson

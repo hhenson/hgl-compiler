@@ -13,7 +13,8 @@
 #    run or changed. Where something is wrong, hglrt is not found: an
 #    optional lookup does without it, and a REQUIRED one says why.
 # 2. Threads, which hgraph's and spdlog's packages ask for, is found by the
-#    consumer's own search. Where it is not, hglrt is not found.
+#    consumer's own search. Where it is not, hglrt is not found, nothing has
+#    been imported, and what that search did is the consumer's own.
 # 3. Then the packages are imported, here and once, with the consumer's
 #    redirects and hooks as they are, and each import is held to what was
 #    recorded. From here hglrt cannot be declined: a dependency that is
@@ -44,7 +45,8 @@ set(_hglrt_version_simdjson "@simdjson_VERSION@")
 set(_hglrt_include_sdk "@sdk_include@")
 set(_hglrt_include_deps "@deps_include@")
 include("${CMAKE_CURRENT_LIST_DIR}/hglrtImports.cmake")
-# What each of their targets imported: its library files and its headers.
+# The files of each package, and what each of their targets imported: its
+# library files and its headers.
 @hglrt_recorded_imports@
 macro(_hglrt_restore_captures)
     foreach(_hglrt_capture COUNT 0 1 2 3 4 5 6 7 8 9)
@@ -103,7 +105,6 @@ endforeach()
 foreach(_hglrt_package IN LISTS _hglrt_packages)
     set(_hglrt_dir "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
     set(_hglrt_wrong "")
-    set(_hglrt_stem "${_hglrt_dir}/${_hglrt_package}")
     if(NOT IS_DIRECTORY "${_hglrt_dir}")
         _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} is not there"
             "${_hglrt_dir}" "no such directory")
@@ -112,10 +113,20 @@ foreach(_hglrt_package IN LISTS _hglrt_packages)
         if(NOT _hglrt_resolved STREQUAL _hglrt_dir)
             _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} now resolves to ${_hglrt_resolved}"
                 "${_hglrt_dir}" "${_hglrt_resolved}")
-        elseif(NOT (EXISTS "${_hglrt_stem}Config.cmake" AND EXISTS "${_hglrt_stem}ConfigVersion.cmake")
-                AND NOT (EXISTS "${_hglrt_stem}-config.cmake" AND EXISTS "${_hglrt_stem}-config-version.cmake"))
-            _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} lacks its config file or its version file"
-                "a config file and its version file" "not both of them")
+        else()
+            foreach(_hglrt_file "${_hglrt_config_file_${_hglrt_package}}" "${_hglrt_version_file_${_hglrt_package}}")
+                set(_hglrt_kind "")
+                if(IS_DIRECTORY "${_hglrt_file}")
+                    set(_hglrt_kind "a directory")
+                elseif(NOT EXISTS "${_hglrt_file}")
+                    set(_hglrt_kind "no such file")
+                endif()
+                if(NOT _hglrt_kind STREQUAL "")
+                    _hglrt_mismatch(_hglrt_wrong "the ${_hglrt_package} package in ${_hglrt_dir} lacks its config file or its version file"
+                        "the file ${_hglrt_file}" "${_hglrt_kind}")
+                    break()
+                endif()
+            endforeach()
         endif()
     endif()
     _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
@@ -126,9 +137,12 @@ foreach(_hglrt_target IN LISTS _hglrt_described)
     string(MAKE_C_IDENTIFIER "${_hglrt_target}" _hglrt_id)
     foreach(_hglrt_library IN LISTS _hglrt_libraries_${_hglrt_id})
         set(_hglrt_wrong "")
-        if(NOT EXISTS "${_hglrt_library}")
+        if(IS_DIRECTORY "${_hglrt_library}")
             _hglrt_mismatch(_hglrt_wrong "${_hglrt_library}, the library of ${_hglrt_target}, is not there"
-                "${_hglrt_library}" "no such file")
+                "the file ${_hglrt_library}" "a directory")
+        elseif(NOT EXISTS "${_hglrt_library}")
+            _hglrt_mismatch(_hglrt_wrong "${_hglrt_library}, the library of ${_hglrt_target}, is not there"
+                "the file ${_hglrt_library}" "no such file")
         else()
             file(REAL_PATH "${_hglrt_library}" _hglrt_resolved)
             if(NOT _hglrt_resolved STREQUAL _hglrt_library)
@@ -140,7 +154,8 @@ foreach(_hglrt_target IN LISTS _hglrt_described)
     endforeach()
 endforeach()
 
-# A dependency whose own version file gives another version.
+# A dependency whose version file is another, and so may give another
+# version.
 foreach(_hglrt_package IN LISTS _hglrt_dependencies)
     _hglrt_check_version_file(${_hglrt_package} _hglrt_wrong)
     _hglrt_refuse_if("${_hglrt_wrong}" "${_hglrt_rebuild}")
@@ -188,17 +203,39 @@ _hglrt_refuse_if("${_hglrt_wrong}" "make find_package(Threads) succeed in this p
 set(_hglrt_modules "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hglrt-modules")
 file(WRITE "${_hglrt_modules}/FindThreads.cmake" "# Found already, by hglrtConfig.cmake.\nset(Threads_FOUND TRUE)\n")
 
-# 3. The boundary: the packages are imported. The package directories are
-# variables until all of it holds; one of the consumer's own would shadow the
-# cache entry.
+# 3. The boundary: the packages are imported. `find_package` caches the
+# directory of whatever answers it, a redirect's too, so the cached package
+# directories are kept as they were and given back where the configure stops.
 foreach(_hglrt_package IN LISTS _hglrt_packages)
-    set(_hglrt_cached_${_hglrt_package} "$CACHE{${_hglrt_package}_DIR}")
+    set(_hglrt_entry ${_hglrt_package}_DIR)
+    unset(_hglrt_cached_${_hglrt_package})
+    if(DEFINED CACHE{${_hglrt_entry}})
+        foreach(_hglrt_property VALUE TYPE HELPSTRING)
+            get_property(_hglrt_kept_${_hglrt_property}_${_hglrt_package}
+                CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property})
+        endforeach()
+        set(_hglrt_cached_${_hglrt_package} "${_hglrt_kept_VALUE_${_hglrt_package}}")
+    endif()
     set(${_hglrt_package}_DIR "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
 endforeach()
 list(PREPEND CMAKE_MODULE_PATH "${_hglrt_modules}")
 _hglrt_take(_hglrt_wrong)
 list(REMOVE_ITEM CMAKE_MODULE_PATH "${_hglrt_modules}")
 if(NOT "${_hglrt_wrong}" STREQUAL "")
+    foreach(_hglrt_package IN LISTS _hglrt_packages)
+        set(_hglrt_entry ${_hglrt_package}_DIR)
+        if(DEFINED _hglrt_cached_${_hglrt_package})
+            if(NOT DEFINED CACHE{${_hglrt_entry}})
+                set(${_hglrt_entry} "" CACHE STRING "")
+            endif()
+            foreach(_hglrt_property VALUE TYPE HELPSTRING)
+                set_property(CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property}
+                    "${_hglrt_kept_${_hglrt_property}_${_hglrt_package}}")
+            endforeach()
+        else()
+            unset(${_hglrt_entry} CACHE)
+        endif()
+    endforeach()
     message(FATAL_ERROR "hglrt stopped the configure. It had begun to import the hgraph SDK in ${_hglrt_sdk} and the \
 dependencies in ${_hglrt_deps}, which cannot be undone, so it cannot be declined, QUIET or not: ${_hglrt_wrong}\n  \
 remedy:   make the package redirect, hook or dependency provider that answers for it load the recorded package, or \
@@ -209,11 +246,15 @@ endif()
 list(APPEND CMAKE_PREFIX_PATH "@HGL_HGRAPH_SDK@" "@HGL_HGRAPH_DEPS@")
 foreach(_hglrt_package IN LISTS _hglrt_packages)
     set(_hglrt_dir "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
-    if(NOT hglrt_FIND_QUIETLY AND NOT _hglrt_cached_${_hglrt_package} STREQUAL ""
-            AND NOT _hglrt_cached_${_hglrt_package} STREQUAL _hglrt_dir)
+    if(NOT hglrt_FIND_QUIETLY AND NOT "${_hglrt_cached_${_hglrt_package}}" STREQUAL ""
+            AND NOT "${_hglrt_cached_${_hglrt_package}}" STREQUAL "${_hglrt_dir}")
         message(STATUS "${_hglrt_package}_DIR ${_hglrt_cached_${_hglrt_package}} is not hglrt's: ${_hglrt_dir} is taken")
     endif()
     set(${_hglrt_package}_DIR "${_hglrt_dir}" CACHE PATH "The ${_hglrt_package} package hglrt was built against" FORCE)
+    # Under CMP0126 NEW a variable the lookup left is still what is read.
+    if(NOT "${${_hglrt_package}_DIR}" STREQUAL "${_hglrt_dir}")
+        set(${_hglrt_package}_DIR "${_hglrt_dir}")
+    endif()
 endforeach()
 include("${CMAKE_CURRENT_LIST_DIR}/hglrtTargets.cmake")
 check_required_components(hglrt)
