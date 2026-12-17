@@ -295,7 +295,7 @@ analyser: partial
 
 transpiler: partial
 
-- Builds growing and fixed ordinary lists. Composes fixed lists of connections over ranges, fixed list connections and ordinary collections of known size.
+- Builds growing and fixed ordinary lists. Lowering makes an `Each` step with an entry for fixed lists of connections over ranges, fixed list connections and ordinary collections of known size. The source runs once and the pass supplies one connection per entry.
 - Writes the ordinary `list<T>` a loop gives over a count known only when building the graph, built while the graph is built.
 - Left: the connected `list<T>` a loop gives over a count known only when building the graph. It is not written yet, with the text of a `list<T>` written out of connections (EXPR-9, `#1327`).
 - Over an ordinary dictionary, binds the key and the value by one structured binding. Over a dictionary place the form visits in place, and holds a copy where its entry changes the place (CTRL-17).

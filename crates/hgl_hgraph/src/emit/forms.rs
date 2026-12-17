@@ -16,7 +16,6 @@
 //! | a run of statements | [`Family::statements`], a run of them, each with what follows it |
 //! | a statement | [`Family::statement`], a statement of a hook, a source's body or a graph |
 //! | an expression | [`Family::expression`], an expression of a hook, a source's body, a test or value code |
-//! | a wiring form | [`Family::wiring`], an expression of a graph that is a connection, as the `hgraph::Port` it gives |
 //!
 //! `docs/architecture/hgraph.md`, "Temporal forms: what a construct lane
 //! reads", says each method's contract, the context a family reads
@@ -179,17 +178,6 @@ pub(super) trait Family: Sync {
 
     /// `value` as a C++ expression, where it is the family's.
     fn expression(
-        &self,
-        _emitter: &mut Emitter<'_>,
-        _scope: &mut Scope<'_>,
-        _value: &Expr,
-    ) -> Option<String> {
-        None
-    }
-
-    /// `value`, an expression of a graph that is a connection, as the
-    /// C++ of the `hgraph::Port` it gives, where it is the family's.
-    fn wiring(
         &self,
         _emitter: &mut Emitter<'_>,
         _scope: &mut Scope<'_>,
@@ -418,38 +406,5 @@ impl Emitter<'_> {
         FAMILIES
             .iter()
             .find_map(|family| family.expression(self, scope, value))
-    }
-
-    /// `value`, a connection of a graph, as the port it gives
-    /// ([`Family::wiring`]); one no family writes is reported.
-    pub(super) fn remaining_wiring(&mut self, scope: &mut Scope, value: &Expr) -> String {
-        match FAMILIES
-            .iter()
-            .find_map(|family| family.wiring(self, scope, value))
-        {
-            Some(port) => port,
-            None => self.missing(value.at, unwired(value)),
-        }
-    }
-}
-
-/// What a connection no family wires is reported as: its form, so that
-/// the case list says which lane's it is.
-fn unwired(value: &Expr) -> &'static str {
-    use hgl_analyser::hir::ExprKind;
-    match &value.kind {
-        ExprKind::Capture(_) => "a `capture`",
-        ExprKind::Captured { .. } => "a read of a capture",
-        ExprKind::If { .. } => "an `if` that gives a connection",
-        ExprKind::Block { .. } => "a block that gives a connection",
-        ExprKind::Widen(_) => "a connection of `i64` taken as `f64`",
-        ExprKind::Call { .. } => "this call of connections",
-        // ERR-15, ERR-12: the forms a place in composition takes of a
-        // connection.
-        ExprKind::Raised { raise, .. } => super::expressions::raised_where(*raise),
-        ExprKind::OrNull { .. } => reasons::RESULT_NULLABLE.text,
-        ExprKind::NullRead { .. } => "a `T?` connection read where a T is taken",
-        ExprKind::Construct { .. } | ExprKind::Tuple(_) => "a value made of connections",
-        _ => "this connection",
     }
 }

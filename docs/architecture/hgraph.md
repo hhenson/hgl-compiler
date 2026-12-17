@@ -237,7 +237,13 @@ nothing, so a family implements only its own:
 | `statements(emitter, scope, statements, depth, text)` | For every run of statements written, a body's, a branch's, a loop's, from the top of `statements::statements` | `true` once it has written the run whole, each statement with what follows it, the statements not its own through `Emitter::statement`; `false` for a run not its own |
 | `statement(emitter, scope, statement, depth, text)` | For every statement written, of value code too, from the top of `statements::statement_text` | `true` once it has written the statement into `text`, `depth` levels in; `false` for one not its own |
 | `expression(emitter, scope, value)` | For every expression written, of value code too, from the top of `expressions::expression` | The C++ of `value`, or `None` for one not its own |
-| `wiring(emitter, scope, value)` | For a connection still held by `Operand::Hir`, through `Emitter::remaining_wiring` | The C++ of the `Port` it gives |
+
+Graph connections go through `hgl_lower::wire`. A composed comprehension
+is an `Each` step (EXPR-17). Its source belongs to the enclosing run.
+Its pass has its own temporaries, and `Entry::from` names the connection
+collected on each pass. `Entry::gives` names the list in the enclosing
+run. Only a choice over an ordinary condition and a block with statements
+remain in `Operand::Hir` for the graph walk.
 
 *Not mine* is `None` (or `false`): the next family is asked. A form that
 is the family's and that it cannot write yet is reported by the family,

@@ -863,24 +863,6 @@ fn plain(branch: &Expr) -> bool {
     }
 }
 
-/// What a result raised as `raise` says, and not written here, is reported
-/// as (ERR-5): each place a failure is raised that the target does not
-/// write yet.
-pub(super) fn raised_where(raise: Raise) -> &'static str {
-    match raise {
-        Raise::Return => "a result raised here",
-        Raise::Execution => "a result raised as an execution failure",
-        Raise::Node => "a result raised in a `when` here",
-        Raise::Source => "a result raised in a source's body",
-        Raise::Lifecycle(_) => "a result raised in a lifecycle hook",
-        Raise::Build => "a result raised where a graph is built",
-        Raise::Test => "a result raised among a test's statements",
-        Raise::Application => "a result raised among an application's statements",
-        Raise::CallNode => reasons::RESULT_VALUE.text,
-        Raise::Reader => "a held result connection taken as its T",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::days_from_civil;
