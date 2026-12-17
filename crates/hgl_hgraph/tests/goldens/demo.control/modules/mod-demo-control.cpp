@@ -1548,4 +1548,33 @@ namespace w_
 }
 }  // namespace w_
 
+namespace n_::sized_hgl
+{
+// sized(price: i64, const wide: bool) -> i64 (graph), module demo.control, line 318
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, [[maybe_unused]] ::hgraph::Bool wide_hgl)
+    {
+        return [&]() -> ::hgraph::Port<::hgraph::TS<::hgraph::Int>> {
+    if (wide_hgl)
+    {
+        return ::hgl::demo_hgl::control_hgl::m_::w_::count_publications_hgl(wiring_, price_hgl);
+    }
+    else
+    {
+        return price_hgl;
+    }
+}();
+    }
+};
+}  // namespace n_::sized_hgl
+namespace w_
+{
+// sized(price: i64, const wide: bool) -> i64 (graph), module demo.control, line 318
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> sized_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool wide_hgl)
+{
+    return ::hgl::demo_hgl::control_hgl::m_::n_::sized_hgl::impl_::compose(wiring_, price_hgl, wide_hgl);
+}
+}  // namespace w_
+
 }  // namespace hgl::demo_hgl::control_hgl::m_

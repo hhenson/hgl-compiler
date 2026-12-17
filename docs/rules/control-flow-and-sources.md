@@ -87,12 +87,16 @@ lowering and transpiler: partial
   a guarded pass whose arms both continue writes the later passes in each, so
   eight such passes exceed the budget at the loop (#1503, CTRL-15). Outputless
   graphs remain under #1042.
-- A returning temporal `if` given as a call argument, through nested calls,
-  stands as a statement. Its returning branch returns. The other runs the
-  statement with that branch's value in the `if`'s place, then what follows
-  (#1656, EXPR-2). An argument written before it must only read a local, a
-  literal or a constant. Otherwise, and in any other operand position, it
-  keeps the value refusal.
+- A returning temporal `if` given as an argument of a call, an operator's
+  operand included, at any depth of calls, stands as a statement. Its
+  returning branch returns. The other runs its statements, then the
+  statement with its value in the `if`'s place, then what follows (#1656,
+  EXPR-2). An argument written before it must be a literal or a local that
+  cannot fail and that neither the condition nor those statements name.
+  An earlier argument that acts or can fail, a constant or zoned literal
+  included (UNIT-13, LEX-12), an `if` with no `else`, a continuing branch
+  that can also return, and an `if` anywhere but an argument keep the value
+  refusal.
 - A `switch` with no `default` whose resolved labels cover its `bool` or enum
   selector, and every case body of which returns, returns on every path: it
   completes a returning branch's continuation, after a loop pass or inside one

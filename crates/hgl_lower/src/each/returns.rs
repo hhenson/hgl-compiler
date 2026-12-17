@@ -190,7 +190,7 @@ impl Written<'_> {
             }
         });
         let per_pass = |inner: &Stmt| match inner {
-            Stmt::For { sequence, body, .. } if nested_return(body) => {
+            Stmt::For { sequence, body, .. } if nested_return(self.program, body) => {
                 let mut reads = false;
                 sequence.walk_nodes(&mut |node| {
                     if let Node::Expression(Expr {
@@ -205,7 +205,7 @@ impl Written<'_> {
             }
             _ => false,
         };
-        nested_return(body)
+        nested_return(self.program, body)
             || body
                 .iter()
                 .any(|inner| self.returning_passes(inner) || per_pass(inner))

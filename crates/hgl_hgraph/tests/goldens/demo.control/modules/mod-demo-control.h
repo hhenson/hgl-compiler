@@ -174,4 +174,10 @@ namespace w_
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_graph_return_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl);
 }  // namespace w_
 
+namespace w_
+{
+// shifted_graph_return(flag: bool, value: i64) -> i64 (graph), module demo.control, line 352
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> shifted_graph_return_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl);
+}  // namespace w_
+
 }  // namespace hgl::demo_hgl::control_hgl::m_

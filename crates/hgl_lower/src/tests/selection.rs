@@ -200,6 +200,38 @@ fn nested_return(flag: bool, value: i64) -> i64 {
 fn acting_first(flag: bool, value: i64) -> i64 {
     return summed(doubled(value), if flag { return 1 } else { value })
 }
+const LIMIT: i64 = 7
+fn placed(const zone: timezone, value: i64) -> i64 => value
+fn branch_writes(flag: bool, first: i64, other: i64) -> i64 {
+    var current = first
+    return summed(current, if flag { return 1 } else {
+        current = other
+        other
+    })
+}
+fn condition_writes(flag: bool, first: i64, other: i64) -> i64 {
+    var current = first
+    return summed(current, if ({
+        current = other
+        flag
+    }) { return 1 } else { other })
+}
+fn constant_first(flag: bool, value: i64) -> i64 {
+    return summed(LIMIT, if flag { return 1 } else { value })
+}
+fn zoned_first(flag: bool, value: i64) -> i64 {
+    return placed(@[Europe/London], if flag { return 1 } else { value })
+}
+fn refused_inside(const outer: bool, flag: bool, value: i64) -> i64 {
+    if outer { record(summed(doubled(value), if flag { return 1 } else { value })) }
+    return value
+}
+fn hoisted(flag: bool, value: i64) -> i64 {
+    return doubled(if flag { return 1 } else {
+        let shifted = value + 1
+        shifted
+    })
+}
 fn continued_if(const outer: bool, inner: bool, value: i64) -> i64 {
     if outer { if inner { return value } }
     return value + 1
@@ -707,6 +739,7 @@ fn a_returning_argument_stands_as_a_statement() {
                     otherwise: Some(other),
                     ..
                 },
+            at: selected,
             ..
         }),
     ] = statements.as_slice()
@@ -714,6 +747,18 @@ fn a_returning_argument_stands_as_a_statement() {
         panic!("one `if`")
     };
     assert!(matches!(condition.kind, ExprKind::Local(local) if local == at.local("flag")));
+    let Stmt::Return {
+        value: Some(written),
+        ..
+    } = &at.body.statements[0]
+    else {
+        panic!("return")
+    };
+    let ExprKind::Call { arguments, .. } = &written.kind else {
+        panic!("call")
+    };
+    // The `if` keeps its own place, not its condition's.
+    assert_eq!(*selected, arguments[0].value.at);
     let [
         Stmt::Return {
             value: Some(one), ..
@@ -744,6 +789,90 @@ fn a_returning_argument_stands_as_a_statement() {
 
     let at = At::new(&program, "acting_first", 0);
     assert!(matches!(at.lower(0), Lowered::No));
+}
+
+/// CTRL-5, EXPR-2, FN-15, LEX-12, UNIT-13: the `if` stays a value, and
+/// refused there, where an argument before it could change or fail: a
+/// local a continuing branch or the condition names, a constant, a zoned
+/// literal, or a call.
+#[test]
+fn an_argument_that_could_change_or_fail_keeps_the_if_a_value() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    for (name, index) in [
+        ("acting_first", 0),
+        ("branch_writes", 1),
+        ("condition_writes", 1),
+        ("constant_first", 0),
+        ("zoned_first", 0),
+    ] {
+        let at = At::new(&program, name, index);
+        assert!(matches!(at.lower(index), Lowered::No), "{name}");
+        assert!(
+            crate::graphs::argument_arms(&program, &at.body.statements[index]).is_none(),
+            "{name}"
+        );
+    }
+}
+
+/// CTRL-5, CTRL-15: a refused returning argument is no return that an
+/// ordinary branch around it continues or counts.
+#[test]
+fn a_refused_returning_argument_is_not_budgeted() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "refused_inside", 0);
+    let Stmt::Expr(Expr {
+        kind: ExprKind::If { then, .. },
+        ..
+    }) = &at.body.statements[0]
+    else {
+        panic!("if")
+    };
+    let arm = crate::graphs::alternative_statements(Some(then));
+    assert!(!crate::graphs::nested_return(&program, &arm));
+    assert!(continuation_arms(&program, &at.body.statements[0], &|_| false).is_none());
+    assert!(matches!(at.lower(0), Lowered::No));
+}
+
+/// CTRL-5, UNIT-12: a continuing branch's statements come before the
+/// statement given its value, as a `let` given a returning `if` has them.
+#[test]
+fn a_continuing_branch_runs_its_statements_first() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "hoisted", 0);
+    let Lowered::Continued(Stmt::Expr(Expr {
+        kind: ExprKind::Block { statements, .. },
+        ..
+    })) = at.lower(0)
+    else {
+        panic!("continued block")
+    };
+    let [
+        Stmt::Expr(Expr {
+            kind:
+                ExprKind::If {
+                    otherwise: Some(other),
+                    ..
+                },
+            ..
+        }),
+    ] = statements.as_slice()
+    else {
+        panic!("one `if`")
+    };
+    let [
+        Stmt::Declare { local, .. },
+        Stmt::Return {
+            value: Some(call), ..
+        },
+    ] = crate::graphs::parts(other).0
+    else {
+        panic!("hoisted statements")
+    };
+    assert_eq!(*local, at.local("shifted"));
+    let ExprKind::Call { arguments, .. } = &call.kind else {
+        panic!("call")
+    };
+    assert!(matches!(arguments[0].value.kind, ExprKind::Local(read) if read == *local));
 }
 
 /// CTRL-5, CTRL-13, CTRL-14 and UNIT-12: refuse incomplete child graphs

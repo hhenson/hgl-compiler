@@ -161,15 +161,84 @@ pub(crate) fn returning_temporal_if(expr: &Expr) -> bool {
             })
 }
 
-/// CTRL-5, EXPR-2: where `statement` evaluates an argument that is an
-/// `if` over a connection with a `return` in a branch, the way to it
-/// through nested calls. Every argument written before it only reads a
-/// local, a literal or a constant, so evaluating it after the `if`'s
-/// condition changes nothing. `None` for any other statement, and for
-/// an `if` that is the statement's whole value, which [`crate::selection`]
-/// lowers as it stands.
-pub(crate) fn argument_return(statement: &Stmt) -> Option<Vec<usize>> {
-    let value = match statement {
+/// CTRL-5, CTRL-14: a statement that gives a call an argument that is an
+/// `if` over a connection with a `return` in a branch, as that `if` standing
+/// as a statement. An operator's operand is such an argument too.
+pub(crate) struct ArgumentReturn<'s> {
+    /// Where the `if` is.
+    pub(crate) at: Location,
+    /// Its condition.
+    pub(crate) condition: &'s Expr,
+    /// The statements of each branch, `true`'s first. A branch that returns
+    /// on every path is its statements. Another is its statements and then
+    /// the statement with the branch's value in the `if`'s place.
+    pub(crate) arms: [Vec<Stmt>; 2],
+}
+
+/// The one test of whether [`crate::selection::statement`] writes `statement`
+/// as an [`ArgumentReturn`], and how. The returning `if` is reached through
+/// call arguments in written order. `None` where:
+///
+/// - an argument written before it does more than read a local or a literal
+///   that cannot fail (EXPR-2, LEX-12, UNIT-13: a constant can fail where it
+///   is first read);
+/// - the condition or a continuing branch's statements name such a local, so
+///   they could change it before the call reads it (EXPR-2, FN-15);
+/// - a continuing branch can also return, or gives no value;
+/// - the `if` has no `else`, or is the statement's whole value, which the
+///   statement forms lower as they stand.
+///
+/// Such an `if` keeps the value refusal where it is lowered as a value.
+pub(crate) fn argument_arms<'s>(
+    program: &Program,
+    statement: &'s Stmt,
+) -> Option<ArgumentReturn<'s>> {
+    let mut path = Vec::new();
+    let mut earlier = Vec::new();
+    let found = returning_argument(statement_value(statement)?, &mut path, &mut earlier)?;
+    let ExprKind::If {
+        condition,
+        then,
+        otherwise: Some(otherwise),
+        ..
+    } = &found.kind
+    else {
+        return None;
+    };
+    let mut named = Vec::new();
+    let mut declared = Vec::new();
+    condition.walk_nodes(&mut |node| named_in(node, &mut named, &mut declared));
+    let mut arm = |branch: &Expr| {
+        let (statements, value) = parts(branch);
+        if always_returns(program, statements) {
+            return Some(statements.to_vec());
+        }
+        if may_return(statements) || returning(value) {
+            return None;
+        }
+        walk_statement_nodes(statements, &mut |node| {
+            named_in(node, &mut named, &mut declared);
+        });
+        // As a `let` given a returning `if` has it: the branch's statements,
+        // then what it gives.
+        let mut arm = statements.to_vec();
+        arm.push(with_argument(statement, &path, value?.clone()));
+        Some(arm)
+    };
+    let arms = [arm(then)?, arm(otherwise)?];
+    if earlier.iter().any(|local| named.contains(local)) {
+        return None;
+    }
+    Some(ArgumentReturn {
+        at: found.at,
+        condition,
+        arms,
+    })
+}
+
+/// The value a statement evaluates, where [`argument_arms`] looks.
+fn statement_value(statement: &Stmt) -> Option<&Expr> {
+    match statement {
         Stmt::Return {
             value: Some(value), ..
         }
@@ -177,42 +246,48 @@ pub(crate) fn argument_return(statement: &Stmt) -> Option<Vec<usize>> {
             value: Some(value), ..
         }
         | Stmt::Assign { value, .. }
-        | Stmt::Expr(value) => value,
-        _ => return None,
-    };
-    let mut path = Vec::new();
-    returning_argument(value, &mut path).then_some(path)
+        | Stmt::Expr(value) => Some(value),
+        _ => None,
+    }
 }
 
-/// Push the argument positions down to the returning `if` in `value`'s
-/// arguments, as [`argument_return`] describes.
-fn returning_argument(value: &Expr, path: &mut Vec<usize>) -> bool {
+/// The returning `if` among `value`'s arguments, at any depth of calls.
+/// Pushes the argument positions down to it to `path`, and the locals the
+/// arguments before it read to `earlier`.
+fn returning_argument<'e>(
+    value: &'e Expr,
+    path: &mut Vec<usize>,
+    earlier: &mut Vec<usize>,
+) -> Option<&'e Expr> {
     let ExprKind::Call { arguments, .. } = &value.kind else {
-        return false;
+        return None;
     };
     for (index, argument) in arguments.iter().enumerate() {
+        let value = &argument.value;
         path.push(index);
-        if returning_temporal_if(&argument.value) || returning_argument(&argument.value, path) {
-            return true;
+        if returning_temporal_if(value) {
+            return Some(value);
+        }
+        if let Some(found) = returning_argument(value, path, earlier) {
+            return Some(found);
         }
         path.pop();
-        // EXPR-2: an argument that acts must stay before the condition.
-        let inert = matches!(
-            argument.value.kind,
-            ExprKind::Literal(_) | ExprKind::Local(_) | ExprKind::Constant { .. }
-        );
-        if !inert {
-            return false;
+        // EXPR-2: an argument that acts or can fail stays before the
+        // condition.
+        match value.kind {
+            ExprKind::Local(local) if !may_fail(value) => earlier.push(local),
+            ExprKind::Literal(_) if !may_fail(value) => {}
+            _ => return None,
         }
     }
-    false
+    None
 }
 
-/// `statement` with the argument at `path` (from [`argument_return`])
+/// `statement` with the argument at `path` (from [`returning_argument`])
 /// replaced by `by`.
-pub(crate) fn with_argument(statement: &Stmt, path: &[usize], by: Expr) -> Stmt {
+fn with_argument(statement: &Stmt, path: &[usize], by: Expr) -> Stmt {
     let mut statement = statement.clone();
-    let value = match &mut statement {
+    let mut at = match &mut statement {
         Stmt::Return {
             value: Some(value), ..
         }
@@ -221,39 +296,16 @@ pub(crate) fn with_argument(statement: &Stmt, path: &[usize], by: Expr) -> Stmt 
         }
         | Stmt::Assign { value, .. }
         | Stmt::Expr(value) => value,
-        _ => unreachable!("argument_return found the argument"),
+        _ => unreachable!("argument_arms found the argument"),
     };
-    let mut at = value;
     for &index in path {
         let ExprKind::Call { arguments, .. } = &mut at.kind else {
-            unreachable!("argument_return followed calls");
+            unreachable!("returning_argument followed calls");
         };
         at = &mut arguments[index].value;
     }
     *at = by;
     statement
-}
-
-/// The argument [`argument_return`] finds.
-pub(crate) fn argument_at<'s>(statement: &'s Stmt, path: &[usize]) -> Option<&'s Expr> {
-    let mut at = match statement {
-        Stmt::Return {
-            value: Some(value), ..
-        }
-        | Stmt::Declare {
-            value: Some(value), ..
-        }
-        | Stmt::Assign { value, .. }
-        | Stmt::Expr(value) => value,
-        _ => return None,
-    };
-    for &index in path {
-        let ExprKind::Call { arguments, .. } = &at.kind else {
-            return None;
-        };
-        at = &arguments.get(index)?.value;
-    }
-    Some(at)
 }
 
 /// CTRL-5, CTRL-14: a selection over a connection can return from inside this body.
@@ -277,7 +329,7 @@ pub(crate) fn temporal_return(body: &[Stmt]) -> bool {
 
 /// True where an `if` or a `switch` among `statements` has a `return`
 /// in it: it needs what follows it to lower its other paths.
-pub fn nested_return(statements: &[Stmt]) -> bool {
+pub fn nested_return(program: &Program, statements: &[Stmt]) -> bool {
     statements.iter().any(|statement| match statement {
         // CTRL-14: a directly bound temporal selection can return just as
         // one standing as a statement can.
@@ -286,7 +338,7 @@ pub fn nested_return(statements: &[Stmt]) -> bool {
         } if returning_temporal_if(value) => true,
         // CTRL-5: an argument that returns is lowered as an `if` standing
         // as a statement.
-        _ if argument_return(statement).is_some() => true,
+        _ if argument_arms(program, statement).is_some() => true,
         Stmt::Expr(Expr {
             kind: ExprKind::Block { .. },
             ..

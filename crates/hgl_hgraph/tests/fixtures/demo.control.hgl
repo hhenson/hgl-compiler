@@ -348,6 +348,15 @@ fn nested_graph_return(flag: bool, value: i64) -> i64 {
     return double(if flag { return 1 } else { value })
 }
 
+# A continuing branch's statements run before the call.
+fn shifted_graph_return(flag: bool, value: i64) -> i64 {
+    return double(if flag { return 1 } else {
+        let shifted = value + 1
+        shifted
+    })
+}
+
 test a_returning_argument_skips_the_call {
     assert eval nested_graph_return(flag: [true, false], value: [3, 7]) == [1, 14]
+    assert eval shifted_graph_return(flag: [true, false], value: [3, 7]) == [1, 16]
 }
