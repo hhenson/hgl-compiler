@@ -227,6 +227,11 @@ impl<'a> Typer<'a> {
         let file = declared.at.file;
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
+        // GEN-10, GEN-16: a nullable tie is judged part by part, with a
+        // type pack that a requirement spells supplied as the trial's
+        // types, as `admits_call` supplies it.
+        let packs = (trial.part.is_some() && !type_packs.is_empty())
+            .then(|| PackTypes::new(parameters, type_packs));
         // What a constant the condition compares with comes to, read
         // where the declaration is written (`crate::constant`). The
         // values the call gives are `generics`, each read as a value of
@@ -257,7 +262,11 @@ impl<'a> Typer<'a> {
                 let typer = typer.borrow();
                 let written = |operand: &SourceUse| -> Option<Type> {
                     let read = program.written_of(operand.owner, operand.used)?;
-                    let ty = placed(substitute_within(&read.ty, &map), &own);
+                    let ty = match &packs {
+                        Some(packs) => packs.project(&read.ty, &map).ok()?,
+                        None => substitute_within(&read.ty, &map),
+                    };
+                    let ty = placed(ty, &own);
                     whole(&ty).then_some(ty)
                 };
                 read_requirement(typer.env.program, node, &written)

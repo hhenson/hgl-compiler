@@ -2420,3 +2420,80 @@ fn a_nullable_tie_holds_under_strip_null_of_a_quantified_tuple() {
         assert!(!checked.rejected, "{fields}: {}", checked.report);
     }
 }
+
+/// GEN-5, GEN-10, GEN-16: a requirement that spells the candidate's
+/// inferred type pack ties as the same requirement with the pack's types
+/// written out, wherever the pack stands beside the read binding.
+#[test]
+fn a_nullable_tie_holds_in_a_requirement_that_spells_a_type_pack() {
+    let check = |first: &str, rest: &str, condition: &str, argument: &str| {
+        module(&format!(
+            "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked<T>(x: Grade, y: T) -> bool => true\n\
+             impl const fn marked<T>(x: T, y: tuple<{first}>) -> bool => false\n\
+             impl const fn marked(x: Grade, y: tuple<{rest}>) -> bool => true\n\
+             operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n\
+             impl const fn describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n    \
+                 requires {condition} => 31\n\
+             const fn use_it(rest: tuple<i64, bool>, a: {argument}) -> i64 => describe(a, rest)\n"
+        ))
+    };
+    let before = ("str?, i64, bool", "str, i64, bool");
+    let after = ("i64, bool, str?", "i64, bool, str");
+    for ((first, rest), condition) in [
+        (before, "marked(Grade, tuple<A, Ts>)"),
+        (before, "marked(Grade, tuple<A, i64, bool>)"),
+        (before, "marked(Grade, strip_null(tuple<A, Ts>))"),
+        // The binding is beside a later element than it is written as.
+        (after, "marked(Grade, tuple<Ts, A>)"),
+    ] {
+        let tied = check(first, rest, condition, "str?");
+        assert!(no_candidate(&tied), "{condition}: {}", tied.report);
+        let plain = check(first, rest, condition, "str");
+        assert!(!plain.rejected, "{condition}: {}", plain.report);
+    }
+}
+
+/// GEN-5, GEN-10, GEN-16: a requirement's candidate that asks with its own
+/// inferred type pack ties on what the outer read makes of that pack.
+#[test]
+fn a_nullable_tie_holds_below_a_requirement_with_a_type_pack() {
+    let check = |argument: &str| {
+        module(&format!(
+            "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked<T>(x: Grade, y: T) -> bool => true\n\
+             impl const fn marked<T>(x: T, y: tuple<str?, i64, bool>) -> bool => false\n\
+             impl const fn marked(x: Grade, y: tuple<str, i64, bool>) -> bool => true\n\
+             operator via<...Us>(value: tuple<Us>) -> bool\n\
+             impl const fn via<...Us>(value: tuple<Us>) -> bool\n    \
+                 requires marked(Grade, tuple<Us>) => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via(tuple<A, i64, bool>) => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let tied = check("str?");
+    assert!(no_candidate(&tied), "{}", tied.report);
+    let plain = check("str");
+    assert!(!plain.rejected, "{}", plain.report);
+}
+
+/// GEN-10, GEN-16: an operator candidate's requirement that spells its
+/// inferred type pack is tested with the pack's types, nullable or not.
+#[test]
+fn a_requirement_that_spells_a_type_pack_is_tested_at_admission() {
+    let check = |supplied: &str| {
+        module(&format!(
+            "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked(x: Grade, y: tuple<{supplied}>) -> bool => true\n\
+             operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n\
+             impl const fn describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n    \
+                 requires marked(Grade, tuple<A, Ts>) => 31\n\
+             const fn use_it(rest: tuple<i64, bool>, a: str) -> i64 => describe(a, rest)\n"
+        ))
+    };
+    let unmet = check("str, str, bool");
+    assert!(no_candidate(&unmet), "{}", unmet.report);
+    let met = check("str, i64, bool");
+    assert!(!met.rejected, "{}", met.report);
+}

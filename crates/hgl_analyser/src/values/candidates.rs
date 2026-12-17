@@ -2441,6 +2441,18 @@ impl<'a> Typer<'a> {
         // Boolean connectives never reach, or an option's relation that
         // settles the condition first, tests nothing (GEN-15, GEN-6).
         let program = self.env.program;
+        // GEN-10, GEN-16: a type pack that a requirement spells, as in
+        // `tuple<A, Ts>`, is supplied as the types this trial gives it.
+        let packs =
+            (!type_packs.is_empty()).then(|| PackTypes::new(&signature.generics, type_packs));
+        let supplied = |node: &SourceUse| -> Option<Type> {
+            let Some(packs) = &packs else {
+                return written(node);
+            };
+            let read = program.written_of(node.owner, node.used)?;
+            let ty = placed(packs.project(&read.ty, &map).ok()?, &own);
+            whole(&ty).then_some(ty)
+        };
         let typer = RefCell::new(self);
         let callable = |node: &SourceUse| -> Option<bool> {
             if let Some((_, answer)) = laws.iter().find(|(site, _)| *site == node.site()) {
@@ -2449,7 +2461,7 @@ impl<'a> Typer<'a> {
             let mut typer = typer.borrow_mut();
             let file = node.at().file;
             let (operator, operands, result) =
-                super::requirements::read_requirement(typer.env.program, node, &written)?;
+                super::requirements::read_requirement(typer.env.program, node, &supplied)?;
             typer.callable(operator, (file, operands), result.as_ref(), node)
         };
         // The value an option has at this call: what the call gives
