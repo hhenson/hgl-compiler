@@ -1478,7 +1478,7 @@ const fn both() -> tuple<f64, bool> => pair<f64, bool>(1)
     }
 }
 
-/// GEN-2, GEN-7, UNIT-8: the first tuple position has a closed
+/// GEN-2, GEN-7, CTRL-10, UNIT-8: the first tuple position has a closed
 /// destination even though the enclosing operator awaits specialization.
 #[test]
 fn mixed_operator_default() {
@@ -1487,15 +1487,18 @@ fn mixed_operator_default() {
         Type,
     };
     let float = Type::Scalar(F64);
-    for (field, nested, nullable) in [
-        ("value: tuple<f64, T> = relay((seed(1), 2))", false, false),
-        (
-            "value: tuple<f64, T> = relay((seed(1), seed(2)))",
-            true,
-            false,
-        ),
-        ("value: tuple<f64, T?> = relay((seed(1), 2))", false, true),
+    let wrap = "const fn wrap<T>(x: T) -> T => x\n";
+    for (helper, second, nested, nullable) in [
+        ("", "2", 0, false),
+        ("", "seed(2)", 1, false),
+        ("", "2", 0, true),
+        ("", "if true { 2 } else { 3 }", 0, false),
+        ("", "if true { seed(2) } else { seed(3) }", 2, false),
+        (wrap, "wrap(2)", 0, false),
+        (wrap, "wrap(seed(2))", 1, false),
     ] {
+        let slot = if nullable { "T?" } else { "T" };
+        let field = format!("value: tuple<f64, {slot}> = relay((seed(1), {second}))");
         let text = format!(
             r#"module m
 operator seed<A, R>(x: A) -> R
@@ -1503,7 +1506,7 @@ impl const fn seed(x: i64) -> i64 => x
 impl const fn seed(x: f64) -> f64 => x
 operator relay<A, B>(x: tuple<A, B>) -> tuple<A, B>
 impl const fn relay<A, B>(x: tuple<A, B>) -> tuple<A, B> => x
-struct Box<T> {{
+{helper}struct Box<T> {{
  marker: T
  {field}
 }}
@@ -1517,7 +1520,8 @@ struct Box<T> {{
             Some(Requested {
                 ty: float.clone(),
                 written: false
-            })
+            }),
+            "{field}"
         );
         assert_eq!(selected(seed).result.given.as_ref(), Some(&float));
         for argument in [I64, F64] {
@@ -1527,7 +1531,7 @@ struct Box<T> {{
             }
             let outer = Type::Tuple(vec![float.clone(), second]);
             let mut outputs = vec![outer, float.clone()];
-            if nested {
+            for _ in 0..nested {
                 outputs.push(Type::Scalar(argument));
             }
             let sites = specialized_box_results(&program, argument, &outputs);

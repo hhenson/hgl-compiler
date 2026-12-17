@@ -127,6 +127,16 @@ impl<'a> Typer<'a> {
         what: &str,
         context: Option<&ConfigurationRead>,
     ) -> Expr {
+        // GEN-7, UNIT-8: only specialization can check an open slot.
+        // This also applies inside its branches (CTRL-10) and inferred
+        // arguments (GEN-2). Rejecting one here would make the private
+        // reader retry the entire operand without its closed contexts.
+        if self.modes.reporting_default_slots
+            && super::reports::open_slot(expected)
+            && names_one_of(expected, &self.env.generic_locations())
+        {
+            return value;
+        }
         let bound = (!self.admits(expected, &value.ty))
             .then(|| self.singleton_type_bound(expected))
             .flatten();

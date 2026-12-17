@@ -1276,12 +1276,6 @@ impl<'a> Typer<'a> {
         place: &str,
         fit: ExpressionFit,
     ) -> Expr {
-        // GEN-7, UNIT-8: read the entry to observe its calls, but only
-        // specialization can check a value against a symbolic slot.
-        // Rejecting it here would discard the other entries' readings.
-        if self.modes.reporting_default_slots && super::reports::open_slot(expected) {
-            return value;
-        }
         let pattern_type = fit.input_type(&value, expected);
         self.fit(value, pattern_type.as_ref().unwrap_or(expected), place)
     }
