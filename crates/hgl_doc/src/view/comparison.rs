@@ -6,6 +6,7 @@ use std::path::Path;
 use hgl_analyser::{CORE_FILES, ParsedFile, Program, analyse, written};
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::lex;
+use hgl_parser::ast::TestDecl;
 use hgl_parser::documentation::{attached, parse_examples};
 use hgl_parser::{Entry, Limits, SyntaxKind as K, parse};
 use hgl_source::{FileId, SourceMap};
@@ -50,13 +51,22 @@ fn default_span(node: &SyntaxNode) -> Option<Span> {
         .map(|value| value.span())
 }
 
-fn parameter_name(param: &SyntaxNode) -> Span {
+fn parameter_name(param: &SyntaxNode) -> Option<Span> {
     param
         .children_with_tokens()
         .filter_map(|token| token.into_token())
         .take_while(|token| !matches!(token.kind(), K::Colon | K::Eq))
         .filter(|token| token.kind() == K::Ident)
         .last()
+        .map(|name| name.span())
+}
+
+// SDOC-9: a runnable example binds the name in its synthetic header.
+// The location of the opening fence is reserved for diagnostics.
+fn test_binding(test: &Test) -> Span {
+    TestDecl::cast(test.syntax_node().clone())
+        .unwrap()
+        .name()
         .unwrap()
         .span()
 }
@@ -80,7 +90,9 @@ fn check_item<'a>(
     let mut generic_binders = Vec::new();
     if let Some(list) = child(node, K::GenericParams) {
         for param in children(&list, K::GenericParam) {
-            generic_binders.push(offset(parameter_name(&param).start));
+            if let Some(name) = parameter_name(&param) {
+                generic_binders.push(offset(name.start));
+            }
         }
     }
     let mut expected = String::new();
@@ -154,10 +166,14 @@ fn check_declaration(program: &Program, decl: &Declaration, counts: &mut Counts)
         (K::ConfigParamList, K::Param, view.configuration),
         (K::ParamList, K::Param, view.parameters),
     ] {
-        let nodes = child(node, list).map_or_else(Vec::new, |list| children(&list, kind).collect());
+        // ERR-9: recovery may leave a modifier without an identifier.
+        let nodes: Vec<_> = child(node, list)
+            .iter()
+            .flat_map(|list| children(list, kind))
+            .filter_map(|param| Some((parameter_name(&param)?, param)))
+            .collect();
         assert_eq!(nodes.len(), parameters.len());
-        for (param, written) in nodes.iter().zip(parameters) {
-            let name = parameter_name(param);
+        for ((name, param), written) in nodes.into_iter().zip(parameters) {
             assert_eq!(written.at, Location::new(decl.at.file, name));
             assert!(
                 view.item
@@ -166,7 +182,7 @@ fn check_declaration(program: &Program, decl: &Declaration, counts: &mut Counts)
                     .any(|site| site.span == name && site.class == written::NameClass::Binder)
             );
             assert_eq!(written.span, param.span());
-            assert_eq!(written.default, default_span(param));
+            assert_eq!(written.default, default_span(&param));
             counts.parameters += 1;
         }
     }
@@ -293,7 +309,7 @@ fn compare(label: &str, sources: &SourceMap, files: &[FileId], supplied: &[FileI
         for test in &module.tests {
             check_item(
                 test.syntax_node(),
-                test.at.span,
+                test_binding(test),
                 &test.written(&program).item,
                 |span| test.written_slice(&program, span).unwrap(),
             );
@@ -393,7 +409,11 @@ fn header_name_classes() {
     use written::NameClass::{Binder, Label, Member, Reference};
     let (program, diagnostics) = fixture(
         "module m\nenum Side { buy, sell }\nstruct Order { side: Side }\n\
-         const order: Order = Order(side: .buy)\n\
+         const order: Order = {\n\
+             let buy: Side = .buy\n\
+             let side = buy\n\
+             Order(side: side)\n\
+         }\n\
          fn id<T>{n: i64}(x: T) -> T => x\n",
     );
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
@@ -404,9 +424,14 @@ fn header_name_classes() {
             ("const", Reference),
             ("order", Binder),
             ("Order", Reference),
+            ("buy", Binder),
+            ("Side", Reference),
+            ("buy", Member),
+            ("side", Binder),
+            ("buy", Binder),
             ("Order", Reference),
             ("side", Label),
-            ("buy", Member),
+            ("side", Binder),
         ]
     );
     assert_eq!(
@@ -469,18 +494,38 @@ fn written_scope_precedes_comparison_selection() {
 /// even though the same offsets in the file contain Markdown.
 #[test]
 fn mapped_example_header() {
-    let (program, diagnostics) =
-        fixture("/** Example.\n\nExamples:\n    ~~~hgl\n    assert true\n    ~~~\n*/\nmodule m\n");
+    let source = "/** Example.\n\nExamples:\n    ~~~hgl\n    assert true\n    ~~~\n*/\nmodule m\n";
+    let (program, diagnostics) = fixture(source);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let test = &program.modules[0].tests[0];
     assert!(test.documentation_example);
     let item = test.written(&program).item;
     let slice = |span| test.written_slice(&program, span).unwrap();
-    check_item(test.syntax_node(), test.at.span, &item, slice);
+    assert_eq!(
+        test.at.span,
+        Span::empty(source.find("~~~").unwrap() as u32)
+    );
+    let binding = test_binding(test);
+    assert_eq!(item.names[0].class, written::NameClass::Binder);
+    assert_eq!(item.names[0].span, binding);
+    check_item(test.syntax_node(), binding, &item, slice);
     assert_eq!(slice(item.header).trim(), "test x");
     let name = item.names[0].span;
     assert_eq!(slice(name), "x");
     assert_ne!(program.slice(Location::new(test.at.file, name)), Some("x"));
+}
+
+/// ERR-9: a bare passing modifier has no parameter to document.
+#[test]
+fn recovered_modifiers_are_not_parameters() {
+    let (program, diagnostics) = fixture("module m\nconst fn f{ref}(var, x: i64) -> i64 => x\n");
+    assert!(diagnostics.has_errors());
+    let decl = &program.modules[0].declarations[0];
+    check_declaration(&program, decl, &mut Counts::default());
+    let view = decl.written(&program);
+    assert!(view.configuration.is_empty());
+    assert_eq!(view.parameters.len(), 1);
+    assert_eq!(program.slice(view.parameters[0].at), Some("x"));
 }
 
 /// LEX-17: recovery splits the closing angle and the assignment.

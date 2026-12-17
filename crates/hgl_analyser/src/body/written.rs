@@ -179,7 +179,7 @@ impl program::Declaration {
             list.iter()
                 .filter_map(|binder| {
                     Some(Parameter {
-                        at: Location::new(file, binder.name.as_ref()?.span),
+                        at: Location::new(file, binder.parameter_name()?.span),
                         span: body.origin(binder.at).span,
                         default: binder
                             .default
@@ -236,8 +236,15 @@ impl program::Test {
     /// Reads this test's SDOC-4 interface from its containing program.
     pub fn written(&self, program: &Program) -> Test {
         let body = program.body_tree.owner(self.owner);
+        // SDOC-9: the example's diagnostic location is the opening
+        // fence. Its synthetic header binds the name in the descriptor.
+        let binding = body
+            .declaration
+            .name
+            .as_ref()
+            .map_or(self.at.span, |name| name.span);
         Test {
-            item: item(body, body.at, self.at.span, None),
+            item: item(body, body.at, binding, None),
         }
     }
 }

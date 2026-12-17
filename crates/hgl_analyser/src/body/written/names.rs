@@ -40,7 +40,9 @@ pub(super) fn header(body: &OwnerBody, at: OriginId, binding: Span, end: u32) ->
         {
             after += 2;
         }
-        let class = if first.span == binding || bindings.contains(first) {
+        // An exact binder can precede a colon. A local spelling alone
+        // cannot turn a label or a member into a binder.
+        let class = if first.span == binding || bindings.sites.contains(&first.span) {
             NameClass::Binder
         } else if tokens
             .get(after)
@@ -49,6 +51,8 @@ pub(super) fn header(body: &OwnerBody, at: OriginId, binding: Span, end: u32) ->
             NameClass::Label
         } else if index > 0 && tokens[index - 1].0 == TokenRole::Dot {
             NameClass::Member
+        } else if bindings.is_local(first) {
+            NameClass::Binder
         } else {
             NameClass::Reference
         };
@@ -67,7 +71,7 @@ pub(super) fn header(body: &OwnerBody, at: OriginId, binding: Span, end: u32) ->
 
 #[derive(Default)]
 struct Bindings<'a> {
-    parameters: HashSet<Span>,
+    sites: HashSet<Span>,
     locals: HashSet<&'a str>,
     scoped: Vec<(&'a str, Span)>,
     separators: HashSet<Span>,
@@ -78,13 +82,13 @@ impl<'a> Bindings<'a> {
         let mut bindings = Self::default();
         if at == body.at {
             let descriptor = &body.declaration;
-            bindings.parameters.extend(
+            bindings.sites.extend(
                 descriptor
                     .generics
                     .iter()
                     .chain(&descriptor.configuration)
                     .chain(&descriptor.parameters)
-                    .filter_map(|binder| binder.name.as_ref().map(|name| name.span)),
+                    .filter_map(|binder| binder.parameter_name().map(|name| name.span)),
             );
         }
         // SDOC-4 follows the original scopes in the lossless prefix. The
@@ -99,9 +103,8 @@ impl<'a> Bindings<'a> {
         bindings
     }
 
-    fn contains(&self, token: &TokenSite) -> bool {
-        self.parameters.contains(&token.span)
-            || self.locals.contains(token.text.as_ref())
+    fn is_local(&self, token: &TokenSite) -> bool {
+        self.locals.contains(token.text.as_ref())
             || self.scoped.iter().any(|&(name, scope)| {
                 name == token.text.as_ref()
                     && scope.start <= token.span.start
@@ -126,8 +129,10 @@ impl<'a> Bindings<'a> {
             // the header, including both names of a dictionary iteration.
             F::LocalDecl | F::For | F::PackComprehension => {
                 let count = if origin.form == F::For && pair { 2 } else { 1 };
-                self.locals
-                    .extend(pattern.take(count).map(|name| name.text.as_ref()));
+                for name in pattern.take(count) {
+                    self.sites.insert(name.span);
+                    self.locals.insert(&name.text);
+                }
             }
             // EXPR-17: the pattern scopes only the entry. The colon after
             // the iterable is a separator, so its last name can still link.
@@ -150,7 +155,7 @@ impl<'a> Bindings<'a> {
                         ..
                     } = body.term(used.term)
                 {
-                    for name in params.iter().filter_map(|param| param.name.as_ref()) {
+                    for name in params.iter().filter_map(|param| param.parameter_name()) {
                         self.bind(name, body.origin(region.at).span);
                     }
                 }
@@ -160,7 +165,7 @@ impl<'a> Bindings<'a> {
     }
 
     fn bind(&mut self, name: &'a TokenSite, scope: Span) {
-        self.scoped.push((&name.text, name.span));
+        self.sites.insert(name.span);
         self.scoped.push((&name.text, scope));
     }
 }
