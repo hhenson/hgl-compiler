@@ -689,6 +689,19 @@ impl<'a> Typer<'a> {
         if unmet_reported(self.results.diagnostics, at) {
             if held == Some(false) {
                 self.record_rejected(at, callee, generics, &[]);
+            } else if held.is_none() {
+                // GEN-7, CTRL-12: another reading of the site reported;
+                // this one is decided all the same, its report left out
+                // as a repeat (ERR-9), so that a part check of it finds it
+                // rejected where it is.
+                let own: Vec<Location> = self.env.generic_locations();
+                let function = self.env.program.modules[callee.0].declarations[callee.1].kind
+                    != DeclarationKind::Struct;
+                if function && (passes_on(generics, &own) || reflects(generics, &own)) {
+                    let before = self.results.diagnostics.len();
+                    self.check_stated_requirements(at, callee, (generics, &[]), &condition);
+                    self.results.diagnostics.truncate(before);
+                }
             }
             return true;
         }
@@ -849,7 +862,7 @@ impl<'a> Typer<'a> {
     /// it is reported: a second application written at a location where
     /// a `requires.unmet` is reported already is rejected too, though its
     /// report is left out as a repeat (ERR-9).
-    fn record_rejected(
+    pub(super) fn record_rejected(
         &self,
         at: Location,
         callee: (usize, usize),
@@ -4649,9 +4662,40 @@ pub(super) fn rejected_instance(
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     diagnostics: &Diagnostics,
 ) -> bool {
-    if !unmet_reported(diagnostics, at) {
-        return false;
-    }
+    unmet_reported(diagnostics, at)
+        && recorded_rejection(program, (callee, at), (generics, type_packs))
+}
+
+/// True where the typer rejected this reading of the call of `callee` at
+/// `at`, given `generics` and `type_packs`: as [`rejected_instance`], or
+/// by an error within the call, its arguments not fitting the callee
+/// there. Each reading of one site, as a field loop's for each field, has
+/// its own verdict by what it gives the callee (GEN-3, ERR-9, CTRL-12).
+pub(super) fn rejected_reading(
+    program: &Program,
+    (callee, at): ((usize, usize), Location),
+    (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    diagnostics: &Diagnostics,
+) -> bool {
+    let errors_within = || {
+        diagnostics.as_slice().iter().any(|report| {
+            report.severity == Severity::Error
+                && report.primary.file == at.file
+                && at.span.start <= report.primary.span.start
+                && report.primary.span.end <= at.span.end
+        })
+    };
+    (unmet_reported(diagnostics, at) || errors_within())
+        && recorded_rejection(program, (callee, at), (generics, type_packs))
+}
+
+/// True where the typer recorded the rejection of this call
+/// ([`Program::rejected_instances`]).
+fn recorded_rejection(
+    program: &Program,
+    (callee, at): ((usize, usize), Location),
+    (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+) -> bool {
     let type_packs = pack_types(type_packs);
     program.rejected_instances.borrow().iter().any(|rejected| {
         rejected.at.file == at.file

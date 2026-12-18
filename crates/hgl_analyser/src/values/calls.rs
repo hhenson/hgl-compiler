@@ -1740,6 +1740,7 @@ impl<'a> Typer<'a> {
             // has an equality for each part (GEN-16), checked once the
             // enclosing candidates are ranked (GEN-5, FN-17).
             let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
+            self.note_rejected_reading(reported, at, (module, declaration), (&[], &[]));
             if !self.modes.defer_parts {
                 self.check_call_parts(at, (module, declaration), &[], &requirements);
             }
@@ -2138,6 +2139,13 @@ impl<'a> Typer<'a> {
         // while an enclosing call's candidates are ranked: the selected
         // reading checks it, a kept lambda's replay included (GEN-5,
         // FN-17).
+        // Each reading decides for itself, a deferred one included.
+        self.note_rejected_reading(
+            reported,
+            at,
+            (module, declaration),
+            (&resolved, &type_packs),
+        );
         if self.modes.defer_parts {
         } else if first_pack.is_none() {
             self.check_call_parts(at, (module, declaration), &resolved, &requirements);
@@ -2569,6 +2577,29 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// GEN-3, ERR-9, CTRL-12: records this reading of the call of
+    /// `callee` at `at`, given `generics` and `type_packs`, as rejected
+    /// where it reported an error since `from`, its arguments not fitting
+    /// the callee as one. A part check, and the replay of a kept one, find
+    /// each reading of a site rejected or not by what it gives the callee
+    /// ([`rejected_reading`]).
+    ///
+    /// [`rejected_reading`]: super::requirements::rejected_reading
+    fn note_rejected_reading(
+        &self,
+        from: usize,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    ) {
+        if self.results.diagnostics.as_slice()[from..]
+            .iter()
+            .any(|report| report.severity == hgl_diagnostics::Severity::Error)
+        {
+            self.record_rejected(at, callee, generics, type_packs);
+        }
+    }
+
     /// OPS-2, GEN-16: the part check of a call of `callee` at `at`, with
     /// `generics`, whose requirements `requirements` answer: each
     /// structural `==` that answers one has an equality for each part.
@@ -2582,7 +2613,7 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         requirements: &[hir::Answer],
     ) {
-        if !super::requirements::rejected_instance(
+        if !super::requirements::rejected_reading(
             self.env.program,
             (callee, at),
             (generics, &[]),
@@ -2605,7 +2636,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     ) {
-        if super::requirements::rejected_instance(
+        if super::requirements::rejected_reading(
             self.env.program,
             (callee, at),
             (generics, type_packs),

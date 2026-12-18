@@ -2862,33 +2862,82 @@ fn a_rejected_call_reports_no_part_its_answers_reach() {
 
 /// GEN-13d, GEN-16, OPS-2: a declared equality whose requirement makes
 /// a new type at each step, `Box<T>` requiring `pick(tuple<T, T>)`, whose
-/// `pick` requires `==` of a tuple holding a `Box<list<U>>`, is followed
-/// to the bound and reported once at the comparison, not walked without
-/// end by the part check (Astra r18 round 2, 1).
+/// `pick` requires `==` of a tuple holding a `Box` of the member in a
+/// `list<U>` (one heavier each step) or a `tuple<U, U>` (twice as heavy),
+/// is stopped as it grows and reported once at the comparison, not walked
+/// without end by the part check, nor reported as a part with no equality
+/// (Astra r18 round 2, 1; round 3, 1).
 #[test]
 fn a_declared_part_equality_that_grows_is_bounded() {
-    let checked = module(
-        "operator pick<T>(tag: T) -> bool\n\
-         impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each U in types(Ps) { eq_(tuple<Box<list<U>>, i64>, tuple<Box<list<U>>, i64>) -> bool } => true\n\
-         struct Box<T> {\n    value: T\n}\n\
-         impl const fn eq_<T>(lhs: Box<T>, rhs: Box<T>) -> bool requires pick(tuple<T, T>) -> bool => true\n\
-         const fn probe(a: Box<i64>) -> bool => a == a\n",
-    );
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:8:42 type/generic.instance_limit GEN-13"],
-        "{}",
-        checked.report
-    );
+    for grown in ["list<U>", "tuple<U, U>"] {
+        let checked = module(&format!(
+            "operator pick<T>(tag: T) -> bool\n\
+             impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each U in types(Ps) {{ eq_(tuple<Box<{grown}>, i64>, tuple<Box<{grown}>, i64>) -> bool }} => true\n\
+             struct Box<T> {{\n    value: T\n}}\n\
+             impl const fn eq_<T>(lhs: Box<T>, rhs: Box<T>) -> bool requires pick(tuple<T, T>) -> bool => true\n\
+             const fn probe(a: Box<i64>) -> bool => a == a\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:8:42 type/generic.instance_limit GEN-13"],
+            "{grown}\n{}",
+            checked.report
+        );
+    }
 }
 
-/// CTRL-12, FN-17, GEN-3, OPS-2: a field loop's direct call is judged
-/// for each field's reading: where `same(item, item)` of an `i64` field
-/// is rejected by its `requires`, the call for the `tuple<Grade, i64>`
-/// field, which holds, still reports its crossed `Grade`, whichever field
-/// is declared first (Astra r18 round 2, 5).
+/// CTRL-12, FN-17, GEN-3, EXPR-5, OPS-2: a field loop's direct call is
+/// judged for each field's reading, whichever field is declared first:
+/// where `same(item, item)` of an `i64` field is rejected, by its
+/// `requires`, or by its second argument not fitting a `tuple<Grade,
+/// i64>`, the call for the `tuple<Grade, i64>` field still reports its
+/// crossed `Grade`; and where the other reading is told only to be unknown
+/// for a parameter of the caller's own, its report left out as a repeat,
+/// that reading is rejected all the same, so no part is reported beside
+/// it (Astra r18 round 2, 5; round 3, 2, 3).
 #[test]
 fn a_field_loop_rejection_is_of_its_reading() {
+    // The declaration of `same`, the caller's signature, the call, and
+    // the reports of the `i64` reading, which are in both orders; and
+    // the part of the `tuple<Grade, i64>` reading reported, as `crossed`.
+    type Case = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [(u32, &'static str)],
+        bool,
+    );
+    let cases: [Case; 4] = [
+        (
+            "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool && judge(U) -> bool => a == b\n",
+            "x: Mixed",
+            "same(item, item)",
+            &[(21, "constraint/requires.unmet GEN-3")],
+            true,
+        ),
+        (
+            "const fn same<U>(a: U, b: tuple<Grade, i64>) -> bool requires eq_(U, U) -> bool => true\n",
+            "x: Mixed",
+            "same(item, item)",
+            &[(32, "type/type.mismatch EXPR-5")],
+            true,
+        ),
+        // The reading with the part is the one that does not fit.
+        (
+            "const fn same<U>(a: U, b: i64) -> bool requires eq_(U, U) -> bool => true\n",
+            "x: Mixed",
+            "same(item, item)",
+            &[(32, "type/type.mismatch EXPR-5")],
+            false,
+        ),
+        (
+            "const fn same<U, V>(a: U, v: V) -> bool requires judge(U) -> bool && eq_(U, U) -> bool && V in {i64, f64} => true\n",
+            "x: Mixed, w: W",
+            "same(item, w)",
+            &[(21, "constraint/requires.unmet GEN-N")],
+            false,
+        ),
+    ];
     for crossed in [true, false] {
         let equality = if crossed {
             "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
@@ -2900,37 +2949,51 @@ fn a_field_loop_rejection_is_of_its_reading() {
             "    a: tuple<Grade, i64>\n    b: i64\n",
             "    b: i64\n    a: tuple<Grade, i64>\n",
         ] {
-            let source = format!(
-                "struct Grade {{ rank: i64 }}\n\
-                 {equality}\
-                 operator judge<T>(a: T) -> bool\n\
-                 impl const fn judge(a: tuple<Grade, i64>) -> bool => true\n\
-                 const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool && judge(U) -> bool => a == b\n\
-                 struct Mixed {{\n{fields}}}\n\
-                 const key: str = \"p\"\n\
-                 const fn keep<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
-                 const fn probe(x: Mixed) -> bool => keep(fn(p: Mixed) -> bool {{\n    \
-                 var all_equal = true\n    \
-                 for k, item in p {{\n        \
-                 all_equal = same(item, item) && all_equal\n    \
-                 }}\n    \
-                 return all_equal\n\
-                 }}, x)\n"
-            );
-            let checked = module(&source);
-            let mut expected = vec!["m.hgl:LINE:21 constraint/requires.unmet GEN-3".to_string()];
-            if crossed {
-                expected
-                    .push("m.hgl:LINE:21 operator/operator.no_candidate OPS-2, GEN-5".to_string());
+            for (same, parameters, call, rejected, parts) in cases {
+                let generic = if parameters.contains("W") { "<W>" } else { "" };
+                let source = format!(
+                    "struct Grade {{ rank: i64 }}\n\
+                     {equality}\
+                     operator judge<T>(a: T) -> bool\n\
+                     impl const fn judge(a: tuple<Grade, i64>) -> bool => true\n\
+                     {same}\
+                     struct Mixed {{\n{fields}}}\n\
+                     const key: str = \"p\"\n\
+                     const fn keep<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
+                     const fn probe{generic}({parameters}) -> bool => keep(fn(p: Mixed) -> bool {{\n    \
+                     var all_equal = true\n    \
+                     for k, item in p {{\n        \
+                     all_equal = {call} && all_equal\n    \
+                     }}\n    \
+                     return all_equal\n\
+                     }}, x)\n"
+                );
+                let checked = module(&source);
+                let line = source.lines().count() - 2;
+                let mut summary = without_ties(&checked);
+                summary.sort();
+                let mut expected: Vec<String> = rejected
+                    .iter()
+                    .map(|(column, report)| {
+                        // The first reading to report decides the rule: the
+                        // `i64` one fails `judge` (GEN-3), the tuple one
+                        // is not known to hold (GEN-7).
+                        let rule = if fields.starts_with("    b") {
+                            "GEN-3"
+                        } else {
+                            "GEN-7"
+                        };
+                        format!("m.hgl:{line}:{column} {}", report.replace("GEN-N", rule))
+                    })
+                    .collect();
+                if crossed && parts {
+                    expected.push(format!(
+                        "m.hgl:{line}:21 operator/operator.no_candidate OPS-2, GEN-5"
+                    ));
+                }
+                expected.sort();
+                assert_eq!(summary, expected, "{source}\n{}", checked.report);
             }
-            let line = source.lines().count() - 2;
-            let expected: Vec<String> = expected
-                .into_iter()
-                .map(|line_text| line_text.replace("LINE", &line.to_string()))
-                .collect();
-            let mut summary = without_ties(&checked);
-            summary.sort();
-            assert_eq!(summary, expected, "{source}\n{}", checked.report);
         }
     }
 }

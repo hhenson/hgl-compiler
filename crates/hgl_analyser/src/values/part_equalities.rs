@@ -269,8 +269,11 @@ impl Typer<'_> {
     /// requirements, a type pack's members' included
     /// ([`Typer::structural_roots`]). GEN-13d: one declared equality is
     /// walked into no more than [`REQUIRING`] times at once, as a
-    /// requirement is tested: past it, as where each type it reaches is a
-    /// new one, `walk.past` names it and the whole walk ends.
+    /// requirement is tested, and none [`GROWING`] times over through a
+    /// part each heavier than the last, nor through one heavier than a
+    /// type may be (`declared::WEIGHT`): past it, as where each type it
+    /// reaches is a new and larger one, `walk.past` names it and the whole
+    /// walk ends, before a type that doubles at each step is built.
     ///
     /// [`REQUIRING`]: super::requirement_solver::REQUIRING
     fn unselected_parts(&mut self, compared: &Type, walk: &mut PartWalk) {
@@ -302,13 +305,8 @@ impl Typer<'_> {
                     ..
                 }) => {
                     let callee = (module, declaration);
-                    if walk
-                        .active
-                        .iter()
-                        .filter(|active| **active == callee)
-                        .count()
-                        >= super::requirement_solver::REQUIRING
-                    {
+                    let weight = crate::declared::weight(&part);
+                    if walk.keeps_growing(callee, weight) {
                         walk.past = Some(callee);
                         return;
                     }
@@ -317,7 +315,7 @@ impl Typer<'_> {
                     } else {
                         self.pack_answers(callee, &generics, &type_packs)
                     };
-                    walk.active.push(callee);
+                    walk.active.push((callee, weight));
                     for compared in self.structural_roots(&answers) {
                         self.unselected_parts(&compared, walk);
                     }
@@ -399,10 +397,39 @@ struct PartWalk {
     /// The parts found with no one `==`, each once.
     found: Vec<Type>,
     /// The declared equalities the walk is within, each as its declaration
-    /// (GEN-13d).
-    active: Vec<(usize, usize)>,
+    /// and the weight of the part that reached it (GEN-13d).
+    active: Vec<((usize, usize), usize)>,
     /// The declared equality the walk went past the bound in, if any.
     past: Option<(usize, usize)>,
+}
+
+/// How many declared parts of one equality, each heavier than the last,
+/// the walk follows before it takes the types to grow without end
+/// (GEN-13d): a type that is reached again smaller ends the walk where it
+/// repeats, so only one that keeps growing goes on.
+const GROWING: usize = 8;
+
+impl PartWalk {
+    /// True where reaching `callee` through a part of `weight` is past a
+    /// bound (GEN-13d): the part is heavier than a type may be, `callee`
+    /// is walked into [`REQUIRING`] times at once, or the last
+    /// [`GROWING`] parts that reached it, this one included, each weighed
+    /// more than the one before.
+    ///
+    /// [`REQUIRING`]: super::requirement_solver::REQUIRING
+    fn keeps_growing(&self, callee: (usize, usize), weight: usize) -> bool {
+        let reached: Vec<usize> = self
+            .active
+            .iter()
+            .filter(|(active, _)| *active == callee)
+            .map(|(_, weight)| *weight)
+            .collect();
+        let recent = &reached[reached.len().saturating_sub(GROWING - 1)..];
+        weight > crate::declared::WEIGHT
+            || reached.len() >= super::requirement_solver::REQUIRING
+            || (recent.len() == GROWING - 1
+                && recent.iter().chain([&weight]).is_sorted_by(|a, b| a < b))
+    }
 }
 
 /// A candidate [`Typer::walk_structural`] is within, by its declaration,

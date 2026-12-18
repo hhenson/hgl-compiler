@@ -155,20 +155,13 @@ impl<'a> Typer<'a> {
     /// ([`Typer::check_pack_call_parts`], [`Typer::check_structural`]): a
     /// function's requirements, a type pack's included, and an operator's
     /// selected candidate, a written `==` among them, at its symbol.
-    /// Not for a call that reading rejected, by an error at it other than
-    /// a `requires` it did not meet: that is the reading's own verdict,
-    /// the callee's (GEN-3, ERR-9, CTRL-12).
+    /// Not for a call that reading rejected, by its `requires` or by its
+    /// arguments not fitting: each reading of a site, as a field loop's for
+    /// each field, is judged by what it gave the callee, as it recorded
+    /// ([`rejected_reading`], GEN-3, ERR-9, CTRL-12).
+    ///
+    /// [`rejected_reading`]: super::requirements::rejected_reading
     fn check_direct_call(&mut self, at: Location, callee: &Callee) {
-        let unmet = hgl_diagnostics::Code::Catalogued(codes::REQUIRES_UNMET);
-        let rejected = self.results.diagnostics.as_slice().iter().any(|report| {
-            report.severity == hgl_diagnostics::Severity::Error
-                && within(report.primary, at)
-                && report.code != unmet
-                && !super::part_equalities::is_part_report(report)
-        });
-        if rejected {
-            return;
-        }
         match callee {
             Callee::Function {
                 module,
