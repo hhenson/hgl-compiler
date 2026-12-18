@@ -2711,6 +2711,43 @@ fn a_nullable_tie_holds_in_a_public_requirement_that_spells_a_type_pack() {
     }
 }
 
+/// GEN-5, GEN-10, GEN-16, ERR-12: an outer read that a requirement passes
+/// into a nested operator's tuple-captured pack reaches that operator's
+/// public requirement, in a tuple, a struct application or an `each` over
+/// the pack: `via(i64, tuple<A, bool>)` with `A = str?` ties `marked`.
+#[test]
+fn a_nullable_tie_holds_in_a_nested_public_requirement_through_its_pack() {
+    let check = |marked: &str, requirement: &str, argument: &str| {
+        module(&format!(
+            "{marked}operator via<A, ...Ts>(a: A, rest: tuple<Ts>) -> bool\n    \
+                 requires {requirement}\n\
+             impl const fn via<A, ...Ts>(a: A, rest: tuple<Ts>) -> bool => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via(i64, tuple<A, bool>) => 31\n\
+             const fn use_it(a: {argument}) -> i64? => describe(a)\n"
+        ))
+    };
+    for (requirement, tied, read) in [
+        (
+            "marked(Grade, tuple<A, Ts>)",
+            "tuple<i64, str?, bool>",
+            "tuple<i64, str, bool>",
+        ),
+        (
+            "marked(Grade, Packed<A, ...Ts>)",
+            "Packed<i64, str?, bool>",
+            "Packed<i64, str, bool>",
+        ),
+        ("each E in types(Ts) { marked(Grade, E) }", "str?", "str"),
+    ] {
+        let marked = marked_tied_on(tied, read);
+        let checked = check(&marked, requirement, "str?");
+        assert!(no_candidate(&checked), "{requirement}: {}", checked.report);
+        let checked = check(&marked, requirement, "str");
+        assert!(!checked.rejected, "{requirement}: {}", checked.report);
+    }
+}
+
 /// GEN-5, GEN-10, GEN-16: a requirement that spells a type pack in a
 /// struct application ties as it does in a tuple.
 #[test]
