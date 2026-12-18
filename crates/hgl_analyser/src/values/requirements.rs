@@ -7131,7 +7131,7 @@ fn each_holds(
     if view.bare_name() == Some("arg_keys") {
         let at = Location::new(scope.file, bound.span);
         let mut nested = keys.to_vec();
-        for key in &pack.keys {
+        for (position, key) in pack.keys.iter().enumerate() {
             let value = match key {
                 hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
                 hir::PackKey::Position(position) => {
@@ -7145,7 +7145,14 @@ fn each_holds(
                     text: bound.text.as_ref().to_string(),
                     value,
                 }),
-                entry: None,
+                // GEN-17: the pass's key names an entry of the pack, which
+                // the nullable-tie replay reads as it reads the pack.
+                entry: pack_at.map(|pack| PackEntry {
+                    name: at,
+                    pack,
+                    position,
+                    key: true,
+                }),
             });
             // GEN-17: written operands such as Field<key> take this
             // pass's key before falling back to an enclosing type binding.

@@ -17,13 +17,13 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::Type;
 use crate::body::Site;
 use crate::body::terms::{Operand, Predicate};
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::{OperatorRef, Program};
 use crate::types::{Argument, GenericKind, Signature};
+use crate::{ConstantValue, Type};
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
@@ -40,8 +40,10 @@ pub(super) fn holds_nullable(ty: &Type) -> bool {
 }
 
 /// GEN-10: on a pass of `each E in types(Ps)` or `any E in types(Ps)`,
-/// the name `E` stands for one entry of the pack `Ps`. A requirement in
-/// the body is asked with one of these for each such quantifier it is in.
+/// the name `E` stands for one entry of the pack `Ps`. GEN-17: on a pass
+/// of `each k in arg_keys(Ps)`, `k` is that entry's key, and `Ps[k]` the
+/// entry. A requirement in the body is asked with one of these for each
+/// such quantifier it is in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PackEntry {
     /// Where the quantifier's name is bound.
@@ -50,6 +52,8 @@ pub(super) struct PackEntry {
     pub(super) pack: Location,
     /// The entry's position in the pack.
     pub(super) position: usize,
+    /// The name is the entry's key, not its type.
+    pub(super) key: bool,
 }
 
 /// One requirement as it is asked: where it is written, and the types it
@@ -74,6 +78,9 @@ struct AsRead {
     /// `Rc` shares them, unchanged, among the copies made for each
     /// requirement and quantifier pass.
     packs: Rc<[PackAsRead]>,
+    /// GEN-17: the key a quantifier pass binds, by where it is bound, with
+    /// the pack it keys and what that pack's entry is once read.
+    members: Vec<(Location, Location, Type)>,
 }
 
 /// One type pack as [`AsRead`] has it.
@@ -109,17 +116,38 @@ impl AsRead {
     /// changes that entry changes `E`.
     fn on_passes(&self, passes: &[PackEntry]) -> AsRead {
         let mut changed = self.changed.clone();
+        let mut members = self.members.clone();
         for pass in passes {
             let read = (self.packs.iter())
                 .find(|pack| pack.at == pass.pack)
                 .and_then(|pack| pack.read.as_ref()?.get(pass.position));
-            if let Some(read) = read {
-                changed.push((pass.name, Argument::Type(read.clone())));
+            match read {
+                Some(read) if pass.key => members.push((pass.name, pass.pack, read.clone())),
+                Some(read) => changed.push((pass.name, Argument::Type(read.clone()))),
+                None => {}
             }
         }
         AsRead {
             changed,
             packs: Rc::clone(&self.packs),
+            members,
+        }
+    }
+
+    /// GEN-17: what `Ps[key]` of the pack declared at `pack` is once read,
+    /// where a quantifier pass binds the key, or it is a position, and the
+    /// read changes the pack.
+    fn member(&self, pack: Location, key: &ConstantValue) -> Option<&Type> {
+        match key {
+            ConstantValue::Parameter { at, .. } => (self.members.iter())
+                .find(|(name, of, _)| name == at && *of == pack)
+                .map(|(_, _, read)| read),
+            ConstantValue::Int(position) => (self.packs.iter())
+                .find(|read| read.at == pack)?
+                .read
+                .as_ref()?
+                .get(usize::try_from(*position).ok()?),
+            _ => None,
         }
     }
 }
@@ -146,6 +174,14 @@ fn supplied_once_read(template: &Type, supplied: &Type, as_read: &AsRead) -> Typ
     }
     if let Type::StripNull(inner) = template {
         return stripped_once_read(inner, supplied, as_read);
+    }
+    // GEN-17: `Ps[k]` on a pass is the entry its key names. One that no
+    // pass or position resolves is as supplied: it names no other type.
+    if let Type::PackMember { pack, key, .. } = template {
+        return as_read
+            .member(*pack, &key.value)
+            .unwrap_or(supplied)
+            .clone();
     }
     let part = |template: &Type, supplied: &Type| {
         Box::new(supplied_once_read(template, supplied, as_read))
@@ -505,6 +541,8 @@ pub(super) struct AtRead {
     generics: Vec<Argument>,
     type_packs: Vec<hir::TypePackArgument>,
     taken: Signature,
+    /// The result it is asked to give once read, where that is another.
+    place: Option<Type>,
 }
 
 /// What one trial of a candidate's conditions knows of nullable ties.
@@ -1165,6 +1203,7 @@ impl<'t> Proof<'t> {
                     .map(|generic| generic.at)
                     .zip(arguments)
                     .collect(),
+                members: Vec::new(),
             };
             operands_once_read(typer.env.program, node, &asked.operands, &kept).is_some()
         })
@@ -1194,6 +1233,7 @@ impl<'t> Proof<'t> {
                 .filter(|(_, (whole, read))| *whole != read)
                 .map(|(generic, (_, read))| (generic.at, read))
                 .collect(),
+            members: Vec::new(),
         };
         let frame = match &self.without {
             Some(blocked) => TieFrame {
@@ -1538,30 +1578,52 @@ impl Typer<'_> {
                 })
                 .collect(),
             taken: taken.clone(),
+            place: requested.cloned(),
         };
-        let public = |taken: &Signature| {
-            self.public_bindings(
-                trial.operator,
-                trial.public,
-                taken,
-                trial.place,
-                trial.given,
-            )
+        let public = |taken: &Signature, place: Option<&Type>| {
+            self.public_bindings(trial.operator, trial.public, taken, place, trial.given)
         };
         // GEN-10: the operator's tuple-captured packs, as its own condition
-        // is judged with them.
-        let ((whole, whole_packs), (read, read_packs)) = (public(trial.taken), public(&taken));
-        let public_packs = public_packs_as_read(trial.public, &whole_packs, &read_packs);
+        // is judged with them. The arrow the reads change binds them as
+        // read, splitting a sequence as it does for the trial (#1902).
+        let ((whole, whole_packs), (read, read_packs)) = (
+            public(trial.taken, trial.place),
+            public(&taken, requested.or(trial.place)),
+        );
+        // A public parameter is read where a public parameter that names it
+        // takes an operand the reads change. One that only the requested
+        // result decides is none, as of the candidate's own.
+        let supplied: Vec<Location> = (trial.public.generics.iter())
+            .filter(|generic| {
+                (trial.public.parameters.iter())
+                    .zip(trial.public.candidate_parameters(trial.declared))
+                    .any(|(parameter, slot)| {
+                        let changed = slot.is_some_and(|slot| {
+                            trial.taken.parameters.get(slot).map(|p| &p.ty)
+                                != taken.parameters.get(slot).map(|p| &p.ty)
+                        });
+                        changed && mentions(&parameter.ty, &[generic.at])
+                    })
+            })
+            .map(|generic| generic.at)
+            .collect();
+        let public_packs = public_packs_as_read(trial.public, &whole_packs, &read_packs)
+            .into_iter()
+            .map(|pack| PackAsRead {
+                read: pack.read.filter(|_| supplied.contains(&pack.at)),
+                ..pack
+            });
         let public = trial
             .public
             .generics
             .iter()
             .zip(whole.into_iter().zip(read))
-            .filter(|(_, (whole, read))| whole != read)
+            .filter(|(generic, (whole, read))| whole != read && supplied.contains(&generic.at))
             .map(|(generic, (_, read))| (generic.at, read));
         let as_read = AsRead {
             changed: own.into_iter().chain(public).collect(),
             packs: packs.into_iter().chain(public_packs).collect(),
+            members: Vec::new(),
         };
         (as_read, Some(at_read))
     }
@@ -1731,6 +1793,7 @@ impl Typer<'_> {
             generics: &at_read.generics,
             type_packs: &at_read.type_packs,
             taken: &at_read.taken,
+            place: at_read.place.as_ref().or(trial.place),
             ..*trial
         };
         let readings: Vec<Binding> = (at_read.generics.iter())
