@@ -794,22 +794,16 @@ if only.sequence() && only.view().entries().next().is_none());
     /// takes its concrete entry’s endpoint without reading the payload.
     pub(super) fn borrow_forwarded_entry(&mut self, entry: Expr, input: Option<LocalId>) -> Expr {
         let at = entry.at;
-        if input.is_some() {
+        // TIME-9: only a hook borrows an input's endpoint; a node's
+        // `expect` condition is no hook (FN-20), and borrows none.
+        if let Some(pack) = input.filter(|_| self.modes.hook.is_some()) {
             // The endpoint is of the input's own type, not of the payload
             // a hook's ordinary read of the entry gives (FN-12).
-            let ty = match &entry.kind {
-                ExprKind::PackEntry { pack, key } => {
-                    self.env.inputs.pack_inputs.and_then(|inputs| {
-                        inputs
-                            .values
-                            .iter()
-                            .find(|input| input.parameter == *pack && input.key == *key)
-                            .map(|input| input.ty.clone())
-                    })
-                }
+            let raw = match &entry.kind {
+                ExprKind::PackEntry { key, .. } => self.packed_input_type(pack, Some(key)).cloned(),
                 _ => None,
             };
-            let entry = match ty {
+            let entry = match raw {
                 Some(ty) => Expr { ty, ..entry },
                 None => entry,
             };

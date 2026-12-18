@@ -198,6 +198,61 @@ fn a_hooks_spread_reads_each_entrys_payload() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// FN-19, TIME-1 and TYPE-9: an atomic's value is read whole, and an
+/// `atomic<V>` has no children to be all valid (TYPE-9). A hook's spread
+/// of an atomic pack whose V is a struct, a tuple or a fixed list reads
+/// each entry whole under any `when`, as an index of it does.
+#[test]
+fn a_hooks_spread_reads_an_atomic_whole() {
+    let checked = module(concat!(
+        "struct Point {\n",
+        "    x: i64\n",
+        "    y: i64\n",
+        "}\n",
+        "const fn px(p: Point) -> i64 => p.x\n",
+        "const fn first(t: tuple<i64, i64>) -> i64 => t[0]\n",
+        "const fn head(l: list<i64, 3>) -> i64 => l[0]\n",
+        "fn points(items: ...atomic<Point>) -> i64 {\n",
+        "    when { return px(...items) }\n",
+        "}\n",
+        "fn guarded_points(items: ...atomic<Point>) -> i64 {\n",
+        "    when valid(items[0]) { return px(...items) }\n",
+        "}\n",
+        "fn pairs(items: ...atomic<tuple<i64, i64>>) -> i64 {\n",
+        "    when { return first(...items) }\n",
+        "}\n",
+        "fn triples(items: ...atomic<list<i64, 3>>) -> i64 {\n",
+        "    when { return head(...items) }\n",
+        "}\n",
+        "fn made(a: atomic<Point>, b: atomic<tuple<i64, i64>>, c: atomic<list<i64, 3>>) -> i64 =>\n",
+        "    points(a) + guarded_points(a) + pairs(b) + triples(c)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-19 and TIME-9: a hook's spread to an endpoint parameter borrows
+/// each entry's own endpoint, of the input's type: a window's and an
+/// atomic's, and not their payloads' (FN-12).
+#[test]
+fn a_hooks_spread_borrows_each_entrys_own_endpoint() {
+    let checked = module(concat!(
+        "struct Point {\n",
+        "    x: i64\n",
+        "    y: i64\n",
+        "}\n",
+        "native const fn held(input: endpoint<rolling_window<i64, 2, 1>>) -> bool\n",
+        "native const fn whole(input: endpoint<atomic<Point>>) -> bool\n",
+        "fn windows(items: ...rolling_window<i64, 2, 1>) -> bool {\n",
+        "    when { return held(...items) }\n",
+        "}\n",
+        "fn atomics(items: ...atomic<Point>) -> bool {\n",
+        "    when { return whole(...items) }\n",
+        "}\n",
+        "fn made(w: rolling_window<i64, 2, 1>, a: atomic<Point>) -> bool => windows(w) && atomics(a)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// TIME-1 and FN-19: guard the child of the selected entry as a child
 /// of any temporal input. A guard on one packed input proves only its path.
 #[test]
