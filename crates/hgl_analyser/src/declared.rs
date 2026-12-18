@@ -1098,6 +1098,16 @@ pub(crate) fn substitute_with_members(
     substitute_with_packs(ty, map, member, &|_| None, pack_weight)
 }
 
+/// GEN-13: the weight of the heaviest argument `ty` can take. An argument
+/// for a parameter it does not name stands nowhere in it, so is not charged.
+fn heaviest_substituted(ty: &Type, map: &[(Location, &Argument)]) -> usize {
+    map.iter()
+        .filter(|(at, _)| mentions(ty, &[*at]))
+        .map(|(_, argument)| argument_weight(argument))
+        .max()
+        .unwrap_or(1)
+}
+
 /// GEN-10 and GEN-17: specialize member types and expand type packs in
 /// a tuple's element sequence. A scalar type parameter remains one element.
 pub(crate) fn substitute_with_packs(
@@ -1107,11 +1117,7 @@ pub(crate) fn substitute_with_packs(
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
     pack_weight: usize,
 ) -> Type {
-    let heaviest = map
-        .iter()
-        .map(|(_, argument)| argument_weight(argument))
-        .max()
-        .unwrap_or(1);
+    let heaviest = heaviest_substituted(ty, map);
     if weight(ty).saturating_mul(heaviest.max(pack_weight)) > WEIGHT {
         return Type::Unknown;
     }
@@ -1128,11 +1134,7 @@ pub(crate) fn substitute_storage(
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
     pack_weight: usize,
 ) -> Option<Type> {
-    let heaviest = map
-        .iter()
-        .map(|(_, argument)| argument_weight(argument))
-        .max()
-        .unwrap_or(1);
+    let heaviest = heaviest_substituted(ty, map);
     (weight(ty).saturating_mul(heaviest.max(pack_weight)) <= WEIGHT)
         .then(|| substitute(ty, map, member, pack, true, None))
 }

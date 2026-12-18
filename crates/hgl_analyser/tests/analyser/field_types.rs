@@ -791,6 +791,31 @@ fn a_pack_expansion_is_charged_its_combined_weight() {
     );
 }
 
+/// GEN-13, EXPR-5: the type-size bound charges only the arguments a field
+/// can take. `cells` names no parameter, so a heavy list argument for `Ns`
+/// leaves its type known and the mismatch found (#1861).
+#[test]
+fn a_field_is_not_charged_an_argument_it_does_not_name() {
+    let cells = vec!["i64"; 100].join(", ");
+    let zeros = vec!["0"; 100].join(", ");
+    let checked = check(&[(
+        "m.hgl",
+        &format!(
+            "module m\n\
+             struct Row<const Ns: list<i64>> {{ cells: tuple<{cells}> }}\n\
+             const fn first(row: Row<[{zeros}]>) -> str => row.cells[0]\n"
+        ),
+    )]);
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-10, EXPR-5: where a construction leaves the pack unsettled, the
 /// fields that do not name it keep their types, so a use against another
 /// type is still a mismatch (#1689).
