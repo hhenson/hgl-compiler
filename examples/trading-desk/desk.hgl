@@ -1,0 +1,556 @@
+/** A trading desk: a seeded market, orders checked against limits, worked until they fill or expire, and positions and P&L by instrument. */
+module examples.trading_desk
+
+/** The next number of a seeded sequence: Park and Miller's generator, which stays inside `i64`. */
+const fn next_seed(seed: i64) -> i64 => 16807 * seed % 2147483647
+
+/** A number from `low` to `high`, both included, read from a seed. */
+const fn drawn(seed: i64, low: i64, high: i64) -> i64 => low + seed % (high - low + 1)
+
+/** Each mid moved by up to `volatility` cents either way, each instrument by a draw of its own. */
+const fn walked(mids: list<i64>, seed: i64, volatility: i64) -> list<i64> {
+    var moved: list<i64> = []
+    var draw = seed
+    for mid in mids {
+        draw = next_seed(draw)
+        append(moved, mid + drawn(draw, -volatility, volatility))
+    }
+    return moved
+}
+
+/** The opening mid of each instrument. */
+const fn opens_of(instruments: list<tuple<str, i64>>) -> list<i64> => [for listing in instruments: listing[1]]
+
+/** The names of the instruments, in the order given. */
+const fn names_of(instruments: list<tuple<str, i64>>) -> list<str> => [for listing in instruments: listing[0]]
+
+/** Each instrument's mid, under its name. */
+const fn named(instruments: list<tuple<str, i64>>, mids: list<i64>) -> dict<str, i64> {
+    var by_name: dict<str, i64> = {:}
+    var at = 0
+    for listing in instruments {
+        by_name[listing[0]] = mids[at]
+        at += 1
+    }
+    return by_name
+}
+
+/** A seeded random walk of each instrument's mid, in cents, every `every` until the run ends. */
+export fn market(const instruments: list<tuple<str, i64>>, const seed: i64, const volatility: i64, const every: duration) -> dict<str, i64> {
+    state draw: i64 = seed
+    state mids: list<i64> = opens_of(instruments)
+    while {
+        draw = next_seed(draw)
+        mids = walked(mids, draw, volatility)
+        yield every: named(instruments, mids)
+    }
+}
+
+/** A trader's limit order: a quantity, positive to buy and negative to sell, and a limit in cents. */
+export struct Order {
+    id: i64
+    instrument: str
+    quantity: i64
+    limit: i64
+}
+
+/** A beat every `every`, counted from one, for as long as the run lasts. */
+export fn beats(const every: duration) -> i64 {
+    state count: i64 = 0
+    while {
+        count += 1
+        yield every: count
+    }
+}
+
+/** The sizes the traders ask for. 250 is not a whole lot. */
+const sizes: list<i64> = [100, 200, 300, 400, 250]
+
+/** How many entries a list has. */
+const fn count_of(names: list<str>) -> i64 {
+    var count = 0
+    for name in names { count += 1 }
+    return count
+}
+
+/** At each beat, a seeded order in one of the instruments, its limit up to `reach` cents from the mid. */
+export fn traders(beat: i64, mids: dict<str, i64>, const names: list<str>, const seed: i64, const reach: i64) -> atomic<Order> {
+    state draw: i64 = seed
+    when modified(beat) {
+        draw = next_seed(draw)
+        let name = names[drawn(draw, 0, count_of(names) - 1)]
+        draw = next_seed(draw)
+        let side = if drawn(draw, 0, 1) == 0 { 1 } else { -1 }
+        draw = next_seed(draw)
+        let size = sizes[drawn(draw, 0, 4)]
+        draw = next_seed(draw)
+        let mid: i64 = get(mids, name)
+        return Order(id: beat, instrument: name, quantity: side * size, limit: mid + drawn(draw, -reach, reach))
+    }
+}
+
+/** Each order under its instrument: one entry changes for each order. */
+export fn by_instrument(order: atomic<Order>) -> dict<str, atomic<Order>> {
+    when { return delta<dict<str, atomic<Order>>>(updated: [order.instrument: order]) }
+}
+
+/** The desk's limits, the same for each instrument. */
+export struct Limits {
+    /** Orders are for whole lots of this many. */
+    lot: i64
+    /** The largest position, long or short. */
+    position: i64
+    /** The largest exposure, long or short, in dollars. */
+    exposure: i64
+    /** How far a limit may be from the mid, in basis points of the mid. */
+    band_bps: i64
+}
+
+errors {
+    /** The quantity is not a whole number of lots. */
+    "order.lot",
+    /** The limit is too far from the mid. */
+    "order.band",
+    /** A fill would take the position past its limit. */
+    "order.position",
+    /** A fill would take the exposure past its limit. */
+    "order.exposure",
+}
+
+/** The size of a number, whatever its sign. */
+const fn size_of(value: i64) -> i64 => if value < 0 { -value } else { value }
+
+/** The order, where the desk may work it at this mid with this position, or why not. */
+export const fn checked(order: Order, mid: i64, position: i64, limits: Limits) -> result<Order, error> {
+    if order.quantity % limits.lot != 0 {
+        return err(error(message: "not whole lots", code: "order.lot"))
+    }
+    if size_of(order.limit - mid) * 10000 > limits.band_bps * mid {
+        return err(error(message: "limit outside the band", code: "order.band"))
+    }
+    let after = position + order.quantity
+    if size_of(after) > limits.position {
+        return err(error(message: "over the position limit", code: "order.position"))
+    }
+    if size_of(after) * mid > limits.exposure * 100 {
+        return err(error(message: "over the exposure limit", code: "order.exposure"))
+    }
+    return ok(order)
+}
+
+/** The best bid and the best ask of one instrument, in cents. */
+export struct Quote {
+    bid: i64
+    ask: i64
+}
+
+/** The quote `spread` cents either side of a mid. */
+const fn quote_at(mid: i64, spread: i64) -> Quote => Quote(bid: mid - spread, ask: mid + spread)
+
+/** The price halfway between the bid and the ask: the desk's fair price. */
+const fn mid_of(quote: Quote) -> i64 => (quote.bid + quote.ask) // 2
+
+/** Where the desk's last order in an instrument stands. */
+export enum Status { none, working, filled, expired }
+
+/** What the desk holds in one instrument, and its last order. */
+export struct Book {
+    /** Shares held: bought less sold. */
+    position: i64 = 0
+    /** Cents received less cents paid. */
+    cash: i64 = 0
+    /** The order being worked, if one is. */
+    working: Order? = null
+    /** The last order accepted, by its number; 0 before the first. */
+    last: i64 = 0
+    /** Where the last order accepted stands. */
+    status: Status = .none
+    /** The last order refused, and why. */
+    refusal: str = ""
+}
+
+/** The book after an order: worked in place of any order before it, or refused. */
+export const fn ordered(book: Book, order: Order, mid: i64, limits: Limits) -> Book {
+    let outcome = checked(order, mid, book.position, limits)
+    if is_err(outcome) {
+        return Book(position: book.position, cash: book.cash, working: book.working, last: book.last,
+                    status: book.status, refusal: format("#{} {}", order.id, outcome.error.code))
+    }
+    return Book(position: book.position, cash: book.cash, working: order, last: order.id,
+                status: .working, refusal: book.refusal)
+}
+
+/** The book after a quote: the working order filled where the quote reaches its limit, a buy at the ask and a sell at the bid. */
+export const fn matched(book: Book, quote: Quote) -> Book {
+    let order = book.working
+    if order == null { return book }
+    let price = if order.quantity > 0 { quote.ask } else { quote.bid }
+    let reached = if order.quantity > 0 { price <= order.limit } else { price >= order.limit }
+    if !reached { return book }
+    return Book(position: book.position + order.quantity, cash: book.cash - order.quantity * price,
+                working: null, last: book.last, status: .filled, refusal: book.refusal)
+}
+
+/** The book once the working order's time is up. */
+export const fn expired(book: Book) -> Book =>
+    Book(position: book.position, cash: book.cash, working: null, last: book.last,
+         status: .expired, refusal: book.refusal)
+
+/** How many quotes the average price is taken over. */
+const average_over: i64 = 5
+
+/** The mids of the last `average_over` quotes, from the first. */
+fn recent(mid: i64) -> rolling_window<i64, average_over, 1> {
+    when { return mid }
+}
+
+/** The mean of some prices. */
+const fn mean_of(prices: list<i64>) -> f64 {
+    var sum = 0
+    var count = 0
+    for price in prices {
+        sum += price
+        count += 1
+    }
+    return sum / count
+}
+
+/** One instrument's line of the desk view. */
+export struct Row {
+    quote: Quote
+    average: f64
+    position: i64
+    /** Cash and the position at the mid, in cents. */
+    pnl: i64
+    last: i64
+    status: Status
+    refusal: str
+    /** What happened to the orders since the line before: empty where only the price moved. */
+    event: str
+}
+
+/** The words for a status. */
+const fn status_text(status: Status) -> str {
+    switch status {
+        case .none: return ""
+        case .working: return "working"
+        case .filled: return "filled"
+        case .expired: return "expired"
+    }
+}
+
+/** What happened between two books: the last order's news and a new refusal. */
+const fn news(before: Book, after: Book) -> str {
+    var said = ""
+    if after.last != before.last || after.status != before.status {
+        said = format("#{} {}", after.last, status_text(after.status))
+    }
+    if after.refusal != before.refusal {
+        if said != "" { said += ", " }
+        said += "refused " + after.refusal
+    }
+    return said
+}
+
+/** The line of a book at a quote, with what happened since the book before. */
+const fn row_of(quote: Quote, average: f64, before: Book, book: Book) -> Row =>
+    Row(quote: quote, average: average, position: book.position, pnl: book.cash + book.position * mid_of(quote),
+        last: book.last, status: book.status, refusal: book.refusal, event: news(before, book))
+
+/** One instrument's book: each order checked and worked until a quote fills it or `good_for` has passed. */
+export fn book(
+    mid: i64,
+    average: f64,
+    spread: i64,
+    lot: i64,
+    position_limit: i64,
+    exposure_limit: i64,
+    band_bps: i64,
+    good_for: duration,
+    order: atomic<Order>,
+) -> atomic<Row> {
+    inject scheduler
+    state held: Book = Book()
+    state shown: Book = Book()
+    when scheduled() && valid(mid, average, spread) {
+        if held.working != null {
+            held = expired(held)
+            if !modified() {
+                let row = row_of(quote_at(mid, spread), average, shown, held)
+                shown = held
+                return row
+            }
+        }
+    }
+    when valid(mid, average, spread, lot, position_limit, exposure_limit, band_bps, good_for) {
+        if modified(order) {
+            let limits = Limits(lot: lot, position: position_limit, exposure: exposure_limit, band_bps: band_bps)
+            held = ordered(held, order, mid, limits)
+            if held.last == order.id { schedule(scheduler, good_for, tag: "expiry") }
+        }
+        held = matched(held, quote_at(mid, spread))
+        let row = row_of(quote_at(mid, spread), average, shown, held)
+        shown = held
+        return row
+    }
+}
+
+/** One instrument: its book, with the average of its recent mids. */
+export fn instrument(
+    mid: i64,
+    spread: i64,
+    lot: i64,
+    position_limit: i64,
+    exposure_limit: i64,
+    band_bps: i64,
+    good_for: duration,
+    order: atomic<Order>,
+) -> atomic<Row> =>
+    book(mid, mean_of(recent(mid)), spread, lot, position_limit, exposure_limit, band_bps, good_for, order)
+
+/** Cents as dollars. */
+const fn dollars(cents: i64) -> f64 => cents / 100.0
+
+/** The last two columns: the last order and the last refusal, with nothing after the last word. */
+const fn orders_text(row: Row) -> str {
+    let order = if row.last == 0 { "" } else { format("#{} {}", row.last, status_text(row.status)) }
+    if row.refusal == "" { return order }
+    return format("{:<12} {}", order, row.refusal)
+}
+
+/** The heading of the desk view. */
+const heading: str = format("{:<6} {:>9} {:>9} {:>9} {:>6} {:>11} {:>10}  {:<12} {}\n",
+    "", "bid", "ask", "average", "pos", "exposure", "P&L", "order", "refused")
+
+/** One instrument's line of the desk view. */
+export const fn line_of(name: str, row: Row) -> str {
+    let text = format("{:<6} {:>9.2f} {:>9.2f} {:>9.2f} {:>6} {:>11.2f} {:>+10.2f}",
+        name, dollars(row.quote.bid), dollars(row.quote.ask), row.average / 100.0,
+        row.position, dollars(row.position * mid_of(row.quote)), dollars(row.pnl))
+    let orders = orders_text(row)
+    if orders == "" { return text + "\n" }
+    return text + "  " + orders + "\n"
+}
+
+/** The desk view: a line for each instrument, in the order given, and the total P&L. */
+export fn table(rows: dict<str, atomic<Row>>, const names: list<str>) -> str {
+    when {
+        var text = heading
+        var total = 0
+        for name in names {
+            if valid(rows[name]) {
+                let row: Row = rows[name]
+                text += line_of(name, row)
+                total += row.pnl
+            }
+        }
+        return text + format("{:<6} {:>+58.2f}\n", "total", dollars(total))
+    }
+}
+
+/** The desk's blotter: what happened to the orders in a cycle, on one line. */
+export fn blotter(rows: dict<str, atomic<Row>>, const names: list<str>) -> str {
+    when {
+        var line = ""
+        for name in names {
+            if modified(rows[name]) {
+                let row: Row = rows[name]
+                if row.event != "" {
+                    if line != "" { line += "; " }
+                    line += name + " " + row.event
+                }
+            }
+        }
+        if line != "" { return line }
+    }
+}
+
+/** Each instrument's line: the market, the traders' orders and a book for each instrument. */
+export fn desk_rows(
+    const instruments: list<tuple<str, i64>>,
+    const seed: i64,
+    const volatility: i64,
+    const spread: i64,
+    const quote_every: duration,
+    const order_every: duration,
+    const reach: i64,
+    const lot: i64,
+    const position_limit: i64,
+    const exposure_limit: i64,
+    const band_bps: i64,
+    const good_for: duration,
+) -> dict<str, atomic<Row>> {
+    let mids = market(instruments, seed, volatility, quote_every)
+    let orders = by_instrument(traders(beats(order_every), mids, names_of(instruments), seed + 1, reach))
+    return map{join: .left}(instrument, mids, spread, lot, position_limit, exposure_limit, band_bps, good_for, orders)
+}
+
+/** Each view written out under the run's venue and the time; with `redraw`, over the one before. */
+fn shown(view: str, const redraw: bool) {
+    inject global_state, clock
+    cache venue: str = "?"
+    start { venue = get(global_state, "venue") }
+    when {
+        let clear = if redraw { "\u{1b}[H\u{1b}[2J" } else { "" }
+        write(format("{}{} {:%H:%M:%S}\n{}\n", clear, venue, clock.evaluation_time, view), flush: true)
+    }
+}
+
+/** The entry: the desk view shown at each change, and the blotter as the run's output. */
+export fn desk(
+    const instruments: list<tuple<str, i64>> = ["AAPL": 18750, "MSFT": 41520, "TSLA": 25140],
+    const seed: i64 = 71,
+    const volatility: i64 = 15,
+    const spread: i64 = 5,
+    const quote_every: duration = 1s,
+    const order_every: duration = 1s,
+    const reach: i64 = 60,
+    const lot: i64 = 100,
+    const position_limit: i64 = 500,
+    const exposure_limit: i64 = 150000,
+    const band_bps: i64 = 25,
+    const good_for: duration = 3s,
+    const redraw: bool = false,
+) -> str {
+    let names = names_of(instruments)
+    let rows = desk_rows(instruments, seed, volatility, spread, quote_every, order_every, reach,
+                         lot, position_limit, exposure_limit, band_bps, good_for)
+    shown(table(rows, names), redraw)
+    return blotter(rows, names)
+}
+
+test a_seed_gives_the_same_numbers_every_time {
+    assert next_seed(1) == 16807
+    assert next_seed(16807) == 282475249
+    assert drawn(16807, -15, 15) == -10
+    assert walked([10000, 20000], 1, 15) == [9990, 20010]
+}
+
+test the_market_walks_each_instrument_from_its_open {
+    assert eval{length: 3s} market(instruments: ["AAPL": 18750, "MSFT": 41520], seed: 71, volatility: 15, every: 1s) == [
+        1s: ["AAPL": 18765, "MSFT": 41535],
+        2s: ["AAPL": 18780, "MSFT": 41537],
+    ]
+}
+
+test the_traders_are_seeded_too {
+    assert eval traders(
+        beat: [1, 2],
+        mids: [["AAPL": 18750, "MSFT": 41520], _],
+        names: ["AAPL", "MSFT"],
+        seed: 72,
+        reach: 60,
+    ) == [
+        Order(id: 1, instrument: "AAPL", quantity: -400, limit: 18737),
+        Order(id: 2, instrument: "AAPL", quantity: -300, limit: 18796),
+    ]
+}
+
+/** The code of a refusal, or "accepted". */
+const fn outcome_code(outcome: result<Order, error>) -> str {
+    if is_err(outcome) {
+        let code = outcome.error.code
+        if code != null { return code }
+    }
+    return "accepted"
+}
+
+test each_limit_refuses_with_its_code {
+    let limits = Limits(lot: 100, position: 500, exposure: 150000, band_bps: 25)
+    let buy = Order(id: 1, instrument: "AAPL", quantity: 200, limit: 18760)
+    assert outcome_code(checked(buy, 18750, 0, limits)) == "accepted"
+    let odd = Order(id: 2, instrument: "AAPL", quantity: 250, limit: 18760)
+    assert outcome_code(checked(odd, 18750, 0, limits)) == "order.lot"
+    let far = Order(id: 3, instrument: "AAPL", quantity: 200, limit: 18800)
+    assert outcome_code(checked(far, 18750, 0, limits)) == "order.band"
+    assert outcome_code(checked(buy, 18750, 400, limits)) == "order.position"
+    let big = Order(id: 4, instrument: "MSFT", quantity: 400, limit: 41520)
+    assert outcome_code(checked(big, 41520, 0, limits)) == "order.exposure"
+}
+
+test a_book_works_an_order_until_it_fills_or_expires {
+    let limits = Limits(lot: 100, position: 500, exposure: 150000, band_bps: 25)
+    let worked = ordered(Book(), Order(id: 1, instrument: "AAPL", quantity: 100, limit: 18740), 18750, limits)
+    assert worked.status == .working
+    assert matched(worked, Quote(bid: 18745, ask: 18755)).status == .working
+    let filled = matched(worked, Quote(bid: 18730, ask: 18740))
+    assert filled.status == .filled
+    assert filled.position == 100
+    assert filled.cash == -1874000
+    assert expired(worked).status == .expired
+    let refused = ordered(filled, Order(id: 2, instrument: "AAPL", quantity: 250, limit: 18740), 18750, limits)
+    assert refused.refusal == "#2 order.lot"
+    assert refused.last == 1
+}
+
+test an_order_the_market_does_not_reach_expires {
+    fn orders(mid: i64, order: atomic<Order>) -> str =>
+        orders_text(instrument(mid, 5, 100, 500, 150000, 25, 3s, order))
+    assert eval orders(
+        mid: [1s: 10000, 2s: 10010],
+        order: [1s: Order(id: 1, instrument: "X", quantity: 100, limit: 9990)],
+    ) == [1s: "#1 working", 2s: "#1 working", 4s: "#1 expired"]
+}
+
+test an_order_fills_when_the_quote_reaches_its_limit {
+    fn orders(mid: i64, order: atomic<Order>) -> str =>
+        orders_text(instrument(mid, 5, 100, 500, 150000, 25, 3s, order))
+    assert eval orders(
+        mid: [1s: 10000, 2s: 9980],
+        order: [1s: Order(id: 1, instrument: "X", quantity: 100, limit: 9990)],
+    ) == [1s: "#1 working", 2s: "#1 filled"]
+}
+
+test a_refusal_leaves_the_working_order_alone {
+    fn orders(mid: i64, order: atomic<Order>) -> str =>
+        orders_text(instrument(mid, 5, 100, 500, 150000, 25, 3s, order))
+    assert eval orders(
+        mid: [1s: 10000],
+        order: [
+            1s: Order(id: 1, instrument: "X", quantity: 100, limit: 9990),
+            2s: Order(id: 2, instrument: "X", quantity: 250, limit: 9990),
+        ],
+    ) == [1s: "#1 working", 2s: "#1 working   #2 order.lot", 4s: "#1 expired   #2 order.lot"]
+}
+
+test the_blotter_says_what_happened {
+    fn day(const instruments: list<tuple<str, i64>>) -> str {
+        let rows = desk_rows(instruments, 71, 15, 5, 1s, 1s, 60, 100, 500, 150000, 25, 3s)
+        return blotter(rows, names_of(instruments))
+    }
+    assert eval{length: 6s} day(instruments: ["AAPL": 18750]) == [
+        1s: "AAPL #1 filled",
+        2s: "AAPL refused #2 order.position",
+        3s: "AAPL refused #3 order.position",
+        4s: "AAPL #4 working",
+        5s: "AAPL #5 filled",
+    ]
+}
+
+test the_desk_view_is_a_table {
+    fn view(const instruments: list<tuple<str, i64>>) -> str =>
+        table(desk_rows(instruments, 71, 15, 5, 1s, 1s, 60, 100, 500, 150000, 25, 3s), names_of(instruments))
+    assert eval{length: 2s} view(instruments: ["AAPL": 18750, "MSFT": 41520]) == [1s: """
+                     bid       ask   average    pos    exposure        P&L  order        refused
+        AAPL      187.60    187.70    187.65   -400   -75060.00     -20.00  #1 filled
+        MSFT      415.30    415.40    415.35      0        0.00      +0.00
+        total                                                      -20.00
+
+        """]
+}
+
+/** How many views a run's trace holds. */
+const fn published(seen: list<tuple<datetime, str>>) -> i64 {
+    var count = 0
+    for view in seen { count += 1 }
+    return count
+}
+
+/** The desk on the host clock, asked for with `--integration`. */
+@timeout(5s)
+integration_test the_desk_runs_on_the_host_clock {
+    fn view(const instruments: list<tuple<str, i64>>) -> str =>
+        table(desk_rows(instruments, 71, 15, 5, 100ms, 200ms, 60, 100, 500, 150000, 25, 300ms), names_of(instruments))
+    let seen = run{length: 1s} view(instruments: ["AAPL": 18750, "MSFT": 41520])
+    assert published(seen) == 9
+}
