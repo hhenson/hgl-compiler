@@ -713,13 +713,12 @@ pub(crate) fn reread_instance_body(
 }
 
 /// FN-20, GEN-7: the `expect` lines of `declaration` read again with
-/// the concrete types of an instance, as [`reread_instance_body`] reads
-/// its body: where placing the lines the declaration read leaves a part
-/// only these types decide, a call a requirement types with no arrow or
-/// a wider one among them. GEN-7: "In the instance the call is of the
-/// type its selected candidate gives", and each use of it is checked
-/// there (I3): what reading them so reports is put in `diagnostics`, and
-/// gives `None`.
+/// the concrete types and inputs of an instance, as
+/// [`reread_instance_body`] reads its body: what only the instance
+/// decides is read and judged there, the type a selected candidate gives
+/// and each use of it (I3), the failure type of its result, a dependent
+/// pattern, the labels of a `switch` and a pack's entries. What reading
+/// them so reports is put in `diagnostics`, and gives `None`.
 pub(crate) fn reread_instance_expectations(
     program: &Program,
     (module, declaration): (usize, usize),

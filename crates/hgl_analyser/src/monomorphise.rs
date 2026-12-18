@@ -214,21 +214,29 @@ pub fn monomorphise(
         let instance = program.instance(id);
         let (mut signature, mut body) = (instance.signature().clone(), instance.body().clone());
         // FN-20, FN-8, FN-17: the `expect` lines read the parameters as
-        // the body does, each pack's entries one by one and no function.
+        // the body does, each pack's entries one by one, under the names
+        // the body gives them, and no function.
         let mut whole_pack = None;
-        let expectations = instance.expectations().map(|lines| {
+        let lines = instance.expectations();
+        let expectations = lines.map(|lines| {
             let mut read = lines.as_body();
-            let (_, whole) = next
-                .captures
-                .clone()
-                .expand(&mut signature.clone(), &mut read);
+            let (_, whole) = next.captures.clone().expand_beside(
+                &mut signature.clone(),
+                &mut read,
+                &body.locals,
+            );
             whole_pack = whole;
-            layouts.instance(&signature, &read);
             lines.with_body(read)
         });
-        let (slots, pack_use) = next.captures.expand(&mut signature, &mut body);
+        let beside = lines.map_or(&[][..], |lines| &lines.locals);
+        let (slots, pack_use) = next
+            .captures
+            .expand_beside(&mut signature, &mut body, beside);
         let pack_use = pack_use.or(whole_pack);
         layouts.instance(&signature, &body);
+        if let Some(lines) = &expectations {
+            layouts.instance(&signature, &lines.as_body());
+        }
         let parent = if next.depths.is_empty() {
             parent
         } else {

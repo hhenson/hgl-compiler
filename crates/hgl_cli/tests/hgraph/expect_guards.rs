@@ -426,7 +426,11 @@ fn expect_lines_are_guards_on_the_sdk() {
 /// (GEN-7); `under` reads its generic value (GEN-13); `floored` is a node, `scaled` a graph and
 /// `counted` a source; `applied` is given a function, one with a
 /// capture among them, and `firsts` a pack, its condition binding a
-/// local of its own.
+/// local of its own. `read_rest` reads a pack's entry and `forward_rest`
+/// gives the pack on, though neither body reads it (FN-8, FN-19);
+/// `guarded`'s `result<i64, E>` returns the line's error where E is
+/// `error` (ERR-5); and `shown` formats with each instance's type
+/// (FMT-3).
 const INSTANCES: &str = r#"module audit.expect_instances
 
 errors { "order.floor", "order.price", "order.lot" }
@@ -475,6 +479,25 @@ const fn applied(f: const fn(i64) -> i64, x: i64) -> i64
 
 const fn inc(x: i64) -> i64 => x + 1
 
+const fn total(items: ...i64) -> i64 => 3
+
+const fn read_rest(first: i64, rest: ...i64) -> i64
+    expect rest[0] > 0 raises "order.lot"
+=> first
+
+const fn forward_rest(first: i64, rest: ...i64) -> i64
+    expect total(...rest) > first raises "order.lot"
+=> first
+
+const fn guarded<E>(value: i64, failure: E) -> result<i64, E>
+    expect value > 0 raises "order.price"
+=> ok(value)
+
+const fn shown<T>(value: T) -> T
+    requires T in {i64, f64}
+    expect format("{}", value) != "" raises "order.price"
+=> value
+
 const fn firsts(first: i64, rest: ...i64) -> i64
     expect {
         let held = first
@@ -494,6 +517,11 @@ fn counted_by(const n: i64) -> i64 => counted(n, 0)
 const fn applied_inc(n: i64) -> i64 => applied(inc, n)
 const fn applied_by(n: i64, k: i64) -> i64 => applied(fn(x) => x + k, n)
 const fn firsts_of(n: i64) -> i64 => firsts(n, 1, 2)
+const fn rests(n: i64) -> i64 => read_rest(1, n, 2)
+const fn forwards(n: i64) -> i64 => forward_rest(n, 1, 2)
+const fn guarded_err(n: i64) -> bool => is_err(guarded(n, error(message: "unused")))
+const fn shown_i(n: i64) -> i64 => shown(n)
+const fn shown_f(x: f64) -> f64 => shown(x)
 
 test a_membership_selects_per_instance {
     assert positive_i(1) == 1
@@ -544,6 +572,23 @@ test a_pack_instance_checks_its_lines {
     assert firsts_of(4) == 4
     assert raises("order.lot") { firsts_of(0) }
 }
+
+test a_line_reads_and_forwards_a_pack {
+    assert rests(1) == 1
+    assert raises("order.lot") { rests(0) }
+    assert forwards(1) == 1
+    assert raises("order.lot") { forwards(5) }
+}
+
+test a_generic_result_gives_the_line_error {
+    assert guarded_err(0)
+    assert !guarded_err(1)
+}
+
+test a_pattern_is_read_in_each_instance {
+    assert shown_i(2) == 2
+    assert shown_f(2.5) == 2.5
+}
 "#;
 
 /// FN-20, GEN-2: an instance checks its lines as its declaration does,
@@ -560,7 +605,7 @@ fn expect_lines_of_instances_are_guards_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 9 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 12 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

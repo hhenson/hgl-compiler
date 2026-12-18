@@ -418,3 +418,162 @@ fn a_line_that_does_not_read_in_an_instance_is_declined() {
     );
     assert_eq!(emitted.blocked("reaches_it").as_deref(), Some(declined));
 }
+
+/// FN-20, GEN-7: an instance reads its lines again with its own types
+/// and inputs, whatever its body reads: a pack's entry and a pack given
+/// on (FN-8, FN-19), a pattern that depends on a generic argument
+/// (FMT-3), and a generic `result<U, E>` whose E is `error`, which
+/// returns the line's error (ERR-5). A pack's entry is one name in the
+/// signature and in the lines, though a line binds the name the entry
+/// would otherwise take.
+#[test]
+fn an_instance_reads_its_lines_with_its_inputs() {
+    let emitted = emit(&[(
+        "demo.expects.hgl",
+        concat!(
+            "module demo.expects\n",
+            "errors { \"order.floor\" }\n",
+            "const fn total(items: ...i64) -> i64 => 3\n",
+            "const fn read_rest(first: i64, rest: ...i64) -> i64\n",
+            "    expect rest[0] > 0 raises \"order.floor\"\n",
+            "=> first\n",
+            "const fn forward_rest(first: i64, rest: ...i64) -> i64\n",
+            "    expect total(...rest) > 0 raises \"order.floor\"\n",
+            "=> first\n",
+            "const fn shown<T>(value: T) -> T\n",
+            "    requires T in {i64, f64}\n",
+            "    expect format(\"{}\", value) != \"\" raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn patterned<const FMT: str>(x: i64) -> i64\n",
+            "    expect format(FMT, x) != \"\" raises \"order.floor\"\n",
+            "=> x\n",
+            "const fn guarded<E>(value: i64, failure: E) -> result<i64, E>\n",
+            "    expect value > 0 raises \"order.floor\"\n",
+            "=> ok(value)\n",
+            "const fn pack_named(first: i64, rest: ...i64) -> i64\n",
+            "    expect {\n",
+            "        let pack_1_0 = first\n",
+            "        rest[0] + pack_1_0 > 0\n",
+            "    } raises \"order.floor\"\n",
+            "=> first\n",
+            "test reaches_each {\n",
+            "    assert read_rest(1, 2, 3) == 1\n",
+            "    assert forward_rest(1, 2, 3) == 1\n",
+            "    assert shown(1) == 1\n",
+            "    assert shown(1.5) == 1.5\n",
+            "    assert patterned<\"{}\">(1) == 1\n",
+            "    assert is_ok(guarded(1, error(message: \"x\")))\n",
+            "    assert pack_named(1, 2) == 1\n",
+            "}\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("reaches_each"), None);
+    let unit = unit(&emitted);
+    let greater = "::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_i64_hgl";
+    let read = guard_of(unit, "read_rest", "arguments");
+    assert!(
+        read.contains(&format!("if (!({greater}(pack_1_0_hgl, 0)))")),
+        "{read}"
+    );
+    let forward = guard_of(unit, "forward_rest", "arguments");
+    assert!(
+        forward
+            .contains("::of_1arguments_10_10_1_1i64_10_11_1_1i64_1hgl(pack_1_0_hgl, pack_1_1_hgl)"),
+        "{forward}"
+    );
+    for (instance, convert) in [("`i64`", "convert_i64"), ("`f64`", "convert_f64")] {
+        let shown = guard_of(unit, "shown", instance);
+        assert!(
+            shown.contains(&format!(
+                "::hglrt::{convert}<::hglrt::str>(format_argument_00_)"
+            )),
+            "{shown}"
+        );
+    }
+    let patterned = guard_of(unit, "patterned", "`");
+    assert!(
+        patterned.contains("::hglrt::convert_i64<::hglrt::str>(format_argument_00_)"),
+        "{patterned}"
+    );
+    let start = unit
+        .find("the instance `error`")
+        .expect("the instance of `guarded`");
+    let guarded = between(&unit[start..], "// expect", "}\n");
+    assert!(
+        guarded.contains(
+            "return ::std::unexpected(::hglrt::make_error(\"expect value > 0\", \
+             ::std::string{\"order.floor\"}));"
+        ),
+        "{guarded}"
+    );
+    // The entry `pack_1_0` is `pack_1_0_` in both, beside the line's own
+    // `pack_1_0`.
+    let named = guard_of(unit, "pack_named", "arguments");
+    assert!(
+        named.contains("::hgraph::Int pack_11_10_1_1hgl)")
+            && named.contains("::hglrt::add__i64_i64(pack_11_10_1_1hgl, pack_1_0_hgl)"),
+        "{named}"
+    );
+}
+
+/// FN-20, GEN-7: what an instance decides of its lines is judged there.
+/// A generic `result<U, E>` whose E is `str` takes no `expect`
+/// (`result.propagation_type`), and two labels a generic value gives
+/// one value are `switch.duplicate_label` (CTRL-6, GEN-13), each at the
+/// call that makes the instance, which is declined.
+#[test]
+fn an_instance_judges_its_lines() {
+    let emitted = emit(&[(
+        "demo.expects.hgl",
+        concat!(
+            "module demo.expects\n",
+            "errors { \"order.floor\" }\n",
+            "const fn guarded<E>(value: i64, failure: E) -> result<i64, E>\n",
+            "    expect value > 0 raises \"order.floor\"\n",
+            "=> ok(value)\n",
+            "const fn picked<const A: i64, const B: i64>(x: i64) -> i64\n",
+            "    expect {\n",
+            "        var hit = false\n",
+            "        switch x {\n",
+            "            case A: hit = true\n",
+            "            case B: hit = true\n",
+            "        }\n",
+            "        hit\n",
+            "    } raises \"order.floor\"\n",
+            "=> x\n",
+            "test bad_result {\n",
+            "    assert is_ok(guarded(1, \"x\"))\n",
+            "}\n",
+            "test bad_labels {\n",
+            "    assert picked<1, 1>(1) == 1\n",
+            "}\n",
+        ),
+    )]);
+    let declined = |line| {
+        format!(
+            "demo.expects.hgl:{line}:5 the hgraph target does not write an `expect` line that \
+             does not read in its instance of a generic declaration yet"
+        )
+    };
+    let reported: Vec<&str> = emitted.reported.iter().map(String::as_str).collect();
+    assert!(
+        reported.contains(
+            &"demo.expects.hgl:4:5 `guarded` gives `result<i64, str>`, whose failure is `str`, \
+              and an `expect` raises an `error`"
+        ),
+        "{reported:?}"
+    );
+    assert!(
+        reported.contains(&"demo.expects.hgl:11:18 this label has the value of an earlier one"),
+        "{reported:?}"
+    );
+    assert_eq!(
+        emitted.blocked("bad_result").as_deref(),
+        Some(declined(4).as_str())
+    );
+    assert_eq!(
+        emitted.blocked("bad_labels").as_deref(),
+        Some(declined(7).as_str())
+    );
+}
