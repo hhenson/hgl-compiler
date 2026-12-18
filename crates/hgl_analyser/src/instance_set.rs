@@ -720,6 +720,14 @@ impl Instance {
         &self.checked.body
     }
 
+    /// The declaration's `expect` lines, with the generic arguments in
+    /// place as in [`Instance::body`] (FN-20): `None` for a declaration
+    /// with none, and where they do not read in the instance, which
+    /// reports why ([`Instance::reports`]) and a target declines.
+    pub fn expectations(&self) -> Option<&crate::hir::Expectations> {
+        self.checked.expectations.as_ref()
+    }
+
     /// What reading it reported.
     pub fn faults(&self) -> &Faults {
         &self.faults

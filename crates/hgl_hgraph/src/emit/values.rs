@@ -56,7 +56,7 @@ impl Emitter<'_> {
         };
         let instances = self.instances;
         for instance in instances.declared(self.module, index) {
-            if self.declines_instance_expectations(index) {
+            if self.declines_instance_expectations(index, instance) {
                 let piece = self.close();
                 self.instanced.push((index, instance.suffix.clone(), piece));
                 continue;
@@ -119,14 +119,8 @@ impl Emitter<'_> {
         let mut text = self.debug_stamp(declaration.at, format!("{head}\n"));
         text.push_str(&self.debug_stamp(declaration.at, "{\n".to_string()));
         // FN-20: "A value function's lines are checked at each call,
-        // before its body". An instance has none read (#1871).
-        let expectations = match instance {
-            None => program.modules[self.module]
-                .expectations
-                .get(index)
-                .filter(|expectations| !expectations.lines.is_empty()),
-            Some(_) => None,
-        };
+        // before its body". An instance's have its arguments in place.
+        let expectations = self.expectations_of(index, instance);
         let guarded = expectations.map(|expectations| {
             let names = names::LocalNames::with_parameters(
                 &local_names,
