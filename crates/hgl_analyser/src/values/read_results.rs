@@ -41,6 +41,9 @@ pub(super) struct Results<'a> {
     /// The source region currently being typed.
     pub(super) part: crate::selections::Part,
     changes: RefCell<Vec<Change>>,
+    /// How many selections were recorded, those a reading took back
+    /// among them: a directly invoked anonymous function's are (GEN-7).
+    recorded: usize,
 }
 
 /// Which of a read's optional sinks are collecting, with the flags a
@@ -120,6 +123,7 @@ impl<'a> Results<'a> {
             reports: None,
             part: crate::selections::Part::Body,
             changes: RefCell::new(Vec::new()),
+            recorded: 0,
         }
     }
 
@@ -285,6 +289,30 @@ impl<'a> Results<'a> {
     pub(super) fn record_selection(&mut self, call: Selecting) {
         self.selecting.borrow_mut().push(call);
         self.changes.get_mut().push(Change::Selection);
+        self.recorded += 1;
+    }
+
+    /// How many selections this read has recorded, kept or taken back
+    /// ([`Results::record_selection`]).
+    pub(super) fn selections_recorded(&self) -> usize {
+        self.recorded
+    }
+
+    /// How many directly invoked anonymous bodies are kept (UNIT-8).
+    pub(super) fn direct_bodies(&self) -> usize {
+        self.direct_anonymous.map_or(0, |kept| kept.borrow().len())
+    }
+
+    /// The statements of each directly invoked anonymous body kept from
+    /// the `from`th on ([`Results::record_direct_body`]).
+    pub(super) fn direct_bodies_from(&self, from: usize) -> Vec<Vec<crate::hir::Stmt>> {
+        self.direct_anonymous.map_or_else(Vec::new, |kept| {
+            kept.borrow()
+                .iter()
+                .skip(from)
+                .map(|body| body.statements.clone())
+                .collect()
+        })
     }
 
     /// Records the source arms selected by a concrete pack read (CTRL-16).

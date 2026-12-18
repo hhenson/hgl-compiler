@@ -880,6 +880,124 @@ fn a_line_is_judged_in_its_instance_by_the_checks() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// FN-20, FN-7, GEN-7 I3: a directly invoked anonymous function in a
+/// line is read with the line, and its use of a requirement's result is
+/// judged in the instance as the line's own is (#1919, r4 finding 1).
+#[test]
+fn a_lines_anonymous_function_is_judged_in_its_instance() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "struct Money { cents: i64 }\n",
+            "struct Total { cents: i64 }\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect (fn() -> bool => value + zero == value)() raises \"order.floor\"\n",
+            "=> value\n",
+            "test reaches_it { assert summed(Money(cents: 1), Money(cents: 0)).cents == 1 }\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:26 operator/operator.no_candidate OPS-2"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20, FN-15, GEN-7 I2: a line's call that a generic candidate
+/// admits where the declaration is, and that gives no result, selects
+/// in the instance; there `touch(var x: i64)` asks a place of the call,
+/// and a parameter is none (#1919, r4 finding 2).
+#[test]
+fn a_lines_resultless_selection_is_judged_in_its_instance() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "operator touch<T>(x: T)\n",
+            "impl const fn touch(var x: i64) { x = x + 1 }\n",
+            "impl const fn touch<U>(x: U) {}\n",
+            "const fn guard<T>(value: T) -> T\n",
+            "    expect {\n",
+            "        touch(value)\n",
+            "        true\n",
+            "    } raises \"order.floor\"\n",
+            "=> value\n",
+            "test t { assert guard(1) == 1 }\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:12:17 name/binding.immutable FN-15"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("this call makes the instance `guard<i64>`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20, GEN-7p: a generic graph's and a generic node's line is judged
+/// in the instance, and its fault is told at each call outside every
+/// instance that makes it, the calls between them named, as a value
+/// function's is: a line is no destination of the graph and no read of
+/// a hook (#1919, r4 finding 3).
+#[test]
+fn a_graphs_and_a_nodes_line_fault_keeps_its_making_calls() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "struct Money { cents: i64 }\n",
+            "struct Total { cents: i64 }\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
+            "fn scaled<T>(price: T, const value: T, const zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> price\n",
+            "fn relayed<T>(price: T, const value: T, const zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "=> scaled(price, value, zero)\n",
+            "fn floored<T>(price: T, floor: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect floor + floor == price raises \"order.floor\"\n",
+            "{\n",
+            "    when all_valid(price) { return price }\n",
+            "}\n",
+            "test t {\n",
+            "    assert eval relayed(price: [Money(cents: 1)], value: Money(cents: 1), zero: Money(cents: 0)) == [Money(cents: 1)]\n",
+            "    assert eval floored(price: [Money(cents: 1)], floor: [Money(cents: 0)]) == [Money(cents: 1)]\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:20:12 operator/operator.no_candidate OPS-2",
+            "m.hgl:21:12 operator/operator.no_candidate OPS-2",
+        ],
+        "{}",
+        checked.report
+    );
+    for told in [
+        "this call makes the instance `scaled<Money>`",
+        "this call makes the instance `relayed<Money>`",
+        "this call makes the instance `floored<Money>`",
+    ] {
+        assert!(checked.report.contains(told), "{}", checked.report);
+    }
+    for label in [
+        "this destination in the generic graph is checked for this instance",
+        "this endpoint read in the generic hook is checked for this instance",
+    ] {
+        assert!(!checked.report.contains(label), "{}", checked.report);
+    }
+}
+
 /// FN-20, GEN-7p: a fault only the target finds, of an instance two
 /// calls outside every instance make through one shared relay, is
 /// reported at each of them, the failing expression and the relay's

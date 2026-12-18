@@ -124,14 +124,15 @@ impl Typer<'_> {
         let (condition, condition_at) = match condition.map(written) {
             Some(condition) => {
                 let reported = self.results.diagnostics.len();
-                let selected = self.results.selections().len();
+                let selected = self.results.selections_recorded();
+                let direct = self.results.direct_bodies();
                 let value = self.condition(&condition);
                 self.boolean_condition(&value);
                 self.fixed_condition(&value, reported);
-                if self.instance_answers(&value, selected) {
-                    // GEN-7 I3: "In the instance the call is of the type
-                    // its selected candidate gives", and the line's uses
-                    // of it are checked there: the checks read each
+                if self.instance_answers(&value, (selected, direct)) {
+                    // GEN-7: what each instance selects, and the uses of
+                    // the type its selected candidate gives (I1 to I3),
+                    // are checked in the instance: the checks read each
                     // instance's lines (`Program::checked_instance`).
                     program.defer_to_instances(
                         owner,
@@ -184,20 +185,29 @@ impl Typer<'_> {
         }
     }
 
-    /// GEN-7 I3: true where `condition`, read where a generic declaration
+    /// GEN-7: true where `condition`, read where a generic declaration
     /// is, calls what each instance answers for itself: an operation a
-    /// `requires` states, or a call whose candidate each instance selects
-    /// with a result of its own (the selections from `selected` on). The
-    /// type the generic reading gives such a call is not the instance's.
-    fn instance_answers(&self, condition: &Expr, selected: usize) -> bool {
+    /// `requires` states, whose type the instance's answer gives (I3), or
+    /// a call whose candidate each instance selects, with a result or
+    /// none (I1, I2). `from` is the count of selections recorded and of
+    /// directly invoked anonymous bodies kept before the condition was
+    /// read: such a body's calls are no part of the typed condition, and
+    /// its selections are taken back once it is read (FN-7, UNIT-8).
+    fn instance_answers(&self, condition: &Expr, (selected, direct): (usize, usize)) -> bool {
         if !self.env.instance().is_empty() || self.env.signature.generics.is_empty() {
             return false;
         }
-        let selects = self.results.selections()[selected..]
-            .iter()
-            .any(|call| call.result.is_some());
+        if self.results.selections_recorded() > selected {
+            return true;
+        }
+        let mut statements = vec![crate::hir::Stmt::Expr(condition.clone())];
+        statements.extend(
+            self.results
+                .direct_bodies_from(direct)
+                .into_iter()
+                .flatten(),
+        );
         let mut required = false;
-        let statements = [crate::hir::Stmt::Expr(condition.clone())];
         // Calls at any depth, an anonymous function's body's too.
         super::forwarded_packs::walk_nested_calls(&statements, &mut |call| {
             required |= matches!(
@@ -208,7 +218,7 @@ impl Typer<'_> {
                 }
             );
         });
-        selects || required
+        required
     }
 
     /// FN-20: "The condition is a `bool` expression". A condition of
