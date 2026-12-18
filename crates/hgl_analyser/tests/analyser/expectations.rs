@@ -816,6 +816,38 @@ fn a_pattern_only_a_line_reads_is_checked_in_its_instance() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// FN-20: "`expect` begins a clause ... `raises` and the code the line
+/// lists" are required. A line that writes no `raises`, or no code, is
+/// the parser's `syntax.expected_token` alone: the analyser reads the
+/// missing code as a gap, and panics no check (#1898).
+#[test]
+fn a_line_with_no_raises_is_the_parsers_report() {
+    for line in [
+        "expect x > 0",
+        "expect x > 0 raises",
+        "expect",
+        "expect raises \"order.lot\"",
+    ] {
+        let checked = common::check_broken(&[(
+            "m.hgl",
+            &module(&format!(
+                "const fn shown(x: i64) -> i64\n    {line}\n=> x\n"
+            )),
+        )]);
+        assert!(checked.findings.is_empty(), "{line}: {}", checked.report);
+        assert_eq!(
+            checked
+                .front_end_findings
+                .iter()
+                .map(|found| found.code.as_str())
+                .collect::<Vec<_>>(),
+            ["parse/syntax.expected_token"],
+            "{line}: {}",
+            checked.report
+        );
+    }
+}
+
 /// FN-20, GEN-7p: a line that rejects in an instance only the target
 /// makes is reported at the call outside every instance that makes it,
 /// the failing expression related, and each call between them that

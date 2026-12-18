@@ -160,6 +160,44 @@ fn packed_hook_inputs_read_their_payload_types() {
     assert_eq!(checked.summary(), NONE);
 }
 
+/// FN-12, FN-19, TYPE-9 and TYPE-11: a hook's spread of an input pack
+/// gives each entry's payload, as an index of it does: a window's list
+/// and an atomic's value, to a function's and an operator's ordinary
+/// parameter (#1899). A scalar entry is its value either way.
+#[test]
+fn a_hooks_spread_reads_each_entrys_payload() {
+    let checked = module(concat!(
+        "const fn filled(xs: list<i64>) -> bool => true\n",
+        "const fn sum(x: i64, y: i64) -> i64 => x + y\n",
+        "operator mix(x: list<i64>) -> bool\n",
+        "impl const fn mix(x: list<i64>) -> bool => true\n",
+        "fn collect(reading: i64) -> rolling_window<i64, 3, 2> {\n",
+        "    when { return reading }\n",
+        "}\n",
+        "fn spread<...Ts>(tick: i64, items: ...Ts) -> bool {\n",
+        "    when modified(tick) { return filled(...items) }\n",
+        "}\n",
+        "fn mixed<...Ts>(tick: i64, items: ...Ts) -> bool {\n",
+        "    when modified(tick) { return mix(...items) }\n",
+        "}\n",
+        "fn summed<...Ts>(tick: i64, items: ...Ts) -> i64 {\n",
+        "    when modified(tick) { return sum(...items) }\n",
+        "}\n",
+        "fn atomic_spread(items: ...atomic<list<i64>>) -> bool {\n",
+        "    when { return filled(...items) }\n",
+        "}\n",
+        "fn window_spread(items: ...rolling_window<i64, 2, 1>) -> bool {\n",
+        "    when { return mix(...items) }\n",
+        "}\n",
+        "fn made(tick: i64, x: i64, y: i64) -> bool => spread(tick, collect(x))\n",
+        "fn made_mixed(tick: i64, x: i64) -> bool => mixed(tick, collect(x))\n",
+        "fn made_summed(tick: i64, x: i64, y: i64) -> i64 => summed(tick, x, y)\n",
+        "fn made_atomic(a: atomic<list<i64>>) -> bool => atomic_spread(a)\n",
+        "fn made_window(a: rolling_window<i64, 2, 1>) -> bool => window_spread(a)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// TIME-1 and FN-19: guard the child of the selected entry as a child
 /// of any temporal input. A guard on one packed input proves only its path.
 #[test]
