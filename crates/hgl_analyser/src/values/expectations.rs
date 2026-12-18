@@ -141,25 +141,29 @@ impl Typer<'_> {
     /// condition there reads only what is fixed then (FN-1): a connection
     /// rejects (`connection.as_constant`)."
     ///
-    /// A connection read anywhere in the condition rejects, a statement
-    /// of a block among them, and not only one its value depends on.
+    /// A connection anywhere in the condition rejects, one a statement of
+    /// a block reads or makes among them, a temporal call bound to a local
+    /// no one reads say, and not only one its value depends on. It is
+    /// reported where it begins: the first part that is a connection and
+    /// holds none.
     fn fixed_condition(&mut self, condition: &Expr) {
         if !self.modes.graph {
             return;
         }
-        let mut read = None;
+        // `walk` gives an outer part before those it holds, so the part
+        // found narrows while each next one is inside it.
+        let mut found: Option<Location> = None;
+        let mut settled = false;
         condition.walk(&mut |part| {
-            if read.is_none()
-                && let ExprKind::Local(local) = part.kind
-                && self.flow.locals.get(local).map(|local| local.category)
-                    == Some(ValueCategory::Connection)
-            {
-                read = Some(part.at);
+            if settled || self.category(part) != ValueCategory::Connection {
+                return;
+            }
+            match found {
+                Some(outer) if !within(part.at, outer) => settled = true,
+                _ => found = Some(part.at),
             }
         });
-        let Some(at) = read.or_else(|| {
-            (self.category(condition) == ValueCategory::Connection).then_some(condition.at)
-        }) else {
+        let Some(at) = found else {
             return;
         };
         self.results.diagnostics.emit(
@@ -206,8 +210,9 @@ impl Typer<'_> {
     /// `expect`: the line rejects where it is declared
     /// (`result.propagation_type`)". A value function raises the line's
     /// `error` as its own failure, and E has no place for it. `any` is
-    /// such an E (TYPE-8). An E a generic parameter stands for is known
-    /// only in an instance (#1333); one not known has been reported.
+    /// such an E (TYPE-8), and so is one built of a generic parameter,
+    /// `list<T>` say. An E that is a generic parameter is known only in an
+    /// instance (#1333); one not known has been reported.
     fn failure_of_error(&mut self, at: Location) {
         if self.env.declaration.kind.role() != Some(crate::program::Role::Value) {
             return;
@@ -216,10 +221,11 @@ impl Typer<'_> {
         else {
             return;
         };
-        let undecided = failure.any_part(
-            &|part| matches!(part, Type::Unknown | Type::Parameter { .. }),
-            &|_| false,
-        );
+        // A failure that is a generic parameter may be `error` in an
+        // instance; `list<T>` and any other built of one cannot be. A part
+        // not known has been reported.
+        let undecided = matches!(**failure, Type::Parameter { .. })
+            || failure.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
         if undecided || **failure == Type::Error {
             return;
         }
@@ -238,4 +244,11 @@ impl Typer<'_> {
             .with_note("a value function with an `expect` gives a `result<U, error>` or a U"),
         );
     }
+}
+
+/// True when `inner` lies inside `outer`, in the same file.
+fn within(inner: Location, outer: Location) -> bool {
+    inner.file == outer.file
+        && outer.span.start <= inner.span.start
+        && inner.span.end <= outer.span.end
 }

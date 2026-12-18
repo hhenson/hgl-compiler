@@ -431,3 +431,59 @@ fn a_conditions_bindings_are_kept_with_its_lines() {
     assert!(!read.is_empty());
     assert!(read.iter().all(|&local| local < expectations.locals.len()));
 }
+
+/// FN-20: a graph's condition "reads only what is fixed then" and may
+/// call value functions: a temporal call a statement makes is a
+/// connection, bound to a local no one reads too (r22, round 2).
+#[test]
+fn a_graphs_condition_makes_no_connection_in_a_statement() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "fn source(x: i64) -> i64\n",
+            "{\n",
+            "    when modified(x) { return x }\n",
+            "}\n",
+            "const fn small(x: i64) -> bool => x < 10\n",
+            "fn g(price: i64, const n: i64) -> i64\n",
+            "    expect small(n) raises \"order.price\"\n",
+            "    expect {\n",
+            "        let ignored = source(1)\n",
+            "        true\n",
+            "    } raises \"order.price\"\n",
+            "{\n",
+            "    return price\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:23 phase/connection.as_constant FN-20"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: a failure built of a generic parameter, `list<T>`, is no
+/// `error` in any instance, and takes no line where declared (r22,
+/// round 2); a failure that is the parameter is judged in an instance.
+#[test]
+fn a_result_of_a_failure_built_of_a_parameter_takes_no_expect() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn f<T>(x: T) -> result<i64, list<T>>\n",
+            "    expect true raises \"numeric.out_of_range\"\n",
+            "=> ok(1)\n",
+            "const fn h<T>(x: T) -> result<i64, T>\n",
+            "    expect true raises \"numeric.out_of_range\"\n",
+            "=> ok(1)\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:5 type/result.propagation_type FN-20"],
+        "{}",
+        checked.report
+    );
+}

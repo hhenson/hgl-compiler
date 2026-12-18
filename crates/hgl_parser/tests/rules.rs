@@ -3915,4 +3915,24 @@ fn a_parenthesised_condition_on_a_declaration_with_no_body_is_a_clause() {
         "{found:?}"
     );
     declarations("operator bump(x: i64) -> i64\nexpect(1)");
+    // r22: with `raises` after it, `expect(x > 0)` on its own line is a
+    // clause too, after an operator and after a native declaration.
+    for (source, what) in [
+        (
+            "operator bump(x: i64) -> i64\nexpect(x > 0) raises \"c\"",
+            "an operator's declaration",
+        ),
+        (
+            "native const fn allowed(lot: i64) -> bool\nexpect(lot > 0) raises \"c\"",
+            "a native declaration",
+        ),
+    ] {
+        let found = rejected(Entry::Declarations, source);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with(&format!("FN-20 2:1: {what} takes no `expect`")),
+            "{found:?}"
+        );
+    }
+    declarations("operator bump(x: i64) -> i64\nexpect(1)\nexpect(2)");
 }

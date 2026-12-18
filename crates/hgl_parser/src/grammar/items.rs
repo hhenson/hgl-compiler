@@ -522,13 +522,17 @@ impl Parser<'_> {
     /// FN-20: "A declaration with no body, an operator's or a native one,
     /// takes no `expect`." The clause is read, so what follows it is
     /// read as it would be, and reported once. A line that begins
-    /// `expect(`, the `(` directly after the name, is a call (LEX-27): a
-    /// store statement of an application (UNIT-14), which may follow the
-    /// declaration. `expect (x > 0) raises ...` is a clause.
+    /// `expect(`, the `(` directly after the name, may be a call
+    /// (LEX-27): a store statement of an application (UNIT-14), which may
+    /// follow the declaration. It is a clause when `raises` follows:
+    /// `expect(x > 0) raises ...` and `expect (x > 0) raises ...` both are.
     fn no_expect_clauses(&mut self, what: &str) {
         while self.at_word("expect")
             && !self.cut()
-            && !(self.broken() && self.nth(1) == LParen && self.adjacent_at(1))
+            && !(self.broken()
+                && self.nth(1) == LParen
+                && self.adjacent_at(1)
+                && !self.raises_follows())
         {
             self.error(
                 &format!("{what} takes no `expect`: it has no body whose call it guards"),
@@ -536,6 +540,26 @@ impl Parser<'_> {
                 Some("an `expect` line is written on a function or an `impl` candidate"),
             );
             self.expect_clause();
+        }
+    }
+
+    /// True when a `raises` (FN-20) follows the name under the cursor, outside
+    /// any bracket, before the line the name begins ends: the line is an
+    /// `expect` clause, not a statement, which no `raises` is part of.
+    fn raises_follows(&self) -> bool {
+        let mut depth = 0usize;
+        let mut n = 1;
+        loop {
+            match self.nth(n) {
+                Eof => return false,
+                KwRaises if depth == 0 => return true,
+                _ if depth == 0 && n > 1 && self.broken_at(n) => return false,
+                LParen | LBracket | LBrace => depth += 1,
+                RParen | RBracket | RBrace if depth == 0 => return false,
+                RParen | RBracket | RBrace => depth -= 1,
+                _ => {}
+            }
+            n += 1;
         }
     }
 
