@@ -816,12 +816,77 @@ fn a_pattern_only_a_line_reads_is_checked_in_its_instance() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// FN-20, GEN-7p: a line that rejects in an instance only the target
-/// makes is reported at the call outside every instance that makes it,
-/// the failing expression related, and each call between them that
-/// makes an instance, named (#1883).
+/// FN-20, GEN-7 I3: "In the instance the call is of the type its
+/// selected candidate gives", and a line's use of it is checked there.
+/// `hgl check` reads the line in each instance its checks make: `==` of
+/// the `Total` `add_` gives and a `Money` rejects at each call outside
+/// every instance that makes it, directly and through a relay (GEN-7p),
+/// the failing expression related (#1882).
 #[test]
-fn an_instances_line_fault_is_told_at_the_outside_call() {
+fn a_line_is_judged_in_its_instance_by_the_checks() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "struct Money { cents: i64 }\n",
+            "struct Total { cents: i64 }\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn relayed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "=> summed(value, zero)\n",
+            "test reaches_it { assert summed(Money(cents: 1), Money(cents: 0)).cents == 1 }\n",
+            "test relays_it {\n",
+            "    assert relayed(Money(cents: 1), Money(cents: 0)).cents == 1\n",
+            "    assert relayed(Money(cents: 2), Money(cents: 0)).cents == 2\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:13:26 operator/operator.no_candidate OPS-2",
+            "m.hgl:15:12 operator/operator.no_candidate OPS-2",
+            "m.hgl:16:12 operator/operator.no_candidate OPS-2",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("the instance's body rejects here")
+            && checked
+                .report
+                .contains("this call makes the instance `summed<Money>`"),
+        "{}",
+        checked.report
+    );
+    // The same line with a requirement that states `Money`, the type
+    // the candidate gives: every instance reads it.
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "struct Money { cents: i64 }\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Money => Money(cents: lhs.cents + rhs.cents)\n",
+            "impl const fn eq_(lhs: Money, rhs: Money) -> bool => lhs.cents == rhs.cents\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> value\n",
+            "test reaches_it { assert summed(Money(cents: 1), Money(cents: 0)).cents == 1 }\n",
+        )),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-20, GEN-7p: a fault only the target finds, of an instance two
+/// calls outside every instance make through one shared relay, is
+/// reported at each of them, the failing expression and the relay's
+/// call related. The checks do not make `summed<Money>` here: only a
+/// line of `guard` asks for it (#1901).
+#[test]
+fn a_shared_relay_tells_each_outside_call() {
     let checked = check(&[(
         "m.hgl",
         concat!(
@@ -837,11 +902,16 @@ fn an_instances_line_fault_is_told_at_the_outside_call() {
             "const fn relayed<T>(value: T, zero: T) -> T\n",
             "    requires add_(T, T)\n",
             "=> summed(value, zero)\n",
-            "test relays_it {\n",
-            "    assert relayed(Money(cents: 1), Money(cents: 0)).cents == 1\n",
+            "const fn guard(x: Money) -> Money\n",
+            "    expect relayed(x, x).cents >= 0 raises \"order.floor\"\n",
+            "    expect relayed(x, x).cents >= 1 raises \"order.floor\"\n",
+            "=> x\n",
+            "test guards_it {\n",
+            "    assert guard(Money(cents: 1)).cents == 1\n",
             "}\n",
         ),
     )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
         depth: 512,
@@ -857,25 +927,28 @@ fn an_instances_line_fault_is_told_at_the_outside_call() {
         .as_slice()
         .iter()
         .filter(|report| report.message.starts_with("`==` takes no"))
+        .map(|fault| {
+            let related: Vec<_> = fault
+                .related
+                .iter()
+                .map(|label| format!("{} {}", place(label.location), label.message))
+                .collect();
+            (place(fault.primary), related, fault.notes.last().cloned())
+        })
         .collect();
-    assert_eq!(faults.len(), 1, "{emitted:?}");
-    let fault = faults[0];
-    assert_eq!(place(fault.primary), "14:12");
-    let related: Vec<_> = fault
-        .related
-        .iter()
-        .map(|label| format!("{} {}", place(label.location), label.message))
-        .collect();
+    let related = [
+        "8:25 the instance's body rejects here",
+        "12:4 this call makes the instance `summed<Money>`",
+    ]
+    .map(String::from);
+    let relay = Some("this call makes the instance `relayed<Money>`".to_string());
     assert_eq!(
-        related,
+        faults,
         [
-            "8:25 the instance's body rejects here",
-            "12:4 this call makes the instance `summed<Money>`",
-        ]
-    );
-    assert_eq!(
-        fault.notes.last().map(String::as_str),
-        Some("this call makes the instance `relayed<Money>`")
+            ("14:12".to_string(), related.to_vec(), relay.clone()),
+            ("15:12".to_string(), related.to_vec(), relay),
+        ],
+        "{emitted:?}"
     );
 }
 

@@ -160,7 +160,9 @@ pub fn monomorphise(
         .collect();
     let mut made: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
     let mut chain = Vec::new();
-    // The roots that reach each instance, by its position in `set.made`.
+    // The roots whose request makes each instance, by its position in
+    // `set.made`; [`Monomorphised::reached`] adds those that reach it
+    // through other instances once the search is done.
     let mut reached: Vec<BTreeSet<usize>> = Vec::new();
     while let Some((next, root, parent, from)) = waiting.pop_front() {
         let declaration = (next.module, next.declaration);
@@ -285,6 +287,7 @@ pub fn monomorphise(
         });
         set.edge(from, next.at, index);
     }
+    let reached = set.reached(reached);
     set.report_faults(program, &roots, &reached, diagnostics);
     set
 }
@@ -318,6 +321,27 @@ impl Monomorphised {
         if !edges.contains(&(at, index)) {
             edges.push((at, index));
         }
+    }
+
+    /// GEN-7p: the roots that reach each instance, through calls at any
+    /// depth, from `direct`, the roots whose request makes it. A request
+    /// that finds its instance made already stops there, so an instance
+    /// it makes in turn hears of the root only here: each root is carried
+    /// along the `makes` edges until no set grows, which ends on a cycle
+    /// too, as the sets only grow and are bounded by the roots.
+    fn reached(&self, mut direct: Vec<BTreeSet<usize>>) -> Vec<BTreeSet<usize>> {
+        let mut waiting: VecDeque<usize> = (0..direct.len()).collect();
+        while let Some(index) = waiting.pop_front() {
+            for &(_, next) in &self.made[index].makes {
+                if next == index || direct[index].is_subset(&direct[next]) {
+                    continue;
+                }
+                let more = direct[index].clone();
+                direct[next].extend(more);
+                waiting.push_back(next);
+            }
+        }
+        direct
     }
 
     /// Takes the instances made out, in the order first asked for, for

@@ -124,9 +124,22 @@ impl Typer<'_> {
         let (condition, condition_at) = match condition.map(written) {
             Some(condition) => {
                 let reported = self.results.diagnostics.len();
+                let selected = self.results.selections().len();
                 let value = self.condition(&condition);
                 self.boolean_condition(&value);
                 self.fixed_condition(&value, reported);
+                if self.instance_answers(&value, selected) {
+                    // GEN-7 I3: "In the instance the call is of the type
+                    // its selected candidate gives", and the line's uses
+                    // of it are checked there: the checks read each
+                    // instance's lines (`Program::checked_instance`).
+                    program.defer_to_instances(
+                        owner,
+                        (condition.owner, condition.used),
+                        crate::obligations::Entry::ResultUse,
+                        value.at,
+                    );
+                }
                 // EXPR-1: the typed condition's place drops a grouping
                 // written around it; the line keeps the written one.
                 (value, condition.at())
@@ -169,6 +182,33 @@ impl Typer<'_> {
             code,
             at,
         }
+    }
+
+    /// GEN-7 I3: true where `condition`, read where a generic declaration
+    /// is, calls what each instance answers for itself: an operation a
+    /// `requires` states, or a call whose candidate each instance selects
+    /// with a result of its own (the selections from `selected` on). The
+    /// type the generic reading gives such a call is not the instance's.
+    fn instance_answers(&self, condition: &Expr, selected: usize) -> bool {
+        if !self.env.instance().is_empty() || self.env.signature.generics.is_empty() {
+            return false;
+        }
+        let selects = self.results.selections()[selected..]
+            .iter()
+            .any(|call| call.result.is_some());
+        let mut required = false;
+        let statements = [crate::hir::Stmt::Expr(condition.clone())];
+        // Calls at any depth, an anonymous function's body's too.
+        super::forwarded_packs::walk_nested_calls(&statements, &mut |call| {
+            required |= matches!(
+                &call.kind,
+                ExprKind::Call {
+                    callee: crate::hir::Callee::Required { .. },
+                    ..
+                }
+            );
+        });
+        selects || required
     }
 
     /// FN-20: "The condition is a `bool` expression". A condition of

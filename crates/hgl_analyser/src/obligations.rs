@@ -21,7 +21,10 @@
 //!   it is declared. The typer records the use at its place, and every
 //!   instance reads it with the selected type. A `requires` of a struct
 //!   applied to such a value (#681), and a membership trial given one
-//!   (#734), are two.
+//!   (#734), are two. An `expect` line's call of what each instance
+//!   answers, a requirement's operation or a call a membership
+//!   authorises, is a third (FN-20, `values/expectations.rs`): each
+//!   instance reads its lines again.
 //! - **Facts of the body** that only an instance's inputs decide, read
 //!   off the typed declaration ([`Program::obligations`]): what a test's
 //!   candidates select (I1), what a callback asks (I2), the shape a node
