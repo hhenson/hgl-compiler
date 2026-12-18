@@ -103,7 +103,7 @@ fn a_written_public_value_parameter_decides_the_requirement() {
 
 /// GEN-10, GEN-16: a public requirement that spells an inferred type pack
 /// is tested with the pack's types expanded in place, so with `Ts = (i64,
-/// bool)` `tuple<A, Ts>` asks for `tuple<str, i64, bool>`, never the nested
+/// bool)` `tuple<A, ...Ts>` asks for `tuple<str, i64, bool>`, never the nested
 /// `tuple<str, tuple<i64, bool>>` (#1841). The same holds in a struct
 /// application and in an `each` over the pack.
 #[test]
@@ -118,15 +118,15 @@ fn a_public_requirement_expands_an_inferred_type_pack() {
              struct Packed<T, ...Ps> {{ value: T }}\n\
              operator marked<X, Y>(x: X, y: Y) -> bool\n\
              {candidates}\
-             operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64 requires {requirement}\n\
-             impl const fn describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64 => 31\n\
+             operator describe<A, ...Ts>(a: A, rest: tuple<...Ts>) -> i64 requires {requirement}\n\
+             impl const fn describe<A, ...Ts>(a: A, rest: tuple<...Ts>) -> i64 => 31\n\
              const fn use_it(rest: tuple<i64, bool>, a: str) -> i64 => describe(a, rest)\n"
         ))
     };
-    let each = "each E in types(Ts) { marked(Grade, tuple<E, A, Ts>) }";
+    let each = "each E in types(Ts) { marked(Grade, tuple<E, A, ...Ts>) }";
     for (requirement, flat, nested) in [
         (
-            "marked(Grade, tuple<A, Ts>)",
+            "marked(Grade, tuple<A, ...Ts>)",
             &["tuple<str, i64, bool>"][..],
             &["tuple<str, tuple<i64, bool>>"][..],
         ),
@@ -170,7 +170,7 @@ fn a_public_requirement_with_a_type_pack_keeps_the_tie_warning() {
              struct Packed<T, ...Ps> {{ value: T }}\n\
              operator marked<X, Y>(x: X, y: Y) -> bool\n\
              impl const fn marked(x: Grade, y: {taken}) -> bool => true\n\
-             operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64 requires {requirement}\n\
+             operator describe<A, ...Ts>(a: A, rest: tuple<...Ts>) -> i64 requires {requirement}\n\
              impl const fn describe(a: str, rest: tuple<i64, bool>) -> i64 => 1\n\
              impl const fn describe(a: str, rest: tuple<i64, bool>) -> i64 => 2\n"
         ))
@@ -182,7 +182,7 @@ fn a_public_requirement_with_a_type_pack_keeps_the_tie_warning() {
     };
     for (requirement, flat, nested) in [
         (
-            "marked(Grade, tuple<A, Ts>)",
+            "marked(Grade, tuple<A, ...Ts>)",
             "tuple<str, i64, bool>",
             "tuple<str, tuple<i64, bool>>",
         ),
@@ -192,7 +192,7 @@ fn a_public_requirement_with_a_type_pack_keeps_the_tie_warning() {
             "Packed<str, tuple<i64, bool>>",
         ),
         (
-            "each E in types(Ts) { marked(Grade, tuple<A, Ts>) }",
+            "each E in types(Ts) { marked(Grade, tuple<A, ...Ts>) }",
             "tuple<str, i64, bool>",
             "tuple<str, tuple<i64, bool>>",
         ),

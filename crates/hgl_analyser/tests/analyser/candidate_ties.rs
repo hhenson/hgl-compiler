@@ -2672,18 +2672,18 @@ fn a_nullable_tie_holds_in_a_public_requirement_that_spells_a_type_pack() {
         module(&format!(
             "{marked}operator fine<X>(x: X) -> bool\n\
              impl const fn fine<X>(x: X) -> bool => true\n\
-             operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n    \
+             operator describe<A, ...Ts>(a: A, rest: tuple<...Ts>) -> i64\n    \
                  requires marked(Grade, {operand})\n\
-             impl const fn describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n    \
+             impl const fn describe<A, ...Ts>(a: A, rest: tuple<...Ts>) -> i64\n    \
                  requires fine(A) => 31\n\
              const fn use_it(rest: tuple<i64, bool>, a: {argument}) -> i64? => describe(a, rest)\n"
         ))
     };
     let nested = |marked: &str, operand: &str, argument: &str| {
         module(&format!(
-            "{marked}operator via<A, ...Ts>(a: A, rest: tuple<Ts>) -> bool\n    \
+            "{marked}operator via<A, ...Ts>(a: A, rest: tuple<...Ts>) -> bool\n    \
                  requires marked(Grade, {operand})\n\
-             impl const fn via<A, ...Ts>(a: A, rest: tuple<Ts>) -> bool => true\n\
+             impl const fn via<A, ...Ts>(a: A, rest: tuple<...Ts>) -> bool => true\n\
              operator describe<A>(a: A) -> i64\n\
              impl const fn describe<A>(a: A) -> i64 requires via(A, tuple<i64, bool>) => 31\n\
              const fn use_it(a: {argument}) -> i64 => describe(a)\n"
@@ -2691,7 +2691,7 @@ fn a_nullable_tie_holds_in_a_public_requirement_that_spells_a_type_pack() {
     };
     for (operand, tied, read) in [
         (
-            "tuple<A, Ts>",
+            "tuple<A, ...Ts>",
             "tuple<str?, i64, bool>",
             "tuple<str, i64, bool>",
         ),
@@ -2719,9 +2719,9 @@ fn a_nullable_tie_holds_in_a_public_requirement_that_spells_a_type_pack() {
 fn a_nullable_tie_holds_in_a_nested_public_requirement_through_its_pack() {
     let check = |marked: &str, requirement: &str, argument: &str| {
         module(&format!(
-            "{marked}operator via<A, ...Ts>(a: A, rest: tuple<Ts>) -> bool\n    \
+            "{marked}operator via<A, ...Ts>(a: A, rest: tuple<...Ts>) -> bool\n    \
                  requires {requirement}\n\
-             impl const fn via<A, ...Ts>(a: A, rest: tuple<Ts>) -> bool => true\n\
+             impl const fn via<A, ...Ts>(a: A, rest: tuple<...Ts>) -> bool => true\n\
              operator describe<A>(a: A) -> i64\n\
              impl const fn describe<A>(a: A) -> i64 requires via(i64, tuple<A, bool>) => 31\n\
              const fn use_it(a: {argument}) -> i64? => describe(a)\n"
@@ -2729,7 +2729,7 @@ fn a_nullable_tie_holds_in_a_nested_public_requirement_through_its_pack() {
     };
     for (requirement, tied, read) in [
         (
-            "marked(Grade, tuple<A, Ts>)",
+            "marked(Grade, tuple<A, ...Ts>)",
             "tuple<i64, str?, bool>",
             "tuple<i64, str, bool>",
         ),
@@ -2764,9 +2764,9 @@ fn a_nested_pack_beside_a_candidate_scalar_keeps_its_untied_entries() {
         "impl const fn marked<T>(x: Grade, y: T) -> bool requires is_str(T) => true\n",
         "impl const fn marked<T>(x: T, y: str?) -> bool => false\n",
         "impl const fn marked(x: Grade, y: str) -> bool => true\n",
-        "operator via<...Ts>(rest: tuple<Ts>) -> bool\n",
+        "operator via<...Ts>(rest: tuple<...Ts>) -> bool\n",
         "    requires each E in types(Ts) { marked(Grade, E) }\n",
-        "impl const fn via<A, ...Us>(rest: tuple<A, Us>) -> bool => true\n",
+        "impl const fn via<A, ...Us>(rest: tuple<A, ...Us>) -> bool => true\n",
         "operator describe<X>(x: X) -> bool\n",
         "impl const fn describe<X>(x: X) -> bool requires via(tuple<X, bool>) => true\n",
         "impl const fn describe(x: str) -> bool => true\n",

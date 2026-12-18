@@ -974,7 +974,7 @@ fn a_kept_lambda_is_rejected_by_its_own_pack_and_keeps_its_callbacks_verdicts() 
         callback_grade(true),
         concat!(
             "const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n",
-            "const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn sample<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
             "const key: str = \"p\"\n",
             "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
             "struct Mixed {\n    p: i64\n}\n",
@@ -1010,7 +1010,7 @@ fn a_kept_lambda_does_not_replay_a_callback_its_call_rejected_elsewhere() {
         concat!(
             "const akey: str = \"a\"\n",
             "const fn sample<...Ps>(f: const fn(...{Ps}) -> bool, given: Ps[akey]) -> bool => true\n",
-            "const fn bound<...Ps{3}>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn bound<...Ps{3}>(given: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
             "const key: str = \"p\"\n",
             "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
             "struct Mixed {\n    p: i64\n}\n",
