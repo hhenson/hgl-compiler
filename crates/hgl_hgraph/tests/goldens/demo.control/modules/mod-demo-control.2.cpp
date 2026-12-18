@@ -5,130 +5,6 @@
 namespace hgl::demo_hgl::control_hgl::m_
 {
 
-namespace n_::nested_graph_return_hgl
-{
-// nested_graph_return(flag: bool, value: i64) -> i64 (graph), module demo.control, line 347
-struct impl_
-{
-    // The `if` on line 348 over a connection (CTRL-2, CTRL-13 to CTRL-15): a child
-    // graph for each branch, of which hgraph's `switch_` runs the one selected.
-    struct switch_00_
-    {
-        // The branch selected while the condition is `true`.
-        struct branch_00_
-        {
-            static constexpr auto name = "demo.control:if on line 348";
-            static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
-            {
-                return ::hglrt::constant<::hgraph::Int>(wiring_, 1);
-            }
-        };
-
-        // The branch selected while the condition is `false`.
-        struct branch_01_
-        {
-            static constexpr auto name = "demo.control:if on line 348";
-            static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
-            {
-                return ::hgl::demo_hgl::control_hgl::m_::w_::double_hgl(wiring_, value_hgl);
-            }
-        };
-
-        static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> wire_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> key_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
-        {
-            ::std::vector<::hgraph::SwitchBranchGraph> branches_;
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hgraph::compile_subgraph<branch_00_>(wiring_)});
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
-            const ::std::array<::hgraph::WiringPortRef, 1> inputs_{value_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
-        }
-    };
-
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
-    {
-        {
-            return switch_00_::wire_(wiring_, flag_hgl, value_hgl);
-        }
-    }
-};
-}  // namespace n_::nested_graph_return_hgl
-namespace w_
-{
-// nested_graph_return(flag: bool, value: i64) -> i64 (graph), module demo.control, line 347
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_graph_return_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
-{
-    return ::hgl::demo_hgl::control_hgl::m_::n_::nested_graph_return_hgl::impl_::compose(wiring_, flag_hgl, value_hgl);
-}
-}  // namespace w_
-
-namespace n_::shifted_graph_return_hgl
-{
-// shifted_graph_return(flag: bool, value: i64) -> i64 (graph), module demo.control, line 352
-struct impl_
-{
-    // The call of `add_` on line 354, lifted (FN-6).
-    struct lifted_01_
-    {
-        static constexpr auto name = "demo.control:add_";
-        static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
-        {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
-            return;
-        }
-    };
-
-    // The `if` on line 353 over a connection (CTRL-2, CTRL-13 to CTRL-15): a child
-    // graph for each branch, of which hgraph's `switch_` runs the one selected.
-    struct switch_00_
-    {
-        // The branch selected while the condition is `true`.
-        struct branch_00_
-        {
-            static constexpr auto name = "demo.control:if on line 353";
-            static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
-            {
-                return ::hglrt::constant<::hgraph::Int>(wiring_, 1);
-            }
-        };
-
-        // The branch selected while the condition is `false`.
-        struct branch_01_
-        {
-            static constexpr auto name = "demo.control:if on line 353";
-            static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
-            {
-                [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> shifted_hgl = ::hgraph::wire<lifted_01_>(wiring_, value_hgl, static_cast<::hgraph::Int>(1));
-                return ::hgl::demo_hgl::control_hgl::m_::w_::double_hgl(wiring_, shifted_hgl);
-            }
-        };
-
-        static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> wire_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> key_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
-        {
-            ::std::vector<::hgraph::SwitchBranchGraph> branches_;
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hgraph::compile_subgraph<branch_00_>(wiring_)});
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
-            const ::std::array<::hgraph::WiringPortRef, 1> inputs_{value_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
-        }
-    };
-
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
-    {
-        {
-            return switch_00_::wire_(wiring_, flag_hgl, value_hgl);
-        }
-    }
-};
-}  // namespace n_::shifted_graph_return_hgl
-namespace w_
-{
-// shifted_graph_return(flag: bool, value: i64) -> i64 (graph), module demo.control, line 352
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> shifted_graph_return_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
-{
-    return ::hgl::demo_hgl::control_hgl::m_::n_::shifted_graph_return_hgl::impl_::compose(wiring_, flag_hgl, value_hgl);
-}
-}  // namespace w_
-
 // twice(value: i64) -> i64 (`const fn`), module demo.control, line 360
 ::hgraph::Int twice_hgl([[maybe_unused]] ::hgraph::Int value_hgl)
 {
@@ -271,7 +147,7 @@ struct impl_
         struct branch_00_
         {
             static constexpr auto name = "demo.control:switch on line 382";
-            static void compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
+            static void compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> mode_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
             {
                 return;
             }
@@ -281,24 +157,25 @@ struct impl_
         struct branch_01_
         {
             static constexpr auto name = "demo.control:switch on line 382";
-            static void compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
+            static void compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> mode_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
             {
+                [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_hgl = mode_hgl;
                 ::hgl::demo_hgl::control_hgl::m_::w_::overflow_on_large_hgl(wiring_, input_hgl);
             }
         };
 
-        static void wire_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> key_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
+        static void wire_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> key_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> mode_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
         {
             ::std::vector<::hgraph::SwitchBranchGraph> branches_;
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Int>(0)}, ::hgraph::compile_subgraph<branch_00_>(wiring_)});
-            const ::std::array<::hgraph::WiringPortRef, 1> inputs_{input_hgl.erased()};
+            const ::std::array<::hgraph::WiringPortRef, 2> inputs_{mode_hgl.erased(), input_hgl.erased()};
             ::hgraph::compiled::switch_sink_(wiring_, key_.erased(), inputs_, ::std::move(branches_), ::hgraph::SwitchBranchGraph{{}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
         }
     };
 
     static void compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> mode_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
     {
-        switch_00_::wire_(wiring_, mode_hgl, input_hgl);
+        switch_00_::wire_(wiring_, mode_hgl, mode_hgl, input_hgl);
     }
 };
 }  // namespace n_::switched_outputless_hgl
@@ -311,9 +188,113 @@ void switched_outputless_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph:
 }
 }  // namespace w_
 
+// bumped(n: i64) (`const fn`), module demo.control, line 392
+void bumped_hgl([[maybe_unused]] ::hgraph::Int& n_hgl)
+{
+    n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
+}
+
+namespace n_::rebound_outputless_hgl
+{
+// rebound_outputless(skip: bool, input: i64) (graph), module demo.control, line 394
+struct impl_
+{
+    // The call of `add_` on line 398, lifted (FN-6).
+    struct lifted_01_
+    {
+        static constexpr auto name = "demo.control:add_";
+        static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+        {
+            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            return;
+        }
+    };
+
+    // The call of `sub_` on line 401, lifted (FN-6).
+    struct lifted_02_
+    {
+        static constexpr auto name = "demo.control:sub_";
+        static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+        {
+            out_.set(::hglrt::sub__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            return;
+        }
+    };
+
+    // The call of `add_` on line 401, lifted (FN-6).
+    struct lifted_04_
+    {
+        static constexpr auto name = "demo.control:add_";
+        static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+        {
+            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            return;
+        }
+    };
+
+    // The `if` on line 397 over a connection (CTRL-2, CTRL-13 to CTRL-15): a child
+    // graph for each branch, of which hgraph's `switch_` runs the one selected.
+    struct switch_00_
+    {
+        // The branch selected while the condition is `true`.
+        struct branch_00_
+        {
+            static constexpr auto name = "demo.control:if on line 397";
+            static void compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"n", ::hgraph::Int> configuration_03_)
+            {
+                [[maybe_unused]] auto n_hgl = configuration_03_.value();
+                return;
+            }
+        };
+
+        // The branch selected while the condition is `false`.
+        struct branch_01_
+        {
+            static constexpr auto name = "demo.control:if on line 397";
+            static void compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"n", ::hgraph::Int> configuration_03_)
+            {
+                [[maybe_unused]] auto n_hgl = configuration_03_.value();
+                {
+                    x_hgl = ::hgraph::wire<lifted_01_>(wiring_, x_hgl, static_cast<::hgraph::Int>(1));
+                    n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
+                    ::hgl::demo_hgl::control_hgl::m_::bumped_hgl(n_hgl);
+                    const auto port_03_ = ::hgraph::wire<lifted_02_>(wiring_, x_hgl, static_cast<::hgraph::Int>(n_hgl));
+                    const auto port_05_ = ::hgraph::wire<lifted_04_>(wiring_, port_03_, static_cast<::hgraph::Int>(1));
+                    ::hgl::demo_hgl::control_hgl::m_::w_::overflow_on_large_hgl(wiring_, port_05_);
+                }
+            }
+        };
+
+        static void wire_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> key_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Int n_hgl)
+        {
+            ::std::vector<::hgraph::SwitchBranchGraph> branches_;
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hgraph::compile_subgraph<branch_00_>(wiring_, n_hgl)});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, {}, false, ::hgraph::boundary_of<branch_01_>(), [configuration_00_ = n_hgl](::hgraph::Wiring& live_) mutable { return ::hgraph::compile_subgraph<branch_01_>(live_, configuration_00_); }, "demo.control:if on line 397:branch 1"});
+            const ::std::array<::hgraph::WiringPortRef, 1> inputs_{x_hgl.erased()};
+            ::hgraph::compiled::switch_sink_(wiring_, key_.erased(), inputs_, ::std::move(branches_));
+        }
+    };
+
+    static void compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
+    {
+        [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl = input_hgl;
+        [[maybe_unused]] ::hgraph::Int n_hgl = 0;
+        switch_00_::wire_(wiring_, skip_hgl, x_hgl, n_hgl);
+    }
+};
+}  // namespace n_::rebound_outputless_hgl
+namespace w_
+{
+// rebound_outputless(skip: bool, input: i64) (graph), module demo.control, line 394
+void rebound_outputless_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
+{
+    ::hgl::demo_hgl::control_hgl::m_::n_::rebound_outputless_hgl::impl_::compose(wiring_, skip_hgl, input_hgl);
+}
+}  // namespace w_
+
 namespace n_::guarded_return_hgl
 {
-// guarded_return(skip: bool, input: i64) -> i64 (graph), module demo.control, line 388
+// guarded_return(skip: bool, input: i64) -> i64 (graph), module demo.control, line 404
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
@@ -325,7 +306,7 @@ struct impl_
 }  // namespace n_::guarded_return_hgl
 namespace w_
 {
-// guarded_return(skip: bool, input: i64) -> i64 (graph), module demo.control, line 388
+// guarded_return(skip: bool, input: i64) -> i64 (graph), module demo.control, line 404
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> guarded_return_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
 {
     return ::hgl::demo_hgl::control_hgl::m_::n_::guarded_return_hgl::impl_::compose(wiring_, skip_hgl, input_hgl);
@@ -334,7 +315,7 @@ namespace w_
 
 namespace n_::guarded_switch_hgl
 {
-// guarded_switch(mode: i64, input: i64) -> i64 (graph), module demo.control, line 393
+// guarded_switch(mode: i64, input: i64) -> i64 (graph), module demo.control, line 409
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> mode_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
@@ -346,10 +327,31 @@ struct impl_
 }  // namespace n_::guarded_switch_hgl
 namespace w_
 {
-// guarded_switch(mode: i64, input: i64) -> i64 (graph), module demo.control, line 393
+// guarded_switch(mode: i64, input: i64) -> i64 (graph), module demo.control, line 409
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> guarded_switch_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> mode_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
 {
     return ::hgl::demo_hgl::control_hgl::m_::n_::guarded_switch_hgl::impl_::compose(wiring_, mode_hgl, input_hgl);
+}
+}  // namespace w_
+
+namespace n_::guarded_rebound_hgl
+{
+// guarded_rebound(skip: bool, input: i64) -> i64 (graph), module demo.control, line 414
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
+    {
+        ::hgl::demo_hgl::control_hgl::m_::w_::rebound_outputless_hgl(wiring_, skip_hgl, input_hgl);
+        return input_hgl;
+    }
+};
+}  // namespace n_::guarded_rebound_hgl
+namespace w_
+{
+// guarded_rebound(skip: bool, input: i64) -> i64 (graph), module demo.control, line 414
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> guarded_rebound_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
+{
+    return ::hgl::demo_hgl::control_hgl::m_::n_::guarded_rebound_hgl::impl_::compose(wiring_, skip_hgl, input_hgl);
 }
 }  // namespace w_
 
@@ -1033,6 +1035,42 @@ void a_bare_return_skips_what_follows_hgl()
     }();
             const auto right_035_ = ::hglrt::testing::Dense<::hgraph::Int>{5, 5};
             ::hglrt::testing::expect_same(left_034_, right_035_);
+        }();
+    });
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_043_ = [&]() {
+        const auto trace_036_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, false};
+        const auto trace_038_ = ::hglrt::testing::Dense<::hgraph::Int>{5, 0};
+        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_037_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_036_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_039_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_038_, start_));
+        const auto argument_040_ = input_037_;
+        const auto argument_041_ = input_039_;
+        const auto port_042_ = ::hgl::demo_hgl::control_hgl::m_::w_::guarded_rebound_hgl(wiring_, argument_040_, argument_041_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_042_, ::hgraph::Str{::hglrt::testing::run_output});
+    });
+    }();
+        const auto right_044_ = ::hglrt::testing::Dense<::hgraph::Int>{5, 0};
+        ::hglrt::testing::expect_same(left_043_, right_044_);
+    }();
+    ::hglrt::testing::statement();
+    ::hglrt::testing::raises("numeric.out_of_range", [&] {
+        [&] {
+            const auto left_052_ = [&]() {
+        const auto trace_045_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, false};
+        const auto trace_047_ = ::hglrt::testing::Dense<::hgraph::Int>{5, 5};
+        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_046_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_045_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_048_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_047_, start_));
+        const auto argument_049_ = input_046_;
+        const auto argument_050_ = input_048_;
+        const auto port_051_ = ::hgl::demo_hgl::control_hgl::m_::w_::guarded_rebound_hgl(wiring_, argument_049_, argument_050_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_051_, ::hgraph::Str{::hglrt::testing::run_output});
+    });
+    }();
+            const auto right_053_ = ::hglrt::testing::Dense<::hgraph::Int>{5, 5};
+            ::hglrt::testing::expect_same(left_052_, right_053_);
         }();
     });
 }

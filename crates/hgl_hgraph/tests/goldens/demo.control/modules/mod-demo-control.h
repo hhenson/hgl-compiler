@@ -201,16 +201,31 @@ namespace w_
 void switched_outputless_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> mode_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl);
 }  // namespace w_
 
+// bumped(n: i64) (`const fn`), module demo.control, line 392
+void bumped_hgl(::hgraph::Int& n_hgl);
+
 namespace w_
 {
-// guarded_return(skip: bool, input: i64) -> i64 (graph), module demo.control, line 388
+// rebound_outputless(skip: bool, input: i64) (graph), module demo.control, line 394
+void rebound_outputless_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// guarded_return(skip: bool, input: i64) -> i64 (graph), module demo.control, line 404
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> guarded_return_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl);
 }  // namespace w_
 
 namespace w_
 {
-// guarded_switch(mode: i64, input: i64) -> i64 (graph), module demo.control, line 393
+// guarded_switch(mode: i64, input: i64) -> i64 (graph), module demo.control, line 409
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> guarded_switch_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> mode_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// guarded_rebound(skip: bool, input: i64) -> i64 (graph), module demo.control, line 414
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> guarded_rebound_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl);
 }  // namespace w_
 
 }  // namespace hgl::demo_hgl::control_hgl::m_

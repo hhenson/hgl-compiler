@@ -258,8 +258,11 @@ transpiler: partial
   assigned connection or the result of its return and continuation. A return from a wiring-time
   loop can skip its remaining passes. Ordinary `var` assignments under a temporal
   selector and a bare return in a graph with a result reject in the analyser.
+  In an outputless graph a bare return ends its temporal branch; the
+  continuation of each other branch owns its writes, ordinary `var` copies
+  included, and the selection gives nothing (#1656, CTRL-5).
 - Left: Returns from a temporal branch in a loop over ordinary values or an unresolved
-  range, or inside an outputless graph, are reported (#1042, incorporating #986).
+  range are reported (#1042, incorporating #986).
 
 ## CTRL-15
 

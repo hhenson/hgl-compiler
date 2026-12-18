@@ -2,7 +2,7 @@
 //! lowering gives a target (CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13,
 //! CTRL-14, FN-9).
 
-use hgl_analyser::hir::{Body, Expr, ExprKind, Stmt, ValueCategory};
+use hgl_analyser::hir::{Body, Expr, ExprKind, Node, Stmt, ValueCategory, walk_statement_nodes};
 use hgl_analyser::{LocalKind, Program};
 
 use crate::instances::{CallableLimits, Instances};
@@ -177,6 +177,29 @@ fn sink(open: bool, value: i64) {
     if open { record(value) }
 }
 fn record(value: i64) {}
+fn skipped(skip: bool, input: i64) {
+    if skip { return }
+    record(input)
+}
+fn skipped_rebinds(skip: bool, input: i64) {
+    var x = input
+    if skip { return }
+    x = x + 1
+    record(x)
+}
+fn skipped_counts(skip: bool, input: i64) {
+    var n = 1
+    if skip { return }
+    n = n + 1
+    record(input + n)
+}
+const fn bump(var n: i64) { n = n + 1 }
+fn skipped_bumps(skip: bool, input: i64) {
+    var n = 1
+    if skip { return }
+    bump(n)
+    record(input + n)
+}
 fn early(open: bool, value: i64) -> i64 {
     let v = if open { return value } else { value + 5 }
     return v * 2
@@ -712,17 +735,62 @@ fn what_is_not_expressed_is_reported() {
     assert_eq!(unrolled.reason, &reasons::UNROLLED_RETURN);
 }
 
-/// CTRL-5: in a graph with no result a `return` in a branch selected at
-/// runtime ends that branch, and the other runs what follows. The
+/// CTRL-5: in a graph with no result a bare `return` in a branch selected
+/// at runtime ends that branch, and the other runs what follows. The
 /// selection takes the rest of the body and gives nothing.
 #[test]
 fn a_graph_with_no_result_returns_from_a_branch() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let at = At::new(&program, "bypass", 0);
-    let (selected, ends) = selection(at.lower_with(0, false, false));
+    let at = At::new(&program, "skipped", 0);
+    let (selected, ends) = selection(at.lower(0));
     assert!(ends);
     assert!(selected.gives.is_empty());
-    assert_eq!(selected.branches.len(), 2);
+    let [returning, continuing] = selected.branches.as_slice() else {
+        panic!("two branches")
+    };
+    assert!(matches!(
+        returning.body.steps.as_slice(),
+        [Step::Hir(Stmt::Return { value: None, .. })]
+    ));
+    let mut calls = 0;
+    for step in &continuing.body.steps {
+        let Step::Hir(statement) = step else {
+            panic!("a statement")
+        };
+        walk_statement_nodes(std::slice::from_ref(statement), &mut |node| {
+            calls += usize::from(matches!(
+                node,
+                Node::Expression(Expr {
+                    kind: ExprKind::Call { .. },
+                    ..
+                })
+            ));
+        });
+    }
+    assert_eq!(calls, 1, "the tail's `record` lands in the other branch");
+}
+
+/// CTRL-5, CTRL-14, FN-15: after a bare `return` the continuation owns
+/// what it assigns. A connection it rebinds is no binding the selection
+/// gives, and an ordinary `var`, assigned or passed to a `var` parameter,
+/// is a writable copy in each branch.
+#[test]
+fn a_continuation_with_no_result_keeps_its_writes() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "skipped_rebinds", 1);
+    let (selected, _) = selection(at.lower(1));
+    assert!(selected.gives.is_empty());
+    for branch in &selected.branches {
+        assert!(branch.body.gives.is_empty() && branch.sources.is_empty());
+    }
+    for name in ["skipped_counts", "skipped_bumps"] {
+        let at = At::new(&program, name, 1);
+        let (selected, _) = selection(at.lower(1));
+        assert!(selected.gives.is_empty(), "{name}");
+        for branch in &selected.branches {
+            assert_eq!(branch.declares, [at.local("n")], "{name}");
+        }
+    }
 }
 
 /// CTRL-5, CTRL-15: both ordinary outer forms pass the continuation to
