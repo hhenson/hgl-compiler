@@ -257,6 +257,14 @@ fn toml_string(text: &str) -> String {
     toml::Value::String(text.to_owned()).to_string()
 }
 
+/// `base` with each of `parts` joined in turn. A canonical Windows path is verbatim
+/// (`\\?\`), where `/` is not a separator, so a test never joins `a/b` onto one.
+fn below(base: &Path, parts: &[&str]) -> PathBuf {
+    parts
+        .iter()
+        .fold(base.to_path_buf(), |path, part| path.join(part))
+}
+
 /// A checkout at `outer/tests/hgl-compiler` whose manifest excludes its test fixture,
 /// marked as a project root by the file `marker`, given as path components (`.git` is
 /// made as a directory), under
@@ -271,7 +279,7 @@ fn excluded_checkout(
     // The scan ignores a manifest that does not parse, which would hide a bad exclusion.
     assert!(manifest.parse::<toml::Table>().is_ok(), "{manifest}");
     fs::write(outer.join("Cargo.toml"), manifest)?;
-    let checkout = outer.join("tests/hgl-compiler");
+    let checkout = below(outer, &["tests", "hgl-compiler"]);
     fs::create_dir_all(&checkout)?;
     let marker_path = marker.iter().collect::<PathBuf>();
     if marker == [".git"] {
@@ -284,12 +292,13 @@ fn excluded_checkout(
         checkout.join("Cargo.toml"),
         "[workspace]\nmembers = []\nexclude = [\"crates/pkg/tests/fixture\"]\n",
     )?;
-    fs::create_dir_all(checkout.join("crates/pkg/src"))?;
-    fs::write(checkout.join("crates/pkg/src/lib.rs"), "line\n".repeat(8))?;
+    let package = below(&checkout, &["crates", "pkg"]);
+    fs::create_dir_all(package.join("src"))?;
+    fs::write(package.join("src").join("lib.rs"), "line\n".repeat(8))?;
     // A submodule-style `.git` file marks `pkg` as a project, but the checkout excludes
     // only the fixture below it, so the marker and the exclusion name different directories.
-    fs::write(checkout.join("crates/pkg/.git"), "gitdir: ../../.git\n")?;
-    let fixture = checkout.join("crates/pkg/tests/fixture");
+    fs::write(package.join(".git"), "gitdir: ../../.git\n")?;
+    let fixture = below(&package, &["tests", "fixture"]);
     make_workspace(&fixture)?;
     // A fixture may pin a toolchain; that does not make it a project root.
     fs::write(
@@ -297,7 +306,7 @@ fn excluded_checkout(
         "[toolchain]\nchannel = \"stable\"\n",
     )?;
     fs::create_dir_all(fixture.join("src"))?;
-    fs::write(fixture.join("src/lib.rs"), "line\n".repeat(8))?;
+    fs::write(fixture.join("src").join("lib.rs"), "line\n".repeat(8))?;
     Ok((checkout, fixture))
 }
 
@@ -311,14 +320,14 @@ fn an_outer_workspace_that_excludes_the_checkout_does_not_own_it() -> Result<()>
     for marker in [&[".git"][..], &["crates", "hgl_build_tool", "Cargo.toml"]] {
         let scratch = tempfile::tempdir()?;
         let outer = scratch.path().canonicalize()?;
-        let absolute = toml_string(&outer.join("tests/hgl-compiler").to_string_lossy());
+        let absolute = toml_string(&below(&outer, &["tests", "hgl-compiler"]).to_string_lossy());
         for exclusion in [
             toml_string("tests/hgl-compiler"),
             toml_string("./tests/hgl-compiler"),
             absolute,
         ] {
             let (checkout, fixture) = excluded_checkout(&outer, &exclusion, marker)?;
-            for root in [checkout.clone(), checkout.join("crates")] {
+            for root in [checkout.clone(), below(&checkout, &["crates"])] {
                 let report = scan(&root, limits)?;
                 assert_eq!(
                     report.violations.len(),
@@ -444,4 +453,49 @@ fn missing_root_or_empty_dir_is_rejected() -> Result<()> {
         .is_err()
     );
     Ok(())
+}
+
+/// A workspace table whose `exclude` lists `entries`.
+fn excluding(entries: &[&str]) -> toml::Table {
+    let list: Vec<String> = entries.iter().map(|entry| toml_string(entry)).collect();
+    format!("exclude = [{}]", list.join(", ")).parse().unwrap()
+}
+
+#[test]
+fn an_exclusion_is_joined_to_the_workspace_by_components() {
+    let dir = Path::new(if cfg!(windows) { r"C:\work" } else { "/work" });
+    let root = below(dir, &["tests", "hgl-compiler", "crates"]);
+    for entry in [
+        "tests/hgl-compiler",
+        "./tests/hgl-compiler",
+        "tests/./hgl-compiler/",
+    ] {
+        assert!(excludes(&excluding(&[entry]), dir, &root), "{entry}");
+    }
+    assert!(!excludes(&excluding(&["tests/other"]), dir, &root));
+    assert!(!excludes(&excluding(&["tests/hgl"]), dir, &root));
+    let absolute = below(dir, &["tests", "hgl-compiler"]);
+    assert!(excludes(
+        &excluding(&[&absolute.to_string_lossy()]),
+        dir,
+        &root
+    ));
+}
+
+/// hgl-compiler#1875: `canonicalize` gives a verbatim `\\?\` path on Windows, where `/`
+/// is not a separator and `.` stays a component.
+#[cfg(windows)]
+#[test]
+fn an_exclusion_matches_a_verbatim_windows_root() {
+    let dir = Path::new(r"\\?\C:\work");
+    let root = Path::new(r"\\?\C:\work\tests\hgl-compiler\crates");
+    for entry in [
+        "tests/hgl-compiler",
+        "./tests/hgl-compiler",
+        r"C:\work\tests\hgl-compiler",
+        r"\\?\C:\work\tests\hgl-compiler",
+    ] {
+        assert!(excludes(&excluding(&[entry]), dir, root), "{entry}");
+    }
+    assert!(!excludes(&excluding(&["tests/other"]), dir, root));
 }
