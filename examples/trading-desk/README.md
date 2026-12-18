@@ -40,6 +40,8 @@ expiry, [positions](../positions/)' child graph for each key, and the
   [TYPE-4][types], [TYPE-7][types]); a struct taken whole, `atomic<Order>`,
   and a dictionary of them written one entry at a time ([TYPE-9][types],
   [TYPE-16][types]).
+- A directly invoked anonymous function in value code, closing over a
+  local ([FN-7][functions], [FN-14][functions]).
 - A refusal as data: a value function that returns
   `result<Order, error>`, with the module's own error codes
   ([ERR-2][errors], [ERR-3][errors], [ERR-16][errors]).
@@ -353,9 +355,8 @@ A wake and an order can land in one cycle: the first handler expires the
 order and does not return, and the second takes the new order. The
 first keeps the expiry's news in `told`, and the second's `Row` tells
 it before its own, so the one publication of the cycle has both. The
-published `Row` holds no `Order?`: the hgraph target does not yet write
-a whole struct with a field of a nullable struct (hgl-compiler#1894), so
-`Book` stays the node's own.
+published `Row` holds what the views read; `Book`, with its `Order?`,
+stays the node's own.
 
 A test plays an order the market does not reach. It is worked at 1s and
 expires at 4s ([TST-7][tests]):
@@ -385,6 +386,18 @@ test an_expiry_and_an_order_in_one_cycle_are_both_told {
             3s: Order(id: 3, instrument: "X", quantity: 100, limit: 9980),
         ],
     ) == [1s: "#1 working", 3s: "#1 expired, #3 working", 5s: "#3 expired"]
+}
+```
+
+The view's last two columns are written with a directly invoked
+anonymous function, which reads the `order` text it closes over
+([FN-7][functions], [FN-14][functions]):
+
+```hgl
+const fn orders_text(row: Row) -> str {
+    let order = if row.last == 0 { "" } else { format("#{} {}", row.last, status_text(row.status)) }
+    return (fn(refusal: str) -> str =>
+        if refusal == "" { order } else { format("{:<12} {}", order, refusal) })(row.refusal)
 }
 ```
 
