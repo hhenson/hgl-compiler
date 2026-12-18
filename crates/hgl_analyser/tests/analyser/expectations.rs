@@ -693,6 +693,106 @@ fn a_direct_anonymous_calls_format_is_checked_once_its_pattern_is_known() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// FMT-4, CTRL-12: each reading of a directly invoked anonymous function
+/// is checked, so a field loop's `f64` pass is reported after its `i64`
+/// pass passed (#1870).
+#[test]
+fn each_reading_of_a_direct_anonymous_call_is_checked() {
+    let source = |bad: &str| {
+        module(&format!(
+            concat!(
+                "struct Pair {{\n    ok: i64 = 0\n    bad: {}\n}}\n",
+                "const fn pat(s: str) -> str => s\n",
+                "const P: str = pat(\"{{:x}}\")\n",
+                "const fn show(pair: Pair) -> str {{\n",
+                "    var out: str = \"\"\n",
+                "    for name, field in pair {{\n",
+                "        out = (fn() -> str => format(P, field))()\n",
+                "    }}\n",
+                "    return out\n",
+                "}}\n",
+            ),
+            bad
+        ))
+    };
+    let checked = check(&[("m.hgl", &source("f64 = 1.5"))]);
+    let found: Vec<_> = checked
+        .summary()
+        .into_iter()
+        .filter(|found| found.contains("format.specifier"))
+        .collect();
+    assert_eq!(found.len(), 1, "{}", checked.report);
+    assert!(found[0].starts_with("m.hgl:12:"), "{}", checked.report);
+    let checked = check(&[("m.hgl", &source("i64 = 1"))]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FMT-4, TST-3: a test's directly invoked anonymous function keeps its
+/// body, so its late pattern is checked (#1870).
+#[test]
+fn a_tests_direct_anonymous_calls_format_is_checked_once_its_pattern_is_known() {
+    let source = |value: &str| {
+        module(&format!(
+            concat!(
+                "const fn pat(s: str) -> str => s\n",
+                "const P: str = pat(\"{{:x}}\")\n",
+                "test t {{\n",
+                "    assert (fn() -> str => format(P, {}))() != \"\"\n",
+                "}}\n",
+            ),
+            value
+        ))
+    };
+    let checked = check(&[("m.hgl", &source("1.5"))]);
+    let found: Vec<_> = checked
+        .summary()
+        .into_iter()
+        .filter(|found| found.contains("format.specifier"))
+        .collect();
+    assert_eq!(found.len(), 1, "{}", checked.report);
+    assert!(found[0].starts_with("m.hgl:6:"), "{}", checked.report);
+    let checked = check(&[("m.hgl", &source("1"))]);
+    assert!(
+        !checked
+            .summary()
+            .iter()
+            .any(|found| found.contains("format.specifier")),
+        "{}",
+        checked.report
+    );
+}
+
+/// FMT-4, FN-19: a directly invoked anonymous function that waits for
+/// pack inputs keeps its body too, so its late pattern is checked in a
+/// function nothing calls (#1870).
+#[test]
+fn a_pack_direct_anonymous_calls_format_is_checked_once_its_pattern_is_known() {
+    let source = |value: &str| {
+        module(&format!(
+            concat!(
+                "const fn pat(s: str) -> str => s\n",
+                "const P: str = pat(\"{{:x}}\")\n",
+                "const fn sink<...Ps>(args: ...Ps) -> i64 => 0\n",
+                "const fn wrap<...Ps>(args: ...Ps) -> str => (fn() -> str {{\n",
+                "    let ignored = sink(...args)\n",
+                "    return format(P, {})\n",
+                "}})()\n",
+            ),
+            value
+        ))
+    };
+    let checked = check(&[("m.hgl", &source("1.5"))]);
+    let found: Vec<_> = checked
+        .summary()
+        .into_iter()
+        .filter(|found| found.contains("format.specifier"))
+        .collect();
+    assert_eq!(found.len(), 1, "{}", checked.report);
+    assert!(found[0].starts_with("m.hgl:8:"), "{}", checked.report);
+    let checked = check(&[("m.hgl", &source("1"))]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// FN-20: each line is read once, in the order written, with its own
 /// code, however many a declaration writes (r6).
 #[test]

@@ -490,6 +490,7 @@ pub(crate) fn check(
             let body = Typer::read(env, found.selecting, diagnostics)
                 .report_calls(reports, Part::Body)
                 .record_resolved_written(&resolved_written)
+                .record_direct_anonymous(&direct)
                 .test();
             test_bodies.push(body);
         }
@@ -505,6 +506,7 @@ pub(crate) fn check(
             Typer::read(env, found.selecting, diagnostics)
                 .report_calls(reports, Part::Body)
                 .record_resolved_written(&resolved_written)
+                .record_direct_anonymous(&direct)
                 .store(&module.store, &store_stand_ins)
         });
         // RUN-1, RUN-6: an application's run statement reads the
@@ -514,6 +516,7 @@ pub(crate) fn check(
             Typer::new(program, module, &stand_in, &empty, found, diagnostics)
                 .report_calls(reports, Part::Body)
                 .record_resolved_written(&resolved_written)
+                .record_direct_anonymous(&direct)
                 .run_statement(store_body.as_ref())
         });
         // UNIT-8: "Defaults remain required-constant/cold expressions

@@ -122,8 +122,7 @@ pub(super) fn retry_module_patterns(
                 value: &mut Expr,
                 typer: &mut Typer<'a>,
                 owners: &'a [crate::Declaration],
-                ready: &mut HashMap<PatternKey, &PendingPattern>,
-                once: bool,
+                ready: &HashMap<PatternKey, &PendingPattern>,
             ) {
                 if let ExprKind::Call {
                     callee,
@@ -140,14 +139,8 @@ pub(super) fn retry_module_patterns(
                             .program
                             .term_key_at(owner.typing_owner(), pattern.value.at)
                     })
-                    && let key = pattern_key(term, arguments)
-                    && let Some(read) = ready.get(&key).copied()
+                    && let Some(read) = ready.get(&pattern_key(term, arguments))
                 {
-                    // A call kept in more than one read of a direct
-                    // body is checked, and reported, once.
-                    if once {
-                        ready.remove(&key);
-                    }
                     // Eval targets and nested value operands may have different
                     // phases from their enclosing declaration (FMT-9, TST-3).
                     typer.modes.graph = read.graph;
@@ -172,17 +165,20 @@ pub(super) fn retry_module_patterns(
                 };
                 if let Callee::Anonymous(function) = callee {
                     hir::walk_statements_mut(&mut function.body.statements, &mut |value| {
-                        visit(value, typer, owners, ready, once)
+                        visit(value, typer, owners, ready)
                     });
                 }
             }
             hir::walk_statements_mut(&mut body.statements, &mut |value| {
-                visit(value, &mut typer, owners, &mut ready, false)
+                visit(value, &mut typer, owners, &ready)
             });
+            // Each distinct reading of a direct body is checked, as each
+            // unrolled pass of a body is: a CTRL-12 field loop reads one
+            // call with each field's type.
             for kept in direct {
                 let mut statements = module.direct_anonymous[kept].statements.clone();
                 hir::walk_statements_mut(&mut statements, &mut |value| {
-                    visit(value, &mut typer, owners, &mut ready, true)
+                    visit(value, &mut typer, owners, &ready)
                 });
                 direct_updates.push((kept, statements));
             }
@@ -326,7 +322,7 @@ pub(super) fn retry_module_patterns(
 
 /// FMT-4, FN-10: the positions in `Module::direct_anonymous` of the kept
 /// bodies of the anonymous functions `statements` invokes directly, and
-/// of those their bodies invoke in turn, each once.
+/// of those their bodies invoke in turn, each position once.
 fn direct_bodies(
     module: &crate::Module,
     direct_at: &HashMap<Location, Vec<usize>>,
@@ -339,7 +335,7 @@ fn direct_bodies(
     ) {
         super::forwarded_packs::walk_nested_calls(statements, &mut |value| {
             if let ExprKind::Call {
-                callee: Callee::Unread | Callee::UnreadWithConnection,
+                callee: Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall,
                 ..
             } = &value.kind
             {

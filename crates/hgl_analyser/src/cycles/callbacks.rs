@@ -166,7 +166,7 @@ impl CallbackUses {
             Callee::Anonymous(callback) => self.gather(program, &callback.body.statements, found),
             // UNIT-8: a directly invoked anonymous function, through its
             // kept bodies, as `reads_of` reads it.
-            Callee::Unread | Callee::UnreadWithConnection => {
+            Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall => {
                 for statements in self.direct_bodies(program, expression.at) {
                     self.gather(program, statements, found);
                 }

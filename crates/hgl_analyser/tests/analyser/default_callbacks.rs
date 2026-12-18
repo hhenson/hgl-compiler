@@ -285,3 +285,27 @@ const fn again(n: i64) -> bool => first()
         checked.report,
     );
 }
+
+/// FN-17, FN-19, UNIT-8: a direct call that waits for pack inputs is
+/// followed too, so a callback it invokes is read (#1869).
+#[test]
+fn a_callback_a_pack_direct_call_invokes_can_close_a_default_cycle() {
+    let checked = check(&[(
+        "pack.hgl",
+        r#"module pack_cycle
+const fn sink<...Ps>(args: ...Ps) -> i64 => 0
+const fn first(value: bool = apply(again, 1)) -> bool => value
+const fn apply<...Ps>(f: const fn(i64) -> bool, args: ...Ps) -> bool => (fn() -> bool {
+    let ignored = sink(...args)
+    return f(1)
+})()
+const fn again(n: i64) -> bool => first()
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["pack.hgl:3:30 name/default.cycle UNIT-8"],
+        "{}",
+        checked.report,
+    );
+}

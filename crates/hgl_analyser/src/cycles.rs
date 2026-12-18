@@ -322,7 +322,7 @@ fn reads_of(
             });
         }
         ExprKind::Call {
-            callee: Callee::Unread | Callee::UnreadWithConnection,
+            callee: Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall,
             ..
         } => {
             // UNIT-8: a directly invoked anonymous function, read through
