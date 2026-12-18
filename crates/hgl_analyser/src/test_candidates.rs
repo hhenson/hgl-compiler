@@ -52,6 +52,7 @@ pub(crate) fn omit_test_artifacts(program: &mut Program) {
                 module.constants[index] = None;
                 module.defaults[index].clear();
                 module.selecting[index].clear();
+                module.expect_selecting[index].clear();
                 module.graph_return_checks[index] = None;
             }
         }

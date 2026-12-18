@@ -786,6 +786,99 @@ fn a_pack_direct_anonymous_calls_format_is_checked_once_its_pattern_is_known() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// FN-20, FMT-4: a `const` parameter only a line reads as its pattern
+/// is a compile-time input, so a specifier the instance's type does not
+/// admit is reported at the call that makes the instance (#1883).
+#[test]
+fn a_pattern_only_a_line_reads_is_checked_in_its_instance() {
+    let source = |pattern: &str| {
+        module(&format!(
+            concat!(
+                "const fn shown<T>(const p: str, x: T) -> T\n",
+                "    expect format(p, x) != \"\" raises \"order.floor\"\n",
+                "=> x\n",
+                "test t {{\n",
+                "    assert shown(\"{}\", 4) == 4\n",
+                "}}\n",
+            ),
+            pattern
+        ))
+    };
+    let checked = check(&[("m.hgl", &source("{:q}"))]);
+    let found: Vec<_> = checked
+        .summary()
+        .into_iter()
+        .filter(|found| found.contains("format.specifier"))
+        .collect();
+    assert_eq!(found.len(), 1, "{}", checked.report);
+    assert!(found[0].starts_with("m.hgl:7:"), "{}", checked.report);
+    let checked = check(&[("m.hgl", &source("{}"))]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-20, GEN-7p: a line that rejects in an instance only the target
+/// makes is reported at the call outside every instance that makes it,
+/// the failing expression related, and each call between them that
+/// makes an instance, named (#1883).
+#[test]
+fn an_instances_line_fault_is_told_at_the_outside_call() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "errors { \"order.floor\" }\n",
+            "struct Money { cents: i64 }\n",
+            "struct Total { cents: i64 }\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn relayed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "=> summed(value, zero)\n",
+            "test relays_it {\n",
+            "    assert relayed(Money(cents: 1), Money(cents: 0)).cents == 1\n",
+            "}\n",
+        ),
+    )]);
+    let limits = hgl_analyser::CallableLimits {
+        size: 200_000,
+        depth: 512,
+        growth: 64,
+    };
+    let mut emitted = hgl_diagnostics::Diagnostics::new();
+    let _ = hgl_analyser::monomorphise(&checked.program, limits, &mut emitted);
+    let place = |at: hgl_diagnostics::Location| {
+        let source = checked.sources.file(at.file);
+        format!("{}", source.line_col(at.span.start))
+    };
+    let faults: Vec<_> = emitted
+        .as_slice()
+        .iter()
+        .filter(|report| report.message.starts_with("`==` takes no"))
+        .collect();
+    assert_eq!(faults.len(), 1, "{emitted:?}");
+    let fault = faults[0];
+    assert_eq!(place(fault.primary), "14:12");
+    let related: Vec<_> = fault
+        .related
+        .iter()
+        .map(|label| format!("{} {}", place(label.location), label.message))
+        .collect();
+    assert_eq!(
+        related,
+        [
+            "8:25 the instance's body rejects here",
+            "12:4 this call makes the instance `summed<Money>`",
+        ]
+    );
+    assert_eq!(
+        fault.notes.last().map(String::as_str),
+        Some("this call makes the instance `relayed<Money>`")
+    );
+}
+
 /// FN-20: each line is read once, in the order written, with its own
 /// code, however many a declaration writes (r6).
 #[test]
@@ -830,4 +923,73 @@ fn many_lines_are_read_in_order() {
         read.windows(2)
             .all(|pair| pair[0].at.span.start < pair[1].at.span.start)
     );
+}
+
+/// FN-20, FN-17, FN-19: an instance's `expect` lines are placed with the
+/// instance's own pack entries, though its body reads none: an anonymous
+/// function written in a line carries them (`specialization.pack_inputs`),
+/// so two instances that differ only in a named entry's key give the
+/// function each its own entry (#1883).
+#[test]
+fn an_instance_places_its_lines_with_its_pack_entries() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "errors { \"order.floor\" }\n",
+            "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "const fn score(a: i64 = 0, b: i64 = 0) -> i64 => a\n",
+            "const fn check_named<...Fs>(first: i64, rest: ...{Fs}) -> i64\n",
+            "    expect apply(fn(x) => x + score(...rest), first) > 0 raises \"order.floor\"\n",
+            "=> first\n",
+            "test reaches_both {\n",
+            "    assert check_named(1, a: 5) == 1\n",
+            "    assert check_named(1, b: 5) == 1\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(checked.summary(), NONE);
+    let limits = hgl_analyser::CallableLimits {
+        size: 200_000,
+        depth: 512,
+        growth: 64,
+    };
+    let mut emitted = hgl_diagnostics::Diagnostics::new();
+    let made = hgl_analyser::monomorphise(&checked.program, limits, &mut emitted);
+    assert!(emitted.is_empty(), "{emitted:?}");
+    let mut keys: Vec<String> = made
+        .instances()
+        .iter()
+        .filter(|made| {
+            let (module, declaration) = made.key.declaration;
+            checked.program.modules[module].declarations[declaration].name == "check_named"
+        })
+        .map(|made| {
+            let lines = made.expectations.as_ref().expect("the lines are placed");
+            let mut entries = Vec::new();
+            for line in &lines.lines {
+                hgl_analyser::hir::walk_statements(
+                    &[hgl_analyser::hir::Stmt::Expr(line.condition.clone())],
+                    &mut |expression| {
+                        // The function `apply` is given.
+                        if let hgl_analyser::hir::ExprKind::StaticCallable(callee) =
+                            &expression.kind
+                            && let hgl_analyser::hir::Callee::Anonymous(function) = &**callee
+                        {
+                            entries.extend(
+                                function
+                                    .specialization
+                                    .pack_inputs
+                                    .iter()
+                                    .map(|entry| format!("{:?}", entry.key)),
+                            );
+                        }
+                    },
+                );
+            }
+            entries.join(",")
+        })
+        .collect();
+    keys.sort();
+    assert_eq!(keys, ["Name(\"a\")", "Name(\"b\")"]);
 }

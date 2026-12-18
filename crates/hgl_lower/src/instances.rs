@@ -24,7 +24,9 @@
 
 use std::collections::BTreeMap;
 
-use hgl_analyser::hir::{Answer, Argument, Body, Callee, ExprKind, Local, PackKey, ValueCategory};
+use hgl_analyser::hir::{
+    Answer, Argument, Body, Callee, Expectations, ExprKind, Local, PackKey, ValueCategory,
+};
 use hgl_analyser::monomorphise::Monomorphised;
 use hgl_analyser::{
     Argument as GenericArgument, DeclarationKind, Detail, InstanceId, InstanceKey, LocalKind,
@@ -57,6 +59,11 @@ pub struct Instance {
     /// Its body, with them in place, and each operation the declaration
     /// requires as the call of the candidate that answers it (GEN-16).
     pub body: Body,
+    /// The declaration's `expect` lines, with the arguments in place as
+    /// in [`Instance::body`] (FN-20): `None` for a declaration with none,
+    /// and where they do not read in the instance, which the analyser
+    /// reports and a target declines.
+    pub expectations: Option<Expectations>,
     /// The original slot and key of each runtime parameter, when
     /// expanding its packs changed the parameter list.
     slots: Option<Vec<Slot>>,
@@ -198,6 +205,7 @@ impl Instances {
                 suffix,
                 signature: made.signature,
                 body: made.body,
+                expectations: made.expectations,
                 slots: made.slots,
                 pack_use: made.pack_use,
                 materialized: made.materialized,
