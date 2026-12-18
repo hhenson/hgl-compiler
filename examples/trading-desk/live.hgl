@@ -1,0 +1,9 @@
+application examples.trading_desk.live
+
+use examples.trading_desk::{desk}
+
+inject run_config{length: 60s}
+inject global_state
+put(global_state, "venue", "LIVE")
+
+run desk(quote_every: 500ms, redraw: true)

@@ -6469,6 +6469,7 @@ fn requires_holds(
         })
     };
     let callable = |call: &SourceUse, keys: &[ConstraintKey<'_>]| {
+        // GEN-10, GEN-16: a pack expands in `Packed<E, ...Ts, A>` too.
         let written = |operand: &SourceUse| {
             let ty = placed(keyed_type(operand, keys)?, &own);
             (whole(&ty) && !names_parameter(&ty)).then_some(ty)

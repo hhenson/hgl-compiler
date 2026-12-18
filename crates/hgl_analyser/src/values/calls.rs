@@ -410,7 +410,41 @@ impl<'a> Typer<'a> {
         used: bool,
         fit: ExpressionFit,
     ) -> (ExprKind, Type) {
-        self.call_read(node, expected, used, fit)
+        let before = self.results.diagnostics.len();
+        let (mut kind, ty) = self.call_read(node, expected, used, fit);
+        if self.modes.defer_parts {
+            self.unread_rejected_callbacks(&mut kind, before);
+        }
+        (kind, ty)
+    }
+
+    /// FN-17, CTRL-12, OPS-2: a call read while part checks wait, as in a
+    /// kept lambda, keeps no named callback that an error of this
+    /// reading, since `before`, is about: the callback was rejected
+    /// there, and a kept lambda's replay does not check it, while
+    /// another reading of the call, as a field loop's for another field,
+    /// keeps its own ([`Typer::check_selected_callback`], #1786). A
+    /// lambda given is kept: an error in its body is its own reading's.
+    fn unread_rejected_callbacks(&self, kind: &mut ExprKind, before: usize) {
+        let ExprKind::Call { arguments, .. } = kind else {
+            return;
+        };
+        let reports = self.results.diagnostics.as_slice();
+        let reports = reports.get(before..).unwrap_or_default();
+        for argument in arguments {
+            let value = &mut argument.value;
+            let named = matches!(&value.kind, ExprKind::StaticCallable(callee)
+                if !matches!(callee.as_ref(), Callee::Anonymous(_)));
+            if named
+                && reports.iter().any(|report| {
+                    report.severity == hgl_diagnostics::Severity::Error
+                        && !super::part_equalities::is_part_report(report)
+                        && super::inference::overlaps(report.primary, value.at)
+                })
+            {
+                value.kind = ExprKind::Unread;
+            }
+        }
     }
 
     /// A direct call uses its selected signature. A callback parameter

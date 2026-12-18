@@ -389,6 +389,28 @@ fn packs_once_read(
         .collect()
 }
 
+/// The operator's tuple-captured type packs, bound to `whole`, with what
+/// each takes once bound to `read` where that is other types of the same
+/// number (GEN-10).
+fn public_packs_as_read(
+    public: &Signature,
+    whole: &[hir::TypePackArgument],
+    read: &[hir::TypePackArgument],
+) -> Vec<PackAsRead> {
+    (whole.iter())
+        .filter_map(|pack| {
+            let read = read.iter().find(|read| read.parameter == pack.parameter);
+            Some(PackAsRead {
+                at: public.generics.get(pack.parameter)?.at,
+                length: pack.types.len(),
+                read: read
+                    .filter(|read| read.types.len() == pack.types.len() && read.types != pack.types)
+                    .map(|read| read.types.clone()),
+            })
+        })
+        .collect()
+}
+
 /// The same for a type written as `strip_null(inner)`. GEN-3: that is
 /// `inner` without its outer `?`, so where `inner` has a shape of its own,
 /// as `tuple<A, F>` has, it is that shape that the supplied type has, and
@@ -1051,17 +1073,19 @@ impl<'t> Proof<'t> {
         own.chain(public).collect()
     }
 
-    /// The generic arguments of `writer`'s declaration where the
-    /// candidate's parameters are bound to `arguments`.
+    /// The generic arguments and inferred type packs of `writer`'s
+    /// declaration where the candidate's parameters are bound to
+    /// `arguments`. GEN-10: a pack the operator's tuple captures is a
+    /// sequence, as at the call.
     fn written_with(
         &self,
         typer: &Typer<'_>,
         writer: Writer,
         arguments: &[Argument],
-    ) -> Vec<Argument> {
+    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
         match writer {
-            Writer::Candidate => arguments.to_vec(),
-            Writer::Operator => typer.public_arguments(
+            Writer::Candidate => (arguments.to_vec(), self.trial.type_packs.to_vec()),
+            Writer::Operator => typer.public_bindings(
                 self.trial.operator,
                 self.trial.public,
                 &self.taken_with(arguments),
@@ -1071,13 +1095,30 @@ impl<'t> Proof<'t> {
         }
     }
 
-    /// The inferred type packs a condition of `writer`'s is judged with.
-    /// A candidate's are the trial's, and no read of the call changes
-    /// them. An operator's condition is judged with none.
-    fn packs(&self, writer: Writer) -> Rc<[PackAsRead]> {
+    /// The inferred type packs a condition of `writer`'s is judged with,
+    /// bound to `whole`, with what they take once bound to `read`. A
+    /// candidate's are the trial's, and no read of the call changes them.
+    /// Where the candidate is tried for a requirement, an operator's pack
+    /// is what the outer reads make of it, read from the operands
+    /// ([`Typer::weigh_nested_ties`]); one the candidate's parameters give
+    /// would lose a pack of the candidate's that it stands beside.
+    fn packs(
+        &self,
+        writer: Writer,
+        whole: &[hir::TypePackArgument],
+        read: &[hir::TypePackArgument],
+    ) -> Rc<[PackAsRead]> {
         match writer {
             Writer::Candidate => Rc::clone(&self.packs),
-            Writer::Operator => Rc::default(),
+            Writer::Operator => public_packs_as_read(self.trial.public, whole, read)
+                .into_iter()
+                .map(|pack| {
+                    (self.packs.iter())
+                        .find(|outer| outer.at == pack.at && outer.length == pack.length)
+                        .cloned()
+                        .unwrap_or(pack)
+                })
+                .collect(),
         }
     }
 
@@ -1087,20 +1128,20 @@ impl<'t> Proof<'t> {
         &self,
         typer: &mut Typer<'_>,
         atom: &Atom,
-        arguments: &[Argument],
+        (arguments, packs): (&[Argument], &[hir::TypePackArgument]),
         frame: TieFrame,
     ) -> (Option<bool>, TieFrame) {
         let mark = typer.mark();
         let judged = typer.with_tie_frame(frame, |typer| match atom.writer {
             Writer::Candidate => typer.condition_part_holds(
                 self.trial.candidate,
-                (arguments, self.trial.type_packs),
+                (arguments, packs),
                 (&self.laws, &self.options),
                 &atom.node,
             ),
             Writer::Operator => typer.condition_part_holds(
                 (self.trial.operator.module, self.trial.operator.declaration),
-                (arguments, &[]),
+                (arguments, packs),
                 (&[], &[]),
                 &atom.node,
             ),
@@ -1115,13 +1156,13 @@ impl<'t> Proof<'t> {
         let mut asked = Vec::new();
         for &index in &self.conditions {
             let atom = &self.atoms[index];
-            let arguments = self.written_with(typer, atom.writer, self.trial.generics);
+            let (arguments, packs) = self.written_with(typer, atom.writer, self.trial.generics);
             let frame = TieFrame {
                 blocked: blocked.to_vec(),
                 asking: Asking::Noting,
                 ..TieFrame::default()
             };
-            asked.extend(self.judge(typer, atom, &arguments, frame).1.noted);
+            asked.extend(self.judge(typer, atom, (&arguments, &packs), frame).1.noted);
         }
         asked
     }
@@ -1148,15 +1189,17 @@ impl<'t> Proof<'t> {
             .iter()
             .zip(&binding.as_read)
             .filter(|(whole, read)| whole != read);
+        let (_, asked_packs) = self.written_with(typer, writer, self.trial.generics);
         wholes.any(|(whole, _)| {
             let mut arguments = self.trial.generics.to_vec();
             arguments[name] = whole.clone();
+            let (arguments, packs) = self.written_with(typer, writer, &arguments);
             let kept = AsRead {
-                packs: self.packs(writer),
+                packs: self.packs(writer, &asked_packs, &packs),
                 changed: generics
                     .iter()
                     .map(|generic| generic.at)
-                    .zip(self.written_with(typer, writer, &arguments))
+                    .zip(arguments)
                     .collect(),
             };
             operands_once_read(typer.env.program, node, &asked.operands, &kept).is_some()
@@ -1171,14 +1214,16 @@ impl<'t> Proof<'t> {
                 .map(|(binding, &form)| forms(binding)[form].clone())
                 .collect()
         };
-        let arguments = self.written_with(typer, atom.writer, &of(|binding| &binding.forms));
-        let read = self.written_with(typer, atom.writer, &of(|binding| &binding.as_read));
+        let (arguments, packs) =
+            self.written_with(typer, atom.writer, &of(|binding| &binding.forms));
+        let (read, read_packs) =
+            self.written_with(typer, atom.writer, &of(|binding| &binding.as_read));
         let generics = match atom.writer {
             Writer::Candidate => &self.trial.declared.generics,
             Writer::Operator => &self.trial.public.generics,
         };
         let as_read = AsRead {
-            packs: self.packs(atom.writer),
+            packs: self.packs(atom.writer, &packs, &read_packs),
             changed: generics
                 .iter()
                 .zip(arguments.iter().zip(read))
@@ -1194,7 +1239,7 @@ impl<'t> Proof<'t> {
             },
             ..TieFrame::default()
         };
-        let (held, frame) = self.judge(typer, atom, &arguments, frame);
+        let (held, frame) = self.judge(typer, atom, (&arguments, &packs), frame);
         match &atom.tie {
             Some(ask) => {
                 let holds = frame.noted.contains(ask);
@@ -1502,7 +1547,7 @@ impl Typer<'_> {
             },
         );
         let public = |taken: &Signature| {
-            self.public_arguments(
+            self.public_bindings(
                 trial.operator,
                 trial.public,
                 taken,
@@ -1510,16 +1555,20 @@ impl Typer<'_> {
                 trial.given,
             )
         };
+        // GEN-10: the operator's tuple-captured packs, as its own condition
+        // is judged with them.
+        let ((whole, whole_packs), (read, read_packs)) = (public(trial.taken), public(&taken));
+        let public_packs = public_packs_as_read(trial.public, &whole_packs, &read_packs);
         let public = trial
             .public
             .generics
             .iter()
-            .zip(public(trial.taken).into_iter().zip(public(&taken)))
+            .zip(whole.into_iter().zip(read))
             .filter(|(_, (whole, read))| whole != read)
             .map(|(generic, (_, read))| (generic.at, read));
         AsRead {
             changed: own.chain(public).collect(),
-            packs: packs.into(),
+            packs: packs.into_iter().chain(public_packs).collect(),
         }
     }
 
