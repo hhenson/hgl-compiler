@@ -3264,8 +3264,14 @@ export fn split_literal(bonus: i64) -> dict<str, i64> =>
         3,
         "{cpp}"
     );
+    // The split array's name carries its map's generated prefix
+    // (`keyed_map_00_split_`); match its `split_` suffix and index zero.
     assert_eq!(
-        cpp.matches("constexpr ::std::array<::std::size_t, 1> split_{0};")
+        cpp.lines()
+            .filter_map(|line| line
+                .trim()
+                .strip_prefix("constexpr ::std::array<::std::size_t, 1> "))
+            .filter(|rest| rest.ends_with("split_{0};"))
             .count(),
         3,
         "{cpp}"
