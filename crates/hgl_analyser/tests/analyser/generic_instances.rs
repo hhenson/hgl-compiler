@@ -5088,6 +5088,71 @@ const fn text(a: Tag<type("")>) -> Tag<type("")> => contextual("s", a)
     }
 }
 
+/// GEN-7: `marker` gives `i64` for `i64` and `bool` for `str`, and
+/// `i64` for `bool`. A local bound to its call has a provisional type.
+const MARKER: &str = r#"operator marker<A, R>(a: A) -> R
+impl const fn marker<A>(a: A) -> i64 => 42
+impl const fn marker(a: str) -> bool => false
+const fn keep<A, B>(a: A, b: B) -> A => a
+"#;
+
+/// GEN-7 D2/D4, TYPE-18, OPS-2: the query reads a local whose type each
+/// instance selects. Each trial types that local's initializer without
+/// evaluating it, so neither member rejects the comparison (#1846).
+#[test]
+fn tuple_equality_types_a_provisional_local_read_by_a_query() {
+    let declaration = r#"const fn probe<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> bool
+    requires T in {i64, str} {
+    let xs = values<T>()
+    let marker_value = marker(v)
+    let tag = Tag<type(descriptor(keep(xs, marker_value)))>(rank: 1)
+    return (tag, 1) == (a, 1)
+}
+"#;
+    let checked = module(&format!(
+        r#"{TAG_QUERY}{MARKER}{declaration}
+const fn flag(a: Tag<type(true)>) -> bool => probe(1, a)
+const fn text(a: Tag<type("")>) -> bool => probe("s", a)
+const fn flag_body(a: Tag<type(true)>) -> bool => (a, 1) == (a, 1)
+const fn text_body(a: Tag<type("")>) -> bool => (a, 1) == (a, 1)
+"#,
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (caller, concrete) in [("flag", "flag_body"), ("text", "text_body")] {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        let equality = called(&checked, body(&checked, concrete));
+        assert!(
+            equality.last().is_some_and(|eq| eq != "none"),
+            "{equality:?}"
+        );
+        assert_eq!(called(&checked, &instance).last(), equality.last());
+    }
+    let fixed = declaration.replace("== (a, 1)", "== (Tag<type(true)>(rank: 1), 1)");
+    rejects_member(&format!("{TAG_QUERY}{MARKER}{fixed}"), "==", "OPS-2", "str");
+}
+
+/// GEN-7 D2/D4, TYPE-18, OPS-2: the query's result is the type selected
+/// for the local, so only `str` fails against `i64`, in either order.
+/// Through a second selected local, both members give `i64`.
+#[test]
+fn a_query_reads_the_type_each_member_selects_for_a_local() {
+    for order in ["i64, str", "str, i64"] {
+        let declaration = |locals: &str, read: &str| {
+            format!(
+                r#"{TAG_QUERY}{MARKER}const fn probe<T>(v: T) -> bool requires T in {{{order}}} {{
+    let first = marker(v)
+{locals}    let tag = Tag<type({read})>(rank: 1)
+    return (tag, 1) == (Tag<type(0)>(rank: 1), 1)
+}}
+"#
+            )
+        };
+        rejects_member(&declaration("", "first"), "==", "OPS-2", "str");
+        let checked = module(&declaration("    let second = marker(first)\n", "second"));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}
+
 /// TYPE-18, GEN-13: each typed local's query captures the two before it.
 /// Copying each capture whole repeats every earlier one, so the counts
 /// grow as 1, 1, 3, 5, 9, ... The type-size bound stops the copying.

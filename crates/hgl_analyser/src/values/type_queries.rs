@@ -200,7 +200,7 @@ fn query_type_with_bindings_inner(
                 typer.declare(&parameter.name, parameter.at, kind, ty, true);
             }
             if !instance.is_empty() {
-                typer.declare_query_locals(query, instance);
+                typer.declare_query_locals(query, query.used, instance);
             }
             let Some(operand) = query.operand(crate::body::terms::Operand::Sole) else {
                 return QueryType::Unresolved;
@@ -252,6 +252,26 @@ fn query_binding(g: &crate::GenericParameter) -> (Location, Argument) {
         })
     };
     (g.at, arg)
+}
+
+/// The initializer of the local declared at `at` without a written type,
+/// whose type is the initializer's (EXPR-3).
+fn initializer(body: &crate::body::OwnerBody, at: Location) -> Option<crate::body::Use> {
+    use crate::body::{Term, walk};
+    walk::reached(body, walk::roots(body))
+        .into_iter()
+        .find_map(|reached| match body.term(reached.term) {
+            Term::Bind { binder }
+                if binder.annotation.is_none()
+                    && binder
+                        .name
+                        .as_ref()
+                        .is_some_and(|name| name.span == at.span) =>
+            {
+                binder.default
+            }
+            _ => None,
+        })
 }
 
 /// Resolves declaration-level `ConstantValue::DeferredTypeQuery` entries left
@@ -1109,8 +1129,15 @@ impl Program {
 impl<'a> Typer<'a> {
     /// TYPE-18, GEN-7: restore the captured local types after substitution.
     /// The resolved reference identifies the binding even under shadowing.
-    fn declare_query_locals(&mut self, query: &SourceUse, bindings: &[(Location, Argument)]) {
-        for reference in crate::body::walk::references(query.body(), query.used) {
+    /// A local left out of the capture is typed from its initializer
+    /// under these bindings. Typing it evaluates nothing (TYPE-18).
+    fn declare_query_locals(
+        &mut self,
+        query: &SourceUse,
+        root: crate::body::Use,
+        bindings: &[(Location, Argument)],
+    ) {
+        for reference in crate::body::walk::references(query.body(), root) {
             let Some(Binding::Local { at, kind }) =
                 self.env.program.binding_of(query.owner, reference)
             else {
@@ -1119,11 +1146,19 @@ impl<'a> Typer<'a> {
             if *kind == LocalKind::GenericParameter || self.flow.declared.contains_key(at) {
                 continue;
             }
-            if let Some((_, Argument::Type(ty))) = bindings.iter().find(|(loc, _)| loc == at)
-                && let Some(name) = crate::body::walk::name(query.body(), reference)
-            {
-                self.declare(&name.text, *at, *kind, ty.clone(), true);
-            }
+            let Some(name) = crate::body::walk::name(query.body(), reference) else {
+                continue;
+            };
+            let ty =
+                if let Some((_, Argument::Type(ty))) = bindings.iter().find(|(loc, _)| loc == at) {
+                    ty.clone()
+                } else if let Some(value) = initializer(query.body(), *at) {
+                    self.declare_query_locals(query, value, bindings);
+                    self.in_type_query(|typer| typer.read_source(&query.to(value), None).ty)
+                } else {
+                    continue;
+                };
+            self.declare(&name.text, *at, *kind, ty, true);
         }
     }
 
@@ -1134,27 +1169,36 @@ impl<'a> Typer<'a> {
         let signature = self.env.signature;
         let mut used = HashSet::new();
         let mut locals = Vec::new();
-        for reference in crate::body::walk::references(query.body(), query.used) {
-            let Some(Binding::Local { at, .. }) =
-                self.env.program.binding_of(query.owner, reference)
-            else {
-                continue;
-            };
-            if !used.insert(*at) {
-                continue;
-            }
-            if let Some(&id) = self.flow.declared.get(at) {
+        let mut roots = vec![query.used];
+        while let Some(root) = roots.pop() {
+            for reference in crate::body::walk::references(query.body(), root) {
+                let Some(Binding::Local { at, .. }) =
+                    self.env.program.binding_of(query.owner, reference)
+                else {
+                    continue;
+                };
+                if !used.insert(*at) {
+                    continue;
+                }
+                let Some(&id) = self.flow.declared.get(at) else {
+                    continue;
+                };
                 // TYPE-18, ERR-12: replay starts outside the enclosing
                 // guard. Only unrefined parameters can use the signature.
                 let (ty, present) = self.flow.local_read_type(id);
                 if !present && signature.parameters.iter().any(|p| p.at == *at) {
                     continue;
                 }
-                // GEN-7 I3: a provisional operator result can change when
-                // its initializer is read in the instance. Keep the body
-                // dependent on its generics until that reading.
                 if self.flow.provisional_locals.contains_key(&id) {
-                    return signature.generics.iter().map(query_binding).collect();
+                    // GEN-7 I3, TYPE-18: a provisional operator result can
+                    // change in the instance. Capture what its initializer
+                    // reads, and type the initializer where the query is read.
+                    match initializer(query.body(), *at) {
+                        Some(value) if !present => roots.push(value),
+                        // A guard can refine what the initializer gives.
+                        _ => return signature.generics.iter().map(query_binding).collect(),
+                    }
+                    continue;
                 }
                 locals.push((*at, ty));
             }
