@@ -4,9 +4,8 @@
 
 // Brings every kind into scope by its bare name, so that the grammar reads
 // `self.at(KwFn)` and not `self.at(SyntaxKind::KwFn)`.
-use super::expressions::binary_tier;
 use crate::kind::SyntaxKind::*;
-use crate::parser::{Bracket, Context, Parser};
+use crate::parser::{Bracket, Choice, Context, Parser, Verdict};
 
 /// The declaration that starts at the cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -544,36 +543,23 @@ impl Parser<'_> {
         }
     }
 
-    /// True when a `raises` (FN-20) follows the name under the cursor, outside
-    /// any bracket, before what the name begins ends: the line is an
-    /// `expect` clause, not a statement, which no `raises` is part of.
-    /// LEX-5 says where that ends: a single line break is crossed before a
-    /// token that cannot begin a statement, `&&` say, and after an
-    /// operator that needs its right operand; two always end it.
-    fn raises_follows(&self) -> bool {
-        let mut depth = 0usize;
-        let mut n = 1;
-        loop {
-            match self.nth(n) {
-                Eof => return false,
-                _ if depth == 0 && n > 1 && self.ends_before(n) => return false,
-                KwRaises if depth == 0 => return true,
-                LParen | LBracket | LBrace => depth += 1,
-                RParen | RBracket | RBrace if depth == 0 => return false,
-                RParen | RBracket | RBrace => depth -= 1,
-                _ => {}
+    /// True when a `raises` (FN-20) follows the condition the name under
+    /// the cursor begins: the line is an `expect` clause, not a statement,
+    /// which no `raises` is part of. The condition is read as the clause
+    /// reads it, then taken back, so it ends where LEX-5 ends it, across a
+    /// line break where an operator waits for its operand (EXPR-10 among
+    /// them) and at a blank line.
+    fn raises_follows(&mut self) -> bool {
+        let verdict = self.choose(Choice::ExpectClause, |parser| {
+            parser.bump();
+            parser.expression();
+            if parser.at(KwRaises) && !parser.cut() {
+                Verdict::Yes
+            } else {
+                Verdict::No
             }
-            n += 1;
-        }
-    }
-
-    /// True when what is being read ends before the token `n` places after
-    /// the cursor (LEX-5): a blank line stands before it, or a single line
-    /// break before a token that can begin a statement, unless the token
-    /// before it is an operator still waiting for its operand.
-    fn ends_before(&self, n: usize) -> bool {
-        let waiting = |kind| binary_tier(kind).is_some() || kind == Bang;
-        self.cut_at(n) || self.nl_at(n) && !waiting(self.nth(n - 1))
+        });
+        verdict == Verdict::Yes
     }
 
     /// `warning_annotation = "@", "suppress_warning", "(", STRING_LITERAL, ")" ;`

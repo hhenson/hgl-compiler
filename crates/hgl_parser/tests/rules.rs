@@ -3937,9 +3937,12 @@ fn a_parenthesised_condition_on_a_declaration_with_no_body_is_a_clause() {
     declarations("operator bump(x: i64) -> i64\nexpect(1)\nexpect(2)");
     // r22 round 3, LEX-5: a condition that goes on across a line break,
     // at a leading `&&` or after a trailing one, is still the clause.
+    // r22 round 4, EXPR-10: a named operator configuration waits for its
+    // right operand on the next line too.
     for source in [
         "operator bump(x: i64) -> i64\nexpect(x > 0)\n    && x < 10 raises \"c\"",
         "operator bump(x: i64) -> i64\nexpect(x > 0) &&\n    x < 10 raises \"c\"",
+        "operator bump(x: f64) -> f64\nexpect(x) /{zero: .ieee}\n    2.0 > 0.0 raises \"c\"",
     ] {
         let found = rejected(Entry::Declarations, source);
         assert_eq!(found.len(), 1, "{found:?}");

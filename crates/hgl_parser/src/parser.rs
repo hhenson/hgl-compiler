@@ -129,6 +129,9 @@ pub(crate) enum Choice {
     PackComprehension,
     /// A braced operand contains comma- or colon-delimited entries (EXPR-9).
     BracedCollection,
+    /// A line that begins `expect(` is an `expect` clause: `raises`
+    /// follows its condition (FN-20), rather than a store call.
+    ExpectClause,
 }
 
 /// The opening brackets that directly follow what they apply to (LEX-27).
