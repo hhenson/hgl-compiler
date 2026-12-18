@@ -6160,6 +6160,10 @@ fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
             size,
         }),
         Type::Set(inner) => Some(Type::Set(part(*inner)?)),
+        Type::Expansion { pack, pattern } => Some(Type::Expansion {
+            pack,
+            pattern: part(*pattern)?,
+        }),
         Type::Endpoint(inner) => Some(Type::Endpoint(part(*inner)?)),
         Type::Atomic(inner) => Some(Type::Atomic(part(*inner)?)),
         Type::Delta(inner) => Some(Type::Delta(part(*inner)?)),

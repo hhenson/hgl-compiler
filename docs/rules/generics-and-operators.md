@@ -469,8 +469,8 @@ parser: done
 
 analyser: partial
 
-- An expansion among a call's or a reference's generic arguments for a parameter that is no type pack, or for a callee with none, is `generic.argument_count` at its `...`. `echo<...Us>(xs)` gives the callee the caller's pack whole, the empty pack included.
-- Arguments written out for a callee's pack that holds the caller's are held to every length the caller's cardinality admits: one beyond the least is `pack.cardinality` at that argument, fewer than the most at the closing parenthesis (GEN-29a, condition 3).
+- An expansion among a call's or a reference's generic arguments for a parameter that is no type pack, or for a callee with none, is `generic.argument_count` at its `...`; a call of a value and temporal pair rejects only where both members do. `echo<...Us>(xs)` gives the callee the caller's pack whole, the empty pack included, also where the callee writes its pack in a pattern or a struct (`columns<...Us>(xs)` is `tuple<...list<Us>>`).
+- Arguments written out for a callee's pack that holds the caller's are held to every length the caller's cardinality admits: one beyond the least is `pack.cardinality` at that argument, fewer than the most at the closing parenthesis (GEN-29a, condition 3). Each has the type at its place among the written types: under `Us{2}`, `count<...Us, i64>` takes `Us[0]`, `Us[1]`, `i64` (condition 2). Calls of operators are held the same way.
 - Left: condition 4's positive conjunct `tuple<...Us> == tuple<...>`, which fixes the caller's pack, is not read for that count; the declared cardinality alone is.
 
 ## GEN-30
@@ -481,14 +481,14 @@ parser: done
 
 analyser: partial
 
-- A pattern, `...list<Ts>` or `...Pair<As, i64>`, is read with its pack one type in it, and is written once for each type the pack holds, in a tuple's types and a struct's arguments. Its pack is the first it names, in written order; another pack's name stands as outside an expansion (`pack.unexpanded`). A pattern that names no pack of the declaration, `...i64`, `...tuple<...Ts>`, is `pack.undeclared` at its `...`.
+- A pattern, `...list<Ts>` or `...Pair<As, i64>`, is read with its pack one type in it, whatever the pack's cardinality, and is written once for each type the pack holds, in a tuple's types and a struct's arguments. Its pack is the first it names, in written order; another pack's name stands as outside an expansion (`pack.unexpanded`). A pattern that names no pack of the declaration, `...i64`, `...tuple<...Ts>`, `...Qs[item]`, is `pack.undeclared` at its `...`.
 - Left: a pattern among a call's generic arguments that gives the callee a pack of the caller's (`f<...list<Us>>`) has no type for the callee's pack until an instance.
 
 ## GEN-31
 
 analyser: partial
 
-- A tuple or a struct application that writes an expansion is matched with an argument as any other type is, binding an unresolved pack to the types the fixed arguments leave, from the front and the back, each matched with the pattern where there is one: `tuple<bool, ...Ts>` given `(true, 1, "a")` binds `i64, str`, and `tuple<...list<Ts>>` given two lists their element types. Two unresolved packs in one list bind neither (`generic.unresolved`).
+- A tuple or a struct application that writes an expansion is matched with an argument as any other type is, binding an unresolved pack to the types the fixed arguments leave, from the front and the back, each matched with the pattern where there is one: `tuple<bool, ...Ts>` given `(true, 1, "a")` binds `i64, str`, and `tuple<...list<Ts>>` given two lists their element types. A struct's value arguments before and after its expansions are matched one for one. Two unresolved packs in one list bind neither (`generic.unresolved`) until another argument binds one.
 - Left: a pattern that names another unresolved generic beside its pack binds that generic from the first element only. The match with a result's place and with a construction's field value takes the same path and has no test of its own.
 
 ## GEN-32
@@ -499,7 +499,7 @@ parser: done
 
 analyser: done
 
-- An expansion gives a pack's types without keys. Where a tuple decides a pack that a named pack of the declaration also takes, the named arguments give the types their keys, and are held to them: another count is `pack.cardinality`, another type `type.mismatch` (`defaulted((0, ""), size: 2, side: "bid")` reads `arg_keys(Ks)` as `size`, `side`).
+- An expansion gives a pack's types without keys. Where a tuple decides a pack that a named pack of the declaration also takes, the named arguments give the types their keys, and are held to them: another count is `pack.cardinality`, another type `type.mismatch` (`defaulted((0, ""), size: 2, side: "bid")` reads `arg_keys(Ks)` as `size`, `side`). An operator's candidate keeps the keys the same way.
 
 ## GEN-33
 

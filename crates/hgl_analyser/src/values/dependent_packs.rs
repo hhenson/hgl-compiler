@@ -229,17 +229,11 @@ impl<'p> PackTypes<'p> {
         };
         // Only a tuple expansion spends the sequence's combined weight;
         // a lookup of one reflected member keeps its existing bound.
-        let names_pack = |part: &Type| {
-            matches!(part, Type::Parameter { at, .. }
-                if self.packs.iter().any(|(bound, _)| bound == at))
-        };
         let expands = ty.any_part(
-            &|part| match part {
-                Type::Tuple(elements) => elements.iter().any(names_pack),
-                Type::Named { arguments, .. } => arguments.iter().any(
-                    |argument| matches!(argument, GenericArgument::Type(ty) if names_pack(ty)),
-                ),
-                _ => false,
+            &|part| {
+                self.packs
+                    .iter()
+                    .any(|(bound, _)| crate::declared::spreads(part, *bound))
             },
             &|_| false,
         );

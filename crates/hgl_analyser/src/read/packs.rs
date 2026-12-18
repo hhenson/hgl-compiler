@@ -200,15 +200,53 @@ impl<'a> Reader<'a> {
     }
 
     /// GEN-29 (proposed), condition 1: an expansion among the generic
-    /// arguments of a call of `callee` is written for its type pack alone.
-    /// One that stands for a parameter that is no type pack rejects, at
-    /// its `...` (`generic.argument_count`). False where one does.
-    pub(super) fn check_call_expansions(&mut self, node: Use, callee: Id) -> bool {
-        let body = self.body();
-        let Term::Apply { inputs, .. } = body.term(arm_of(body, node).term) else {
+    /// arguments of a call is written for its callee's type pack alone.
+    /// `callees` are the declarations the call may select: one, or the
+    /// value and temporal members of a pair (FN-4). An expansion that
+    /// stands, for each of them, for a parameter that is no type pack
+    /// rejects, at its `...` (`generic.argument_count`). False where one
+    /// does.
+    pub(super) fn check_call_expansions(&mut self, node: Use, callees: &[Id]) -> bool {
+        let mut faults = None;
+        for &callee in callees {
+            match self.call_expansion_faults(node, callee) {
+                Some(found) if !found.is_empty() => {
+                    faults.get_or_insert(found);
+                }
+                _ => return true,
+            }
+        }
+        let Some(faults) = faults else {
             return true;
         };
-        let Some((name, forms)) = self.body_of(callee).map(|(_, declared)| {
+        for (span, problem) in faults {
+            // One already reported still rejects, and is not reported
+            // again.
+            let Some(problem) = problem else {
+                continue;
+            };
+            self.diagnostics.emit(error(
+                Category::Type,
+                codes::GENERIC_ARGUMENT_COUNT,
+                self.at(span),
+                problem,
+                "GEN-29",
+            ));
+        }
+        false
+    }
+
+    /// The expansions among the generic arguments of a call of `callee`
+    /// that stand for a parameter of it that is no type pack: the `...`
+    /// of each, and what is wrong unless it is already reported. Empty
+    /// where there is none; `None` where `callee` has no declaration to
+    /// read.
+    fn call_expansion_faults(&self, node: Use, callee: Id) -> Option<Vec<(Span, Option<String>)>> {
+        let body = self.body();
+        let Term::Apply { inputs, .. } = body.term(arm_of(body, node).term) else {
+            return None;
+        };
+        let (name, forms) = self.body_of(callee).map(|(_, declared)| {
             let named = super::scan::named_pack_names(declared);
             let forms: Vec<bool> = generic_forms(declared)
                 .iter()
@@ -224,12 +262,10 @@ impl<'a> Reader<'a> {
                     .clone(),
                 forms,
             )
-        }) else {
-            return true;
-        };
+        })?;
         // The written position of the callee's first type pack.
         let first_pack = forms.iter().position(|pack| *pack);
-        let mut accepted = true;
+        let mut faults = Vec::new();
         for (index, input) in inputs
             .iter()
             .filter(|input| input.role == Role::Generic)
@@ -238,26 +274,20 @@ impl<'a> Reader<'a> {
             if input.at == input.value.at || first_pack.is_some_and(|first| index >= first) {
                 continue;
             }
-            accepted = false;
             let origin = body.origin(input.at);
-            if self.reported_within(origin.span) {
-                continue;
-            }
             let ellipsis = Span::new(origin.span.start, origin.span.start + 3);
-            self.diagnostics.emit(error(
-                Category::Type,
-                codes::GENERIC_ARGUMENT_COUNT,
-                self.at(ellipsis),
-                match first_pack {
-                    None => format!("`{name}` declares no type pack for this expansion to give"),
-                    Some(_) => format!(
+            let problem = match first_pack {
+                None => format!("`{name}` declares no type pack for this expansion to give"),
+                Some(_) => {
+                    format!(
                         "this expansion stands for a parameter of `{name}` that is no type pack"
-                    ),
-                },
-                "GEN-29",
-            ));
+                    )
+                }
+            };
+            let reported = self.reported_within(origin.span);
+            faults.push((ellipsis, (!reported).then_some(problem)));
         }
-        accepted
+        Some(faults)
     }
 
     /// GEN-17: the named pack in a function type names a generic type

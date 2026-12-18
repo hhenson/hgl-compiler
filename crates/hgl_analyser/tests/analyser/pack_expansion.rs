@@ -423,6 +423,12 @@ impl const fn op_count<...Ts>(items: ...Ts) -> i64 => 0
     accepts(&format!(
         "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> i64 => op_count<...Us>(xs[0], xs[1])"
     ));
+    rejects_with(
+        &format!(
+            "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> i64 => op_count<...Us>(xs[1], xs[0])"
+        ),
+        "type/type.mismatch",
+    );
 }
 
 #[test]
@@ -460,5 +466,20 @@ impl const fn op_defaulted<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bo
     rejects_with(
         &format!("{declared}test t {{ assert op_defaulted((0, \"\"), length: 2, side: \"bid\") }}"),
         "operator/operator.no_candidate",
+    );
+}
+
+#[test]
+fn a_pattern_given_for_a_value_parameter_is_a_type() {
+    // GEN-14, GEN-30 (proposed): a pattern's expansion stands for types.
+    assert_eq!(
+        only(
+            "struct Sized<const N: i64> {
+    values: list<i64, N>
+}
+const fn f<...Ts{1}>(value: Sized<...Pair<Ts, i64>>) -> bool => true"
+        )
+        .0,
+        "type/generic.argument_kind"
     );
 }

@@ -2516,17 +2516,20 @@ fn infer_tuple(
             let Some(types) = actuals.get(position..position + length) else {
                 return;
             };
-            if found[index].is_none() {
-                let captured = match pattern {
-                    Type::Expansion { pattern, .. } => types
-                        .iter()
-                        .map(|actual| infer_each(pattern, actual, index, generics, found))
-                        .collect::<Option<Vec<_>>>(),
-                    _ => Some(types.to_vec()),
-                };
-                if let Some(captured) = captured {
-                    found[index] = Some(Argument::Type(Type::Tuple(captured)));
-                }
+            // GEN-31 (proposed), condition 2: a pattern is matched with
+            // each type though its pack is already bound, for the other
+            // generics it names: the `U` of `...Pair<Ts, U>`.
+            let captured = match pattern {
+                Type::Expansion { pattern, .. } => types
+                    .iter()
+                    .map(|actual| infer_each(pattern, actual, index, generics, found))
+                    .collect::<Option<Vec<_>>>(),
+                _ => Some(types.to_vec()),
+            };
+            if found[index].is_none()
+                && let Some(captured) = captured
+            {
+                found[index] = Some(Argument::Type(Type::Tuple(captured)));
             }
             position += length;
         } else {
@@ -2595,9 +2598,12 @@ fn infer_each(
 /// evidence; infer still performs every binding.
 pub(super) fn has_tuple_equation(ty: &Type, generics: &[GenericParameter]) -> bool {
     match ty {
-        Type::Named { arguments, .. } => arguments.iter().any(
-            |argument| matches!(argument, Argument::Type(ty) if has_tuple_equation(ty, generics)),
-        ),
+        // GEN-31 (proposed): a struct's arguments that expand a pack are
+        // an equation as a tuple's elements are.
+        Type::Named { arguments, .. } => arguments.iter().any(|argument| {
+            matches!(argument, Argument::Type(ty)
+                if expanded_pack(ty, generics).is_some() || has_tuple_equation(ty, generics))
+        }),
         Type::Tuple(elements) => elements.iter().any(|element| {
             expanded_pack(element, generics).is_some() || has_tuple_equation(element, generics)
         }),
@@ -2773,25 +2779,51 @@ pub(super) fn infer(
                 ..
             },
         ) if (module, declaration) == (actual_module, actual_declaration) => {
+            let mut each = |pattern: &Argument, actual: &Argument| match (pattern, actual) {
+                (Argument::Type(pattern), Argument::Type(actual)) => {
+                    infer(pattern, actual, generics, found);
+                }
+                (Argument::Constant(pattern), Argument::Constant(actual)) => {
+                    infer_constant(pattern, actual, generics, found);
+                }
+                _ => {}
+            };
             // GEN-31 (proposed): a struct's arguments that expand a pack
-            // are matched as a tuple's elements are.
-            if arguments.iter().any(|argument| {
-                matches!(argument, Argument::Type(ty) if expanded_pack(ty, generics).is_some())
-            }) && let (Some(patterns), Some(actuals)) = (types_of(arguments), types_of(actual_arguments))
-            {
-                infer_tuple(&patterns, &actuals, generics, found);
+            // are matched as a tuple's elements are. Those before the
+            // first expansion and after the last, a value among them, are
+            // matched one for one from the front and from the back.
+            let expands = |argument: &Argument| matches!(argument, Argument::Type(ty) if expanded_pack(ty, generics).is_some());
+            if let (Some(first), Some(last)) = (
+                arguments.iter().position(expands),
+                arguments.iter().rposition(expands),
+            ) {
+                let after = arguments.len() - last - 1;
+                let Some(middle) = actual_arguments
+                    .len()
+                    .checked_sub(after)
+                    .filter(|end| *end >= first)
+                else {
+                    return;
+                };
+                for (pattern, actual) in arguments[..first].iter().zip(actual_arguments) {
+                    each(pattern, actual);
+                }
+                for (pattern, actual) in arguments[last + 1..]
+                    .iter()
+                    .zip(&actual_arguments[middle..])
+                {
+                    each(pattern, actual);
+                }
+                if let (Some(patterns), Some(actuals)) = (
+                    types_of(&arguments[first..=last]),
+                    types_of(&actual_arguments[first..middle]),
+                ) {
+                    infer_tuple(&patterns, &actuals, generics, found);
+                }
                 return;
             }
-            for pair in arguments.iter().zip(actual_arguments) {
-                match pair {
-                    (Argument::Type(pattern), Argument::Type(actual)) => {
-                        infer(pattern, actual, generics, found);
-                    }
-                    (Argument::Constant(pattern), Argument::Constant(actual)) => {
-                        infer_constant(pattern, actual, generics, found);
-                    }
-                    _ => {}
-                }
+            for (pattern, actual) in arguments.iter().zip(actual_arguments) {
+                each(pattern, actual);
             }
         }
         (Type::Tuple(patterns), Type::Tuple(actuals)) => {

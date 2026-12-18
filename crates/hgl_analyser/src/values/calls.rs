@@ -1682,10 +1682,7 @@ impl<'a> Typer<'a> {
         };
         let enclosing = &self.env.signature.generics;
         let read_pack_bounds = |parameter: &Parameter, written: Option<&hir::TypePackArgument>| {
-            written
-                .filter(|pack| type_pack(parameter, generics) == Some(pack.parameter))
-                .and_then(|pack| written_out_bounds(pack, enclosing, program))
-                .unwrap_or_else(|| pack_bounds(parameter, generics, written))
+            call_pack_bounds(parameter, generics, written, enclosing, program)
         };
         let Some(ExplicitGenerics {
             fixed: mut found,
@@ -2780,6 +2777,24 @@ fn written_out_bounds(
     }
     let (least, greatest) = tuple_pack_cardinality(written, enclosing, program);
     Some((greatest.unwrap_or(u64::MAX), Some(least)))
+}
+
+/// GEN-10, GEN-29a (proposed): how many arguments a call gives
+/// `parameter`, a parameter of a callee with `generics`, where `written`
+/// are the types it writes for the callee's pack: the fewest and the most.
+/// Where they expand a pack of `enclosing`, the declaration the call is
+/// written in, the count holds for every pack it may be given.
+pub(super) fn call_pack_bounds(
+    parameter: &Parameter,
+    generics: &[crate::types::GenericParameter],
+    written: Option<&hir::TypePackArgument>,
+    enclosing: &[crate::types::GenericParameter],
+    program: &Program,
+) -> (u64, Option<u64>) {
+    written
+        .filter(|pack| type_pack(parameter, generics) == Some(pack.parameter))
+        .and_then(|pack| written_out_bounds(pack, enclosing, program))
+        .unwrap_or_else(|| pack_bounds(parameter, generics, written))
 }
 
 /// GEN-29a (proposed): whether the types a call writes for a pack expand a
