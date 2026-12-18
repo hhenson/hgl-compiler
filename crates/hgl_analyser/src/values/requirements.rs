@@ -6,6 +6,7 @@
 mod categories;
 mod fields;
 mod finite;
+mod line_reports;
 mod solving;
 mod type_pass;
 pub(super) use solving::{strip_null, strip_null_where_resolved};
@@ -3656,19 +3657,10 @@ pub(super) fn instances_hold(
                 crate::type_values::instance_parameter_names(program, made.callee, &made.generics);
             if !name_reports.is_empty() {
                 let paths = chain.paths(program, &root_calls);
-                for mut report in name_reports {
+                for report in name_reports {
                     // TYPE-18 requires the declared name as primary, even
                     // when GEN-13 determines its kind at a making call.
-                    for call in paths.iter().flatten() {
-                        let label = format!("this call makes the instance `{}`", call.instance);
-                        if !report
-                            .related
-                            .iter()
-                            .any(|related| related.location == call.at && related.message == label)
-                        {
-                            report = report.with_related(call.at, label);
-                        }
-                    }
+                    let report = line_reports::with_making_calls(report, &paths);
                     if !diagnostics.as_slice().contains(&report) {
                         diagnostics.emit(report);
                     }
@@ -3799,18 +3791,7 @@ pub(super) fn instances_hold(
                     }) {
                         continue;
                     }
-                    let mut report = report.clone();
-                    for call in paths.iter().flatten() {
-                        let label = format!("this call makes the instance `{}`", call.instance);
-                        if !report
-                            .related
-                            .iter()
-                            .any(|related| related.location == call.at && related.message == label)
-                        {
-                            report = report.with_related(call.at, label);
-                        }
-                    }
-                    diagnostics.emit(report);
+                    diagnostics.emit(line_reports::with_making_calls(report.clone(), &paths));
                 }
                 continue;
             }
@@ -3834,6 +3815,15 @@ pub(super) fn instances_hold(
                 } else if recheck_graph || recheck_indices {
                     made_after_inference(program, declared_body, instance, &mut instance_calls);
                 }
+            }
+            if recheck_graph || recheck_endpoints {
+                body_reports = line_reports::tell_line_reports(
+                    unit,
+                    made.callee.1,
+                    body_reports,
+                    &|| chain.paths(program, &root_calls),
+                    diagnostics,
+                );
             }
             if (recheck_indices || recheck_values || recheck_tests || recheck_resultless)
                 && !recheck_graph
