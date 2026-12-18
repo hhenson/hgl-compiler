@@ -142,10 +142,11 @@ fn excludes(workspace: &toml::Table, dir: &Path, root: &Path) -> bool {
         .any(|entry| root.starts_with(dir.join(entry)))
 }
 
-/// Files whose presence marks a directory as a project root of its own: a Git checkout
-/// (`.git`) or a source export of this repository (its `AGENTS.md`, which no fixture
-/// carries; a fixture may pin a `rust-toolchain.toml`, so that does not count).
-const ROOT_MARKERS: [&str; 2] = [".git", "AGENTS.md"];
+/// Paths whose presence marks a directory as a project root of its own: a Git checkout
+/// (`.git`) or a source export of this repository (this tool's own manifest, which no
+/// fixture or unrelated tree carries; a fixture may pin a `rust-toolchain.toml` and an
+/// unrelated project may have an `AGENTS.md`, so neither counts).
+const ROOT_MARKERS: [&str; 2] = [".git", "crates/hgl_build_tool/Cargo.toml"];
 
 /// Whether a project root (see [`ROOT_MARKERS`]) lies between `root` and the workspace at
 /// `dir`, `root` included and `dir` not.

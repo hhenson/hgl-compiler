@@ -275,6 +275,7 @@ fn excluded_checkout(
     if marker == ".git" {
         fs::create_dir_all(checkout.join(marker))?;
     } else {
+        fs::create_dir_all(checkout.join(marker).parent().unwrap_or(&checkout))?;
         fs::write(checkout.join(marker), "")?;
     }
     fs::write(
@@ -302,7 +303,7 @@ fn an_outer_workspace_that_excludes_the_checkout_does_not_own_it() -> Result<()>
         test: 100,
     };
     // A git checkout and a source export, each excluded three ways.
-    for marker in [".git", "AGENTS.md"] {
+    for marker in [".git", "crates/hgl_build_tool/Cargo.toml"] {
         let scratch = tempfile::tempdir()?;
         let outer = scratch.path().canonicalize()?;
         let absolute = toml_string(&outer.join("tests/hgl-compiler").to_string_lossy());
@@ -324,6 +325,23 @@ fn an_outer_workspace_that_excludes_the_checkout_does_not_own_it() -> Result<()>
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn an_excluded_tree_that_only_has_an_agents_file_is_not_a_project_root() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let outer = scratch.path().canonicalize()?;
+    let (checkout, _) = excluded_checkout(&outer, &toml_string("tests/hgl-compiler"), "AGENTS.md")?;
+    // The outer workspace still owns the tree, so its `tests` directory counts.
+    let report = scan(
+        &checkout,
+        Limits {
+            source: 5,
+            test: 100,
+        },
+    )?;
+    assert!(report.violations.is_empty(), "{:?}", report.violations);
     Ok(())
 }
 
