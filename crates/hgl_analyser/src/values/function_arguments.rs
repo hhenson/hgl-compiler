@@ -656,8 +656,11 @@ impl<'a> Typer<'a> {
         if matched {
             let target = (module, declaration);
             let at = node.at();
+            // GEN-3, FN-17: the callback's bindings settle once its own
+            // inputs and result do, though the template's result is
+            // still open, as `R` in `const fn(...{Ps}) -> R`.
             if type_packs.is_empty() {
-                if template.types().all(whole) {
+                if template.types().all(whole) || actual.types().all(whole) {
                     self.requires_met(at, target, &generics);
                     tested = true;
                 }

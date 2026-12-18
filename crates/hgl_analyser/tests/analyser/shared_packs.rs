@@ -914,3 +914,77 @@ fn a_concrete_callback_that_held_the_width_leaves_the_generic_bound_reported_onc
         accepts(&source("{2}", &order, arguments));
     }
 }
+
+#[test]
+fn a_value_pack_after_a_function_that_binds_it_has_as_many_values() {
+    // FN-8, GEN-10, GEN-17 (#1785): `ints` binds `Ps` to two types with
+    // no tuple beside it, so `values` takes exactly two, through a
+    // function or an operator's candidate.
+    let ints = "module m\nconst fn ints(a: i64, b: i64) -> bool => true\n";
+    let function = |values: &str| {
+        format!(
+            "{ints}const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> bool => true\nexport const fn probe() -> bool => sample(ints{values})\n"
+        )
+    };
+    let operator = |values: &str| {
+        format!(
+            "{ints}operator sample<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> bool\nimpl const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> bool => true\nexport const fn probe() -> bool => sample(ints{values})\n"
+        )
+    };
+    for (values, primary) in [("", ")"), (", 1", ")"), (", 1, 2, 3", "3")] {
+        assert_eq!(
+            sole_finding(&function(values)),
+            ("type/pack.cardinality".to_string(), primary.to_string()),
+            "{values}"
+        );
+        rejects(&operator(values), "operator/operator.no_candidate");
+    }
+    accepts(&function(", 1, 2"));
+    accepts(&operator(", 1, 2"));
+    // A function that forwards its own pack reflects no width.
+    accepts(&format!(
+        "{ints}const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> bool => true\nexport const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> bool => sample(g, 1, 2)\n"
+    ));
+}
+
+#[test]
+fn two_functions_that_reflect_one_pack_with_no_tuple_are_held_to_each_other() {
+    // GEN-2, GEN-17, FN-17 (#1784): the first function binds `Ps`, and the
+    // second is held to it at its own argument, in either order.
+    let functions = "module m\nconst fn ints(a: i64, b: i64) -> bool => true\nconst fn strs(a: str, b: str) -> bool => true\n";
+    let function = |arguments: &str| {
+        format!(
+            "{functions}const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool => true\nexport const fn probe() -> bool => sample({arguments})\n"
+        )
+    };
+    let operator = |arguments: &str| {
+        format!(
+            "{functions}operator sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\nimpl const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool => true\nexport const fn probe() -> bool => sample({arguments})\n"
+        )
+    };
+    for (arguments, primary) in [
+        ("ints, strs", "strs"),
+        ("strs, ints", "ints"),
+        (
+            "ints, fn(a: str, b: i64) => true",
+            "fn(a: str, b: i64) => true",
+        ),
+    ] {
+        assert_eq!(
+            sole_finding(&function(arguments)),
+            ("type/type.mismatch".to_string(), primary.to_string()),
+            "{arguments}"
+        );
+    }
+    for arguments in ["ints, strs", "strs, ints"] {
+        rejects(&operator(arguments), "operator/operator.no_candidate");
+    }
+    accepts(&function("ints, ints"));
+    accepts(&operator("ints, ints"));
+    // A function that forwards its own pack is held only where it settles.
+    for arguments in ["g, ints", "ints, g", "g, g"] {
+        accepts(&format!(
+            "{functions}const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool => true\nexport const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> bool => sample({arguments})\n"
+        ));
+    }
+}

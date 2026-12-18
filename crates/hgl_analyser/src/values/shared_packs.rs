@@ -1,5 +1,6 @@
 //! One type pack that a call's function arguments and its tuple both name:
-//! `f: const fn(...{Ps}) -> R` and `given: tuple<Ps>` (GEN-17, GEN-10).
+//! `f: const fn(...{Ps}) -> R` and `given: tuple<Ps>` (GEN-17, GEN-10),
+//! or that several function arguments name with no tuple.
 //! Part of the typing pass ([`super`]).
 //!
 //! The first source in declared parameter order binds the pack whole, and
@@ -332,6 +333,30 @@ impl Typer<'_> {
         }
     }
 
+    /// Hold the function arguments that reflect `parameter`, where no tuple
+    /// captures it, to one another: the first in declared order binds the
+    /// pack, and each later one is held to it and reported once at its own
+    /// argument (GEN-2, GEN-17). Gives the pack the first one binds, when
+    /// it settles all of it and none disagrees, with whether that function
+    /// read the pack's width (GEN-10).
+    pub(super) fn settle_reflections(
+        &mut self,
+        shared: &SharedPack<'_>,
+        parameter: usize,
+    ) -> Option<(TypePackArgument, bool)> {
+        let generic = &shared.generics[parameter];
+        let (at, name) = (generic.at, generic.name.clone());
+        let callbacks = self.callbacks_of(shared, at, parameter);
+        let mut sources = Self::callback_sources(&callbacks);
+        sources.sort_by_key(|source| source.order);
+        if !self.hold_sources(&sources, &name).is_empty() {
+            return None;
+        }
+        callbacks
+            .iter()
+            .find_map(|callback| Some((callback.bound()?, !callback.zero_tail)))
+    }
+
     /// Whether `ty` stands for several types: a pack, not an ordinary parameter.
     fn is_pack_marker(&self, ty: &Type) -> bool {
         matches!(ty, Type::Parameter { at, .. }
@@ -494,29 +519,35 @@ impl Typer<'_> {
                 open: settled != pack.types.len(),
             },
         }];
-        for callback in callbacks {
-            let Some(reflected) = callback.reflected else {
-                continue;
-            };
-            let open = reflected.forwarded_from.is_some() && !callback.zero_tail;
-            sources.push(Source {
-                order: Some(callback.slot),
-                at: Some(callback.at),
-                tuple: false,
-                shape: Shape {
-                    prefix: reflected.types.clone(),
-                    suffix: if open {
-                        Vec::new()
-                    } else {
-                        reflected.types.clone()
-                    },
-                    range: callback.range,
-                    open,
-                },
-            });
-        }
+        sources.extend(Self::callback_sources(callbacks));
         sources.sort_by_key(|source| source.order);
         sources
+    }
+
+    /// What each function argument that read as one says of the pack.
+    fn callback_sources(callbacks: &[Callback<'_>]) -> Vec<Source> {
+        callbacks
+            .iter()
+            .filter_map(|callback| {
+                let reflected = callback.reflected?;
+                let open = reflected.forwarded_from.is_some() && !callback.zero_tail;
+                Some(Source {
+                    order: Some(callback.slot),
+                    at: Some(callback.at),
+                    tuple: false,
+                    shape: Shape {
+                        prefix: reflected.types.clone(),
+                        suffix: if open {
+                            Vec::new()
+                        } else {
+                            reflected.types.clone()
+                        },
+                        range: callback.range,
+                        open,
+                    },
+                })
+            })
+            .collect()
     }
 
     /// Hold each source to the ones before it, reporting a source once, at

@@ -76,7 +76,8 @@ use crate::body::{
 };
 use crate::constant::Fault;
 use crate::declared::{
-    agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
+    agree, bind_result, names_parameter, same_type, substitute_with_members, substitute_within,
+    weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, Form};
 use crate::program::{Binding, Declaration, LocalKind, OperatorRef, Role};
@@ -5668,7 +5669,45 @@ fn candidate_bindings(
             &slots,
         )
         .ok()?;
+        // GEN-2, GEN-17, FN-8: the first function, in declared order, that
+        // reflects all of a pack binds it. Each later function that
+        // reflects it and the arguments given to it are held to it.
+        let reflects_pack = |parameter: usize| {
+            signature.parameters.iter().any(|input| {
+                matches!(&input.ty, Type::Function(template)
+                    if template.named_pack.as_ref().is_some_and(|pack| pack.at == generics[parameter].at))
+            })
+        };
+        let exact = |pack: &hir::TypePackArgument| {
+            pack.forwarded_from.is_none() && pack.tuple_sources.is_empty()
+        };
+        let mut binding: Vec<usize> = Vec::new();
         for pack in reflected.packs {
+            if reflects_pack(pack.parameter) && exact(&pack) {
+                if binding.contains(&pack.parameter) {
+                    let first = type_packs
+                        .iter()
+                        .find(|current| current.parameter == pack.parameter)?;
+                    let agrees = first.types.len() == pack.types.len()
+                        && first
+                            .types
+                            .iter()
+                            .zip(&pack.types)
+                            .all(|(left, right)| same_type(left, right) != Some(false));
+                    if !agrees {
+                        return None;
+                    }
+                    continue;
+                }
+                if type_packs.iter().any(|given| {
+                    given.parameter == pack.parameter
+                        && exact(given)
+                        && given.types.len() != pack.types.len()
+                }) {
+                    return None;
+                }
+                binding.push(pack.parameter);
+            }
             type_packs.retain(|current| current.parameter != pack.parameter);
             type_packs.push(pack);
         }
