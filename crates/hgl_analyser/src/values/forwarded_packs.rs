@@ -364,8 +364,10 @@ impl<'a> Typer<'a> {
         let at = node.at();
         let input = self.is_temporal_input(pack);
         let local_category = self.flow.locals[pack].category;
+        // FN-20: and so in a node's condition (FN-12).
+        let reads_payload = self.modes.hook.is_some() || self.node_condition();
         let payload = |ty: &Type| {
-            if input && self.modes.hook.is_some() {
+            if input && reads_payload {
                 super::fit::hook_payload_type(ty)
             } else {
                 ty.clone()
@@ -823,8 +825,12 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let category = self.flow.locals[local].category;
-            let temporal =
-                (self.modes.hook.is_some() && self.is_temporal_input(local)).then_some(local);
+            // FN-20: a node's condition spreads an input pack as a hook
+            // does, and reads each entry's payload (FN-12, TYPE-11).
+            let condition = self.node_condition() && self.is_temporal_input(local);
+            let temporal = (condition
+                || (self.modes.hook.is_some() && self.is_temporal_input(local)))
+            .then_some(local);
             for input in inputs
                 .values
                 .iter()
@@ -836,7 +842,11 @@ impl<'a> Typer<'a> {
                         pack: local,
                         key: key.clone(),
                     },
-                    ty: input.ty.clone(),
+                    ty: if condition {
+                        super::fit::hook_payload_type(&input.ty)
+                    } else {
+                        input.ty.clone()
+                    },
                     at: source.at(),
                     category,
                 };
