@@ -995,7 +995,11 @@ impl Program {
             },
             &|_| false,
         );
-        let bound = if expands {
+        // GEN-13: a member that does not name the pack takes none of its
+        // types, so is not charged their weight.
+        let bound = if !mentions(ty, &[pack.at]) {
+            1
+        } else if expands {
             pack.heaviest.max(pack.sequence)
         } else {
             pack.heaviest

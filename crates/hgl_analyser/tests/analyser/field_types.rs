@@ -792,28 +792,36 @@ fn a_pack_expansion_is_charged_its_combined_weight() {
 }
 
 /// GEN-13, EXPR-5: the type-size bound charges only the arguments a field
-/// can take. `cells` names no parameter, so a heavy list argument for `Ns`
-/// leaves its type known and the mismatch found (#1861).
+/// can take. `cells` names no parameter, so a heavy list argument for `Ns`,
+/// or a heavy type in a pack it never names, leaves its type known and the
+/// mismatch found (#1861). `a_pack_expansion_is_charged_its_combined_weight`
+/// keeps the bound where the field does expand the pack.
 #[test]
 fn a_field_is_not_charged_an_argument_it_does_not_name() {
     let cells = vec!["i64"; 100].join(", ");
     let zeros = vec!["0"; 100].join(", ");
-    let checked = check(&[(
-        "m.hgl",
-        &format!(
-            "module m\n\
-             struct Row<const Ns: list<i64>> {{ cells: tuple<{cells}> }}\n\
-             const fn first(row: Row<[{zeros}]>) -> str => row.cells[0]\n"
-        ),
-    )]);
-    assert!(
-        checked
-            .findings
-            .iter()
-            .any(|finding| finding.code == "type/type.mismatch"),
-        "{}",
-        checked.report
-    );
+    for (parameters, argument) in [
+        ("const Ns: list<i64>", format!("[{zeros}]")),
+        ("...Ts", format!("Key<[{zeros}]>")),
+    ] {
+        let checked = check(&[(
+            "m.hgl",
+            &format!(
+                "module m\n\
+                 struct Key<const Ns: list<i64>> {{ id: i64 }}\n\
+                 struct Row<{parameters}> {{ cells: tuple<{cells}> }}\n\
+                 const fn first(row: Row<{argument}>) -> str => row.cells[0]\n"
+            ),
+        )]);
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.code == "type/type.mismatch"),
+            "{parameters}: {}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-10, EXPR-5: where a construction leaves the pack unsettled, the
