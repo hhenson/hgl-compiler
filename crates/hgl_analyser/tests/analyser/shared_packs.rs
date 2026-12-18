@@ -988,3 +988,91 @@ fn two_functions_that_reflect_one_pack_with_no_tuple_are_held_to_each_other() {
         ));
     }
 }
+
+#[test]
+fn an_operator_callback_that_forwards_its_pack_settles_nothing() {
+    // GEN-17, GEN-10 (#1910 r1): `g` forwards `Us`, so it reflects no width
+    // and takes no settled pack's place, before or after `ints`; with a
+    // value pack, the values settle it.
+    let program = |arguments: &str| {
+        format!(
+            "module m\nconst fn ints(a: i64, b: i64) -> bool => true\noperator sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\nimpl const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool => true\noperator many<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> bool\nimpl const fn many<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> bool => true\nexport const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> bool => {arguments}\n"
+        )
+    };
+    for arguments in [
+        "sample(g, ints)",
+        "sample(ints, g)",
+        "sample(g, g)",
+        "many(g, 1, 2)",
+    ] {
+        accepts(&program(arguments));
+    }
+}
+
+#[test]
+fn an_operator_pack_keeps_the_keys_of_the_first_callback() {
+    // GEN-2, GEN-17a (#1910 r1): `first` binds `Ps` with its keys; `second`
+    // agrees in its types and gives the pack none of its names.
+    let program = |arguments: &str| {
+        format!(
+            "module m\nconst fn first(a: i64, b: i64) -> bool => true\nconst fn second(x: i64, y: i64) -> bool => true\noperator sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\nimpl const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\n    requires \"a\" in arg_keys(Ps) => true\nexport const fn probe() -> bool => sample({arguments})\n"
+        )
+    };
+    accepts(&program("first, second"));
+    rejects(&program("second, first"), "operator/operator.no_candidate");
+}
+
+#[test]
+fn an_operator_callback_is_held_to_the_types_and_bounds_the_first_settles() {
+    // GEN-2, GEN-7 (#1910 r1): the enclosing `T` is not `i64`, through a
+    // function or an operator.
+    let header = "module m\nconst fn ints(a: i64, b: i64) -> bool => true\n";
+    let both = "f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool";
+    let generic = "export const fn probe<T>(g: const fn(a: T, b: T) -> bool) -> bool";
+    rejects(
+        &format!(
+            "{header}operator sample<...Ps>({both}) -> bool\nimpl const fn sample<...Ps>({both}) -> bool => true\n{generic} => sample(ints, g)\n"
+        ),
+        "operator/operator.no_candidate",
+    );
+    rejects(
+        &format!(
+            "{header}const fn sample<...Ps>({both}) -> bool => true\n{generic} => sample(ints, g)\n"
+        ),
+        "type/type.mismatch",
+    );
+    // GEN-10: a forwarding `g` is held to `f`'s own bound once `ints`
+    // settles the width, as a function's argument and as an operator's;
+    // a count short of it is held where the call closes.
+    let bounded = |bound: &str| {
+        let both =
+            format!("f: const fn(...{{Ps}}{{{bound}}}) -> bool, h: const fn(...{{Ps}}) -> bool");
+        let forwarding = "export const fn probe<...Us>(g: const fn(...{Us}) -> bool) -> bool";
+        (
+            format!(
+                "{header}const fn sample<...Ps>({both}) -> bool => true\n{forwarding} => sample(g, ints)\n"
+            ),
+            format!(
+                "{header}operator sample<...Ps>({both}) -> bool\nimpl const fn sample<...Ps>({both}) -> bool => true\n{forwarding} => sample(g, ints)\n"
+            ),
+        )
+    };
+    let (function, operator) = bounded("3:*");
+    assert_eq!(
+        sole_finding(&function),
+        ("type/pack.cardinality".to_string(), ")".to_string())
+    );
+    rejects(&operator, "operator/operator.no_candidate");
+    let (function, operator) = bounded("2:*");
+    accepts(&function);
+    accepts(&operator);
+}
+
+#[test]
+fn an_unread_generic_callback_is_not_counted_before_the_candidate_reads_it() {
+    // FN-17, GEN-17 (#1910 r1): `typed`'s `T` is fixed by the candidate's
+    // result; until then it reflects nothing that holds the values.
+    accepts(
+        "module m\nconst fn typed<T>(a: T, b: T) -> T => a\nconst fn ints(a: i64, b: i64) -> i64 => a\noperator apply<R, ...Ps>(f: const fn(...{Ps}) -> R, values: ...Ps) -> R\nimpl const fn apply<...Ps>(f: const fn(...{Ps}) -> i64, values: ...Ps) -> i64 => 1\noperator pair<R, ...Ps>(f: const fn(...{Ps}) -> R, h: const fn(...{Ps}) -> R) -> R\nimpl const fn pair<...Ps>(f: const fn(...{Ps}) -> i64, h: const fn(...{Ps}) -> i64) -> i64 => 1\nexport const fn p() -> i64 => apply(typed, 1, 2)\nexport const fn q() -> i64 => pair(ints, typed)\nexport const fn r() -> i64 => pair(typed, ints)\n",
+    );
+}

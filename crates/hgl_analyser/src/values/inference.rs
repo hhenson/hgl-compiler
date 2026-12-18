@@ -1747,7 +1747,7 @@ impl<'a> Typer<'a> {
         shared_packs.extend(
             uncaptured
                 .into_iter()
-                .filter_map(|parameter| self.settle_reflections(&shared, parameter)),
+                .filter_map(|parameter| self.settle_reflections(list, &shared, parameter)),
         );
         drop(shared);
         for (pack, bound_reported) in shared_packs {

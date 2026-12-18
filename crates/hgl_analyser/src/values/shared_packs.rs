@@ -338,9 +338,12 @@ impl Typer<'_> {
     /// pack, and each later one is held to it and reported once at its own
     /// argument (GEN-2, GEN-17). Gives the pack the first one binds, when
     /// it settles all of it and none disagrees, with whether that function
-    /// read the pack's width (GEN-10).
+    /// read the pack's width (GEN-10). A function that forwards a pack of
+    /// its own is then held to the bounds its function type states, as
+    /// [`Typer::settle_shared_pack`] holds it.
     pub(super) fn settle_reflections(
         &mut self,
+        list: &SourceUse,
         shared: &SharedPack<'_>,
         parameter: usize,
     ) -> Option<(TypePackArgument, bool)> {
@@ -352,9 +355,34 @@ impl Typer<'_> {
         if !self.hold_sources(&sources, &name).is_empty() {
             return None;
         }
-        callbacks
+        let (pack, read) = callbacks
             .iter()
-            .find_map(|callback| Some((callback.bound()?, !callback.zero_tail)))
+            .find_map(|callback| Some((callback.bound()?, !callback.zero_tail)))?;
+        // GEN-10: the function that binds the pack held its width to the
+        // generic's bound at its own argument; each forwarding one is held
+        // to its own function type's.
+        for callback in &callbacks {
+            if callback
+                .reflected
+                .is_none_or(|reflected| reflected.forwarded_from.is_none())
+                || callback.zero_tail
+            {
+                continue;
+            }
+            let Some(Type::Function(function)) = shared.patterns.get(callback.slot).copied() else {
+                continue;
+            };
+            let Some(reflects) = &function.named_pack else {
+                continue;
+            };
+            let bounds = if read {
+                reflects.bounds
+            } else {
+                reflected_bounds(reflects, generic)
+            };
+            self.check_pack_count(list, &name, bounds, &vec![callback.at; pack.types.len()]);
+        }
+        Some((pack, read))
     }
 
     /// Whether `ty` stands for several types: a pack, not an ordinary parameter.

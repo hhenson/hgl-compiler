@@ -42,8 +42,8 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::arguments::Takes;
 use super::callback_evidence::{CallbackEvidence, ResultRequirement};
 use super::dependent_packs::{
-    InferredInputs, InputMatch, PackTypes, dependent_slot, operator_packs, reflects,
-    specialize_named_pack,
+    InferredInputs, InputMatch, OperatorPacks, PackTypes, dependent_slot, operator_packs,
+    reflected_bounds, reflects, specialize_named_pack,
 };
 use super::fit::{
     accepts_float, arithmetic, checked_child_result, fixed_list_for_unsized, is_integer_literal,
@@ -76,8 +76,7 @@ use crate::body::{
 };
 use crate::constant::Fault;
 use crate::declared::{
-    agree, bind_result, names_parameter, same_type, substitute_with_members, substitute_within,
-    weight,
+    agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, Form};
 use crate::program::{Binding, Declaration, LocalKind, OperatorRef, Role};
@@ -870,16 +869,15 @@ impl<'a> Typer<'a> {
                 let mut ambiguous_literal = None;
                 if reflects(declared_in, signature) {
                     let slots: Vec<_> = bound.iter().map(|place| place.parameter()).collect();
-                    let Ok(resolved) =
+                    let Ok(mut resolved) =
                         operator_packs(program, (module, signature), &generics, given, &slots)
                     else {
                         continue;
                     };
-                    callbacks = resolved.callbacks;
-                    inferred_inputs = resolved.inferred;
-                    for pack in resolved.packs {
-                        type_packs.retain(|current| current.parameter != pack.parameter);
-                        type_packs.push(pack);
+                    callbacks = std::mem::take(&mut resolved.callbacks);
+                    inferred_inputs = resolved.inferred.take();
+                    if !hold_reflected_packs(signature, given, &slots, resolved, &mut type_packs) {
+                        continue;
                     }
                     type_packs.sort_by_key(|pack| pack.parameter);
                     let fitted = self.fit_pack_literals(
@@ -5344,6 +5342,100 @@ fn enum_conversion_destination<'a>(one: &'a Type, two: &'a Type) -> Option<&'a T
     }
 }
 
+/// GEN-2, GEN-17, FN-8, GEN-10: put the packs a candidate's callbacks
+/// reflect ([`operator_packs`]) into `type_packs`, holding them to one
+/// another. The first callback in declared order that reflects all of a
+/// pack binds it, keys included. Each later one that does so must have
+/// as many types, each agreeing where both are whole, and a positional
+/// pack of the same generic must be given as many arguments. A callback
+/// that forwards a pack of its own, or is not read yet, settles nothing
+/// and takes no settled pack's place; once another settles the width, it
+/// is held to the bounds its function type states. False where the
+/// candidate is no candidate for the call.
+fn hold_reflected_packs(
+    signature: &Signature,
+    given: &[Given],
+    slots: &[Option<usize>],
+    resolved: OperatorPacks,
+    type_packs: &mut Vec<hir::TypePackArgument>,
+) -> bool {
+    let generics = &signature.generics;
+    let mut bound: Vec<hir::TypePackArgument> = Vec::new();
+    let mut open: Vec<(usize, (u64, Option<u64>))> = Vec::new();
+    let reflectors = resolved
+        .reflectors
+        .into_iter()
+        .chain(std::iter::repeat(None));
+    for (pack, reflector) in resolved.packs.into_iter().zip(reflectors) {
+        let Some(callback) = reflector else {
+            type_packs.retain(|current| current.parameter != pack.parameter);
+            type_packs.push(pack);
+            continue;
+        };
+        let actual = match &given[callback].value.ty {
+            Type::Function(actual) => Some(actual),
+            _ => None,
+        };
+        if !actual.is_some_and(|actual| actual.named_pack.is_none()) {
+            if actual.is_some()
+                && let Some(slot) = slots[callback]
+                && let Type::Function(template) = &signature.parameters[slot].ty
+                && let Some(reflects) = &template.named_pack
+            {
+                open.push((
+                    pack.parameter,
+                    reflected_bounds(reflects, &generics[pack.parameter]),
+                ));
+            }
+            if !type_packs
+                .iter()
+                .any(|current| current.parameter == pack.parameter)
+            {
+                type_packs.push(pack);
+            }
+            continue;
+        }
+        if let Some(first) = bound.iter().find(|first| first.parameter == pack.parameter) {
+            let agrees = first.types.len() == pack.types.len()
+                && first.types.iter().zip(&pack.types).all(|(left, right)| {
+                    !super::fit::whole(left) || !super::fit::whole(right) || agree(left, right)
+                });
+            if !agrees {
+                return false;
+            }
+            continue;
+        }
+        let values: Vec<usize> = signature
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, parameter)| type_pack(parameter, generics) == Some(pack.parameter))
+            .map(|(slot, _)| slot)
+            .collect();
+        if !values.is_empty() {
+            let count = slots
+                .iter()
+                .filter(|slot| slot.is_some_and(|slot| values.contains(&slot)))
+                .count();
+            if count != pack.types.len() {
+                return false;
+            }
+        }
+        bound.push(pack.clone());
+        type_packs.retain(|current| current.parameter != pack.parameter);
+        type_packs.push(pack);
+    }
+    open.into_iter().all(|(parameter, (low, high))| {
+        bound
+            .iter()
+            .find(|pack| pack.parameter == parameter)
+            .is_none_or(|pack| {
+                let width = pack.types.len() as u64;
+                width >= low && high.is_none_or(|high| width <= high)
+            })
+    })
+}
+
 /// Infer a candidate's generic parameters from the requested result and
 /// the arguments known so far. Unresolved parameters can still provide
 /// the known parts of a function template (FN-17, GEN-2, GEN-6).
@@ -5672,47 +5764,8 @@ fn candidate_bindings(
             &slots,
         )
         .ok()?;
-        // GEN-2, GEN-17, FN-8: the first function, in declared order, that
-        // reflects all of a pack binds it. Each later function that
-        // reflects it and the arguments given to it are held to it.
-        let reflects_pack = |parameter: usize| {
-            signature.parameters.iter().any(|input| {
-                matches!(&input.ty, Type::Function(template)
-                    if template.named_pack.as_ref().is_some_and(|pack| pack.at == generics[parameter].at))
-            })
-        };
-        let exact = |pack: &hir::TypePackArgument| {
-            pack.forwarded_from.is_none() && pack.tuple_sources.is_empty()
-        };
-        let mut binding: Vec<usize> = Vec::new();
-        for pack in reflected.packs {
-            if reflects_pack(pack.parameter) && exact(&pack) {
-                if binding.contains(&pack.parameter) {
-                    let first = type_packs
-                        .iter()
-                        .find(|current| current.parameter == pack.parameter)?;
-                    let agrees = first.types.len() == pack.types.len()
-                        && first
-                            .types
-                            .iter()
-                            .zip(&pack.types)
-                            .all(|(left, right)| same_type(left, right) != Some(false));
-                    if !agrees {
-                        return None;
-                    }
-                    continue;
-                }
-                if type_packs.iter().any(|given| {
-                    given.parameter == pack.parameter
-                        && exact(given)
-                        && given.types.len() != pack.types.len()
-                }) {
-                    return None;
-                }
-                binding.push(pack.parameter);
-            }
-            type_packs.retain(|current| current.parameter != pack.parameter);
-            type_packs.push(pack);
+        if !hold_reflected_packs(signature, given, &slots, reflected, &mut type_packs) {
+            return None;
         }
         type_packs.sort_by_key(|pack| pack.parameter);
     }
