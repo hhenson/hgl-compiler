@@ -100,3 +100,60 @@ fn a_written_public_value_parameter_decides_the_requirement() {
         checked.report
     );
 }
+
+/// GEN-10, GEN-16: a public requirement that spells an inferred type pack
+/// is tested with the pack's types expanded in place, so with `Ts = (i64,
+/// bool)` `tuple<A, Ts>` asks for `tuple<str, i64, bool>`, never the nested
+/// `tuple<str, tuple<i64, bool>>` (#1841). The same holds in a struct
+/// application and in an `each` over the pack.
+#[test]
+fn a_public_requirement_expands_an_inferred_type_pack() {
+    let check = |requirement: &str, taken: &[&str]| {
+        let candidates: String = taken
+            .iter()
+            .map(|taken| format!("impl const fn marked(x: Grade, y: {taken}) -> bool => true\n"))
+            .collect();
+        module(&format!(
+            "struct Grade {{ label: str }}\n\
+             struct Packed<T, ...Ps> {{ value: T }}\n\
+             operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             {candidates}\
+             operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64 requires {requirement}\n\
+             impl const fn describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64 => 31\n\
+             const fn use_it(rest: tuple<i64, bool>, a: str) -> i64 => describe(a, rest)\n"
+        ))
+    };
+    let each = "each E in types(Ts) { marked(Grade, tuple<E, A, Ts>) }";
+    for (requirement, flat, nested) in [
+        (
+            "marked(Grade, tuple<A, Ts>)",
+            &["tuple<str, i64, bool>"][..],
+            &["tuple<str, tuple<i64, bool>>"][..],
+        ),
+        (
+            "marked(Grade, Packed<A, ...Ts>)",
+            &["Packed<str, i64, bool>"],
+            &["Packed<str, tuple<i64, bool>>"],
+        ),
+        (
+            each,
+            &["tuple<i64, str, i64, bool>", "tuple<bool, str, i64, bool>"],
+            &["tuple<i64, str, i64, bool>"],
+        ),
+    ] {
+        let met = check(requirement, flat);
+        assert!(met.findings.is_empty(), "{requirement}: {}", met.report);
+        let unmet = check(requirement, nested);
+        // The call is on the line after the module line, the six fixed
+        // lines and the candidates.
+        let call = 7 + nested.len();
+        assert_eq!(
+            unmet.summary(),
+            [format!(
+                "m.hgl:{call}:59 operator/operator.no_candidate GEN-5"
+            )],
+            "{requirement}: {}",
+            unmet.report
+        );
+    }
+}

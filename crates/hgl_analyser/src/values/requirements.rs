@@ -6388,7 +6388,9 @@ fn requires_holds(
             .find(|pack| pack.parameter == parameter)
     };
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
-    let keyed_type = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
+    // `applications` says whether a pack also expands in a struct
+    // application's arguments, as in a named requirement's operand.
+    let keyed_read = |node: &SourceUse, keys: &[ConstraintKey<'_>], applications: bool| {
         let read = program.written_of(node.owner, node.used)?;
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
@@ -6404,7 +6406,12 @@ fn requires_holds(
         };
         // GEN-10: tuple operands expand captures even without an indexed
         // PackMember; a pack's ordinary generic slot is deliberately unknown.
-        match pack_types.project(&read.ty, &map) {
+        let projection = if applications {
+            pack_types.project_operand(&read.ty, &map)
+        } else {
+            pack_types.project(&read.ty, &map)
+        };
+        match projection {
             // GEN-3: `strip_null(T)` reads the resolved T without its
             // outer `?`; an unresolved T supplies no type.
             Ok(ty) => strip_null(ty).and_then(projected),
@@ -6415,6 +6422,9 @@ fn requires_holds(
                 None
             }
         }
+    };
+    let keyed_type = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
+        keyed_read(node, keys, false)
     };
     let written = |node: &SourceUse| keyed_type(node, &[]);
     // GEN-10: `field_types(Row)` names a type where the declaration is
@@ -6464,8 +6474,10 @@ fn requires_holds(
         })
     };
     let callable = |call: &SourceUse, keys: &[ConstraintKey<'_>]| {
+        // GEN-10, GEN-16: a pack expands in a struct application the
+        // requirement supplies, `Packed<E, ...Ts, A>`, as in a tuple.
         let written = |operand: &SourceUse| {
-            let ty = placed(keyed_type(operand, keys)?, &own);
+            let ty = placed(keyed_read(operand, keys, true)?, &own);
             (whole(&ty) && !names_parameter(&ty)).then_some(ty)
         };
         (place.quantified)(call, &written)

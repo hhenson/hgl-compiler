@@ -1173,21 +1173,47 @@ impl<'a> Typer<'a> {
         if declaration.requirement(self.env.program).is_none() {
             return true;
         }
-        let arguments = self.public_arguments(operator, public, taken, expected, given);
+        let (arguments, packs) = self.public_bindings(operator, public, taken, expected, given);
         let mark = self.mark();
         // A trial's own reports are not the call's (GEN-6 witnesses try
         // the same way): only a requirement told false excludes.
         let fails = matches!(
-            self.requires_told_with_packs(
+            self.requires_told_with_options(
                 (operator.module, operator.declaration),
-                &arguments,
+                (&arguments, &packs),
                 &[],
-                None,
+                &[],
             ),
             Some((_, Some(false), _))
         );
         self.take_back(mark, false);
         !fails
+    }
+
+    /// [`Typer::public_arguments`], with each type pack a tuple captures
+    /// moved into its own sequence. GEN-10: a pack is a sequence, so in
+    /// `requires marked(Grade, tuple<A, Ts>)` the inferred `Ts` expands
+    /// into the enclosing tuple; it is never one tuple-valued type.
+    fn public_bindings(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        taken: &Signature,
+        expected: Option<&Type>,
+        given: &[Given],
+    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
+        let mut found: Vec<Option<Argument>> = self
+            .public_arguments(operator, public, taken, expected, given)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let packs = super::inference::tuple_pack_bindings(
+            &public.generics,
+            &mut found,
+            &self.env.signature.generics,
+        );
+        // Every slot was filled above; `flatten` only unwraps them.
+        (found.into_iter().flatten().collect(), packs)
     }
 
     /// The operator's generic arguments at a call that takes a candidate

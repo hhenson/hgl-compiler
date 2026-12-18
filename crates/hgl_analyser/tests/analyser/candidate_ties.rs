@@ -2637,6 +2637,31 @@ fn a_pack_requirement_expands_in_a_struct_application() {
     }
 }
 
+/// GEN-10a, GEN-10d, GEN-16: a type pack expands in a struct application
+/// inside an `each` as it does outside one, so every iteration asks for
+/// its own operand: with `Ts = (i64, bool)`, the `bool` iteration asks for
+/// `Packed<bool, i64, bool, str>` (#1843).
+#[test]
+fn a_pack_requirement_expands_in_a_quantified_struct_application() {
+    let check = |marked: &str, operand: &str| {
+        let condition = format!("each E in types(Ts) {{ marked(Grade, {operand}) }}");
+        module(&format!(
+            "{marked}{}",
+            describe_with_pack(&condition, "str")
+        ))
+    };
+    let one = marked_only("Packed<i64, i64, bool, str>");
+    let both = format!(
+        "{one}impl const fn marked(x: Grade, y: Packed<bool, i64, bool, str>) -> bool => true\n"
+    );
+    for operand in ["Packed<E, ...Ts, A>", "Packed<E, i64, bool, A>"] {
+        let unmet = check(&one, operand);
+        assert!(no_candidate(&unmet), "{operand}: {}", unmet.report);
+        let met = check(&both, operand);
+        assert!(!met.rejected, "{operand}: {}", met.report);
+    }
+}
+
 /// GEN-5, GEN-10, GEN-16: a requirement that spells a type pack in a
 /// struct application ties as it does in a tuple.
 #[test]
