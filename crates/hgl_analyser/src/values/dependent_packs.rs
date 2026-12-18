@@ -146,7 +146,18 @@ impl<'p> PackTypes<'p> {
         ty: &Type,
         map: &[(Location, &GenericArgument)],
     ) -> Result<Type, MemberFault> {
-        let (ty, faults) = self.project_in(ty, map, &[], true);
+        self.project_as(ty, map, true)
+    }
+
+    /// [`PackTypes::project_operand`] where `operand`, for a type a named
+    /// operator requirement supplies, and [`PackTypes::project`] otherwise.
+    pub(super) fn project_as(
+        &self,
+        ty: &Type,
+        map: &[(Location, &GenericArgument)],
+        operand: bool,
+    ) -> Result<Type, MemberFault> {
+        let (ty, faults) = self.project_in(ty, map, &[], operand);
         faults.into_iter().next().map_or(Ok(ty), Err)
     }
 
