@@ -771,7 +771,9 @@ impl<'a> Typer<'a> {
                 }
                 self.signal_read(pack, at, Some((&ty, node.text())));
             }
-            let ty = if input && self.modes.hook.is_some() {
+            // FN-20: a node's condition reads an entry as a hook does,
+            // its payload (FN-12, TYPE-11).
+            let ty = if input && (self.modes.hook.is_some() || self.node_condition()) {
                 hook_payload_type(&ty)
             } else {
                 ty

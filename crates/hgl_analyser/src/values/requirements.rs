@@ -5380,7 +5380,9 @@ fn instance_note(
     )
 }
 
-fn instance_name(
+/// How a report names an instance: its declaration's name and its
+/// generic arguments, a pack's types in brackets (GEN-7).
+pub(crate) fn instance_name(
     program: &Program,
     (module, declaration): (usize, usize),
     generics: &[Argument],

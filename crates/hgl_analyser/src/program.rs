@@ -662,6 +662,10 @@ pub struct Module {
     /// each callee and retains its value phase where known.
     /// [`Program::make_instance`] selects the candidate.
     pub(crate) selecting: Vec<Vec<crate::values::Selecting>>,
+    /// [`Module::selecting`] for each declaration's `expect` lines
+    /// (FN-20): the calls of its conditions that a membership authorises,
+    /// whose candidate each instance selects as it places its lines.
+    pub(crate) expect_selecting: Vec<Vec<crate::values::Selecting>>,
     /// The checked body of each directly invoked anonymous function the
     /// declarations, constants and defaults write. The cycle check reads
     /// a call's body from here, by where the call is written (UNIT-8).
