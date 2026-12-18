@@ -940,6 +940,27 @@ fn a_lines_resultless_selection_is_judged_in_its_instance() {
         "{}",
         checked.report
     );
+    // GEN-7: the line leaves the selection and what the candidate asks
+    // to the instances (I1, I2), and no use of a result (I3).
+    let module = checked
+        .program
+        .modules
+        .iter()
+        .position(|module| module.path == "m")
+        .expect("the module");
+    let guard = checked.program.modules[module]
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == "guard")
+        .expect("guard");
+    let entries: Vec<&str> = checked
+        .program
+        .obligations((module, guard))
+        .iter()
+        .filter(|obligation| obligation.need == hgl_analyser::obligations::Need::Lines)
+        .map(|obligation| obligation.entry.name())
+        .collect();
+    assert_eq!(entries, ["I1", "I2"]);
 }
 
 /// FN-20, GEN-7p: a generic graph's and a generic node's line is judged

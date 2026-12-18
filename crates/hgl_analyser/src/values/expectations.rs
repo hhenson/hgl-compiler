@@ -129,15 +129,16 @@ impl Typer<'_> {
                 let value = self.condition(&condition);
                 self.boolean_condition(&value);
                 self.fixed_condition(&value, reported);
-                if self.instance_answers(&value, (selected, direct)) {
-                    // GEN-7: what each instance selects, and the uses of
-                    // the type its selected candidate gives (I1 to I3),
-                    // are checked in the instance: the checks read each
-                    // instance's lines (`Program::checked_instance`).
-                    program.defer_to_instances(
+                // GEN-7: what each instance selects and what the selected
+                // candidate asks of the call (I1, I2), and the uses of the
+                // type an instance's answer gives (I3), are checked in the
+                // instance, which reads its lines again
+                // (`Program::checked_instance`).
+                for entry in self.instance_answers(&value, (selected, direct)) {
+                    program.defer_line_to_instances(
                         owner,
                         (condition.owner, condition.used),
-                        crate::obligations::Entry::ResultUse,
+                        entry,
                         value.at,
                     );
                 }
@@ -185,20 +186,28 @@ impl Typer<'_> {
         }
     }
 
-    /// GEN-7: true where `condition`, read where a generic declaration
-    /// is, calls what each instance answers for itself: an operation a
-    /// `requires` states, whose type the instance's answer gives (I3), or
-    /// a call whose candidate each instance selects, with a result or
-    /// none (I1, I2). `from` is the count of selections recorded and of
-    /// directly invoked anonymous bodies kept before the condition was
+    /// GEN-7: what `condition`, read where a generic declaration is,
+    /// leaves to each instance: a call whose candidate each instance
+    /// selects, and what that candidate asks of it (I1, I2); and a use of
+    /// the type the instance's answer gives (I3), that of a requirement's
+    /// operation or of a selected candidate with a result. `from` is the
+    /// count of selections recorded, all and with a result, and of
+    /// directly invoked anonymous bodies kept, before the condition was
     /// read: such a body's calls are no part of the typed condition, and
     /// its selections are taken back once it is read (FN-7, UNIT-8).
-    fn instance_answers(&self, condition: &Expr, (selected, direct): (usize, usize)) -> bool {
+    fn instance_answers(
+        &self,
+        condition: &Expr,
+        ((selected, resulting), direct): ((usize, usize), usize),
+    ) -> Vec<crate::obligations::Entry> {
+        use crate::obligations::Entry;
         if !self.env.instance().is_empty() || self.env.signature.generics.is_empty() {
-            return false;
+            return Vec::new();
         }
-        if self.results.selections_recorded() > selected {
-            return true;
+        let (now, now_resulting) = self.results.selections_recorded();
+        let mut entries = Vec::new();
+        if now > selected {
+            entries.extend([Entry::Select, Entry::Asks]);
         }
         let mut statements = vec![crate::hir::Stmt::Expr(condition.clone())];
         statements.extend(
@@ -218,7 +227,10 @@ impl Typer<'_> {
                 }
             );
         });
-        required
+        if required || now_resulting > resulting {
+            entries.push(Entry::ResultUse);
+        }
+        entries
     }
 
     /// FN-20: "The condition is a `bool` expression". A condition of
