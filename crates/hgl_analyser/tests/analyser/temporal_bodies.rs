@@ -198,6 +198,52 @@ fn a_hooks_spread_reads_each_entrys_payload() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// FN-19c, TIME-4: a hook's spread of an input pack is a payload read of
+/// each entry, so a spread to an operator's or a function's ordinary
+/// parameter needs the same guard as `items[0]` does. Under `valid([])`
+/// nothing admits the read; `valid(items[0])` guards it.
+#[test]
+fn a_hooks_spread_to_an_operator_needs_a_guard() {
+    let checked = module(concat!(
+        "const fn filled(xs: list<i64>) -> bool => true\n",
+        "operator mix(x: list<i64>) -> bool\n",
+        "impl const fn mix(x: list<i64>) -> bool => true\n",
+        "operator mix2(x: list<i64>, y: list<i64>) -> bool\n",
+        "impl const fn mix2(x: list<i64>, y: list<i64>) -> bool => true\n",
+        "fn indexed(items: ...rolling_window<i64, 2, 1>) -> bool {\n",
+        "    when valid([]) { return mix(items[0]) }\n",
+        "}\n",
+        "fn window_spread(items: ...rolling_window<i64, 2, 1>) -> bool {\n",
+        "    when valid([]) { return mix(...items) }\n",
+        "}\n",
+        "fn function_spread(items: ...rolling_window<i64, 2, 1>) -> bool {\n",
+        "    when valid([]) { return filled(...items) }\n",
+        "}\n",
+        "fn guarded_spread(items: ...rolling_window<i64, 2, 1>) -> bool {\n",
+        "    when valid(items[0]) { return mix(...items) }\n",
+        "}\n",
+        "fn made_window(a: rolling_window<i64, 2, 1>) -> bool =>\n",
+        "    indexed(a) && window_spread(a) && function_spread(a) && guarded_spread(a)\n",
+        // A guard proves only its own entry: the spread reads entry 1 too.
+        "fn guarded_pair(items: ...rolling_window<i64, 2, 1>) -> bool {\n",
+        "    when valid(items[0]) { return mix2(...items) }\n",
+        "}\n",
+        "fn made_pair(a: rolling_window<i64, 2, 1>, b: rolling_window<i64, 2, 1>) -> bool =>\n",
+        "    guarded_pair(a, b)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:33 phase/payload.unguarded TIME-4",
+            "m.hgl:20:19 phase/payload.unguarded TIME-4",
+            "m.hgl:20:39 phase/payload.unguarded TIME-4",
+            "m.hgl:25:5 phase/payload.unguarded TIME-4",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// FN-19, TIME-1 and TYPE-9: an atomic's value is read whole, and an
 /// `atomic<V>` has no children to be all valid (TYPE-9). A hook's spread
 /// of an atomic pack whose V is a struct, a tuple or a fixed list reads

@@ -317,7 +317,7 @@ parser: partial
 
 analyser: partial
 
-- In a node hook a whole temporal pack forwards borrowed views to endpoint parameters. A matched ordinary value slot requires the corresponding input read guard, and takes the entry's payload, a window's list and an atomic's value, as an index of the pack does, in a function's and an operator's call (FN-12, TYPE-9, TYPE-11; `values/forwarded_packs.rs`, tested in `tests/analyser/temporal_bodies.rs`).
+- In a node hook a whole temporal pack forwards borrowed views to endpoint parameters. A matched ordinary value slot requires the corresponding input read guard, and takes the entry's payload, a window's list and an atomic's value, as an index of the pack does, in a function's and an operator's call. Each entry is read by its own key and the input's own type, which the spread carries, so a guard on one entry proves only that entry (FN-12, TIME-4, TYPE-9, TYPE-11; `values/forwarded_packs.rs`, tested in `tests/analyser/temporal_bodies.rs`).
 
 - Reads a parameter pack entry by a constant name or position. The instance supplies the entry type. A missing key reports `pack.name` using its written spelling, with an instantiated generic parameter shown as the value supplied (GEN-17, UNIT-13).
 - A selected pack-key branch can read the entry's value and its member type. A projection in an untaken branch does not ask for the key (CTRL-16, GEN-17).

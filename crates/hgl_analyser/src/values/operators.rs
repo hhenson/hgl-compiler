@@ -2615,23 +2615,28 @@ impl<'a> Typer<'a> {
             .call_entries(list)
             .into_iter()
             .map(|(brace, name, node)| (brace, name, node, None));
-        let expanded = spreads
-            .into_iter()
-            .map(|entry| (false, None, entry.source, Some((entry.key, entry.value))));
+        let expanded = spreads.into_iter().map(|entry| {
+            (
+                false,
+                None,
+                entry.source,
+                Some((entry.key, entry.value, entry.input)),
+            )
+        });
         for (brace, name, value, forwarded) in explicit.chain(expanded) {
             let at = name.as_ref().map_or_else(
                 || value.at(),
                 |name| Location::new(self.env.file, name.span),
             );
             let key = match (&forwarded, name) {
-                (Some((hir::PackKey::Name(name), _)), _) => {
+                (Some((hir::PackKey::Name(name), ..)), _) => {
                     if dependent.is_some() {
                         Key::Name(name.clone())
                     } else {
                         options.name_key(name, false)
                     }
                 }
-                (Some((hir::PackKey::Position(_), _)), _) => {
+                (Some((hir::PackKey::Position(_), ..)), _) => {
                     let slot = public
                         .positional_parameters()
                         .find(|(index, _)| !filled.contains(index))
@@ -2757,7 +2762,16 @@ impl<'a> Typer<'a> {
                 }
                 continue;
             }
-            arguments.push((key, value, forwarded.map(|(_, value)| value)));
+            // FN-19, TIME-4: an operator's argument reads a forwarded
+            // temporal entry's payload under the same checks as a
+            // function's (`bind_arguments`).
+            let forwarded = forwarded.map(|(entry_key, entry, input)| {
+                if let Some(input) = &input {
+                    self.read_forwarded_entry(input, &entry_key, &entry, &value);
+                }
+                entry
+            });
+            arguments.push((key, value, forwarded));
         }
         // The complete pack determines its cardinality (FN-8, FN-19).
         if before_spread {

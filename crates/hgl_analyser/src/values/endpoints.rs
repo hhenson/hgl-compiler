@@ -12,6 +12,7 @@ use crate::body::{
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::fit::{not_null, nullable, reads_cycle, whole};
+use super::forwarded_packs::ForwardedInput;
 use super::inference::type_pack;
 use super::node::RefRead;
 use super::operands::ungrouped;
@@ -792,20 +793,20 @@ if only.sequence() && only.view().entries().next().is_none());
 
     /// FN-19, TIME-9: forwarding a node input pack to a borrowed slot
     /// takes its concrete entry’s endpoint without reading the payload.
-    pub(super) fn borrow_forwarded_entry(&mut self, entry: Expr, input: Option<LocalId>) -> Expr {
+    pub(super) fn borrow_forwarded_entry(
+        &mut self,
+        entry: Expr,
+        input: Option<&ForwardedInput>,
+    ) -> Expr {
         let at = entry.at;
         // TIME-9: only a hook borrows an input's endpoint; a node's
         // `expect` condition is no hook (FN-20), and borrows none.
-        if let Some(pack) = input.filter(|_| self.modes.hook.is_some()) {
+        if let Some(input) = input.filter(|_| self.modes.hook.is_some()) {
             // The endpoint is of the input's own type, not of the payload
             // a hook's ordinary read of the entry gives (FN-12).
-            let raw = match &entry.kind {
-                ExprKind::PackEntry { key, .. } => self.packed_input_type(pack, Some(key)).cloned(),
-                _ => None,
-            };
-            let entry = match raw {
-                Some(ty) => Expr { ty, ..entry },
-                None => entry,
+            let entry = Expr {
+                ty: input.raw.clone(),
+                ..entry
             };
             return Expr {
                 ty: Type::Endpoint(Box::new(entry.ty.clone())),
