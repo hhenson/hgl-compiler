@@ -1,7 +1,8 @@
 //! CI gate that bounds Rust source file length under `crates/` (hgl-compiler#1248).
 
+use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix, PrefixComponent};
 
 use walkdir::WalkDir;
 
@@ -129,17 +130,55 @@ fn workspace_table(dir: &Path) -> Option<toml::Table> {
     }
 }
 
+/// `path` as plain components: a verbatim Windows prefix (`\\?\C:`, which
+/// `canonicalize` returns) becomes its ordinary form (`C:`) and `.` is dropped. `..` is
+/// kept: it may follow a symbolic link, so removing it with the component before it
+/// could name another tree (Cargo compares the literal path). A verbatim path takes `/`
+/// as an ordinary character and keeps `.`, so a joined `exclude` entry would never
+/// match it until this is done (hgl-compiler#1875). A path that is already plain comes
+/// back unchanged.
+fn simplified(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(prefix) => plain.push(plain_prefix(prefix)),
+            Component::CurDir => {}
+            other => plain.push(other.as_os_str()),
+        }
+    }
+    plain
+}
+
+/// The non-verbatim spelling of a Windows path prefix (a prefix of any other kind is
+/// returned as written; none occurs on other platforms).
+fn plain_prefix(prefix: PrefixComponent<'_>) -> OsString {
+    match prefix.kind() {
+        Prefix::VerbatimDisk(disk) => OsString::from(format!("{}:", char::from(disk))),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut unc = OsString::from(r"\\");
+            unc.push(server);
+            unc.push(r"\");
+            unc.push(share);
+            unc
+        }
+        _ => prefix.as_os_str().to_owned(),
+    }
+}
+
 /// Whether the workspace at `dir` excludes `root` or a directory above it. Each `exclude`
 /// entry is joined to `dir` and compared as a literal path prefix, as Cargo does (so
-/// `./tests/x` and an absolute path work, and nothing is expanded as a glob).
+/// `./tests/x` and an absolute path work, and nothing is expanded as a glob). Both sides
+/// are [`simplified`] first, so a canonical Windows path compares as a plain one.
 fn excludes(workspace: &toml::Table, dir: &Path, root: &Path) -> bool {
+    let dir = simplified(dir);
+    let root = simplified(root);
     workspace
         .get("exclude")
         .and_then(toml::Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(toml::Value::as_str)
-        .any(|entry| root.starts_with(dir.join(entry)))
+        .any(|entry| root.starts_with(simplified(&dir.join(entry))))
 }
 
 /// Paths whose presence marks a directory as a project root of its own: a Git checkout
