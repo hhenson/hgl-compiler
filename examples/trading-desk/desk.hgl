@@ -315,8 +315,8 @@ const fn dollars(cents: i64) -> f64 => cents / 100.0
 /** The last two columns: the last order and the last refusal, with nothing after the last word. */
 const fn orders_text(row: Row) -> str {
     let order = if row.last == 0 { "" } else { format("#{} {}", row.last, status_text(row.status)) }
-    if row.refusal == "" { return order }
-    return format("{:<12} {}", order, row.refusal)
+    return (fn(refusal: str) -> str =>
+        if refusal == "" { order } else { format("{:<12} {}", order, refusal) })(row.refusal)
 }
 
 /** The heading of the desk view. */

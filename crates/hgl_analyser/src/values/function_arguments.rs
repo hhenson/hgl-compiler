@@ -1656,6 +1656,7 @@ impl<'a> Typer<'a> {
             mut body,
             captures,
             pack_captures,
+            ..
         } = definition?;
         super::record(self.env.program, &mut body, !template.value);
         if result.as_ref().is_some_and(|ty| !whole(ty)) {
