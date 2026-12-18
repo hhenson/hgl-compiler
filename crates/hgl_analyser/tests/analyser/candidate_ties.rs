@@ -1643,13 +1643,19 @@ fn a_nullable_tie_takes_a_read_called_for_beside_many_bindings() {
 /// GEN-3, GEN-5, GEN-16: `A == D` calls for the read of `A`, and the tie
 /// holds against that of `B`. The held operand is compared as the solver
 /// asks it, so `strip_null(C)` of a `bool` is that `bool`, as `C` is. The
-/// control gives a `B` that is no `T?`.
+/// control gives a `B` that is no `T?`. `fallback(B)`, which no `i64?`
+/// meets, calls for the read of `B` too, so no tie refuses it (#1832).
 #[test]
 fn a_nullable_tie_holds_in_an_operand_written_with_strip_null() {
     for third in ["strip_null(C)", "C"] {
-        for (parameters, tied) in [
-            ("d: str, c: bool, a: str?, b: i64?", true),
-            ("d: str, c: bool, b: i64, a: str?", false),
+        for (parameters, called_for, tied) in [
+            ("d: str, c: bool, a: str?, b: i64?", "", true),
+            ("d: str, c: bool, b: i64, a: str?", "", false),
+            (
+                "d: str, c: bool, a: str?, b: i64?",
+                " && fallback(B)",
+                false,
+            ),
         ] {
             let checked = module(&format!(
                 "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
@@ -1659,7 +1665,7 @@ fn a_nullable_tie_holds_in_an_operand_written_with_strip_null() {
                  impl const fn fallback(value: i64) -> bool => true\n\
                  operator describe<A, B, C, D>(a: A, b: B, c: C, d: D) -> i64\n\
                  impl const fn describe<A, B, C, D>(a: A, b: B, c: C, d: D) -> i64\n    \
-                     requires marked(Grade, tuple<A, B, {third}>) && A == D && fallback(B) => 31\n\
+                     requires marked(Grade, tuple<A, B, {third}>) && A == D{called_for} => 31\n\
                  const fn use_it({parameters}) -> i64 => describe(a, b, c, d)\n"
             ));
             if tied {
@@ -3063,13 +3069,15 @@ fn a_nullable_tie_holds_on_a_quantifier_pass_over_a_captured_pack() {
 }
 
 /// GEN-5, GEN-10, GEN-16: where a quantifier pass ties, a requirement
-/// that fails only for the whole entry of a pass, or the whole pack, is not
-/// told when the conditions are weighed: once read it is asked with other
-/// types. So the tie still refuses the read. An entry no read changes is
-/// told: its failure leaves no tie, so the read is free to find another
-/// candidate.
+/// that fails for the whole entry of a pass, or the whole pack, is told
+/// so when the conditions are weighed, though once read it is asked with
+/// other types. The conditions then fail whole for more than the tie, the
+/// read is called for, and no tie refuses it (#1832). Where the other entry
+/// holds whole, the tie alone fails the conditions, and refuses the read.
+/// An entry no read changes is told too: its failure leaves no tie, so the
+/// read is free to find another candidate.
 #[test]
-fn a_quantifier_pass_tie_holds_beside_a_requirement_the_read_changes() {
+fn a_quantifier_pass_tie_leaves_a_read_a_requirement_calls_for() {
     let check_with = |fallback: &str, condition: &str, operand: &str, argument: &str| {
         module(&format!(
             "{GRADE}struct Boxed<T> {{\n    value: T\n}}\n\
@@ -3110,11 +3118,19 @@ fn a_quantifier_pass_tie_holds_beside_a_requirement_the_read_changes() {
         ),
         (format!("{each} && ready(tuple<...Us>)"), "Boxed<tuple<A>>"),
     ] {
-        let checked = check(&condition, operand, "str?");
-        assert!(no_candidate(&checked), "{condition}: {}", checked.report);
-        let checked = check(&condition, operand, "str");
-        assert!(!checked.rejected, "{condition}: {}", checked.report);
+        for argument in ["str?", "str"] {
+            let checked = check(&condition, operand, argument);
+            assert!(
+                !checked.rejected,
+                "{condition}, {argument}: {}",
+                checked.report
+            );
+        }
     }
+    let checked = check(&each, "Boxed<tuple<A, bool>>", "str?");
+    assert!(no_candidate(&checked), "{}", checked.report);
+    let checked = check(&each, "Boxed<tuple<A, bool>>", "str");
+    assert!(!checked.rejected, "{}", checked.report);
     let fallback = "impl const fn via(t: Boxed<tuple<str, bool>>) -> bool => true\n";
     for argument in ["str?", "str"] {
         let checked = check(&ready, "Boxed<tuple<A, bool>>", argument);
@@ -3122,4 +3138,99 @@ fn a_quantifier_pass_tie_holds_beside_a_requirement_the_read_changes() {
         let checked = check_with(fallback, &ready, "Boxed<tuple<A, bool>>", argument);
         assert!(!checked.rejected, "{argument}: {}", checked.report);
     }
+}
+
+/// GEN-5 A6, GEN-16, ERR-12: with `T` a `str?`, `marked(Grade, T)` ties
+/// and `needs_str(T)` fails too. The read that `needs_str` calls for is
+/// no way round the tie: with `T` a `str` each requirement has one
+/// candidate, and the call is accepted. Without `needs_str` the tie alone
+/// refuses the read; without `marked` the read is free (#1832).
+#[test]
+fn a_requirement_that_fails_whole_calls_for_a_read_beside_a_tie() {
+    let check = |condition: &str| {
+        module(&format!(
+            "{GRADE}{TIED_PAIR}\
+             operator needs_str<T>(value: T) -> bool\n\
+             impl const fn needs_str(value: str) -> bool => true\n\
+             operator describe<T>(value: T) -> i64\n\
+             impl const fn describe<T>(value: T) -> i64\n    \
+                 requires {condition} => 31\n\
+             const fn use_it(value: str?) -> i64 => describe(value)\n"
+        ))
+    };
+    for condition in ["marked(Grade, T) && needs_str(T)", "needs_str(T)"] {
+        let checked = check(condition);
+        assert!(!checked.rejected, "{condition}: {}", checked.report);
+    }
+    let checked = check("marked(Grade, T)");
+    assert!(no_candidate(&checked), "{}", checked.report);
+}
+
+/// The `marked` candidates of the nested tie tests: two tie on a
+/// `str?` first, and one each answers a `str` and a `list<str>` there.
+const MARKED_ON_ENTRY: &str = "operator marked<X, Y>(x: X, y: Y) -> bool\n\
+     impl const fn marked<T>(x: Grade, y: tuple<str?, T, bool>) -> bool => true\n\
+     impl const fn marked<T>(x: T, y: tuple<str?, i64, bool>) -> bool => false\n\
+     impl const fn marked(x: Grade, y: tuple<str, i64, bool>) -> bool => true\n\
+     impl const fn marked(x: Grade, y: tuple<list<str>, i64, bool>) -> bool => true\n";
+
+/// GEN-5 A6, GEN-16, ERR-12: `via` is asked of `A` whole, and its first
+/// disjunct ties on the `str?` while its second has no candidate. Read,
+/// the guard rules the first out and the second has one candidate: the
+/// read answers `via` without the requirement that tied, so the tie does
+/// not refuse it. Where the read holds only by the tied disjunct, the tie
+/// refuses it. With `A` a `str` each is accepted (#1886).
+#[test]
+fn a_nested_tie_on_one_disjunct_leaves_the_read_another_answers() {
+    let check = |first: &str, second: &str, argument: &str| {
+        module(&format!(
+            "{GRADE}{MARKED_ON_ENTRY}struct Boxed<T> {{\n    value: T\n}}\n\
+             operator via<T, U>(t: Boxed<tuple<T, U>>) -> bool\n\
+             impl const fn via<T, U>(t: Boxed<tuple<T, U>>) -> bool\n    \
+                 requires ({first} && marked(Grade, tuple<T, i64, bool>)) \
+                 || ({second} && marked(Grade, tuple<U, i64, bool>)) => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via(Boxed<tuple<A, list<A>>>) => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    for (first, second) in [("T != str", "U != str"), ("T != i64", "U == str")] {
+        let checked = check(first, second, "str");
+        assert!(!checked.rejected, "{first}: {}", checked.report);
+    }
+    let checked = check("T != str", "U != str", "str?");
+    assert!(!checked.rejected, "{}", checked.report);
+    let checked = check("T != i64", "U == str", "str?");
+    assert!(no_candidate(&checked), "{}", checked.report);
+}
+
+/// GEN-5 A6, GEN-10, GEN-16: the same with the disjuncts as the passes of
+/// an `any` over a captured pack. Read, the pass of `A` is guarded out
+/// and that of `list<A>` holds. Where the other entry is guarded out, the
+/// read holds only by the pass that tied, and the tie refuses it (#1886).
+#[test]
+fn a_nested_tie_on_one_any_pass_leaves_the_read_another_answers() {
+    let check = |guard: &str, operand: &str, argument: &str| {
+        module(&format!(
+            "{GRADE}{MARKED_ON_ENTRY}struct Boxed<T> {{\n    value: T\n}}\n\
+             operator via<T>(t: T) -> bool\n\
+             impl const fn via<...Us>(t: Boxed<tuple<...Us>>) -> bool\n    \
+                 requires any E in types(Us) {{ E != {guard} && marked(Grade, tuple<E, i64, bool>) }} \
+                 => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via({operand}) => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    for (guard, operand) in [
+        ("str", "Boxed<tuple<A, list<A>>>"),
+        ("i64", "Boxed<tuple<A, i64>>"),
+    ] {
+        let checked = check(guard, operand, "str");
+        assert!(!checked.rejected, "{guard}: {}", checked.report);
+    }
+    let checked = check("str", "Boxed<tuple<A, list<A>>>", "str?");
+    assert!(!checked.rejected, "{}", checked.report);
+    let checked = check("i64", "Boxed<tuple<A, i64>>", "str?");
+    assert!(no_candidate(&checked), "{}", checked.report);
 }

@@ -696,8 +696,7 @@ impl<'a> Typer<'a> {
             answered.map(|answered| !matches!(answered, Answered::Unmet))
         };
         self.solver.record_verdict(chain, verdict);
-        self.nullable_ties
-            .judged(self.env.program, site, outcome, verdict)
+        self.nullable_ties.judged(outcome, verdict)
     }
 
     /// GEN-10, GEN-16: where a test of a requirement comes, with no `!`

@@ -203,3 +203,48 @@ fn a_public_requirement_with_a_type_pack_keeps_the_tie_warning() {
         assert_eq!(ties(&excluded), 0, "{requirement}: {}", excluded.report);
     }
 }
+
+/// GEN-5 A6, ERR-12, GEN-16: the operator's `requires` is a condition of
+/// the candidate, as its own is. `A == str?` keeps `a` whole and
+/// `fallback(D)` reads `d`, so the reading that reads `d` alone holds.
+/// Declaring `d: i64` or writing the condition on the candidate is the
+/// accepting control; an `a: str` fails `A == str?` (#1834).
+#[test]
+fn a_public_requirement_reads_one_nullable_operand_and_keeps_another_whole() {
+    let check = |public: &str, candidate: &str, parameters: &str| {
+        module(&format!(
+            "operator fallback<T>(x: T) -> bool\n\
+             impl const fn fallback(x: i64) -> bool => true\n\
+             operator describe<A, D>(a: A, d: D) -> i64{public}\n\
+             impl const fn describe<A, D>(a: A, d: D) -> i64{candidate} => 31\n\
+             const fn use_it({parameters}) -> i64 => describe(a, d)\n"
+        ))
+    };
+    let condition = " requires A == str? && fallback(D)";
+    for (public, candidate, parameters) in [
+        (condition, "", "d: i64?, a: str?"),
+        (condition, "", "d: i64, a: str?"),
+        ("", condition, "d: i64?, a: str?"),
+        (
+            " requires A == str?",
+            " requires fallback(D)",
+            "d: i64?, a: str?",
+        ),
+    ] {
+        let checked = check(public, candidate, parameters);
+        assert!(
+            !checked.rejected,
+            "{public} / {candidate}: {}",
+            checked.report
+        );
+    }
+    let checked = check(condition, "", "a: str, d: i64?");
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "operator/operator.no_candidate"),
+        "{}",
+        checked.report
+    );
+}

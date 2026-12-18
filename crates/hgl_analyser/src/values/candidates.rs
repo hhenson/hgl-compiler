@@ -714,11 +714,28 @@ impl<'a> Typer<'a> {
                     .iter()
                     .flat_map(|condition| condition.generic_reads(program))
                     .collect();
+                // GEN-5 A6: the operator's `requires` is a condition of the
+                // candidate too. A public parameter it reads is decided by
+                // the candidate's parameter in that slot, so the generic
+                // parameters that one names may need another form.
+                let public_uses: Vec<Location> = operator_declaration
+                    .requirement(program)
+                    .iter()
+                    .flat_map(|condition| condition.generic_reads(program))
+                    .collect();
+                let publicly_read: Vec<&Type> = public
+                    .parameters
+                    .iter()
+                    .zip(public.candidate_parameters(signature))
+                    .filter(|(parameter, _)| mentions(&parameter.ty, &public_uses))
+                    .filter_map(|(_, slot)| Some(&signature.parameters.get(slot?)?.ty))
+                    .collect();
                 signature
                     .generics
                     .iter()
                     .map(|generic| {
                         uses.contains(&generic.at)
+                            || publicly_read.iter().any(|ty| mentions(ty, &[generic.at]))
                             || signature
                                 .parameters
                                 .iter()
@@ -731,18 +748,37 @@ impl<'a> Typer<'a> {
                 Vec::new()
             };
             let condition = clause;
+            // GEN-5 A6: the operator's `requires` can rule out a form of a
+            // bare candidate parameter that a bare public parameter's slot
+            // takes. Each such candidate parameter, by where it is
+            // declared, with the public parameter it stands for.
+            let public_condition = operator_declaration.requirement(program);
+            let public_names: Vec<(Location, (Location, &str))> = public
+                .parameters
+                .iter()
+                .zip(public.candidate_parameters(signature))
+                .filter_map(|(parameter, slot)| {
+                    let Type::Parameter { at: public_at, .. } = &parameter.ty else {
+                        return None;
+                    };
+                    let Type::Parameter { at, .. } = &signature.parameters.get(slot?)?.ty else {
+                        return None;
+                    };
+                    let named = public.generics.iter().find(|g| g.at == *public_at)?;
+                    Some((*at, (named.at, named.name.as_str())))
+                })
+                .collect();
             // The parameters whose read a tie refused: a reading that keeps
             // one whole is tried too.
             let mut kept_whole = vec![false; signature.generics.len()];
-            let rejects_form = |generic: &GenericParameter, ty: &Type| {
-                let Some(condition) = &condition else {
-                    return false;
-                };
+            // Whether `condition` does not hold with the generic parameter
+            // declared at `at`, and written `name`, of type `ty`.
+            let rejects = |condition: &SourceUse, (at, name): (Location, &str), ty: &Type| {
                 let partial: Condition = Condition {
                     program,
                     value_of: &|_| None,
                     constant: &|_, _| None,
-                    type_of: &|name| (name == generic.name).then(|| ty.clone()),
+                    type_of: &|written| (written == name).then(|| ty.clone()),
                     annotation: &|node| {
                         let read = program.written_of(node.owner, node.used)?;
                         (whole(&read.ty) && !names_parameter(&read.ty)).then(|| read.ty.clone())
@@ -751,7 +787,7 @@ impl<'a> Typer<'a> {
                     category: &|node, category| {
                         matches!(
                             program.binding_of(node.owner, node.used),
-                            Some(Binding::Local { at, .. }) if *at == generic.at && node.direct()
+                            Some(Binding::Local { at: bound, .. }) if *bound == at && node.direct()
                         )
                         .then(|| super::requirements::category_holds(program, ty, category))
                         .flatten()
@@ -759,6 +795,15 @@ impl<'a> Typer<'a> {
                     unvalued: &std::cell::Cell::new(false),
                 };
                 holds(condition, &partial) == Some(false)
+            };
+            let rejects_form = |generic: &GenericParameter, ty: &Type| {
+                let own = (condition.as_ref())
+                    .is_some_and(|condition| rejects(condition, (generic.at, &generic.name), ty));
+                own || public_condition.as_ref().is_some_and(|condition| {
+                    (public_names.iter())
+                        .filter(|(at, _)| *at == generic.at)
+                        .any(|&(_, named)| rejects(condition, named, ty))
+                })
             };
             // Each queued alternative chooses one more result read. Try
             // lower bounds in order and stop once they exceed an admitted
