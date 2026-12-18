@@ -752,15 +752,12 @@ pub(crate) fn expand_pattern(pattern: &Type, at: Location, each: &Type) -> Type 
 /// GEN-30, condition 2: `pattern`, the pattern of an expansion of the pack
 /// at `at`, with each expansion of that pack written inside it, `...Ts`,
 /// as `types`, every type of the pack. The lone `Ts` stays one type.
-pub(crate) fn with_inner_expansions(pattern: &Type, at: Location, types: &[Type]) -> Type {
-    substitute(
-        pattern,
-        &[],
-        &|_, _, _| None,
-        &|pack| (pack == at).then(|| types.to_vec()),
-        Some(at),
-        None,
-    )
+/// `None` where that is past the type-size bound, [`WEIGHT`]: it is
+/// weighed before it is made (GEN-10).
+pub(crate) fn with_inner_expansions(pattern: &Type, at: Location, types: &[Type]) -> Option<Type> {
+    let pack = |pack: Location| (pack == at).then(|| types.to_vec());
+    (substituted_weight(pattern, &[], &pack, Some((at, 1))) <= WEIGHT)
+        .then(|| substitute(pattern, &[], &|_, _, _| None, &pack, Some(at), None))
 }
 
 /// GEN-10, GEN-10d and GEN-30: whether `part` spreads the pack declared

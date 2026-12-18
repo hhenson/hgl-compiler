@@ -7161,13 +7161,16 @@ fn each_holds(
     for (position, ty) in pack.types.iter().enumerate() {
         // GEN-10: a zero-length forwarded pack contributes no element
         // to an each/any view, even while its tuple marker is symbolic.
-        let source = match ty {
-            Type::Parameter { at, .. }
-                if pack.tuple_sources.contains(at) || pack.forwarded_from == Some(*at) =>
-            {
-                Some(*at)
-            }
-            _ => None,
+        let forwarded =
+            |at: &Location| pack.tuple_sources.contains(at) || pack.forwarded_from == Some(*at);
+        // GEN-30: a pattern written for a source pack, `...Pair<Us, i64>`,
+        // stands for one element at each of the source's types. That
+        // element is the pattern with `Us` one type, and the source's
+        // bounds say how many there are (GEN-7, GEN-10a).
+        let (source, ty) = match ty {
+            Type::Parameter { at, .. } if forwarded(at) => (Some(*at), ty),
+            Type::Expansion { pack: at, pattern } if forwarded(at) => (Some(*at), &**pattern),
+            _ => (None, ty),
         };
         let bounds = source.and_then(|at| type_pack_bounds(of.program, at));
         if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {

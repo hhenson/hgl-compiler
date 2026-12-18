@@ -2620,12 +2620,13 @@ fn infer_each(
     // GEN-30, condition 2: an expansion of the pack written inside its
     // pattern, `...Ts` in `tuple<Ts, ...Ts>`, is every type of the pack.
     // It takes `length` places and binds nothing here: the call's check
-    // of the argument holds it to the types found.
+    // of the argument holds it to the types found. A pattern past the
+    // type-size bound for `length` types finds nothing (GEN-10).
     let pattern = crate::declared::with_inner_expansions(
         pattern,
         generics[pack].at,
         &vec![Type::Unknown; length],
-    );
+    )?;
     let mut each = generics.to_vec();
     each[pack].kind = GenericKind::Type;
     let mut local = found.to_vec();

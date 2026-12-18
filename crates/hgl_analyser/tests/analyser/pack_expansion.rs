@@ -750,11 +750,22 @@ fn r6_r2_3_an_inferred_pattern_capture_keeps_its_type_and_requirements() {
 }",
         "type/type.mismatch",
     );
+    let structures = "const fn structures<...Ts>(x: tuple<...Ts>) -> bool requires each T in types(Ts) { T in struct } => true\n";
     rejects_with(
-        "const fn structures<...Ts>(x: tuple<...Ts>) -> bool requires each T in types(Ts) { T in struct } => true
-const fn f<...Us{2}>(xs: tuple<...list<Us>>) -> bool => structures(xs)",
+        &format!(
+            "{structures}const fn f<...Us{{2}}>(xs: tuple<...list<Us>>) -> bool => structures(xs)"
+        ),
         "constraint/requires.unmet",
     );
+    // The pattern's type is tested at each of the source's types: a
+    // `Pair<Us, i64>` is a struct, and no type of `Us{0}` is tested
+    // (GEN-7, GEN-10a).
+    accepts(&format!(
+        "{structures}const fn f<...Us{{2}}>(xs: tuple<...Pair<Us, i64>>) -> bool => structures(xs)"
+    ));
+    accepts(&format!(
+        "{structures}const fn f<...Us{{0}}>(xs: tuple<...list<Us>>) -> bool => structures(xs)"
+    ));
 }
 
 #[test]
@@ -876,6 +887,15 @@ const fn h() -> bool {
 }",
         "type/type.mismatch",
     );
+    // Inference weighs the inner expansions as it writes them: three
+    // nested ones over 22 types are past the type-size bound, and a flat
+    // tuple of integers matches none of them.
+    let flat = vec!["1"; 22].join(", ");
+    let checked = common::module(&format!(
+        "{DECLARATIONS}const fn g<...Ts>(y: tuple<...tuple<Ts, ...tuple<Ts, ...tuple<Ts, ...Ts>>>>) -> bool => true
+test t {{ assert g(({flat})) }}"
+    ));
+    assert!(checked.rejected, "{}", checked.report);
     // Each inner tuple holds every type of the pack after its own.
     assert!(
         !codes(
