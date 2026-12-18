@@ -107,8 +107,11 @@ transpiler: partial
   written as a private C++ helper, as a static function argument is: in a
   value function, a node's hook, a lambda a fixed receiver is given, each
   pass of a field loop (CTRL-12), nested, and in a generic function, placed
-  in each instance (GEN-2) (#1884). A graph's direct call, and one waiting
-  for pack inputs (CTRL-16), is not closed and is declined.
+  in each instance (GEN-2) (#1884). A direct call in a hook is given the
+  child it reads, `q.bid`, as an input of its own, where the hook has
+  admitted it, and not the whole input, which `all_valid` alone admits
+  (TIME-1). A graph's direct call, and one waiting for pack inputs
+  (CTRL-16), is not closed and is declined.
 - Left: C++ declines an early return inside an ordinary call argument (#985) and some temporal branch continuations (#986). The analyser also rejects a valued source return under the proposed SOURCE-4.
 
 ## FN-8

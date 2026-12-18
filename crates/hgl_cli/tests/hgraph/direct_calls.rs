@@ -125,6 +125,64 @@ fn a_direct_anonymous_call_in_value_code_is_written() {
     }
 }
 
+/// FN-14, TIME-1: a direct call in a hook is given the child it reads,
+/// `q.bid`, and not the whole input, which reads every field: the call
+/// is `anonymous_00_(7, checked_value(child<0>(q)))`, as a read of the
+/// child in the hook is.
+#[test]
+fn a_direct_call_in_a_hook_is_given_only_the_child_it_reads() {
+    let root = scratch("direct-anonymous-call-child");
+    let file = write(
+        &root,
+        "src/review/shift.hgl",
+        concat!(
+            "module review.shift\n",
+            "struct Quote {\n    bid: i64\n    ask: i64\n}\n",
+            "fn child(q: Quote) -> i64 {\n",
+            "    when valid(q.bid) { return (fn(b: i64) -> i64 => b + q.bid)(7) }\n",
+            "}\n",
+            "fn whole(q: Quote) -> i64 {\n",
+            "    when all_valid(q) { return (fn(b: i64) -> i64 => b + q.bid + q.ask)(7) }\n",
+            "}\n",
+        ),
+    );
+    let out = root.join("out");
+    let output = hgl_in(
+        &[
+            "emit",
+            &file,
+            "--target",
+            "hgraph",
+            "--out",
+            &argument(&out),
+        ],
+        &[],
+        &[],
+    );
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let code = std::fs::read_to_string(out.join("modules/mod-review-shift.cpp"))
+        .expect("the module is written");
+    let calls: Vec<&str> = code
+        .lines()
+        .filter(|line| line.contains("anonymous_0") && line.contains("(7,"))
+        .collect();
+    assert_eq!(calls.len(), 2, "{code}");
+    // `child`: the child's read, with no whole input.
+    assert!(
+        calls[0].contains("::hglrt::checked_value(::hglrt::child<0>(q_hgl))")
+            && !calls[0].contains("whole_value"),
+        "{}",
+        calls[0]
+    );
+    // `whole`: the child `all_valid` of the input admits, read as before.
+    assert!(
+        calls[1].contains("child<0>(q_hgl)") && calls[1].contains("child<1>(q_hgl)"),
+        "{}",
+        calls[1]
+    );
+}
+
 /// FN-7, FN-10, FN-14, CTRL-12: the calls are run. #1884's field loop
 /// calls its lambda once for each field; a field loop's call reads the
 /// name of each field and an immutable local and a parameter it
@@ -132,7 +190,8 @@ fn a_direct_anonymous_call_in_value_code_is_written() {
 /// with no written result gives its body's. A generic function's call
 /// is placed in each instance, an operation it requires answered there
 /// (GEN-2, GEN-7); a node's hook calls one that captures its state's
-/// snapshot and its input (TIME-1).
+/// snapshot and its input (TIME-1), and one that reads a field of an
+/// input whose other field has not ticked.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn direct_anonymous_calls_run_on_the_sdk() {
@@ -175,6 +234,16 @@ fn direct_anonymous_calls_run_on_the_sdk() {
                 "        return total\n",
                 "    }\n",
                 "}\n",
+                "struct Quote {\n",
+                "    bid: i64\n",
+                "    ask: i64\n",
+                "}\n",
+                "fn feed(step: i64) -> Quote {\n",
+                "    when { return delta<Quote>(bid: step) }\n",
+                "}\n",
+                "fn read_bid(q: Quote) -> i64 {\n",
+                "    when valid(q.bid) { return (fn(b: i64) -> i64 => b + q.bid)(7) }\n",
+                "}\n",
                 "test the_calls_run {\n",
                 "    let x = Mixed(a: (1, 2), b: \"z\", c: 3)\n",
                 "    assert probe(x)\n",
@@ -190,6 +259,9 @@ fn direct_anonymous_calls_run_on_the_sdk() {
                 "}\n",
                 "test a_hook_calls_it {\n",
                 "    assert eval hooked(x: [1, 5]) == [2, 8]\n",
+                "}\n",
+                "test a_hook_reads_only_the_child {\n",
+                "    assert eval read_bid(feed(step: [3, 5])) == [10, 12]\n",
                 "}\n",
             )
         ),
@@ -207,7 +279,8 @@ fn direct_anonymous_calls_run_on_the_sdk() {
         "passed   executable  review.direct::the_calls_run\n\
          passed   executable  review.direct::an_instance_places_the_call\n\
          passed   executable  review.direct::a_hook_calls_it\n\
+         passed   executable  review.direct::a_hook_reads_only_the_child\n\
          rejection cases: 0 passed, 0 failed\n\
-         executable cases: 3 passed, 0 failed, 0 not run\n"
+         executable cases: 4 passed, 0 failed, 0 not run\n"
     );
 }

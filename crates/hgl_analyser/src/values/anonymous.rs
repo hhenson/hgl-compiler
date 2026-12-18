@@ -11,6 +11,7 @@ use hgl_diagnostics::Location;
 
 use super::Typer;
 use super::arguments::{Slot, Takes};
+use super::children::ChildPath;
 use super::fit::whole;
 use super::lifting::ImmediateValues;
 use crate::declared::substitute_within;
@@ -43,12 +44,32 @@ pub(super) struct AnonymousFlow {
     pub(super) immediate_values: Option<ImmediateBindings>,
     /// Direct calls whose category can be revisited along a reached path.
     pub(super) immediate_calls: Vec<(Location, Rc<flow::ImmediateCall>)>,
+    /// The children of an enclosing hook's inputs a direct call's body
+    /// reads, given it as inputs of its own (FN-14, TIME-1). `None`
+    /// where the body is not a direct call's in a hook.
+    pub(super) lift: Option<ChildLift>,
+}
+
+/// The reads of an enclosing hook's temporal children by a direct call's
+/// body (TIME-1): each is evaluated where the call is, and the body is
+/// given its value, not the whole input, which reads every field.
+pub(super) struct ChildLift {
+    /// What the hook had proved where the call is written. A child is
+    /// lifted only where these admit it; one a test in the body admits
+    /// is read where that test is.
+    pub(super) facts: Vec<super::Fact>,
+    /// Each child lifted: its path, its input of the body and its read
+    /// where the call is.
+    pub(super) reads: Vec<(ChildPath, LocalId, Expr)>,
 }
 
 pub(super) struct AnonymousDefinition {
     pub(super) body: Body,
     pub(super) captures: Vec<LocalId>,
     pub(super) pack_captures: Vec<(usize, PackKey)>,
+    /// The reads of an enclosing hook's children, where a direct call is,
+    /// that its body is given after its other inputs (TIME-1).
+    pub(super) lifted: Vec<Expr>,
 }
 
 impl Typer<'_> {
@@ -252,9 +273,15 @@ impl Typer<'_> {
             }),
             ..(*self.env).clone()
         };
+        // TIME-1: a direct call in a hook is given the children it reads.
+        let lift = (direct_call.is_some() && closes && self.reads_children()).then(|| ChildLift {
+            facts: self.flow.present.clone(),
+            reads: Vec::new(),
+        });
         let outer_flow = self.anonymous_flow.replace(AnonymousFlow {
             immediate_values,
             immediate_calls: Vec::new(),
+            lift,
         });
         let outer_knows_values = outer_flow
             .as_ref()
@@ -343,6 +370,12 @@ impl Typer<'_> {
                     };
                     Some((at, Rc::new(body)))
                 });
+            let lifted = typer
+                .anonymous_flow
+                .as_mut()
+                .and_then(|scope| scope.lift.take())
+                .map(|lift| lift.reads)
+                .unwrap_or_default();
             let output = statements
                 .filter(|_| closes && !needs_pack_inputs)
                 .map(|statements| {
@@ -356,7 +389,12 @@ impl Typer<'_> {
                         locals: typer.flow.locals.clone(),
                         statements,
                     };
-                    close(body, first_local, count, specialization != Some(true))
+                    close(
+                        body,
+                        (first_local, count),
+                        &lifted,
+                        specialization != Some(true),
+                    )
                 })
                 // FN-7: a direct call whose closed body is not typed is
                 // not its callee; what its body selected is taken back.
@@ -411,7 +449,7 @@ impl Typer<'_> {
                 listed: false,
             })
             .collect();
-        let arguments = self.bind(keyword, list, &slots, Takes::Parameters);
+        let mut arguments = self.bind(keyword, list, &slots, Takes::Parameters);
         for argument in &arguments {
             if let Some(index) = argument.parameter {
                 parameters[index]
@@ -423,7 +461,7 @@ impl Typer<'_> {
             .anonymous_result(function)
             .or_else(|| expected.cloned())
             .unwrap_or(Type::Unknown);
-        let template = FunctionType {
+        let mut template = FunctionType {
             value: true,
             parameters: parameters
                 .iter()
@@ -458,7 +496,20 @@ impl Typer<'_> {
                 mut body,
                 captures,
                 pack_captures,
+                lifted,
             } = definition;
+            // TIME-1: the body's other inputs are the children it reads.
+            for value in lifted {
+                template.parameters.push(FunctionParameter::Fixed {
+                    name: None,
+                    ty: value.ty.clone(),
+                });
+                arguments.push(Argument {
+                    parameter: Some(template.parameters.len() - 1),
+                    pack: None,
+                    value,
+                });
+            }
             super::record(self.env.program, &mut body, false);
             Callee::Anonymous(Box::new(AnonymousFunction {
                 at: function.at(),
@@ -502,7 +553,12 @@ fn typed(result: Option<&Type>, body: &Body) -> bool {
 
 /// Put the anonymous function's inputs and captures first in its own
 /// local table. Every outer reference then has an explicit input.
-fn close(mut body: Body, first: LocalId, parameters: usize, value: bool) -> AnonymousDefinition {
+fn close(
+    mut body: Body,
+    (first, parameters): (LocalId, usize),
+    lifted: &[(ChildPath, LocalId, Expr)],
+    value: bool,
+) -> AnonymousDefinition {
     let mut captures = Vec::new();
     let mut packed = Vec::new();
     let mut capture_entry = |pack: LocalId, key: &PackKey, ty: &Type| {
@@ -581,10 +637,13 @@ fn close(mut body: Body, first: LocalId, parameters: usize, value: bool) -> Anon
     let ordinary_captures = captures.len();
     let pack_captures = materialize_pack_captures(&mut body, &mut captures, &packed);
     let mut remapped = vec![0; body.locals.len()];
+    // TIME-1: the children a direct call is given follow its parameters.
+    let given = |local: &LocalId| lifted.iter().any(|(_, input, _)| input == local);
     let order = (first..first + parameters)
+        .chain(lifted.iter().map(|(_, input, _)| *input))
         .chain(captures[..ordinary_captures].iter().copied())
         .chain(ordinary_locals..body.locals.len())
-        .chain(first + parameters..ordinary_locals);
+        .chain((first + parameters..ordinary_locals).filter(|local| !given(local)));
     body.locals = order
         .enumerate()
         .map(|(new, old)| {
@@ -601,6 +660,7 @@ fn close(mut body: Body, first: LocalId, parameters: usize, value: bool) -> Anon
         body,
         captures,
         pack_captures,
+        lifted: lifted.iter().map(|(_, _, read)| read.clone()).collect(),
     }
 }
 
