@@ -15,7 +15,7 @@ pub(super) use solving::{strip_null, strip_null_where_resolved};
 pub(crate) use categories::Categories;
 pub(super) use fields::{field_types, field_view, over_fields};
 use finite::FiniteDomains;
-pub(in crate::values) use rejections::{past_part_nesting, rejected_reading};
+pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
 use solving::TrialFacts;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};

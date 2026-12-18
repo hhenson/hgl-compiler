@@ -2907,7 +2907,7 @@ fn a_field_loop_rejection_is_of_its_reading() {
         &'static [(u32, &'static str)],
         bool,
     );
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         (
             "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool && judge(U) -> bool => a == b\n",
             "x: Mixed",
@@ -2939,6 +2939,18 @@ fn a_field_loop_rejection_is_of_its_reading() {
             "x: Mixed",
             "same(p.a, pass_pair(item))",
             &[(41, "type/type.mismatch EXPR-5")],
+            true,
+        ),
+        // The inner call is rejected by its `requires` for the `i64` field
+        // alone, and the error is at the argument's own span: it is the
+        // inner call's, so `same` is rejected for that reading only, and
+        // the `tuple<Grade, i64>` field still reports its part (round 6).
+        (
+            "const fn pass_pair<V>(a: tuple<Grade, i64>, v: V) -> tuple<Grade, i64> requires judge(V) -> bool => a\n\
+             const fn same<U>(a: U, b: tuple<Grade, i64>) -> bool requires eq_(U, U) -> bool => true\n",
+            "x: Mixed",
+            "same(p.a, pass_pair(p.a, item))",
+            &[(31, "constraint/requires.unmet GEN-3")],
             true,
         ),
         // The reading with the part is the one that does not fit.

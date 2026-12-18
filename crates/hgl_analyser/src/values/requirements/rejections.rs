@@ -38,6 +38,33 @@ pub(in crate::values) fn rejected_reading(
         )
 }
 
+/// True where `value` is a call the typer rejected, by what it gave its
+/// callee (GEN-3, ERR-9, CTRL-12). The error that rejects it lies at
+/// `value`'s own span, which is the span of the argument that holds it:
+/// it is the inner call's, and says nothing of the call it is an argument
+/// of (`same(p.a, pass_pair(p.a, item))`).
+pub(in crate::values) fn rejected_call(program: &Program, value: &hir::Expr) -> bool {
+    let hir::ExprKind::Call {
+        callee, arguments, ..
+    } = &value.kind
+    else {
+        return false;
+    };
+    let Some(declaration) = callee.declaration() else {
+        return false;
+    };
+    let given: Vec<Type> = arguments
+        .iter()
+        .map(|argument| argument.value.ty.clone())
+        .collect();
+    recorded_rejection(
+        program,
+        (declaration, value.at),
+        (callee.generics(), callee.type_packs()),
+        Some(&given),
+    )
+}
+
 /// True where the typer recorded the rejection of this call
 /// ([`Program::rejected_instances`]).
 pub(super) fn recorded_rejection(

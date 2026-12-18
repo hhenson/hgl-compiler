@@ -2616,7 +2616,11 @@ impl<'a> Typer<'a> {
         let inside = |site: Location| {
             arguments.iter().any(|argument| {
                 let given = argument.value.at;
-                site != given
+                // An error at the argument's own span is the argument
+                // call's where that call was rejected, and this call's
+                // where it was not (a mismatch, EXPR-5).
+                (site != given
+                    || super::requirements::rejected_call(self.env.program, &argument.value))
                     && site.file == given.file
                     && given.span.start <= site.span.start
                     && site.span.end <= given.span.end
