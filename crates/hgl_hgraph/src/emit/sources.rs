@@ -287,8 +287,10 @@ impl Emitter<'_> {
             return;
         };
         // FN-20: a source has no input (SOURCE-1), so each of its `expect`
-        // lines reads none, and is checked once, as the node starts. An
-        // instance has none read, and is declined (#1871).
+        // lines reads none, and is checked once, as the node starts: after
+        // its state and caches are initialised (TIME-5), as a node's are,
+        // and before the `start` hook's own statements. An instance has
+        // none read, and is declined (#1871).
         let mut start_guards = String::new();
         if instance.is_none()
             && let Some(expectations) = program.modules[self.module]
@@ -337,8 +339,8 @@ impl Emitter<'_> {
              {INDENT}static void start({start})\n{INDENT}{{\n\
              {INDENT}{INDENT}state_.set(state_type_{{}});\n\
              {INDENT}{INDENT}state_type_& kept_ = state_.modify();\n\
-             {start_guards}\
              {start_before}\
+             {start_guards}\
              {INDENT}{INDENT}kept_.frame_.emplace(body_({given}));\n\
              {start_after}\
              {INDENT}}}\n\n\

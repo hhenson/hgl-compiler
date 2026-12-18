@@ -13,10 +13,10 @@
 //! | A line of a value function | at the top of its body, before its statements: `if (!(places >= 0)) { ::hglrt::fail("numeric.out_of_range", "expect places >= 0"); }`, an execution failure of the call (ERR-1) |
 //! | A line of a value function that gives `result<U, error>` | the same, with `return ::std::unexpected(::hglrt::make_error("expect ...", ::std::string{"..."}));`: the function's own `err(...)` (ERR-5) |
 //! | A line of a value function lifted in a graph (FN-6) | its function's: the node calls the function each time it is evaluated |
-//! | A line of a graph | at the top of its `compose`, a failure of the graph's building |
+//! | A line of a graph | at the top of its `compose`, a failure of the graph's building; a graph with a line is fallible composition, so in a temporal branch it is built where the branch is selected (CTRL-2, `hgl_lower::graphs`) |
 //! | A line of a node that reads no input | in its `start`, before the hook's own statements, a failure of the node's start; the node is given a `start` for it |
-//! | A line of a node that reads an input | in its `eval`, before its first `when`, under the validity of each input it reads, one with children where no struct, tuple, fixed list or window in it is valid and not all valid, `::hglrt::fn_admitted` (FN-12, core's LIFT-11): a failure of the node |
-//! | A line of a source | in its `start`, as a node's that reads no input: a source has no input (SOURCE-1) |
+//! | A line of a node that reads an input | in its `eval`, before its first `when`, under the validity of each input it reads, one with children where no struct, tuple, fixed list or window in it is valid and not all valid, `::hglrt::fn_admitted` (FN-12, core's LIFT-11), then each input it reads read whole, `const auto expected_00_ = ...;`, and the condition reading that value under the input's name a block in: a failure of the node |
+//! | A line of a source | in its `start`, after its state and caches are initialised (TIME-5) and before the hook's own statements, as a node's that reads no input: a source has no input (SOURCE-1) |
 //!
 //! A node's line that reads an input is no handler: it subscribes to no
 //! input. It counts in the node's validity by the inputs it reads
@@ -72,6 +72,10 @@ pub(super) struct Guard<'g> {
     /// What must hold for the line to be checked; the line is passed
     /// over where one does not.
     pub(super) admitted: Vec<String>,
+    /// Each input the line reads, a local, with the C++ that reads its
+    /// value whole once the line is admitted: the condition reads that
+    /// value, as a lifted function's argument is read (FN-12).
+    pub(super) bound: Vec<(usize, String)>,
 }
 
 impl<'g> Guard<'g> {
@@ -80,6 +84,7 @@ impl<'g> Guard<'g> {
         Guard {
             line,
             admitted: Vec::new(),
+            bound: Vec::new(),
         }
     }
 }
@@ -142,15 +147,33 @@ impl Emitter<'_> {
                     "return ::std::unexpected(::{library}::make_error({message}, ::std::string{{{code}}}));"
                 ),
             };
-            let inner = depth + 1;
-            let within = INDENT.repeat(inner);
+            let mut inner = depth + 1;
             let mut checked = String::new();
+            // FN-12: each input the line reads is read whole once, and the
+            // condition reads that value under the input's own name, a
+            // block in: C++ lets an inner block's name hide a parameter's.
+            if !guard.bound.is_empty() {
+                let outer = INDENT.repeat(inner);
+                let mut hidden = String::new();
+                for (local, read) in &guard.bound {
+                    let held = names::temporary("expected", self.temporary());
+                    let name = scope.local(*local);
+                    checked.push_str(&format!("{outer}const auto {held} = {read};\n"));
+                    hidden.push_str(&format!("{outer}{INDENT}const auto& {name} = {held};\n"));
+                }
+                checked.push_str(&format!("{outer}{{\n{hidden}"));
+                inner += 1;
+            }
+            let within = INDENT.repeat(inner);
             self.with_statement_prelude(&mut scope, inner, &mut checked, |emitter, scope, out| {
                 let condition = emitter.expression(scope, &line.condition);
                 out.push_str(&format!(
                     "{within}if (!({condition}))\n{within}{{\n{within}{INDENT}{raise}\n{within}}}\n"
                 ));
             });
+            if !guard.bound.is_empty() {
+                checked.push_str(&format!("{}}}\n", INDENT.repeat(depth + 1)));
+            }
             let opening = if guard.admitted.is_empty() {
                 format!("{indent}{{\n")
             } else {

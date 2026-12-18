@@ -105,6 +105,10 @@ fn clipped_by(price: f64, floor: f64, const n: f64) -> f64 => clipped(price, flo
 fn floored_alone(price: f64) -> f64 => floored(price)
 fn counted_by(const n: i64) -> i64 => counted(limit: n)
 fn built_by(price: f64, const n: f64) -> f64 => built(price, n)
+fn built_when(open: bool, x: f64, const n: f64) -> f64 {
+    if open { return built(x, n) }
+    return x
+}
 const fn is_stepped_err(n: i64) -> bool => is_err(stepped(n))
 const fn step_message(n: i64) -> str {
     let r = stepped(n)
@@ -281,9 +285,43 @@ test an_unset_position_is_read_by_the_line {
     assert eval unset_second(step: [1]) == [7]
 }
 
+fn sibling(xs: list<i64>) -> i64
+    expect xs[1] >= 0 raises "order.price"
+{
+    when modified(xs) && valid(xs[1]) { return xs[1] }
+}
+
+fn unset_sibling(step: i64) -> i64 => sibling(write_list(step))
+
+test an_unset_sibling_fails_the_line {
+    assert raises("value.unset_read") { eval unset_sibling(step: [0]) }
+    assert eval unset_sibling(step: [1]) == [7]
+}
+
+fn write_prices(step: i64) -> list<f64> {
+    when {
+        if step == 0 { return delta<list<f64>>(size_modified: 2, updated: [1: 7.0]) }
+        return delta<list<f64>>(size_modified: 2, updated: [0: 1.0, 1: 7.0])
+    }
+}
+
+fn unpriced(xs: list<f64>) -> f64
+    expect xs[0] != xs[0] raises "order.price"
+{
+    when modified(xs) && valid(xs[1]) { return xs[1] }
+}
+
+fn unpriced_of(step: i64) -> f64 => unpriced(write_prices(step))
+
+test an_unset_f64_position_is_read_as_nan {
+    assert eval unpriced_of(step: [0]) == [7.0]
+    assert raises("order.price") { eval unpriced_of(step: [1]) }
+}
+
 fn write_book(step: i64) -> dict<i64, i64> {
     when {
         if step == 0 { return [1: 4] }
+        if step == 2 { return [2: 4] }
         return [1: -1]
     }
 }
@@ -299,6 +337,23 @@ fn booked_of(step: i64) -> i64 => booked(write_book(step))
 test a_dictionary_input_is_read_by_the_line {
     assert eval booked_of(step: [0]) == [4]
     assert raises("order.price") { eval booked_of(step: [1]) }
+    assert raises("value.missing_key") { eval booked_of(step: [2]) }
+}
+
+fn cached(const n: i64) -> i64
+    expect n > 0 raises "numeric.out_of_range"
+{
+    cache q: i64 = 1 // n
+    {
+        yield 1us: q
+    }
+}
+
+fn cached_by(const n: i64) -> i64 => cached(n: n)
+
+test a_source_initialises_its_caches_before_its_lines {
+    assert eval cached_by(n: 1) == [_, 1]
+    assert raises("numeric.division_by_zero") { eval cached_by(n: 0) }
 }
 
 test a_source_checks_its_lines_as_it_starts {
@@ -314,6 +369,13 @@ test a_struct_input_is_read_where_all_valid {
 test a_graph_checks_its_lines_where_it_is_built {
     assert eval built_by(price: [1.0], n: 2.0) == [2.0]
     assert raises("numeric.out_of_range") { eval built_by(price: [1.0], n: 0.0) }
+}
+
+test a_graph_in_a_branch_checks_its_lines_where_selected {
+    assert eval built_when(open: [false], x: [2.0], n: 0.0) == [2.0]
+    assert raises("numeric.out_of_range") {
+        eval built_when(open: [true], x: [2.0], n: 0.0)
+    }
 }
 "#;
 
@@ -333,7 +395,7 @@ fn expect_lines_are_guards_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 21 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 25 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

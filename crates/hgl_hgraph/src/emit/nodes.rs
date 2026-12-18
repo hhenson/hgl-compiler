@@ -876,22 +876,29 @@ impl Emitter<'_> {
             && !evaluated.is_empty()
         {
             let library = runtime::NAMESPACE;
-            let guards: Vec<Guard> = evaluated
-                .iter()
-                .map(|(line, read)| Guard {
+            let mut guards: Vec<Guard> = Vec::new();
+            for (line, read) in &evaluated {
+                let mut admitted = Vec::new();
+                let mut bound = Vec::new();
+                for &local in read {
+                    let view = local_names.local(&body.locals, local);
+                    let parameter = &signature.parameters[local];
+                    let whole = read_with_children(program, &parameter.ty);
+                    let valid = if whole { "fn_admitted" } else { "fn_valid" };
+                    admitted.push(format!("::{library}::{valid}({view})"));
+                    // FN-12: the line reads the value the input holds, as a
+                    // lifted argument is passed: a dictionary's missing key
+                    // and a list's position as an ordinary value's are.
+                    if !parameter.reference {
+                        bound.push((local, self.temporal_read(&parameter.ty, &view, line.at)));
+                    }
+                }
+                guards.push(Guard {
                     line,
-                    admitted: read
-                        .iter()
-                        .map(|&local| {
-                            let view = local_names.local(&body.locals, local);
-                            let whole =
-                                read_with_children(program, &signature.parameters[local].ty);
-                            let valid = if whole { "fn_admitted" } else { "fn_valid" };
-                            format!("::{library}::{valid}({view})")
-                        })
-                        .collect(),
-                })
-                .collect();
+                    admitted,
+                    bound,
+                });
+            }
             self.node_guards(&context, expectations, &local_names, &guards, &mut written);
         }
         let mut handlers = String::new();
@@ -1075,6 +1082,12 @@ impl Emitter<'_> {
             .take(parameters)
         {
             *role = outer;
+        }
+        // FN-12: an input a line reads is its value there (`Guard::bound`).
+        for guard in guards {
+            for &(local, _) in &guard.bound {
+                guarded.roles[local] = Role::Plain;
+            }
         }
         guarded.signature = context.signature.clone();
         guarded.input_reads = context.input_reads.clone();
