@@ -23,6 +23,8 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace hglrt_structs_test {
@@ -576,6 +578,29 @@ TEST_CASE("a nullable's published null is a value, read as an optional that hold
     CHECK(nullables_seen == std::vector<std::optional<i64>>{std::nullopt, 7, std::nullopt});
     CHECK(hglrt::type_name<std::optional<i64>>() == "i64?");
     CHECK(hglrt::type_name<t::d_::Quote>() == "delta<test.structs::Quote>");
+}
+
+TEST_CASE("a nullable tuple's delta updates the positions it holds, and a made tuple's position is a copy "
+          "(TYPE-14, TYPE-16, #1777)") {
+    using Inner = std::tuple<i64, bool>;
+    using Pair = std::tuple<i64, Inner>;
+    Pair held{1, Inner{2, true}};
+    // A position the delta leaves null stays as it was, a nested tuple's
+    // among them.
+    hglrt::detail::apply_whole_delta(
+        held, hglrt::delta_t<Pair>{std::nullopt, hglrt::delta_t<Inner>{std::nullopt, false}});
+    CHECK(held == Pair{1, Inner{2, false}});
+    hglrt::detail::apply_whole_delta(held, hglrt::delta_t<Pair>{7, std::nullopt});
+    CHECK(held == Pair{7, Inner{2, false}});
+
+    // A held tuple's position is the position itself; a made one's, a copy
+    // that a reference can hold past the tuple.
+    static_assert(std::is_same_v<decltype(hglrt::tuple_position<0>(held)), i64&>);
+    static_assert(std::is_same_v<decltype(hglrt::tuple_position<1>(std::as_const(held))), const Inner&>);
+    static_assert(std::is_same_v<decltype(hglrt::tuple_position<1>(Pair{})), Inner>);
+    CHECK(&hglrt::tuple_position<0>(held) == &std::get<0>(held));
+    const Inner& kept = hglrt::tuple_position<1>(Pair{3, Inner{4, true}});
+    CHECK(kept == Inner{4, true});
 }
 
 TEST_CASE("a native bundle with list fields packs and reads back (TYPE-9)") {

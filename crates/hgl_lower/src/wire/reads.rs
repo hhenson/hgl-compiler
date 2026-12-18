@@ -142,8 +142,10 @@ impl Builder<'_, '_> {
                 } else {
                     return None;
                 };
+                // TYPE-14, TYPE-15: a nullable scalar or tuple is compared
+                // whole; the target says whether it writes the payload.
                 if !input.is_connection()
-                    || !matches!(&input.ty,Type::Nullable(inner) if matches!(**inner, Type::Scalar(_)))
+                    || !matches!(&input.ty, Type::Nullable(inner) if matches!(**inner, Type::Scalar(_) | Type::Tuple(_)))
                 {
                     return None;
                 }

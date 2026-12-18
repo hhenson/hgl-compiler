@@ -409,14 +409,15 @@ struct publisher<S> {
     }
 };
 
-// ---- A nullable struct, `Quote?` (TYPE-14, TYPE-15) -------------------------
+// ---- A nullable struct or tuple, `Quote?`, `tuple<i64, i64>?` (TYPE-14, TYPE-15)
 //
-// A nullable of a struct is held whole at one endpoint, `TS<Optional<S>>`,
-// as a nullable scalar is: valid, and modified at each publication, a
-// published null among them. Its delta (`nullable_delta<S, delta_t<S>>`) is
-// a publication's whole struct told as the struct's delta with every field,
-// and a delta published to it is applied to what it held (a field a delta
-// leaves null stays as it was, TYPE-16).
+// A nullable of a struct or of a tuple is held whole at one endpoint,
+// `TS<Optional<S>>`, as a nullable scalar is: valid, and modified at each
+// publication, a published null among them. Its delta
+// (`nullable_delta<S, delta_t<S>>`) is a publication's whole value told as
+// the value's delta with every field or position, and a delta published to
+// it is applied to what it held (a field or a position a delta leaves null
+// stays as it was, TYPE-16).
 
 namespace detail {
 /// Whether `T` is a struct the compiler writes, whose fields `fields` names.
@@ -425,6 +426,14 @@ concept native_struct = requires { hgraph::native_bundle<T>::members; };
 
 template <class T>
 void apply_struct_delta(T& value, const delta_t<T>& delta);
+
+template <class T>
+void apply_tuple_delta(T& value, const delta_t<T>& delta);
+
+/// Whether `T?` is held whole at one endpoint, its delta applied part by
+/// part: a struct the compiler writes, or a tuple (TYPE-14, TYPE-16).
+template <class T>
+concept nullable_whole = native_struct<T> || is_tuple<T>::value;
 
 /// Applies `property` (a field's `delta<F>`, TYPE-16) to `field` of a
 /// nullable struct: scalars, enums and atomics assign directly; optionals
@@ -450,10 +459,12 @@ void apply_part(F& field, const P& property) {
         }
     } else if constexpr (native_struct<F> && std::is_same_v<P, delta_t<F>>) {
         apply_struct_delta(field, property);
+    } else if constexpr (is_tuple<F>::value && std::is_same_v<P, delta_t<F>>) {
+        apply_tuple_delta(field, property);
     } else {
-        static_assert(
-            std::is_same_v<F, P>,
-            "hglrt: a field of a nullable struct must be a scalar, enum, optional, nested struct or atomic");
+        static_assert(std::is_same_v<F, P>, "hglrt: a field of a nullable struct or a position of a "
+                                            "nullable tuple must be a scalar, enum, optional, struct, "
+                                            "tuple or atomic");
     }
 }
 
@@ -471,14 +482,41 @@ void apply_struct_delta(T& value, const delta_t<T>& delta) {
             ...);
     }(std::make_index_sequence<count>{});
 }
+
+/// `delta` applied to the tuple `value`: each position it holds updates the
+/// position ("In a tuple's position or a struct's field, null leaves the
+/// position or the field as it was", TYPE-16).
+template <class T>
+void apply_tuple_delta(T& value, const delta_t<T>& delta) {
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+        (
+            [&] {
+                if (const auto& position = std::get<I>(delta); position.has_value()) {
+                    apply_part(std::get<I>(value), *position);
+                }
+            }(),
+            ...);
+    }(std::make_index_sequence<std::tuple_size_v<T>>{});
+}
+
+/// Applies `delta`, the delta of a struct or a tuple, to `value`.
+template <class T>
+    requires nullable_whole<T>
+void apply_whole_delta(T& value, const delta_t<T>& delta) {
+    if constexpr (native_struct<T>) {
+        apply_struct_delta(value, delta);
+    } else {
+        apply_tuple_delta(value, delta);
+    }
+}
 } // namespace detail
 
 template <class T>
-    requires detail::native_struct<T>
+    requires detail::nullable_whole<T>
 struct endpoint_read<hgraph::TS<hgraph::Optional<T>>> {
     using delta_type = delta_t<std::optional<T>>;
 
-    /// The struct the endpoint holds, none for a published null.
+    /// The struct or tuple the endpoint holds, none for a published null.
     template <class E>
     static std::optional<T> value(const E& endpoint) {
         const hgraph::OptionalView held = endpoint.value().as_optional();
@@ -499,14 +537,14 @@ struct endpoint_read<hgraph::TS<hgraph::Optional<T>>> {
 };
 
 template <class T>
-    requires detail::native_struct<T>
+    requires detail::nullable_whole<T>
 struct publisher<hgraph::TS<hgraph::Optional<T>>> {
     template <class O>
     static void whole(const O& out, const std::optional<T>& value, std::source_location) {
         if (value.has_value()) {
-            // Box the aggregate through `hgraph::Value` so nested bundles and
-            // `std::optional` members use hgraph's nominal bundle layout rather
-            // than the raw C++ struct bytes (`static_node_core.h`).
+            // Box the aggregate or tuple through `hgraph::Value` so nested
+            // bundles and `std::optional` members use hgraph's layout rather
+            // than the raw C++ bytes (`static_node_core.h`).
             out.set(hgraph::Value{*value}.view());
         } else {
             out.set(hgraph::Null);
@@ -518,15 +556,15 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
             whole(out, std::nullopt, where);
             return;
         }
-        // The struct the output holds, or none where it is null or has
-        // not published, takes the delta's fields.
+        // The struct or tuple the output holds, or none where it is null or
+        // has not published, takes the delta's fields or positions.
         T held{};
         if (out.valid()) {
             if (auto current = endpoint_read<hgraph::TS<hgraph::Optional<T>>>::value(out)) {
                 held = *std::move(current);
             }
         }
-        detail::apply_struct_delta(held, *delta.value);
+        detail::apply_whole_delta(held, *delta.value);
         whole(out, std::optional<T>{std::move(held)}, where);
     }
 };

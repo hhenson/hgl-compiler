@@ -206,7 +206,7 @@ struct impl_
     {
         // when, line 55 (TIME-3)
         {
-            out_.set([&] { const ::hgraph::Int argument_00_ = ::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ::std::get<0>(by_hgl.value())); const ::hgraph::Int& argument_01_ = ::std::get<1>(by_hgl.value()); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
+            out_.set([&] { const ::hgraph::Int argument_00_ = ::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>(by_hgl.value())); const ::hgraph::Int& argument_01_ = ::hglrt::tuple_position<1>(by_hgl.value()); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
             return;
         }
     }
@@ -439,7 +439,7 @@ struct impl_
                 out_.set(::hglrt::checked_value(x_hgl));
                 return;
             }
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ::std::get<0>((*t_hgl.value()))));
+            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>((*t_hgl.value()))));
             return;
         }
     }
@@ -491,7 +491,7 @@ struct impl_
     {
         // when, line 113 (TIME-3)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ::std::get<1>(::hglrt::item(ts_hgl.value(), 0))));
+            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>(::hglrt::item(ts_hgl.value(), 0))));
             return;
         }
     }
@@ -772,7 +772,7 @@ struct impl_
     {
         // when, line 167 (TIME-3)
         {
-            out_.set([&] { const ::hgraph::Int argument_00_ = ::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ::std::get<0>(t_hgl.value())); const ::hgraph::Int& argument_01_ = ::std::get<0>(::hglrt::item(::std::get<1>(t_hgl.value()), 1)); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
+            out_.set([&] { const ::hgraph::Int argument_00_ = ::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>(t_hgl.value())); const ::hgraph::Int& argument_01_ = ::hglrt::tuple_position<0>(::hglrt::item(::hglrt::tuple_position<1>(t_hgl.value()), 1)); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
             return;
         }
     }
@@ -798,7 +798,7 @@ struct impl_
     {
         // when, line 171 (TIME-3)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ::std::get<1>(t_hgl.value())));
+            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>(t_hgl.value())));
             return;
         }
     }
@@ -855,7 +855,7 @@ struct impl_
     {
         // when, line 182 (TIME-3)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ::std::get<1>(t_hgl.value().held)));
+            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>(t_hgl.value().held)));
             return;
         }
     }
@@ -882,11 +882,11 @@ struct impl_
         // when, line 189 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::std::get<0>(by_hgl.value())), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>(by_hgl.value())), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::std::get<1>(by_hgl.value())), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>(by_hgl.value())), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
@@ -957,11 +957,11 @@ struct impl_
                 return;
             }
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::std::get<0>((*by_hgl.value()))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>((*by_hgl.value()))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::std::get<1>((*by_hgl.value()))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>((*by_hgl.value()))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
@@ -1090,11 +1090,11 @@ struct impl_
         // when, line 245 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::std::get<0>(::hglrt::item(::std::get<0>(by_hgl.value()), 0))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>(::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::std::get<1>(::hglrt::item(::std::get<0>(by_hgl.value()), 0))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>(::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }

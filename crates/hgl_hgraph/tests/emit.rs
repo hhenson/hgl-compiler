@@ -856,8 +856,8 @@ fn configurations_are_written() {
         "::hgraph::Scalar<\"by\", ::std::optional<::hgraph::Int>> by_hgl",
         "(!by_hgl.value().has_value())",
         "(*by_hgl.value())",
-        "::std::get<0>(by_hgl.value())",
-        "::std::get<1>(by_hgl.value().held)",
+        "::hglrt::tuple_position<0>(by_hgl.value())",
+        "::hglrt::tuple_position<1>(by_hgl.value().held)",
         // Bundled structs (TYPE-9, hgraph#1834) are held directly as their
         // `native_bundle` value, and a nullable or list of one as it is.
         "::hgraph::Scalar<\"h\", ::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl> h_hgl",
@@ -3799,6 +3799,77 @@ fn two_nullable_connections_compare_whole_in_a_graph() {
             "::hgraph::wire<::hglrt::CompareNullable<{schema}, false>>(wiring_, a_hgl, b_hgl)"
         )),
         "{unit}"
+    );
+}
+
+/// TYPE-14, TYPE-15 and OPS-2 (#1777): a graph input of `tuple<i64, i64>?`
+/// is one endpoint, `TS<Optional<std::tuple<...>>>`; its test against null
+/// is `::hglrt::CompareNull` and two of them compare whole. The tests that
+/// reach them are run, and each trace cell of the nullable tuple is written
+/// whole, as a nullable struct's is (TST-5).
+#[test]
+fn a_nullable_tuple_connection_is_one_endpoint_in_a_graph() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn present(x: tuple<i64, i64>?) -> bool => x != null\n",
+                "fn same(a: tuple<i64, i64>?, b: tuple<i64, i64>?) -> bool => a == b\n",
+                "\n",
+                "test whole_tuple_or_null {\n",
+                "    let some: tuple<i64, i64>? = (1, 2)\n",
+                "    assert eval present(x: [some, null]) == [true, false]\n",
+                "    assert eval same(a: [some, null], b: [some, some]) == [true, false]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("whole_tuple_or_null"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let payload = "::std::tuple<::hgraph::Int, ::hgraph::Int>";
+    let schema = format!("::hgraph::TS<::hgraph::Optional<{payload}>>");
+    for written in [
+        format!("::hgraph::wire<::hglrt::CompareNull<{schema}, false>>(wiring_, x_hgl)"),
+        format!("::hgraph::wire<::hglrt::CompareNullable<{schema}, true>>(wiring_, a_hgl, b_hgl)"),
+        format!(
+            "::hglrt::testing::Cell<::std::optional<{payload}>>{{::hglrt::testing::Whole<::std::optional<{payload}>>"
+        ),
+    ] {
+        assert!(unit.contains(&written), "{written} in\n{unit}");
+    }
+}
+
+/// TYPE-14 (#1777): a nullable tuple with a collection position, whose
+/// delta the held value cannot take, and one of an empty tuple (#1173) are
+/// reported, not written.
+#[test]
+fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn listed(x: tuple<list<i64>, i64>?) -> bool => x != null\n",
+                "fn empty(x: tuple<>?) -> bool => x != null\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(
+        emitted.reported,
+        vec![
+            "m.hgl:2:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
+            "m.hgl:3:10 the hgraph target does not write a temporal value of `tuple<>?` yet",
+        ]
     );
 }
 

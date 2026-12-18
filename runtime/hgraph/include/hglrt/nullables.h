@@ -71,6 +71,8 @@ struct CompareNullable {
 
 /// ERR-12: project the payload of a connection the analyser has refined
 /// in a graph. The original port may lose its value as the branch changes.
+/// The payload is published as its form takes a whole value: a scalar's
+/// set, a tuple's position by position (TYPE-9, `publisher`).
 template <class Input, class Output>
 struct ProjectNullablePayload {
     static constexpr auto name = "hgl.project_nullable_payload";
@@ -79,7 +81,7 @@ struct ProjectNullablePayload {
                      hgraph::Out<Output> out) {
         if (input.valid()) {
             if (auto payload = nullable_value(input)) {
-                out.set(*std::move(payload));
+                publish_as_form(out, *std::move(payload), std::source_location::current());
                 return;
             }
         }

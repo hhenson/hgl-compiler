@@ -357,12 +357,18 @@ transpiler: partial
   null, applies partial field deltas and refines in a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
+- Writes a nullable tuple whose positions (at any depth) are scalars with a
+  temporal form, enums, optional scalars or enums, such structs or tuples of
+  these as one endpoint, `TS<Optional<std::tuple<...>>>`, that replays,
+  records, tests against null and compares whole in a graph, applies a partial
+  delta position by position, and refines in a graph and a hook (#1777).
 - Left: a nullable of a struct with an optional struct field (deferred in
   `bundle_field` and `nullable_struct_field`) or a list field (at any depth,
   including behind an atomic field), a refined read of one in a graph, and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
-  `TS` source) are declined. Lifting T to `T?` is for a scalar and an enum. See
-  TYPE-3 for generic applications that would nest nullability.
+  `TS` source) are declined. A nullable of an empty tuple or of one with a
+  collection position is declined. Lifting T to `T?` is for a scalar and an
+  enum. See TYPE-3 for generic applications that would nest nullability.
 
 ## TYPE-15
 
@@ -380,13 +386,15 @@ transpiler: partial
 
 - Keeps null distinct from invalidity and silence in nullable scalar and enum
   connections. A supported bundle's absent optional field reads as null.
-- A graph's comparison of a nullable scalar connection with null publishes a
-  Boolean on each input publication, including a published null.
+- A graph's comparison of a nullable scalar or tuple connection with null
+  publishes a Boolean on each input publication, including a published null
+  (#1777).
 - A graph's comparison of two connections of one nullable type publishes a
   Boolean on each publication of either, two nullables compared whole, as a
   lifted `eq_<T>` does.
-- Keeps a published null of a nullable struct, `Quote?`, apart from silence: it
-  replays and records a present value, a null, and a present value again.
+- Keeps a published null of a nullable struct, `Quote?`, or of a nullable
+  tuple apart from silence: it replays and records a present value, a null,
+  and a present value again (#1777).
 - Left: a nullable of a struct with an optional struct field or a list field
   (at any depth, including behind an atomic field), a graph's null test of a
   `Quote?` connection and its comparison of two are declined (#965, #1234). A
