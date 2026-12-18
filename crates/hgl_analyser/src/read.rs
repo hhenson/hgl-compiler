@@ -272,6 +272,9 @@ struct Reader<'a> {
     /// parameters, parameters, result, parents and fields. Only there
     /// does a use say what a generic parameter is (GEN-13).
     in_signature: bool,
+    /// The type packs whose expansions' patterns are being read, the
+    /// innermost last. Each is one type in its pattern (GEN-30).
+    expanding: Vec<Location>,
     /// True while a struct is read.
     reading_struct: bool,
     /// True while a value function is read: a `const fn` or a native
@@ -331,6 +334,7 @@ impl<'a> Reader<'a> {
             generics: Vec::new(),
             evidence: Vec::new(),
             in_signature: false,
+            expanding: Vec::new(),
             reading_struct: false,
             value_function: false,
             option_owner: None,

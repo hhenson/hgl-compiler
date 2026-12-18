@@ -15,9 +15,7 @@ use super::candidates::{
 use super::dependent_packs::PackTypes;
 use super::fit::{accepts_float, is_integer_literal, open, whole};
 use super::forwarded_packs::spread_operands;
-use super::inference::{
-    ExplicitGenerics, infer, mentions, pack_bounds, tuple_pack_bindings, type_pack, unsaid,
-};
+use super::inference::{ExplicitGenerics, infer, mentions, tuple_pack_bindings, type_pack, unsaid};
 use super::law_calls::CallbackLawInput;
 use super::operands::generic_default;
 use super::{Candidate, Typer};
@@ -1753,6 +1751,7 @@ impl<'a> Typer<'a> {
                 required: !matches!(input.ty(), Type::Nullable(_)),
                 pack: None,
                 pack_bounds: (0, None),
+                written_out: None,
                 type_pack: None,
                 listed: template.value,
             })
@@ -1903,6 +1902,13 @@ impl<'a> Typer<'a> {
                         .iter()
                         .find(|pack| pack.parameter == index)
                 });
+                let bounds = super::calls::call_pack_bounds(
+                    parameter,
+                    &signature.generics,
+                    written,
+                    &self.env.signature.generics,
+                    self.env.program,
+                );
                 let name = if !parameter.configuration
                     && let Some(input) = fixed.next()
                 {
@@ -1917,7 +1923,8 @@ impl<'a> Typer<'a> {
                     required: parameter.var
                         || !parameter.has_default && !matches!(parameter.ty, Type::Nullable(_)),
                     pack: parameter.pack,
-                    pack_bounds: pack_bounds(parameter, &signature.generics, written),
+                    pack_bounds: bounds.0,
+                    written_out: bounds.1,
                     type_pack,
                     listed: value,
                 }

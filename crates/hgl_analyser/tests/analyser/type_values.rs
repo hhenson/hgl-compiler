@@ -1416,7 +1416,7 @@ const Type: i64 = 3
 const fn same<T>(value: T) -> T => value
 operator identity<T>(value: T) -> T
 impl const fn identity<T>(value: T) -> T => value
-const fn packed<...Ts>(value: tuple<Ts>) -> tuple<Ts> => value
+const fn packed<...Ts>(value: tuple<...Ts>) -> tuple<...Ts> => value
 const fn count<const N: i64>() -> i64 => N
 const fn unsettled<N>() -> i64 => 1
 test obs {
@@ -1585,7 +1585,7 @@ fn omitted_query_defaults_keep_the_bound_type_pack() {
         "m.hgl",
         r#"module m
 const fn make<T>() -> list<T> => []
-const fn inspect<...Ts>(v: tuple<Ts>, tag: Type = type(make<tuple<Ts>>())) -> str => format("{}", tag)
+const fn inspect<...Ts>(v: tuple<...Ts>, tag: Type = type(make<tuple<...Ts>>())) -> str => format("{}", tag)
 const fn pair() -> str => inspect((1, true))
 const fn single() -> str => inspect(("one",))
 "#,
@@ -1680,14 +1680,14 @@ fn storage_queries_resolve_generic_pack_keys_at_the_application() {
         "m.hgl",
         r#"module m
 struct Pick<const key: i64, ...Ts> { value: Ts[key] }
-struct Forward<const key: i64, ...Ts> { value: Pick<key, Ts> }
-struct Offset<const key: i64, ...Ts> { value: Pick<key + 1, Ts> }
+struct Forward<const key: i64, ...Ts> { value: Pick<key, ...Ts> }
+struct Offset<const key: i64, ...Ts> { value: Pick<key + 1, ...Ts> }
 struct Empty<...Ts> { value: i64 }
 struct Recursive<const key: i64, ...Ts> { value: Ts[key]
- next: atomic<list<Recursive<1, Ts>>> }
+ next: atomic<list<Recursive<1, ...Ts>>> }
 const ZERO: i64 = 0
 struct Tagged<const tag: i64, ...Ts{1}> { value: Ts[ZERO]
- next: atomic<list<Tagged<tag + 1, Ts>>> }
+ next: atomic<list<Tagged<tag + 1, ...Ts>>> }
 "#,
     )]);
     assert_eq!(
@@ -1752,7 +1752,7 @@ struct Tagged<const tag: i64, ...Ts{1}> { value: Ts[ZERO]
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn indexed_storage_rejects_only_the_type_containing_deltas() {
-    let definitions = "module m\nstruct Pick<const key: i64, ...Ts> { value: Ts[key] }\nstruct Forward<const key: i64, ...Ts> { value: Pick<key, Ts> }\n";
+    let definitions = "module m\nstruct Pick<const key: i64, ...Ts> { value: Ts[key] }\nstruct Forward<const key: i64, ...Ts> { value: Pick<key, ...Ts> }\n";
     for ty in [
         "Pick<0, Type>",
         "Pick<1, i64, Type>",
@@ -1825,7 +1825,7 @@ fn indexed_storage_reports_a_bound_instead_of_silently_dropping_a_dependency() {
     let checked = check(&[(
         "m.hgl",
         "module m\nstruct Grow<const key: i64, ...Ts> { value: Ts[key]
- next: atomic<list<Grow<key + 1, Ts>>> }\n",
+ next: atomic<list<Grow<key + 1, ...Ts>>> }\n",
     )]);
     assert_eq!(
         checked.summary(),
@@ -1858,7 +1858,7 @@ fn indexed_storage_reports_a_bound_instead_of_silently_dropping_a_dependency() {
     );
     let rejected = check(&[(
         "m.hgl",
-        "module m\nstruct Grow<const key: i64, ...Ts> { value: Ts[key]\n next: atomic<list<Grow<key + 1, Ts>>> }\nconst fn slow(value: delta<Grow<1, Type, i64>>) {}\n",
+        "module m\nstruct Grow<const key: i64, ...Ts> { value: Ts[key]\n next: atomic<list<Grow<key + 1, ...Ts>>> }\nconst fn slow(value: delta<Grow<1, Type, i64>>) {}\n",
     )]);
     assert!(
         rejected

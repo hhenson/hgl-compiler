@@ -42,7 +42,8 @@ function compares two values of any struct field by field.
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
   over `field_types(S)` ([GEN-10][generics], [GEN-3][generics]).
 - A type pack in an audit row, `tuple<str, ...Ts>`, and a struct that holds
-  it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]), published
+  it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]), read
+  through a call that hands its pack on, `audit_names<...Ts>`, and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
 - A generic struct whose `const` argument is a `str`, `Amount<"GBP">`,
@@ -323,6 +324,17 @@ use writes, `AuditRow<str, i64>`, so `row.cells` is a
 export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
 ```
 
+`audit_row_names` takes a row of any cells. Its parameter
+`AuditRow<...Ts>` binds the pack from the row it is given, and the call
+`audit_names<...Ts>` hands that pack on whole ([GEN-10][generics],
+[GEN-8][generics]). A pack among type arguments is written only as an
+expansion: `AuditRow<Ts>` is rejected with `pack.unexpanded`.
+
+```hgl
+export const fn audit_row_names<...Ts>(row: AuditRow<...Ts>) -> str =>
+    audit_names<...Ts>(row.cells)
+```
+
 ```hgl
 test an_audit_row_is_held_in_a_struct {
     let before = Money(currency: "GBP", minor: 150)
@@ -332,6 +344,7 @@ test an_audit_row_is_held_in_a_struct {
     )
     assert audit_names(row.cells) == "minor;"
     assert row.cells[2] == 250
+    assert audit_row_names(row) == "minor;"
 }
 ```
 

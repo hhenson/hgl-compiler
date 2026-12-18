@@ -1,5 +1,5 @@
 //! A pack that a call's function arguments and its tuple both name:
-//! `f: const fn(...{Ps}) -> R` with `given: tuple<Ps>` (GEN-2, GEN-10,
+//! `f: const fn(...{Ps}) -> R` with `given: tuple<...Ps>` (GEN-2, GEN-10,
 //! GEN-17, FN-8, FN-17). The first in declared order binds the pack whole.
 
 use crate::common;
@@ -31,18 +31,18 @@ fn sole_finding(source: &str) -> (String, String) {
 #[test]
 fn a_tuple_of_a_pack_a_function_type_bound_is_checked_in_either_order() {
     // GEN-17, GEN-10 and FN-17: `Ps` is the parameters of the function given, so
-    // `tuple<Ps>` is the tuple of those parameter types. The parameter
+    // `tuple<...Ps>` is the tuple of those parameter types. The parameter
     // first in declared order binds the pack whole and the other is held to it.
     let functions = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\n";
     let program = |callback_first: bool, arguments: &str| {
         let (parameters, arguments) = if callback_first {
             (
-                "f: const fn(...{Ps}) -> R, given: tuple<Ps>",
+                "f: const fn(...{Ps}) -> R, given: tuple<...Ps>",
                 format!("scaled, {arguments}"),
             )
         } else {
             (
-                "given: tuple<Ps>, f: const fn(...{Ps}) -> R",
+                "given: tuple<...Ps>, f: const fn(...{Ps}) -> R",
                 format!("{arguments}, scaled"),
             )
         };
@@ -82,8 +82,8 @@ fn a_tuple_of_a_pack_a_function_type_bound_is_checked_in_either_order() {
 #[test]
 fn a_forwarded_tuple_cannot_replace_the_pack_a_function_type_bound() {
     // GEN-17 and GEN-10: `scaled` takes two parameters, so a tuple of
-    // exactly one forwarded from the caller cannot be its `tuple<Ps>`.
-    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap<...Us{1}>(xs: tuple<Us>) -> bool => sample(scaled, xs)\n";
+    // exactly one forwarded from the caller cannot be its `tuple<...Ps>`.
+    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<...Ps>) -> bool => true\nconst fn wrap<...Us{1}>(xs: tuple<...Us>) -> bool => sample(scaled, xs)\n";
     assert_eq!(
         sole_finding(source),
         ("type/type.mismatch".to_string(), "xs".to_string())
@@ -96,7 +96,7 @@ fn a_matching_tuple_first_keeps_the_names_the_function_gave_the_pack() {
     // the keys of the function given, not the positions of the tuple.
     let program = |key: &str, arguments: &str| {
         format!(
-            "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{{Ps}}) -> R) -> bool requires any key in arg_keys(Ps) {{ key == \"{key}\" }} => true\nconst fn probe() -> bool => sample({arguments})\n"
+            "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(given: tuple<...Ps>, f: const fn(...{{Ps}}) -> R) -> bool requires any key in arg_keys(Ps) {{ key == \"{key}\" }} => true\nconst fn probe() -> bool => sample({arguments})\n"
         )
     };
     accepts(&program("scale", "(2.0, 3), scaled"));
@@ -110,7 +110,7 @@ fn a_matching_tuple_first_keeps_the_names_the_function_gave_the_pack() {
 fn a_function_argument_that_is_no_function_gives_the_tuple_first_no_second_report() {
     // ERR-9: the callback read fails and reports `function.argument`;
     // it reflects no empty pack for the tuple to disagree with.
-    let source = "module m\nconst fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe() -> bool => sample((2.0, 3), true)\n";
+    let source = "module m\nconst fn sample<R, ...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe() -> bool => sample((2.0, 3), true)\n";
     assert_eq!(
         sole_finding(source),
         ("type/function.argument".to_string(), "true".to_string())
@@ -123,7 +123,7 @@ fn a_matching_tuple_first_still_counts_the_value_pack_it_shares() {
     // matches both, so the value pack that follows takes exactly two.
     let program = |values: &str| {
         format!(
-            "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{{Ps}}) -> R, values: ...Ps) -> bool => true\nconst fn probe() -> bool => sample((2.0, 3), scaled{values})\n"
+            "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(given: tuple<...Ps>, f: const fn(...{{Ps}}) -> R, values: ...Ps) -> bool => true\nconst fn probe() -> bool => sample((2.0, 3), scaled{values})\n"
         )
     };
     accepts(&program(", 2.0, 3"));
@@ -134,7 +134,7 @@ fn a_matching_tuple_first_still_counts_the_value_pack_it_shares() {
 fn a_matching_tuple_first_reports_the_declared_pack_bound_once() {
     // GEN-10 and GEN-17: `Ps{1}` holds one type, `scaled` reflects two. The
     // bound is reported once, where the function is reflected.
-    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps{1}>(given: tuple<Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe() -> bool => sample((2.0, 3), scaled)\n";
+    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps{1}>(given: tuple<...Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe() -> bool => sample((2.0, 3), scaled)\n";
     assert_eq!(
         sole_finding(source),
         ("type/pack.cardinality".to_string(), "scaled".to_string())
@@ -175,11 +175,11 @@ fn a_value_pack_is_counted_beside_the_reflected_keys_in_either_order() {
     // first value in excess.
     for (parameters, head) in [
         (
-            "f: const fn(...{Ps}) -> R, given: tuple<Ps>, values: ...Ps",
+            "f: const fn(...{Ps}) -> R, given: tuple<...Ps>, values: ...Ps",
             "scaled, (2.0, 3)",
         ),
         (
-            "given: tuple<Ps>, f: const fn(...{Ps}) -> R, values: ...Ps",
+            "given: tuple<...Ps>, f: const fn(...{Ps}) -> R, values: ...Ps",
             "(2.0, 3), scaled",
         ),
     ] {
@@ -190,7 +190,7 @@ fn a_value_pack_is_counted_beside_the_reflected_keys_in_either_order() {
     }
     // The keys the function gave the pack stay.
     let keyed = call(
-        "f: const fn(...{Ps}) -> R, given: tuple<Ps>, values: ...Ps",
+        "f: const fn(...{Ps}) -> R, given: tuple<...Ps>, values: ...Ps",
         "bool",
         "scaled, (2.0, 3), 2.0, 3",
     )
@@ -205,8 +205,8 @@ fn a_value_pack_is_counted_beside_the_reflected_keys_in_either_order() {
 fn a_written_pack_and_a_result_place_hold_the_function_to_them() {
     // GEN-2, GEN-8, GEN-17: a pack written in the call or settled by the
     // result place comes before the function, in either order.
-    let callback_first = "f: const fn(...{Ps}) -> R, given: tuple<Ps>";
-    let tuple_first = "given: tuple<Ps>, f: const fn(...{Ps}) -> R";
+    let callback_first = "f: const fn(...{Ps}) -> R, given: tuple<...Ps>";
+    let tuple_first = "given: tuple<...Ps>, f: const fn(...{Ps}) -> R";
     for (parameters, arguments) in [
         (callback_first, "scaled, (2.0, 3)"),
         (tuple_first, "(2.0, 3), scaled"),
@@ -225,7 +225,7 @@ fn a_written_pack_and_a_result_place_hold_the_function_to_them() {
             "(2.0, \"a\"), scaled"
         };
         let source = format!(
-            "{SCALED}const fn sample<R, ...Ps>({parameters}) -> tuple<Ps> => given\nconst fn probe() -> tuple<f64, str> => sample({arguments})\n"
+            "{SCALED}const fn sample<R, ...Ps>({parameters}) -> tuple<...Ps> => given\nconst fn probe() -> tuple<f64, str> => sample({arguments})\n"
         );
         expect(&source, &[("type/type.mismatch", "scaled")]);
     }
@@ -236,8 +236,8 @@ fn a_function_type_reflects_its_unnamed_inputs_by_position() {
     // FN-17, GEN-17: `const fn(f64, i64) -> f64` names no input, and its
     // pack is still two types.
     for parameters in [
-        "f: const fn(...{Ps}) -> R, given: tuple<Ps>",
-        "given: tuple<Ps>, f: const fn(...{Ps}) -> R",
+        "f: const fn(...{Ps}) -> R, given: tuple<...Ps>",
+        "given: tuple<...Ps>, f: const fn(...{Ps}) -> R",
     ] {
         let arguments = if parameters.starts_with("f:") {
             "g, (2.0, 3)"
@@ -260,15 +260,15 @@ fn a_function_type_reflects_its_unnamed_inputs_by_position() {
 fn a_tuple_the_callback_completes_reports_the_element_that_disagrees() {
     // GEN-2, GEN-10: `[]` has no type of its own, and `lists` says it is a
     // `list<i64>`, so the element that disagrees is `"a"`.
-    let source = "module m\nconst fn lists(scale: list<i64>, count: i64) -> f64 => 1.0\nconst fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe() -> bool => sample(([], \"a\"), lists)\n";
+    let source = "module m\nconst fn lists(scale: list<i64>, count: i64) -> f64 => 1.0\nconst fn sample<R, ...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe() -> bool => sample(([], \"a\"), lists)\n";
     expect(source, &[("type/type.mismatch", "\"a\"")]);
 }
 
 #[test]
 fn a_forwarded_pack_that_no_admitted_length_meets_rejects_in_either_order() {
     // GEN-7, GEN-10: `Us{1}` is one type, and `scaled` takes two.
-    let callback_first = "f: const fn(...{Ps}) -> R, given: tuple<Ps>";
-    let tuple_first = "given: tuple<Ps>, f: const fn(...{Ps}) -> R";
+    let callback_first = "f: const fn(...{Ps}) -> R, given: tuple<...Ps>";
+    let tuple_first = "given: tuple<...Ps>, f: const fn(...{Ps}) -> R";
     for (parameters, forwarded, tuple) in [(tuple_first, "xs", "xs"), (callback_first, "xs", "xs")]
     {
         let arguments = if parameters == callback_first {
@@ -308,7 +308,7 @@ fn a_forwarded_pack_that_no_admitted_length_meets_rejects_in_either_order() {
 #[test]
 fn every_function_argument_is_held_to_the_shared_pack() {
     // GEN-2, GEN-17, FN-17: a second function argument is checked too.
-    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn second(scale: f64, count: str) -> f64 => 1.0\nconst fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> R, g: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe() -> bool => sample((2.0, 3), scaled, second)\n";
+    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn second(scale: f64, count: str) -> f64 => 1.0\nconst fn sample<R, ...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> R, g: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe() -> bool => sample((2.0, 3), scaled, second)\n";
     expect(source, &[("type/type.mismatch", "second")]);
     accepts(&source.replace("second)", "scaled)"));
 }
@@ -317,7 +317,7 @@ fn every_function_argument_is_held_to_the_shared_pack() {
 fn a_declared_pack_bound_is_reported_once_beside_a_mismatch() {
     // GEN-10, ERR-9: `Ps{1}` is reported where the function is reflected,
     // and the mismatch is a separate fact.
-    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps{1}>(given: tuple<Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe() -> bool => sample((2.0, \"a\"), scaled)\n";
+    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps{1}>(given: tuple<...Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn probe() -> bool => sample((2.0, \"a\"), scaled)\n";
     let found = findings(source);
     assert_eq!(
         found
@@ -337,7 +337,7 @@ fn a_forwarded_function_and_a_concrete_one_are_held_to_each_other_in_either_orde
     // GEN-2, GEN-7, GEN-10, GEN-17: a function forwarding `Us` is checked
     // against the concrete function and the tuple beside it, and the
     // concrete ones against it, whichever comes first.
-    let callbacks = "f: const fn(...{Ps}) -> R, g: const fn(...{Ps}) -> R, given: tuple<Ps>";
+    let callbacks = "f: const fn(...{Ps}) -> R, g: const fn(...{Ps}) -> R, given: tuple<...Ps>";
     let source = |bound: u32, arguments: &str| {
         format!(
             "{SCALED}{SECOND}const fn sample<R, ...Ps>({callbacks}) -> bool => true\nconst fn wrap<...Us{{{bound}}}>(g: const fn(...{{Us}}) -> f64) -> bool => sample({arguments})\n"
@@ -349,7 +349,7 @@ fn a_forwarded_function_and_a_concrete_one_are_held_to_each_other_in_either_orde
         &[("type/type.mismatch", "g")],
     );
     accepts(&source(2, "scaled, g, (2.0, 3)"));
-    let reversed = "f: const fn(...{Ps}) -> R, given: tuple<Ps>, g: const fn(...{Ps}) -> R";
+    let reversed = "f: const fn(...{Ps}) -> R, given: tuple<...Ps>, g: const fn(...{Ps}) -> R";
     let source = |bound: u32, arguments: &str| {
         format!(
             "{SCALED}{SECOND}const fn sample<R, ...Ps>({reversed}) -> bool => true\nconst fn wrap<...Us{{{bound}}}>(g: const fn(...{{Us}}) -> f64) -> bool => sample({arguments})\n"
@@ -367,7 +367,7 @@ fn a_forwarded_function_and_a_concrete_one_are_held_to_each_other_in_either_orde
 fn lengths_no_source_can_share_reject_whether_or_not_the_types_are_known() {
     // GEN-7, GEN-10, GEN-17: `([], 3)` leaves a type open, a forwarded pack
     // none, a function type's own bound `{1}` limits its pack.
-    let tuple_first = "given: tuple<Ps>, f: const fn(...{Ps}) -> R";
+    let tuple_first = "given: tuple<...Ps>, f: const fn(...{Ps}) -> R";
     let source = |generics: &str, parameters: &str, arguments: &str| {
         format!(
             "{SCALED}const fn sample<R, ...Ps>({tuple_first}) -> bool => true\nconst fn wrap<{generics}>({parameters}) -> bool => sample({arguments})\n"
@@ -405,7 +405,7 @@ fn functions_that_disagree_after_a_forwarded_tuple_are_rejected() {
     // function takes a `str` where the first takes an `i64`.
     let source = |generic: &str, arguments: &str| {
         format!(
-            "{SCALED}{SECOND}const fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{{Ps}}) -> R, g: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn wrap<{generic}>(xs: tuple<...Us>) -> bool => sample({arguments})\n"
+            "{SCALED}{SECOND}const fn sample<R, ...Ps>(given: tuple<...Ps>, f: const fn(...{{Ps}}) -> R, g: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn wrap<{generic}>(xs: tuple<...Us>) -> bool => sample({arguments})\n"
         )
     };
     expect(
@@ -421,7 +421,7 @@ fn the_first_whole_tuple_binds_the_pack_when_an_earlier_one_is_open() {
     // second type, and `lists` takes an `f64` there.
     let source = |second: &str| {
         format!(
-            "module m\nconst fn lists(scale: list<i64>, count: {second}) -> f64 => 1.0\nconst fn sample<R, ...Ps>(a: tuple<Ps>, b: tuple<Ps>, f: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn probe() -> bool => sample(([], 2), ([1], 2), lists)\n"
+            "module m\nconst fn lists(scale: list<i64>, count: {second}) -> f64 => 1.0\nconst fn sample<R, ...Ps>(a: tuple<...Ps>, b: tuple<...Ps>, f: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn probe() -> bool => sample(([], 2), ([1], 2), lists)\n"
         )
     };
     expect(&source("f64"), &[("type/type.mismatch", "lists")]);
@@ -434,7 +434,7 @@ fn a_concrete_function_after_a_forwarded_one_binds_the_pack_the_tuple_is_fitted_
     // that settles the types, in either place the tuple stands.
     let call_first = |bound: &str, arguments: &str| {
         format!(
-            "{SCALED}const fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, g: const fn(...{{Ps}}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap<...Us{bound}>(g: const fn(...{{Us}}) -> f64) -> bool => sample({arguments})\n"
+            "{SCALED}const fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, g: const fn(...{{Ps}}) -> R, given: tuple<...Ps>) -> bool => true\nconst fn wrap<...Us{bound}>(g: const fn(...{{Us}}) -> f64) -> bool => sample({arguments})\n"
         )
     };
     expect(
@@ -454,7 +454,7 @@ fn a_concrete_function_after_a_forwarded_one_binds_the_pack_the_tuple_is_fitted_
     accepts(&call_first("{1:3}", "g, scaled, (2.0, 3)"));
     // The tuple first binds, and `scaled` is held to it.
     let tuple_first = format!(
-        "{SCALED}const fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{{Ps}}) -> R, g: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn wrap<...Us{{2}}>(g: const fn(...{{Us}}) -> f64) -> bool => sample((2.0, \"a\"), g, scaled)\n"
+        "{SCALED}const fn sample<R, ...Ps>(given: tuple<...Ps>, f: const fn(...{{Ps}}) -> R, g: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn wrap<...Us{{2}}>(g: const fn(...{{Us}}) -> f64) -> bool => sample((2.0, \"a\"), g, scaled)\n"
     );
     expect(&tuple_first, &[("type/type.mismatch", "scaled")]);
     accepts(&tuple_first.replace("(2.0, \"a\")", "(2.0, 3)"));
@@ -466,14 +466,14 @@ fn a_tuple_that_binds_the_pack_is_the_one_that_comes_first_in_its_own_place() {
     // after it that settles every type binds, and the others are fitted.
     let lists = "module m\nconst fn lists(scale: list<i64>, count: f64) -> f64 => 1.0\n";
     let between = format!(
-        "{lists}const fn sample<R, ...Ps>(a: tuple<Ps>, f: const fn(...{{Ps}}) -> R, b: tuple<Ps>) -> bool => true\nconst fn probe() -> bool => sample(([], 2), lists, ([1], 2))\n"
+        "{lists}const fn sample<R, ...Ps>(a: tuple<...Ps>, f: const fn(...{{Ps}}) -> R, b: tuple<...Ps>) -> bool => true\nconst fn probe() -> bool => sample(([], 2), lists, ([1], 2))\n"
     );
     // `lists` binds first, so both literals fit its `f64`.
     accepts(&between);
     let after = between
         .replace(
-            "a: tuple<Ps>, f: const fn(...{Ps}) -> R, b: tuple<Ps>",
-            "a: tuple<Ps>, b: tuple<Ps>, f: const fn(...{Ps}) -> R",
+            "a: tuple<...Ps>, f: const fn(...{Ps}) -> R, b: tuple<...Ps>",
+            "a: tuple<...Ps>, b: tuple<...Ps>, f: const fn(...{Ps}) -> R",
         )
         .replace(
             "sample(([], 2), lists, ([1], 2))",
@@ -482,7 +482,7 @@ fn a_tuple_that_binds_the_pack_is_the_one_that_comes_first_in_its_own_place() {
     expect(&after, &[("type/type.mismatch", "lists")]);
     // The second tuple names a type beside the pack.
     let fixed = after
-        .replace("b: tuple<Ps>", "b: tuple<bool, Ps>")
+        .replace("b: tuple<...Ps>", "b: tuple<bool, ...Ps>")
         .replace("([1], 2)", "(true, [1], 2)");
     expect(&fixed, &[("type/type.mismatch", "lists")]);
     accepts(&fixed.replace("count: f64", "count: i64"));
@@ -494,7 +494,7 @@ fn an_ordinary_parameter_does_not_hide_a_fixed_type_in_a_tuple() {
     // what follows a pack still counts from the end.
     let source = |generics: &str, parameters: &str, arguments: &str| {
         format!(
-            "{SCALED}const fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn sample_first<R, ...Ps>(f: const fn(...{{Ps}}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap<{generics}>({parameters}) -> bool => {arguments}\n"
+            "{SCALED}const fn sample<R, ...Ps>(given: tuple<...Ps>, f: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn sample_first<R, ...Ps>(f: const fn(...{{Ps}}) -> R, given: tuple<...Ps>) -> bool => true\nconst fn wrap<{generics}>({parameters}) -> bool => {arguments}\n"
         )
     };
     let ordinary = "xs: tuple<T, str>, g: const fn(T, i64) -> f64";
@@ -538,7 +538,7 @@ fn a_function_that_forwards_an_empty_pack_settles_its_known_inputs() {
     // literal beside it fits the `f64`. A tuple first stays what it is.
     let source = |arguments: &str| {
         format!(
-            "module m\nconst fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, given: tuple<Ps>) -> bool => true\nconst fn sample_last<R, ...Ps>(given: tuple<Ps>, f: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn wrap<...Us{{0}}>(g: const fn(f64, i64, ...{{Us}}) -> f64) -> bool => {arguments}\n"
+            "module m\nconst fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, given: tuple<...Ps>) -> bool => true\nconst fn sample_last<R, ...Ps>(given: tuple<...Ps>, f: const fn(...{{Ps}}) -> R) -> bool => true\nconst fn wrap<...Us{{0}}>(g: const fn(f64, i64, ...{{Us}}) -> f64) -> bool => {arguments}\n"
         )
     };
     accepts(&source("sample(g, (2, 3))"));
@@ -557,7 +557,7 @@ fn a_function_that_forwards_an_empty_pack_settles_its_known_inputs() {
 #[test]
 fn bounds_that_admit_no_length_are_described_as_such() {
     // GEN-10: `Us{0:1}` and `...{Us}{2:3}` share no length.
-    let source = "module m\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap<...Us{0:1}>(g: const fn(...{Us}{2:3}) -> f64) -> bool => sample(g, (2.0, 3))\n";
+    let source = "module m\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<...Ps>) -> bool => true\nconst fn wrap<...Us{0:1}>(g: const fn(...{Us}{2:3}) -> f64) -> bool => sample(g, (2.0, 3))\n";
     let checked = check(&[("m.hgl", source)]);
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert!(
@@ -595,7 +595,7 @@ fn every_function_forwarding_a_pack_settles_the_types_the_tuple_is_fitted_to() {
     // the two functions comes first.
     let source = |arguments: &str| {
         format!(
-            "module m\nconst fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, g: const fn(...{{Ps}}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap<...Us{{1}}, ...Vs{{0}}>(g: const fn(...{{Us}}) -> f64, h: const fn(str, ...{{Vs}}) -> f64) -> bool => sample({arguments})\n"
+            "module m\nconst fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, g: const fn(...{{Ps}}) -> R, given: tuple<...Ps>) -> bool => true\nconst fn wrap<...Us{{1}}, ...Vs{{0}}>(g: const fn(...{{Us}}) -> f64, h: const fn(str, ...{{Vs}}) -> f64) -> bool => sample({arguments})\n"
         )
     };
     expect(&source("g, h, (2,)"), &[("type/type.mismatch", "2")]);
@@ -612,7 +612,7 @@ fn a_function_forwarding_an_empty_pack_binds_the_pack_with_its_names() {
             "{SCALED}const fn sample<R, ...Ps>({parameters}) -> bool requires any key in arg_keys(Ps) {{ key == \"scale\" }} => true\nconst fn wrap<...Us{{0}}>(g: const fn(scale: f64, count: i64, ...{{Us}}) -> f64) -> bool => sample({arguments})\n"
         )
     };
-    let middle = "f: const fn(...{Ps}) -> R, given: tuple<Ps>, h: const fn(...{Ps}) -> R";
+    let middle = "f: const fn(...{Ps}) -> R, given: tuple<...Ps>, h: const fn(...{Ps}) -> R";
     // The tuple fits `g`, and `scaled` agrees with it.
     accepts(&source(middle, "g, (2, 3), scaled"));
     accepts(&source(middle, "g, (2.0, 3), scaled"));
@@ -623,7 +623,7 @@ fn a_function_forwarding_an_empty_pack_binds_the_pack_with_its_names() {
         &[("type/type.mismatch", "\"a\"")],
     );
     // The names are kept without a later function.
-    let last = "f: const fn(...{Ps}) -> R, given: tuple<Ps>";
+    let last = "f: const fn(...{Ps}) -> R, given: tuple<...Ps>";
     accepts(&source(last, "g, (2, 3)"));
 }
 
@@ -633,9 +633,9 @@ fn a_position_both_sources_settle_is_the_same_type() {
     // the function and `str` after the splice in the tuple.
     let source = |tuple: &str, order: &str| {
         let (parameters, arguments) = if order == "function" {
-            ("f: const fn(...{Ps}) -> R, given: tuple<Ps>", "g, xs")
+            ("f: const fn(...{Ps}) -> R, given: tuple<...Ps>", "g, xs")
         } else {
-            ("given: tuple<Ps>, f: const fn(...{Ps}) -> R", "xs, g")
+            ("given: tuple<...Ps>, f: const fn(...{Ps}) -> R", "xs, g")
         };
         format!(
             "module m\nconst fn sample<R, ...Ps>({parameters}) -> bool => true\nconst fn wrap<...Us{{0}}, ...Vs{{0}}>(g: const fn(i64, ...{{Us}}) -> f64, xs: tuple<...Vs, {tuple}>) -> bool => sample({arguments})\n"
@@ -653,9 +653,9 @@ fn an_ordinary_parameter_in_a_tuple_is_fitted_to_the_function_before_it() {
     // GEN-7, FN-17: `T` is unconstrained, and `g` takes an `f64` first.
     let source = |first: &str, order: &str| {
         let (parameters, arguments) = if order == "function" {
-            ("f: const fn(...{Ps}) -> R, given: tuple<Ps>", "g, xs")
+            ("f: const fn(...{Ps}) -> R, given: tuple<...Ps>", "g, xs")
         } else {
-            ("given: tuple<Ps>, f: const fn(...{Ps}) -> R", "xs, g")
+            ("given: tuple<...Ps>, f: const fn(...{Ps}) -> R", "xs, g")
         };
         format!(
             "module m\nconst fn sample<R, ...Ps>({parameters}) -> bool => true\nconst fn wrap<T, ...Us{{0}}>(xs: tuple<{first}, i64>, g: const fn(f64, i64, ...{{Us}}) -> f64) -> bool => sample({arguments})\n"
@@ -671,9 +671,9 @@ fn an_ordinary_parameter_in_a_tuple_is_fitted_to_the_function_before_it() {
 #[test]
 fn a_written_pack_and_a_result_place_survive_the_first_mismatch() {
     // GEN-2, GEN-8: the callback is the one reported, once.
-    let written = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap(x: i64) -> bool => sample<f64, i64, i64>(scaled, (x, 3))\n";
+    let written = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<...Ps>) -> bool => true\nconst fn wrap(x: i64) -> bool => sample<f64, i64, i64>(scaled, (x, 3))\n";
     expect(written, &[("type/type.mismatch", "scaled")]);
-    let place = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<Ps>) -> tuple<Ps> => given\nconst fn wrap(x: i64) -> tuple<i64, i64> => sample(scaled, (x, 3))\n";
+    let place = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<...Ps>) -> tuple<...Ps> => given\nconst fn wrap(x: i64) -> tuple<i64, i64> => sample(scaled, (x, 3))\n";
     expect(place, &[("type/type.mismatch", "scaled")]);
     // A function forwarding a pack leaves the written one alone.
     let forwarded = written.replace(
@@ -687,7 +687,7 @@ fn a_written_pack_and_a_result_place_survive_the_first_mismatch() {
 fn a_mismatch_with_a_forwarded_pack_names_what_follows_it() {
     // GEN-10: the tuple ends in a `str` after a pack of one, and `scaled`
     // ends in an `i64`; the message says so.
-    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn wrap<...Vs{1}>(xs: tuple<...Vs, str>) -> bool => sample(xs, scaled)\n";
+    let source = "module m\nconst fn scaled(scale: f64, count: i64) -> f64 => scale\nconst fn sample<R, ...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> R) -> bool => true\nconst fn wrap<...Vs{1}>(xs: tuple<...Vs, str>) -> bool => sample(xs, scaled)\n";
     let checked = check(&[("m.hgl", source)]);
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert!(
@@ -706,7 +706,7 @@ fn both_orders(
     requires: &str,
 ) -> [String; 2] {
     let head = format!(
-        "{SCALED}const fn sample<R, ...Ps>(given: tuple<Ps>, f: const fn(...{{Ps}}) -> R) -> bool{requires} => true\nconst fn sample_first<R, ...Ps>(f: const fn(...{{Ps}}) -> R, given: tuple<Ps>) -> bool{requires} => true\n"
+        "{SCALED}const fn sample<R, ...Ps>(given: tuple<...Ps>, f: const fn(...{{Ps}}) -> R) -> bool{requires} => true\nconst fn sample_first<R, ...Ps>(f: const fn(...{{Ps}}) -> R, given: tuple<...Ps>) -> bool{requires} => true\n"
     );
     [
         format!(
@@ -773,9 +773,9 @@ fn an_empty_pack_in_a_tuple_takes_no_position_from_the_functions_before_it() {
             "module m\nconst fn sample<R, ...Ps>({order}) -> bool => true\nconst fn wrap<...Us{{3}}, ...Vs{{1}}, ...Ws{{0}}>(g: const fn(...{{Us}}) -> f64, h: const fn(f64, i64, ...{{Vs}}) -> f64, xs: tuple<...Ws, {tuple}>) -> bool => sample({arguments})\n"
         )
     };
-    let callbacks = "f: const fn(...{Ps}) -> R, h: const fn(...{Ps}) -> R, given: tuple<Ps>";
-    let swapped = "h: const fn(...{Ps}) -> R, f: const fn(...{Ps}) -> R, given: tuple<Ps>";
-    let tuple_last = "given: tuple<Ps>, f: const fn(...{Ps}) -> R, h: const fn(...{Ps}) -> R";
+    let callbacks = "f: const fn(...{Ps}) -> R, h: const fn(...{Ps}) -> R, given: tuple<...Ps>";
+    let swapped = "h: const fn(...{Ps}) -> R, f: const fn(...{Ps}) -> R, given: tuple<...Ps>";
+    let tuple_last = "given: tuple<...Ps>, f: const fn(...{Ps}) -> R, h: const fn(...{Ps}) -> R";
     for (order, arguments) in [
         (callbacks, "g, h, xs"),
         (swapped, "h, g, xs"),
@@ -803,7 +803,7 @@ fn a_function_before_a_tuple_fits_it_whatever_follows() {
     // for the function after it, concrete or forwarding.
     let source = |second: &str, parameter: &str, tuple: &str| {
         format!(
-            "{SCALED}const fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, given: tuple<Ps>, h: const fn(...{{Ps}}) -> R) -> bool => true
+            "{SCALED}const fn sample<R, ...Ps>(f: const fn(...{{Ps}}) -> R, given: tuple<...Ps>, h: const fn(...{{Ps}}) -> R) -> bool => true
 const fn wrap<...Us{{1}}, ...Vs{{1}}>(g: const fn(f64, ...{{Us}}) -> f64{parameter}) -> bool => sample(g, {tuple}, {second})
 "
         )
@@ -832,7 +832,7 @@ fn equal_forwarded_lengths_are_met_without_counting_positions() {
     // GEN-10: no position is known, so nothing is compared, however long
     // the pack may be.
     accepts(
-        "module m\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<Ps>) -> bool => true\nconst fn wrap<...Us{200000000}, ...Vs{200000000}>(g: const fn(...{Us}) -> f64, xs: tuple<...Vs>) -> bool => sample(g, xs)\n",
+        "module m\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, given: tuple<...Ps>) -> bool => true\nconst fn wrap<...Us{200000000}, ...Vs{200000000}>(g: const fn(...{Us}) -> f64, xs: tuple<...Vs>) -> bool => sample(g, xs)\n",
     );
 }
 

@@ -1726,6 +1726,18 @@ impl TypePackArgument {
         }
     }
 
+    /// A forwarded pack whose source pack still stands among `types`, as
+    /// its marker `Us` or a pattern written for it, `...list<Us>` (GEN-10,
+    /// GEN-30). Such a capture is completed from the source's own types.
+    pub(crate) fn holds_its_source(&self) -> bool {
+        self.forwarded_from.is_some_and(|source| {
+            self.types.iter().any(|ty| {
+                matches!(ty, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
+                    if *at == source)
+            })
+        })
+    }
+
     /// Types that also matter if this reflection is forwarded to another template.
     pub(crate) fn types_with_prefix(&self) -> impl Iterator<Item = &Type> {
         self.types.iter().chain(
