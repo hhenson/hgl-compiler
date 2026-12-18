@@ -253,6 +253,37 @@ fn a_checkout_path_containing_tests_does_not_make_source_a_test() -> Result<()> 
 }
 
 #[test]
+fn an_outer_workspace_that_excludes_the_checkout_does_not_own_it() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let outer = scratch.path();
+    fs::write(
+        outer.join("Cargo.toml"),
+        "[workspace]\nmembers = []\nexclude = [\"tests/hgl-compiler\"]\n",
+    )?;
+    let checkout = outer.join("tests/hgl-compiler");
+    make_workspace(&checkout)?;
+    fs::create_dir_all(checkout.join("crates/pkg/src"))?;
+    fs::write(checkout.join("crates/pkg/src/lib.rs"), "line\n".repeat(8))?;
+    // A fixture with a workspace of its own is still classified as the checkout does.
+    let fixture = checkout.join("crates/pkg/tests/fixture");
+    make_workspace(&fixture)?;
+    fs::create_dir_all(fixture.join("src"))?;
+    fs::write(fixture.join("src/lib.rs"), "line\n".repeat(8))?;
+    let limits = Limits {
+        source: 5,
+        test: 100,
+    };
+
+    for root in [checkout.clone(), checkout.join("crates")] {
+        let report = scan(&root, limits)?;
+        assert_eq!(report.violations.len(), 1, "{root:?}");
+        assert_eq!(report.violations[0].kind, Kind::Source);
+    }
+    assert!(scan(&fixture, limits)?.violations.is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_subtree_scan_enforces_only_its_caps() -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let root = scratch.path();

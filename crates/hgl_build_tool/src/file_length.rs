@@ -119,22 +119,48 @@ impl ScanReport {
     }
 }
 
-/// Whether `dir` holds a `Cargo.toml` with a `[workspace]` table (a `workspace` key
+/// The `[workspace]` table of the `Cargo.toml` in `dir`, if it has one (a `workspace` key
 /// that is a string names a package's workspace root and does not count).
-fn is_workspace_root(dir: &Path) -> bool {
-    fs::read_to_string(dir.join("Cargo.toml"))
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .is_some_and(|manifest| manifest.get("workspace").is_some_and(toml::Value::is_table))
+fn workspace_table(dir: &Path) -> Option<toml::Table> {
+    let text = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    match text.parse::<toml::Table>().ok()?.remove("workspace")? {
+        toml::Value::Table(table) => Some(table),
+        _ => None,
+    }
+}
+
+/// Whether the workspace table lists a path that `path` is, or lies under, in its
+/// `exclude` array. An excluded directory is not part of that workspace.
+fn excludes(workspace: &toml::Table, path: &Path) -> bool {
+    workspace
+        .get("exclude")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .any(|entry| path.starts_with(entry))
 }
 
 /// The directory names above `root` that count for classification. `root` must be
 /// canonical. Inside a workspace this is `root`'s path below the outermost workspace
 /// root (so a fixture with a `[workspace]` of its own is classified as the enclosing
-/// scan classifies it). Outside any workspace it is `root`'s own name, so scanning
-/// `project/tests` treats its files as the scan of `project` does.
+/// scan classifies it). The search stops below a workspace that excludes `root`: an
+/// unrelated outer workspace does not own the checkout. Outside any workspace it is
+/// `root`'s own name, so scanning `project/tests` treats its files as the scan of
+/// `project` does.
 fn path_in_workspace(root: &Path) -> PathBuf {
-    match root.ancestors().filter(|dir| is_workspace_root(dir)).last() {
+    let mut outermost = None;
+    for dir in root.ancestors() {
+        let Some(workspace) = workspace_table(dir) else {
+            continue;
+        };
+        let below = root.strip_prefix(dir).unwrap_or(root);
+        if excludes(&workspace, below) {
+            break;
+        }
+        outermost = Some(dir);
+    }
+    match outermost {
         Some(workspace) => root.strip_prefix(workspace).unwrap_or(root).to_path_buf(),
         None => root.file_name().map(PathBuf::from).unwrap_or_default(),
     }
