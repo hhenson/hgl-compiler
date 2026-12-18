@@ -142,19 +142,24 @@ fn excludes(workspace: &toml::Table, dir: &Path, root: &Path) -> bool {
         .any(|entry| root.starts_with(dir.join(entry)))
 }
 
-/// Whether a repository root (a directory holding `.git`) lies between `root` and the
-/// workspace at `dir`, `root` included and `dir` not.
-fn repository_between(dir: &Path, root: &Path) -> bool {
+/// Files whose presence marks a directory as a project root of its own: a Git checkout
+/// (`.git`) or a source export of this repository (its pinned `rust-toolchain.toml`).
+/// A test fixture holds neither.
+const ROOT_MARKERS: [&str; 2] = [".git", "rust-toolchain.toml"];
+
+/// Whether a project root (see [`ROOT_MARKERS`]) lies between `root` and the workspace at
+/// `dir`, `root` included and `dir` not.
+fn project_root_between(dir: &Path, root: &Path) -> bool {
     root.ancestors()
         .take_while(|between| *between != dir)
-        .any(|between| between.join(".git").exists())
+        .any(|between| ROOT_MARKERS.iter().any(|name| between.join(name).exists()))
 }
 
 /// The directory names above `root` that count for classification. `root` must be
 /// canonical. Inside a workspace this is `root`'s path below the outermost workspace
 /// root (so a fixture with a `[workspace]` of its own, even one its enclosing manifest
 /// excludes, is classified as the enclosing scan classifies it). The search stops below
-/// a workspace that excludes a separate repository holding `root`: an unrelated outer
+/// a workspace that excludes a separate project (a checkout or source export) holding `root`: an unrelated outer
 /// workspace does not own a checkout. Outside any workspace it is `root`'s own name, so
 /// scanning `project/tests` treats its files as the scan of `project` does.
 fn path_in_workspace(root: &Path) -> PathBuf {
@@ -163,7 +168,7 @@ fn path_in_workspace(root: &Path) -> PathBuf {
         let Some(workspace) = workspace_table(dir) else {
             continue;
         };
-        if excludes(&workspace, dir, root) && repository_between(dir, root) {
+        if excludes(&workspace, dir, root) && project_root_between(dir, root) {
             break;
         }
         outermost = Some(dir);

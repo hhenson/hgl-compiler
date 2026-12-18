@@ -252,16 +252,31 @@ fn a_checkout_path_containing_tests_does_not_make_source_a_test() -> Result<()> 
     Ok(())
 }
 
-/// A checkout at `outer/tests/hgl-compiler` (its own repository) whose manifest excludes
-/// its test fixture, under an outer workspace manifest with `outer_exclude`. Returns the
-/// checkout and the fixture, each holding one 8-line file.
-fn excluded_checkout(outer: &Path, outer_exclude: &str) -> Result<(PathBuf, PathBuf)> {
-    fs::write(
-        outer.join("Cargo.toml"),
-        format!("[workspace]\nmembers = []\nexclude = [{outer_exclude}]\n"),
-    )?;
+/// `text` as a TOML basic string, escaped.
+fn toml_string(text: &str) -> String {
+    toml::Value::String(text.to_owned()).to_string()
+}
+
+/// A checkout at `outer/tests/hgl-compiler` whose manifest excludes its test fixture,
+/// marked as a project root by the file `marker` (`.git` is made as a directory), under
+/// an outer workspace manifest with `outer_exclude` (a TOML string). Returns the checkout
+/// and the fixture, each holding one 8-line file.
+fn excluded_checkout(
+    outer: &Path,
+    outer_exclude: &str,
+    marker: &str,
+) -> Result<(PathBuf, PathBuf)> {
+    let manifest = format!("[workspace]\nmembers = []\nexclude = [{outer_exclude}]\n");
+    // The scan ignores a manifest that does not parse, which would hide a bad exclusion.
+    assert!(manifest.parse::<toml::Table>().is_ok(), "{manifest}");
+    fs::write(outer.join("Cargo.toml"), manifest)?;
     let checkout = outer.join("tests/hgl-compiler");
-    fs::create_dir_all(checkout.join(".git"))?;
+    fs::create_dir_all(&checkout)?;
+    if marker == ".git" {
+        fs::create_dir_all(checkout.join(marker))?;
+    } else {
+        fs::write(checkout.join(marker), "")?;
+    }
     fs::write(
         checkout.join("Cargo.toml"),
         "[workspace]\nmembers = []\nexclude = [\"crates/pkg/tests/fixture\"]\n",
@@ -281,24 +296,40 @@ fn an_outer_workspace_that_excludes_the_checkout_does_not_own_it() -> Result<()>
         source: 5,
         test: 100,
     };
-    let scratch = tempfile::tempdir()?;
-    let outer = scratch.path().canonicalize()?;
-    let absolute = format!("\"{}\"", outer.join("tests/hgl-compiler").display());
-    for exclusion in [
-        "\"tests/hgl-compiler\"",
-        "\"./tests/hgl-compiler\"",
-        absolute.as_str(),
-    ] {
-        let (checkout, fixture) = excluded_checkout(&outer, exclusion)?;
-        for root in [checkout.clone(), checkout.join("crates")] {
-            let report = scan(&root, limits)?;
-            assert_eq!(report.violations.len(), 1, "{exclusion} {root:?}");
-            assert_eq!(report.violations[0].kind, Kind::Source);
+    // A git checkout and a source export, each excluded three ways.
+    for marker in [".git", "rust-toolchain.toml"] {
+        let scratch = tempfile::tempdir()?;
+        let outer = scratch.path().canonicalize()?;
+        let absolute = toml_string(&outer.join("tests/hgl-compiler").to_string_lossy());
+        for exclusion in [
+            toml_string("tests/hgl-compiler"),
+            toml_string("./tests/hgl-compiler"),
+            absolute,
+        ] {
+            let (checkout, fixture) = excluded_checkout(&outer, &exclusion, marker)?;
+            for root in [checkout.clone(), checkout.join("crates")] {
+                let report = scan(&root, limits)?;
+                assert_eq!(report.violations.len(), 1, "{marker} {exclusion} {root:?}");
+                assert_eq!(report.violations[0].kind, Kind::Source);
+            }
+            // The checkout excludes its fixture, which is still a test fixture of it.
+            assert!(
+                scan(&fixture, limits)?.violations.is_empty(),
+                "{marker} {exclusion}"
+            );
         }
-        // The checkout excludes its fixture, which is still a test fixture of it.
-        assert!(scan(&fixture, limits)?.violations.is_empty(), "{exclusion}");
     }
     Ok(())
+}
+
+#[test]
+fn an_exclusion_path_with_quotes_and_backslashes_is_escaped() {
+    let text = toml_string("a\"b\\c");
+    let manifest = format!("exclude = [{text}]");
+    assert_eq!(
+        manifest.parse::<toml::Table>().unwrap()["exclude"][0].as_str(),
+        Some("a\"b\\c")
+    );
 }
 
 #[test]
