@@ -733,3 +733,155 @@ const fn f(s: Square<{types}>) -> bool {{
         large.report.chars().take(2000).collect::<String>()
     );
 }
+
+#[test]
+fn r6_r2_3_an_inferred_pattern_capture_keeps_its_type_and_requirements() {
+    // GEN-7, GEN-30: `echo(xs)` for `xs: tuple<...list<Us>>` is that tuple,
+    // and the callee's requirements are proved for `list<Us>`.
+    let wrapper = "const fn f<...Us{2}>(xs: tuple<...list<Us>>) -> tuple<...list<Us>> {
+    let copy = echo(xs)
+    return copy
+}";
+    accepts(wrapper);
+    rejects_with(
+        "const fn f<...Us{2}>(xs: tuple<...list<Us>>) -> bool {
+    let copy: i64 = echo(xs)
+    return true
+}",
+        "type/type.mismatch",
+    );
+    rejects_with(
+        "const fn structures<...Ts>(x: tuple<...Ts>) -> bool requires each T in types(Ts) { T in struct } => true
+const fn f<...Us{2}>(xs: tuple<...list<Us>>) -> bool => structures(xs)",
+        "constraint/requires.unmet",
+    );
+}
+
+#[test]
+fn r6_r2_4_a_forwarded_named_pack_keeps_its_keys() {
+    // GEN-32: the keys `size` and `side` hold when the wrapper is
+    // specialised, and the callee's requirement on them is rechecked.
+    let declared = "const fn named<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+    requires any k in arg_keys(Ks) { k == \"side\" } => true
+";
+    accepts(&format!(
+        "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> bool => named(xs, size: xs[0], side: xs[1])
+test t {{ assert f((1, \"a\")) }}"
+    ));
+    rejects_with(
+        &format!(
+            "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> bool => named(xs, size: xs[0], width: xs[1])
+test t {{ assert f((1, \"a\")) }}"
+        ),
+        "constraint/requires.unmet",
+    );
+}
+
+#[test]
+fn r6_r2_10_runtime_code_checks_the_member_it_selects() {
+    // FN-4, GEN-29: in a `when` block `pick<...Us>(1)` selects the value
+    // member, which has no pack.
+    let checked = common::module(&format!(
+        "{DECLARATIONS}fn pick<...Ts>(x: tuple<...Ts>) -> bool => true
+const fn pick<T>(x: T) -> bool => true
+fn f<...Us>(xs: tuple<...Us>) -> bool {{
+    when {{ return pick<...Us>(1) }}
+}}"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|f| f.code == "type/generic.argument_count" && f.primary == "..."),
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn r6_r2_10_composition_keeps_the_temporal_member() {
+    // FN-4, GEN-29: composition selects `pick<...Ts>` for a connection,
+    // which takes the expansion.
+    accepts(
+        "fn pick<...Ts>(x: tuple<...Ts>) -> bool => true
+const fn pick<T>(x: T) -> bool => true
+fn f<...Us>(xs: tuple<...Us>) -> bool => pick<...Us>(xs)",
+    );
+}
+
+#[test]
+fn r6_r2_11_a_projected_member_is_weighed_at_each_expansion() {
+    // GEN-10, GEN-30: `Ts[key]` is written once for each type of the
+    // pack. With key 0, a first type of 200 `i64`s and 59 more types, the
+    // field weighs past the type-size bound and has no type.
+    let wide = vec!["i64"; 200].join(", ");
+    let rest = vec!["i64"; 59].join(", ");
+    let checked = common::module(&format!(
+        "{DECLARATIONS}struct Wide<const key: i64, ...Ts> {{
+    cells: tuple<...tuple<Ts, Ts[key]>>
+}}
+const fn f(s: Wide<0, tuple<{wide}>, {rest}>) -> bool {{
+    let c: tuple<> = s.cells
+    return true
+}}"
+    ));
+    assert!(
+        !checked
+            .findings
+            .iter()
+            .any(|f| f.code == "type/type.mismatch"),
+        "{}",
+        checked.report.chars().take(2000).collect::<String>()
+    );
+    // A small pack still has its type.
+    let checked = common::module(&format!(
+        "{DECLARATIONS}struct Wide<const key: i64, ...Ts> {{
+    cells: tuple<...tuple<Ts, Ts[key]>>
+}}
+const fn f(s: Wide<0, i64, str>) -> bool {{
+    let c: tuple<> = s.cells
+    return true
+}}"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|f| f.code == "type/type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn r6_r2_13_an_inner_expansion_is_whole_when_only_the_pattern_binds() {
+    // GEN-30 condition 2, GEN-31: with no other parameter, the pattern
+    // `tuple<Ts, ...Ts>` alone binds `Ts` as `i64, str`.
+    accepts(
+        "const fn g<...Ts>(y: tuple<...tuple<Ts, ...Ts>>) -> bool => true
+test t { assert g(((1, 2, \"b\"), (\"a\", 3, \"c\"))) }",
+    );
+    accepts(
+        "const fn g<...Ts>(y: tuple<...tuple<Ts, ...Ts>>) -> tuple<...Ts>? => null
+const fn h() -> bool {
+    let typed: tuple<i64, str>? = g(((1, 2, \"b\"), (\"a\", 3, \"c\")))
+    return true
+}",
+    );
+    rejects_with(
+        "const fn g<...Ts>(y: tuple<...tuple<Ts, ...Ts>>) -> tuple<...Ts>? => null
+const fn h() -> bool {
+    let n: i64? = g(((1, 2, \"b\"), (\"a\", 3, \"c\")))
+    return true
+}",
+        "type/type.mismatch",
+    );
+    // Each inner tuple holds every type of the pack after its own.
+    assert!(
+        !codes(
+            "const fn g<...Ts>(y: tuple<...tuple<Ts, ...Ts>>) -> bool => true
+test t { assert g(((1, 1), (\"a\", \"a\"))) }"
+        )
+        .is_empty()
+    );
+}

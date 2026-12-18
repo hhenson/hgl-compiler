@@ -1706,6 +1706,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|(at, argument)| (*at, crate::instance::placed(argument, &map)))
                 .collect(),
+            declined: given.declined.clone(),
         });
         self.index_instance_locals();
         let selected = self.with_position(

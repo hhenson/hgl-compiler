@@ -247,6 +247,33 @@ impl<'a> Reader<'a> {
         false
     }
 
+    /// FN-4, GEN-29: the expansions each member of a pair, `callees`, does
+    /// not take, kept for the member the call selects. Empty where only
+    /// one callee is left.
+    pub(super) fn declined_expansions(
+        &self,
+        node: Use,
+        callees: &[Id],
+    ) -> Vec<crate::DeclinedExpansion> {
+        if callees.len() < 2 {
+            return Vec::new();
+        }
+        callees
+            .iter()
+            .flat_map(|&callee| {
+                self.call_expansion_faults(node, callee)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |(span, problem)| (callee, span, problem))
+            })
+            .map(|(callee, span, problem)| crate::DeclinedExpansion {
+                callee,
+                at: self.at(span),
+                problem,
+            })
+            .collect()
+    }
+
     /// The expansions among the generic arguments of a call of `callee`
     /// that stand for a parameter of it that is no type pack: the `...`
     /// of each, and what is wrong unless it is already reported. Empty

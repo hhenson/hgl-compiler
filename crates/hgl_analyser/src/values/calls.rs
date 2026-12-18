@@ -1645,6 +1645,29 @@ impl<'a> Typer<'a> {
         else {
             return self.unread_call(list);
         };
+        // FN-4, GEN-29: the selected member of a pair takes no expansion
+        // its generic parameters have no type pack for.
+        if let Some(given) = given
+            && given
+                .declined
+                .iter()
+                .any(|declined| declined.callee == (module, declaration))
+        {
+            for declined in &given.declined {
+                if declined.callee == (module, declaration)
+                    && let Some(problem) = &declined.problem
+                {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::GENERIC_ARGUMENT_COUNT,
+                        declined.at,
+                        problem.clone(),
+                        "GEN-29",
+                    ));
+                }
+            }
+            return self.unread_call(list);
+        }
         let computed = self.deferred_computed_spread(list);
         // What a parameter takes: its type, or in an eval a trace for
         // one that is not `const`. TST-5: "Each cell is one cycle's

@@ -2550,17 +2550,19 @@ fn infer_tuple(
                         Type::Expansion {
                             pack: passed,
                             pattern: one,
-                        } => infer_each(pattern, one, index, generics, found).map(|element| {
-                            if matches!(&element, Type::Parameter { at, .. } if at == passed) {
-                                element
-                            } else {
-                                Type::Expansion {
-                                    pack: *passed,
-                                    pattern: Box::new(element),
+                        } => infer_each(pattern, one, (index, length), generics, found).map(
+                            |element| {
+                                if matches!(&element, Type::Parameter { at, .. } if at == passed) {
+                                    element
+                                } else {
+                                    Type::Expansion {
+                                        pack: *passed,
+                                        pattern: Box::new(element),
+                                    }
                                 }
-                            }
-                        }),
-                        _ => infer_each(pattern, actual, index, generics, found),
+                            },
+                        ),
+                        _ => infer_each(pattern, actual, (index, length), generics, found),
                     })
                     .collect::<Option<Vec<_>>>(),
                 _ => Some(types.to_vec()),
@@ -2606,19 +2608,29 @@ fn expanded_pack(ty: &Type, generics: &[GenericParameter]) -> Option<usize> {
 /// GEN-31 (proposed): the type of the pack at `pack` that one element,
 /// `actual`, gives when it is matched with an expansion's `pattern`, in
 /// which the pack is one type. What the match says of other generics is
-/// kept in `found`. `None` where the element does not say it.
+/// kept in `found`. `None` where the element does not say it. `length`
+/// is how many types the pack has.
 fn infer_each(
     pattern: &Type,
     actual: &Type,
-    pack: usize,
+    (pack, length): (usize, usize),
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) -> Option<Type> {
+    // GEN-30, condition 2: an expansion of the pack written inside its
+    // pattern, `...Ts` in `tuple<Ts, ...Ts>`, is every type of the pack.
+    // It takes `length` places and binds nothing here: the call's check
+    // of the argument holds it to the types found.
+    let pattern = crate::declared::with_inner_expansions(
+        pattern,
+        generics[pack].at,
+        &vec![Type::Unknown; length],
+    );
     let mut each = generics.to_vec();
     each[pack].kind = GenericKind::Type;
     let mut local = found.to_vec();
     local[pack] = None;
-    infer(pattern, actual, &each, &mut local);
+    infer(&pattern, actual, &each, &mut local);
     let element = match local[pack].take() {
         Some(Argument::Type(ty)) => Some(ty),
         _ => None,

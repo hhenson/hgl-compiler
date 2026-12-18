@@ -749,6 +749,20 @@ pub(crate) fn expand_pattern(pattern: &Type, at: Location, each: &Type) -> Type 
     )
 }
 
+/// GEN-30, condition 2: `pattern`, the pattern of an expansion of the pack
+/// at `at`, with each expansion of that pack written inside it, `...Ts`,
+/// as `types`, every type of the pack. The lone `Ts` stays one type.
+pub(crate) fn with_inner_expansions(pattern: &Type, at: Location, types: &[Type]) -> Type {
+    substitute(
+        pattern,
+        &[],
+        &|_, _, _| None,
+        &|pack| (pack == at).then(|| types.to_vec()),
+        Some(at),
+        None,
+    )
+}
+
 /// GEN-10, GEN-10d and GEN-30: whether `part` spreads the pack declared
 /// at `pack` among a tuple's elements or a struct's arguments, as `...Ts`
 /// or as a pattern, `...list<Ts>`. Such a part is charged the weight of
@@ -1367,6 +1381,32 @@ fn substituted_weight(
             .iter()
             .map(|parameter| own(parameter.ty()))
             .chain(function.result.as_ref().map(own))),
+        // GEN-17: `Ts[key]` written in an expansion's pattern weighs as
+        // the member it projects, at each type of the expansion. A key not
+        // yet known is charged the heaviest member. Elsewhere the member is
+        // charged by the caller's bound.
+        Type::PackMember { pack: at, key, .. } if single.is_some() => {
+            pack(*at).map_or(1, |types| {
+                let position = match &key.value {
+                    ConstantValue::Parameter { at, .. } => map
+                        .iter()
+                        .find(|(declared, _)| declared == at)
+                        .and_then(|(_, argument)| match argument {
+                            Argument::Constant(constant) => Some(&constant.value),
+                            _ => None,
+                        }),
+                    value => Some(value),
+                }
+                .and_then(|value| match value {
+                    ConstantValue::Int(position) => usize::try_from(*position).ok(),
+                    _ => None,
+                });
+                match position {
+                    Some(position) => types.get(position).map_or(1, weight),
+                    None => types.iter().map(weight).max().unwrap_or(1),
+                }
+            })
+        }
         Type::TypeValue
         | Type::Scalar(_)
         | Type::PackMember { .. }

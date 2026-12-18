@@ -756,14 +756,10 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         type_packs: &[hir::TypePackArgument],
     ) -> bool {
-        if type_packs.iter().any(|pack| {
-            pack.forwarded_from.is_some_and(|source| {
-                !pack
-                    .types
-                    .iter()
-                    .any(|ty| matches!(ty, Type::Parameter { at, .. } if *at == source))
-            })
-        }) {
+        if type_packs
+            .iter()
+            .any(|pack| pack.forwarded_from.is_some() && !pack.holds_its_source())
+        {
             // GEN-10 tuple captures keep a marker and must prove the
             // callee's requirements under the body's own constraints.
             // GEN-17: a function parameter's reflected shape is supplied

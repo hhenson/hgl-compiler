@@ -108,9 +108,13 @@ impl<'p> PackTypes<'p> {
                     types.push(ty);
                 }
             }
-            pack.keys = (0..types.len())
-                .map(crate::hir::PackKey::Position)
-                .collect();
+            // GEN-32 (proposed): keys a named pack took from the call keep
+            // their names once the source gives as many types.
+            if pack.keys.len() != types.len() {
+                pack.keys = (0..types.len())
+                    .map(crate::hir::PackKey::Position)
+                    .collect();
+            }
             pack.types = types;
             pack.forwarded_from = unresolved.first().copied();
             pack.tuple_sources = unresolved;
@@ -213,11 +217,7 @@ impl<'p> PackTypes<'p> {
             }
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let types = pack.types.clone();
-            if let Some(source) = pack.forwarded_from
-                && !types
-                    .iter()
-                    .any(|ty| matches!(ty, Type::Parameter { at, .. } if *at == source))
-            {
+            if pack.forwarded_from.is_some() && !pack.holds_its_source() {
                 // A reflected callback whose suffix is not yet supplied
                 // has no tuple arity. Keep the entire type unresolved.
                 untold_sequence.set(true);

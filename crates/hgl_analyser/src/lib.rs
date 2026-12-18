@@ -138,10 +138,10 @@ pub use program::{
     RUN_CONFIG, Role, Test,
 };
 pub use types::{
-    Argument, CallArguments, Constant, ConstantValue, Detail, EnumMember, EnumOf, EnumType, Field,
-    FieldRef, FunctionParameter, FunctionType, GenericKind, GenericParameter, InstantiationRequest,
-    Member, MemberOf, NamedKind, Pack, Parameter, ReflectedPack, Scalar, Signature, StructType,
-    TraceStyle, Type, WrittenType,
+    Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
+    EnumOf, EnumType, Field, FieldRef, FunctionParameter, FunctionType, GenericKind,
+    GenericParameter, InstantiationRequest, Member, MemberOf, NamedKind, Pack, Parameter,
+    ReflectedPack, Scalar, Signature, StructType, TraceStyle, Type, WrittenType,
 };
 
 /// The most instances of one generic declaration that one call is

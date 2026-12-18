@@ -867,6 +867,9 @@ impl Reader<'_> {
                 self.record(node, span, Type::Unknown);
                 return;
             }
+            // Where another member takes the expansions, the member the
+            // value reader selects is held to them there.
+            let declined = self.declined_expansions(node, &callees);
             // ERR-9, GEN-8: keep places aligned with the arguments read.
             let places: Vec<Location> = call_entries(body, list.entries.iter().copied())
                 .map(|argument| self.location(argument))
@@ -880,6 +883,7 @@ impl Reader<'_> {
                 CallArguments {
                     at: self.at(span),
                     arguments: places.into_iter().zip(arguments).collect(),
+                    declined,
                 },
             ));
             return;
