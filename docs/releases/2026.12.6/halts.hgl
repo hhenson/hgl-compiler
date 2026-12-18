@@ -1,0 +1,27 @@
+module notes.halts
+
+errors { "risk.limit" }
+
+const fn within(exposure: i64) -> i64
+    expect exposure <= 1000 raises "risk.limit"
+=> exposure
+
+fn enforce(exposure: i64) { when { let checked = within(exposure) } }
+
+/** Checks the limit except while trading is halted. */
+fn monitor(halted: bool, exposure: i64) {
+    if halted { return }
+    enforce(exposure)
+}
+
+fn monitored(halted: bool, exposure: i64) -> i64 {
+    monitor(halted, exposure)
+    return exposure
+}
+
+test a_halt_skips_the_check {
+    assert eval monitored(halted: [true, false], exposure: [5000, 500]) == [5000, 500]
+    assert raises("risk.limit") {
+        eval monitored(halted: [true, false], exposure: [5000, 1500])
+    }
+}

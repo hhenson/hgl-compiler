@@ -1,0 +1,18 @@
+module notes.guards
+
+errors { "risk.limit", "risk.size" }
+
+/** The lots of an order, for a size the desk accepts. */
+const fn lots(quantity: i64, const lot: i64) -> i64
+    expect lot > 0 raises "risk.size"
+    expect quantity <= 1000 raises "risk.limit"
+=> quantity // lot
+
+fn order_lots(quantity: i64, const lot: i64) -> i64 => lots(quantity, lot)
+
+test each_call_is_checked_before_the_body {
+    assert eval order_lots(quantity: [300, 1000], lot: 100) == [3, 10]
+    assert raises("risk.limit") {
+        eval order_lots(quantity: [300, 1200], lot: 100)
+    }
+}
