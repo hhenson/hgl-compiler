@@ -1737,9 +1737,12 @@ impl<'a> Typer<'a> {
                 Vec::new()
             };
             // OPS-2: a structural `==` that answers a requirement here
-            // has an equality for each part (GEN-16).
+            // has an equality for each part (GEN-16), checked once the
+            // enclosing candidates are ranked (GEN-5, FN-17).
             let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
-            self.check_answers(&requirements, at);
+            if !self.modes.defer_parts {
+                self.check_call_parts(at, (module, declaration), &[], &requirements);
+            }
             let callee = Callee::Function {
                 module,
                 declaration,
@@ -2131,9 +2134,13 @@ impl<'a> Typer<'a> {
         // call, where its types are known, has an equality for each
         // part (GEN-16). Beside a type pack, where its `requires` was
         // judged with the packs settled and nothing else was reported of
-        // the call (GEN-3, ERR-9; [`Typer::check_pack_call_parts`]).
-        if first_pack.is_none() {
-            self.check_answers(&requirements, at);
+        // the call (GEN-3, ERR-9; [`Typer::check_pack_call_parts`]). Not
+        // while an enclosing call's candidates are ranked: the selected
+        // reading checks it, a kept lambda's replay included (GEN-5,
+        // FN-17).
+        if self.modes.defer_parts {
+        } else if first_pack.is_none() {
+            self.check_call_parts(at, (module, declaration), &resolved, &requirements);
         } else if judged
             && self.results.diagnostics.len() == reported
             && unresolved.is_empty()
@@ -2538,7 +2545,7 @@ impl<'a> Typer<'a> {
             // OPS-2, GEN-16: as where the call is read with its types,
             // a structural `==` answering a requirement has an equality
             // for each part.
-            self.check_answers(requirements, call.at);
+            self.check_call_parts(call.at, callee, &resolved, requirements);
         } else if self.results.diagnostics.len() == before && !*defer_pack_members {
             // GEN-10: so with a type pack, once the graph settles it.
             self.check_pack_call_parts(call.at, callee, (&resolved, &packs));
@@ -2562,6 +2569,29 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// OPS-2, GEN-16: the part check of a call of `callee` at `at`, with
+    /// `generics`, whose requirements `requirements` answer: each
+    /// structural `==` that answers one has an equality for each part.
+    /// Not for a call rejected, its report left out as a repeat or not:
+    /// no part is reported beside the rejection, one its answers'
+    /// candidates reach included (GEN-3, ERR-9).
+    pub(super) fn check_call_parts(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        generics: &[Argument],
+        requirements: &[hir::Answer],
+    ) {
+        if !super::requirements::rejected_instance(
+            self.env.program,
+            (callee, at),
+            (generics, &[]),
+            self.results.diagnostics,
+        ) {
+            self.check_answers(requirements, at);
+        }
+    }
+
     /// OPS-2, GEN-10, GEN-16: the part check of a call of `callee` with
     /// a type pack, at `at`, with `generics` and `type_packs` settled and
     /// its `requires` judged: its scalar requirements and those it states
@@ -2569,7 +2599,7 @@ impl<'a> Typer<'a> {
     /// ([`Typer::member_answers`]), and each structural `==` that
     /// answers one has an equality for each part (#1779). Not for a call
     /// rejected, its report left out as a repeat or not (GEN-3, ERR-9).
-    fn check_pack_call_parts(
+    pub(super) fn check_pack_call_parts(
         &mut self,
         at: Location,
         callee: (usize, usize),
@@ -2583,8 +2613,7 @@ impl<'a> Typer<'a> {
         ) {
             return;
         }
-        let mut answers = self.answers(callee.0, callee.1, generics);
-        answers.extend(self.member_answers(callee, generics, type_packs));
+        let answers = self.pack_answers(callee, generics, type_packs);
         self.check_answers(&answers, at);
     }
 

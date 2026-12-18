@@ -124,15 +124,116 @@ impl<'a> Typer<'a> {
             // was read, has its body's callbacks checked now, each
             // reading as a fixed receiver checks it ([`Typer::replays`]).
             Callee::Anonymous(function) => {
-                for callback in self.body_callbacks(value.at, &function.body.statements) {
-                    if self.replays(&callback) {
-                        let before = self.results.diagnostics.len();
-                        self.check_selected_callback(&callback);
-                        self.drop_repeated_reports(before);
+                for read in self.body_callbacks(value.at, &function.body.statements) {
+                    let before = self.results.diagnostics.len();
+                    if matches!(read.kind, ExprKind::Call { .. }) {
+                        self.check_direct_call(&read);
+                    } else if self.replays(&read) {
+                        self.check_selected_callback(&read);
                     }
+                    self.drop_repeated_reports(before);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// OPS-2, GEN-5, FN-17: the part check of a direct call kept in a
+    /// lambda read while part checks waited, as its reading with the
+    /// checks on makes it ([`Typer::check_pack_call_parts`],
+    /// [`Typer::check_structural`]): a function's requirements, a type
+    /// pack's included, and an operator's selected candidate, a written
+    /// `==` among them. Not for a call that reading rejected, by an
+    /// error at it (GEN-3, ERR-9).
+    fn check_direct_call(&mut self, call: &Expr) {
+        let ExprKind::Call { callee, .. } = &call.kind else {
+            return;
+        };
+        let rejected = self.results.diagnostics.as_slice().iter().any(|report| {
+            report.severity == hgl_diagnostics::Severity::Error
+                && within(report.primary, call.at)
+                && !super::part_equalities::is_part_report(report)
+        });
+        if rejected {
+            return;
+        }
+        match callee {
+            Callee::Function {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                requirements,
+                defer_pack_members,
+                ..
+            } => {
+                if type_packs.is_empty() {
+                    self.check_call_parts(call.at, (*module, *declaration), generics, requirements);
+                } else if !defer_pack_members
+                    && type_packs.iter().all(|pack| !pack.infer_from_arguments)
+                {
+                    self.check_pack_call_parts(
+                        call.at,
+                        (*module, *declaration),
+                        (generics, type_packs),
+                    );
+                }
+            }
+            Callee::Candidate {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                requirements,
+                ..
+            } => {
+                let at = self.symbol_site(call);
+                self.check_structural(
+                    (*module, *declaration),
+                    (generics, type_packs),
+                    requirements,
+                    at,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Where the operator of `call` is written, as its reading reports
+    /// at it: the symbol of `left == right` or `-value`, found in the
+    /// source between its operands, and otherwise the whole call.
+    fn symbol_site(&self, call: &Expr) -> Location {
+        let ExprKind::Call {
+            form, arguments, ..
+        } = &call.kind
+        else {
+            return call.at;
+        };
+        let (symbol, from, to) = match (form, arguments.as_slice()) {
+            (Form::Binary(operator), [left, right]) => (
+                operator.symbol(),
+                left.value.at.span.end,
+                right.value.at.span.start,
+            ),
+            (Form::Unary(operator), [operand]) => (
+                operator.symbol(),
+                call.at.span.start,
+                operand.value.at.span.start,
+            ),
+            _ => return call.at,
+        };
+        let found = self
+            .env
+            .program
+            .source_text(call.at.file)
+            .and_then(|text| text.get(from as usize..to as usize))
+            .and_then(|gap| gap.find(symbol));
+        match (found, u32::try_from(symbol.len())) {
+            (Some(offset), Ok(length)) => {
+                let start = from + u32::try_from(offset).unwrap_or(0);
+                Location::new(call.at.file, hgl_source::Span::new(start, start + length))
+            }
+            _ => call.at,
         }
     }
 
@@ -202,7 +303,14 @@ impl<'a> Typer<'a> {
     fn body_callbacks(&mut self, lambda: Location, statements: &[crate::hir::Stmt]) -> Vec<Expr> {
         let mut callbacks = Vec::new();
         let mut collect = |expression: &Expr| {
-            if matches!(expression.kind, ExprKind::StaticCallable(_)) {
+            let direct = matches!(
+                &expression.kind,
+                ExprKind::Call {
+                    callee: Callee::Function { .. } | Callee::Candidate { .. },
+                    ..
+                }
+            );
+            if direct || matches!(expression.kind, ExprKind::StaticCallable(_)) {
                 callbacks.push(expression.clone());
             }
         };
@@ -289,11 +397,7 @@ impl<'a> Typer<'a> {
         let answers = if type_packs.is_empty() {
             requirements
         } else {
-            packed = [
-                self.answers(module, declaration, generics),
-                self.member_answers((module, declaration), generics, type_packs),
-            ]
-            .concat();
+            packed = self.pack_answers((module, declaration), generics, type_packs);
             &packed
         };
         if !self.compares_structurally(answers) {

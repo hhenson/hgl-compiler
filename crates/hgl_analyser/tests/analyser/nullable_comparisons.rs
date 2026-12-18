@@ -2607,3 +2607,218 @@ fn an_operator_candidate_with_a_type_pack_checks_its_members() {
         );
     }
 }
+
+/// GEN-5, FN-17, OPS-2: a direct call or comparison read in a lambda's
+/// body while the enclosing candidates are ranked waits for the selected
+/// reading, as a callback does: the crossed `Grade` of `a == a`,
+/// `same(a, a)`, a call of a function with a type pack and of an operator
+/// candidate with one does not drop `chosen`'s exact candidate for the
+/// `i64?` one, and is reported once at the call, its symbol for `==`.
+/// With one equality each is accepted and the exact candidate selected
+/// (Astra r18 1).
+#[test]
+fn a_ranked_lambdas_direct_call_keeps_the_exact_candidate() {
+    for (lambda, column) in [
+        ("a == a", 52),
+        ("same(a, a)", 50),
+        ("splat(1, 1, (a, 2))", 50),
+        ("splat(a, a, (1, 2))", 50),
+        ("pick((a, 1))", 50),
+    ] {
+        let body = format!(
+            "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
+             operator pick<T>(tag: T) -> bool\n\
+             impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each T in types(Ps) {{ eq_(T, T) -> bool }} => true\n\
+             const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+             operator chosen<X, Y>(f: const fn(X) -> bool, x: Y) -> i64\n\
+             impl const fn chosen(f: const fn(tuple<Grade, i64>) -> bool, x: i64) -> i64 => 1\n\
+             impl const fn chosen(f: const fn(i64) -> bool, x: i64?) -> i64 => 2\n\
+             const fn probe(x: i64) -> i64 => chosen(fn(a) => {lambda}, x)\n"
+        );
+        let crossed = module(&format!("{}{body}", callback_grade(true)));
+        assert_eq!(
+            without_ties(&crossed),
+            [format!(
+                "m.hgl:15:{column} operator/operator.no_candidate OPS-2, GEN-5"
+            )],
+            "{lambda}\n{}",
+            crossed.report
+        );
+        let declared = module(&format!("{}{body}", callback_grade(false)));
+        assert_eq!(declared.summary(), NONE, "{lambda}\n{}", declared.report);
+        assert_eq!(
+            common::selected(&declared, "probe"),
+            ["chosen(const fn(tuple<Grade, i64>) -> bool, i64)"],
+            "{lambda}"
+        );
+    }
+}
+
+/// FN-17, GEN-17, OPS-2: in a lambda kept against a reflected template,
+/// a direct call or comparison is checked once the lambda is: `p == p`,
+/// `same(p, p)`, a call of a function with a type pack and of an operator
+/// candidate with one report the crossed `Grade` once, at `==`'s symbol
+/// or the call, for a keyed function, a keyed public operator and a
+/// fixed receiver; with one equality all are accepted (Astra r18 1).
+#[test]
+fn a_kept_lambdas_direct_call_is_checked() {
+    for crossed in [true, false] {
+        let equality = if crossed {
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+        } else {
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+        };
+        for (lambda, column) in [
+            ("p == p", 84),
+            ("same(p, p)", 82),
+            ("splat(1, 1, (p, 2))", 82),
+            ("pick((p, 1))", 82),
+        ] {
+            for (receiver, line) in [
+                (
+                    "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                    13,
+                ),
+                (
+                    "operator keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool\n\
+                     impl const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                    14,
+                ),
+                (
+                    "const fn keep(f: const fn(tuple<Grade, i64>) -> bool, x: tuple<Grade, i64>) -> bool => f(x)\n",
+                    13,
+                ),
+            ] {
+                let source = format!(
+                    "struct Grade {{\n    rank: i64\n}}\n\
+                     {equality}\
+                     const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                     const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
+                     operator pick<T>(tag: T) -> bool\n\
+                     impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each T in types(Ps) {{ eq_(T, T) -> bool }} => true\n\
+                     const key: str = \"p\"\n\
+                     {receiver}\
+                     const fn probe(x: tuple<Grade, i64>) -> bool => keep(fn(p: tuple<Grade, i64>) => {lambda}, x)\n"
+                );
+                let checked = module(&source);
+                let expected = if crossed {
+                    vec![format!(
+                        "m.hgl:{line}:{column} operator/operator.no_candidate OPS-2, GEN-5"
+                    )]
+                } else {
+                    vec![]
+                };
+                assert_eq!(
+                    without_ties(&checked),
+                    expected,
+                    "{source}\n{}",
+                    checked.report
+                );
+            }
+        }
+    }
+}
+
+/// OPS-2, GEN-16, GEN-10: a declared equality reached as a part, `Box<T>`
+/// inside a tuple, reaches the parts of the structural `==` that answers
+/// its requirements over a type pack's members, as it does compared
+/// whole: `pick`'s member `tuple<Grade, i64>` is reported at both
+/// (Astra r18 2).
+#[test]
+fn a_declared_part_equality_reaches_a_packs_members() {
+    let checked = module(&format!(
+        "{PACK_GRADE}\
+         operator pick<T>(tag: T) -> bool\n\
+         impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each T in types(Ps) {{ eq_(T, T) -> bool }} => true\n\
+         struct Box<T> {{\n    value: T\n}}\n\
+         impl const fn eq_<T>(lhs: Box<T>, rhs: Box<T>) -> bool requires pick(T) -> bool => true\n\
+         const fn whole(a: Box<tuple<tuple<Grade, i64>, i64>>) -> bool => a == a\n\
+         const fn inside(a: Box<tuple<tuple<Grade, i64>, i64>>) -> bool => (a, 1) == (a, 1)\n"
+    ));
+    assert_eq!(
+        without_ties(&checked),
+        [
+            "m.hgl:13:68 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:14:74 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10, GEN-15, GEN-17, OPS-2: a requirement of every member written
+/// over `arg_keys(Ps)`, `eq_(Ps[k], Ps[k])`, or in an `each` nested in
+/// one, is answered for the part check; and a requirement that spells
+/// the pack, `eq_(tuple<Ps>, tuple<Ps>)`, is read with the pack's types,
+/// as admission reads it (Astra r18 3, 4).
+#[test]
+fn a_member_requirement_by_key_nested_or_spelling_the_pack_is_checked() {
+    for (declared, call, column) in [
+        (
+            "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each k in arg_keys(Ps) { eq_(Ps[k], Ps[k]) -> bool } => a == b\n",
+            "const fn probe(x: tuple<Grade, i64>) -> bool => splat(1, 1, (x, 2))\n",
+            49,
+        ),
+        (
+            "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) { each V in types(Ps) { eq_(V, V) -> bool } } => a == b\n",
+            "const fn probe(x: tuple<Grade, i64>) -> bool => splat(1, 1, (x, 2))\n",
+            49,
+        ),
+        (
+            "operator pick<T>(tag: T) -> bool\n\
+             impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires eq_(tuple<Ps>, tuple<Ps>) -> bool => true\n",
+            "const fn probe(x: Grade) -> bool => pick((x, 1))\n",
+            37,
+        ),
+    ] {
+        let source = format!("{PACK_GRADE}{declared}{call}");
+        let line = source.lines().count() + 1;
+        let checked = module(&source);
+        assert_eq!(
+            without_ties(&checked),
+            [format!(
+                "m.hgl:{line}:{column} operator/operator.no_candidate OPS-2, GEN-5"
+            )],
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-3, ERR-9, OPS-2: a call whose `requires` does not hold reports
+/// that alone, whether the part a structural `==` would reach is one of
+/// its own scalar requirement or one of a pack candidate answering it;
+/// where it holds, that part is reported (Astra r18 5).
+#[test]
+fn a_rejected_call_reports_no_part_its_answers_reach() {
+    let pick = "operator pick<T>(tag: T) -> bool\n\
+                impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each T in types(Ps) { eq_(T, T) -> bool } => true\n";
+    for (declared, call, expected) in [
+        (
+            format!("{pick}const fn outer<U>(a: U) -> bool requires pick(U) -> bool && judge(U) -> bool => pick(a)\n"),
+            "const fn probe(x: tuple<Grade, i64>) -> bool => outer((x, 1))\n",
+            "constraint/requires.unmet GEN-3",
+        ),
+        (
+            format!("{pick}const fn outer<U>(a: U) -> bool requires pick(U) -> bool => pick(a)\n"),
+            "const fn probe(x: tuple<Grade, i64>) -> bool => outer((x, 1))\n",
+            "operator/operator.no_candidate OPS-2, GEN-5",
+        ),
+        (
+            "const fn outer<U>(a: U) -> bool requires eq_(U, U) -> bool && judge(U) -> bool => a == a\n".to_string(),
+            "const fn probe(x: tuple<Grade, i64>) -> bool => outer(x)\n",
+            "constraint/requires.unmet GEN-3",
+        ),
+    ] {
+        let source = format!("{PACK_GRADE}{declared}{call}");
+        let line = source.lines().count() + 1;
+        let checked = module(&source);
+        assert_eq!(
+            without_ties(&checked),
+            [format!("m.hgl:{line}:49 {expected}")],
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
