@@ -196,17 +196,31 @@ endforeach()
 # 2. Threads, by the consumer's own search. A module is asked once: it need
 # not answer a second time as it did the first, so later searches that would
 # take a module are answered for it. A redirect or a config file that answers
-# ahead of a module answers each time.
+# ahead of a module answers each time. `find_package` sets Threads_CONFIG
+# where a config file answers, so it is unset for the search and given back
+# where the search does not set it.
 #
-# They are answered by a package redirect of hglrt's, as FetchContent answers
-# for a package it provides, so the consumer's module path is the same for
-# its redirects and dependency provider during the import as before it
-# (hgl-compiler#1838). Where the consumer has a redirect for Threads, that
-# answers instead. CMake before 3.24 has no redirects, nor any redirect or
-# provider to see the module path, so there a module of hglrt's is put ahead
-# on it while the packages are imported.
+# Where a module answered, the later searches are answered by a package
+# redirect of hglrt's, as FetchContent answers for a package it provides, so
+# the consumer's module path is the same for its redirects and dependency
+# provider during the import as before it (hgl-compiler#1838). Where the
+# consumer has a redirect for Threads, that answers instead. CMake before
+# 3.24 has no redirects, nor any redirect or provider to see the module path,
+# so there a module of hglrt's is put ahead on it while the packages are
+# imported.
+unset(_hglrt_had_threads_config)
+if(DEFINED Threads_CONFIG)
+    set(_hglrt_had_threads_config "${Threads_CONFIG}")
+endif()
+unset(Threads_CONFIG)
 _hglrt_restore_captures()
 find_package(Threads QUIET)
+set(_hglrt_threads_by_config FALSE)
+if(Threads_CONFIG)
+    set(_hglrt_threads_by_config TRUE)
+elseif(NOT DEFINED Threads_CONFIG AND DEFINED _hglrt_had_threads_config)
+    set(Threads_CONFIG "${_hglrt_had_threads_config}")
+endif()
 set(_hglrt_wrong "")
 if(NOT Threads_FOUND OR NOT TARGET Threads::Threads)
     _hglrt_mismatch(_hglrt_wrong "Threads, which hgraph's package asks for, is not found here"
@@ -216,26 +230,29 @@ _hglrt_refuse_if("${_hglrt_wrong}" "make find_package(Threads) succeed in this p
 set(_hglrt_threads_found "# Found already, by hglrtConfig.cmake.\nset(Threads_FOUND TRUE)\n")
 set(_hglrt_threads_redirect "")
 set(_hglrt_modules "")
-if(NOT DEFINED CMAKE_FIND_PACKAGE_REDIRECTS_DIR)
+if(_hglrt_threads_by_config)
+    # The consumer's config file answers each time.
+elseif("${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" STREQUAL "")
     set(_hglrt_modules "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hglrt-modules")
     file(WRITE "${_hglrt_modules}/FindThreads.cmake" "${_hglrt_threads_found}")
 elseif(NOT EXISTS "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/threads-config.cmake"
         AND NOT EXISTS "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/ThreadsConfig.cmake")
     set(_hglrt_threads_redirect "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/threads-config")
-    # A config file that answers sets these, and caches Threads_DIR: they are
-    # given back as they were once the import is done.
+    # A config file that answers sets these, and Threads_DIR, cached and as
+    # it is read: they are given back as they were once the import is done.
     set(_hglrt_threads_variables Threads_CONFIG Threads_CONSIDERED_CONFIGS
         Threads_CONSIDERED_VERSIONS Threads_VERSION Threads_VERSION_COUNT Threads_VERSION_MAJOR
         Threads_VERSION_MINOR Threads_VERSION_PATCH Threads_VERSION_TWEAK)
-    foreach(_hglrt_variable IN LISTS _hglrt_threads_variables)
+    foreach(_hglrt_variable IN LISTS _hglrt_threads_variables ITEMS Threads_DIR)
         unset(_hglrt_had_${_hglrt_variable})
         if(DEFINED ${_hglrt_variable})
             set(_hglrt_had_${_hglrt_variable} "${${_hglrt_variable}}")
         endif()
     endforeach()
     _hglrt_keep_entry(Threads)
-    # Any version, as a module that does not check one accepts.
-    set(_hglrt_threads_version "# Any, by hglrtConfig.cmake.\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n")
+    # Any version, exactly too, as a module that does not check one accepts.
+    set(_hglrt_threads_version "# Any, by hglrtConfig.cmake.\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n\
+set(PACKAGE_VERSION_EXACT TRUE)\n")
     file(WRITE "${_hglrt_threads_redirect}.cmake" "${_hglrt_threads_found}")
     file(WRITE "${_hglrt_threads_redirect}-version.cmake" "${_hglrt_threads_version}")
 endif()
@@ -255,25 +272,39 @@ if(NOT "${_hglrt_modules}" STREQUAL "")
     list(REMOVE_ITEM CMAKE_MODULE_PATH "${_hglrt_modules}")
 endif()
 if(NOT "${_hglrt_threads_redirect}" STREQUAL "")
-    # Removed unless something has written over it since.
+    # A file of the redirect is removed unless something has written over it
+    # since. Where something has, the Threads searches it answered are its
+    # own, and what they gave stays.
+    set(_hglrt_threads_ours TRUE)
     foreach(_hglrt_file "" -version)
+        set(_hglrt_written "")
         set(_hglrt_file "${_hglrt_threads_redirect}${_hglrt_file}.cmake")
         if(EXISTS "${_hglrt_file}")
             file(READ "${_hglrt_file}" _hglrt_written)
-            if("${_hglrt_written}" STREQUAL "${_hglrt_threads_found}"
-                    OR "${_hglrt_written}" STREQUAL "${_hglrt_threads_version}")
-                file(REMOVE "${_hglrt_file}")
-            endif()
         endif()
-    endforeach()
-    _hglrt_give_back_entry(Threads)
-    foreach(_hglrt_variable IN LISTS _hglrt_threads_variables)
-        if(DEFINED _hglrt_had_${_hglrt_variable})
-            set(${_hglrt_variable} "${_hglrt_had_${_hglrt_variable}}")
+        if("${_hglrt_written}" STREQUAL "${_hglrt_threads_found}"
+                OR "${_hglrt_written}" STREQUAL "${_hglrt_threads_version}")
+            file(REMOVE "${_hglrt_file}")
         else()
-            unset(${_hglrt_variable})
+            set(_hglrt_threads_ours FALSE)
         endif()
     endforeach()
+    if(_hglrt_threads_ours)
+        # Under CMP0126 NEW, giving the cache entry back leaves a variable of
+        # the same name as it is; that is given back after it.
+        cmake_policy(PUSH)
+        cmake_policy(SET CMP0126 NEW)
+        _hglrt_give_back_entry(Threads)
+        cmake_policy(POP)
+        foreach(_hglrt_variable IN LISTS _hglrt_threads_variables ITEMS Threads_DIR)
+            if(NOT DEFINED _hglrt_had_${_hglrt_variable})
+                unset(${_hglrt_variable})
+            elseif(NOT DEFINED ${_hglrt_variable}
+                    OR NOT "${${_hglrt_variable}}" STREQUAL "${_hglrt_had_${_hglrt_variable}}")
+                set(${_hglrt_variable} "${_hglrt_had_${_hglrt_variable}}")
+            endif()
+        endforeach()
+    endif()
 endif()
 if(NOT "${_hglrt_wrong}" STREQUAL "")
     foreach(_hglrt_package IN LISTS _hglrt_packages)
