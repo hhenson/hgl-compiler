@@ -200,6 +200,17 @@ fn skipped_bumps(skip: bool, input: i64) {
     bump(n)
     record(input + n)
 }
+fn switched_writes(mode: i64, input: i64) {
+    var x = input
+    var n = 1
+    switch mode {
+        case 0: return
+        default: let selected = mode
+    }
+    x = x + n
+    bump(n)
+    record(x + n)
+}
 fn early(open: bool, value: i64) -> i64 {
     let v = if open { return value } else { value + 5 }
     return v * 2
@@ -773,7 +784,7 @@ fn a_graph_with_no_result_returns_from_a_branch() {
 /// CTRL-5, CTRL-14, FN-15: after a bare `return` the continuation owns
 /// what it assigns. A connection it rebinds is no binding the selection
 /// gives, and an ordinary `var`, assigned or passed to a `var` parameter,
-/// is a writable copy in each branch.
+/// is a writable copy in each branch, after an `if` as after a `switch`.
 #[test]
 fn a_continuation_with_no_result_keeps_its_writes() {
     let program = program(&[("m.hgl", SOURCE)]);
@@ -783,11 +794,19 @@ fn a_continuation_with_no_result_keeps_its_writes() {
     for branch in &selected.branches {
         assert!(branch.body.gives.is_empty() && branch.sources.is_empty());
     }
-    for name in ["skipped_counts", "skipped_bumps"] {
-        let at = At::new(&program, name, 1);
-        let (selected, _) = selection(at.lower(1));
+    for (name, index) in [
+        ("skipped_counts", 1),
+        ("skipped_bumps", 1),
+        ("switched_writes", 2),
+    ] {
+        let at = At::new(&program, name, index);
+        let (selected, _) = selection(at.lower(index));
         assert!(selected.gives.is_empty(), "{name}");
         for branch in &selected.branches {
+            assert!(
+                branch.body.gives.is_empty() && branch.sources.is_empty(),
+                "{name}"
+            );
             assert_eq!(branch.declares, [at.local("n")], "{name}");
         }
     }
