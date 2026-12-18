@@ -191,19 +191,25 @@ impl Typer<'_> {
                     ),
                     PART_RULE,
                 );
-                self.part_reports.push((at, part.clone(), report.clone()));
+                let position = self.results.diagnostics.len();
+                self.part_reports
+                    .push((at, part.clone(), position, report.clone()));
                 self.results.diagnostics.emit(report);
             }
         }
     }
 
     /// True where `part`, by its type, has a report at `at` that stands
-    /// in the sink ([`Typer::part_reports`]).
+    /// where it was made in the sink ([`Typer::part_reports`]): one
+    /// dropped without a take-back, as where a reading is told again, is
+    /// not counted, nor is another type's report of the same text.
     fn part_reported(&self, at: Location, part: &Type) -> bool {
         let reports = self.results.diagnostics.as_slice();
         self.part_reports
             .iter()
-            .any(|(site, ty, report)| *site == at && ty == part && reports.contains(report))
+            .any(|(site, ty, position, report)| {
+                *site == at && ty == part && reports.get(*position) == Some(report)
+            })
     }
 
     /// Where `(module, declaration)` is core's structural `eq_<T>`, with

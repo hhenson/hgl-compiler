@@ -2914,8 +2914,6 @@ pub(super) fn defaulted_argument(
     Some(Argument::Constant(constant))
 }
 
-/// True where the places `a` and `b` share a file and some of its text,
-/// or are both empty at one offset.
 /// True where `value` is a lambda kept as its reading made it
 /// (FN-17): one its template rejected is not.
 fn kept_lambda(value: &hir::Expr) -> bool {
@@ -2923,6 +2921,8 @@ fn kept_lambda(value: &hir::Expr) -> bool {
         if matches!(callee.as_ref(), hir::Callee::Anonymous(_)))
 }
 
+/// True where the places `a` and `b` share a file and some of its text,
+/// or are both empty at one offset.
 pub(super) fn overlaps(a: Location, b: Location) -> bool {
     a.file == b.file
         && (a.span.start < b.span.end && b.span.start < a.span.end || a.span.start == b.span.start)

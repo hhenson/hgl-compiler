@@ -1449,7 +1449,8 @@ fn a_field_loop_reports_a_repeated_part_once_at_one_site() {
 
 /// OPS-2, UNIT-4: `Grade` of `first` and `Grade` of `second` are two
 /// types, each with its `==` crossed. Each is reported where one `==`
-/// compares both, `tuple<first::Grade, second::Grade>`, and where a field
+/// compares both, `tuple<first::Grade, second::Grade>`, a dictionary's
+/// entry read on trial before it is read included, and where a field
 /// loop compares one for each field, for a reflected and a fixed
 /// receiver; `tuple<first::Grade, first::Grade>` reports its one once.
 #[test]
@@ -1473,6 +1474,16 @@ fn a_part_named_alike_in_two_modules_is_reported_for_each() {
         (
             "both".to_string(),
             format!("{head}export const fn pair(x: tuple<f::Grade, s::Grade>) -> bool => x == x\n"),
+            2,
+        ),
+        (
+            "probed".to_string(),
+            format!(
+                "{head}export const fn pair(x: tuple<f::Grade, s::Grade>) -> bool {{\n    \
+                 let m = {{\"k\": x == x}}\n    \
+                 return true\n\
+                 }}\n"
+            ),
             2,
         ),
         (
