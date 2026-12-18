@@ -14,6 +14,7 @@
 //! C++ name), `types` (types, and the declarations of enums),
 //! `composites` (structs, sets, dictionaries and deltas as values),
 //! `values` (value functions, their instances and constants),
+//! `expectations` (a declaration's `expect` lines, as guards),
 //! `statements`, `expressions` and `calls` (value code, a test's among
 //! it), `nodes` and `graphs` (temporal functions), `tests` (named
 //! tests), `apps` (applications).
@@ -55,6 +56,7 @@ mod control;
 mod each;
 mod endpoints;
 mod equality;
+mod expectations;
 mod expressions;
 mod formatting;
 mod forms;

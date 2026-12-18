@@ -87,6 +87,8 @@ transpiler: partial
 - Lowering takes the union of the handlers' subscriptions and shares only the
   validity requirements common to executable handlers. Other checks stay in
   their handlers.
+- A node's `expect` line that reads an input counts with the handlers by the
+  inputs it reads, and subscribes to none (FN-20, `hgl_lower::nodes::guarded_inputs`).
 - Resolves guards and subscriptions on direct pack entries to the corresponding concrete input slots. The SDK case observes the selected entry's active subscription and the other entry's passive subscription with `is_active`.
 - Direct guards on `out` and fixed-list input children can run per handler.
 - Left: Other endpoint views follow the limits in TIME-3 and END-9.

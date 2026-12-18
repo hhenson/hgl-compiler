@@ -794,7 +794,8 @@ fn walk_built_nodes<'a>(
 
 /// FN-9, ERR-5: follow ordinary fallible composition through graphs called
 /// at build time, visiting each lowered specialization once. A node's hook
-/// runs later and is not traversed.
+/// runs later and is not traversed. A graph with an `expect` line is
+/// fallible: its lines are checked where it is built (FN-20).
 fn computed_in(
     program: &Program,
     instances: &Instances,
@@ -868,6 +869,14 @@ fn computed_in(
         if let Some(identity) = identity {
             if composed.contains(&identity) {
                 continue;
+            }
+            let (module, declaration, _) = identity;
+            if program.modules[module]
+                .expectations
+                .get(declaration)
+                .is_some_and(|expectations| !expectations.lines.is_empty())
+            {
+                return Some(call.at);
             }
             composed.push(identity);
         }

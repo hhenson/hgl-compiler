@@ -9,21 +9,23 @@
 //! | `yield time: value` (SOURCE-2) | `co_yield yielded_type_{time, value};`, the time evaluated first, then the payload, tagged for a mixed source; a `delta<S>` yielded by a source of `S?` is the nullable's delta, `nullable_delta<S, delta<S>>{value}` (TYPE-16) |
 //! | A bare `return`, the body's end (SOURCE-4) | `co_return;`, the coroutine's end |
 //! | A `while` with no condition (SOURCE-4) | `while (true) { ... }`, left at a `return`, a failure, or the frame's end with the run |
+//! | An `expect` line (FN-20) | a guard in `start`, before the body is made (`expectations`) |
 //! | Its node | `start` makes the body, held in the node's state with where it is; `eval` steps it with `::hglrt::resume`, which publishes what is due and asks the node's scheduler for the next target (SOURCE-2, SOURCE-3); `stop` destroys it, and the locals in its frame |
 //!
 //! What a source's declarations and hooks (`inject`, `cache`, `state`,
 //! `start`, `stop`; SOURCE-1) add to its node is `scheduling`'s: the
 //! parts it gives are written in their places here.
 
-use hgl_analyser::hir::{Body, Stmt};
+use hgl_analyser::hir::{Body, Hook, Stmt};
 use hgl_analyser::{Signature, Type};
 
 use super::Emitter;
+use super::expectations::Guard;
 use super::forms::Family;
 use super::names;
 use super::nodes::{
     Context, IMPLEMENTATION, Kind, OUT, Placed, RESULT_FORM, RESULT_OUT, ResultForm, ResultForms,
-    nested, registration,
+    Role, nested, registration,
 };
 use super::statements::Scope;
 use super::store;
@@ -228,7 +230,7 @@ impl Emitter<'_> {
         let forms = ResultForms::of(self, result);
         context.result_forms = forms.clone();
         context.mixed_source_delta = mixed.then_some(delta);
-        let mut scope = Scope::with_names(program, body, local_names);
+        let mut scope = Scope::with_names(program, body, local_names.clone());
         let mut statements = hooked.prologue.clone();
         self.in_context(&mut context, |emitter| {
             emitter.statements(&mut scope, &hooked.yielding, 2, &mut statements);
@@ -284,6 +286,36 @@ impl Emitter<'_> {
         let Some(prepare) = store_keys.prepare(self, signature, body) else {
             return;
         };
+        // FN-20: a source has no input (SOURCE-1), so each of its `expect`
+        // lines reads none, and is checked once, as the node starts: after
+        // its state and caches are initialised (TIME-5), as a node's are,
+        // and before the `start` hook's own statements. An instance has
+        // none read, and is declined (#1871).
+        let mut start_guards = String::new();
+        if instance.is_none()
+            && let Some(expectations) = program.modules[self.module]
+                .expectations
+                .get(index)
+                .filter(|expectations| !expectations.lines.is_empty())
+        {
+            let mut context = Context::new(
+                Kind::Hook(Hook::Start),
+                body.locals.len(),
+                local_names.clone(),
+            );
+            for role in context.roles.iter_mut().take(signature.parameters.len()) {
+                *role = Role::Config;
+            }
+            context.signature = Some(signature.clone());
+            let guards: Vec<Guard> = expectations.lines.iter().map(Guard::always).collect();
+            self.node_guards(
+                &context,
+                expectations,
+                &local_names,
+                &guards,
+                &mut start_guards,
+            );
+        }
         let text = format!(
             "// {shown}\n\
              struct {IMPLEMENTATION}\n{{\n\
@@ -308,6 +340,7 @@ impl Emitter<'_> {
              {INDENT}{INDENT}state_.set(state_type_{{}});\n\
              {INDENT}{INDENT}state_type_& kept_ = state_.modify();\n\
              {start_before}\
+             {start_guards}\
              {INDENT}{INDENT}kept_.frame_.emplace(body_({given}));\n\
              {start_after}\
              {INDENT}}}\n\n\

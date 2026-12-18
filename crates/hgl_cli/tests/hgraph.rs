@@ -31,6 +31,8 @@ mod empty_tuples;
 #[cfg(unix)]
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
+#[path = "hgraph/expect_guards.rs"]
+mod expect_guards;
 #[path = "hgraph/formatting.rs"]
 mod formatting;
 #[path = "hgraph/generic_equalities.rs"]
