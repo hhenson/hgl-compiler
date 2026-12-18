@@ -43,6 +43,9 @@ expiry, [positions](../positions/)' child graph for each key, and the
 - A refusal as data: a value function that returns
   `result<Order, error>`, with the module's own error codes
   ([ERR-2][errors], [ERR-3][errors], [ERR-16][errors]).
+- A graph that checks its arguments before it is built, with `expect`
+  lines, and a test that its building fails ([FN-20][functions],
+  [ERR-5][errors], [TST-10][tests]).
 - A node that keeps a book in `state`, asks its scheduler for a wake under
   a tag, and has two `when` handlers with their own validity
   ([TIME-3][temporal], [TIME-4][temporal], [TIME-8][temporal],
@@ -312,12 +315,15 @@ export fn book(
     inject scheduler
     state held: Book = Book()
     state shown: Book = Book()
+    state told: str = ""
     when scheduled() && valid(mid, average, spread) {
         if held.working != null {
             held = expired(held)
+            told = news(shown, held)
+            shown = held
             if !modified() {
-                let row = row_of(quote_at(mid, spread), average, shown, held)
-                shown = held
+                let row = row_of(quote_at(mid, spread), average, told, shown, held)
+                told = ""
                 return row
             }
         }
@@ -329,7 +335,8 @@ export fn book(
             if held.last == order.id { schedule(scheduler, good_for, tag: "expiry") }
         }
         held = matched(held, quote_at(mid, spread))
-        let row = row_of(quote_at(mid, spread), average, shown, held)
+        let row = row_of(quote_at(mid, spread), average, told, shown, held)
+        told = ""
         shown = held
         return row
     }
@@ -338,6 +345,8 @@ export fn book(
 
 A wake and an order can land in one cycle: the first handler expires the
 order and does not return, and the second takes the new order. The
+first keeps the expiry's news in `told`, and the second's `Row` tells
+it before its own, so the one publication of the cycle has both. The
 published `Row` holds no `Order?`: the hgraph target does not yet write
 a whole struct with a field of a nullable struct (hgl-compiler#1894), so
 `Book` stays the node's own.
@@ -353,6 +362,23 @@ test an_order_the_market_does_not_reach_expires {
         mid: [1s: 10000, 2s: 10010],
         order: [1s: Order(id: 1, instrument: "X", quantity: 100, limit: 9990)],
     ) == [1s: "#1 working", 2s: "#1 working", 4s: "#1 expired"]
+}
+```
+
+Another plays the collision. Order 1 is good for two seconds, so its
+wake comes at 3s, with order 3:
+
+```hgl
+test an_expiry_and_an_order_in_one_cycle_are_both_told {
+    fn events(mid: i64, order: atomic<Order>) -> str =>
+        event_of(instrument(mid, 5, 100, 500, 150000, 25, 2s, order))
+    assert eval events(
+        mid: [1s: 10000],
+        order: [
+            1s: Order(id: 1, instrument: "X", quantity: 100, limit: 9990),
+            3s: Order(id: 3, instrument: "X", quantity: 100, limit: 9980),
+        ],
+    ) == [1s: "#1 working", 3s: "#1 expired, #3 working", 5s: "#3 expired"]
 }
 ```
 
@@ -409,6 +435,32 @@ child from its first quote, before its first order ([MAP-5][core-mapping],
 The limits go to the children one by one: a struct given as a constant
 connection, one `Limits`, is not on the hgraph target yet
 (hgl-compiler#449).
+
+The map keeps one child for each name, but `table` and `blotter` visit
+the names as they are listed, and the traders draw an instrument from
+their count. So `desk_rows` expects at least one instrument, each named
+once. Its `expect` lines are checked where the graph is built, before
+anything is wired, and the first that fails raises its code
+([FN-20][functions], [ERR-5][errors]):
+
+```hgl
+) -> dict<str, atomic<Row>>
+    expect count_of(names_of(instruments)) > 0 raises "instruments.empty"
+    expect distinct(names_of(instruments)) raises "instruments.repeated"
+{
+```
+
+A test checks that the building fails with each code
+([TST-10][tests]):
+
+```hgl
+    assert raises("instruments.repeated") {
+        eval{length: 2s} day(instruments: ["AAPL": 18750, "AAPL": 18750])
+    }
+    assert raises("instruments.empty") {
+        eval{length: 2s} day(instruments: [])
+    }
+```
 
 `table` reads the rows entry by entry, in the order the instruments were
 given, and lays them out with `format`'s widths and precisions
@@ -561,10 +613,13 @@ passed   executable  examples.trading_desk::a_book_works_an_order_until_it_fills
 passed   executable  examples.trading_desk::an_order_the_market_does_not_reach_expires
 passed   executable  examples.trading_desk::an_order_fills_when_the_quote_reaches_its_limit
 passed   executable  examples.trading_desk::a_refusal_leaves_the_working_order_alone
+passed   executable  examples.trading_desk::an_expiry_and_an_order_in_one_cycle_are_both_told
 passed   executable  examples.trading_desk::the_blotter_says_what_happened
+passed   executable  examples.trading_desk::the_names_are_kept_in_order_and_each_once
+passed   executable  examples.trading_desk::the_instruments_are_checked_before_the_desk_is_built
 passed   executable  examples.trading_desk::the_desk_view_is_a_table
 rejection cases: 0 passed, 0 failed
-executable cases: 10 passed, 0 failed, 0 not run
+executable cases: 13 passed, 0 failed, 0 not run
 ```
 
 `--integration` adds a second of the desk on the host clock
@@ -580,11 +635,14 @@ passed   executable  examples.trading_desk::a_book_works_an_order_until_it_fills
 passed   executable  examples.trading_desk::an_order_the_market_does_not_reach_expires
 passed   executable  examples.trading_desk::an_order_fills_when_the_quote_reaches_its_limit
 passed   executable  examples.trading_desk::a_refusal_leaves_the_working_order_alone
+passed   executable  examples.trading_desk::an_expiry_and_an_order_in_one_cycle_are_both_told
 passed   executable  examples.trading_desk::the_blotter_says_what_happened
+passed   executable  examples.trading_desk::the_names_are_kept_in_order_and_each_once
+passed   executable  examples.trading_desk::the_instruments_are_checked_before_the_desk_is_built
 passed   executable  examples.trading_desk::the_desk_view_is_a_table
 passed   executable  examples.trading_desk::the_desk_runs_on_the_host_clock
 rejection cases: 0 passed, 0 failed
-executable cases: 11 passed, 0 failed, 0 not run
+executable cases: 14 passed, 0 failed, 0 not run
 ```
 
 Run the backtest. Its output is the blotter, one line for each second in
@@ -703,6 +761,21 @@ $ hgl run . --application examples.trading_desk.backtest --arg band_bps=5
 ran examples.trading_desk.backtest on hgraph: 7 publications
 ```
 
+Make orders good for two seconds, and MSFT's second order expires in
+the cycle its fourth is worked. The blotter says both, the expiry first:
+
+```console
+$ hgl run . --application examples.trading_desk.backtest --arg good_for=2s --arg exposure_limit=300000
+1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
+1970-01-01T00:00:02.000001Z  "MSFT #2 working"
+1970-01-01T00:00:03.000001Z  "AAPL refused #3 order.position"
+1970-01-01T00:00:04.000001Z  "MSFT #2 expired, #4 working"
+1970-01-01T00:00:05.000001Z  "AAPL #5 filled"
+1970-01-01T00:00:06.000001Z  "AAPL refused #6 order.lot; MSFT #4 expired"
+1970-01-01T00:00:07.000001Z  "AAPL refused #7 order.band"
+ran examples.trading_desk.backtest on hgraph: 7 publications
+```
+
 Another seed is another day:
 
 ```console
@@ -722,6 +795,16 @@ More to try: your own instruments,
 market, `--arg volatility=0` or `--arg volatility=60`; a longer day, `--config length=60s`; a
 busier one, `--arg order_every=500ms`, where the beat before the first
 quote sends no order. A seed of `0` stays at `0`: use one from 1.
+
+Each name is listed once. A name listed twice, or no instrument,
+`--arg 'instruments=[]'`, fails the run before the desk is built: the
+code, `instruments.repeated` or `instruments.empty`, goes to standard
+error, and there is no blotter:
+
+```console
+$ hgl run . --application examples.trading_desk.backtest --arg 'instruments=["AAPL": 18750, "AAPL": 18750]'
+? 1
+```
 
 ### Live
 
@@ -744,8 +827,12 @@ total                                                      -80.00
 ran examples.trading_desk.live on hgraph: 3 publications
 ```
 
-The seed is the backtest's, so the orders are its orders; the market
-moves twice as often.
+The seed is the backtest's, so the traders draw what they drew there:
+each order's instrument, side and size, and how far its limit is from
+the mid. The market moves twice as often, so the mid an order meets can
+differ, and with it the limit, the checks and the fills. The first AAPL
+sell is 13 cents under the mid in both: 18736 cents in the backtest,
+where the mid at 1s is 18749, and 18738 live, where it is 18751.
 
 Any knob works live too: `--arg quote_every=100ms`, or
 `--config length=5m`.
