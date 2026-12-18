@@ -1159,6 +1159,16 @@ impl<'a> Typer<'a> {
                 locals.push((*at, ty));
             }
         }
+        // TYPE-18, GEN-13: a local's type can hold an earlier capture, so
+        // each capture can repeat all before it. Weigh before copying; past
+        // the type-size bound, keep the body dependent on its generics.
+        let captured = locals
+            .iter()
+            .map(|(_, ty)| crate::declared::weight(ty))
+            .fold(signature.generics.len(), usize::saturating_add);
+        if captured > crate::declared::WEIGHT {
+            return signature.generics.iter().map(query_binding).collect();
+        }
         let visible = signature.generics.iter().filter(|generic| {
             let mentions = |ty: &Type| super::inference::mentions(ty, &[generic.at]);
             used.contains(&generic.at)

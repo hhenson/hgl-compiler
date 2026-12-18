@@ -721,7 +721,7 @@ pub(crate) fn mentions(ty: &Type, own: &[Location]) -> bool {
 
 /// The most a type may weigh once arguments stand for its parameters.
 /// A type weighs one for itself and for each type inside it.
-const WEIGHT: usize = 10_000;
+pub(crate) const WEIGHT: usize = 10_000;
 
 /// How much a type weighs: one for itself and for each type inside it.
 pub(crate) fn weight(ty: &Type) -> usize {
@@ -730,7 +730,8 @@ pub(crate) fn weight(ty: &Type) -> usize {
             .iter()
             .map(|argument| match argument {
                 Argument::Type(argument) => weight(argument),
-                Argument::Constant(_) | Argument::NoResult => 1,
+                Argument::Constant(constant) => constant_weight(&constant.value),
+                Argument::NoResult => 1,
             })
             .sum(),
         Type::Tuple(elements) => elements.iter().map(weight).sum(),
@@ -761,6 +762,22 @@ pub(crate) fn weight(ty: &Type) -> usize {
         | Type::Error
         | Type::ErrorContext
         | Type::Unknown => 0,
+    }
+}
+
+/// TYPE-18: a constant weighs one, and a deferred query also carries
+/// the types it captured. Each capture is a copy, so each is charged.
+fn constant_weight(value: &ConstantValue) -> usize {
+    match value {
+        ConstantValue::InstanceTypeQuery { bindings, .. } => bindings
+            .iter()
+            .map(|(_, argument)| match argument {
+                Argument::Type(ty) => weight(ty),
+                Argument::Constant(constant) => constant_weight(&constant.value),
+                Argument::NoResult => 1,
+            })
+            .fold(1, usize::saturating_add),
+        _ => 1,
     }
 }
 

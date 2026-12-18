@@ -5088,6 +5088,72 @@ const fn text(a: Tag<type("")>) -> Tag<type("")> => contextual("s", a)
     }
 }
 
+/// TYPE-18, GEN-13: each typed local's query captures the two before it.
+/// Copying each capture whole repeats every earlier one, so the counts
+/// grow as 1, 1, 3, 5, 9, ... The type-size bound stops the copying.
+#[test]
+fn chained_query_captures_stay_within_the_type_size_bound() {
+    const LOCALS: usize = 24;
+    let mut chain = String::new();
+    for local in 0..LOCALS {
+        let operand = if local < 2 {
+            "xs".to_owned()
+        } else {
+            format!("keep(xs, l{}.rank, l{}.rank)", local - 2, local - 1)
+        };
+        chain.push_str(&format!(
+            "    var l{local}: Tag<type(descriptor({operand}))>\n"
+        ));
+    }
+    let checked = module(&format!(
+        r#"{TAG_QUERY}const fn keep<T>(xs: list<T>, x: i64, y: i64) -> list<T> => xs
+const fn probe<T>(xs: list<T>) -> bool requires T in {{i64, str}} {{
+{chain}    return true
+}}
+const fn flag() -> bool => probe(values<i64>())
+"#,
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let counts: Vec<usize> = body(&checked, "probe")
+        .locals
+        .iter()
+        .filter(|local| local.name.starts_with('l'))
+        .map(|local| queries_in(&local.ty))
+        .collect();
+    assert_eq!(counts.len(), LOCALS);
+    // A short chain keeps every capture, so a trial can settle it.
+    assert_eq!(counts[..5], [1, 1, 3, 5, 9]);
+    // Unbounded, the last local would hold 92,735 queries.
+    assert!(counts.iter().all(|&count| count <= 10_000), "{counts:?}");
+}
+
+/// How many deferred type queries `ty` holds, counting those inside the
+/// types each one captured.
+fn queries_in(ty: &hgl_analyser::Type) -> usize {
+    let hgl_analyser::Type::Named { arguments, .. } = ty else {
+        return 0;
+    };
+    arguments
+        .iter()
+        .map(|argument| match argument {
+            Argument::Type(ty) => queries_in(ty),
+            Argument::Constant(constant) => match &constant.value {
+                ConstantValue::InstanceTypeQuery { bindings, .. } => {
+                    1 + bindings
+                        .iter()
+                        .map(|(_, argument)| match argument {
+                            Argument::Type(ty) => queries_in(ty),
+                            _ => 0,
+                        })
+                        .sum::<usize>()
+                }
+                _ => 0,
+            },
+            Argument::NoResult => 0,
+        })
+        .sum()
+}
+
 /// GEN-7 D2: check the failing member at the operator in an uncalled declaration.
 fn rejects_member(source: &str, operator: &str, rule: &str, member: &str) {
     let checked = module(source);
