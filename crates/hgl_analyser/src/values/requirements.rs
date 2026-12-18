@@ -3170,6 +3170,7 @@ fn nesting<'t>(ty: &'t Type) -> usize {
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner)
             | Type::StripNull(inner)
+            | Type::Expansion { pattern: inner, .. }
             | Type::RollingWindow { value: inner, .. } => inside(inner),
             Type::Dict { key, value } => {
                 inside(key);
@@ -6394,7 +6395,7 @@ fn requires_holds(
             .find(|pack| pack.parameter == parameter)
     };
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
-    let keyed_read = |node: &SourceUse, keys: &[ConstraintKey<'_>], operand: bool| {
+    let keyed_type = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
@@ -6410,7 +6411,7 @@ fn requires_holds(
         };
         // GEN-10: tuple operands expand captures even without an indexed
         // PackMember; a pack's ordinary generic slot is deliberately unknown.
-        match pack_types.project_as(&read.ty, &map, operand) {
+        match pack_types.project(&read.ty, &map) {
             // GEN-3: `strip_null(T)` reads the resolved T without its
             // outer `?`; an unresolved T supplies no type.
             Ok(ty) => strip_null(ty).and_then(projected),
@@ -6422,7 +6423,6 @@ fn requires_holds(
             }
         }
     };
-    let keyed_type = |node: &SourceUse, keys: &[ConstraintKey<'_>]| keyed_read(node, keys, false);
     let written = |node: &SourceUse| keyed_type(node, &[]);
     // GEN-10: `field_types(Row)` names a type where the declaration is
     // written: a struct, an enum or a native type, over which neither
@@ -6473,7 +6473,7 @@ fn requires_holds(
     let callable = |call: &SourceUse, keys: &[ConstraintKey<'_>]| {
         // GEN-10, GEN-16: a pack expands in `Packed<E, ...Ts, A>` too.
         let written = |operand: &SourceUse| {
-            let ty = placed(keyed_read(operand, keys, true)?, &own);
+            let ty = placed(keyed_type(operand, keys)?, &own);
             (whole(&ty) && !names_parameter(&ty)).then_some(ty)
         };
         let entries: Vec<PackEntry> = keys.iter().filter_map(|key| key.entry).collect();
@@ -6648,7 +6648,8 @@ fn struct_applications(ty: &Type, found: &mut Vec<((usize, usize), Vec<Argument>
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
-        | Type::StripNull(inner) => struct_applications(inner, found),
+        | Type::StripNull(inner)
+        | Type::Expansion { pattern: inner, .. } => struct_applications(inner, found),
         Type::Dict { key, value } => {
             struct_applications(key, found);
             struct_applications(value, found);

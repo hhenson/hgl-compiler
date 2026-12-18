@@ -1586,7 +1586,7 @@ fn a_field_loop_reading_rejected_by_its_pack_leaves_another_checked() {
                 impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
                 impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n\
                 const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
-                const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n";
+                const fn sample<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n";
     let step = "hit = sample((item, item), same<tuple<Grade, i64>>) && hit";
     for (order, fields) in [
         ("ab", "    a: i64\n    b: tuple<Grade, i64>\n"),

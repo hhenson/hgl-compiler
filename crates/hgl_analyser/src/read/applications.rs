@@ -433,8 +433,8 @@ impl Reader<'_> {
             .map(|generic| Kind::of(&generic.kind));
         match kind {
             // GEN-2: "A type pack is a sequence, not a singular source
-            // type."
-            Some(Kind::Pack) if !position.pack => {
+            // type." In an expansion's pattern its pack is one (GEN-30).
+            Some(Kind::Pack) if !position.pack && !self.expanding.contains(&declared) => {
                 self.diagnostics.emit(
                     error(
                         Category::Type,
@@ -588,20 +588,30 @@ impl Reader<'_> {
     /// pack of the declaration being read: the fewest and the most
     /// (GEN-10). `None` for any other argument, which is one.
     fn pack_bounds(&self, argument: Use) -> Option<(u64, Option<u64>)> {
-        if !self.named_type(argument) || self.specialized(argument) {
-            return None;
-        }
-        let binding = self.binding(argument)?;
-        let Binding::Local {
-            at,
-            kind: LocalKind::GenericParameter,
-        } = binding
-        else {
-            return None;
+        // GEN-30: a pattern stands for as many as its pack holds.
+        let pattern = self
+            .expansion_of(argument)
+            .filter(|_| !(self.named_type(argument) && self.bare_named_type(argument)));
+        let at = match pattern {
+            Some(pack) => pack,
+            None => {
+                if !self.named_type(argument) || self.specialized(argument) {
+                    return None;
+                }
+                let binding = self.binding(argument)?;
+                let Binding::Local {
+                    at,
+                    kind: LocalKind::GenericParameter,
+                } = binding
+                else {
+                    return None;
+                };
+                *at
+            }
         };
         self.generics
             .iter()
-            .find(|generic| generic.at == *at)
+            .find(|generic| generic.at == at)
             .and_then(|generic| match generic.kind {
                 GenericKind::Pack { minimum, maximum } => Some((minimum, maximum)),
                 _ => None,
@@ -967,7 +977,7 @@ impl Reader<'_> {
                 // name is (GEN-13).
                 let unsettled = parameter.is_some() && want == Kind::Unknown;
                 let before = std::mem::replace(&mut self.unsettled_target, unsettled);
-                let ty = self.type_(argument, position);
+                let ty = self.type_argument(argument, position);
                 self.unsettled_target = before;
                 // A name that is not known may yet be a constant; one
                 // known to be a type is not: a declared type, or a

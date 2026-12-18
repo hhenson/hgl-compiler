@@ -637,10 +637,10 @@ fn invalid(items: list<i64, 2>) -> i64 => choose(true, identity, items)
 
 #[test]
 fn a_declared_pack_expands_in_tuples_structs_and_calls() {
-    // GEN-10: the same pack reference in each position, with the bare
-    // spelling still in Core (#1353). Include the empty pack and a
-    // fixed type beside the expansion.
-    for dots in ["...", ""] {
+    // GEN-10d: the same pack reference in each position. Include the
+    // empty pack and a fixed type beside the expansion.
+    {
+        let dots = "...";
         accepts(&format!(
             r#"module m
 struct Pair<A, B> {{
@@ -669,8 +669,9 @@ test expansion {{
 #[test]
 fn expansion_operands_are_read_only_with_their_holder() {
     // GEN-10, GEN-29, FN-17: tuples, named types, calls and references
-    // have the same outer annotations with either spelling.
-    for dots in ["...", ""] {
+    // have the same outer annotations.
+    {
+        let dots = "...";
         let checked = common::module(&format!(
             r#"struct Pair<A, B> {{ first: A
     second: B }}
@@ -705,10 +706,12 @@ const fn relay<...Us>(xs: tuple<{dots}Us>) -> tuple<{dots}Us> {{
     }
 }
 
+/// GEN-30 (proposed), condition 4: `...i64` names no type pack, and
+/// rejects at its `...` alone.
 fn only_pack_pattern(checked: common::Checked) {
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
-    assert_eq!(checked.findings[0].code, "local:type/pack.pattern");
-    assert_eq!(checked.findings[0].primary, "...i64");
+    assert_eq!(checked.findings[0].code, "type/pack.undeclared");
+    assert_eq!(checked.findings[0].primary, "...");
 }
 
 #[test]
@@ -753,8 +756,9 @@ export fn text(const x: str) -> str => x
 
 #[test]
 fn an_expansion_must_name_a_pack_of_the_declaration() {
-    // GEN-10, GEN-29, FN-17: do not check a declined pattern as one
-    // type or one argument. GEN-30 pattern expansion follows in #1349.
+    // GEN-10, GEN-29, GEN-30, FN-17: an expansion whose pattern names no
+    // type pack of the declaration rejects at its `...`, and is checked
+    // as no type and no argument.
     let declarations = r#"struct Pair<A, B> { first: A
     second: B }
 struct Box<T> { item: T }
@@ -764,37 +768,20 @@ const fn f<T>(x: T) -> T => x
 const fn text(x: str) -> str => x
 const fn apply(g: const fn(i64) -> i64, x: i64) -> i64 => g(x)
 "#;
-    for (source, pattern) in [
-        ("struct Row<T> { cells: tuple<...T> }", "...T"),
-        (
-            "struct Row<...Ts> { cells: tuple<...list<Ts>> }",
-            "...list<Ts>",
-        ),
-        (
-            "struct Row<...Ts> { cells: tuple<...tuple<...Ts>> }",
-            "...tuple<...Ts>",
-        ),
-        (
-            "struct Row { cells: tuple<...Box<i64, str>> }",
-            "...Box<i64, str>",
-        ),
-        ("struct Row { cells: Pair<...i64> }", "...i64"),
-        (
-            "struct Row<...Ts> { cells: Pair<...list<Ts>> }",
-            "...list<Ts>",
-        ),
-        ("struct Row { cells: Box<...limit> }", "...limit"),
-        ("struct Row { cells: Sized<...limit> }", "...limit"),
-        ("struct Row { cells: tuple<str, ...i64, bool> }", "...i64"),
-        (
-            "test t { let pair = Pair<...i64>(first: 1, second: 2) }",
-            "...i64",
-        ),
-        ("test t { let x: tuple<...i64> = () }", "...i64"),
-        ("const fn bad() -> i64 => f<...i64>(1)", "...i64"),
-        ("const fn bad() -> i64 => apply(f<...i64>, 1)", "...i64"),
+    for source in [
+        "struct Row<T> { cells: tuple<...T> }",
+        "struct Row<...Ts> { cells: tuple<...tuple<...Ts>> }",
+        "struct Row { cells: tuple<...Box<i64, str>> }",
+        "struct Row { cells: Pair<...i64> }",
+        "struct Row { cells: Box<...limit> }",
+        "struct Row { cells: Sized<...limit> }",
+        "struct Row { cells: tuple<str, ...i64, bool> }",
+        "test t { let pair = Pair<...i64>(first: 1, second: 2) }",
+        "test t { let x: tuple<...i64> = () }",
+        "const fn bad() -> i64 => f<...i64>(1)",
+        "const fn bad() -> i64 => apply(f<...i64>, 1)",
         // A retry as a bare reference would report a template mismatch.
-        ("const fn bad() -> i64 => apply(text<...i64>, 1)", "...i64"),
+        "const fn bad() -> i64 => apply(text<...i64>, 1)",
     ] {
         let checked = common::module(&format!("{declarations}{source}"));
         let found: Vec<_> = checked
@@ -804,7 +791,7 @@ const fn apply(g: const fn(i64) -> i64, x: i64) -> i64 => g(x)
             .collect();
         assert_eq!(
             found,
-            [("local:type/pack.pattern", pattern)],
+            [("type/pack.undeclared", "...")],
             "{source}\n{}",
             checked.report
         );
@@ -818,10 +805,10 @@ const fn apply(g: const fn(i64) -> i64, x: i64) -> i64 => g(x)
     }
     // ERR-9: only the inner tuple has lost its type.
     let nested = common::module(&format!(
-        "{declarations}struct Row<...Ts> {{ cells: Box<tuple<...list<Ts>>> }}"
+        "{declarations}struct Row {{ cells: Box<tuple<...i64>> }}"
     ));
     assert_eq!(nested.findings.len(), 1, "{}", nested.report);
-    assert_eq!(nested.findings[0].code, "local:type/pack.pattern");
+    assert_eq!(nested.findings[0].code, "type/pack.undeclared");
     assert_eq!(
         nested.modules()[0].written.last().unwrap().ty.to_string(),
         "Box<_>"
@@ -855,7 +842,7 @@ struct Label { text: str }\n\
 operator shown<T>(value: T) -> str\n\
 impl const fn shown<T>(value: T) -> str requires T in struct => \"a struct\"\n\
 impl const fn shown(value: Point) -> str => \"a point\"\n\
-impl const fn shown<...Ts>(value: tuple<Ts>) -> str => \"a tuple\"\n";
+impl const fn shown<...Ts>(value: tuple<...Ts>) -> str => \"a tuple\"\n";
 
 #[test]
 fn expansion_preserves_category_and_tuple_specificity_selections() {
@@ -864,7 +851,7 @@ fn expansion_preserves_category_and_tuple_specificity_selections() {
     let source = format!(
         r#"{CATEGORIES}
 operator p<T>(value: T) -> str
-impl const fn p<...Ts>(value: tuple<Ts>) -> str => "pack"
+impl const fn p<...Ts>(value: tuple<...Ts>) -> str => "pack"
 impl const fn p<A, B>(value: tuple<A, B>) -> str => "pair"
 const fn choices() -> str {{
     let label = shown(Label(text: "a"))
@@ -984,7 +971,7 @@ fn a_category_never_holds_for_a_generic_value() {
 fn tuple_packs_infer_nested_elements_and_expand_results() {
     // GEN-10: the pack is a sequence; T remains one type even if T is a tuple.
     accepts(
-        "module m\nconst fn echo<...Ts>(x: tuple<Ts>) -> tuple<Ts> => x\nconst fn nested<...Ts>(x: list<tuple<Ts>>) -> tuple<Ts> => x[0]\nconst fn ordinary<T>(x: tuple<T>) -> tuple<T> => x\ntest checks { let a: tuple<i64, str> = echo((1, \"a\"))\n let b: tuple<i64, str> = nested([(1, \"b\")])\n let c: tuple<tuple<i64, str>> = ordinary(((1, \"c\"),))\n assert a[0] == b[0]\n assert c[0][0] == 1 }",
+        "module m\nconst fn echo<...Ts>(x: tuple<...Ts>) -> tuple<...Ts> => x\nconst fn nested<...Ts>(x: list<tuple<...Ts>>) -> tuple<...Ts> => x[0]\nconst fn ordinary<T>(x: tuple<T>) -> tuple<T> => x\ntest checks { let a: tuple<i64, str> = echo((1, \"a\"))\n let b: tuple<i64, str> = nested([(1, \"b\")])\n let c: tuple<tuple<i64, str>> = ordinary(((1, \"c\"),))\n assert a[0] == b[0]\n assert c[0][0] == 1 }",
     );
 }
 
@@ -992,7 +979,7 @@ fn tuple_packs_infer_nested_elements_and_expand_results() {
 #[test]
 fn tuple_packs_keep_written_types_bounds_and_repeated_bindings() {
     // GEN-8 and GEN-10: explicit types and cardinalities constrain captures.
-    let declarations = "module m\nconst fn pair<...Ts{2}>(x: tuple<Ts>) -> tuple<Ts> => x\nconst fn twice<...Ts>(x: tuple<Ts>, y: tuple<Ts>) -> bool => true\n";
+    let declarations = "module m\nconst fn pair<...Ts{2}>(x: tuple<...Ts>) -> tuple<...Ts> => x\nconst fn twice<...Ts>(x: tuple<...Ts>, y: tuple<...Ts>) -> bool => true\n";
     accepts(&format!(
         "{declarations}test checks {{ let value: tuple<f64, str> = pair<f64, str>((1, \"a\"))\n assert twice((1, \"a\"), (2, \"b\")) }}"
     ));
@@ -1010,7 +997,7 @@ fn tuple_packs_keep_written_types_bounds_and_repeated_bindings() {
 fn tuple_packs_share_bindings_with_value_packs() {
     // FN-8 and GEN-10: a captured sequence constrains each packed input.
     let declarations =
-        "module m\nconst fn share<...Ts>(pair: tuple<Ts>, xs: ...Ts) -> bool => true\n";
+        "module m\nconst fn share<...Ts>(pair: tuple<...Ts>, xs: ...Ts) -> bool => true\n";
     accepts(&format!(
         "{declarations}test checks {{ assert share((1, \"a\"), 2, \"b\") }}"
     ));
@@ -1024,7 +1011,7 @@ fn tuple_packs_share_bindings_with_value_packs() {
 fn tuple_packs_specialize_independently_typed_callbacks() {
     // FN-17 and GEN-10: a function reference takes the fixed callback's tuple.
     accepts(
-        "module m\nconst fn echo<...Ts>(x: tuple<Ts>) -> tuple<Ts> => x\nconst fn apply(f: const fn(tuple<i64, str>) -> tuple<i64, str>, x: tuple<i64, str>) -> tuple<i64, str> => f(x)\ntest checks { let answer: tuple<i64, str> = apply(echo, (1, \"a\"))\n assert answer[0] == 1 }",
+        "module m\nconst fn echo<...Ts>(x: tuple<...Ts>) -> tuple<...Ts> => x\nconst fn apply(f: const fn(tuple<i64, str>) -> tuple<i64, str>, x: tuple<i64, str>) -> tuple<i64, str> => f(x)\ntest checks { let answer: tuple<i64, str> = apply(echo, (1, \"a\"))\n assert answer[0] == 1 }",
     );
 }
 
@@ -1054,7 +1041,7 @@ fn category_keywords_and_type_packs_are_not_standalone_types() {
 fn tuple_packs_forward_through_generic_bodies() {
     // GEN-10: a generic tuple forwards its pack, not one symbolic element.
     accepts(
-        "module m\nconst fn echo<...Ts>(x: tuple<Ts>) -> tuple<Ts> => x\nconst fn forward<...Us>(x: tuple<Us>) -> tuple<Us> => echo(x)\ntest checks { let pair: tuple<i64, str> = forward((1, \"a\"))\n assert pair[0] == 1 }",
+        "module m\nconst fn echo<...Ts>(x: tuple<...Ts>) -> tuple<...Ts> => x\nconst fn forward<...Us>(x: tuple<...Us>) -> tuple<...Us> => echo(x)\ntest checks { let pair: tuple<i64, str> = forward((1, \"a\"))\n assert pair[0] == 1 }",
     );
 }
 
@@ -1062,25 +1049,25 @@ fn tuple_packs_forward_through_generic_bodies() {
 fn forwarded_tuple_requirements_need_the_stated_category_bound() {
     // GEN-3, GEN-7, GEN-10: tuple forwarding is not the deferred reflected
     // callback path. Each admitted element must have the stated category.
-    let inner = "module m\nconst fn inner<...Ts>(value: tuple<Ts>) -> bool requires each T in types(Ts) { T in struct } => true\n";
+    let inner = "module m\nconst fn inner<...Ts>(value: tuple<...Ts>) -> bool requires each T in types(Ts) { T in struct } => true\n";
     rejects(
-        &format!("{inner}const fn outer<...Us>(value: tuple<Us>) -> bool => inner(value)"),
+        &format!("{inner}const fn outer<...Us>(value: tuple<...Us>) -> bool => inner(value)"),
         "constraint/requires.unmet",
     );
     accepts(&format!(
-        "{inner}const fn outer<...Us>(value: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(value)"
+        "{inner}const fn outer<...Us>(value: tuple<...Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(value)"
     ));
 }
 
 #[test]
 fn forwarded_tuple_cardinality_uses_the_enclosing_bounds() {
     // GEN-7, GEN-10: a symbolic pack marker is not one captured type.
-    let inner = "module m\nconst fn pair<...Ts{2}>(x: tuple<Ts>) -> tuple<Ts> => x\n";
+    let inner = "module m\nconst fn pair<...Ts{2}>(x: tuple<...Ts>) -> tuple<...Ts> => x\n";
     accepts(&format!(
-        "{inner}const fn outer<...Us{{2}}>(x: tuple<Us>) -> tuple<Us> => pair(x)"
+        "{inner}const fn outer<...Us{{2}}>(x: tuple<...Us>) -> tuple<...Us> => pair(x)"
     ));
     rejects(
-        &format!("{inner}const fn outer<...Us>(x: tuple<Us>) -> tuple<Us> => pair(x)"),
+        &format!("{inner}const fn outer<...Us>(x: tuple<...Us>) -> tuple<...Us> => pair(x)"),
         "type/pack.cardinality",
     );
 }
@@ -1089,7 +1076,7 @@ fn forwarded_tuple_cardinality_uses_the_enclosing_bounds() {
 fn an_empty_forwarded_pack_contributes_no_category_test() {
     // GEN-10: an empty conjunction is true; the fixed struct remains.
     accepts(
-        "module m\nstruct Label { text: str }\nconst fn structures<...Ts>(x: tuple<Ts>) -> bool requires each T in types(Ts) { T in struct } => true\nconst fn outer<...Us{0}>(x: tuple<Label, Us>) -> bool => structures(x)\ntest checks { assert outer((Label(text: \"a\"),)) }",
+        "module m\nstruct Label { text: str }\nconst fn structures<...Ts>(x: tuple<...Ts>) -> bool requires each T in types(Ts) { T in struct } => true\nconst fn outer<...Us{0}>(x: tuple<Label, ...Us>) -> bool => structures(x)\ntest checks { assert outer((Label(text: \"a\"),)) }",
     );
 }
 
@@ -1128,15 +1115,15 @@ fn categories_accept_indexed_pack_types() {
 fn existential_category_facts_need_a_guaranteed_element() {
     // EXPR-8, GEN-10: a sole tuple pack may be empty; only a written
     // bound guarantees the member an existential fact needs.
-    let tuple = "module m\nconst fn inner<...Ts>(x: tuple<Ts>) -> bool requires any T in types(Ts) { T in struct } => true\n";
+    let tuple = "module m\nconst fn inner<...Ts>(x: tuple<...Ts>) -> bool requires any T in types(Ts) { T in struct } => true\n";
     rejects(
         &format!(
-            "{tuple}const fn outer<...Us>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x)"
+            "{tuple}const fn outer<...Us>(x: tuple<...Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x)"
         ),
         "constraint/requires.unmet",
     );
     accepts(&format!(
-        "{tuple}const fn outer<...Us{{1:*}}>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x)"
+        "{tuple}const fn outer<...Us{{1:*}}>(x: tuple<...Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x)"
     ));
 }
 
@@ -1158,10 +1145,10 @@ fn forwarded_value_pack_existence_is_checked_in_the_instance() {
 #[test]
 fn fixed_tuple_items_do_not_prove_a_pack_has_an_element() {
     // GEN-10: a fixed prefix can supply the entire tuple.
-    let prefix = "module m\nconst fn inner<...Ts>(x: tuple<i64, Ts>) -> bool requires any T in types(Ts) { T in struct } => true\n";
+    let prefix = "module m\nconst fn inner<...Ts>(x: tuple<i64, ...Ts>) -> bool requires any T in types(Ts) { T in struct } => true\n";
     rejects(
         &format!(
-            "{prefix}const fn outer<...Us>(x: tuple<i64, Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x)"
+            "{prefix}const fn outer<...Us>(x: tuple<i64, ...Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x)"
         ),
         "constraint/requires.unmet",
     );
@@ -1170,15 +1157,15 @@ fn fixed_tuple_items_do_not_prove_a_pack_has_an_element() {
 #[test]
 fn a_decisive_false_each_also_needs_an_element() {
     // GEN-10: a possibly empty pack cannot disprove a conjunction.
-    let inner = "module m\nconst fn inner<...Ts>(x: tuple<i64, Ts>) -> bool requires !(each T in types(Ts) { T in struct }) => true\n";
+    let inner = "module m\nconst fn inner<...Ts>(x: tuple<i64, ...Ts>) -> bool requires !(each T in types(Ts) { T in struct }) => true\n";
     rejects(
         &format!(
-            "{inner}const fn outer<...Us>(x: tuple<i64, Us>) -> bool requires each U in types(Us) {{ !(U in struct) }} => inner(x)"
+            "{inner}const fn outer<...Us>(x: tuple<i64, ...Us>) -> bool requires each U in types(Us) {{ !(U in struct) }} => inner(x)"
         ),
         "constraint/requires.unmet",
     );
     accepts(&format!(
-        "{inner}const fn outer<...Us{{1:*}}>(x: tuple<i64, Us>) -> bool requires each U in types(Us) {{ !(U in struct) }} => inner(x)"
+        "{inner}const fn outer<...Us{{1:*}}>(x: tuple<i64, ...Us>) -> bool requires each U in types(Us) {{ !(U in struct) }} => inner(x)"
     ));
 }
 
@@ -1187,22 +1174,22 @@ fn a_decisive_false_each_also_needs_an_element() {
 fn tuple_indices_select_members_not_pack_markers() {
     // GEN-7, GEN-10, EXPR-7: one indexed value is never an entire pack.
     rejects(
-        "module m\nconst fn last<T, ...Ts>(value: tuple<Ts, T>) -> T => value[1]",
+        "module m\nconst fn last<T, ...Ts>(value: tuple<...Ts, T>) -> T => value[1]",
         "type/tuple.index",
     );
     rejects(
-        "module m\nconst fn first_only<...Ts>(value: tuple<Ts>) -> tuple<Ts> => (value[0],)",
+        "module m\nconst fn first_only<...Ts>(value: tuple<...Ts>) -> tuple<...Ts> => (value[0],)",
         "type/tuple.index",
     );
     accepts(
-        "module m\nconst fn second<...Ts{2}>(value: tuple<Ts>) -> bool { let y = value[1]\n return true }\ntest t { assert second((1, \"a\")) }",
+        "module m\nconst fn second<...Ts{2}>(value: tuple<...Ts>) -> bool { let y = value[1]\n return true }\ntest t { assert second((1, \"a\")) }",
     );
     rejects(
-        "module m\nconst fn third<...Ts{2}>(value: tuple<Ts>) -> bool { let y = value[2]\n return true }",
+        "module m\nconst fn third<...Ts{2}>(value: tuple<...Ts>) -> bool { let y = value[2]\n return true }",
         "type/tuple.index",
     );
     accepts(
-        "module m\nconst fn tail<T, ...Ts{1}>(value: tuple<Ts, T>) -> T => value[1]\ntest t { assert tail((1, \"a\")) == \"a\" }",
+        "module m\nconst fn tail<T, ...Ts{1}>(value: tuple<...Ts, T>) -> T => value[1]\ntest t { assert tail((1, \"a\")) == \"a\" }",
     );
 }
 
@@ -1211,17 +1198,17 @@ fn tuple_indices_select_members_not_pack_markers() {
 fn an_unbounded_tuple_pack_admits_no_witness_for_a_bounded_one() {
     // EXPR-8, GEN-10: outer's Us may be empty, so inner's {1:*} bound
     // is met only where outer writes one too.
-    let inner = "module m\nconst fn inner<...Ts{1:*}>(value: tuple<Ts>) -> bool => true\n";
+    let inner = "module m\nconst fn inner<...Ts{1:*}>(value: tuple<...Ts>) -> bool => true\n";
     rejects(
-        &format!("{inner}const fn outer<...Us>(value: tuple<Us>) -> bool => inner(value)"),
+        &format!("{inner}const fn outer<...Us>(value: tuple<...Us>) -> bool => inner(value)"),
         "type/pack.cardinality",
     );
     accepts(&format!(
-        "{inner}const fn outer<...Us{{1:*}}>(value: tuple<Us>) -> bool => inner(value)"
+        "{inner}const fn outer<...Us{{1:*}}>(value: tuple<...Us>) -> bool => inner(value)"
     ));
     rejects(
         &format!(
-            "{inner}const fn outer<...Us>(value: tuple<i64, Us>) -> bool => inner_tail(value)\nconst fn inner_tail<...Vs{{1:*}}>(value: tuple<i64, Vs>) -> bool => true"
+            "{inner}const fn outer<...Us>(value: tuple<i64, ...Us>) -> bool => inner_tail(value)\nconst fn inner_tail<...Vs{{1:*}}>(value: tuple<i64, ...Vs>) -> bool => true"
         ),
         "type/pack.cardinality",
     );
@@ -1231,14 +1218,14 @@ fn an_unbounded_tuple_pack_admits_no_witness_for_a_bounded_one() {
 fn a_concrete_tuple_component_outranks_a_pack_variable() {
     // GEN-5, GEN-12: ranking uses declared variables, not inferred scalars.
     accepts(
-        "module m\noperator shown<T>(value: T) -> str\nimpl const fn shown<...Ts>(value: tuple<Ts>) -> str => \"pack\"\nimpl const fn shown<T>(value: tuple<T, bool>) -> str => \"bool\"\ntest t { assert shown((\"a\", true)) == \"bool\"\n assert shown((1, 2, 3)) == \"pack\" }",
+        "module m\noperator shown<T>(value: T) -> str\nimpl const fn shown<...Ts>(value: tuple<...Ts>) -> str => \"pack\"\nimpl const fn shown<T>(value: tuple<T, bool>) -> str => \"bool\"\ntest t { assert shown((\"a\", true)) == \"bool\"\n assert shown((1, 2, 3)) == \"pack\" }",
     );
 }
 
 #[test]
 fn tuple_partition_equations_reach_a_fixed_point() {
     // GEN-3: later independent evidence can solve an earlier partition.
-    let declarations = "module m\nconst fn later<...As, ...Bs>(joined: tuple<As, Bs>, left: tuple<As>) -> bool => true\nconst fn earlier<...As, ...Bs>(left: tuple<As>, joined: tuple<As, Bs>) -> bool => true\noperator split<J, L>(joined: J, left: L) -> bool\nimpl const fn split<...As, ...Bs>(joined: tuple<As, Bs>, left: tuple<As>) -> bool => true\n";
+    let declarations = "module m\nconst fn later<...As, ...Bs>(joined: tuple<...As, ...Bs>, left: tuple<...As>) -> bool => true\nconst fn earlier<...As, ...Bs>(left: tuple<...As>, joined: tuple<...As, ...Bs>) -> bool => true\noperator split<J, L>(joined: J, left: L) -> bool\nimpl const fn split<...As, ...Bs>(joined: tuple<...As, ...Bs>, left: tuple<...As>) -> bool => true\n";
     accepts(&format!(
         "{declarations}test t {{ assert later((1, \"a\", true), (1,))\n assert earlier((1,), (1, \"a\", true))\n assert split((1, \"a\", true), (1,)) }}"
     ));
@@ -1251,7 +1238,7 @@ fn tuple_partition_equations_reach_a_fixed_point() {
 #[test]
 fn requirements_expand_tuple_operands_from_the_capture() {
     // GEN-3, GEN-10: a captured pack is a sequence even in a requirement.
-    let f = "module m\nconst fn f<...Ts>(x: tuple<Ts>) -> bool requires tuple<Ts> == tuple<i64, str> => true\n";
+    let f = "module m\nconst fn f<...Ts>(x: tuple<...Ts>) -> bool requires tuple<...Ts> == tuple<i64, str> => true\n";
     accepts(&format!("{f}test t {{ assert f((1, \"x\")) }}"));
     rejects(
         &format!("{f}test t {{ assert f((1, 2)) }}"),
@@ -1274,7 +1261,7 @@ fn a_nullable_tuple_element_cannot_wrap_a_pack() {
 #[test]
 fn explicit_callback_pack_conflicts_report_the_two_function_types() {
     // FN-17, GEN-8: an explicit callback pack must match its receiving template.
-    let f = "module m\nconst fn echo<...Ts>(x: tuple<Ts>) -> tuple<Ts> => x\nconst fn apply(f: const fn(tuple<i64, i64>) -> tuple<i64, i64>, v: tuple<i64, i64>) -> tuple<i64, i64> => f(v)\n";
+    let f = "module m\nconst fn echo<...Ts>(x: tuple<...Ts>) -> tuple<...Ts> => x\nconst fn apply(f: const fn(tuple<i64, i64>) -> tuple<i64, i64>, v: tuple<i64, i64>) -> tuple<i64, i64> => f(v)\n";
     accepts(&format!(
         "{f}test t {{ assert apply(echo<i64, i64>, (1, 2)) == (1, 2)\n assert apply(echo, (1, 2)) == (1, 2) }}"
     ));
@@ -1301,7 +1288,7 @@ fn explicit_callback_pack_conflicts_report_the_two_function_types() {
 #[test]
 fn callback_pack_commitments_cover_singletons_and_named_arguments() {
     // FN-17, GEN-8: fixed and reflected named arguments keep explicit packs.
-    let f = "module m\nconst fn echo<...Ts>(x: tuple<Ts>) -> tuple<Ts> => x\nconst fn apply(f: const fn(tuple<i64>) -> tuple<i64>, v: tuple<i64>) -> tuple<i64> => f(v)\nconst fn invoke<...Ps, ...As>(f: const fn(...{Ps}) -> tuple<i64>, args: ...{As for f}) -> tuple<i64> requires each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)\n";
+    let f = "module m\nconst fn echo<...Ts>(x: tuple<...Ts>) -> tuple<...Ts> => x\nconst fn apply(f: const fn(tuple<i64>) -> tuple<i64>, v: tuple<i64>) -> tuple<i64> => f(v)\nconst fn invoke<...Ps, ...As>(f: const fn(...{Ps}) -> tuple<i64>, args: ...{As for f}) -> tuple<i64> requires each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)\n";
     accepts(&format!(
         "{f}test t {{ assert apply(echo<i64>, (1,)) == (1,)\n assert apply(echo, (2,)) == (2,)\n assert invoke(echo<i64>, x: (3,)) == (3,)\n assert invoke(echo, x: (4,)) == (4,) }}"
     ));
@@ -1332,11 +1319,11 @@ fn guaranteed_tuple_members_inherit_only_universal_categories() {
     let base = "module m\nstruct P { x: i64 }\nconst fn inner<T>(x: T) -> bool requires T in struct => true\n";
     for (bounds, index) in [("{1:*}", 0), ("{2:*}", 1)] {
         accepts(&format!(
-            "{base}const fn outer<...Us{bounds}>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x[{index}])"
+            "{base}const fn outer<...Us{bounds}>(x: tuple<...Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x[{index}])"
         ));
         rejects(
             &format!(
-                "{base}const fn outer<...Us{bounds}>(x: tuple<Us>) -> bool => inner(x[{index}])"
+                "{base}const fn outer<...Us{bounds}>(x: tuple<...Us>) -> bool => inner(x[{index}])"
             ),
             "constraint/requires.unmet",
         );
@@ -1345,28 +1332,28 @@ fn guaranteed_tuple_members_inherit_only_universal_categories() {
     // a member of it, whatever the call proves of each member.
     rejects(
         &format!(
-            "{base}const fn outer<...Us>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x[0])"
+            "{base}const fn outer<...Us>(x: tuple<...Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x[0])"
         ),
         "type/tuple.index",
     );
     accepts(&format!(
-        "{base}const fn forward<...Us{{1:*}}>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x[0])\nconst fn outer<...Vs{{1:*}}>(x: tuple<Vs>) -> bool requires each V in types(Vs) {{ V in struct }} => forward(x)\ntest t {{ assert outer((P(x: 1),)) }}"
+        "{base}const fn forward<...Us{{1:*}}>(x: tuple<...Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x[0])\nconst fn outer<...Vs{{1:*}}>(x: tuple<...Vs>) -> bool requires each V in types(Vs) {{ V in struct }} => forward(x)\ntest t {{ assert outer((P(x: 1),)) }}"
     ));
     rejects(
         &format!(
-            "{base}const fn outer<...Us{{1:*}}>(x: tuple<Us>) -> bool requires any U in types(Us) {{ U in struct }} => inner(x[0])"
+            "{base}const fn outer<...Us{{1:*}}>(x: tuple<...Us>) -> bool requires any U in types(Us) {{ U in struct }} => inner(x[0])"
         ),
         "constraint/requires.unmet",
     );
     rejects(
         &format!(
-            "{base}const fn outer<...Us{{1:*}}>(x: tuple<Us>) -> bool requires each U in types(Us) {{ U in struct || U in enum }} => inner(x[0])"
+            "{base}const fn outer<...Us{{1:*}}>(x: tuple<...Us>) -> bool requires each U in types(Us) {{ U in struct || U in enum }} => inner(x[0])"
         ),
         "constraint/requires.unmet",
     );
     rejects(
         &format!(
-            "{base}const fn outer<...Us>(x: tuple<i64, Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x[1])"
+            "{base}const fn outer<...Us>(x: tuple<i64, ...Us>) -> bool requires each U in types(Us) {{ U in struct }} => inner(x[1])"
         ),
         "type/tuple.index",
     );
@@ -1398,18 +1385,18 @@ fn a_reflected_category_proves_only_the_named_pack_member() {
 fn nested_tuple_evidence_is_revisited_inside_the_named_containers() {
     // GEN-3: retain equations, without rereading values or guessing partitions.
     for (ty, value) in [
-        ("list<tuple<As, Bs>>", "[(1, \"a\")]"),
-        ("dict<str, tuple<As, Bs>>", "[\"k\": (1, \"a\")]"),
-        ("tuple<As, Bs>?", "(1, \"a\")"),
-        ("tuple<tuple<As, Bs>>", "((1, \"a\"),)"),
+        ("list<tuple<...As, ...Bs>>", "[(1, \"a\")]"),
+        ("dict<str, tuple<...As, ...Bs>>", "[\"k\": (1, \"a\")]"),
+        ("tuple<...As, ...Bs>?", "(1, \"a\")"),
+        ("tuple<tuple<...As, ...Bs>>", "((1, \"a\"),)"),
     ] {
         // UNIT-8: an optional input cannot precede a required one.
         let left = if ty.ends_with('?') {
-            "tuple<As>?"
+            "tuple<...As>?"
         } else {
-            "tuple<As>"
+            "tuple<...As>"
         };
-        let actual = ty.replace("As, Bs", "i64, str");
+        let actual = ty.replace("...As, ...Bs", "i64, str");
         let setup = format!("let joined: {actual} = {value}\n");
         let declared = format!(
             "module m\nconst fn f<...As, ...Bs>(joined: {ty}, left: {left}) -> bool => true\n"
@@ -1440,14 +1427,14 @@ fn nested_tuple_packs_need_a_written_bound_to_index() {
     // EXPR-8, GEN-10: tuple<Us> admits the empty pack even inside a
     // container; only a written bound proves the member exists.
     rejects(
-        "module m\nconst fn in_list<...Us>(values: list<tuple<Us>>) -> bool { let selected = values[0][0]\n return true }\nconst fn in_tuple<...Us>(value: tuple<tuple<Us>, i64>) -> bool { let selected = value[0][0]\n return true }",
+        "module m\nconst fn in_list<...Us>(values: list<tuple<...Us>>) -> bool { let selected = values[0][0]\n return true }\nconst fn in_tuple<...Us>(value: tuple<tuple<...Us>, i64>) -> bool { let selected = value[0][0]\n return true }",
         "type/tuple.index",
     );
     accepts(
-        "module m\nconst fn in_list<...Us{1:*}>(values: list<tuple<Us>>) -> bool { let selected = values[0][0]\n return true }\nconst fn in_tuple<...Us{1:*}>(value: tuple<tuple<Us>, i64>) -> bool { let selected = value[0][0]\n return true }\ntest t { assert in_list([(1, \"a\")])\n assert in_tuple(((1, \"a\"), 2)) }",
+        "module m\nconst fn in_list<...Us{1:*}>(values: list<tuple<...Us>>) -> bool { let selected = values[0][0]\n return true }\nconst fn in_tuple<...Us{1:*}>(value: tuple<tuple<...Us>, i64>) -> bool { let selected = value[0][0]\n return true }\ntest t { assert in_list([(1, \"a\")])\n assert in_tuple(((1, \"a\"), 2)) }",
     );
     rejects(
-        "module m\nconst fn no_proof<...Us>(value: tuple<tuple<i64, Us>, str>) -> bool { let selected = value[0][1]\n return true }",
+        "module m\nconst fn no_proof<...Us>(value: tuple<tuple<i64, ...Us>, str>) -> bool { let selected = value[0][1]\n return true }",
         "type/tuple.index",
     );
 }
@@ -1456,8 +1443,8 @@ fn nested_tuple_packs_need_a_written_bound_to_index() {
 fn fixed_tuple_arity_outranks_a_pack_in_either_declaration_order() {
     // GEN-5: the fixed-length tuple outranks a pack that admits it.
     for candidates in [
-        "impl const fn p<...Ts>(x: tuple<Ts>) -> bool => true\nimpl const fn p<A, B>(x: tuple<A, B>) -> bool => true\n",
-        "impl const fn p<A, B>(x: tuple<A, B>) -> bool => true\nimpl const fn p<...Ts>(x: tuple<Ts>) -> bool => true\n",
+        "impl const fn p<...Ts>(x: tuple<...Ts>) -> bool => true\nimpl const fn p<A, B>(x: tuple<A, B>) -> bool => true\n",
+        "impl const fn p<A, B>(x: tuple<A, B>) -> bool => true\nimpl const fn p<...Ts>(x: tuple<...Ts>) -> bool => true\n",
     ] {
         accepts(&format!(
             "module m\noperator p<T>(x: T) -> bool\n{candidates}test t {{ assert p((1, \"a\")) }}"
@@ -1469,7 +1456,7 @@ fn fixed_tuple_arity_outranks_a_pack_in_either_declaration_order() {
 fn nested_evidence_does_not_guess_an_unconstrained_partition() {
     // GEN-3: a fixed point needs independent evidence, not an arbitrary split.
     rejects(
-        "module m\nconst fn f<...As, ...Bs>(joined: list<tuple<As, Bs>>) -> bool => true\ntest t { assert f([(1, \"a\")]) }",
+        "module m\nconst fn f<...As, ...Bs>(joined: list<tuple<...As, ...Bs>>) -> bool => true\ntest t { assert f([(1, \"a\")]) }",
         "type/generic.unresolved",
     );
 }

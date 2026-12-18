@@ -518,6 +518,12 @@ fn substitute(
         // GEN-3: the strip applies where the condition is read, so the
         // walk keeps the wrapper and substitutes inside it.
         Type::StripNull(inner) => Type::StripNull(part(inner)),
+        // GEN-30: an expansion outside a list it can be spread into keeps
+        // its pack; what else its pattern names takes its argument.
+        Type::Expansion { pack: at, pattern } => Type::Expansion {
+            pack: *at,
+            pattern: Box::new(expanded(pattern, *at, None, map, member, pack, resolve)),
+        },
         // GEN-17: a key can be supplied before the pack is known.
         Type::PackMember { pack, name, key } => {
             let key = constant(key);
@@ -541,13 +547,20 @@ fn substitute(
             arguments: arguments
                 .iter()
                 .flat_map(|argument| {
-                    let expanded = if applications {
-                        match argument {
-                            Argument::Type(Type::Parameter { at, .. }) => pack(*at),
-                            _ => None,
+                    let expanded = match argument {
+                        Argument::Type(Type::Parameter { at, .. }) if applications => pack(*at),
+                        // GEN-30: a pattern is written once for each type.
+                        Argument::Type(Type::Expansion { pack: at, pattern }) => {
+                            pack(*at).map(|types| {
+                                types
+                                    .iter()
+                                    .map(|ty| {
+                                        expanded(pattern, *at, Some(ty), map, member, pack, resolve)
+                                    })
+                                    .collect()
+                            })
                         }
-                    } else {
-                        None
+                        _ => None,
                     };
                     let single = expanded.is_none().then(|| match argument {
                         Argument::Type(argument) => Argument::Type(substitute(
@@ -577,6 +590,15 @@ fn substitute(
                         && let Some(types) = pack(*at)
                     {
                         return types;
+                    }
+                    // GEN-30: a pattern is written once for each type.
+                    if let Type::Expansion { pack: at, pattern } = element
+                        && let Some(types) = pack(*at)
+                    {
+                        return types
+                            .iter()
+                            .map(|ty| expanded(pattern, *at, Some(ty), map, member, pack, resolve))
+                            .collect();
                     }
                     vec![substitute(
                         element,
@@ -695,6 +717,31 @@ fn substitute(
     }
 }
 
+/// GEN-30: an expansion's `pattern` with its pack's parameter, declared
+/// at `at`, taken as `each`, one type the pack holds, and the rest of
+/// `map` in place. With no `each` the pack's parameter stays as it is:
+/// what `map` gives the pack is its sequence, and is no one type.
+fn expanded(
+    pattern: &Type,
+    at: Location,
+    each: Option<&Type>,
+    map: &[(Location, &Argument)],
+    member: &PackMember<'_>,
+    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
+    resolve: Option<&QueryResolver<'_>>,
+) -> Type {
+    let each = each.map(|ty| Argument::Type(ty.clone()));
+    let map: Vec<(Location, &Argument)> = each
+        .iter()
+        .map(|each| (at, each))
+        .chain(map.iter().copied().filter(|(declared, _)| *declared != at))
+        .collect();
+    // The pack's parameter is one type inside the pattern, and is not
+    // spread there.
+    let inner = |declared: Location| if declared == at { None } else { pack(declared) };
+    substitute(pattern, &map, member, &inner, true, resolve)
+}
+
 /// True when `ty` names one of the generic parameters declared at
 /// `declared`, itself or inside it.
 pub(crate) fn names_one_of(ty: &Type, declared: &[Location]) -> bool {
@@ -738,6 +785,7 @@ pub(crate) fn weight(ty: &Type) -> usize {
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
         | Type::StripNull(inner)
+        | Type::Expansion { pattern: inner, .. }
         | Type::RollingWindow { value: inner, .. } => sum(&mut std::iter::once(weight(inner))),
         Type::Dict {
             key: first,
@@ -2015,7 +2063,8 @@ impl Structs<'_> {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner)
-            | Type::StripNull(inner) => {
+            | Type::StripNull(inner)
+            | Type::Expansion { pattern: inner, .. } => {
                 self.walk(inner, in_collection, may_be_empty, found, path, budget);
             }
             Type::Result { value, error } => {
@@ -2644,7 +2693,8 @@ fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) -> Option<S
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
-        | Type::StripNull(inner) => grown(inner, own, in_group),
+        | Type::StripNull(inner)
+        | Type::Expansion { pattern: inner, .. } => grown(inner, own, in_group),
         Type::Dict { key, value } => {
             grown(key, own, in_group).or_else(|| grown(value, own, in_group))
         }
