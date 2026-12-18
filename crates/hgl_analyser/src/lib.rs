@@ -138,10 +138,10 @@ pub use program::{
     RUN_CONFIG, Role, Test,
 };
 pub use types::{
-    Argument, CallArguments, Constant, ConstantValue, Detail, EnumMember, EnumOf, EnumType, Field,
-    FieldRef, FunctionParameter, FunctionType, GenericKind, GenericParameter, InstantiationRequest,
-    Member, MemberOf, NamedKind, Pack, Parameter, ReflectedPack, Scalar, Signature, StructType,
-    TraceStyle, Type, WrittenType,
+    Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
+    EnumOf, EnumType, Field, FieldRef, FunctionParameter, FunctionType, GenericKind,
+    GenericParameter, InstantiationRequest, Member, MemberOf, NamedKind, Pack, Parameter,
+    ReflectedPack, Scalar, Signature, StructType, TraceStyle, Type, WrittenType,
 };
 
 /// The most instances of one generic declaration that one call is
@@ -251,8 +251,12 @@ pub mod codes {
     pub const PACK_CONST: &str = "pack.const";
     /// A fixed parameter follows a pack (FN-8).
     pub const PACK_ORDER: &str = "pack.order";
-    /// `...{Name}` names no type pack of its declaration (FN-8).
+    /// `...{Name}` names no type pack of its declaration (FN-8), or an
+    /// expansion's pattern names none (GEN-30).
     pub const PACK_UNDECLARED: &str = "pack.undeclared";
+    /// A type pack's name among type arguments outside an expansion
+    /// (GEN-28, proposed).
+    pub const PACK_UNEXPANDED: &str = "pack.unexpanded";
     /// A second positional pack or a second named pack in one declaration (FN-8).
     pub const PACK_DUPLICATE: &str = "pack.duplicate";
     /// A native const implementation has a lifecycle hook (NATIVE-3).
@@ -679,13 +683,11 @@ pub mod codes {
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
-        /// Only a declared pack name can be expanded until #1349 (GEN-10).
-        pub const PACK_PATTERN: &str = "pack.pattern";
         /// GEN-14 alternatives exceed the compiler's lowering allowance.
         pub const CHOICE_LIMIT: &str = "generic.choice_limit";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 4] = [LOOP_CARRIED, SCHEMAS_FORM, PACK_PATTERN, CHOICE_LIMIT];
+        pub const ALL: [&str; 3] = [LOOP_CARRIED, SCHEMAS_FORM, CHOICE_LIMIT];
     }
 }
 

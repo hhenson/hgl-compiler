@@ -2527,7 +2527,7 @@ impl<'a> Typer<'a> {
                 return written(node);
             };
             let read = program.written_of(node.owner, node.used)?;
-            let ty = placed(packs.project_operand(&read.ty, &map).ok()?, &own);
+            let ty = placed(packs.project(&read.ty, &map).ok()?, &own);
             whole(&ty).then_some(ty)
         };
         let typer = RefCell::new(self);

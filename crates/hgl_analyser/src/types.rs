@@ -192,6 +192,17 @@ pub enum Type {
     },
     /// `tuple<i64, str>`
     Tuple(Vec<Type>),
+    /// `...list<Ts>` among type arguments (GEN-10d, GEN-30): `pattern`
+    /// once for each type the pack declared at `pack` holds, that type
+    /// where the pack's [`Type::Parameter`] stands in it. It stands only
+    /// among a tuple's elements and a struct's arguments. An expansion of
+    /// the bare name, `...Ts`, is held as the pack's parameter itself.
+    Expansion {
+        /// Where the expanded type pack is declared.
+        pack: Location,
+        /// The pattern, written once for each type the pack holds.
+        pattern: Box<Type>,
+    },
     /// A growing or fixed-size list (TYPE-10).
     List {
         /// What the list holds.
@@ -403,7 +414,7 @@ impl Type {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner) => part(inner),
-            Type::StripNull(inner) => part(inner),
+            Type::StripNull(inner) | Type::Expansion { pattern: inner, .. } => part(inner),
             Type::Dict { key, value } => part(key) || part(value),
             Type::RollingWindow {
                 value,
@@ -583,6 +594,7 @@ impl Type {
             | Type::Trace { .. }
             | Type::Function(_)
             | Type::StripNull(_)
+            | Type::Expansion { .. }
             | Type::Unknown => Type::Delta(Box::new(of)),
         }
     }
@@ -931,6 +943,7 @@ impl fmt::Display for Type {
             }
             Type::Nullable(inner) => write!(f, "{inner}?"),
             Type::StripNull(inner) => write!(f, "strip_null({inner})"),
+            Type::Expansion { pattern, .. } => write!(f, "...{pattern}"),
             Type::Unknown => f.write_str("_"),
         }
     }
@@ -1016,6 +1029,23 @@ pub struct CallArguments {
     pub at: Location,
     /// Each argument with where it is written, in order.
     pub arguments: Vec<(Location, Argument)>,
+    /// The members of a pair (FN-4) that an expansion among `arguments`
+    /// gives a parameter that is no type pack (GEN-29). The reader keeps
+    /// the call where another member takes it; the member selected
+    /// rejects it there.
+    pub declined: Vec<DeclinedExpansion>,
+}
+
+/// An expansion among a call's generic arguments that one member of a
+/// pair does not take (GEN-29, FN-4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclinedExpansion {
+    /// The member: its module and its declaration there.
+    pub callee: (usize, usize),
+    /// The `...` of the expansion.
+    pub at: Location,
+    /// What is wrong, or `None` where it is already reported.
+    pub problem: Option<String>,
 }
 
 /// What the types of one declaration are. `Module::details` has one for

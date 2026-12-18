@@ -284,7 +284,7 @@ impl<'a> Typer<'a> {
                 let written = |operand: &SourceUse| -> Option<Type> {
                     let read = program.written_of(operand.owner, operand.used)?;
                     let ty = match &packs {
-                        Some(packs) => packs.project_operand(&read.ty, &map).ok()?,
+                        Some(packs) => packs.project(&read.ty, &map).ok()?,
                         None => substitute_within(&read.ty, &map),
                     };
                     let ty = placed(ty, &own);
@@ -378,7 +378,7 @@ impl<'a> Typer<'a> {
         let written = |node: &SourceUse| -> Option<Type> {
             let read = program.written_of(node.owner, node.used)?;
             let ty = match &packs {
-                Some(packs) => packs.project_operand(&read.ty, &map).ok()?,
+                Some(packs) => packs.project(&read.ty, &map).ok()?,
                 None => substitute_within(&read.ty, &map),
             };
             // GEN-3: `strip_null(T)` reads the resolved T without its

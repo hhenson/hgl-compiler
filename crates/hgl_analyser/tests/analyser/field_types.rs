@@ -321,7 +321,7 @@ fn an_option_beside_the_view_keeps_its_value() {
 fn a_field_of_a_struct_type_pack_has_the_pack_in_place() {
     assert_eq!(
         example(concat!(
-            "struct Packed<...Ts> { data: tuple<Ts> }\n",
+            "struct Packed<...Ts> { data: tuple<...Ts> }\n",
             "const fn packed<S>(value: S) -> bool\n",
             "    requires each F in field_types(S) { F == tuple<i64, bool> } => true\n",
             "const fn pair(value: Packed<i64, bool>) -> bool => packed(value)\n",
