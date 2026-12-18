@@ -136,7 +136,8 @@ handoff. The installed-consumer checklist runs on that pair, on Linux x86-64
 with gdb and on macOS arm64 with lldb. Copy the two archives and their
 `.sha256` files into `ARCHIVES`; Setup downloads nothing. Set
 `RELEASE_SHA256` and `DEBUG_SHA256` to this platform's digests from the
-handoff (lowercase hex), never from a file in `ARCHIVES`. Setup runs in Bash
+handoff (lowercase hex), never from a file in `ARCHIVES`. Set `VERSION` to the
+cut's workspace version, the `version` in `$REPO`'s `Cargo.toml`. Setup runs in Bash
 or zsh, pasted or with `-c`. `sha` is a function, so zsh, which does not split
 a variable's value into words, still passes `-a 256` to `shasum`. Run the
 checks that follow in the same shell as Setup, inside the `-c` script when
@@ -144,7 +145,7 @@ one is used: they need its `W`, the bundle's `PATH` and its isolated
 `HGL_NATIVE_CACHE`.
 
 ```sh
-VERSION=2026.12.5
+VERSION=workspace-version-of-the-cut
 ARCHIVES=/path/to/archives
 REPO=/path/to/checkout-of-the-cut
 RELEASE_SHA256=release-digest-from-the-handoff
