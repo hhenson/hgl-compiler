@@ -5,6 +5,11 @@
 //! `scripts/provision-hgraph-sdk.sh` of a cached SDK, a checkout and a staged
 //! tree (hgl-compiler#1775).
 
+// Every test here runs bash. `shell()` takes `bash` from `PATH` off macOS and win128 has
+// none (#1914), and the provisioning tests were already Unix-only (#1817); the helpers
+// of the five that were not would be dead code on Windows, so the file is Unix-only.
+#![cfg(unix)]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
