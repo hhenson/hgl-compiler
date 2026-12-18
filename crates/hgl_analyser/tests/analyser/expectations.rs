@@ -466,7 +466,8 @@ fn a_graphs_condition_makes_no_connection_in_a_statement() {
 
 /// FN-20: a failure built of a generic parameter, `list<T>`, is no
 /// `error` in any instance, and takes no line where declared (r22,
-/// round 2); a failure that is the parameter is judged in an instance.
+/// round 2). One that is the parameter, or `delta<T>`, which TYPE-16
+/// makes `error` where T is (r22, round 3), is judged in an instance.
 #[test]
 fn a_result_of_a_failure_built_of_a_parameter_takes_no_expect() {
     let checked = check(&[(
@@ -476,6 +477,9 @@ fn a_result_of_a_failure_built_of_a_parameter_takes_no_expect() {
             "    expect true raises \"numeric.out_of_range\"\n",
             "=> ok(1)\n",
             "const fn h<T>(x: T) -> result<i64, T>\n",
+            "    expect true raises \"numeric.out_of_range\"\n",
+            "=> ok(1)\n",
+            "const fn d<T>(x: T) -> result<i64, delta<T>>\n",
             "    expect true raises \"numeric.out_of_range\"\n",
             "=> ok(1)\n",
         )),

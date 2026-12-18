@@ -3935,4 +3935,26 @@ fn a_parenthesised_condition_on_a_declaration_with_no_body_is_a_clause() {
         );
     }
     declarations("operator bump(x: i64) -> i64\nexpect(1)\nexpect(2)");
+    // r22 round 3, LEX-5: a condition that goes on across a line break,
+    // at a leading `&&` or after a trailing one, is still the clause.
+    for source in [
+        "operator bump(x: i64) -> i64\nexpect(x > 0)\n    && x < 10 raises \"c\"",
+        "operator bump(x: i64) -> i64\nexpect(x > 0) &&\n    x < 10 raises \"c\"",
+    ] {
+        let found = rejected(Entry::Declarations, source);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with("FN-20 2:1: an operator's declaration takes no `expect`"),
+            "{found:?}"
+        );
+    }
+    // A blank line ends the store call before a `raises` after it.
+    assert!(
+        !rejected(
+            Entry::Declarations,
+            "operator bump(x: i64) -> i64\nexpect(1)\n\nraises \"c\""
+        )
+        .iter()
+        .any(|found| found.contains("takes no `expect`"))
+    );
 }

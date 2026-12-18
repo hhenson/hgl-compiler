@@ -210,9 +210,9 @@ impl Typer<'_> {
     /// `expect`: the line rejects where it is declared
     /// (`result.propagation_type`)". A value function raises the line's
     /// `error` as its own failure, and E has no place for it. `any` is
-    /// such an E (TYPE-8), and so is one built of a generic parameter,
-    /// `list<T>` say. An E that is a generic parameter is known only in an
-    /// instance (#1333); one not known has been reported.
+    /// such an E (TYPE-8), and so is `list<T>`, which no instance makes an
+    /// `error`. An E that may yet be `error`, `T` or `delta<T>`, is judged
+    /// in an instance (#1333); one not known has been reported.
     fn failure_of_error(&mut self, at: Location) {
         if self.env.declaration.kind.role() != Some(crate::program::Role::Value) {
             return;
@@ -221,10 +221,8 @@ impl Typer<'_> {
         else {
             return;
         };
-        // A failure that is a generic parameter may be `error` in an
-        // instance; `list<T>` and any other built of one cannot be. A part
-        // not known has been reported.
-        let undecided = matches!(**failure, Type::Parameter { .. })
+        // A part not known has been reported.
+        let undecided = may_be_error(failure)
             || failure.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
         if undecided || **failure == Type::Error {
             return;
@@ -251,4 +249,22 @@ fn within(inner: Location, outer: Location) -> bool {
     inner.file == outer.file
         && outer.span.start <= inner.span.start
         && inner.span.end <= outer.span.end
+}
+
+/// True when `failure` is `error` or may become it once its generic
+/// parameters are known: a parameter, and a type that normalizes to its
+/// operand where that is `error`. TYPE-16 makes `delta<T>` of "a scalar,
+/// an enum, a `result`, an `error` ... T itself", and `atomic<error>` and
+/// `strip_null(error)` are `error` too ([`Type::atomic`], GEN-3). A
+/// nullable, a list or any other container is never `error`.
+fn may_be_error(failure: &Type) -> bool {
+    match failure {
+        Type::Error | Type::Parameter { .. } | Type::PackMember { .. } => true,
+        Type::Delta(of) => match of.as_ref() {
+            Type::RollingWindow { value, .. } => may_be_error(value),
+            other => may_be_error(other),
+        },
+        Type::Atomic(inner) | Type::StripNull(inner) => may_be_error(inner),
+        _ => false,
+    }
 }

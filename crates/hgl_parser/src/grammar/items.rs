@@ -4,6 +4,7 @@
 
 // Brings every kind into scope by its bare name, so that the grammar reads
 // `self.at(KwFn)` and not `self.at(SyntaxKind::KwFn)`.
+use super::expressions::binary_tier;
 use crate::kind::SyntaxKind::*;
 use crate::parser::{Bracket, Context, Parser};
 
@@ -544,16 +545,19 @@ impl Parser<'_> {
     }
 
     /// True when a `raises` (FN-20) follows the name under the cursor, outside
-    /// any bracket, before the line the name begins ends: the line is an
+    /// any bracket, before what the name begins ends: the line is an
     /// `expect` clause, not a statement, which no `raises` is part of.
+    /// LEX-5 says where that ends: a single line break is crossed before a
+    /// token that cannot begin a statement, `&&` say, and after an
+    /// operator that needs its right operand; two always end it.
     fn raises_follows(&self) -> bool {
         let mut depth = 0usize;
         let mut n = 1;
         loop {
             match self.nth(n) {
                 Eof => return false,
+                _ if depth == 0 && n > 1 && self.ends_before(n) => return false,
                 KwRaises if depth == 0 => return true,
-                _ if depth == 0 && n > 1 && self.broken_at(n) => return false,
                 LParen | LBracket | LBrace => depth += 1,
                 RParen | RBracket | RBrace if depth == 0 => return false,
                 RParen | RBracket | RBrace => depth -= 1,
@@ -561,6 +565,15 @@ impl Parser<'_> {
             }
             n += 1;
         }
+    }
+
+    /// True when what is being read ends before the token `n` places after
+    /// the cursor (LEX-5): a blank line stands before it, or a single line
+    /// break before a token that can begin a statement, unless the token
+    /// before it is an operator still waiting for its operand.
+    fn ends_before(&self, n: usize) -> bool {
+        let waiting = |kind| binary_tier(kind).is_some() || kind == Bang;
+        self.cut_at(n) || self.nl_at(n) && !waiting(self.nth(n - 1))
     }
 
     /// `warning_annotation = "@", "suppress_warning", "(", STRING_LITERAL, ")" ;`
