@@ -1426,6 +1426,15 @@ impl<'a> Typer<'a> {
             scope.immediate_calls.truncate(mark.immediate_calls);
         }
         let local_count = mark.flow.locals.len();
+        // TIME-1: a child lifted into a discarded local is dropped with it,
+        // and a later read of the child takes a local of its own.
+        if let Some(lift) = self
+            .anonymous_flow
+            .as_mut()
+            .and_then(|scope| scope.lift.as_mut())
+        {
+            lift.reads.retain(|child| child.input < local_count);
+        }
         if self.flow.locals.len() > local_count {
             // A later declaration can reuse the number of a discarded local.
             if let Some(known) = self

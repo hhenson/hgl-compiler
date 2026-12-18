@@ -1413,7 +1413,8 @@ fn a_field_loop_reading_rejected_by_its_requires_leaves_another_checked() {
 /// `tuple<Grade, i64>` for two fields at one site. With `Grade`'s `==`
 /// crossed, the part is reported once there, for a fixed and a reflected
 /// receiver, by `hgl check` and `hgl emit`; with it declared, by
-/// neither, and the program is written (#1789).
+/// neither, and the program is written (#1789), its direct anonymous
+/// call in a fixed receiver's lambda among them (FN-10, #1884).
 #[test]
 fn a_field_loop_reports_a_repeated_part_once_at_one_site() {
     let root = scratch("part-equality-field-loop-repeated");
@@ -1429,16 +1430,6 @@ fn a_field_loop_reports_a_repeated_part_once_at_one_site() {
                     if crossed {
                         assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
                         assert_eq!(run.parts, ["Grade"], "{name} {command}: {stderr}");
-                        assert_eq!(errors(stderr), 1, "{name} {command}: {stderr}");
-                    } else if command == "emit" && receiver == "fixed" && form == "direct" {
-                        // The target does not yet write this direct
-                        // anonymous call (#1884): that is its one error.
-                        assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
-                        assert_eq!(
-                            stderr.matches("error[build/target.unsupported]").count(),
-                            1,
-                            "{name} {command}: {stderr}"
-                        );
                         assert_eq!(errors(stderr), 1, "{name} {command}: {stderr}");
                     } else {
                         assert_eq!(run.code, Some(0), "{name} {command}: {stderr}");
