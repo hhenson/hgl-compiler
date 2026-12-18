@@ -23,8 +23,8 @@ use super::operands::generic_default;
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{
-    AnonymousFunction, AnonymousSpecialization, Answer, Callee, Expr, ExprKind, Form, LocalId,
-    Node, Stmt, TypePackArgument, ValueCategory, walk_statement_nodes,
+    AnonymousFunction, AnonymousSpecialization, Answer, BinaryOperator, Callee, Expr, ExprKind,
+    Form, LocalId, Node, Stmt, TypePackArgument, Value, ValueCategory, walk_statement_nodes,
 };
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Phase, Role};
 use crate::types::{
@@ -126,10 +126,21 @@ impl<'a> Typer<'a> {
             Callee::Anonymous(function) => {
                 for read in self.body_callbacks(value.at, &function.body.statements) {
                     let before = self.results.diagnostics.len();
-                    if matches!(read.kind, ExprKind::Call { .. }) {
-                        self.check_direct_call(&read);
-                    } else if self.replays(&read) {
-                        self.check_selected_callback(&read);
+                    match read {
+                        Kept::Call { at, callee } => self.check_direct_call(at, &callee),
+                        Kept::Comparison { at, nullable } => {
+                            // OPS-2: the payload of each nullable operand,
+                            // as the reading's pairing checks it.
+                            let site = self.symbol_tokens.get(&at).copied().unwrap_or(at);
+                            for ty in nullable {
+                                self.check_parts(&ty, site);
+                            }
+                        }
+                        Kept::Callback(callback) => {
+                            if self.replays(&callback) {
+                                self.check_selected_callback(&callback);
+                            }
+                        }
                     }
                     self.drop_repeated_reports(before);
                 }
@@ -138,20 +149,21 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// OPS-2, GEN-5, FN-17: the part check of a direct call kept in a
-    /// lambda read while part checks waited, as its reading with the
-    /// checks on makes it ([`Typer::check_pack_call_parts`],
-    /// [`Typer::check_structural`]): a function's requirements, a type
-    /// pack's included, and an operator's selected candidate, a written
-    /// `==` among them. Not for a call that reading rejected, by an
-    /// error at it (GEN-3, ERR-9).
-    fn check_direct_call(&mut self, call: &Expr) {
-        let ExprKind::Call { callee, .. } = &call.kind else {
-            return;
-        };
+    /// OPS-2, GEN-5, FN-17: the part check of the direct call at `at`,
+    /// of `callee`, kept in a lambda read while part checks waited, as
+    /// its reading with the checks on makes it
+    /// ([`Typer::check_pack_call_parts`], [`Typer::check_structural`]): a
+    /// function's requirements, a type pack's included, and an operator's
+    /// selected candidate, a written `==` among them, at its symbol.
+    /// Not for a call that reading rejected, by an error at it other than
+    /// a `requires` it did not meet: that is the reading's own verdict,
+    /// the callee's (GEN-3, ERR-9, CTRL-12).
+    fn check_direct_call(&mut self, at: Location, callee: &Callee) {
+        let unmet = hgl_diagnostics::Code::Catalogued(codes::REQUIRES_UNMET);
         let rejected = self.results.diagnostics.as_slice().iter().any(|report| {
             report.severity == hgl_diagnostics::Severity::Error
-                && within(report.primary, call.at)
+                && within(report.primary, at)
+                && report.code != unmet
                 && !super::part_equalities::is_part_report(report)
         });
         if rejected {
@@ -168,15 +180,11 @@ impl<'a> Typer<'a> {
                 ..
             } => {
                 if type_packs.is_empty() {
-                    self.check_call_parts(call.at, (*module, *declaration), generics, requirements);
+                    self.check_call_parts(at, (*module, *declaration), generics, requirements);
                 } else if !defer_pack_members
                     && type_packs.iter().all(|pack| !pack.infer_from_arguments)
                 {
-                    self.check_pack_call_parts(
-                        call.at,
-                        (*module, *declaration),
-                        (generics, type_packs),
-                    );
+                    self.check_pack_call_parts(at, (*module, *declaration), (generics, type_packs));
                 }
             }
             Callee::Candidate {
@@ -187,53 +195,16 @@ impl<'a> Typer<'a> {
                 requirements,
                 ..
             } => {
-                let at = self.symbol_site(call);
+                // LEX-21: the operator token its reading reported at.
+                let site = self.symbol_tokens.get(&at).copied().unwrap_or(at);
                 self.check_structural(
                     (*module, *declaration),
                     (generics, type_packs),
                     requirements,
-                    at,
+                    site,
                 );
             }
             _ => {}
-        }
-    }
-
-    /// Where the operator of `call` is written, as its reading reports
-    /// at it: the symbol of `left == right` or `-value`, found in the
-    /// source between its operands, and otherwise the whole call.
-    fn symbol_site(&self, call: &Expr) -> Location {
-        let ExprKind::Call {
-            form, arguments, ..
-        } = &call.kind
-        else {
-            return call.at;
-        };
-        let (symbol, from, to) = match (form, arguments.as_slice()) {
-            (Form::Binary(operator), [left, right]) => (
-                operator.symbol(),
-                left.value.at.span.end,
-                right.value.at.span.start,
-            ),
-            (Form::Unary(operator), [operand]) => (
-                operator.symbol(),
-                call.at.span.start,
-                operand.value.at.span.start,
-            ),
-            _ => return call.at,
-        };
-        let found = self
-            .env
-            .program
-            .source_text(call.at.file)
-            .and_then(|text| text.get(from as usize..to as usize))
-            .and_then(|gap| gap.find(symbol));
-        match (found, u32::try_from(symbol.len())) {
-            (Some(offset), Ok(length)) => {
-                let start = from + u32::try_from(offset).unwrap_or(0);
-                Location::new(call.at.file, hgl_source::Span::new(start, start + length))
-            }
-            _ => call.at,
         }
     }
 
@@ -292,27 +263,54 @@ impl<'a> Typer<'a> {
     }
 
     /// The functions given as values in the lambda written at `lambda`
-    /// with `statements` for its body: those its body keeps, and those
-    /// in each reading kept within it while part checks waited
+    /// with `statements` for its body, and the direct calls and
+    /// comparisons that wait for their part checks: those its body keeps,
+    /// and those in each reading kept within it while part checks waited
     /// ([`Typer::keep_deferred_body`]), wherever its own site went: a
     /// direct anonymous call's body (FN-10), every typed reading of it,
     /// as a field loop's for each field (CTRL-12), and a `type(...)`
     /// query's operand (TYPE-18), a folded guard's included (CTRL-16).
-    /// The readings are taken; each callback is checked as its reading
-    /// made it ([`Typer::check_selected_callback`]).
-    fn body_callbacks(&mut self, lambda: Location, statements: &[crate::hir::Stmt]) -> Vec<Expr> {
+    /// The readings are taken; each is checked as its reading made it
+    /// ([`Typer::check_selected_callback`]). A call or a comparison keeps
+    /// its callee or its operand types alone, not the expression with
+    /// all it holds: calls nested in calls are not kept again by each
+    /// that holds them.
+    fn body_callbacks(&mut self, lambda: Location, statements: &[crate::hir::Stmt]) -> Vec<Kept> {
         let mut callbacks = Vec::new();
-        let mut collect = |expression: &Expr| {
-            let direct = matches!(
-                &expression.kind,
-                ExprKind::Call {
-                    callee: Callee::Function { .. } | Callee::Candidate { .. },
-                    ..
+        let mut collect = |expression: &Expr| match &expression.kind {
+            ExprKind::Call {
+                callee: callee @ (Callee::Function { .. } | Callee::Candidate { .. }),
+                ..
+            } => callbacks.push(Kept::Call {
+                at: expression.at,
+                callee: callee.clone(),
+            }),
+            ExprKind::Binary {
+                operator: BinaryOperator::Equal | BinaryOperator::NotEqual,
+                left,
+                right,
+                ..
+            } if !is_null_value(left) && !is_null_value(right) => {
+                let nullable: Vec<Type> = [&left.ty, &right.ty]
+                    .into_iter()
+                    .filter(|ty| matches!(ty, Type::Nullable(_)) && whole(ty))
+                    .fold(Vec::new(), |mut found, ty| {
+                        if !found.contains(ty) {
+                            found.push(ty.clone());
+                        }
+                        found
+                    });
+                if !nullable.is_empty() {
+                    callbacks.push(Kept::Comparison {
+                        at: expression.at,
+                        nullable,
+                    });
                 }
-            );
-            if direct || matches!(expression.kind, ExprKind::StaticCallable(_)) {
-                callbacks.push(expression.clone());
             }
+            ExprKind::StaticCallable(_) => {
+                callbacks.push(Kept::Callback(Box::new(expression.clone())));
+            }
+            _ => {}
         };
         crate::hir::walk_statements(statements, &mut collect);
         let mut sites: Vec<Location> = Vec::new();
@@ -2839,6 +2837,34 @@ pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -
             (Some(_), None) => expected.result_admits_none,
             _ => false,
         }
+}
+
+/// What a kept lambda's body holds that waits for a part check
+/// ([`Typer::body_callbacks`]).
+enum Kept {
+    /// A function given as a value.
+    Callback(Box<Expr>),
+    /// A direct call at `at`: only its callee, as its reading made it.
+    Call {
+        /// Where the call is written.
+        at: Location,
+        /// The function or operator candidate it selected.
+        callee: Callee,
+    },
+    /// `==` or `!=` at `at` of a nullable operand: the nullable operand
+    /// types, whose payloads are compared (OPS-2).
+    Comparison {
+        /// Where the comparison is written.
+        at: Location,
+        /// The nullable operand types, each once.
+        nullable: Vec<Type>,
+    },
+}
+
+/// True where `value` is the literal `null`: a test of presence asks no
+/// part's equality (OPS-2).
+fn is_null_value(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Literal(Value::Null))
 }
 
 /// True where `inner` lies within `outer`, as a grouped callback's name

@@ -1216,6 +1216,10 @@ impl<'a> Typer<'a> {
             };
             let declared_in = &program.modules[callee.0];
             let declared = &declared_in.declarations[callee.1];
+            // GEN-3, ERR-9: this reading's call is rejected, as one whose
+            // `requires` does not hold is, so a part check of it, kept to
+            // be replayed, finds it so (CTRL-12).
+            self.record_rejected(at, callee, generics, type_packs);
             self.results.diagnostics.emit(
                 error(
                     Category::Constraint,
@@ -5064,6 +5068,28 @@ pub(super) fn past_pack_growth_limit(
         format!(
             "the instances of `{name}` this call makes keep adding pack entries beyond the \
              {growth} increases this compiler follows"
+        ),
+        diagnostics,
+    );
+}
+
+/// Report the GEN-13d bound on the equalities a part check follows: the
+/// declared equality of `callee` is reached through the parts of types
+/// each new, as `Box<T>` requiring a comparison of a `Box<list<T>>`.
+pub(super) fn past_part_nesting(
+    at: Location,
+    (module, declaration): (usize, usize),
+    program: &Program,
+    diagnostics: &mut Diagnostics,
+) {
+    let name = &program.modules[module].declarations[declaration].name;
+    instance_limit(
+        &[at],
+        format!(
+            "the parts this comparison compares reach the equality `{name}` more than \
+             {} times over, through a new type each time, which this compiler does \
+             not follow",
+            super::requirement_solver::REQUIRING
         ),
         diagnostics,
     );

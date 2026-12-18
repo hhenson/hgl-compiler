@@ -162,12 +162,11 @@ impl Typer<'_> {
         let program = self.env.program;
         // Shared across the roots: each type is walked once, and each
         // unselected part is found once.
-        let mut seen = Vec::new();
-        let mut unselected = Vec::new();
+        let mut walk = PartWalk::default();
         for compared in roots {
-            let before = unselected.len();
-            self.unselected_parts(compared, &mut seen, &mut unselected);
-            for part in &unselected[before..] {
+            let before = walk.found.len();
+            self.unselected_parts(compared, &mut walk);
+            for part in &walk.found[before..] {
                 // GEN-7: a part the declaration reported at this site where
                 // it was read is not reported again by each instance.
                 let owner = self.env.declaration.typing_owner();
@@ -185,6 +184,11 @@ impl Typer<'_> {
                 }
                 self.results.diagnostics.emit(report);
             }
+        }
+        // GEN-13d: a declared equality that keeps reaching a new type is
+        // rejected at the comparison that makes the first of them.
+        if let Some(callee) = walk.past {
+            super::requirements::past_part_nesting(at, callee, program, self.results.diagnostics);
         }
     }
 
@@ -258,16 +262,22 @@ impl Typer<'_> {
     }
 
     /// The parts of `compared`, at any depth, whose `==` selects no one
-    /// candidate, each once. `seen` holds the types already looked at: each
-    /// is looked at once, however many places hold it, and a type that holds
-    /// itself ends the walk. A part's declared equality reaches the parts
-    /// of each structural `==` that answers its requirements, a type
-    /// pack's members' included ([`Typer::structural_roots`]).
-    fn unselected_parts(&mut self, compared: &Type, seen: &mut Vec<Type>, found: &mut Vec<Type>) {
-        if seen.contains(compared) {
+    /// candidate, each once, in `walk.found`. `walk.seen` holds the types
+    /// already looked at: each is looked at once, however many places hold
+    /// it, and a type that holds itself ends the walk. A part's declared
+    /// equality reaches the parts of each structural `==` that answers its
+    /// requirements, a type pack's members' included
+    /// ([`Typer::structural_roots`]). GEN-13d: one declared equality is
+    /// walked into no more than [`REQUIRING`] times at once, as a
+    /// requirement is tested: past it, as where each type it reaches is a
+    /// new one, `walk.past` names it and the whole walk ends.
+    ///
+    /// [`REQUIRING`]: super::requirement_solver::REQUIRING
+    fn unselected_parts(&mut self, compared: &Type, walk: &mut PartWalk) {
+        if walk.past.is_some() || walk.seen.contains(compared) {
             return;
         }
-        seen.push(compared.clone());
+        walk.seen.push(compared.clone());
         let program = self.env.program;
         for part in parts(program, compared) {
             if self.env.dependent_part(&part) {
@@ -275,17 +285,43 @@ impl Typer<'_> {
                 continue;
             }
             match part_equality(program, &part, self.env.test_candidates) {
-                PartEquality::Unselected if whole(&part) && !found.contains(&part) => {
-                    found.push(part);
+                PartEquality::Unselected if whole(&part) && !walk.found.contains(&part) => {
+                    walk.found.push(part);
                 }
-                PartEquality::Structural => self.unselected_parts(&part, seen, found),
+                PartEquality::Structural => self.unselected_parts(&part, walk),
                 // GEN-16: a declared equality's requirements may be answered
                 // by the structural `==` of another type, whose parts this
-                // comparison compares as well.
-                PartEquality::Declared(Answer::Candidate { requirements, .. }) => {
-                    for compared in self.structural_roots(&requirements) {
-                        self.unselected_parts(&compared, seen, found);
+                // comparison compares as well: those it states of a type
+                // pack's members too (GEN-10).
+                PartEquality::Declared(Answer::Candidate {
+                    module,
+                    declaration,
+                    generics,
+                    type_packs,
+                    requirements,
+                    ..
+                }) => {
+                    let callee = (module, declaration);
+                    if walk
+                        .active
+                        .iter()
+                        .filter(|active| **active == callee)
+                        .count()
+                        >= super::requirement_solver::REQUIRING
+                    {
+                        walk.past = Some(callee);
+                        return;
                     }
+                    let answers = if type_packs.is_empty() {
+                        requirements
+                    } else {
+                        self.pack_answers(callee, &generics, &type_packs)
+                    };
+                    walk.active.push(callee);
+                    for compared in self.structural_roots(&answers) {
+                        self.unselected_parts(&compared, walk);
+                    }
+                    walk.active.pop();
                 }
                 _ => {}
             }
@@ -352,6 +388,21 @@ impl Typer<'_> {
             walking.pop();
         }
     }
+}
+
+/// What [`Typer::unselected_parts`] carries through one walk of the
+/// parts of the types one call compares.
+#[derive(Default)]
+struct PartWalk {
+    /// The types already looked at, each looked at once.
+    seen: Vec<Type>,
+    /// The parts found with no one `==`, each once.
+    found: Vec<Type>,
+    /// The declared equalities the walk is within, each as its declaration
+    /// (GEN-13d).
+    active: Vec<(usize, usize)>,
+    /// The declared equality the walk went past the bound in, if any.
+    past: Option<(usize, usize)>,
 }
 
 /// A candidate [`Typer::walk_structural`] is within, by its declaration,
