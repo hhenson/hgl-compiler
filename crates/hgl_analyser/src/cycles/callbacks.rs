@@ -1,5 +1,9 @@
 //! Which compile-time function parameters a value body invokes (FN-17).
 //!
+//! A call checks the callee's `expect` lines before its body runs
+//! (FN-20), so what a condition invokes counts as the body's. A directly
+//! invoked anonymous function is read through its kept bodies (UNIT-8).
+//!
 //! The summary holds only a slot and the slots given at its invocation.
 //! Passing a callable to a body that does not invoke it adds no use. A
 //! recursive wrapper can repeat a use, but cannot enlarge the source
@@ -9,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use hgl_diagnostics::Location;
 
-use crate::hir::{Argument, Body, Callee, Expr, ExprKind, Stmt, walk_statements};
+use crate::hir::{Argument, Callee, Expr, ExprKind, Stmt, walk_statements};
 use crate::program::{Program, Role};
 use crate::types::{Detail, Type};
 
@@ -43,16 +47,24 @@ impl CallbackUses {
                     .iter()
                     .enumerate()
                     .filter_map(move |(index, body)| {
-                        let body = body.as_ref()?;
+                        // A native declaration has no body, but may
+                        // still have `expect` lines.
+                        let statements = body
+                            .as_ref()
+                            .map_or(&[][..], |body| body.statements.as_slice());
                         let Detail::Callable(signature) = unit.details.get(index)? else {
                             return None;
                         };
+                        let conditions = unit
+                            .expectations
+                            .get(index)
+                            .map_or(&[][..], |lines| lines.lines.as_slice());
                         (unit.declarations[index].kind.role() == Some(Role::Value)
                             && signature
                                 .parameters
                                 .iter()
                                 .any(|parameter| matches!(parameter.ty, Type::Function(_))))
-                        .then_some(((module, index), body))
+                        .then_some(((module, index), statements, conditions))
                     })
             })
             .collect();
@@ -68,9 +80,13 @@ impl CallbackUses {
         }
         loop {
             let mut changed = false;
-            for &(declaration, body) in &declarations {
+            for &(declaration, statements, conditions) in &declarations {
                 let mut found = BTreeSet::new();
-                calls.gather(body, &mut found);
+                calls.gather(program, statements, &mut found);
+                for line in conditions {
+                    line.condition
+                        .walk(&mut |expression| calls.gather_call(program, expression, &mut found));
+                }
                 let known = calls.bodies.entry(declaration).or_default();
                 let before = known.len();
                 known.extend(found);
@@ -118,13 +134,13 @@ impl CallbackUses {
             })
     }
 
-    fn gather(&self, body: &Body, found: &mut BTreeSet<Invocation>) {
-        walk_statements(&body.statements, &mut |expression| {
-            self.gather_call(expression, found)
+    fn gather(&self, program: &Program, statements: &[Stmt], found: &mut BTreeSet<Invocation>) {
+        walk_statements(statements, &mut |expression| {
+            self.gather_call(program, expression, found)
         });
     }
 
-    fn gather_call(&self, expression: &Expr, found: &mut BTreeSet<Invocation>) {
+    fn gather_call(&self, program: &Program, expression: &Expr, found: &mut BTreeSet<Invocation>) {
         let ExprKind::Call {
             callee, arguments, ..
         } = &expression.kind
@@ -147,7 +163,14 @@ impl CallbackUses {
                     supplied,
                 });
             }
-            Callee::Anonymous(callback) => self.gather(&callback.body, found),
+            Callee::Anonymous(callback) => self.gather(program, &callback.body.statements, found),
+            // UNIT-8: a directly invoked anonymous function, through its
+            // kept bodies, as `reads_of` reads it.
+            Callee::Unread | Callee::UnreadWithConnection => {
+                for statements in self.direct_bodies(program, expression.at) {
+                    self.gather(program, statements, found);
+                }
+            }
             _ => {
                 let Some(called) = callee.declaration() else {
                     return;
@@ -163,7 +186,9 @@ impl CallbackUses {
                                 supplied: supplied.to_vec(),
                             });
                         }
-                        Callee::Anonymous(callback) => self.gather(&callback.body, found),
+                        Callee::Anonymous(callback) => {
+                            self.gather(program, &callback.body.statements, found)
+                        }
                         _ => {}
                     }
                 }

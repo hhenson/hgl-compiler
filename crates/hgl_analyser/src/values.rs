@@ -447,8 +447,12 @@ pub(crate) fn check(
                 Some(Detail::Callable(signature))
                     if expectations::has_lines(program, declaration) =>
                 {
+                    // UNIT-8: a condition's directly invoked anonymous
+                    // function keeps its body, as a body's does, so the
+                    // cycle check reads the calls in it.
                     let lines =
                         Typer::bare(program, module, declaration, signature, found, diagnostics)
+                            .record_direct_anonymous(&direct)
                             .expectations(module.phases.get(position).copied().flatten());
                     // GEN-7: the candidate a condition's call selects in an
                     // instance is no call of the body's.

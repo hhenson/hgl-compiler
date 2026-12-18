@@ -574,6 +574,68 @@ fn a_condition_is_part_of_what_a_call_reads() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// FN-20, UNIT-8: a condition that invokes an anonymous function
+/// directly reads what its body reads, so a default reached through it
+/// depends on itself (`default.cycle`, #1869); supplying the argument
+/// breaks the cycle.
+#[test]
+fn a_conditions_direct_anonymous_call_is_part_of_what_a_call_reads() {
+    let source = |argument: &str| {
+        module(&format!(
+            concat!(
+                "const fn f(x: bool = g()) -> bool => x\n",
+                "const fn g() -> bool\n",
+                "    expect (fn() -> bool => f({}))() raises \"numeric.out_of_range\"\n",
+                "=> true\n",
+            ),
+            argument
+        ))
+    };
+    let checked = check(&[("m.hgl", &source(""))]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:22 name/default.cycle UNIT-8"],
+        "{}",
+        checked.report
+    );
+    let checked = check(&[("m.hgl", &source("true"))]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-20, FN-17, UNIT-8: a callable parameter invoked only by a condition
+/// is invoked by a call, so the function a caller supplies is read
+/// (`default.cycle`, #1869); one no condition or body invokes is not.
+#[test]
+fn a_callback_a_condition_invokes_is_part_of_what_a_call_reads() {
+    let source = |condition: &str, argument: &str| {
+        module(&format!(
+            concat!(
+                "const fn first(x: bool = apply(again)) -> bool => x\n",
+                "const fn apply(test_fn: const fn(i64) -> bool) -> bool\n",
+                "    expect {} raises \"numeric.out_of_range\"\n",
+                "=> true\n",
+                "const fn again(n: i64) -> bool => first({})\n",
+            ),
+            condition, argument
+        ))
+    };
+    // The condition invokes it, or a function the condition invokes
+    // directly does.
+    for invokes in ["test_fn(1)", "(fn() -> bool => test_fn(1))()"] {
+        let checked = check(&[("m.hgl", &source(invokes, ""))]);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:3:26 name/default.cycle UNIT-8"],
+            "{invokes}: {}",
+            checked.report
+        );
+        let checked = check(&[("m.hgl", &source(invokes, "true"))]);
+        assert_eq!(checked.summary(), NONE, "{invokes}: {}", checked.report);
+    }
+    let checked = check(&[("m.hgl", &source("true", ""))]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// FN-20, FMT-4: a condition's `format` whose pattern is a constant the
 /// first reading could not yet work out is checked when it can be, as a
 /// body's is (r6).
@@ -597,6 +659,38 @@ fn a_conditions_format_is_checked_once_its_pattern_is_known() {
         "{}",
         checked.report
     );
+}
+
+/// FMT-3, FMT-4, FN-20: a `format` in a directly invoked anonymous
+/// function, in a body or a condition, whose pattern is a constant the
+/// first reading could not yet work out is checked when it can be
+/// (#1870); an argument the pattern fits passes.
+#[test]
+fn a_direct_anonymous_calls_format_is_checked_once_its_pattern_is_known() {
+    let source = |value: &str| {
+        module(&format!(
+            concat!(
+                "const fn pat(s: str) -> str => s\n",
+                "const P: str = pat(\"{{:x}}\")\n",
+                "const fn direct() -> bool => (fn() -> bool => format(P, {v}) == \"\")()\n",
+                "const fn guarded() -> bool\n",
+                "    expect (fn() -> bool => format(P, {v}) == \"\")() raises \"numeric.out_of_range\"\n",
+                "=> true\n",
+            ),
+            v = value
+        ))
+    };
+    let checked = check(&[("m.hgl", &source("1.5"))]);
+    let found: Vec<_> = checked
+        .summary()
+        .into_iter()
+        .filter(|found| found.contains("format.specifier"))
+        .collect();
+    assert_eq!(found.len(), 2, "{}", checked.report);
+    assert!(found[0].starts_with("m.hgl:5:"), "{}", checked.report);
+    assert!(found[1].starts_with("m.hgl:7:"), "{}", checked.report);
+    let checked = check(&[("m.hgl", &source("1"))]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// FN-20: each line is read once, in the order written, with its own

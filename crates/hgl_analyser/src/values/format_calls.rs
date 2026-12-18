@@ -2,6 +2,7 @@
 
 use crate::values::{SourceUse, operands::ungrouped};
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_lexer::literal::string_source_range;
@@ -66,15 +67,23 @@ pub(super) fn retry_module_patterns(
         };
         // `owners` holds the stand-in a body is read under, or, for an
         // application's store, one for each statement (#1469).
+        // FMT-4, FN-10: a directly invoked anonymous function's typed call
+        // holds no body; its kept body is retried where the call is.
+        let mut direct_at: HashMap<Location, Vec<usize>> = HashMap::new();
+        for (kept, function) in module.direct_anonymous.iter().enumerate() {
+            direct_at.entry(function.at).or_default().push(kept);
+        }
+        let mut direct_updates: Vec<(usize, Vec<hir::Stmt>)> = Vec::new();
         let mut retry = |body: &Body, owners: &[Declaration], signature: &Signature, part| {
-            let mut ready = std::collections::HashMap::new();
+            let direct = direct_bodies(module, &direct_at, &body.statements);
+            let mut ready = HashMap::new();
             let key_for = |at: Location, arguments: &[Argument]| {
                 owners
                     .iter()
                     .find_map(|owner| program.term_key_at(owner.typing_owner(), at))
                     .map(|term| pattern_key(term, arguments))
             };
-            super::walk_body_calls(body, &mut |call| {
+            let mut find_ready = |call: &Expr| {
                 let ExprKind::Call {
                     callee,
                     arguments,
@@ -95,7 +104,14 @@ pub(super) fn retry_module_patterns(
                 {
                     ready.insert(key, read);
                 }
-            });
+            };
+            super::walk_body_calls(body, &mut find_ready);
+            for &kept in &direct {
+                super::forwarded_packs::walk_nested_calls(
+                    &module.direct_anonymous[kept].statements,
+                    &mut find_ready,
+                );
+            }
             if ready.is_empty() {
                 return None;
             }
@@ -106,7 +122,8 @@ pub(super) fn retry_module_patterns(
                 value: &mut Expr,
                 typer: &mut Typer<'a>,
                 owners: &'a [crate::Declaration],
-                ready: &std::collections::HashMap<PatternKey, &PendingPattern>,
+                ready: &mut HashMap<PatternKey, &PendingPattern>,
+                once: bool,
             ) {
                 if let ExprKind::Call {
                     callee,
@@ -123,8 +140,14 @@ pub(super) fn retry_module_patterns(
                             .program
                             .term_key_at(owner.typing_owner(), pattern.value.at)
                     })
-                    && let Some(read) = ready.get(&pattern_key(term, arguments))
+                    && let key = pattern_key(term, arguments)
+                    && let Some(read) = ready.get(&key).copied()
                 {
+                    // A call kept in more than one read of a direct
+                    // body is checked, and reported, once.
+                    if once {
+                        ready.remove(&key);
+                    }
                     // Eval targets and nested value operands may have different
                     // phases from their enclosing declaration (FMT-9, TST-3).
                     typer.modes.graph = read.graph;
@@ -149,13 +172,20 @@ pub(super) fn retry_module_patterns(
                 };
                 if let Callee::Anonymous(function) = callee {
                     hir::walk_statements_mut(&mut function.body.statements, &mut |value| {
-                        visit(value, typer, owners, ready)
+                        visit(value, typer, owners, ready, once)
                     });
                 }
             }
             hir::walk_statements_mut(&mut body.statements, &mut |value| {
-                visit(value, &mut typer, owners, &ready)
+                visit(value, &mut typer, owners, &mut ready, false)
             });
+            for kept in direct {
+                let mut statements = module.direct_anonymous[kept].statements.clone();
+                hir::walk_statements_mut(&mut statements, &mut |value| {
+                    visit(value, &mut typer, owners, &mut ready, true)
+                });
+                direct_updates.push((kept, statements));
+            }
             Some(body)
         };
         let mut bodies = Vec::new();
@@ -262,6 +292,9 @@ pub(super) fn retry_module_patterns(
             Some(call)
         });
         let module = &mut program.modules[index];
+        for (kept, statements) in direct_updates {
+            module.direct_anonymous[kept].statements = statements;
+        }
         for (position, body) in bodies {
             module.bodies[position] = Some(body);
         }
@@ -289,6 +322,51 @@ pub(super) fn retry_module_patterns(
             module.run_body.as_mut().expect("existing run").call = call;
         }
     }
+}
+
+/// FMT-4, FN-10: the positions in `Module::direct_anonymous` of the kept
+/// bodies of the anonymous functions `statements` invokes directly, and
+/// of those their bodies invoke in turn, each once.
+fn direct_bodies(
+    module: &crate::Module,
+    direct_at: &HashMap<Location, Vec<usize>>,
+    statements: &[hir::Stmt],
+) -> Vec<usize> {
+    fn reach(
+        direct_at: &HashMap<Location, Vec<usize>>,
+        statements: &[hir::Stmt],
+        found: &mut Vec<usize>,
+    ) {
+        super::forwarded_packs::walk_nested_calls(statements, &mut |value| {
+            if let ExprKind::Call {
+                callee: Callee::Unread | Callee::UnreadWithConnection,
+                ..
+            } = &value.kind
+            {
+                for &kept in direct_at.get(&value.at).into_iter().flatten() {
+                    if !found.contains(&kept) {
+                        found.push(kept);
+                    }
+                }
+            }
+        });
+    }
+    let mut found = Vec::new();
+    if direct_at.is_empty() {
+        return found;
+    }
+    reach(direct_at, statements, &mut found);
+    // `found` grows as it is read: each body adds those it invokes.
+    let mut next = 0;
+    while let Some(&kept) = found.get(next) {
+        reach(
+            direct_at,
+            &module.direct_anonymous[kept].statements,
+            &mut found,
+        );
+        next += 1;
+    }
+    found
 }
 
 impl Typer<'_> {

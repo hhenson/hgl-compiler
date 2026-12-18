@@ -255,3 +255,33 @@ const fn pick(value: i64 = apply(fn(n) => (fn() -> i64 => if false { pick() } el
         checked.report,
     );
 }
+
+/// FN-17, UNIT-8: a body invokes a callable parameter where a function
+/// it invokes directly does, so the supplied function is read (#1869).
+#[test]
+fn a_callback_a_direct_call_invokes_can_close_a_default_cycle() {
+    let checked = check(&[
+        (
+            "direct.hgl",
+            r#"module direct_cycle
+const fn first(value: bool = apply(again)) -> bool => value
+const fn apply(f: const fn(i64) -> bool) -> bool => (fn() -> bool => f(1))()
+const fn again(n: i64) -> bool => first()
+"#,
+        ),
+        (
+            "uninvoked.hgl",
+            r#"module uninvoked_direct
+const fn first(value: bool = apply(again)) -> bool => value
+const fn apply(f: const fn(i64) -> bool) -> bool => (fn() -> bool => true)()
+const fn again(n: i64) -> bool => first()
+"#,
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["direct.hgl:2:30 name/default.cycle UNIT-8"],
+        "{}",
+        checked.report,
+    );
+}
