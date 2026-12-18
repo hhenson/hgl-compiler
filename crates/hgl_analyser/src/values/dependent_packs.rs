@@ -67,9 +67,14 @@ impl<'p> PackTypes<'p> {
             let mut unresolved = Vec::new();
             let mut types = Vec::new();
             for ty in std::mem::take(&mut pack.types) {
-                let source = match &ty {
-                    Type::Parameter { at, .. } if sources.contains(at) => Some(*at),
-                    _ => None,
+                // GEN-30: `...list<Us>` takes the pattern for each of the
+                // types the source supplies.
+                let (source, pattern) = match &ty {
+                    Type::Parameter { at, .. } if sources.contains(at) => (Some(*at), None),
+                    Type::Expansion { pack: at, pattern } if sources.contains(at) => {
+                        (Some(*at), Some(pattern.as_ref().clone()))
+                    }
+                    _ => (None, None),
                 };
                 let supplied = source.and_then(|source| {
                     self.packs
@@ -80,7 +85,15 @@ impl<'p> PackTypes<'p> {
                 if let Some(given) = supplied
                     && (given.forwarded_from.is_none() || !given.tuple_sources.is_empty())
                 {
-                    types.extend(given.types.iter().cloned());
+                    match (&pattern, source) {
+                        (Some(pattern), Some(source)) => types.extend(
+                            given
+                                .types
+                                .iter()
+                                .map(|each| crate::declared::expand_pattern(pattern, source, each)),
+                        ),
+                        _ => types.extend(given.types.iter().cloned()),
+                    }
                     for source in &given.tuple_sources {
                         if !unresolved.contains(source) {
                             unresolved.push(*source);

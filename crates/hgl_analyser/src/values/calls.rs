@@ -1240,6 +1240,7 @@ impl<'a> Typer<'a> {
                     required: false,
                     pack: parameter.pack,
                     pack_bounds: (0, None),
+                    written_out: None,
                     type_pack: None,
                     listed: false,
                 })
@@ -1709,7 +1710,8 @@ impl<'a> Typer<'a> {
                     ty: taken(parameter, known(&parameter.ty)),
                     required: required(parameter),
                     pack: parameter.pack,
-                    pack_bounds: read_pack_bounds(parameter, None),
+                    pack_bounds: read_pack_bounds(parameter, None).0,
+                    written_out: None,
                     type_pack: type_pack(parameter, generics),
                     listed,
                 })
@@ -1813,7 +1815,8 @@ impl<'a> Typer<'a> {
                 },
                 required: required(parameter),
                 pack: parameter.pack,
-                pack_bounds: read_pack_bounds(parameter, written_pack.as_ref()),
+                pack_bounds: read_pack_bounds(parameter, written_pack.as_ref()).0,
+                written_out: read_pack_bounds(parameter, written_pack.as_ref()).1,
                 type_pack: type_pack(parameter, generics),
                 listed,
             })
@@ -2465,6 +2468,7 @@ impl<'a> Typer<'a> {
                     required: false,
                     pack: parameter.pack,
                     pack_bounds: parameter.pack_bounds,
+                    written_out: None,
                     type_pack: None,
                     listed,
                 };
@@ -2761,12 +2765,9 @@ pub(super) fn removes(program: &Program, (module, declaration): (usize, usize)) 
 }
 
 /// GEN-29a (proposed), condition 3: where the types a call writes for the
-/// callee's pack expand a pack of the caller's, the arguments written out
-/// for it are as many as it holds for every pack the caller may be given.
-/// An argument beyond the least number rejects, at that argument, and
-/// fewer than the greatest reject at the call's closing parenthesis: the
-/// bounds are those two, the greatest first. `None` where no pack of the
-/// caller's is written.
+/// callee's pack expand a pack of the caller's, the least and the greatest
+/// number of types they stand for, for the packs the caller may be given.
+/// `None` where no pack of the caller's is written.
 fn written_out_bounds(
     written: &hir::TypePackArgument,
     enclosing: &[crate::types::GenericParameter],
@@ -2775,26 +2776,34 @@ fn written_out_bounds(
     if !forwards_caller_pack(&written.types, enclosing) {
         return None;
     }
-    let (least, greatest) = tuple_pack_cardinality(written, enclosing, program);
-    Some((greatest.unwrap_or(u64::MAX), Some(least)))
+    Some(tuple_pack_cardinality(written, enclosing, program))
 }
+
+/// The bounds of a call's arguments for a pack parameter: the fewest and
+/// the most it takes, and, for arguments written out for a caller's pack,
+/// the least and the greatest that pack may hold (GEN-29a).
+pub(super) type CallPackBounds = ((u64, Option<u64>), Option<(u64, Option<u64>)>);
 
 /// GEN-10, GEN-29a (proposed): how many arguments a call gives
 /// `parameter`, a parameter of a callee with `generics`, where `written`
 /// are the types it writes for the callee's pack: the fewest and the most.
 /// Where they expand a pack of `enclosing`, the declaration the call is
-/// written in, the count holds for every pack it may be given.
+/// written in, the parameter's own bounds are kept, and the count holds
+/// besides for every pack the caller may be given.
 pub(super) fn call_pack_bounds(
     parameter: &Parameter,
     generics: &[crate::types::GenericParameter],
     written: Option<&hir::TypePackArgument>,
     enclosing: &[crate::types::GenericParameter],
     program: &Program,
-) -> (u64, Option<u64>) {
-    written
+) -> CallPackBounds {
+    match written
         .filter(|pack| type_pack(parameter, generics) == Some(pack.parameter))
         .and_then(|pack| written_out_bounds(pack, enclosing, program))
-        .unwrap_or_else(|| pack_bounds(parameter, generics, written))
+    {
+        Some(caller) => (pack_bounds(parameter, generics, None), Some(caller)),
+        None => (pack_bounds(parameter, generics, written), None),
+    }
 }
 
 /// GEN-29a (proposed): whether the types a call writes for a pack expand a
@@ -2804,7 +2813,8 @@ pub(super) fn forwards_caller_pack(
     enclosing: &[crate::types::GenericParameter],
 ) -> bool {
     types.iter().any(|ty| {
-        matches!(ty, Type::Parameter { at, .. } if enclosing.iter().any(|generic| {
+        matches!(ty, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
+            if enclosing.iter().any(|generic| {
             generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
         }))
     })

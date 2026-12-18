@@ -1751,6 +1751,7 @@ impl<'a> Typer<'a> {
                 required: !matches!(input.ty(), Type::Nullable(_)),
                 pack: None,
                 pack_bounds: (0, None),
+                written_out: None,
                 type_pack: None,
                 listed: template.value,
             })
@@ -1901,6 +1902,13 @@ impl<'a> Typer<'a> {
                         .iter()
                         .find(|pack| pack.parameter == index)
                 });
+                let bounds = super::calls::call_pack_bounds(
+                    parameter,
+                    &signature.generics,
+                    written,
+                    &self.env.signature.generics,
+                    self.env.program,
+                );
                 let name = if !parameter.configuration
                     && let Some(input) = fixed.next()
                 {
@@ -1915,13 +1923,8 @@ impl<'a> Typer<'a> {
                     required: parameter.var
                         || !parameter.has_default && !matches!(parameter.ty, Type::Nullable(_)),
                     pack: parameter.pack,
-                    pack_bounds: super::calls::call_pack_bounds(
-                        parameter,
-                        &signature.generics,
-                        written,
-                        &self.env.signature.generics,
-                        self.env.program,
-                    ),
+                    pack_bounds: bounds.0,
+                    written_out: bounds.1,
                     type_pack,
                     listed: value,
                 }

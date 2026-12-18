@@ -2797,13 +2797,16 @@ impl<'a> Typer<'a> {
                 Some(Pack::Named) => &named,
                 None => continue,
             };
-            let bounds = super::calls::call_pack_bounds(
+            let (bounds, written_out) = super::calls::call_pack_bounds(
                 parameter,
                 &public.generics,
                 written_pack,
                 &self.env.signature.generics,
                 self.env.program,
             );
+            if let Some(caller) = written_out {
+                self.check_written_out_count(list, &parameter.name, caller, captured);
+            }
             self.check_pack_count(list, &parameter.name, bounds, captured);
         }
         arguments

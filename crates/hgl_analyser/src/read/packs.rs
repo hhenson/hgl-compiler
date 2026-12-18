@@ -175,11 +175,22 @@ impl<'a> Reader<'a> {
     /// pattern that is more than its pack's name is read with the pack
     /// one type in it, and is held as [`Type::Expansion`] (GEN-30).
     pub(super) fn type_argument(&mut self, element: Use, position: Position) -> Type {
-        let Some(pack) = self
-            .expansion_of(element)
-            .filter(|_| !(self.named_type(element) && self.bare_named_type(element)))
-        else {
-            return self.type_(element, position);
+        let expansion = self.expansion_of(element);
+        let bare = self.named_type(element) && self.bare_named_type(element);
+        let Some(pack) = expansion.filter(|_| !bare) else {
+            let ty = self.type_(element, position);
+            // GEN-30, condition 2: `...Ts` inside a pattern of `Ts` is
+            // every type of the pack, where the lone `Ts` is one; it is
+            // held as an expansion to tell the two apart.
+            return match expansion {
+                Some(pack) if self.expanding.contains(&pack) && ty != Type::Unknown => {
+                    Type::Expansion {
+                        pack,
+                        pattern: Box::new(ty),
+                    }
+                }
+                _ => ty,
+            };
         };
         self.expanding.push(pack);
         let pattern = self.type_(

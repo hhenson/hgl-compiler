@@ -2519,10 +2519,28 @@ fn infer_tuple(
             // GEN-31 (proposed), condition 2: a pattern is matched with
             // each type though its pack is already bound, for the other
             // generics it names: the `U` of `...Pair<Ts, U>`.
+            // An actual that is itself an expansion of another pack,
+            // `...list<Us>`, is matched by its pattern, and gives the
+            // pack that expansion's types: `...Us` (GEN-31).
             let captured = match pattern {
                 Type::Expansion { pattern, .. } => types
                     .iter()
-                    .map(|actual| infer_each(pattern, actual, index, generics, found))
+                    .map(|actual| match actual {
+                        Type::Expansion {
+                            pack: passed,
+                            pattern: one,
+                        } => infer_each(pattern, one, index, generics, found).map(|element| {
+                            if matches!(&element, Type::Parameter { at, .. } if at == passed) {
+                                element
+                            } else {
+                                Type::Expansion {
+                                    pack: *passed,
+                                    pattern: Box::new(element),
+                                }
+                            }
+                        }),
+                        _ => infer_each(pattern, actual, index, generics, found),
+                    })
                     .collect::<Option<Vec<_>>>(),
                 _ => Some(types.to_vec()),
             };
@@ -2648,8 +2666,9 @@ pub(super) fn tuple_pack_cardinality(
     pack.types
         .iter()
         .fold((0u64, Some(0u64)), |(low, high), ty| {
+            // GEN-30: `...list<Us>` stands for as many types as `...Us`.
             let bounds = match ty {
-                Type::Parameter { at, .. } => enclosing
+                Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } => enclosing
                     .iter()
                     .find(|generic| generic.at == *at)
                     .and_then(|generic| match generic.kind {
@@ -2700,7 +2719,7 @@ pub(super) fn tuple_pack_bindings(
         {
             let mut sources = Vec::new();
             for ty in types.iter() {
-                if let Type::Parameter { at, .. } = ty
+                if let Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } = ty
                     && enclosing.iter().any(|generic| {
                         generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
                     })
