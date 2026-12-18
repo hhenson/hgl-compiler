@@ -593,15 +593,15 @@ fn an_argument_is_of_its_parameters_kind() {
         // A type pack passes on types. One that may hold nothing is
         // given to no parameter for certain, and is left for the pass
         // that resolves it.
-        "fn packs<...One{1}, ...Any>(a: Sized<One>, b: Sized<Any>) {}\n",
+        "fn packs<...One{1}, ...Any>(a: Sized<...One>, b: Sized<...Any>) {}\n",
         // A pack of a known length keeps the place of what follows it.
         "struct Pair<T, const N: i64> { value: T }\n",
-        "fn placed<...One{1}, ...Two{2}>(a: Pair<One, i64>, b: Pair<One, 3>, c: Row<Two, 7>) {}\n",
+        "fn placed<...One{1}, ...Two{2}>(a: Pair<...One, i64>, b: Pair<...One, 3>, c: Row<...Two, 7>) {}\n",
         // Each type of a pack is given to a parameter of its own: as
         // many as the pack holds at least, and none when it may hold
         // nothing.
-        "fn spans<...Two{2}, ...Some{2:3}, ...None{0}, ...Maybe{0:1}>(a: Pair<Two>, b: Pair<Some>,\n",
-        "    c: Sized<None, 3>, d: Sized<Maybe>) {}\n",
+        "fn spans<...Two{2}, ...Some{2:3}, ...None{0}, ...Maybe{0:1}>(a: Pair<...Two>, b: Pair<...Some>,\n",
+        "    c: Sized<...None, 3>, d: Sized<...Maybe>) {}\n",
         // A parameter settled as a type is a type in a body too.
         "const fn body<T>(value: T) -> i64 {\n    let sized: Sized<T> = make()\n    return 0\n}\n",
         // And so is a name `each ... in` binds (GEN-10).
@@ -618,11 +618,11 @@ fn an_argument_is_of_its_parameters_kind() {
             "m.hgl:10:59 type/generic.argument_kind GEN-14",
             "m.hgl:11:36 type/generic.argument_kind GEN-14",
             "m.hgl:12:18 name/name.unknown UNIT-10",
-            "m.hgl:13:38 type/generic.argument_kind GEN-14",
-            "m.hgl:15:46 type/generic.argument_kind GEN-14",
-            "m.hgl:15:81 type/generic.argument_kind GEN-14",
-            "m.hgl:16:70 type/generic.argument_kind GEN-14",
-            "m.hgl:16:84 type/generic.argument_kind GEN-14",
+            "m.hgl:13:41 type/generic.argument_kind GEN-14",
+            "m.hgl:15:49 type/generic.argument_kind GEN-14",
+            "m.hgl:15:90 type/generic.argument_kind GEN-14",
+            "m.hgl:16:73 type/generic.argument_kind GEN-14",
+            "m.hgl:16:90 type/generic.argument_kind GEN-14",
             "m.hgl:19:22 type/generic.argument_kind GEN-14",
             "m.hgl:19:27 name/name.unknown UNIT-10",
             "m.hgl:22:69 type/generic.argument_kind GEN-14",
@@ -670,31 +670,31 @@ fn a_range_pack_checks_the_argument_after_it() {
         "struct Mixed<T, const N: i64, ...Ts> { first: T }\n",
         "struct TriV<const A: i64, const B: i64, const C: i64> { width: i64 }\n",
         // Every length puts 3 in the type pack Ts: rejected (#1044).
-        "fn bad<...Us{1:2}>(row: Row<Us, 3>) -> i64 => 1\n",
+        "fn bad<...Us{1:2}>(row: Row<...Us, 3>) -> i64 => 1\n",
         // Length one puts 3 in the value parameter N: left for the
         // pass that resolves Us.
-        "fn maybe<...Us{1:2}>(row: Mixed<Us, 3>) -> i64 => 1\n",
+        "fn maybe<...Us{1:2}>(row: Mixed<...Us, 3>) -> i64 => 1\n",
         // A type where every length leaves a type slot.
-        "fn typed<...Us{1:2}>(row: Row<Us, i64>) -> i64 => 1\n",
+        "fn typed<...Us{1:2}>(row: Row<...Us, i64>) -> i64 => 1\n",
         // A type where some length leaves a value slot.
-        "fn type_maybe<...Us{1:2}>(row: Mixed<Us, i64>) -> i64 => 1\n",
+        "fn type_maybe<...Us{1:2}>(row: Mixed<...Us, i64>) -> i64 => 1\n",
         // Every length puts the type in a value slot.
-        "fn type_in_value<...Us{1:2}>(row: TriV<Us, i64>) -> i64 => 1\n",
+        "fn type_in_value<...Us{1:2}>(row: TriV<...Us, i64>) -> i64 => 1\n",
         // An unbounded pack: no length puts 3 in a value slot.
-        "fn any_bad<...Any>(row: Row<Any, 3>) -> i64 => 1\n",
+        "fn any_bad<...Any>(row: Row<...Any, 3>) -> i64 => 1\n",
         // A pack with a minimum and no maximum is no different.
-        "fn min_bad<...Us{1:*}>(row: Row<Us, 3>) -> i64 => 1\n",
+        "fn min_bad<...Us{1:*}>(row: Row<...Us, 3>) -> i64 => 1\n",
         // No argument after the pack: nothing to check.
-        "fn bare<...Us{1:2}>(row: Row<Us>) -> i64 => 1\n",
+        "fn bare<...Us{1:2}>(row: Row<...Us>) -> i64 => 1\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:5:33 type/generic.argument_kind GEN-14",
-            "m.hgl:9:40 type/generic.argument_kind GEN-14",
-            "m.hgl:9:44 type/generic.argument_kind GEN-14",
-            "m.hgl:10:34 type/generic.argument_kind GEN-14",
-            "m.hgl:11:37 type/generic.argument_kind GEN-14",
+            "m.hgl:5:36 type/generic.argument_kind GEN-14",
+            "m.hgl:9:43 type/generic.argument_kind GEN-14",
+            "m.hgl:9:47 type/generic.argument_kind GEN-14",
+            "m.hgl:10:37 type/generic.argument_kind GEN-14",
+            "m.hgl:11:40 type/generic.argument_kind GEN-14",
         ]
     );
     assert_eq!(
@@ -767,18 +767,18 @@ fn a_range_pack_reads_a_named_value_by_its_places() {
         "struct Mixed<T, const N: i64, ...Ts> { first: T }\n",
         "const THREE: i64 = 3\n",
         // A module constant where every length leaves a type slot.
-        "fn bad_const<...Us{1:2}>(row: Row<Us, THREE>) -> i64 => 1\n",
+        "fn bad_const<...Us{1:2}>(row: Row<...Us, THREE>) -> i64 => 1\n",
         // A generic value parameter there too.
-        "fn bad_param<const N: i64, ...Us{1:2}>(row: Row<Us, N>) -> i64 => 1\n",
+        "fn bad_param<const N: i64, ...Us{1:2}>(row: Row<...Us, N>) -> i64 => 1\n",
         // Where a length leaves a value slot, each stays a value.
-        "fn maybe_const<...Us{1:2}>(row: Mixed<Us, THREE>) -> i64 => 1\n",
-        "fn maybe_param<const N: i64, ...Us{1:2}>(row: Mixed<Us, N>) -> i64 => 1\n",
+        "fn maybe_const<...Us{1:2}>(row: Mixed<...Us, THREE>) -> i64 => 1\n",
+        "fn maybe_param<const N: i64, ...Us{1:2}>(row: Mixed<...Us, N>) -> i64 => 1\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:5:39 type/generic.argument_kind GEN-14",
-            "m.hgl:6:53 type/generic.argument_kind GEN-14",
+            "m.hgl:5:42 type/generic.argument_kind GEN-14",
+            "m.hgl:6:56 type/generic.argument_kind GEN-14",
         ]
     );
     assert_eq!(

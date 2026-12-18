@@ -2023,12 +2023,12 @@ const width:i64 = 23
 struct Unit {{ n:i64 }}
 const row:Unit = Unit(n:11)
 {helpers}
-const fn generic<...Ts,const K:Type={conditional}>({name}:i64,xs:tuple<Ts>)->Type=>K
-const fn ordinary<...Ts>({name}:i64,xs:tuple<Ts>,fallback:Type={other_arm})->Type=>fallback
-const fn config<...Ts>{{{name}:i64, fallback:Type={conditional}}}(xs:tuple<Ts>)->Type=>fallback
+const fn generic<...Ts,const K:Type={conditional}>({name}:i64,xs:tuple<...Ts>)->Type=>K
+const fn ordinary<...Ts>({name}:i64,xs:tuple<...Ts>,fallback:Type={other_arm})->Type=>fallback
+const fn config<...Ts>{{{name}:i64, fallback:Type={conditional}}}(xs:tuple<...Ts>)->Type=>fallback
 struct Fields<...Ts> {{
     {name}:i64
-    xs:tuple<Ts>
+    xs:tuple<...Ts>
     fallback:Type={other_arm}
 }}
 "#
@@ -2081,10 +2081,10 @@ const fn route(f:fn(i64)->i64)->i64=>4
         let spread = format!("entries(...{{for k in arg_keys(Ps): {entry}}})");
         let checked = module(&format!(
             "{prelude}
-const fn generic<...Ps,const K:i64={spread}>({binding}:i64,v:tuple<Ps>)->i64=>K
-const fn ordinary<...Ps>({binding}:i64,v:tuple<Ps>,k:i64={spread})->i64=>k
-const fn config<...Ps>{{{binding}:i64,k:i64={spread}}}(v:tuple<Ps>)->i64=>k
-struct Fields<...Ps> {{ {binding}:i64\n v:tuple<Ps>\n k:i64={spread} }}
+const fn generic<...Ps,const K:i64={spread}>({binding}:i64,v:tuple<...Ps>)->i64=>K
+const fn ordinary<...Ps>({binding}:i64,v:tuple<...Ps>,k:i64={spread})->i64=>k
+const fn config<...Ps>{{{binding}:i64,k:i64={spread}}}(v:tuple<...Ps>)->i64=>k
+struct Fields<...Ps> {{ {binding}:i64\n v:tuple<...Ps>\n k:i64={spread} }}
 test override {{ assert ordinary(9,(11,),12)==12 }}
 "
         ));
