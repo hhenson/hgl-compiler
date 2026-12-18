@@ -15,6 +15,7 @@
 //! conditions could hold but for the tie.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::Type;
 use crate::body::Site;
@@ -38,6 +39,19 @@ pub(super) fn holds_nullable(ty: &Type) -> bool {
     ty.any_part(&|part| matches!(part, Type::Nullable(_)), &|_| false)
 }
 
+/// GEN-10: on a pass of `each E in types(Ps)` or `any E in types(Ps)`,
+/// the name `E` stands for one entry of the pack `Ps`. A requirement in
+/// the body is asked with one of these for each such quantifier it is in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PackEntry {
+    /// Where the quantifier's name is bound.
+    pub(super) name: Location,
+    /// The generic parameter that declares the pack.
+    pub(super) pack: Location,
+    /// The entry's position in the pack.
+    pub(super) position: usize,
+}
+
 /// One requirement as it is asked: where it is written, and the types it
 /// is supplied with and asked to give. A quantifier asks one that is
 /// written once with other types on each pass, in its operands or in its
@@ -57,7 +71,9 @@ struct AsRead {
     changed: Vec<(Location, Argument)>,
     /// The declaration's inferred type packs, read or not: how many types
     /// one takes says which parts of a supplied type are its own (GEN-10).
-    packs: Vec<PackAsRead>,
+    /// `Rc` shares them, unchanged, among the copies made for each
+    /// requirement and quantifier pass.
+    packs: Rc<[PackAsRead]>,
 }
 
 /// One type pack as [`AsRead`] has it.
@@ -85,6 +101,26 @@ impl AsRead {
             return None;
         };
         self.packs.iter().find(|pack| pack.at == *at)
+    }
+
+    /// The same, with the name of each quantifier pass in `passes` bound
+    /// to what its entry of a read pack is once read (GEN-10). On a pass
+    /// of `each E in types(Us)`, `E` is one entry of `Us`, so a read that
+    /// changes that entry changes `E`.
+    fn on_passes(&self, passes: &[PackEntry]) -> AsRead {
+        let mut changed = self.changed.clone();
+        for pass in passes {
+            let read = (self.packs.iter())
+                .find(|pack| pack.at == pass.pack)
+                .and_then(|pack| pack.read.as_ref()?.get(pass.position));
+            if let Some(read) = read {
+                changed.push((pass.name, Argument::Type(read.clone())));
+            }
+        }
+        AsRead {
+            changed,
+            packs: Rc::clone(&self.packs),
+        }
     }
 }
 
@@ -430,8 +466,9 @@ enum Asking {
     /// The same conditions at another reading, asked whether they could
     /// hold. One that ties, and whose operands change once `as_read` is
     /// read, is taken to hold. One that does not hold and names a
-    /// parameter in `read`, in an operand or its arrow, is not told: the
-    /// reading under judgement gives it other types. While `searching`
+    /// parameter in `read`, in an operand or its arrow, or whose operands
+    /// or arrow change once `as_read` is read, is not told: the reading
+    /// under judgement gives it other types. While `searching`
     /// for a tie none is told, so that each one is come to.
     Proof {
         as_read: AsRead,
@@ -487,6 +524,9 @@ pub(super) struct NullableTies {
     /// The construct whose search for readings was last reported as too
     /// long.
     limited: Option<Location>,
+    /// The quantifier passes the requirement about to be tested is asked
+    /// on (GEN-10). Its test takes them.
+    passes: Vec<PackEntry>,
 }
 
 /// What [`NullableTies::begin_requirement`] set aside for one test.
@@ -505,6 +545,8 @@ pub(super) struct RequirementOutcome {
     /// The requirement as it is asked once the outer reads are made,
     /// where those give it other operands.
     read: Option<Ask>,
+    /// Those reads ask it for another result.
+    result_changed: bool,
 }
 
 impl NullableTies {
@@ -524,6 +566,12 @@ impl NullableTies {
         })
     }
 
+    /// Ask the next requirement tested on the quantifier passes `passes`,
+    /// or on none.
+    pub(super) fn ask_on_passes(&mut self, passes: &[PackEntry]) {
+        self.passes = passes.to_vec();
+    }
+
     /// Begin the test of the requirement at `node`, supplied with
     /// `operands` and asked to give `result`. The candidates it tries have
     /// conditions of their own, so this trial's frame is set aside.
@@ -539,11 +587,21 @@ impl NullableTies {
             operands: operands.iter().map(|(_, ty)| ty.clone()).collect(),
             result: result.cloned(),
         };
+        let passes = std::mem::take(&mut self.passes);
         let (supplied_read, result_read) = match &self.frame.asking {
-            Asking::Requirement { as_read } | Asking::Proof { as_read, .. } => (
-                operands_once_read(program, node, &asked.operands, as_read),
-                result_once_read(program, node, result, as_read),
-            ),
+            Asking::Requirement { as_read } | Asking::Proof { as_read, .. } => {
+                let on_passes;
+                let as_read = if passes.is_empty() {
+                    as_read
+                } else {
+                    on_passes = as_read.on_passes(&passes);
+                    &on_passes
+                };
+                (
+                    operands_once_read(program, node, &asked.operands, as_read),
+                    result_once_read(program, node, result, as_read),
+                )
+            }
             Asking::Call | Asking::Noting => (None, None),
         };
         let below = TieFrame {
@@ -564,6 +622,7 @@ impl NullableTies {
         let below = std::mem::replace(&mut self.frame, scope.frame);
         let tied = self.count > scope.count;
         self.count = scope.count;
+        let result_changed = below.result_read.is_some();
         let read = below.supplied_read.map(|operands| Ask {
             site: scope.asked.site,
             operands,
@@ -573,6 +632,7 @@ impl NullableTies {
             tied,
             asked: scope.asked,
             read,
+            result_changed,
         }
     }
 
@@ -585,6 +645,9 @@ impl NullableTies {
         outcome: RequirementOutcome,
         verdict: Option<bool>,
     ) -> Option<bool> {
+        // The outer reads give it other operands or another result, a
+        // quantifier pass's entry or a read pack's included (GEN-10).
+        let asked_otherwise = outcome.read.is_some() || outcome.result_changed;
         let tied = outcome.read.filter(|_| outcome.tied);
         match &self.frame.asking {
             Asking::Call => verdict,
@@ -603,7 +666,8 @@ impl NullableTies {
                 read, searching, ..
             } => {
                 let searching = *searching;
-                let changes = node.generic_reads(program).any(|at| read.contains(&at));
+                let changes =
+                    asked_otherwise || node.generic_reads(program).any(|at| read.contains(&at));
                 let holds = if let Some(read) = tied {
                     self.frame.noted.push(read);
                     Some(true)
@@ -807,7 +871,7 @@ struct Proof<'t> {
     readings: Vec<Binding>,
     /// The candidate's inferred type packs, with what the outer reads make
     /// of them where the candidate is tried for a requirement.
-    packs: Vec<PackAsRead>,
+    packs: Rc<[PackAsRead]>,
     /// For each generic parameter of the operator, the candidate's
     /// parameters that decide it.
     decided_by: Vec<Vec<usize>>,
@@ -1010,10 +1074,10 @@ impl<'t> Proof<'t> {
     /// The inferred type packs a condition of `writer`'s is judged with.
     /// A candidate's are the trial's, and no read of the call changes
     /// them. An operator's condition is judged with none.
-    fn packs(&self, writer: Writer) -> Vec<PackAsRead> {
+    fn packs(&self, writer: Writer) -> Rc<[PackAsRead]> {
         match writer {
-            Writer::Candidate => self.packs.clone(),
-            Writer::Operator => Vec::new(),
+            Writer::Candidate => Rc::clone(&self.packs),
+            Writer::Operator => Rc::default(),
         }
     }
 
@@ -1455,7 +1519,7 @@ impl Typer<'_> {
             .map(|(generic, (_, read))| (generic.at, read));
         AsRead {
             changed: own.chain(public).collect(),
-            packs,
+            packs: packs.into(),
         }
     }
 
@@ -1593,7 +1657,7 @@ impl Typer<'_> {
         let allowed = vec![vec![0]; readings.len()];
         let mut fixed = vec![None; readings.len()];
         let mut proof = Proof::new(self, trial, readings);
-        proof.packs.clone_from(&as_read.packs);
+        proof.packs = Rc::clone(&as_read.packs);
         let count = self.nullable_ties.count;
         let possible = proof.possible(self, (None, &[]), &mut fixed, &allowed);
         if possible.is_err() {

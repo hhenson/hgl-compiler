@@ -7,6 +7,7 @@ mod categories;
 mod fields;
 mod finite;
 mod solving;
+mod type_pass;
 pub(super) use solving::{strip_null, strip_null_where_resolved};
 
 pub(crate) use categories::Categories;
@@ -16,6 +17,7 @@ use solving::TrialFacts;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use type_pass::type_pass;
 
 use super::SourceUse;
 use crate::body::{
@@ -34,6 +36,7 @@ use super::dependent_packs::PackTypes;
 use super::fit::{open, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
 use super::inference::{fixed, mentions, placed, unsaid};
+use super::nullable_ties::PackEntry;
 use super::operands::ungrouped;
 use super::operators::{Requested, from_place, has_generic_configuration_default, unreadable};
 use crate::constant::Scope;
@@ -6245,7 +6248,8 @@ fn required(
 /// call gives it, a default included (GEN-6).
 pub(super) type CandidateOption = (String, Type, ConstantValue);
 
-type QuantifiedCall<'a> = dyn Fn(&SourceUse, &RequirementType<'_>) -> Option<bool> + 'a;
+type QuantifiedCall<'a> =
+    dyn Fn(&SourceUse, &RequirementType<'_>, &[PackEntry]) -> Option<bool> + 'a;
 
 /// What the place a `requires` is tested at says of it, beyond the
 /// generic arguments ([`requires_holds`]).
@@ -6297,7 +6301,7 @@ pub(super) fn declared_requirement(
             options: &[],
             constant: &|node, ty| crate::constant::read((node.owner, node.used), ty, scope).ok(),
             callable: &|_| None,
-            quantified: &|_, _| None,
+            quantified: &|_, _, _| None,
             unvalued: &std::cell::Cell::new(false),
             type_packs: &[],
             member_fault: None,
@@ -6468,7 +6472,8 @@ fn requires_holds(
             let ty = placed(keyed_type(operand, keys)?, &own);
             (whole(&ty) && !names_parameter(&ty)).then_some(ty)
         };
-        (place.quantified)(call, &written)
+        let entries: Vec<PackEntry> = keys.iter().filter_map(|key| key.entry).collect();
+        (place.quantified)(call, &written, &entries)
     };
     // A constant the condition compares an option with is a value of
     // the option's type (EXPR-5), its generic parameters in place.
@@ -6682,6 +6687,8 @@ struct ConstraintKey<'a> {
     name: &'a str,
     at: Location,
     argument: Argument,
+    /// GEN-10: the pack entry the name is bound to on a pass over `types(Ps)`.
+    entry: Option<PackEntry>,
 }
 
 impl ConstraintKey<'_> {
@@ -7103,7 +7110,7 @@ fn each_holds(
         };
         let mut held = Some(!existential);
         for ty in &types {
-            match type_pass(&body, of, scope, keys, bound, ty) {
+            match type_pass(&body, of, scope, keys, (bound, ty), None) {
                 Some(value) if value == existential => return Some(value),
                 Some(_) => {}
                 None => held = None,
@@ -7112,6 +7119,10 @@ fn each_holds(
         return held;
     }
     let (view, pack) = pack_view(iterable)?;
+    let pack_at = match of.program.binding_of(pack.owner, pack.used) {
+        Some(Binding::Local { at, .. }) => Some(*at),
+        _ => None,
+    };
     let pack = (scope.pack)(&view, &pack)?;
     let mut held = Some(!existential);
     if view.bare_name() == Some("arg_keys") {
@@ -7131,6 +7142,7 @@ fn each_holds(
                     text: bound.text.as_ref().to_string(),
                     value,
                 }),
+                entry: None,
             });
             // GEN-17: written operands such as Field<key> take this
             // pass's key before falling back to an enclosing type binding.
@@ -7151,7 +7163,7 @@ fn each_holds(
         }
         return held;
     }
-    for ty in &pack.types {
+    for (position, ty) in pack.types.iter().enumerate() {
         // GEN-10: a zero-length forwarded pack contributes no element
         // to an each/any view, even while its tuple marker is symbolic.
         let source = match ty {
@@ -7166,7 +7178,8 @@ fn each_holds(
         if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {
             continue;
         }
-        match type_pass(&body, of, scope, keys, bound, ty) {
+        let entry = pack_at.map(|pack| (pack, position));
+        match type_pass(&body, of, scope, keys, (bound, ty), entry) {
             Some(value) if value == existential => {
                 // A decisive any-true or each-false answer needs an
                 // actual element. A symbolic pack may still be empty.
@@ -7181,49 +7194,6 @@ fn each_holds(
         }
     }
     held
-}
-
-/// GEN-10: the body of a quantifier with its name bound to `ty`.
-fn type_pass(
-    body: &SourceUse,
-    of: &Condition,
-    scope: &PackScope<'_>,
-    keys: &[ConstraintKey<'_>],
-    bound: &TokenSite,
-    ty: &Type,
-) -> Option<bool> {
-    let bound_at = Location::new(scope.file, bound.span);
-    let mut nested = keys.to_vec();
-    nested.push(ConstraintKey {
-        name: bound.text.as_ref(),
-        at: bound_at,
-        argument: Argument::Type(ty.clone()),
-    });
-    let type_of = |name: &str| {
-        if name == bound.text.as_ref() {
-            (whole(ty) && !names_parameter(ty)).then(|| ty.clone())
-        } else {
-            (of.type_of)(name)
-        }
-    };
-    let written = |operand: &SourceUse| {
-        if operand.named_type()
-            && matches!(
-                of.program.binding_of(operand.owner, operand.used),
-                Some(Binding::Local { at, .. }) if *at == bound_at
-            )
-        {
-            type_of(bound.text.as_ref())
-        } else {
-            (scope.annotation)(operand, &nested).or_else(|| (of.annotation)(operand))
-        }
-    };
-    let here = Condition {
-        type_of: &type_of,
-        annotation: &written,
-        ..*of
-    };
-    holds_with_packs(body, &here, Some(scope), &nested)
 }
 
 /// GEN-10: explicit bounds guarantee lengths; fixed tuple items do not.
