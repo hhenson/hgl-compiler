@@ -2926,10 +2926,11 @@ fn a_nullable_tie_holds_on_a_quantifier_pass_over_a_captured_pack() {
 /// that fails only for the whole entry of a pass, or the whole pack, is not
 /// told when the conditions are weighed: once read it is asked with other
 /// types. So the tie still refuses the read. An entry no read changes is
-/// told, and its failure rejects at every reading.
+/// told: its failure leaves no tie, so the read is free to find another
+/// candidate.
 #[test]
 fn a_quantifier_pass_tie_holds_beside_a_requirement_the_read_changes() {
-    let check = |condition: &str, operand: &str, argument: &str| {
+    let check_with = |fallback: &str, condition: &str, operand: &str, argument: &str| {
         module(&format!(
             "{GRADE}struct Boxed<T> {{\n    value: T\n}}\n\
              operator marked<X, Y>(x: X, y: Y) -> bool\n\
@@ -2944,10 +2945,14 @@ fn a_quantifier_pass_tie_holds_beside_a_requirement_the_read_changes() {
              operator via<...Us>(t: Boxed<tuple<...Us>>) -> bool\n\
              impl const fn via<...Us>(t: Boxed<tuple<...Us>>) -> bool\n    \
                  requires {condition} => true\n\
+             {fallback}\
              operator describe<A>(a: A) -> i64\n\
              impl const fn describe<A>(a: A) -> i64 requires via({operand}) => 31\n\
              const fn use_it(a: {argument}) -> i64 => describe(a)\n"
         ))
+    };
+    let check = |condition: &str, operand: &str, argument: &str| {
+        check_with("", condition, operand, argument)
     };
     let marked = "marked(Grade, tuple<E, i64, bool>)";
     let each = format!("each E in types(Us) {{ {marked} }}");
@@ -2970,8 +2975,11 @@ fn a_quantifier_pass_tie_holds_beside_a_requirement_the_read_changes() {
         let checked = check(&condition, operand, "str");
         assert!(!checked.rejected, "{condition}: {}", checked.report);
     }
+    let fallback = "impl const fn via(t: Boxed<tuple<str, bool>>) -> bool => true\n";
     for argument in ["str?", "str"] {
         let checked = check(&ready, "Boxed<tuple<A, bool>>", argument);
         assert!(no_candidate(&checked), "{argument}: {}", checked.report);
+        let checked = check_with(fallback, &ready, "Boxed<tuple<A, bool>>", argument);
+        assert!(!checked.rejected, "{argument}: {}", checked.report);
     }
 }

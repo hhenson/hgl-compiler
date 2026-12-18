@@ -15,6 +15,7 @@
 //! conditions could hold but for the tie.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::Type;
 use crate::body::Site;
@@ -70,7 +71,9 @@ struct AsRead {
     changed: Vec<(Location, Argument)>,
     /// The declaration's inferred type packs, read or not: how many types
     /// one takes says which parts of a supplied type are its own (GEN-10).
-    packs: Vec<PackAsRead>,
+    /// `Rc` shares them, unchanged, among the copies made for each
+    /// requirement and quantifier pass.
+    packs: Rc<[PackAsRead]>,
 }
 
 /// One type pack as [`AsRead`] has it.
@@ -116,7 +119,7 @@ impl AsRead {
         }
         AsRead {
             changed,
-            packs: self.packs.clone(),
+            packs: Rc::clone(&self.packs),
         }
     }
 }
@@ -868,7 +871,7 @@ struct Proof<'t> {
     readings: Vec<Binding>,
     /// The candidate's inferred type packs, with what the outer reads make
     /// of them where the candidate is tried for a requirement.
-    packs: Vec<PackAsRead>,
+    packs: Rc<[PackAsRead]>,
     /// For each generic parameter of the operator, the candidate's
     /// parameters that decide it.
     decided_by: Vec<Vec<usize>>,
@@ -1071,10 +1074,10 @@ impl<'t> Proof<'t> {
     /// The inferred type packs a condition of `writer`'s is judged with.
     /// A candidate's are the trial's, and no read of the call changes
     /// them. An operator's condition is judged with none.
-    fn packs(&self, writer: Writer) -> Vec<PackAsRead> {
+    fn packs(&self, writer: Writer) -> Rc<[PackAsRead]> {
         match writer {
-            Writer::Candidate => self.packs.clone(),
-            Writer::Operator => Vec::new(),
+            Writer::Candidate => Rc::clone(&self.packs),
+            Writer::Operator => Rc::default(),
         }
     }
 
@@ -1516,7 +1519,7 @@ impl Typer<'_> {
             .map(|(generic, (_, read))| (generic.at, read));
         AsRead {
             changed: own.chain(public).collect(),
-            packs,
+            packs: packs.into(),
         }
     }
 
@@ -1654,7 +1657,7 @@ impl Typer<'_> {
         let allowed = vec![vec![0]; readings.len()];
         let mut fixed = vec![None; readings.len()];
         let mut proof = Proof::new(self, trial, readings);
-        proof.packs.clone_from(&as_read.packs);
+        proof.packs = Rc::clone(&as_read.packs);
         let count = self.nullable_ties.count;
         let possible = proof.possible(self, (None, &[]), &mut fixed, &allowed);
         if possible.is_err() {
