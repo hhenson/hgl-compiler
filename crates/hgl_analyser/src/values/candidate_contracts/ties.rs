@@ -14,7 +14,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use super::declaration_has_error;
 use crate::declared::{mentions, names_parameter, same_type, substitute_within};
-use crate::hir::{Expr, ExprKind, Local, ValueCategory};
+use crate::hir::{Expr, ExprKind, Local, TypePackArgument, ValueCategory};
 use crate::program::{
     Binding, Declaration, DeclarationKind, ImportKind, LocalKind, OperatorRef, Program, Role,
 };
@@ -1247,29 +1247,32 @@ fn public_requirement_holds(
         .collect();
     let mut found = vec![None; public.generics.len()];
     from_place(public, expected, &mut found);
-    let Some(mut arguments) = typer.public_witness_arguments(operator, public, found, &supplied)
-    else {
+    let Some(arguments) = typer.public_witness_arguments(operator, public, found, &supplied) else {
         return false;
     };
+    // GEN-10: a tuple-captured pack is a sequence, as at a call.
+    let (mut arguments, packs) = typer.public_packs(public, arguments);
     let mut budget = 256;
+    let public = (public, &packs[..]);
     public_witness_requires_holds(typer, operator, public, &mut arguments, &mut budget)
 }
 
 /// Evaluate the operator's `requires` for a declaration witness, resolving any
 /// public generic parameters constrained only by that `requires` clause.
+/// `packs` are the operator's tuple-captured type packs (GEN-10).
 fn public_witness_requires_holds(
     typer: &mut Typer<'_>,
     operator: OperatorRef,
-    public: &Signature,
+    (public, packs): (&Signature, &[TypePackArgument]),
     arguments: &mut [Argument],
     budget: &mut usize,
 ) -> bool {
     let mark = typer.mark();
-    let outcome = typer.requires_told_with_packs(
+    let outcome = typer.requires_told_with_options(
         (operator.module, operator.declaration),
-        arguments,
+        (arguments, packs),
         &[],
-        None,
+        &[],
     );
     let kept = typer.take_back(mark, false);
     if !kept {
@@ -1300,7 +1303,7 @@ fn public_witness_requires_holds(
         }
         *budget -= 1;
         let previous = std::mem::replace(&mut arguments[index], choice);
-        if public_witness_requires_holds(typer, operator, public, arguments, budget) {
+        if public_witness_requires_holds(typer, operator, (public, packs), arguments, budget) {
             return true;
         }
         arguments[index] = previous;

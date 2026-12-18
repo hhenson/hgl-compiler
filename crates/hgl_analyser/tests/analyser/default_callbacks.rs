@@ -255,3 +255,57 @@ const fn pick(value: i64 = apply(fn(n) => (fn() -> i64 => if false { pick() } el
         checked.report,
     );
 }
+
+/// FN-17, UNIT-8: a body invokes a callable parameter where a function
+/// it invokes directly does, so the supplied function is read (#1869).
+#[test]
+fn a_callback_a_direct_call_invokes_can_close_a_default_cycle() {
+    let checked = check(&[
+        (
+            "direct.hgl",
+            r#"module direct_cycle
+const fn first(value: bool = apply(again)) -> bool => value
+const fn apply(f: const fn(i64) -> bool) -> bool => (fn() -> bool => f(1))()
+const fn again(n: i64) -> bool => first()
+"#,
+        ),
+        (
+            "uninvoked.hgl",
+            r#"module uninvoked_direct
+const fn first(value: bool = apply(again)) -> bool => value
+const fn apply(f: const fn(i64) -> bool) -> bool => (fn() -> bool => true)()
+const fn again(n: i64) -> bool => first()
+"#,
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["direct.hgl:2:30 name/default.cycle UNIT-8"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// FN-17, FN-19, UNIT-8: a direct call that waits for pack inputs is
+/// followed too, so a callback it invokes is read (#1869).
+#[test]
+fn a_callback_a_pack_direct_call_invokes_can_close_a_default_cycle() {
+    let checked = check(&[(
+        "pack.hgl",
+        r#"module pack_cycle
+const fn sink<...Ps>(args: ...Ps) -> i64 => 0
+const fn first(value: bool = apply(again, 1)) -> bool => value
+const fn apply<...Ps>(f: const fn(i64) -> bool, args: ...Ps) -> bool => (fn() -> bool {
+    let ignored = sink(...args)
+    return f(1)
+})()
+const fn again(n: i64) -> bool => first()
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["pack.hgl:3:30 name/default.cycle UNIT-8"],
+        "{}",
+        checked.report,
+    );
+}

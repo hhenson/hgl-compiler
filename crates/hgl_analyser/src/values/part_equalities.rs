@@ -20,7 +20,7 @@
 //! depth. A type met again, as a struct that holds a list of itself, is
 //! recorded once.
 
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use crate::hir::{self, Answer, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::Equality;
@@ -153,7 +153,11 @@ impl Typer<'_> {
     /// [`Typer::check_parts`] of each type in `roots`, the types one call
     /// compares structurally, in one walk: a part two of them hold, as
     /// the `Grade` of `tuple<Grade, i64>` and of `tuple<Grade, Grade>`,
-    /// is reported once, naming the first that holds it.
+    /// is reported once, naming the first that holds it. A part, by its
+    /// type, already reported at `at` is not reported again, as where a
+    /// field loop reads its body for two fields of one type (CTRL-12,
+    /// #1789); another type there is, a same-named one of another module
+    /// included (UNIT-4).
     fn check_roots(&mut self, roots: &[Type], at: Location) {
         let program = self.env.program;
         // Shared across the roots: each type is walked once, and each
@@ -167,26 +171,41 @@ impl Typer<'_> {
                 // GEN-7: a part the declaration reported at this site where
                 // it was read is not reported again by each instance.
                 let owner = self.env.declaration.typing_owner();
-                if self.env.instance().is_empty() {
-                    program.record_reported_part((owner, at, part.clone()));
-                } else if program
-                    .reported_parts
-                    .borrow()
-                    .contains(&(owner, at, part.clone()))
-                {
+                let key = (owner, at, part.clone());
+                let declaration = self.env.instance().is_empty();
+                if !declaration && program.reported_parts.borrow().contains(&key) {
                     continue;
                 }
-                self.results.diagnostics.emit(error(
-                    Category::Operator,
-                    codes::OPERATOR_NO_CANDIDATE,
-                    at,
-                    format!(
-                        "`==` of `{compared}` compares its part of `{part}` by `==`, which selects no one candidate"
-                    ),
-                    "OPS-2, GEN-5",
-                ));
+                let report = part_report(program, compared, part, at);
+                if self.part_reported(&report) {
+                    continue;
+                }
+                if declaration {
+                    program.record_reported_part(key);
+                }
+                self.results.diagnostics.emit(report);
             }
         }
+    }
+
+    /// True where the sink holds a report of the part `report` reports,
+    /// at its site, whatever type held it: of the part's type, as its
+    /// related places and its note tell it ([`part_report`]).
+    fn part_reported(&self, report: &Diagnostic) -> bool {
+        let Some(clause) = report
+            .message
+            .split_once(" compares ")
+            .map(|(_, clause)| clause)
+        else {
+            return false;
+        };
+        self.results.diagnostics.as_slice().iter().any(|other| {
+            other.primary == report.primary
+                && is_part_report(other)
+                && other.related == report.related
+                && other.notes == report.notes
+                && other.message.ends_with(clause)
+        })
     }
 
     /// Where `(module, declaration)` is core's structural `eq_<T>`, with
@@ -231,6 +250,119 @@ impl Typer<'_> {
         let roots = structural_answers(self.env.program, answers);
         self.check_roots(&roots, at);
     }
+}
+
+/// The rules cited by the report of a part with no one `==`
+/// ([`Typer::check_parts`]).
+const PART_RULE: &str = "OPS-2, GEN-5";
+
+/// The report that `==` of `compared`, at `at`, compares `part` by an
+/// `==` that selects no one candidate. Two types can be shown alike, as
+/// `Grade` of two modules (UNIT-4): the report names, as related
+/// places, the declaration of each named type in `part`, and, where two
+/// named types in it are shown alike, notes `part` with each named type
+/// written with its module's path, so that it is told by its type, by a
+/// reader and by [`Typer::part_reported`].
+fn part_report(program: &Program, compared: &Type, part: &Type, at: Location) -> Diagnostic {
+    let mut report = error(
+        Category::Operator,
+        codes::OPERATOR_NO_CANDIDATE,
+        at,
+        format!(
+            "`==` of `{compared}` compares its part of `{part}` by `==`, which selects no one candidate"
+        ),
+        PART_RULE,
+    );
+    // `any_part` takes a shared closure: the `RefCell` lets it collect.
+    let named = std::cell::RefCell::new(Vec::new());
+    part.any_part(
+        &|ty| {
+            if let Type::Named {
+                name,
+                module,
+                declaration,
+                ..
+            } = ty
+            {
+                let mut named = named.borrow_mut();
+                if !named
+                    .iter()
+                    .any(|(m, d, _)| (m, d) == (module, declaration))
+                {
+                    named.push((*module, *declaration, name.clone()));
+                }
+            }
+            false
+        },
+        &|_| false,
+    );
+    let named = named.into_inner();
+    for (module, declaration, name) in &named {
+        let declared = program.modules[*module].declarations[*declaration].at;
+        report = report.with_related(declared, format!("`{name}` is declared here"));
+    }
+    let alike = named
+        .iter()
+        .enumerate()
+        .any(|(index, (_, _, name))| named[..index].iter().any(|(_, _, other)| other == name));
+    if alike {
+        let mut qualified = part.clone();
+        qualify(program, &mut qualified);
+        report = report.with_note(format!("the part's type is `{qualified}`"));
+    }
+    report
+}
+
+/// Writes each named type in `ty`, at any depth, with its module's path,
+/// and its test's where it is a test's (UNIT-4, TST-1), as
+/// [`part_report`] notes a part: `first::Grade`.
+fn qualify(program: &Program, ty: &mut Type) {
+    let inner = |ty: &mut Type| qualify(program, ty);
+    match ty {
+        Type::Named {
+            name,
+            module,
+            declaration,
+            arguments,
+            ..
+        } => {
+            let unit = &program.modules[*module];
+            let owner = unit.declarations[*declaration].test_owner;
+            *name = unit.qualified_declaration_name(name, owner);
+            for argument in arguments {
+                if let Argument::Type(argument) = argument {
+                    inner(argument);
+                }
+            }
+        }
+        Type::Tuple(elements) => elements.iter_mut().for_each(inner),
+        Type::List { element: one, .. }
+        | Type::Set(one)
+        | Type::Endpoint(one)
+        | Type::Atomic(one)
+        | Type::Delta(one)
+        | Type::Trace { cell: one, .. }
+        | Type::Nullable(one)
+        | Type::StripNull(one)
+        | Type::RollingWindow { value: one, .. } => inner(one),
+        Type::Dict { key, value } => {
+            inner(key);
+            inner(value);
+        }
+        Type::Result { value, error } => {
+            inner(value);
+            inner(error);
+        }
+        // A function's type is not compared part by part.
+        _ => {}
+    }
+}
+
+/// True where `report` is the report of a part with no one `==`
+/// ([`Typer::check_parts`]), not another rejection.
+pub(in crate::values) fn is_part_report(report: &Diagnostic) -> bool {
+    report.code == hgl_diagnostics::Code::Catalogued(codes::OPERATOR_NO_CANDIDATE)
+        && report.rule == Some(PART_RULE)
 }
 
 /// The parts of `compared`, at any depth, whose `==` selects no one

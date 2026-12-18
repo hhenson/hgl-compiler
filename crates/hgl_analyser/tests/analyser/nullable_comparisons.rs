@@ -961,6 +961,80 @@ fn a_reflected_callback_waits_for_the_shared_pack() {
     );
 }
 
+/// GEN-17, OPS-2, FN-17: a kept lambda the shared pack rejects where it
+/// begins reports the pack's `type.mismatch` alone, not the crossed
+/// `Grade` its body compares; and within a lambda kept against a
+/// reflected template that fits, `same<tuple<Grade, i64>>`, which an
+/// inner call's shared pack rejects, reports that mismatch alone, as it
+/// does in a call of its own (#1786, Astra r18).
+#[test]
+fn a_kept_lambda_is_rejected_by_its_own_pack_and_keeps_its_callbacks_verdicts() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n",
+            "const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const key: str = \"p\"\n",
+            "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+            "struct Mixed {\n    p: i64\n}\n",
+            "const fn whole() -> bool => sample((1, 2), fn(a: tuple<Grade, i64>, b: tuple<Grade, i64>) => twice(same, a))\n",
+            "const fn inner(x: Mixed) -> bool => keep(fn(p: Mixed) -> bool => sample((1, 2), same<tuple<Grade, i64>>), x)\n",
+            "const fn alone() -> bool => sample((1, 2), same<tuple<Grade, i64>>)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:15:44 type/type.mismatch GEN-17",
+            "m.hgl:16:81 type/type.mismatch GEN-17",
+            "m.hgl:17:44 type/type.mismatch GEN-17",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10, GEN-17, OPS-2, FN-17: a callback an inner call rejects with
+/// no error at it, through a separate `Ps[akey]` input or a count held
+/// where the call closes, reports that rejection alone within a kept
+/// lambda, as it does in a call of its own: the lambda's replay does
+/// not check it (#1786, Astra r18 round 2).
+#[test]
+fn a_kept_lambda_does_not_replay_a_callback_its_call_rejected_elsewhere() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const akey: str = \"a\"\n",
+            "const fn sample<...Ps>(f: const fn(...{Ps}) -> bool, given: Ps[akey]) -> bool => true\n",
+            "const fn bound<...Ps{3}>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const key: str = \"p\"\n",
+            "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+            "struct Mixed {\n    p: i64\n}\n",
+            "const fn keyed(x: Mixed) -> bool => keep(fn(p: Mixed) -> bool => sample(same<tuple<Grade, i64>>, 1), x)\n",
+            "const fn keyed_alone() -> bool => sample(same<tuple<Grade, i64>>, 1)\n",
+            "const fn counted(x: Mixed, y: tuple<Grade, i64>) -> bool => keep(fn(p: Mixed) -> bool => bound((y, y), same<tuple<Grade, i64>>), x)\n",
+            "const fn counted_alone(y: tuple<Grade, i64>) -> bool => bound((y, y), same<tuple<Grade, i64>>)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:16:98 type/type.mismatch EXPR-5",
+            "m.hgl:17:67 type/type.mismatch EXPR-5",
+            "m.hgl:18:127 type/pack.cardinality GEN-10",
+            "m.hgl:19:94 type/pack.cardinality GEN-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-17, OPS-2: a sibling callback the shared pack rejects leaves the
 /// one that fits to its part check: in `paired`, `scalar` reports the
 /// pack's `type.mismatch` and `same` its crossed `Grade`; in `alone`,

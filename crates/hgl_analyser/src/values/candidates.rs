@@ -1173,21 +1173,54 @@ impl<'a> Typer<'a> {
         if declaration.requirement(self.env.program).is_none() {
             return true;
         }
-        let arguments = self.public_arguments(operator, public, taken, expected, given);
+        let (arguments, packs) = self.public_bindings(operator, public, taken, expected, given);
         let mark = self.mark();
         // A trial's own reports are not the call's (GEN-6 witnesses try
         // the same way): only a requirement told false excludes.
         let fails = matches!(
-            self.requires_told_with_packs(
+            self.requires_told_with_options(
                 (operator.module, operator.declaration),
-                &arguments,
+                (&arguments, &packs),
                 &[],
-                None,
+                &[],
             ),
             Some((_, Some(false), _))
         );
         self.take_back(mark, false);
         !fails
+    }
+
+    /// [`Typer::public_arguments`], with each type pack a tuple captures
+    /// moved into its own sequence. GEN-10: a pack is a sequence, so in
+    /// `requires marked(Grade, tuple<A, Ts>)` the inferred `Ts` expands
+    /// into the enclosing tuple; it is never one tuple-valued type.
+    pub(super) fn public_bindings(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        taken: &Signature,
+        expected: Option<&Type>,
+        given: &[Given],
+    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
+        let arguments = self.public_arguments(operator, public, taken, expected, given);
+        self.public_packs(public, arguments)
+    }
+
+    /// `arguments` for the operator's generic parameters, with each type
+    /// pack a tuple captures moved into its own sequence (GEN-10).
+    pub(super) fn public_packs(
+        &self,
+        public: &Signature,
+        arguments: Vec<Argument>,
+    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
+        let mut found: Vec<Option<Argument>> = arguments.into_iter().map(Some).collect();
+        let packs = super::inference::tuple_pack_bindings(
+            &public.generics,
+            &mut found,
+            &self.env.signature.generics,
+        );
+        // Every slot was filled above; `flatten` only unwraps them.
+        (found.into_iter().flatten().collect(), packs)
     }
 
     /// The operator's generic arguments at a call that takes a candidate
@@ -4101,30 +4134,33 @@ pub(crate) fn in_instance(signature: &Signature, map: &[(Location, &Argument)]) 
 }
 
 /// Puts in `body`, the body of an instance of `declaration` of `module`
-/// for `generics`, the call of the candidate that each call it
-/// selects for each instance ([`Selecting`]) selects there: as the call
-/// would be read with those types in place (GEN-5). `after` is given
-/// each call so put, for the instance's arguments to be put in place in
-/// what it holds. A call that selects no one candidate is left with no
-/// callee; the analyser has reported it (`instances_hold`).
+/// for `generics`, the call of the candidate that each of `calls`, the
+/// calls it selects for each instance ([`Selecting`]), selects there: as
+/// the call would be read with those types in place (GEN-5). `calls` are
+/// the declaration's body's ([`Module::selecting`]) or its `expect`
+/// lines' ([`Module::expect_selecting`]). `after` is given each call so
+/// put, for the instance's arguments to be put in place in what it
+/// holds. A call that selects no one candidate is left with no callee;
+/// the analyser has reported it (`instances_hold`).
 /// Returns the calls that changed the result type used to check their uses.
+///
+/// [`Module::selecting`]: crate::program::Module::selecting
+/// [`Module::expect_selecting`]: crate::program::Module::expect_selecting
+#[allow(clippy::too_many_arguments)] // Each is one part of the instance.
 pub(crate) fn select_in_instance(
     program: &crate::program::Program,
     (module, declaration): (usize, usize),
     generics: &[Argument],
     packs: &PackTypes<'_>,
     test_candidates: Option<crate::TestCandidateScope>,
+    calls: &[Selecting],
     body: &mut hir::Body,
     after: &dyn Fn(&mut Expr),
 ) -> Vec<Location> {
     let unit = &program.modules[module];
-    let Some(calls) = unit
-        .selecting
-        .get(declaration)
-        .filter(|calls| !calls.is_empty())
-    else {
+    if calls.is_empty() {
         return Vec::new();
-    };
+    }
     let Some(Detail::Callable(declared)) = unit.details.get(declaration) else {
         return Vec::new();
     };

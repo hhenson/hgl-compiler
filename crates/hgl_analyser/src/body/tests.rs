@@ -2322,6 +2322,26 @@ pub(crate) fn check_with_phase_count(body: &str) -> (Diagnostics, usize, usize) 
 
 /// FN-4, FN-17: also count reads of anonymous functions under Core.
 pub(crate) fn check_with_read_counts(body: &str) -> (Diagnostics, usize, usize, usize) {
+    let (diagnostics, (roots, probes, reads)) = analyse_with_core(
+        body,
+        || {
+            PHASE_PROBES.set(0);
+            PHASE_ROOTS.set(0);
+            ANONYMOUS_READS.set(0);
+        },
+        || (PHASE_ROOTS.get(), PHASE_PROBES.get(), ANONYMOUS_READS.get()),
+    );
+    (diagnostics, roots, probes, reads)
+}
+
+/// Analyse `module m` and `body` under Core on a thread with room for a
+/// deep tree. The thread's own counters are reset by `reset` before the
+/// analysis and read by `measure` after it.
+pub(crate) fn analyse_with_core<R: Send + 'static>(
+    body: &str,
+    reset: fn(),
+    measure: fn() -> R,
+) -> (Diagnostics, R) {
     let source = format!("module m\n{body}");
     let limits = Limits {
         nesting: 512,
@@ -2361,16 +2381,9 @@ pub(crate) fn check_with_read_counts(body: &str) -> (Diagnostics, usize, usize, 
                 .iter()
                 .map(|(file, tree)| ParsedFile::new(*file, tree))
                 .collect();
-            PHASE_PROBES.set(0);
-            PHASE_ROOTS.set(0);
-            ANONYMOUS_READS.set(0);
+            reset();
             analyse(&parsed, &mut diagnostics);
-            (
-                diagnostics,
-                PHASE_ROOTS.get(),
-                PHASE_PROBES.get(),
-                ANONYMOUS_READS.get(),
-            )
+            (diagnostics, measure())
         })
         .unwrap()
         .join()
