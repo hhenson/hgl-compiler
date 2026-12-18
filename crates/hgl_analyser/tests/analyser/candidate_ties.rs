@@ -2662,6 +2662,55 @@ fn a_pack_requirement_expands_in_a_quantified_struct_application() {
     }
 }
 
+/// GEN-5, GEN-10, GEN-16, ERR-12: an operator's public requirement that
+/// spells an inferred type pack ties on a nullable operand as a
+/// candidate's does, in a tuple or a struct application, where the call
+/// names the operator and where a requirement does (#1841).
+#[test]
+fn a_nullable_tie_holds_in_a_public_requirement_that_spells_a_type_pack() {
+    let direct = |marked: &str, operand: &str, argument: &str| {
+        module(&format!(
+            "{marked}operator fine<X>(x: X) -> bool\n\
+             impl const fn fine<X>(x: X) -> bool => true\n\
+             operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n    \
+                 requires marked(Grade, {operand})\n\
+             impl const fn describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n    \
+                 requires fine(A) => 31\n\
+             const fn use_it(rest: tuple<i64, bool>, a: {argument}) -> i64? => describe(a, rest)\n"
+        ))
+    };
+    let nested = |marked: &str, operand: &str, argument: &str| {
+        module(&format!(
+            "{marked}operator via<A, ...Ts>(a: A, rest: tuple<Ts>) -> bool\n    \
+                 requires marked(Grade, {operand})\n\
+             impl const fn via<A, ...Ts>(a: A, rest: tuple<Ts>) -> bool => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via(A, tuple<i64, bool>) => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    for (operand, tied, read) in [
+        (
+            "tuple<A, Ts>",
+            "tuple<str?, i64, bool>",
+            "tuple<str, i64, bool>",
+        ),
+        (
+            "Packed<A, ...Ts>",
+            "Packed<str?, i64, bool>",
+            "Packed<str, i64, bool>",
+        ),
+    ] {
+        let marked = marked_tied_on(tied, read);
+        for call in [direct, nested] {
+            let checked = call(&marked, operand, "str?");
+            assert!(no_candidate(&checked), "{operand}: {}", checked.report);
+            let checked = call(&marked, operand, "str");
+            assert!(!checked.rejected, "{operand}: {}", checked.report);
+        }
+    }
+}
+
 /// GEN-5, GEN-10, GEN-16: a requirement that spells a type pack in a
 /// struct application ties as it does in a tuple.
 #[test]

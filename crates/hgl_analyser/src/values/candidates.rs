@@ -1194,7 +1194,7 @@ impl<'a> Typer<'a> {
     /// moved into its own sequence. GEN-10: a pack is a sequence, so in
     /// `requires marked(Grade, tuple<A, Ts>)` the inferred `Ts` expands
     /// into the enclosing tuple; it is never one tuple-valued type.
-    fn public_bindings(
+    pub(super) fn public_bindings(
         &self,
         operator: OperatorRef,
         public: &Signature,
@@ -1202,11 +1202,18 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         given: &[Given],
     ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let mut found: Vec<Option<Argument>> = self
-            .public_arguments(operator, public, taken, expected, given)
-            .into_iter()
-            .map(Some)
-            .collect();
+        let arguments = self.public_arguments(operator, public, taken, expected, given);
+        self.public_packs(public, arguments)
+    }
+
+    /// `arguments` for the operator's generic parameters, with each type
+    /// pack a tuple captures moved into its own sequence (GEN-10).
+    pub(super) fn public_packs(
+        &self,
+        public: &Signature,
+        arguments: Vec<Argument>,
+    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
+        let mut found: Vec<Option<Argument>> = arguments.into_iter().map(Some).collect();
         let packs = super::inference::tuple_pack_bindings(
             &public.generics,
             &mut found,

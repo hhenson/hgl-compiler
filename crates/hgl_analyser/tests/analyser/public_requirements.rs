@@ -157,3 +157,49 @@ fn a_public_requirement_expands_an_inferred_type_pack() {
         );
     }
 }
+
+/// GEN-6, GEN-10: the declaration check judges a public requirement that
+/// spells an inferred type pack with the pack expanded, as a call does, so
+/// two candidates it admits still warn that they tie, and two it excludes
+/// do not (#1841).
+#[test]
+fn a_public_requirement_with_a_type_pack_keeps_the_tie_warning() {
+    let check = |requirement: &str, taken: &str| {
+        module(&format!(
+            "struct Grade {{ label: str }}\n\
+             struct Packed<T, ...Ps> {{ value: T }}\n\
+             operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked(x: Grade, y: {taken}) -> bool => true\n\
+             operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64 requires {requirement}\n\
+             impl const fn describe(a: str, rest: tuple<i64, bool>) -> i64 => 1\n\
+             impl const fn describe(a: str, rest: tuple<i64, bool>) -> i64 => 2\n"
+        ))
+    };
+    let ties = |checked: &common::Checked| {
+        (checked.findings.iter())
+            .filter(|finding| finding.code == "warning/operator.candidates_tie")
+            .count()
+    };
+    for (requirement, flat, nested) in [
+        (
+            "marked(Grade, tuple<A, Ts>)",
+            "tuple<str, i64, bool>",
+            "tuple<str, tuple<i64, bool>>",
+        ),
+        (
+            "marked(Grade, Packed<A, ...Ts>)",
+            "Packed<str, i64, bool>",
+            "Packed<str, tuple<i64, bool>>",
+        ),
+        (
+            "each E in types(Ts) { marked(Grade, tuple<A, Ts>) }",
+            "tuple<str, i64, bool>",
+            "tuple<str, tuple<i64, bool>>",
+        ),
+    ] {
+        let tied = check(requirement, flat);
+        assert_eq!(ties(&tied), 2, "{requirement}: {}", tied.report);
+        let excluded = check(requirement, nested);
+        assert_eq!(ties(&excluded), 0, "{requirement}: {}", excluded.report);
+    }
+}
