@@ -752,14 +752,7 @@ fn a_tests_direct_anonymous_calls_format_is_checked_once_its_pattern_is_known() 
     assert_eq!(found.len(), 1, "{}", checked.report);
     assert!(found[0].starts_with("m.hgl:6:"), "{}", checked.report);
     let checked = check(&[("m.hgl", &source("1"))]);
-    assert!(
-        !checked
-            .summary()
-            .iter()
-            .any(|found| found.contains("format.specifier")),
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// FMT-4, FN-19: a directly invoked anonymous function that waits for

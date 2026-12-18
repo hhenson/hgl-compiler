@@ -2,7 +2,7 @@
 
 use crate::values::{SourceUse, operands::ungrouped};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_lexer::literal::string_source_range;
@@ -322,7 +322,8 @@ pub(super) fn retry_module_patterns(
 
 /// FMT-4, FN-10: the positions in `Module::direct_anonymous` of the kept
 /// bodies of the anonymous functions `statements` invokes directly, and
-/// of those their bodies invoke in turn, each position once.
+/// of those their bodies invoke in turn. Each location is expanded once,
+/// with all its readings, so the work is linear in the readings.
 fn direct_bodies(
     module: &crate::Module,
     direct_at: &HashMap<Location, Vec<usize>>,
@@ -331,6 +332,7 @@ fn direct_bodies(
     fn reach(
         direct_at: &HashMap<Location, Vec<usize>>,
         statements: &[hir::Stmt],
+        expanded: &mut HashSet<Location>,
         found: &mut Vec<usize>,
     ) {
         super::forwarded_packs::walk_nested_calls(statements, &mut |value| {
@@ -338,12 +340,11 @@ fn direct_bodies(
                 callee: Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall,
                 ..
             } = &value.kind
+                && let Some(readings) = direct_at.get(&value.at)
+                && expanded.insert(value.at)
             {
-                for &kept in direct_at.get(&value.at).into_iter().flatten() {
-                    if !found.contains(&kept) {
-                        found.push(kept);
-                    }
-                }
+                // A position belongs to one location, so none repeats.
+                found.extend(readings);
             }
         });
     }
@@ -351,13 +352,15 @@ fn direct_bodies(
     if direct_at.is_empty() {
         return found;
     }
-    reach(direct_at, statements, &mut found);
+    let mut expanded = HashSet::new();
+    reach(direct_at, statements, &mut expanded, &mut found);
     // `found` grows as it is read: each body adds those it invokes.
     let mut next = 0;
     while let Some(&kept) = found.get(next) {
         reach(
             direct_at,
             &module.direct_anonymous[kept].statements,
+            &mut expanded,
             &mut found,
         );
         next += 1;
