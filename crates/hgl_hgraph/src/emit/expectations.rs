@@ -27,12 +27,17 @@
 //! Each line's code is given the HGL file and line of the `expect` with
 //! `#line`, so a failure names the line that raised it.
 //!
-//! Not written yet, and reported: a line of an instance of a generic
-//! declaration (GEN-2), whose conditions the analyser reads for the
-//! declaration and not for each instance.
+//! An instance of a generic declaration (GEN-2), and one written by
+//! instance for its function or pack parameters (FN-17, FN-8), writes
+//! its declaration's lines with its arguments in place, as the analyser
+//! placed them with its body (`hgl_lower::instances::Instance`). Not
+//! written, and reported: a line that does not read in the instance, a
+//! call in it selecting no candidate there (GEN-7), which the analyser
+//! reports at the call that makes the instance.
 
 use hgl_analyser::Type;
 use hgl_analyser::hir::{Body, Expectation, Expectations, Stmt};
+use hgl_lower::instances::Instance;
 
 use super::Emitter;
 use super::names::{self, LocalNames};
@@ -89,17 +94,45 @@ impl<'g> Guard<'g> {
     }
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
+    /// FN-20, GEN-2: the `expect` lines of declaration `index` of the
+    /// module, or of its instance whose suffix is `instance`
+    /// ([`Instance::suffix`]), with the instance's arguments in place.
+    /// `None` where it has none, or where the instance's could not be
+    /// placed ([`Emitter::declines_instance_expectations`]).
+    pub(super) fn expectations_of(
+        &self,
+        index: usize,
+        instance: Option<&str>,
+    ) -> Option<&'a Expectations> {
+        let lines = match instance {
+            None => self.program.modules[self.module].expectations.get(index),
+            Some(suffix) => self
+                .instances
+                .declared(self.module, index)
+                .iter()
+                .find(|instance| instance.suffix == suffix)
+                .and_then(|instance| instance.expectations.as_ref()),
+        };
+        lines.filter(|lines| !lines.lines.is_empty())
+    }
+
     /// FN-20, GEN-2: the target writes no guard for an `expect` line of
-    /// an instance of a generic declaration yet, whose conditions the
-    /// analyser reads for the declaration alone. It declines one, so no
-    /// line is left unchecked: the instance's piece is broken, and so is
-    /// each that reaches it. True when it declined.
-    pub(super) fn declines_instance_expectations(&mut self, index: usize) -> bool {
+    /// `instance`, an instance of declaration `index`, that does not read
+    /// in the instance (`Instance::expectations` is `None` though the
+    /// declaration has lines). It declines one, so no line is left
+    /// unchecked: the instance's piece is broken, and so is each that
+    /// reaches it. True when it declined.
+    pub(super) fn declines_instance_expectations(
+        &mut self,
+        index: usize,
+        instance: &Instance,
+    ) -> bool {
         let Some(line) = self.program.modules[self.module]
             .expectations
             .get(index)
             .and_then(|expectations| expectations.lines.first())
+            .filter(|_| instance.expectations.is_none())
         else {
             return false;
         };

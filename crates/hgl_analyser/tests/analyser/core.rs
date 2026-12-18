@@ -197,6 +197,35 @@ fn formatting_follows_a_named_requirements_selected_const_demand() {
     );
 }
 
+/// FMT-3, GEN-7 and FN-20: a selected candidate whose pattern only its
+/// `expect` line reads demands it too, so the outside making call is
+/// judged with it (#1883).
+#[test]
+fn formatting_follows_a_selected_candidates_line() {
+    let checked = with_core(concat!(
+        "operator variant<T>{const pattern: str = \"<{}>\"}(value: T) -> str\n",
+        "impl const fn variant{const pattern: str}(value: f64) -> str\n",
+        "    expect format(pattern, value) != \"\" raises \"numeric.out_of_range\"\n",
+        "=> \"x\"\n",
+        "impl const fn variant{const pattern: str}(value: i64) -> str => pattern\n",
+        "const fn req<T>(const p: str, v: T) -> str requires variant(T) -> str => variant{pattern: p}(v)\n",
+        "test bad { assert req(\"{:x}\", 1.5) == \"\" }\n",
+        "test good { assert req(\"{:.1f}\", 1.5) == \"x\" }\n",
+        "test literal { assert req(\"{:x}\", 7) == \"{:x}\" }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:19 type/format.specifier FMT-4"],
+        "{}",
+        checked.report,
+    );
+    assert!(
+        checked
+            .report
+            .contains("this call makes the instance `req<f64>`")
+    );
+}
+
 /// FMT-3, FN-19 and GEN-7: an indexed pack leaves the operator unread
 /// until specialization, including its ordinary const option demand.
 #[test]
