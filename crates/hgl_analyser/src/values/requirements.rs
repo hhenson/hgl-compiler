@@ -7,6 +7,7 @@ mod categories;
 mod fields;
 mod finite;
 mod line_reports;
+mod rejections;
 mod solving;
 mod type_pass;
 pub(super) use solving::{strip_null, strip_null_where_resolved};
@@ -14,6 +15,7 @@ pub(super) use solving::{strip_null, strip_null_where_resolved};
 pub(crate) use categories::Categories;
 pub(super) use fields::{field_types, field_view, over_fields};
 use finite::FiniteDomains;
+pub(in crate::values) use rejections::{past_part_nesting, rejected_reading};
 use solving::TrialFacts;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -4653,47 +4655,7 @@ pub(super) fn rejected_instance(
     diagnostics: &Diagnostics,
 ) -> bool {
     unmet_reported(diagnostics, at)
-        && recorded_rejection(program, (callee, at), (generics, type_packs))
-}
-
-/// True where the typer rejected this reading of the call of `callee` at
-/// `at`, given `generics` and `type_packs`: as [`rejected_instance`], or
-/// by an error within the call, its arguments not fitting the callee
-/// there. Each reading of one site, as a field loop's for each field, has
-/// its own verdict by what it gives the callee (GEN-3, ERR-9, CTRL-12).
-pub(super) fn rejected_reading(
-    program: &Program,
-    (callee, at): ((usize, usize), Location),
-    (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-    diagnostics: &Diagnostics,
-) -> bool {
-    let errors_within = || {
-        diagnostics.as_slice().iter().any(|report| {
-            report.severity == Severity::Error
-                && report.primary.file == at.file
-                && at.span.start <= report.primary.span.start
-                && report.primary.span.end <= at.span.end
-        })
-    };
-    (unmet_reported(diagnostics, at) || errors_within())
-        && recorded_rejection(program, (callee, at), (generics, type_packs))
-}
-
-/// True where the typer recorded the rejection of this call
-/// ([`Program::rejected_instances`]).
-fn recorded_rejection(
-    program: &Program,
-    (callee, at): ((usize, usize), Location),
-    (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-) -> bool {
-    let type_packs = pack_types(type_packs);
-    program.rejected_instances.borrow().iter().any(|rejected| {
-        rejected.at.file == at.file
-            && rejected.at.span.start == at.span.start
-            && rejected.callee == callee
-            && rejected.generics == generics
-            && rejected.type_packs == type_packs
-    })
+        && rejections::recorded_rejection(program, (callee, at), (generics, type_packs))
 }
 
 /// The types of each pack in `type_packs`, by the pack's generic
@@ -5102,28 +5064,6 @@ pub(super) fn past_pack_growth_limit(
         format!(
             "the instances of `{name}` this call makes keep adding pack entries beyond the \
              {growth} increases this compiler follows"
-        ),
-        diagnostics,
-    );
-}
-
-/// Report the GEN-13d bound on the equalities a part check follows: the
-/// declared equality of `callee` is reached through the parts of types
-/// each new, as `Box<T>` requiring a comparison of a `Box<list<T>>`.
-pub(super) fn past_part_nesting(
-    at: Location,
-    (module, declaration): (usize, usize),
-    program: &Program,
-    diagnostics: &mut Diagnostics,
-) {
-    let name = &program.modules[module].declarations[declaration].name;
-    instance_limit(
-        &[at],
-        format!(
-            "the parts this comparison compares reach the equality `{name}` more than \
-             {} times over, through a new type each time, which this compiler does \
-             not follow",
-            super::requirement_solver::REQUIRING
         ),
         diagnostics,
     );
