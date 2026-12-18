@@ -993,14 +993,6 @@ struct Typer<'a> {
     /// to, so a reading taken back, as an overload's trial (GEN-5), is
     /// cut from it ([`Typer::take_back`]).
     deferred_bodies: Vec<(Location, Option<Vec<hir::Stmt>>)>,
-    /// OPS-2: each part reported to have no one `==`, by the comparison
-    /// site and the part's type, with the report made and its position
-    /// in the sink ([`Typer::check_parts`]). A part counts as reported at
-    /// its site while that report stands at that position: two types of
-    /// one name, as `Grade` of two modules, are reported alike (UNIT-4),
-    /// so the report alone does not tell whose it is. A reading taken
-    /// back cuts its entries ([`Typer::take_back`]).
-    part_reports: Vec<PartReport>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -1122,7 +1114,6 @@ impl<'a> Typer<'a> {
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
-            part_reports: Vec::new(),
             rereads,
             expressing: 0,
             construct: declaration.at,
@@ -1278,7 +1269,6 @@ impl<'a> Typer<'a> {
             flow: self.flow.clone(),
             type_queries: self.type_query_locations.len(),
             deferred_bodies: self.deferred_bodies.len(),
-            part_reports: self.part_reports.len(),
             immediate_calls: self
                 .anonymous_flow
                 .as_ref()
@@ -1312,7 +1302,6 @@ impl<'a> Typer<'a> {
         let clean = self.results.take_back(&mark.results);
         self.restore_type_queries(mark.type_queries);
         self.deferred_bodies.truncate(mark.deferred_bodies);
-        self.part_reports.truncate(mark.part_reports);
         self.restore_read(&mut mark, keep_flow);
         #[cfg(debug_assertions)]
         mark.rollback.check(self, keep_flow);
@@ -1461,11 +1450,6 @@ const BOOL: Type = Type::Scalar(Scalar::Bool);
 /// site ([`Program::reported_parts`]).
 pub(crate) type ReportedPart = (crate::body::OwnerId, Location, Type);
 
-/// A part reported to have no one `==` ([`Typer::part_reports`]): the
-/// comparison site, the part's type, the report's position in the sink,
-/// and the report.
-type PartReport = (Location, Type, usize, hgl_diagnostics::Diagnostic);
-
 /// What a reading may change, at one moment: see [`Typer::take_back`].
 struct Mark {
     /// The reading's result and diagnostic checkpoint.
@@ -1481,8 +1465,6 @@ struct Mark {
     type_queries: usize,
     /// How long the journal of deferred direct-call bodies was.
     deferred_bodies: usize,
-    /// How many parts' reports were kept ([`Typer::part_reports`]).
-    part_reports: usize,
     /// Number of direct-call bodies kept by the enclosing immediate read.
     immediate_calls: usize,
     /// Selection observations that a tentative read can change.

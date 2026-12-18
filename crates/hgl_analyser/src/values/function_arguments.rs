@@ -116,28 +116,70 @@ impl<'a> Typer<'a> {
             } => self.check_structural((*module, *declaration), generics, requirements, value.at),
             // FN-17: a lambda read while its check waited, kept as it
             // was read, has its body's callbacks checked now, each
-            // reading as a fixed receiver checks it: a field loop's
-            // reading for one field does not stand for another's
-            // (CTRL-12, #1786). A kept callback fits its template, so
-            // what rejects a reading is its own `requires`, tested
-            // again here: a report the sink already holds, as that
-            // `requires` reported where it was read, is not repeated,
-            // and a part already reported at its site is not reported
-            // again ([`Typer::check_parts`]).
+            // reading as a fixed receiver checks it ([`Typer::replays`]).
             Callee::Anonymous(function) => {
                 for callback in self.body_callbacks(value.at, &function.body.statements) {
-                    let before = self.results.diagnostics.len();
-                    self.check_selected_callback(&callback);
-                    self.drop_repeated_reports(before);
+                    if self.replays(&callback) {
+                        let before = self.results.diagnostics.len();
+                        self.check_selected_callback(&callback);
+                        self.drop_repeated_reports(before);
+                    }
                 }
             }
             _ => {}
         }
     }
 
+    /// FN-17: whether a kept lambda's body `callback` is checked again.
+    /// One with an error where it is written was rejected there, as by
+    /// its packs (GEN-10, GEN-17), or checked: it is not checked again.
+    /// Two kinds of report are told by the reading they are of, so that a
+    /// field loop's reading for one field does not stand for another's
+    /// (CTRL-12, #1786). A part's report is by its type, and a part
+    /// already reported at the site is not reported again
+    /// ([`Typer::check_parts`]). A `requires.unmet` is of the reading
+    /// whose callee and arguments it rejected (GEN-3): the callback is
+    /// not checked again where its own reading was so rejected, at its
+    /// name within a grouped callback `(same)` included (ERR-9).
+    fn replays(&self, callback: &Expr) -> bool {
+        let reports = self.results.diagnostics.as_slice();
+        let unmet = hgl_diagnostics::Code::Catalogued(codes::REQUIRES_UNMET);
+        if reports.iter().any(|report| {
+            report.severity == hgl_diagnostics::Severity::Error
+                && super::inference::overlaps(report.primary, callback.at)
+                && !super::part_equalities::is_part_report(report)
+                && report.code != unmet
+        }) {
+            return false;
+        }
+        let ExprKind::StaticCallable(callee) = &callback.kind else {
+            return false;
+        };
+        let Callee::Function {
+            module,
+            declaration,
+            generics,
+            type_packs,
+            ..
+        } = callee.as_ref()
+        else {
+            return true;
+        };
+        !reports.iter().any(|report| {
+            report.code == unmet
+                && within(report.primary, callback.at)
+                && super::requirements::rejected_instance(
+                    self.env.program,
+                    ((*module, *declaration), report.primary),
+                    (generics, type_packs),
+                    self.results.diagnostics,
+                )
+        })
+    }
+
     /// Drops each report made since `before` that repeats one the sink
     /// holds; a part's report is judged by its type where it is made
-    /// ([`Typer::check_parts`]), as two types can be shown alike.
+    /// ([`Typer::check_parts`]).
     fn drop_repeated_reports(&mut self, before: usize) {
         let mut index = self.results.diagnostics.len();
         while index > before {
@@ -2688,4 +2730,12 @@ pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -
             (Some(_), None) => expected.result_admits_none,
             _ => false,
         }
+}
+
+/// True where `inner` lies within `outer`, as a grouped callback's name
+/// does within its parentheses.
+fn within(inner: Location, outer: Location) -> bool {
+    inner.file == outer.file
+        && outer.span.start <= inner.span.start
+        && inner.span.end <= outer.span.end
 }

@@ -2063,7 +2063,8 @@ impl<'a> Typer<'a> {
     /// has taken its place. Each error reported since the packs were read
     /// rejects what it is about: one in a callback, that callback (a
     /// sibling that fits is still checked), but for one in a kept lambda's
-    /// body, which is its reading's (FN-17, CTRL-12); one in another argument,
+    /// body, which is its reading's (FN-17, CTRL-12), not one where the
+    /// lambda begins; one in another argument,
     /// each callback reflecting a pack that argument's parameter names,
     /// as `Ps[key]` or `...Ps` (GEN-10, GEN-17); one in no argument, as
     /// a count held where the call closes, the call, so every callback.
@@ -2113,11 +2114,15 @@ impl<'a> Typer<'a> {
                 // FN-17, CTRL-12: an error in a kept lambda's body is one
                 // reading's, as a field loop's for one field: each of its
                 // callbacks is judged by its own reading
-                // ([`Typer::check_selected_callback`], #1786).
-                if !deferred
-                    .iter()
-                    .any(|(at, value)| *at == position && kept_lambda(value))
-                {
+                // ([`Typer::check_selected_callback`], #1786). One that
+                // begins where the lambda does, as a shared pack's
+                // mismatch with it (GEN-17), rejects the lambda.
+                let body = deferred.iter().any(|(at, value)| {
+                    *at == position
+                        && kept_lambda(value)
+                        && diagnostic.primary.span.start != assigned[position].value.at().span.start
+                });
+                if !body {
                     callbacks.push(position);
                 }
                 continue;

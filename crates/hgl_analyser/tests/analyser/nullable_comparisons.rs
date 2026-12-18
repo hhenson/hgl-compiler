@@ -961,6 +961,42 @@ fn a_reflected_callback_waits_for_the_shared_pack() {
     );
 }
 
+/// GEN-17, OPS-2, FN-17: a kept lambda the shared pack rejects where it
+/// begins reports the pack's `type.mismatch` alone, not the crossed
+/// `Grade` its body compares; and within a lambda kept against a
+/// reflected template that fits, `same<tuple<Grade, i64>>`, which an
+/// inner call's shared pack rejects, reports that mismatch alone, as it
+/// does in a call of its own (#1786, Astra r18).
+#[test]
+fn a_kept_lambda_is_rejected_by_its_own_pack_and_keeps_its_callbacks_verdicts() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n",
+            "const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const key: str = \"p\"\n",
+            "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+            "struct Mixed {\n    p: i64\n}\n",
+            "const fn whole() -> bool => sample((1, 2), fn(a: tuple<Grade, i64>, b: tuple<Grade, i64>) => twice(same, a))\n",
+            "const fn inner(x: Mixed) -> bool => keep(fn(p: Mixed) -> bool => sample((1, 2), same<tuple<Grade, i64>>), x)\n",
+            "const fn alone() -> bool => sample((1, 2), same<tuple<Grade, i64>>)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:15:44 type/type.mismatch GEN-17",
+            "m.hgl:16:81 type/type.mismatch GEN-17",
+            "m.hgl:17:44 type/type.mismatch GEN-17",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-17, OPS-2: a sibling callback the shared pack rejects leaves the
 /// one that fits to its part check: in `paired`, `scalar` reports the
 /// pack's `type.mismatch` and `same` its crossed `Grade`; in `alone`,

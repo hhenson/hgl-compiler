@@ -1243,8 +1243,9 @@ fn field_loop_probe(fields: &str, receiver: &str, step: &str) -> String {
 
 /// The field loop steps of [`field_loop_module`]: a direct anonymous call
 /// (FN-10), a `type(...)` query's operand (TYPE-18) in a folded guard
-/// (CTRL-16), and a call in the loop's body itself.
-const FIELD_LOOP_STEPS: [(&str, &str); 3] = [
+/// (CTRL-16), and a call in the loop's body itself, its callback grouped
+/// `(same)` included.
+const FIELD_LOOP_STEPS: [(&str, &str); 4] = [
     (
         "direct",
         "hit = (fn(b) -> bool => twice(same, b))(item) && hit",
@@ -1254,6 +1255,7 @@ const FIELD_LOOP_STEPS: [(&str, &str); 3] = [
         "if type(twice(same, item)) == type(true) { hit = true }",
     ),
     ("plain", "hit = twice(same, item) && hit"),
+    ("grouped", "hit = twice((same), item) && hit"),
 ];
 
 /// What one `hgl` command reported of a program.
@@ -1517,6 +1519,55 @@ fn a_part_named_alike_in_two_modules_is_reported_for_each() {
                 "{name} {command}: {stderr}"
             );
             assert_eq!(errors(stderr), reports, "{name} {command}: {stderr}");
+        }
+    }
+}
+
+/// OPS-2, CTRL-12, GEN-7, GEN-20: a field loop in a lambda given to a
+/// fixed receiver compares `tuple<Grade, i64>` for two fields with
+/// `Grade`'s `==` crossed. `Grade` is reported once at its site where
+/// each reading's report is the sole failed trial of `choose`, restored
+/// after it is taken back, and where an index's report follows the
+/// `result.required_variant` an assignment through `.value` takes back
+/// (Astra r18).
+#[test]
+fn a_restored_or_shifted_part_report_is_not_repeated() {
+    let root = scratch("part-equality-field-loop-restored");
+    let head = "module review\n\
+                struct Grade { rank: i64 }\n\
+                impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+                impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n\
+                const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+                operator choose<X, Y>(f: const fn(X) -> bool, x: Y) -> i64\n\
+                impl const fn choose<V>(f: const fn(V) -> bool, x: V) -> i64 => 2\n\
+                struct Mixed {\n    a: tuple<Grade, i64>\n    c: tuple<Grade, i64>\n}\n\
+                const fn fixed(f: const fn(Mixed) -> bool, x: Mixed) -> bool => f(x)\n";
+    for (name, local, step) in [
+        (
+            "trial",
+            "",
+            "let n = choose(fn(a) => a == a, item)\n        hit = n == 2 || hit",
+        ),
+        (
+            "retracted",
+            "var held: result<dict<bool, i64>, error> = ok({true: 1})\n    ",
+            "held.value[twice(same, item)] = 1",
+        ),
+    ] {
+        let module = format!(
+            "{head}export const fn probe(x: Mixed) -> bool => fixed(fn(p: Mixed) -> bool {{\n    \
+             var hit = false\n    \
+             {local}for k, item in p {{\n        \
+             {step}\n    \
+             }}\n    \
+             return hit\n\
+             }}, x)\n"
+        );
+        for run in reported_parts(&root, name, &[("review.hgl", &module)]) {
+            let (command, stderr) = (run.command, &run.stderr);
+            assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
+            assert_eq!(run.parts, ["Grade"], "{name} {command}: {stderr}");
         }
     }
 }
