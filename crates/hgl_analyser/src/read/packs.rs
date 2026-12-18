@@ -135,6 +135,14 @@ impl<'a> Reader<'a> {
                 }
                 continue;
             }
+            // `Ps[arg]` is one type and `...{T for f}` an element of a
+            // pack: neither writes its pack where a type stands.
+            if matches!(
+                super::constructor_of(body, used),
+                Some(TypeConstructor::PackMember | TypeConstructor::Pack)
+            ) {
+                continue;
+            }
             if let Term::Apply { inputs, .. } = body.term(used.term) {
                 waiting.extend(
                     inputs

@@ -1145,7 +1145,11 @@ pub(super) fn index_result(ty: &Type, position: Option<i64>) -> Option<&Type> {
 /// GEN-7, GEN-10 and EXPR-7: a pack marker denotes a sequence, never
 /// one tuple element. A guaranteed member retains its source and key for
 /// specialization; a position that can cross a variable boundary is unknown.
-fn tuple_element(program: &crate::Program, elements: &[Type], position: i64) -> Option<Type> {
+pub(super) fn tuple_element(
+    program: &crate::Program,
+    elements: &[Type],
+    position: i64,
+) -> Option<Type> {
     let mut remaining = u64::try_from(position).ok()?;
     for ty in elements {
         if let Type::Parameter { at, name } = ty

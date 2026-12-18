@@ -1868,6 +1868,15 @@ impl<'a> Typer<'a> {
             return (unread_call_kind(arguments), Type::Unknown);
         }
         let mut type_packs = vec![None; generics.len()];
+        // GEN-29a (proposed): types written for the pack that expand a
+        // pack of the caller's are the pack as written, not one entry for
+        // each argument written out for them.
+        if let Some(pack) = written_pack
+            .as_ref()
+            .filter(|pack| forwards_caller_pack(&pack.types, enclosing))
+        {
+            type_packs[pack.parameter] = Some(pack.clone());
+        }
         // FN-8 and GEN-10: collect the individual types in capture order.
         for (slot, parameter) in slots.iter().enumerate() {
             if let Some(index) = parameter.type_pack {
@@ -2766,16 +2775,24 @@ fn written_out_bounds(
     enclosing: &[crate::types::GenericParameter],
     program: &Program,
 ) -> Option<(u64, Option<u64>)> {
-    let forwards = written.types.iter().any(|ty| {
-        matches!(ty, Type::Parameter { at, .. } if enclosing.iter().any(|generic| {
-            generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
-        }))
-    });
-    if !forwards {
+    if !forwards_caller_pack(&written.types, enclosing) {
         return None;
     }
     let (least, greatest) = tuple_pack_cardinality(written, enclosing, program);
     Some((greatest.unwrap_or(u64::MAX), Some(least)))
+}
+
+/// GEN-29a (proposed): whether the types a call writes for a pack expand a
+/// type pack of `enclosing`, the declaration the call is written in.
+pub(super) fn forwards_caller_pack(
+    types: &[Type],
+    enclosing: &[crate::types::GenericParameter],
+) -> bool {
+    types.iter().any(|ty| {
+        matches!(ty, Type::Parameter { at, .. } if enclosing.iter().any(|generic| {
+            generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
+        }))
+    })
 }
 
 #[cfg(test)]

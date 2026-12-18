@@ -226,3 +226,239 @@ fn a_named_pack_gives_keys_to_the_types_an_expansion_decided() {
         );
     }
 }
+
+/// Whether `source` after the declarations has a finding of `code`.
+fn rejects_with(source: &str, code: &str) {
+    let checked = common::module(&format!("{DECLARATIONS}{source}"));
+    assert!(
+        checked.findings.iter().any(|finding| finding.code == code),
+        "{source}\n{}",
+        checked.report
+    );
+}
+
+#[test]
+fn arguments_written_out_for_a_callers_pack_take_its_types() {
+    // GEN-29a (proposed) condition 2: each argument written out for the
+    // caller's pack has the type at its place among the written types.
+    for source in [
+        "const fn f<...Us{2}>(xs: tuple<...Us>) -> i64 => count<...Us>(1, \"a\")",
+        "const fn f<...Us{2}>(xs: tuple<...Us>) -> i64 => count<...Us>(xs[1], xs[0])",
+        "const fn f<...Us{2}>(xs: tuple<...Us>) -> i64 => count<...Us, i64>(xs[0], xs[1], \"bad\")",
+    ] {
+        rejects_with(source, "type/type.mismatch");
+    }
+    accepts("const fn f<...Us{2}>(xs: tuple<...Us>) -> i64 => count<...Us, i64>(xs[0], xs[1], 3)");
+}
+
+#[test]
+fn a_call_keeps_the_pack_it_writes_for_a_callers_pack() {
+    // GEN-29a (proposed): the call's pack is the written `...Us`, not one
+    // entry for each argument written out for it.
+    use hgl_analyser::hir::{Callee, ExprKind, walk_statements};
+    let checked = common::module(&format!(
+        "{DECLARATIONS}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> i64 => count<...Us>(xs[0], xs[1])
+test t {{ assert f((1, \"a\")) == 0 }}"
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+    let mut packs = Vec::new();
+    walk_statements(&common::body(&checked, "f").statements, &mut |value| {
+        if let ExprKind::Call {
+            callee: Callee::Function { type_packs, .. },
+            ..
+        } = &value.kind
+        {
+            for pack in type_packs {
+                packs.push(
+                    pack.types
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+    });
+    assert_eq!(packs, [["Us"]]);
+}
+
+#[test]
+fn a_pack_in_its_own_pattern_is_one_type() {
+    // GEN-30 (proposed) condition 1: within the pattern the pack stands
+    // for one of its types, whatever the number it holds.
+    for bounds in ["{2}", "{0}", "{3:*}", ""] {
+        for pattern in ["Box<Ts>", "Pair<Ts, i64>", "Pair<Ts, Ts>", "Sized<Ts, 3>"] {
+            accepts(&format!(
+                "struct Box<T> {{
+    value: T
+}}
+struct Sized<T, const N: i64> {{
+    values: list<T, N>
+}}
+const fn f<...Ts{bounds}>(value: tuple<...{pattern}>) -> bool => true"
+            ));
+        }
+    }
+}
+
+#[test]
+fn an_expansion_in_a_callee_takes_written_types() {
+    // GEN-8, GEN-29, GEN-30: a callee whose pack is written in a pattern
+    // or a struct takes the types a call writes, or a caller's pack.
+    accepts(
+        "const fn columns<...Ts>(value: tuple<...list<Ts>>) -> tuple<...list<Ts>> => value
+const fn unrow<...Ts>(value: Row<...Ts>) -> tuple<...Ts> => value.cells
+const fn relay<...Us>(xs: tuple<...list<Us>>) -> tuple<...list<Us>> => columns<...Us>(xs)
+const fn unrelay<...Us>(made: Row<...Us>) -> tuple<...Us> => unrow<...Us>(made)
+test t {
+    let both: tuple<list<i64>, list<str>> = columns<i64, str>(([1], [\"a\"]))
+    let made = Row<i64, str>(cells: (1, \"a\"))
+    let back: tuple<i64, str> = unrow<i64, str>(made)
+    let relayed: tuple<list<i64>, list<str>> = relay(([1], [\"a\"]))
+    let unrelayed: tuple<i64, str> = unrelay(made)
+}",
+    );
+}
+
+#[test]
+fn a_field_expands_its_struct_pack() {
+    // GEN-10d condition 3: a field `Row<...Ts>` of an instance is the row
+    // of its types.
+    accepts(
+        "struct Wrap<...Ts> {
+    row: Row<...Ts>
+}
+struct Columns<...Ts> {
+    row: Row<...list<Ts>>
+}
+test t {
+    let wrapped = Wrap<i64, str>(row: Row<i64, str>(cells: (1, \"a\")))
+    let row: Row<i64, str> = wrapped.row
+    let columns = Columns<i64>(row: Row<list<i64>>(cells: ([1],)))
+    let lists: Row<list<i64>> = columns.row
+}",
+    );
+}
+
+#[test]
+fn a_struct_pack_binds_beside_value_parameters() {
+    // GEN-31 (proposed): a struct with a value parameter beside its pack,
+    // and two packs written in one struct.
+    accepts(
+        "struct Tagged<const K: str, ...Ts> {
+    cells: tuple<...Ts>
+}
+const fn untag<const K: str, ...Ts>(value: Tagged<K, ...Ts>) -> tuple<...Ts> => value.cells
+const fn split<...As, ...Bs>(both: Row<...As, ...Bs>, first: Row<...As>) -> bool
+    requires tuple<...Bs> == tuple<str> => true
+test t {
+    let tagged = Tagged<\"a\", i64, str>(cells: (1, \"a\"))
+    let cells: tuple<i64, str> = untag(tagged)
+    assert split(Row<i64, str>(cells: (1, \"a\")), Row<i64>(cells: (1,)))
+}",
+    );
+}
+
+#[test]
+fn a_pattern_binds_its_other_generics_once_the_pack_is_known() {
+    // GEN-31 (proposed) condition 2: `U` binds from the pattern though an
+    // earlier argument bound the pack.
+    accepts(
+        "const fn second<...Ts, U>(xs: tuple<...Ts>, ys: tuple<...Pair<Ts, U>>) -> U => ys[0].second
+test t {
+    let flag: bool = second((1,), (Pair<i64, bool>(first: 1, second: true),))
+}",
+    );
+}
+
+#[test]
+fn a_pack_member_is_no_pattern_pack() {
+    // GEN-30 (proposed) conditions 2 and 3: `Qs[item]` is one type, not the
+    // pack written in the pattern.
+    assert_eq!(
+        only(
+            "const item: str = \"item\"
+const fn f<...Qs>(g: const fn(tuple<...Qs[item]>, ...{Qs}) -> i64) -> bool => true"
+        ),
+        ("type/pack.undeclared".to_string(), "...".to_string())
+    );
+    accepts(
+        "const item: str = \"item\"
+const fn f<...Qs, ...Us>(g: const fn(tuple<...Pair<Qs[item], Us>>, ...{Qs}) -> i64) -> bool => true",
+    );
+}
+
+#[test]
+fn a_paired_callable_takes_no_expansion_it_has_no_pack_for() {
+    // GEN-29 (proposed) condition 1, on a value and temporal pair.
+    let checked = common::module(&format!(
+        "{DECLARATIONS}const fn scaled<T>(value: T) -> T => value
+fn scaled<T>(value: T) -> T => value
+const fn f<...Us{{1}}>(xs: tuple<...Us>) -> bool {{
+    let y = scaled<...Us>(1)
+    return true
+}}"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|f| f.code == "type/generic.argument_count" && f.primary == "..."),
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn an_operator_holds_arguments_written_out_for_a_callers_pack() {
+    // GEN-29a (proposed) condition 3, through an operator's candidates.
+    let declared = "operator op_count<...Ts>(items: ...Ts) -> i64
+impl const fn op_count<...Ts>(items: ...Ts) -> i64 => 0
+";
+    assert_eq!(
+        only(&format!(
+            "{declared}const fn f<...Us>(xs: tuple<...Us>) -> i64 => op_count<...Us>(1)"
+        )),
+        ("type/pack.cardinality".to_string(), "1".to_string())
+    );
+    accepts(&format!(
+        "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> i64 => op_count<...Us>(xs[0], xs[1])"
+    ));
+}
+
+#[test]
+fn an_operator_named_pack_keeps_its_keys() {
+    // GEN-32 (proposed) on an operator's candidate: the tuple decides the
+    // types and the named arguments keep their keys in the selected call.
+    use hgl_analyser::hir::{Callee, ExprKind, PackKey, walk_statements};
+    let declared = "operator op_defaulted<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+impl const fn op_defaulted<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+    requires any k in arg_keys(Ks) { k == \"size\" } => true
+";
+    let checked = common::module(&format!(
+        "{DECLARATIONS}{declared}const fn g() -> bool => op_defaulted((0, \"\"), size: 2, side: \"bid\")"
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+    let mut keys = Vec::new();
+    walk_statements(&common::body(&checked, "g").statements, &mut |value| {
+        if let ExprKind::Call {
+            callee: Callee::Candidate { type_packs, .. },
+            ..
+        } = &value.kind
+        {
+            keys.extend(type_packs.iter().map(|pack| pack.keys.clone()));
+        }
+    });
+    assert_eq!(
+        keys,
+        [vec![
+            PackKey::Name("size".to_string()),
+            PackKey::Name("side".to_string())
+        ]]
+    );
+    // The candidate's `requires` reads the keys: without `size` no
+    // candidate takes the call.
+    rejects_with(
+        &format!("{declared}test t {{ assert op_defaulted((0, \"\"), length: 2, side: \"bid\") }}"),
+        "operator/operator.no_candidate",
+    );
+}

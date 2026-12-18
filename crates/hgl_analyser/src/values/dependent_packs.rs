@@ -210,6 +210,21 @@ impl<'p> PackTypes<'p> {
                 untold_sequence.set(true);
                 return Some(Vec::new());
             }
+            // GEN-30 (proposed): a pack the caller passes on stands among
+            // the types as its own expansion, so that a pattern written
+            // for it stays an expansion of it.
+            let types = types
+                .into_iter()
+                .map(|ty| match ty {
+                    Type::Parameter { at, .. } if pack.tuple_sources.contains(&at) => {
+                        Type::Expansion {
+                            pack: at,
+                            pattern: Box::new(ty),
+                        }
+                    }
+                    other => other,
+                })
+                .collect();
             Some(types)
         };
         // Only a tuple expansion spends the sequence's combined weight;

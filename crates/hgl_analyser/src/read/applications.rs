@@ -606,6 +606,11 @@ impl Reader<'_> {
                 else {
                     return None;
                 };
+                // GEN-30 (proposed), condition 1: in its own expansion's
+                // pattern a pack's lone name is one of its types.
+                if self.expanding.contains(at) && self.expansion_of(argument).is_none() {
+                    return None;
+                }
                 *at
             }
         };

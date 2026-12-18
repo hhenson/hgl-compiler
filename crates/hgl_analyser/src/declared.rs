@@ -548,14 +548,16 @@ fn substitute(
                 .iter()
                 .flat_map(|argument| {
                     let expanded = match argument {
-                        Argument::Type(Type::Parameter { at, .. }) if applications => pack(*at),
+                        Argument::Type(Type::Parameter { at, .. }) if applications => {
+                            pack(*at).map(spread)
+                        }
                         // GEN-30: a pattern is written once for each type.
                         Argument::Type(Type::Expansion { pack: at, pattern }) => {
                             pack(*at).map(|types| {
                                 types
                                     .iter()
                                     .map(|ty| {
-                                        expanded(pattern, *at, Some(ty), map, member, pack, resolve)
+                                        expanded_each(pattern, *at, ty, map, member, pack, resolve)
                                     })
                                     .collect()
                             })
@@ -589,7 +591,7 @@ fn substitute(
                     if let Type::Parameter { at, .. } = element
                         && let Some(types) = pack(*at)
                     {
-                        return types;
+                        return spread(types);
                     }
                     // GEN-30: a pattern is written once for each type.
                     if let Type::Expansion { pack: at, pattern } = element
@@ -597,7 +599,7 @@ fn substitute(
                     {
                         return types
                             .iter()
-                            .map(|ty| expanded(pattern, *at, Some(ty), map, member, pack, resolve))
+                            .map(|ty| expanded_each(pattern, *at, ty, map, member, pack, resolve))
                             .collect();
                     }
                     vec![substitute(
@@ -740,6 +742,49 @@ fn expanded(
     // spread there.
     let inner = |declared: Location| if declared == at { None } else { pack(declared) };
     substitute(pattern, &map, member, &inner, true, resolve)
+}
+
+/// GEN-30 (proposed): `pattern`, the pattern of an expansion of the pack
+/// at `at`, written for `each`, one of the types the pack holds. Where
+/// that is itself an expansion of another pack, a pack the caller passes
+/// on, the pattern is written for it and stays an expansion of that pack:
+/// `...list<Ts>` for `Ts` given `...Us` is `...list<Us>`.
+fn expanded_each(
+    pattern: &Type,
+    at: Location,
+    each: &Type,
+    map: &[(Location, &Argument)],
+    member: &PackMember<'_>,
+    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
+    resolve: Option<&QueryResolver<'_>>,
+) -> Type {
+    match each {
+        Type::Expansion {
+            pack: passed,
+            pattern: one,
+        } => Type::Expansion {
+            pack: *passed,
+            pattern: Box::new(expanded(pattern, at, Some(one), map, member, pack, resolve)),
+        },
+        _ => expanded(pattern, at, Some(each), map, member, pack, resolve),
+    }
+}
+
+/// GEN-10: the types a pack holds as they stand among a tuple's elements
+/// or a struct's arguments. The expansion of a passed-on pack's lone name
+/// is held as that pack's parameter (see [`Type::Expansion`]).
+fn spread(types: Vec<Type>) -> Vec<Type> {
+    types
+        .into_iter()
+        .map(|ty| match ty {
+            Type::Expansion { pack, pattern }
+                if matches!(*pattern, Type::Parameter { at, .. } if at == pack) =>
+            {
+                *pattern
+            }
+            other => other,
+        })
+        .collect()
 }
 
 /// True when `ty` names one of the generic parameters declared at
