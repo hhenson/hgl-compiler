@@ -502,6 +502,10 @@ pub(crate) enum Slot {
     Result,
     /// The `requires` clause.
     Requires,
+    /// The condition of `expect` line `n` (FN-20).
+    Expect(u32),
+    /// The code `expect` line `n` lists, a string atom (FN-20).
+    ExpectCode(u32),
     /// Struct base `n`.
     Base(u32),
     /// The type of member `n`: a field or a native property.
@@ -541,6 +545,8 @@ impl Slot {
             Slot::ParamDefault(n) => format!("param_default[{n}]"),
             Slot::Result => "result".to_string(),
             Slot::Requires => "requires".to_string(),
+            Slot::Expect(n) => format!("expect[{n}]"),
+            Slot::ExpectCode(n) => format!("expect_code[{n}]"),
             Slot::Base(n) => format!("base[{n}]"),
             Slot::MemberType(n) => format!("member_type[{n}]"),
             Slot::MemberValue(n) => format!("member_value[{n}]"),

@@ -70,6 +70,7 @@ parser: partial
 - Contextual names take their meaning by position; `str(value)` is a conversion and `error(...)` a constructor
 - `run` is a hard reserved word, as `eval` is, and names nothing. The contextual `without` awaits #366.
 - `switch` and `raises` are hard reserved words and remain member names under LEX-9. `case` and `default` remain contextual.
+- `expect` begins a clause only after a function's signature and its `requires` (FN-20); a function, parameter or local may be named `expect`.
 
 ## LEX-11
 

@@ -49,11 +49,6 @@ const UNPARSED: &[(&str, &str, &str)] = &[
         "EXPR-21: `x in c` at comparison precedence (#1339)",
     ),
     (
-        "hgl_spec/spec/language/functions-and-phases.md",
-        "const fn rounded{places: i64 = 2}(value: f64) -> f64",
-        "FN-20: a declaration's `expect` lines (#1331)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
         "GEN-6, FN-15: `var` in a requirement's argument (#1051)",

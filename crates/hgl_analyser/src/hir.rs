@@ -65,6 +65,22 @@ pub struct Body {
     pub statements: Vec<Stmt>,
 }
 
+/// One `expect` line of a declaration, read where it is declared
+/// (FN-20): `expect places >= 0 raises "numeric.out_of_range"`.
+///
+/// Its condition reads the declaration's parameters by their position in
+/// the declaration's [`Body::locals`], which puts the parameters first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expectation {
+    /// The condition, a `bool`.
+    pub condition: Expr,
+    /// The code the line lists, an accepted code of the module (ERR-16).
+    /// Empty where the line wrote none that could be read.
+    pub code: String,
+    /// The whole line, from `expect` to the code.
+    pub at: Location,
+}
+
 /// A checked constant initializer or default and its own locals (UNIT-7, UNIT-13).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DefaultExpr {

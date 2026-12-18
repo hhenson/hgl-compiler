@@ -411,7 +411,13 @@ fn is_declaration_level(program: &Program, module_index: usize, key: crate::body
     }
     !matches!(
         root,
-        None | Some(Slot::Body | Slot::ParamDefault(_) | Slot::ConfigDefault(_) | Slot::Value)
+        None | Some(
+            Slot::Body
+                | Slot::Expect(_)
+                | Slot::ParamDefault(_)
+                | Slot::ConfigDefault(_)
+                | Slot::Value
+        )
     ) && !std::iter::once(key.term())
         .chain(body.parents.ancestors(key.term()).map(|used| used.term))
         .any(|term| matches!(body.term(term), Term::Lambda { .. } | Term::Region { .. }))

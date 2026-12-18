@@ -148,6 +148,13 @@ fn check_declaration(
     let span = |kind| child(node, kind).map(|child| child.span());
     assert_eq!(view.result, span(K::ReturnType));
     assert_eq!(view.requires, span(K::RequiresClause));
+    // FN-20: each `expect` line, in the order written.
+    assert_eq!(
+        view.expects,
+        children(node, K::ExpectClause)
+            .map(|line| line.span())
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         view.properties,
         children(node, K::OperatorProperties)
@@ -508,6 +515,37 @@ fn header_name_classes() {
             .collect();
         assert_eq!(keys, [Binder, key_class, Binder]);
     }
+}
+
+/// SDOC-4: "A declaration's `expect` lines (FN-20) are kept with its
+/// signature": the header runs to the body, past the lines, and each is
+/// given as written.
+#[test]
+fn expect_lines_are_kept_with_the_signature() {
+    let (program, diagnostics) = fixture(
+        "module m\n\
+         const fn rounded{places: i64 = 2}(value: f64) -> f64\n    \
+         expect places >= 0 raises \"numeric.out_of_range\"\n    \
+         expect places <= 15 raises \"numeric.out_of_range\"\n\
+         {\n    return value\n}\n",
+    );
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let declaration = &program.modules[0].declarations[0];
+    let view = declaration.written(&program);
+    let slice = |span| declaration.written_slice(&program, span).unwrap();
+    let lines: Vec<_> = view.expects.iter().map(|&span| slice(span)).collect();
+    assert_eq!(
+        lines,
+        [
+            "expect places >= 0 raises \"numeric.out_of_range\"",
+            "expect places <= 15 raises \"numeric.out_of_range\"",
+        ]
+    );
+    let header = slice(view.item.header);
+    assert!(
+        header.trim_end().ends_with(lines[1]),
+        "the header is {header:?}"
+    );
 }
 
 /// EXPR-9, TYPE-5: only the outer pair names a field in this default.

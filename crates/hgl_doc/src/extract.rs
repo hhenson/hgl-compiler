@@ -181,6 +181,7 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
         };
         let mut interface = Interface {
             requires: written.requires,
+            expects: written.expects,
             properties: written.properties,
             abstract_struct: written.abstract_struct,
             ..Interface::default()

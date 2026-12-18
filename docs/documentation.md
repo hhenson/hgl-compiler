@@ -108,7 +108,9 @@ The [JSON Schema](documentation.schema.json) specifies the fields of
   ordered by the implementing module, part and source position.
 - Interfaces give analysed types and roles, generic and configuration
   parameters, ordinary parameters, result and any requires clause.
-  Each parameter list preserves declaration order. Types are HGL-like
+  `expects` gives a function's `expect` lines (FN-20) in written order,
+  each as source text from `expect` to its code; the HTML signature keeps
+  them too (SDOC-4). Each parameter list preserves declaration order. Types are HGL-like
   display strings. Where a generic parameter, parameter or result has
   a `written` field, it gives that source fragment, including any
   qualification, modifiers and defaults. Defaults, requires and

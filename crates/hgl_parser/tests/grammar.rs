@@ -198,6 +198,13 @@ export const fn scale<T, ...Rest, const N: i64>(
 
 fn arrow{const by: i64 = 1}(x: i64) -> i64 => x + by
 
+# FN-20: what a declaration expects of a call.
+const fn rounded{places: i64 = 2}(value: f64) -> f64
+    expect places >= 0 raises "numeric.out_of_range"
+{
+    return value
+}
+
 # GEN-3: category keywords are membership operands, never source types.
 const fn record<T>(value: T) -> T requires T in struct => value
 const fn tag<T>(value: T) -> T requires T in enum => value

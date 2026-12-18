@@ -964,6 +964,13 @@ impl<'a> Typer<'a> {
                 }
             }
         }
+        // FN-20: "A `ref` parameter of a node ... has no value to read
+        // (FN-16), so a condition that reads one, or a child of one,
+        // rejects where it is declared (`ref.read`)". Given to an
+        // endpoint operation it is named, and not read.
+        if self.modes.expecting && self.is_reference(local) && self.modes.naming != Some(at) {
+            self.ref_read(local, None, RefRead::Value, at);
+        }
         // FN-16, proposed: "a read of its value rejects", of `out` of a
         // `ref` result, a part of it among them.
         if Some(local) == self.flow.out

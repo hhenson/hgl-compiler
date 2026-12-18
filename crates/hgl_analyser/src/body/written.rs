@@ -31,6 +31,9 @@ pub struct Declaration {
     pub result: Option<Span>,
     /// The whole requirement clause, including its keyword.
     pub requires: Option<Span>,
+    /// Each `expect` line, from its keyword to its code, in the order
+    /// written (FN-20).
+    pub expects: Vec<Span>,
     /// Operator property clauses in source order (GEN-9).
     pub properties: Vec<Span>,
     /// Whether the declaration is an abstract struct (TYPE-6).
@@ -226,6 +229,10 @@ impl program::Declaration {
                     .find(|child| child.form == WrittenForm::RequiresClause)
                     .map(|child| child.span)
             }),
+            expects: children(body, body.at)
+                .filter(|child| child.form == WrittenForm::ExpectClause)
+                .map(|child| child.span)
+                .collect(),
             properties: descriptor
                 .properties
                 .iter()

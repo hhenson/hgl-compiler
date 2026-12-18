@@ -3749,3 +3749,153 @@ fn angle_readings_inside_generic_arguments_keep_their_delimiter() {
         assert!(grouped.contains("UndecidedConstructor[\"A\""), "{grouped}");
     }
 }
+
+// ---- FN-20 ----
+
+/// The declarations of FN-20's accepted fragment.
+const EXPECT_FRAGMENT: &str = r#"const fn rounded{places: i64 = 2}(value: f64) -> f64
+    expect places >= 0 raises "numeric.out_of_range"
+    expect places <= 15 raises "numeric.out_of_range"
+{
+    return value
+}
+
+fn clipped(price: f64, floor: f64, const scale: f64 = 1.0) -> f64
+    expect scale > 0.0 raises "numeric.out_of_range"
+    expect floor >= 0.0 raises "order.floor"
+    expect price >= 0.0 raises "order.price"
+{
+    when modified(price) {
+        if price < floor { return floor * scale }
+        return price * scale
+    }
+}
+
+fn floored(price: f64, floor: f64?) -> f64
+    expect floor != null raises "order.floor"
+{
+    when modified(price) && valid(price) { return price }
+}
+
+const fn stepped(step: i64) -> result<i64, error>
+    expect step > 0 raises "numeric.out_of_range"
+{
+    return ok(step)
+}
+
+native const fn allowed(lot: i64) -> bool
+
+const fn sized(lot: i64) -> i64
+    expect lot > 0 raises "numeric.out_of_range"
+    expect allowed(lot) raises "order.lot"
+{
+    return lot
+}
+"#;
+
+#[test]
+fn a_declaration_states_what_it_expects_of_a_call() {
+    // FN-20: "A function or a candidate may state, after its signature
+    // and its `requires`, what it expects of a call ... any number of
+    // lines." Each line is a clause of the function's declaration.
+    let outcome = run(Entry::Declarations, EXPECT_FRAGMENT);
+    assert_eq!(outcome.findings, [], "{}", outcome.report);
+    let clauses: Vec<usize> = outcome
+        .tree
+        .children()
+        .filter(|item| item.kind() == SyntaxKind::FnDecl)
+        .map(|function| {
+            function
+                .children()
+                .filter(|part| part.kind() == SyntaxKind::ExpectClause)
+                .count()
+        })
+        .collect();
+    assert_eq!(clauses, [2, 3, 1, 1, 2]);
+    assert_eq!(
+        declarations("const fn f(x: i64) -> i64 expect x > 0 raises \"numeric.out_of_range\" => x"),
+        "FnDecl[\"const\" \"fn\" \"f\" ParamList[\"(\" Param[\"x\" \":\" ScalarType[\"i64\"]] \")\"] \
+         ReturnType[\"->\" ScalarType[\"i64\"]] \
+         ExpectClause[\"expect\" BinaryExpr[NameExpr[\"x\"] \">\" Literal[\"0\"]] \"raises\" \
+         \"\\\"numeric.out_of_range\\\"\"] \
+         ArrowBody[\"=>\" NameExpr[\"x\"]]]"
+    );
+    // After a `requires`, and on an `impl` candidate (GEN-4).
+    declarations(
+        "const fn g<T>(x: T) -> T\n    requires T in {i64}\n    \
+         expect x > 0 raises \"c\"\n{\n    return x\n}",
+    );
+    declarations("impl const fn add(x: i64, y: i64) -> i64\n    expect y > 0 raises \"c\"\n=> x");
+    // LEX-5: a blank line ends the declaration's header.
+    rejected(
+        Entry::Declarations,
+        "const fn f(x: i64) -> i64\n\n    expect x > 0 raises \"c\"\n=> x",
+    );
+}
+
+#[test]
+fn expect_is_a_name_except_where_a_clause_begins() {
+    // LEX-10, FN-20: "`expect` is a contextual name: it begins a clause
+    // only here, and is an ordinary identifier everywhere else."
+    declarations("fn expect(value: i64) -> i64 => value");
+    declarations("fn f(expect: i64) -> i64 => expect");
+    statements("let expect = 1\nexpect = expect + 1");
+    declarations("const expect: i64 = 1");
+    declarations("struct Check { expect: i64 }");
+    declarations("const fn f(x: i64) -> i64\n    expect expect(x) raises \"c\"\n=> x");
+    // UNIT-14: `expect(...)` after a native declaration is a store
+    // statement of the file, and no clause.
+    declarations("native fn f(x: i64) -> i64\nexpect(1)");
+}
+
+#[test]
+fn an_expect_line_lists_its_code() {
+    // FN-20: "a line that lists none is incomplete
+    // (`syntax.expected_token`)".
+    let found = rejected(
+        Entry::Declarations,
+        "const fn f(x: i64) -> i64\n    expect x > 0\n{\n    return x\n}",
+    );
+    assert!(
+        found[0].starts_with("FN-20 2:17: expected `raises` and the code the line lists"),
+        "{found:?}"
+    );
+    let found = rejected(
+        Entry::Declarations,
+        "const fn f(x: i64) -> i64\n    expect x > 0 raises\n{\n    return x\n}",
+    );
+    assert!(found[0].contains("expected a string literal"), "{found:?}");
+    let found = rejected(
+        Entry::Declarations,
+        "const fn f(x: i64) -> i64\n    expect x > 0 raises code\n{\n    return x\n}",
+    );
+    assert!(found[0].contains("expected a string literal"), "{found:?}");
+    rejected(
+        Entry::Declarations,
+        "const fn f(x: i64) -> i64 expect\n=> x",
+    );
+}
+
+#[test]
+fn a_declaration_with_no_body_takes_no_expect() {
+    // FN-20: "A declaration with no body, an operator's or a native one,
+    // takes no `expect`."
+    let found = rejected(
+        Entry::Declarations,
+        "operator bump(x: i64) -> i64\n    expect x > 0 raises \"c\"",
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("FN-20 2:5: an operator's declaration takes no `expect`"),
+        "{found:?}"
+    );
+    let found = rejected(
+        Entry::Declarations,
+        "native const fn allowed(lot: i64) -> bool expect lot > 0 raises \"c\"",
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("FN-20 1:43: a native declaration takes no `expect`"),
+        "{found:?}"
+    );
+}

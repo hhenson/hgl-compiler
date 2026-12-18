@@ -624,6 +624,10 @@ pub struct Module {
     /// empty for any other declaration. A default names no parameter
     /// and no field (UNIT-7). It can declare local bindings of its own.
     pub defaults: Vec<Vec<Option<DefaultExpr>>>,
+    /// The `expect` lines of each declaration, read where it is declared
+    /// (FN-20): one entry for each of `declarations`, in the same order,
+    /// each line in the order written. Empty for a declaration with none.
+    pub expectations: Vec<Vec<crate::hir::Expectation>>,
     /// What the body of each temporal function describes (FN-2): one
     /// entry for each of `declarations`, in the same order, `None` for
     /// a declaration that is no temporal function or has no body

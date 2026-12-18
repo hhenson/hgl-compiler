@@ -63,3 +63,11 @@ integration_test live {
 
 # GEN-9: two clauses, the first over two domains.
 operator again<T>(a: T, b: T) -> T properties<i64, f64> { associative } properties<str> { identity = "" }
+
+# FN-20: a function's `expect` lines, each a condition and a code.
+const fn rounded{places: i64 = 2}(value: f64) -> f64
+    expect places >= 0 raises "numeric.out_of_range"
+    expect places <= 15 raises "order.lot"
+{
+    return value
+}
