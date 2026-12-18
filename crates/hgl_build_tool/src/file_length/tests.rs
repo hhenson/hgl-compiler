@@ -482,6 +482,42 @@ fn an_exclusion_is_joined_to_the_workspace_by_components() {
     ));
 }
 
+/// An `exclude` entry is a literal path: `..` after a symbolic link names a different
+/// tree from the one before the link, so it is not folded away (as Cargo compares it).
+#[cfg(unix)]
+#[test]
+fn an_exclusion_with_a_parent_component_is_not_folded_across_a_symlink() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let base = scratch.path().canonicalize()?;
+    let outer = base.join("outer");
+    let package = outer.join("tests/pkg");
+    fs::create_dir_all(base.join("other/sub"))?;
+    fs::create_dir_all(package.join("src"))?;
+    fs::create_dir_all(package.join(".git"))?;
+    std::os::unix::fs::symlink(base.join("other/sub"), outer.join("link"))?;
+    // `link/../tests/pkg` is `other/tests/pkg`, not `outer/tests/pkg`.
+    fs::write(
+        outer.join("Cargo.toml"),
+        "[workspace]\nmembers = []\nexclude = [\"link/../tests/pkg\"]\n",
+    )?;
+    make_workspace(&package)?;
+    fs::write(package.join("src/lib.rs"), "line\n".repeat(8))?;
+    assert!(!excludes(
+        &workspace_table(&outer).unwrap(),
+        &outer,
+        &package
+    ));
+    // The outer workspace still owns the package, so both scans see a test file.
+    let limits = Limits {
+        source: 5,
+        test: 100,
+    };
+    for root in [&outer, &package] {
+        assert!(scan(root, limits)?.violations.is_empty(), "{root:?}");
+    }
+    Ok(())
+}
+
 /// hgl-compiler#1875: `canonicalize` gives a verbatim `\\?\` path on Windows, where `/`
 /// is not a separator and `.` stays a component.
 #[cfg(windows)]

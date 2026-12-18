@@ -131,19 +131,18 @@ fn workspace_table(dir: &Path) -> Option<toml::Table> {
 }
 
 /// `path` as plain components: a verbatim Windows prefix (`\\?\C:`, which
-/// `canonicalize` returns) becomes its ordinary form (`C:`), `.` is dropped and `..`
-/// removes the component before it. A verbatim path takes `/` as an ordinary character
-/// and keeps `.`, so a joined `exclude` entry would never match it until this is done
-/// (hgl-compiler#1875). A path that is already plain comes back unchanged.
+/// `canonicalize` returns) becomes its ordinary form (`C:`) and `.` is dropped. `..` is
+/// kept: it may follow a symbolic link, so removing it with the component before it
+/// could name another tree (Cargo compares the literal path). A verbatim path takes `/`
+/// as an ordinary character and keeps `.`, so a joined `exclude` entry would never
+/// match it until this is done (hgl-compiler#1875). A path that is already plain comes
+/// back unchanged.
 fn simplified(path: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
     for part in path.components() {
         match part {
             Component::Prefix(prefix) => plain.push(plain_prefix(prefix)),
             Component::CurDir => {}
-            Component::ParentDir => {
-                plain.pop();
-            }
             other => plain.push(other.as_os_str()),
         }
     }
