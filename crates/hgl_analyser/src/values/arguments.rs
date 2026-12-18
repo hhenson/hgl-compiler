@@ -266,6 +266,7 @@ impl<'a> Typer<'a> {
                     arguments,
                     mut found,
                     defaulted,
+                    type_packs,
                     ..
                 } = self.infer_arguments(name, list, &places, found, Takes::Fields);
                 // GEN-13: a default the construction takes is of its
@@ -279,9 +280,26 @@ impl<'a> Typer<'a> {
                     (&[], &defaulted),
                     &mut found,
                 );
+                // GEN-31 (proposed), GEN-2: a pack a field binds gives
+                // the struct its types, in the pack's place among its
+                // arguments: `Columns(cells: ([1], ["a"]))` is
+                // `Columns<i64, str>`, and `Columns(cells: ())` takes none.
                 let found: Vec<Argument> = found
                     .into_iter()
-                    .map(|found| found.unwrap_or(Argument::Type(Type::Unknown)))
+                    .enumerate()
+                    .flat_map(|(index, found)| {
+                        match type_packs.iter().find(|pack| pack.parameter == index) {
+                            Some(pack)
+                                if matches!(
+                                    read.generics[index].kind,
+                                    GenericKind::Pack { .. }
+                                ) =>
+                            {
+                                pack.types.iter().cloned().map(Argument::Type).collect()
+                            }
+                            _ => vec![found.unwrap_or(Argument::Type(Type::Unknown))],
+                        }
+                    })
                     .collect();
                 (arguments, found)
             }

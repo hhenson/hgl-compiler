@@ -1771,9 +1771,12 @@ impl<'a> Typer<'a> {
                     &pack,
                 );
             }
-            if pack.forwarded_from.is_none()
-                && written_pack.is_none_or(|(parameter, _)| parameter != pack.parameter)
-            {
+            if written_pack.is_none_or(|(parameter, _)| parameter != pack.parameter) {
+                // A pack that holds the caller's holds as many as that one
+                // may (GEN-29a, GEN-32); another, as many as it captured.
+                let forwarded = pack.forwarded_from.is_some().then(|| {
+                    tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program)
+                });
                 for (slot, input) in slots.iter().enumerate() {
                     if input.type_pack == Some(pack.parameter) {
                         // FN-8, GEN-10: the count is held where the call
@@ -1783,18 +1786,32 @@ impl<'a> Typer<'a> {
                             .filter(|entry| entry.slot == Some(slot))
                             .map(|entry| entry.value.at())
                             .collect();
-                        let length = pack.types.len() as u64;
-                        self.check_pack_count(
-                            list,
-                            &generics[pack.parameter].name,
-                            (length, Some(length)),
-                            &given,
-                        );
+                        let length = match forwarded {
+                            Some(caller) => {
+                                self.check_written_out_count(
+                                    list,
+                                    &generics[pack.parameter].name,
+                                    caller,
+                                    &given,
+                                );
+                                caller.1.filter(|most| *most == caller.0)
+                            }
+                            None => {
+                                let length = pack.types.len() as u64;
+                                self.check_pack_count(
+                                    list,
+                                    &generics[pack.parameter].name,
+                                    (length, Some(length)),
+                                    &given,
+                                );
+                                Some(length)
+                            }
+                        };
                         // GEN-32 (proposed), condition 3: a named pack of
                         // the declaration gives the types the expansion
                         // decided their keys, whether it is matched
                         // before the expansion or after it.
-                        if input.pack == Some(Pack::Named) && given.len() as u64 == length {
+                        if input.pack == Some(Pack::Named) && Some(given.len() as u64) == length {
                             pack.keys = assigned
                                 .iter()
                                 .filter(|entry| entry.slot == Some(slot))
@@ -1876,35 +1893,39 @@ impl<'a> Typer<'a> {
                 let written_types = written_pack
                     .filter(|(generic, _)| slots[index].type_pack == Some(*generic))
                     .map(|(_, types)| types);
-                // GEN-29a (proposed), condition 2: where the written types
-                // expand a pack of the caller's, an argument written out
-                // for them has the type at its place among them: `Us[1]`
-                // for the second under `...Us{2}`. One whose place a
-                // pack of unknown length may move is not known; the count
-                // is held at the call (`pack.cardinality`).
-                let forwarded = written_types
-                    .filter(|types| forwards_caller_pack(types, &self.env.signature.generics))
-                    .map(|types| {
-                        pack.as_ref()
-                            .and_then(|(position, _)| i64::try_from(*position).ok())
-                            .and_then(|position| {
-                                super::members::tuple_element(self.env.program, types, position)
-                            })
-                            .unwrap_or(Type::Unknown)
-                    });
-                let written_type = match &forwarded {
-                    Some(ty) => Some(ty),
-                    None => written_types
-                        .and_then(|types| types.get(pack.as_ref()?.0))
-                        .or_else(|| {
-                            let generic = slots[index].type_pack?;
-                            type_packs
-                                .iter()
-                                .find(|bound| bound.parameter == generic)?
-                                .types
-                                .get(pack.as_ref()?.0)
-                        }),
+                let bound_types = slots[index].type_pack.and_then(|generic| {
+                    type_packs
+                        .iter()
+                        .find(|bound| bound.parameter == generic)
+                        .map(|bound| bound.types.as_slice())
+                });
+                // GEN-29a (proposed), condition 2, and GEN-32: where the
+                // types expand a pack of the caller's, the argument has the
+                // type at its place among them: `Us[1]` for the second
+                // under `...Us{2}`. One whose place a pack of unknown
+                // length may move is not known; the count is held at the
+                // call (`pack.cardinality`).
+                let enclosing = &self.env.signature.generics;
+                let program = self.env.program;
+                let at_place = |types: &[Type]| {
+                    let position = pack.as_ref()?.0;
+                    if forwards_caller_pack(types, enclosing) {
+                        Some(
+                            i64::try_from(position)
+                                .ok()
+                                .and_then(|position| {
+                                    super::members::tuple_element(program, types, position)
+                                })
+                                .unwrap_or(Type::Unknown),
+                        )
+                    } else {
+                        types.get(position).cloned()
+                    }
                 };
+                let written_type = written_types
+                    .and_then(at_place)
+                    .or_else(|| bound_types.and_then(at_place));
+                let written_type = written_type.as_ref();
                 let mut resolved_type = |ty| {
                     let ty = pack_types.project(ty, &map).unwrap_or_else(|missing| {
                         self.pack_member_fault(node.at(), &missing);

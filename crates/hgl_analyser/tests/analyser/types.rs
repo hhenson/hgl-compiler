@@ -583,7 +583,8 @@ fn a_forwarded_pack_counts_for_what_it_may_hold() {
 /// GEN-10: a cardinality is any integer literal. Forwarded packs whose
 /// lengths sum past what a `u64` holds are counted without wrapping
 /// round: the fewest stays more than any type takes, and the most is no
-/// limit.
+/// limit. GEN-10d, condition 4: three expansions of one pack give three
+/// of each of its types, which is never the two `Row` takes.
 #[test]
 fn forwarded_packs_too_long_to_sum_are_still_counted() {
     let checked = module(concat!(
@@ -596,11 +597,18 @@ fn forwarded_packs_too_long_to_sum_are_still_counted() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:4:43 type/generic.argument_count GEN-2"]
+        [
+            "m.hgl:4:43 type/generic.argument_count GEN-2",
+            "m.hgl:5:47 type/generic.argument_count GEN-2"
+        ]
     );
     assert_eq!(
         checked.findings[0].message,
         "`Row` takes 2 arguments, and more than can be counted are given"
+    );
+    assert_eq!(
+        checked.findings[1].message,
+        "`Row` takes 2 arguments, and 3 for each type of one pack are given"
     );
 }
 

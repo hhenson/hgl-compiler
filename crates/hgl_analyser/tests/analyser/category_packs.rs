@@ -847,7 +847,7 @@ impl const fn shown<...Ts>(value: tuple<...Ts>) -> str => \"a tuple\"\n";
 #[test]
 fn expansion_preserves_category_and_tuple_specificity_selections() {
     // GEN-3, GEN-5, GEN-10: inspect the actual choices in examples.categories
-    // and examples.tuple_specificity with each spelling.
+    // and examples.tuple_specificity.
     let source = format!(
         r#"{CATEGORIES}
 operator p<T>(value: T) -> str
@@ -861,20 +861,18 @@ const fn choices() -> str {{
     return p((1, "a", true))
 }}"#
     );
-    for text in [&source, &source.replace("tuple<Ts>", "tuple<...Ts>")] {
-        let checked = check(&[("m.hgl", text)]);
-        assert!(!checked.rejected, "{}", checked.report);
-        assert_eq!(
-            common::selected(&checked, "choices"),
-            [
-                "shown(T)",
-                "shown(Point)",
-                "shown(tuple<Ts>)",
-                "p(tuple<A, B>)",
-                "p(tuple<Ts>)"
-            ]
-        );
-    }
+    let checked = check(&[("m.hgl", &source)]);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        common::selected(&checked, "choices"),
+        [
+            "shown(T)",
+            "shown(Point)",
+            "shown(tuple<Ts>)",
+            "p(tuple<A, B>)",
+            "p(tuple<Ts>)"
+        ]
+    );
 }
 
 #[test]

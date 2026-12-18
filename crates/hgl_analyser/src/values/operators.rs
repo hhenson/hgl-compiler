@@ -1941,7 +1941,27 @@ impl<'a> Typer<'a> {
                 // types expand a pack of the caller's, an argument
                 // written out for them has the type at its place among
                 // them, where that is known.
+                // GEN-8, GEN-29: a fixed input whose type spreads the pack
+                // the call writes, `xs: tuple<...Ts>`, takes the written
+                // types there.
+                let spread_input = pack.and_then(|pack| {
+                    let slot = key.public_parameter(public)?;
+                    let parameter = &public.parameters[slot];
+                    let at = public.generics.get(pack.parameter)?.at;
+                    (parameter.pack.is_none()
+                        && parameter
+                            .ty
+                            .any_part(&|part| crate::declared::spreads(part, at), &|_| false))
+                    .then(|| {
+                        PackTypes::new(&public.generics, std::slice::from_ref(pack))
+                            .project(&parameter.ty, &map)
+                            .ok()
+                    })
+                    .flatten()
+                    .filter(|ty| *ty != Type::Unknown)
+                });
                 let explicit = match &key {
+                    _ if spread_input.is_some() => spread_input,
                     Key::Position(position) => position.checked_sub(fixed).and_then(|index| {
                         let types = &pack?.types;
                         if super::calls::forwards_caller_pack(types, &self.env.signature.generics) {

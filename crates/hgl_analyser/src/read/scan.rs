@@ -845,8 +845,24 @@ impl Reader<'_> {
             && let Some(list) = generic_list(body, node)
         {
             // GEN-29: an expansion for no type pack of the callee, or of
-            // either member of a pair.
-            let callees = self.callables_named(node);
+            // either member of a pair. FN-4: value code selects a pair's
+            // value member, so that one alone is held to it there.
+            let mut callees = self.callables_named(node);
+            if self.value_function && callees.len() > 1 {
+                let value: Vec<Id> = callees
+                    .iter()
+                    .copied()
+                    .filter(|&(module, index)| {
+                        self.program.modules[module].declarations[index]
+                            .kind
+                            .binding_role()
+                            == Some(BindingRole::Value)
+                    })
+                    .collect();
+                if !value.is_empty() {
+                    callees = value;
+                }
+            }
             if !callees.is_empty() && !self.check_call_expansions(node, &callees) {
                 self.record(node, span, Type::Unknown);
                 return;

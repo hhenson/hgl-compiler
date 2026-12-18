@@ -559,6 +559,16 @@ fn r6_4_a_forwarded_named_pack_is_counted() {
         &format!("{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> bool => named(xs)"),
         "type/pack.cardinality",
     );
+    // Each named argument has the type at its place, and keeps its key.
+    accepts(&format!(
+        "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> bool => named(xs, size: xs[0], side: xs[1])"
+    ));
+    rejects_with(
+        &format!(
+            "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> bool => named(xs, size: xs[1], side: xs[0])"
+        ),
+        "type/type.mismatch",
+    );
 }
 
 #[test]
@@ -658,6 +668,16 @@ fn r6_12_repeated_pack_arities_are_correlated() {
 const fn f<...Ts>(x: Three<...list<Ts>, ...Ts>) -> bool => true",
         "type/generic.argument_count",
     );
+    // Two of each type for four arguments is a pack of two.
+    accepts(
+        "struct Four<A, B, C, D> {
+    a: A
+    b: B
+    c: C
+    d: D
+}
+const fn f<...Ts>(x: Four<...list<Ts>, ...Ts>) -> bool => true",
+    );
 }
 
 #[test]
@@ -674,5 +694,42 @@ test t { assert g((1, \"a\"), ((1, 2, \"b\"), (\"a\", 3, \"c\"))) }",
 test t { assert g((1, \"a\"), ((1, 1), (\"a\", \"a\"))) }"
         )
         .is_empty()
+    );
+}
+
+#[test]
+fn r6_11_a_nested_expansion_is_weighed_whole() {
+    // GEN-10, GEN-30: `tuple<...tuple<Ts, ...Ts>>` holds every type of the
+    // pack once for each of them. For 101 types it is past the type-size
+    // bound, and the field has no type, where for 3 it has one.
+    let field = |count: usize| {
+        let types = vec!["i64"; count].join(", ");
+        common::module(&format!(
+            "{DECLARATIONS}struct Square<...Ts> {{
+    cells: tuple<...tuple<Ts, ...Ts>>
+}}
+const fn f(s: Square<{types}>) -> bool {{
+    let c: tuple<> = s.cells
+    return true
+}}"
+        ))
+    };
+    let small = field(3);
+    assert!(
+        small
+            .findings
+            .iter()
+            .any(|f| f.code == "type/type.mismatch"),
+        "{}",
+        small.report
+    );
+    let large = field(101);
+    assert!(
+        !large
+            .findings
+            .iter()
+            .any(|f| f.code == "type/type.mismatch"),
+        "{}",
+        large.report.chars().take(2000).collect::<String>()
     );
 }

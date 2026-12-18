@@ -1262,7 +1262,9 @@ pub(crate) fn substitute_with_packs(
     pack_weight: usize,
 ) -> Type {
     let heaviest = heaviest_substituted(ty, map);
-    if weight(ty).saturating_mul(heaviest.max(pack_weight)) > WEIGHT {
+    if weight(ty).saturating_mul(heaviest.max(pack_weight)) > WEIGHT
+        || substituted_weight(ty, map, pack, None) > WEIGHT
+    {
         return Type::Unknown;
     }
     // GEN-10d: a struct's arguments take a pack as a tuple's elements do.
@@ -1280,8 +1282,99 @@ pub(crate) fn substitute_storage(
     pack_weight: usize,
 ) -> Option<Type> {
     let heaviest = heaviest_substituted(ty, map);
-    (weight(ty).saturating_mul(heaviest.max(pack_weight)) <= WEIGHT)
+    (weight(ty).saturating_mul(heaviest.max(pack_weight)) <= WEIGHT
+        && substituted_weight(ty, map, pack, None) <= WEIGHT)
         .then(|| substitute(ty, map, member, pack, None, None))
+}
+
+/// GEN-10, GEN-30: how much `ty` weighs with `map` and `pack` in place, as
+/// [`weight`] counts the type [`substitute`] would make, without making
+/// it. An expansion is counted once for each type of its pack, so that
+/// `tuple<...tuple<As, ...Bs>>` counts every `Bs` once for each `As`.
+/// `single` is a pack written for one of its types, with that type's
+/// weight. The count stops a little past [`WEIGHT`], so that a type far
+/// past the bound costs no more to weigh than one at it.
+fn substituted_weight(
+    ty: &Type,
+    map: &[(Location, &Argument)],
+    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
+    single: Option<(Location, usize)>,
+) -> usize {
+    let own = |ty: &Type| substituted_weight(ty, map, pack, single);
+    // Each sum stops once it is past the bound.
+    let sum = |parts: &mut dyn Iterator<Item = usize>| {
+        let mut total = 1usize;
+        for part in parts {
+            total = total.saturating_add(part);
+            if total > WEIGHT {
+                break;
+            }
+        }
+        total
+    };
+    // What an element of a tuple or an argument of a struct weighs: the
+    // types a pack spreads there, or the one type.
+    let spread = |element: &Type| -> usize {
+        let spread_of = |at: Location, each: &dyn Fn(&Type) -> usize| {
+            pack(at).map(|types| sum(&mut types.iter().map(each)).saturating_sub(1))
+        };
+        let spread = match element {
+            Type::Parameter { at, .. } if single.is_none_or(|(one, _)| one != *at) => {
+                spread_of(*at, &weight)
+            }
+            Type::Expansion { pack: at, pattern } => spread_of(*at, &|each: &Type| {
+                substituted_weight(pattern, map, pack, Some((*at, weight(each))))
+            }),
+            _ => None,
+        };
+        spread.unwrap_or_else(|| own(element))
+    };
+    match ty {
+        Type::Parameter { at, .. } => match single {
+            Some((one, each)) if one == *at => each,
+            _ => map
+                .iter()
+                .find(|(declared, _)| declared == at)
+                .map_or(1, |(_, argument)| argument_weight(argument)),
+        },
+        Type::Named { arguments, .. } => {
+            sum(&mut arguments.iter().map(|argument| match argument {
+                Argument::Type(ty) => spread(ty),
+                other => argument_weight(other),
+            }))
+        }
+        Type::Tuple(elements) => sum(&mut elements.iter().map(spread)),
+        Type::List { element, .. } => sum(&mut std::iter::once(own(element))),
+        Type::Set(inner)
+        | Type::Endpoint(inner)
+        | Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Trace { cell: inner, .. }
+        | Type::Nullable(inner)
+        | Type::StripNull(inner)
+        | Type::Expansion { pattern: inner, .. }
+        | Type::RollingWindow { value: inner, .. } => sum(&mut std::iter::once(own(inner))),
+        Type::Dict {
+            key: first,
+            value: second,
+        }
+        | Type::Result {
+            value: first,
+            error: second,
+        } => sum(&mut [own(first), own(second)].into_iter()),
+        Type::Function(function) => sum(&mut function
+            .parameters
+            .iter()
+            .map(|parameter| own(parameter.ty()))
+            .chain(function.result.as_ref().map(own))),
+        Type::TypeValue
+        | Type::Scalar(_)
+        | Type::PackMember { .. }
+        | Type::Signal
+        | Type::Error
+        | Type::ErrorContext
+        | Type::Unknown => 1,
+    }
 }
 
 /// TYPE-4: "A field is optional when its type is nullable, `T?`, or an
