@@ -286,6 +286,9 @@ fn excluded_checkout(
     )?;
     fs::create_dir_all(checkout.join("crates/pkg/src"))?;
     fs::write(checkout.join("crates/pkg/src/lib.rs"), "line\n".repeat(8))?;
+    // A submodule-style `.git` file marks `pkg` as a project, but the checkout excludes
+    // only the fixture below it, so the marker and the exclusion name different directories.
+    fs::write(checkout.join("crates/pkg/.git"), "gitdir: ../../.git\n")?;
     let fixture = checkout.join("crates/pkg/tests/fixture");
     make_workspace(&fixture)?;
     // A fixture may pin a toolchain; that does not make it a project root.

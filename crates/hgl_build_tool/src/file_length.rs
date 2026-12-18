@@ -151,24 +151,28 @@ fn excludes(workspace: &toml::Table, dir: &Path, root: &Path) -> bool {
 /// platform's (a verbatim `\\?\` Windows path treats `/` as an ordinary character).
 const ROOT_MARKERS: [&[&str]; 2] = [&[".git"], &["crates", "hgl_build_tool", "Cargo.toml"]];
 
-/// Whether a project root (see [`ROOT_MARKERS`]) lies between `root` and the workspace at
-/// `dir`, `root` included and `dir` not.
-fn project_root_between(dir: &Path, root: &Path) -> bool {
+/// Whether the workspace at `dir` excludes a project root (see [`ROOT_MARKERS`]) that
+/// holds `root`: a directory from `root` up to, not including, `dir` that has a marker
+/// and is itself covered by an `exclude` entry. The exclusion and the marker must name
+/// the same directory, so a nested package with its own `.git` (a submodule) does not
+/// bound the search while its enclosing workspace excludes only a fixture below it.
+fn excludes_project_root(workspace: &toml::Table, dir: &Path, root: &Path) -> bool {
     root.ancestors()
         .take_while(|between| *between != dir)
-        .any(|between| {
+        .filter(|between| {
             ROOT_MARKERS
                 .iter()
                 .any(|marker| between.join(marker.iter().collect::<PathBuf>()).exists())
         })
+        .any(|project| excludes(workspace, dir, project))
 }
 
 /// The directory names above `root` that count for classification. `root` must be
 /// canonical. Inside a workspace this is `root`'s path below the outermost workspace
 /// root (so a fixture with a `[workspace]` of its own, even one its enclosing manifest
 /// excludes, is classified as the enclosing scan classifies it). The search stops below
-/// a workspace that excludes a separate project (a checkout or source export) holding `root`: an unrelated outer
-/// workspace does not own a checkout. Outside any workspace it is `root`'s own name, so
+/// a workspace that excludes a separate project (a checkout or source export) holding
+/// `root`: an unrelated outer workspace does not own a checkout. Outside any workspace it is `root`'s own name, so
 /// scanning `project/tests` treats its files as the scan of `project` does.
 fn path_in_workspace(root: &Path) -> PathBuf {
     let mut outermost = None;
@@ -176,7 +180,7 @@ fn path_in_workspace(root: &Path) -> PathBuf {
         let Some(workspace) = workspace_table(dir) else {
             continue;
         };
-        if excludes(&workspace, dir, root) && project_root_between(dir, root) {
+        if excludes_project_root(&workspace, dir, root) {
             break;
         }
         outermost = Some(dir);
