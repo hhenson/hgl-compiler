@@ -871,7 +871,9 @@ impl Emitter<'_> {
         // "as the argument of a lifted function is": one with children
         // where no struct, tuple, fixed list or window in it, however deep,
         // is valid and not all valid (core's LIFT-11). A position of an
-        // unsized list that holds no value is read, and fails (FN-12).
+        // unsized list that holds no value is read as TIME-1's table has
+        // it (FN-12): NaN for an `f64`, null for a `T?`, and a failure,
+        // `value.unset_read`, for any other element type.
         if let Some(expectations) = expectations
             && !evaluated.is_empty()
         {
@@ -883,14 +885,32 @@ impl Emitter<'_> {
                 for &local in read {
                     let view = local_names.local(&body.locals, local);
                     let parameter = &signature.parameters[local];
-                    let whole = read_with_children(program, &parameter.ty);
+                    // ERR-12, ERR-15: an input given through a reader (a
+                    // `result` or a nullable read as its payload) is the
+                    // physical input, converted by the reader's chain.
+                    let reader = context
+                        .input_reads
+                        .iter()
+                        .find(|reading| reading.parameter == local);
+                    let physical = reader.map_or(&parameter.ty, |form| &form.reads[0].input);
+                    let whole = read_with_children(program, physical);
                     let valid = if whole { "fn_admitted" } else { "fn_valid" };
                     admitted.push(format!("::{library}::{valid}({view})"));
                     // FN-12: the line reads the value the input holds, as a
                     // lifted argument is passed: a dictionary's missing key
                     // and a list's position as an ordinary value's are.
                     if !parameter.reference {
-                        bound.push((local, self.temporal_read(&parameter.ty, &view, line.at)));
+                        let mut value = self.temporal_read(physical, &view, line.at);
+                        if let Some(form) = reader {
+                            value = self.apply_reader_chain(&form.reads, &value);
+                            if let Some(Type::Nullable(payload)) =
+                                form.reads.last().map(|last| &last.ty)
+                                && **payload == parameter.ty
+                            {
+                                value = format!("(*({value}))");
+                            }
+                        }
+                        bound.push((local, value));
                     }
                 }
                 guards.push(Guard {
@@ -1090,7 +1110,20 @@ impl Emitter<'_> {
             }
         }
         guarded.signature = context.signature.clone();
-        guarded.input_reads = context.input_reads.clone();
+        // A bound input's reader has run where it was bound.
+        guarded.input_reads = context
+            .input_reads
+            .iter()
+            .filter(|reading| {
+                !guards.iter().any(|guard| {
+                    guard
+                        .bound
+                        .iter()
+                        .any(|&(local, _)| local == reading.parameter)
+                })
+            })
+            .cloned()
+            .collect();
         self.in_context(&mut guarded, |emitter| {
             emitter.guards(expectations, guards, &names, Raising::Fails, 2, text);
         });

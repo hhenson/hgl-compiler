@@ -8,7 +8,8 @@
 // (keyed.h) and a window's (windows.h). Only a struct, a tuple, a fixed
 // list or a window that is valid and not all valid holds the line back. A
 // position of an unsized list that holds no value does not: the line reads
-// it, and the read fails with `value.unset_read` (FN-12).
+// it as TIME-1's table has it (FN-12), NaN for an `f64`, null for a `T?`,
+// and for any other element type the read fails with `value.unset_read`.
 #pragma once
 
 #include <hglrt/endpoints.h>
@@ -108,8 +109,8 @@ bool holds_back_below(const E& view) {
 /// is a struct, a tuple, a fixed list or a window that is valid and not all
 /// valid, or it is valid and a child of it holds the call back. One that is
 /// not valid does not: its parent's own `all_valid` asks it where it must
-/// be, and an unsized list's position that holds no value fails the read
-/// that takes it (FN-12).
+/// be, and an unsized list's position that holds no value is read as
+/// TIME-1's table has it by the read that takes it (FN-12).
 template <class E>
 bool holds_back(const E& view) {
     using S = schema_of<E>;

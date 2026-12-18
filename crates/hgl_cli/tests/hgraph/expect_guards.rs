@@ -318,6 +318,23 @@ test an_unset_f64_position_is_read_as_nan {
     assert raises("order.price") { eval unpriced_of(step: [1]) }
 }
 
+fn via_result(r: result<i64, error>) -> i64 => halved(r)
+fn via_nullable(p: i64?) -> i64 => halved(p)
+
+test a_result_input_is_read_through_its_reader {
+    assert eval via_result(r: [ok(4)]) == [4]
+    assert raises("order.price") { eval via_result(r: [ok(1)]) }
+    assert raises("numeric.division_by_zero") {
+        eval via_result(r: [err(error(message: "given", code: "numeric.division_by_zero"))])
+    }
+}
+
+test a_nullable_input_is_read_through_its_reader {
+    assert eval via_nullable(p: [4]) == [4]
+    assert raises("order.price") { eval via_nullable(p: [1]) }
+    assert raises("value.null") { eval via_nullable(p: [null]) }
+}
+
 fn write_book(step: i64) -> dict<i64, i64> {
     when {
         if step == 0 { return [1: 4] }
@@ -395,7 +412,7 @@ fn expect_lines_are_guards_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 25 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 27 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
