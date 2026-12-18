@@ -186,8 +186,14 @@ errors {
     "order.position",
     /** A fill would take the exposure past its limit. */
     "order.exposure",
+    /** The desk is given no instruments. */
+    "instruments.empty",
+    /** The desk is given an instrument's name more than once. */
+    "instruments.repeated",
 }
 ```
+
+The last two are the desk's own, for its arguments ([The desk](#the-desk)).
 
 ```hgl
 export const fn checked(order: Order, mid: i64, position: i64, limits: Limits) -> result<Order, error> {
