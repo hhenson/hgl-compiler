@@ -115,16 +115,21 @@ impl<'a> Typer<'a> {
                 ..
             } => self.check_structural((*module, *declaration), generics, requirements, value.at),
             // FN-17: a lambda read while its check waited, kept as it
-            // was read, has its body's callbacks checked now. One with an
-            // error where it is written was rejected there, or checked:
-            // it is not checked again.
+            // was read, has its body's callbacks checked now. One with
+            // another error where it is written was rejected there: it
+            // is not checked again. One with only a part reported there
+            // is checked: a field loop's reading for another field may
+            // compare another part at that site (CTRL-12, #1786), and a
+            // part already reported there is not reported again
+            // ([`Typer::check_parts`]).
             Callee::Anonymous(function) => {
                 for callback in self.body_callbacks(value.at, &function.body.statements) {
-                    let reported = self.results.diagnostics.as_slice().iter().any(|report| {
+                    let rejected = self.results.diagnostics.as_slice().iter().any(|report| {
                         report.severity == hgl_diagnostics::Severity::Error
                             && super::inference::overlaps(report.primary, callback.at)
+                            && !super::part_equalities::is_part_report(report)
                     });
-                    if !reported {
+                    if !rejected {
                         self.check_selected_callback(&callback);
                     }
                 }

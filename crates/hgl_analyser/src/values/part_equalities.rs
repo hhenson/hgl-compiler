@@ -153,7 +153,9 @@ impl Typer<'_> {
     /// [`Typer::check_parts`] of each type in `roots`, the types one call
     /// compares structurally, in one walk: a part two of them hold, as
     /// the `Grade` of `tuple<Grade, i64>` and of `tuple<Grade, Grade>`,
-    /// is reported once, naming the first that holds it.
+    /// is reported once, naming the first that holds it. A part already
+    /// reported at `at` is not reported again, as where a field loop
+    /// reads its body for two fields of one type (CTRL-12, #1789).
     fn check_roots(&mut self, roots: &[Type], at: Location) {
         let program = self.env.program;
         // Shared across the roots: each type is walked once, and each
@@ -176,14 +178,20 @@ impl Typer<'_> {
                 {
                     continue;
                 }
+                let clause = part_clause(part);
+                if self.results.diagnostics.as_slice().iter().any(|report| {
+                    report.primary == at
+                        && is_part_report(report)
+                        && report.message.ends_with(&clause)
+                }) {
+                    continue;
+                }
                 self.results.diagnostics.emit(error(
                     Category::Operator,
                     codes::OPERATOR_NO_CANDIDATE,
                     at,
-                    format!(
-                        "`==` of `{compared}` compares its part of `{part}` by `==`, which selects no one candidate"
-                    ),
-                    "OPS-2, GEN-5",
+                    format!("`==` of `{compared}` {clause}"),
+                    PART_RULE,
                 ));
             }
         }
@@ -231,6 +239,23 @@ impl Typer<'_> {
         let roots = structural_answers(self.env.program, answers);
         self.check_roots(&roots, at);
     }
+}
+
+/// The rules cited by the report of a part with no one `==`
+/// ([`Typer::check_parts`]).
+const PART_RULE: &str = "OPS-2, GEN-5";
+
+/// The end of the message reporting `part` ([`Typer::check_parts`]):
+/// what two reports of one part, of two compared types, have alike.
+fn part_clause(part: &Type) -> String {
+    format!("compares its part of `{part}` by `==`, which selects no one candidate")
+}
+
+/// True where `report` is the report of a part with no one `==`
+/// ([`Typer::check_parts`]), not another rejection.
+pub(in crate::values) fn is_part_report(report: &hgl_diagnostics::Diagnostic) -> bool {
+    report.code == hgl_diagnostics::Code::Catalogued(codes::OPERATOR_NO_CANDIDATE)
+        && report.rule == Some(PART_RULE)
 }
 
 /// The parts of `compared`, at any depth, whose `==` selects no one

@@ -1185,3 +1185,161 @@ fn a_callback_compares_a_part_by_its_declared_equality_on_the_sdk() {
          executable cases: 1 passed, 0 failed, 0 not run\n"
     );
 }
+
+/// A module whose `Mixed` holds `fields`, with `Grade`'s and `Mark`'s
+/// `==` crossed (two `eq_` that tie, GEN-5) where `crossed` names them,
+/// and declared otherwise, whose `probe` gives `receiver` a lambda whose
+/// field loop runs `step` for each field (CTRL-12).
+fn field_loop_module(crossed: [bool; 2], fields: &str, receiver: &str, step: &str) -> String {
+    let equality = |crossed: bool, name: &str| {
+        if crossed {
+            format!(
+                "impl const fn eq_<T>(lhs: T, rhs: {name}) -> bool => true\n\
+                 impl const fn eq_<T>(lhs: {name}, rhs: T) -> bool => false\n"
+            )
+        } else {
+            format!("impl const fn eq_(lhs: {name}, rhs: {name}) -> bool => lhs.rank == rhs.rank\n")
+        }
+    };
+    format!(
+        "module review\n\
+         struct Grade {{ rank: i64 }}\n\
+         struct Mark {{ rank: i64 }}\n\
+         {}{}\
+         const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+         const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+         struct Mixed {{\n{fields}}}\n\
+         const key: str = \"p\"\n\
+         const fn reflected<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
+         const fn fixed(f: const fn(Mixed) -> bool, x: Mixed) -> bool => f(x)\n\
+         export const fn probe(x: Mixed) -> bool => {receiver}(fn(p: Mixed) -> bool {{\n    \
+         var hit = false\n    \
+         for k, item in p {{\n        \
+         {step}\n    \
+         }}\n    \
+         return hit\n\
+         }}, x)\n",
+        equality(crossed[0], "Grade"),
+        equality(crossed[1], "Mark"),
+    )
+}
+
+/// The field loop steps of [`field_loop_module`]: a direct anonymous call
+/// (FN-10) and a `type(...)` query's operand (TYPE-18) in a folded guard
+/// (CTRL-16).
+const FIELD_LOOP_STEPS: [(&str, &str); 2] = [
+    (
+        "direct",
+        "hit = (fn(b) -> bool => twice(same, b))(item) && hit",
+    ),
+    (
+        "query",
+        "if type(twice(same, item)) == type(true) { hit = true }",
+    ),
+];
+
+/// `hgl check`, then `hgl emit`, of `module` named `name` under `root`:
+/// for each, its exit code and the parts its `operator.no_candidate`
+/// errors name, in order.
+fn reported_parts(
+    root: &std::path::Path,
+    name: &str,
+    module: &str,
+) -> [(&'static str, Option<i32>, Vec<String>); 2] {
+    let file = write(root, &format!("{name}/review.hgl"), module);
+    let out = argument(&root.join(name).join("out"));
+    [
+        ("check", vec!["check", file.as_str()]),
+        (
+            "emit",
+            vec!["emit", file.as_str(), "--target", "hgraph", "--out", &out],
+        ),
+    ]
+    .map(|(command, arguments)| {
+        let output = hgl_in(&arguments, &[], &[]);
+        let parts = text(&output.stderr)
+            .lines()
+            .filter(|line| line.starts_with("error[operator/operator.no_candidate]"))
+            .filter_map(|line| line.split("its part of `").nth(1)?.split('`').next())
+            .map(str::to_string)
+            .collect();
+        (command, output.status.code(), parts)
+    })
+}
+
+/// OPS-2, FN-10, FN-17, CTRL-12: a field loop in a lambda compares
+/// `tuple<Grade, i64>` and `tuple<Mark, i64>` at one site. With both
+/// `==` crossed each part is reported, whichever field is declared
+/// first, for a reflected and a fixed receiver, by `hgl check` and
+/// `hgl emit`; with one declared, the other alone (#1786).
+#[test]
+fn a_field_loop_reports_each_distinct_part_at_one_site() {
+    let root = scratch("part-equality-field-loop-distinct");
+    for (order, fields, first) in [
+        (
+            "gm",
+            "    a: tuple<Grade, i64>\n    b: tuple<Mark, i64>\n",
+            "Grade",
+        ),
+        (
+            "mg",
+            "    b: tuple<Mark, i64>\n    a: tuple<Grade, i64>\n",
+            "Mark",
+        ),
+    ] {
+        for receiver in ["reflected", "fixed"] {
+            for (form, step) in FIELD_LOOP_STEPS {
+                for (crossing, crossed) in [
+                    ("both", [true, true]),
+                    ("mark", [false, true]),
+                    ("grade", [true, false]),
+                ] {
+                    let name = format!("{order}-{receiver}-{form}-{crossing}");
+                    let module = field_loop_module(crossed, fields, receiver, step);
+                    let expected: Vec<&str> = match crossing {
+                        "both" if first == "Grade" => vec!["Grade", "Mark"],
+                        "both" => vec!["Mark", "Grade"],
+                        "mark" => vec!["Mark"],
+                        _ => vec!["Grade"],
+                    };
+                    for (command, code, parts) in reported_parts(&root, &name, &module) {
+                        assert_eq!(code, Some(1), "{name} {command}");
+                        assert_eq!(parts, expected, "{name} {command}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// OPS-2, CTRL-12, CTRL-16, TYPE-18: a field loop in a lambda compares
+/// `tuple<Grade, i64>` for two fields at one site. With `Grade`'s `==`
+/// crossed, the part is reported once there, for a fixed and a reflected
+/// receiver, by `hgl check` and `hgl emit`; with it declared, by
+/// neither (#1789).
+#[test]
+fn a_field_loop_reports_a_repeated_part_once_at_one_site() {
+    let root = scratch("part-equality-field-loop-repeated");
+    let fields = "    a: tuple<Grade, i64>\n    c: tuple<Grade, i64>\n";
+    for receiver in ["fixed", "reflected"] {
+        for (form, step) in FIELD_LOOP_STEPS {
+            for crossed in [true, false] {
+                let name = format!("{receiver}-{form}-{crossed}");
+                let module = field_loop_module([crossed, false], fields, receiver, step);
+                for (command, code, parts) in reported_parts(&root, &name, &module) {
+                    if crossed {
+                        assert_eq!(code, Some(1), "{name} {command}");
+                        assert_eq!(parts, ["Grade"], "{name} {command}");
+                    } else {
+                        // The target does not yet write every direct
+                        // anonymous call: `emit` is checked for parts alone.
+                        if command == "check" {
+                            assert_eq!(code, Some(0), "{name} {command}");
+                        }
+                        assert!(parts.is_empty(), "{name} {command}");
+                    }
+                }
+            }
+        }
+    }
+}
