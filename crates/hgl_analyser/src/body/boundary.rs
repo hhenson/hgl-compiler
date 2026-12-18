@@ -93,6 +93,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/requirements/fields.rs",
     "values/requirements/finite.rs",
     "values/requirements/solving.rs",
+    "values/requirements/type_pass.rs",
     "values/quantifiers.rs",
     "values/requirement_solver.rs",
     // Slice 5 (#1441), C3: callbacks.
@@ -225,6 +226,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/requirements/fields.rs", 0),
     ("values/requirements/finite.rs", 0),
     ("values/requirements/solving.rs", 0),
+    ("values/requirements/type_pass.rs", 0),
     ("values/quantifiers.rs", 0),
     ("values/requirement_solver.rs", 0),
     // Slice 5 (#1441), C3: callbacks.

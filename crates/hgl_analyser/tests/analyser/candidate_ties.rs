@@ -2776,6 +2776,11 @@ fn a_nullable_tie_holds_in_a_pack_captured_in_a_named_argument() {
             "Vs",
             "tuple<bool>, Boxed<tuple<bool, A, i64, bool>>",
         ),
+        (
+            "t: Boxed<tuple<...Us, ...Vs>>, u: tuple<...Us>",
+            "Vs",
+            "Boxed<tuple<bool, A, i64, bool>>, tuple<bool>",
+        ),
     ] {
         let checked = check(&tied, parameters, asked, operands, "str?");
         assert!(no_candidate(&checked), "{parameters}: {}", checked.report);
@@ -2914,4 +2919,141 @@ fn a_nullable_tie_on_a_pack_bound_only_by_the_result_leaves_the_operand_its_read
         "str?",
     );
     assert!(no_candidate(&checked), "{}", checked.report);
+}
+
+/// GEN-3, GEN-10: a tuple equation in a named type's generic argument is
+/// revisited once a later operand decides one of its packs, so
+/// `Boxed<tuple<...Us, ...Vs>>` splits whichever operand comes first. With
+/// no operand to decide the split, the candidate is not admitted.
+#[test]
+fn a_named_pack_split_is_inferred_from_the_operand_that_decides_it() {
+    let check = |marked: &str, parameters: &str, operands: &str| {
+        module(&format!(
+            "{marked}struct Boxed<T> {{\n    value: T\n}}\n\
+             operator via<...Us, ...Vs>({parameters}) -> bool\n\
+             impl const fn via<...Us, ...Vs>({parameters}) -> bool\n    \
+                 requires marked(Grade, tuple<...Vs>) => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via({operands}) => 31\n\
+             const fn use_it(a: str) -> i64 => describe(a)\n"
+        ))
+    };
+    let met = marked_only("tuple<str, i64, bool>");
+    let unmet = marked_only("tuple<str, str, bool>");
+    for (parameters, operands) in [
+        (
+            "t: Boxed<tuple<...Us, ...Vs>>, u: tuple<...Us>",
+            "Boxed<tuple<bool, str, i64, bool>>, tuple<bool>",
+        ),
+        (
+            "u: tuple<...Us>, t: Boxed<tuple<...Us, ...Vs>>",
+            "tuple<bool>, Boxed<tuple<bool, str, i64, bool>>",
+        ),
+    ] {
+        let checked = check(&met, parameters, operands);
+        assert!(!checked.rejected, "{parameters}: {}", checked.report);
+        let checked = check(&unmet, parameters, operands);
+        assert!(no_candidate(&checked), "{parameters}: {}", checked.report);
+    }
+    let undecided = check(
+        &met,
+        "t: Boxed<tuple<...Us, ...Vs>>",
+        "Boxed<tuple<bool, str, i64, bool>>",
+    );
+    assert!(no_candidate(&undecided), "{}", undecided.report);
+}
+
+/// GEN-5, GEN-10, GEN-16: on a pass of `each E in types(Us)` or
+/// `any E in types(Us)`, `E` is the entry of the captured pack that the
+/// outer read changes, so a tie on it refuses the read as the direct
+/// `tuple<...Us, i64, bool>` does.
+#[test]
+fn a_nullable_tie_holds_on_a_quantifier_pass_over_a_captured_pack() {
+    let check = |marked: &str, condition: &str, argument: &str| {
+        module(&format!(
+            "{marked}struct Boxed<T> {{\n    value: T\n}}\n\
+             operator via<...Us>(t: Boxed<tuple<...Us>>) -> bool\n\
+             impl const fn via<...Us>(t: Boxed<tuple<...Us>>) -> bool\n    \
+                 requires {condition} => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via(Boxed<tuple<A>>) => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let tied = marked_tied_on("tuple<str?, i64, bool>", "tuple<str, i64, bool>");
+    let unmet = marked_only("tuple<str, str, bool>");
+    for condition in [
+        "each E in types(Us) { marked(Grade, tuple<E, i64, bool>) }",
+        "any E in types(Us) { marked(Grade, tuple<E, i64, bool>) }",
+        "marked(Grade, tuple<...Us, i64, bool>)",
+    ] {
+        let checked = check(&tied, condition, "str?");
+        assert!(no_candidate(&checked), "{condition}: {}", checked.report);
+        let checked = check(&tied, condition, "str");
+        assert!(!checked.rejected, "{condition}: {}", checked.report);
+        let checked = check(&unmet, condition, "str");
+        assert!(no_candidate(&checked), "{condition}: {}", checked.report);
+    }
+}
+
+/// GEN-5, GEN-10, GEN-16: where a quantifier pass ties, a requirement
+/// that fails only for the whole entry of a pass, or the whole pack, is not
+/// told when the conditions are weighed: once read it is asked with other
+/// types. So the tie still refuses the read. An entry no read changes is
+/// told: its failure leaves no tie, so the read is free to find another
+/// candidate.
+#[test]
+fn a_quantifier_pass_tie_holds_beside_a_requirement_the_read_changes() {
+    let check_with = |fallback: &str, condition: &str, operand: &str, argument: &str| {
+        module(&format!(
+            "{GRADE}struct Boxed<T> {{\n    value: T\n}}\n\
+             operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked<T>(x: Grade, y: tuple<str?, T, bool>) -> bool => true\n\
+             impl const fn marked<T>(x: T, y: tuple<str?, i64, bool>) -> bool => false\n\
+             impl const fn marked(x: Grade, y: tuple<str, i64, bool>) -> bool => true\n\
+             impl const fn marked(x: Grade, y: tuple<list<str>, i64, bool>) -> bool => true\n\
+             impl const fn marked(x: Grade, y: tuple<bool, i64, bool>) -> bool => true\n\
+             operator ready<X>(x: X) -> bool\n\
+             impl const fn ready(x: str) -> bool => true\n\
+             impl const fn ready(x: tuple<str>) -> bool => true\n\
+             operator via<...Us>(t: Boxed<tuple<...Us>>) -> bool\n\
+             impl const fn via<...Us>(t: Boxed<tuple<...Us>>) -> bool\n    \
+                 requires {condition} => true\n\
+             {fallback}\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via({operand}) => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let check = |condition: &str, operand: &str, argument: &str| {
+        check_with("", condition, operand, argument)
+    };
+    let marked = "marked(Grade, tuple<E, i64, bool>)";
+    let each = format!("each E in types(Us) {{ {marked} }}");
+    let ready = format!("each E in types(Us) {{ {marked} && ready(E) }}");
+    for (condition, operand) in [
+        (each.clone(), "Boxed<tuple<A, list<A>>>"),
+        (ready.clone(), "Boxed<tuple<A>>"),
+        (
+            format!("any E in types(Us) {{ {marked} && ready(E) }}"),
+            "Boxed<tuple<A>>",
+        ),
+        (
+            format!("{each} && each E in types(Us) {{ ready(E) }}"),
+            "Boxed<tuple<A>>",
+        ),
+        (format!("{each} && ready(tuple<...Us>)"), "Boxed<tuple<A>>"),
+    ] {
+        let checked = check(&condition, operand, "str?");
+        assert!(no_candidate(&checked), "{condition}: {}", checked.report);
+        let checked = check(&condition, operand, "str");
+        assert!(!checked.rejected, "{condition}: {}", checked.report);
+    }
+    let fallback = "impl const fn via(t: Boxed<tuple<str, bool>>) -> bool => true\n";
+    for argument in ["str?", "str"] {
+        let checked = check(&ready, "Boxed<tuple<A, bool>>", argument);
+        assert!(no_candidate(&checked), "{argument}: {}", checked.report);
+        let checked = check_with(fallback, &ready, "Boxed<tuple<A, bool>>", argument);
+        assert!(!checked.rejected, "{argument}: {}", checked.report);
+    }
 }
