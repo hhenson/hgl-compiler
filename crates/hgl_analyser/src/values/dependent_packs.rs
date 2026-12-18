@@ -749,6 +749,12 @@ impl Typer<'_> {
             }
             if defer {
                 deferred.push(position);
+            } else if self.modes.defer_parts && matches!(callback.kind, ExprKind::StaticCallable(_))
+            {
+                // FN-17, CTRL-12: this reading, kept while part checks
+                // wait, keeps no callback its count rejected, so that a
+                // kept lambda's replay does not check it (#1786).
+                callback.kind = ExprKind::Unread;
             }
             values[position] = Some(callback);
         }
