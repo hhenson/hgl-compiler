@@ -373,8 +373,9 @@ transpiler: partial
   endpoint, `TS<Optional<std::tuple<...>>>`, that replays, records, tests
   against null in a graph, compares two whole by each position's selected
   `==` with the test candidates in view (OPS-2), and refines in a graph and a
-  hook. It is published whole or null: a delta a declaration writes is
-  reported, and the library publishes a generic instance's delta that gives
+  hook. It is published whole or null: a delta a declaration or a user's
+  generic instance publishes is reported; core's `replay` yields a test's
+  cells, each whole or null, and the library publishes a delta that gives
   every position as the whole value, one that gives none as no tick, and
   fails on one that gives some (TYPE-16, #1777).
 - Left: a nullable of a struct with an optional struct field (deferred in

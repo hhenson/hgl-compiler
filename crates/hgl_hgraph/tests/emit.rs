@@ -3854,6 +3854,9 @@ fn a_nullable_tuple_connection_is_one_endpoint_in_a_graph() {
 /// connection of a tuple given where its `T?` is expected (hgraph widens a
 /// `TS` alone), and a delta of a nullable tuple a declaration publishes,
 /// `yield`ed, returned or written as a trace cell, are reported, not written.
+/// So is one returned by an instance of a user's generic function, which a
+/// capture reaches: only core's `replay` is exempt, whose cells are whole
+/// or null (TIME-7, ERR-7).
 #[test]
 fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
     let emitted = emit_with(
@@ -3887,6 +3890,16 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
                 "    let d: delta<tuple<i64, i64>> = (null, 5)\n",
                 "    assert eval present(x: [some, d]) == [true, true]\n",
                 "}\n",
+                "fn gives<T>(x: T) -> tuple<i64, i64>? {\n",
+                "    when modified(x) {\n",
+                "        let d: delta<tuple<i64, i64>> = (null, 5)\n",
+                "        return d\n",
+                "    }\n",
+                "}\n",
+                "fn caught(x: i64) -> tuple<i64, i64>? {\n",
+                "    let seen = capture(gives, x)\n",
+                "    return seen.value\n",
+                "}\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,
@@ -3900,6 +3913,7 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
             "m.hgl:15:15 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
             "m.hgl:20:16 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
             "m.hgl:26:35 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
+            "m.hgl:31:16 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
             "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
             "m.hgl:7:10 the hgraph target does not write a temporal value of `tuple<>?` yet",
             "m.hgl:8:14 the hgraph target does not write a temporal value of `tuple<Empty, i64>?` yet",

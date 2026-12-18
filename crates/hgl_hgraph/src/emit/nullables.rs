@@ -231,22 +231,23 @@ fn tuple_delta(result: &Type, given: &Type) -> bool {
 }
 
 /// TYPE-9, TYPE-16: reports, at `at`, a delta published to a nullable tuple
-/// ([`tuple_delta`]) by a declaration that writes its type, and gives
-/// whether it did. An instance of a generic one, core's `replay` among
-/// them, publishes what it is given: a whole tuple's delta, which gives
-/// every position, is the whole value, and the library fails on one that
-/// gives some alone (`publisher<TS<Optional<T>>>::change`).
+/// ([`tuple_delta`]) by a declaration that writes its type, or by an
+/// instance of a generic one, and gives whether it did. The library fails
+/// on a delta that gives some positions alone
+/// (`publisher<TS<Optional<T>>>::change`). Only an instance of core's
+/// `replay` is not reported: it yields the cells a test gives, each a whole
+/// value or a null, `cell` reporting any other.
 pub(super) fn refuses_tuple_delta(
     emitter: &mut Emitter,
     result: &Type,
     given: &Type,
     at: Location,
 ) -> bool {
-    let instance = emitter
+    let replay = emitter
         .temporal
         .as_ref()
-        .is_some_and(|context| context.instance);
-    let refused = !instance && tuple_delta(result, given);
+        .is_some_and(|context| context.replay);
+    let refused = !replay && tuple_delta(result, given);
     if refused {
         emitter.refuse(at, reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[result]));
     }

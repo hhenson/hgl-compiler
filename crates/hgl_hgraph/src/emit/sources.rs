@@ -232,7 +232,10 @@ impl Emitter<'_> {
         }
         let mut context = Context::new(Kind::Source, body.locals.len(), local_names.clone());
         context.result = Some(result.clone());
-        context.instance = instance.is_some();
+        // CEVAL-2: core's `replay` yields a test's cells (`nullables`).
+        context.replay = instance.is_some()
+            && program.core() == Some(self.module)
+            && declaration.name == "replay";
         let forms = ResultForms::of(self, result);
         context.result_forms = forms.clone();
         context.mixed_source_delta = mixed.then_some(delta);
