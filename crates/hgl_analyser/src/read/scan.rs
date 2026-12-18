@@ -844,6 +844,14 @@ impl Reader<'_> {
         if self.names_callable(node)
             && let Some(list) = generic_list(body, node)
         {
+            // GEN-29: an expansion for no type pack of the callee.
+            if let Some(callee) = self.callable_named(node)
+                && !self.callable_has_pair(node)
+                && !self.check_call_expansions(node, callee)
+            {
+                self.record(node, span, Type::Unknown);
+                return;
+            }
             // ERR-9, GEN-8: keep places aligned with the arguments read.
             let places: Vec<Location> = call_entries(body, list.entries.iter().copied())
                 .map(|argument| self.location(argument))

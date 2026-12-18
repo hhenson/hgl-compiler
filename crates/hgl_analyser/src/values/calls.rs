@@ -24,7 +24,7 @@ use super::fit::{display_sized_type, not_null, open, unsized_at_sized_pattern, w
 use super::forwarded_packs::spread_operands;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, bare_parameter, infer, infer_from_place, mentions,
-    pack_bounds, placed, type_pack,
+    pack_bounds, placed, tuple_pack_cardinality, type_pack,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role};
 use super::node::RefRead;
@@ -1646,8 +1646,13 @@ impl<'a> Typer<'a> {
             // given, whatever its type" (FN-15).
             parameter.var || !parameter.has_default && !matches!(parameter.ty, Type::Nullable(_))
         };
-        let read_pack_bounds =
-            |parameter: &Parameter, written| pack_bounds(parameter, generics, written);
+        let enclosing = &self.env.signature.generics;
+        let read_pack_bounds = |parameter: &Parameter, written: Option<&hir::TypePackArgument>| {
+            written
+                .filter(|pack| type_pack(parameter, generics) == Some(pack.parameter))
+                .and_then(|pack| written_out_bounds(pack, enclosing, program))
+                .unwrap_or_else(|| pack_bounds(parameter, generics, written))
+        };
         let Some(ExplicitGenerics {
             fixed: mut found,
             faulty,
@@ -2713,6 +2718,30 @@ pub(super) fn removes(program: &Program, (module, declaration): (usize, usize)) 
     Some(module) == program.core()
         && target.kind == DeclarationKind::NativeFunction(Role::Value)
         && target.name == "removed_value"
+}
+
+/// GEN-29a (proposed), condition 3: where the types a call writes for the
+/// callee's pack expand a pack of the caller's, the arguments written out
+/// for it are as many as it holds for every pack the caller may be given.
+/// An argument beyond the least number rejects, at that argument, and
+/// fewer than the greatest reject at the call's closing parenthesis: the
+/// bounds are those two, the greatest first. `None` where no pack of the
+/// caller's is written.
+fn written_out_bounds(
+    written: &hir::TypePackArgument,
+    enclosing: &[crate::types::GenericParameter],
+    program: &Program,
+) -> Option<(u64, Option<u64>)> {
+    let forwards = written.types.iter().any(|ty| {
+        matches!(ty, Type::Parameter { at, .. } if enclosing.iter().any(|generic| {
+            generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
+        }))
+    });
+    if !forwards {
+        return None;
+    }
+    let (least, greatest) = tuple_pack_cardinality(written, enclosing, program);
+    Some((greatest.unwrap_or(u64::MAX), Some(least)))
 }
 
 #[cfg(test)]

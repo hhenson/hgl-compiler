@@ -3170,6 +3170,7 @@ fn nesting<'t>(ty: &'t Type) -> usize {
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner)
             | Type::StripNull(inner)
+            | Type::Expansion { pattern: inner, .. }
             | Type::RollingWindow { value: inner, .. } => inside(inner),
             Type::Dict { key, value } => {
                 inside(key);
@@ -6644,7 +6645,8 @@ fn struct_applications(ty: &Type, found: &mut Vec<((usize, usize), Vec<Argument>
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
-        | Type::StripNull(inner) => struct_applications(inner, found),
+        | Type::StripNull(inner)
+        | Type::Expansion { pattern: inner, .. } => struct_applications(inner, found),
         Type::Dict { key, value } => {
             struct_applications(key, found);
             struct_applications(value, found);

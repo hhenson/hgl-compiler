@@ -111,7 +111,10 @@ impl StoredFloats {
             Type::List { element, .. }
             | Type::Set(element)
             | Type::Nullable(element)
-            | Type::StripNull(element) => add(element),
+            | Type::StripNull(element)
+            | Type::Expansion {
+                pattern: element, ..
+            } => add(element),
             Type::Delta(element) => match element.as_ref() {
                 Type::Atomic(inner) => add(inner),
                 _ => add(element),
@@ -803,7 +806,10 @@ fn parts(ty: &Type) -> Vec<&Type> {
         Type::List { element, .. }
         | Type::Set(element)
         | Type::Nullable(element)
-        | Type::StripNull(element) => {
+        | Type::StripNull(element)
+        | Type::Expansion {
+            pattern: element, ..
+        } => {
             vec![element]
         }
         Type::Delta(element) => match element.as_ref() {

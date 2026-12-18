@@ -189,8 +189,8 @@ test concrete_query_defaults {
 }
 
 # TYPE-18, GEN-10, UNIT-7: identical body/default queries keep type packs.
-const fn pack_inspect<...Ts>(v: tuple<Ts>, tag: Type = type(cold_make<tuple<Ts>>())) -> str => format("{}", tag)
-const fn pack_body<...Ts>(v: tuple<Ts>) -> str => format("{}", type(cold_make<tuple<Ts>>()))
+const fn pack_inspect<...Ts>(v: tuple<...Ts>, tag: Type = type(cold_make<tuple<...Ts>>())) -> str => format("{}", tag)
+const fn pack_body<...Ts>(v: tuple<...Ts>) -> str => format("{}", type(cold_make<tuple<...Ts>>()))
 test packed_query_defaults {
     assert pack_inspect((1, true)) == "list<tuple<i64, bool>>"
     assert pack_body((1, true)) == "list<tuple<i64, bool>>"
@@ -202,7 +202,7 @@ test packed_query_defaults {
 }
 
 # GEN-6/10, UNIT-7, TYPE-18: the operator owns an inherited default's pack.
-operator public_inspect<...Ts>{tag: Type = type(cold_make<tuple<Ts>>())}(v: tuple<Ts>) -> str
+operator public_inspect<...Ts>{tag: Type = type(cold_make<tuple<...Ts>>())}(v: tuple<...Ts>) -> str
 impl const fn public_inspect{tag: Type}(v: tuple<i64, bool>) -> str => format("{}", tag)
 impl const fn public_inspect{tag: Type}(v: tuple<str>) -> str => format("{}", tag)
 test inherited_packed_query_defaults {

@@ -192,6 +192,17 @@ pub enum Type {
     },
     /// `tuple<i64, str>`
     Tuple(Vec<Type>),
+    /// `...list<Ts>` among type arguments (GEN-10d, GEN-30): `pattern`
+    /// once for each type the pack declared at `pack` holds, that type
+    /// where the pack's [`Type::Parameter`] stands in it. It stands only
+    /// among a tuple's elements and a struct's arguments. An expansion of
+    /// the bare name, `...Ts`, is held as the pack's parameter itself.
+    Expansion {
+        /// Where the expanded type pack is declared.
+        pack: Location,
+        /// The pattern, written once for each type the pack holds.
+        pattern: Box<Type>,
+    },
     /// A growing or fixed-size list (TYPE-10).
     List {
         /// What the list holds.
@@ -403,7 +414,7 @@ impl Type {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner) => part(inner),
-            Type::StripNull(inner) => part(inner),
+            Type::StripNull(inner) | Type::Expansion { pattern: inner, .. } => part(inner),
             Type::Dict { key, value } => part(key) || part(value),
             Type::RollingWindow {
                 value,
@@ -583,6 +594,7 @@ impl Type {
             | Type::Trace { .. }
             | Type::Function(_)
             | Type::StripNull(_)
+            | Type::Expansion { .. }
             | Type::Unknown => Type::Delta(Box::new(of)),
         }
     }
@@ -928,6 +940,7 @@ impl fmt::Display for Type {
             }
             Type::Nullable(inner) => write!(f, "{inner}?"),
             Type::StripNull(inner) => write!(f, "strip_null({inner})"),
+            Type::Expansion { pattern, .. } => write!(f, "...{pattern}"),
             Type::Unknown => f.write_str("_"),
         }
     }

@@ -743,7 +743,7 @@ fn a_callback_part_does_not_rank_the_enclosing_candidates() {
 #[test]
 fn a_callback_with_a_type_pack_checks_its_scalar_requirement() {
     let splat = concat!(
-        "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool => a == b\n",
+        "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool => a == b\n",
         "const fn apply(f: const fn(tuple<Grade, Grade>, tuple<Grade, Grade>, tuple<i64, i64>) -> bool, a: tuple<Grade, Grade>) -> bool => f(a, a, (1, 2))\n",
         "const fn use_it(x: tuple<Grade, Grade>) -> bool => apply(splat, x)\n",
     );
@@ -943,7 +943,7 @@ fn a_reflected_callback_waits_for_the_shared_pack() {
         "{}{}",
         callback_grade(true),
         concat!(
-            "const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn sample<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
             "const fn mismatched() -> bool => sample((1, 2), same<tuple<Grade, i64>>)\n",
             "const fn matching(x: tuple<Grade, i64>) -> bool => sample((x, x), same<tuple<Grade, i64>>)\n",
         ),
@@ -972,7 +972,7 @@ fn a_rejected_sibling_callback_leaves_the_fitting_one_checked() {
         callback_grade(true),
         concat!(
             "const fn scalar(a: i64, b: i64) -> bool => true\n",
-            "const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn sample<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> bool => true\n",
             "const fn paired(x: tuple<Grade, i64>) -> bool => sample((x, x), same<tuple<Grade, i64>>, scalar)\n",
             "const fn alone() -> bool => sample((1, 2), same<tuple<Grade, i64>>, scalar)\n",
         ),
@@ -1002,10 +1002,10 @@ fn a_callback_its_pack_count_rejects_reports_that_alone() {
         "{}{}",
         callback_grade(true),
         concat!(
-            "const fn sibling<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}{3}) -> bool, g: const fn(...{Ps}) -> bool) -> bool => true\n",
-            "const fn few<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}{3}) -> bool) -> bool => true\n",
-            "const fn bound<...Ps{3}>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
-            "const fn many<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}{1}) -> bool) -> bool => true\n",
+            "const fn sibling<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}{3}) -> bool, g: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn few<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}{3}) -> bool) -> bool => true\n",
+            "const fn bound<...Ps{3}>(given: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const fn many<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}{1}) -> bool) -> bool => true\n",
             "const fn a(x: tuple<Grade, i64>) -> bool => sibling((x, x), same<tuple<Grade, i64>>, same<tuple<Grade, i64>>)\n",
             "const fn b(x: tuple<Grade, i64>) -> bool => few((x, x), same<tuple<Grade, i64>>)\n",
             "const fn c(x: tuple<Grade, i64>) -> bool => bound((x, x), same<tuple<Grade, i64>>)\n",
@@ -1149,12 +1149,12 @@ fn a_reflected_sibling_callback_keeps_its_own_verdict() {
     let shared = |first: bool, given: &str| {
         let (parameters, call) = if first {
             (
-                "given: tuple<Ps>, f: const fn(...{Ps}) -> bool, g: const fn(...{Qs}{3}) -> bool",
+                "given: tuple<...Ps>, f: const fn(...{Ps}) -> bool, g: const fn(...{Qs}{3}) -> bool",
                 format!("{given}, same<tuple<Grade, i64>>, scalar"),
             )
         } else {
             (
-                "g: const fn(...{Qs}{3}) -> bool, given: tuple<Ps>, f: const fn(...{Ps}) -> bool",
+                "g: const fn(...{Qs}{3}) -> bool, given: tuple<...Ps>, f: const fn(...{Ps}) -> bool",
                 format!("scalar, {given}, same<tuple<Grade, i64>>"),
             )
         };
@@ -1205,19 +1205,19 @@ fn a_reflected_sibling_callback_keeps_its_own_verdict() {
         let grade = format!("m.hgl:11:{same} operator/operator.no_candidate OPS-2, GEN-5");
         cases.extend([
             (
-                fitted(first, ("tuple<Ps>", "{3}"), literal),
+                fitted(first, ("tuple<...Ps>", "{3}"), literal),
                 vec![
                     grade.clone(),
                     "m.hgl:11:93 type/pack.cardinality GEN-10".into(),
                 ],
             ),
-            (fitted(first, ("tuple<Ps>", ""), literal), vec![grade]),
+            (fitted(first, ("tuple<...Ps>", ""), literal), vec![grade]),
             (
-                fitted(first, ("tuple<Ps>", "{3}"), pretyped),
+                fitted(first, ("tuple<...Ps>", "{3}"), pretyped),
                 vec!["m.hgl:11:116 type/pack.cardinality GEN-10".into()],
             ),
             (
-                fitted(first, ("tuple<Ps>", ""), pretyped),
+                fitted(first, ("tuple<...Ps>", ""), pretyped),
                 vec!["m.hgl:11:75 operator/operator.no_candidate GEN-5".into()],
             ),
             (
@@ -1246,8 +1246,8 @@ fn a_reflected_sibling_callback_keeps_its_own_verdict() {
         assert_eq!(summary, expected, "{body}\n{}", checked.report);
     }
     let selected = concat!(
-        "operator sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool\n",
-        "impl const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+        "operator sample<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> bool\n",
+        "impl const fn sample<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
         "const fn bad() -> bool => sample((1, 2), same<tuple<Grade, i64>>)\n",
         "const fn good(x: tuple<Grade, i64>) -> bool => sample((x, x), same<tuple<Grade, i64>>)\n",
     );
@@ -1592,7 +1592,7 @@ fn a_lambda_callback_part_keeps_the_exact_candidate() {
 fn a_reflected_call_checks_parts_once_its_inputs_fit() {
     let keyed =
         "const fn sample<...Ps>(f: const fn(...{Ps}) -> bool, given: Ps[key]) -> bool => true\n";
-    let valued = "const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool, values: ...Ps) -> bool => true\n";
+    let valued = "const fn sample<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> bool, values: ...Ps) -> bool => true\n";
     let same = "same<tuple<Grade, i64>>";
     let cases = [
         (
@@ -1770,13 +1770,13 @@ fn a_callback_count_at_a_shared_close_keeps_its_owner() {
     for first in [true, false] {
         let (parameters, callbacks, at) = if first {
             (
-                "given: tuple<Ps>, f: const fn(...{Ps}) -> bool, g: const fn(...{Qs}{3}) -> bool, values: ...Ps",
+                "given: tuple<...Ps>, f: const fn(...{Ps}) -> bool, g: const fn(...{Qs}{3}) -> bool, values: ...Ps",
                 "same<tuple<Grade, i64>>, scalar",
                 "64",
             )
         } else {
             (
-                "given: tuple<Ps>, g: const fn(...{Qs}{3}) -> bool, f: const fn(...{Ps}) -> bool, values: ...Ps",
+                "given: tuple<...Ps>, g: const fn(...{Qs}{3}) -> bool, f: const fn(...{Ps}) -> bool, values: ...Ps",
                 "scalar, same<tuple<Grade, i64>>",
                 "72",
             )

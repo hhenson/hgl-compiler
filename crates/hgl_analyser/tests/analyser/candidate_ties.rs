@@ -2432,8 +2432,8 @@ fn a_nullable_tie_holds_in_a_requirement_that_spells_a_type_pack() {
              impl const fn marked<T>(x: Grade, y: T) -> bool => true\n\
              impl const fn marked<T>(x: T, y: tuple<{first}>) -> bool => false\n\
              impl const fn marked(x: Grade, y: tuple<{rest}>) -> bool => true\n\
-             operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n\
-             impl const fn describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n    \
+             operator describe<A, ...Ts>(a: A, rest: tuple<...Ts>) -> i64\n\
+             impl const fn describe<A, ...Ts>(a: A, rest: tuple<...Ts>) -> i64\n    \
                  requires {condition} => 31\n\
              const fn use_it(rest: tuple<i64, bool>, a: {argument}) -> i64 => describe(a, rest)\n"
         ))
@@ -2441,11 +2441,11 @@ fn a_nullable_tie_holds_in_a_requirement_that_spells_a_type_pack() {
     let before = ("str?, i64, bool", "str, i64, bool");
     let after = ("i64, bool, str?", "i64, bool, str");
     for ((first, rest), condition) in [
-        (before, "marked(Grade, tuple<A, Ts>)"),
+        (before, "marked(Grade, tuple<A, ...Ts>)"),
         (before, "marked(Grade, tuple<A, i64, bool>)"),
-        (before, "marked(Grade, strip_null(tuple<A, Ts>))"),
+        (before, "marked(Grade, strip_null(tuple<A, ...Ts>))"),
         // The binding is beside a later element than it is written as.
-        (after, "marked(Grade, tuple<Ts, A>)"),
+        (after, "marked(Grade, tuple<...Ts, A>)"),
     ] {
         let tied = check(first, rest, condition, "str?");
         assert!(no_candidate(&tied), "{condition}: {}", tied.report);
@@ -2464,9 +2464,9 @@ fn a_nullable_tie_holds_below_a_requirement_with_a_type_pack() {
              impl const fn marked<T>(x: Grade, y: T) -> bool => true\n\
              impl const fn marked<T>(x: T, y: tuple<str?, i64, bool>) -> bool => false\n\
              impl const fn marked(x: Grade, y: tuple<str, i64, bool>) -> bool => true\n\
-             operator via<...Us>(value: tuple<Us>) -> bool\n\
-             impl const fn via<...Us>(value: tuple<Us>) -> bool\n    \
-                 requires marked(Grade, tuple<Us>) => true\n\
+             operator via<...Us>(value: tuple<...Us>) -> bool\n\
+             impl const fn via<...Us>(value: tuple<...Us>) -> bool\n    \
+                 requires marked(Grade, tuple<...Us>) => true\n\
              operator describe<A>(a: A) -> i64\n\
              impl const fn describe<A>(a: A) -> i64 requires via(tuple<A, i64, bool>) => 31\n\
              const fn use_it(a: {argument}) -> i64 => describe(a)\n"
@@ -2486,9 +2486,9 @@ fn a_requirement_that_spells_a_type_pack_is_tested_at_admission() {
         module(&format!(
             "{GRADE}operator marked<X, Y>(x: X, y: Y) -> bool\n\
              impl const fn marked(x: Grade, y: tuple<{supplied}>) -> bool => true\n\
-             operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n\
-             impl const fn describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n    \
-                 requires marked(Grade, tuple<A, Ts>) => 31\n\
+             operator describe<A, ...Ts>(a: A, rest: tuple<...Ts>) -> i64\n\
+             impl const fn describe<A, ...Ts>(a: A, rest: tuple<...Ts>) -> i64\n    \
+                 requires marked(Grade, tuple<A, ...Ts>) => 31\n\
              const fn use_it(rest: tuple<i64, bool>, a: str) -> i64 => describe(a, rest)\n"
         ))
     };
@@ -2523,8 +2523,8 @@ fn marked_only(taken: &str) -> String {
 /// requires `condition`, with `a` of the type `argument`.
 fn describe_with_pack(condition: &str, argument: &str) -> String {
     format!(
-        "operator describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n\
-         impl const fn describe<A, ...Ts>(a: A, rest: tuple<Ts>) -> i64\n    \
+        "operator describe<A, ...Ts>(a: A, rest: tuple<...Ts>) -> i64\n\
+         impl const fn describe<A, ...Ts>(a: A, rest: tuple<...Ts>) -> i64\n    \
              requires {condition} => 31\n\
          const fn use_it(rest: tuple<i64, bool>, a: {argument}) -> i64 => describe(a, rest)\n"
     )
@@ -2539,8 +2539,8 @@ fn a_pack_requirement_beside_a_quantified_conjunct_is_tested() {
     let unmet = marked_only("tuple<str, i64>");
     let each = "each E in types(Ts) { E in {i64, bool} }";
     for condition in [
-        format!("marked(Grade, tuple<A, Ts>) && {each}"),
-        format!("{each} && marked(Grade, tuple<A, Ts>)"),
+        format!("marked(Grade, tuple<A, ...Ts>) && {each}"),
+        format!("{each} && marked(Grade, tuple<A, ...Ts>)"),
         format!("marked(Grade, tuple<A, i64, bool>) && {each}"),
     ] {
         let describe = |argument| describe_with_pack(&condition, argument);
@@ -2562,7 +2562,7 @@ fn a_nullable_tie_holds_below_a_requirement_with_a_variadic_pack() {
         module(&format!(
             "{}operator via<...Us>(items: ...Us) -> bool\n\
              impl const fn via<...Us>(items: ...Us) -> bool\n    \
-                 requires marked(Grade, tuple<Us>) => true\n\
+                 requires marked(Grade, tuple<...Us>) => true\n\
              operator describe<A>(a: A) -> i64\n\
              impl const fn describe<A>(a: A) -> i64 requires via({supplied}) => 31\n\
              const fn use_it(a: {argument}) -> i64 => describe(a)\n",
@@ -2589,7 +2589,7 @@ fn a_nullable_tie_holds_in_a_pack_split_by_another_operand() {
         module(&format!(
             "{marked}operator via<...Us, ...Vs>({parameters}) -> bool\n\
              impl const fn via<...Us, ...Vs>({parameters}) -> bool\n    \
-                 requires marked(Grade, tuple<Vs>) => true\n\
+                 requires marked(Grade, tuple<...Vs>) => true\n\
              operator describe<A>(a: A) -> i64\n\
              impl const fn describe<A>(a: A) -> i64 requires via({operands}) => 31\n\
              const fn use_it(a: {argument}) -> i64 => describe(a)\n"
@@ -2599,11 +2599,11 @@ fn a_nullable_tie_holds_in_a_pack_split_by_another_operand() {
     let unmet = marked_only("tuple<str, str, bool>");
     for (parameters, operands) in [
         (
-            "t: tuple<Us, Vs>, u: tuple<Us>",
+            "t: tuple<...Us, ...Vs>, u: tuple<...Us>",
             "tuple<bool, A, i64, bool>, tuple<bool>",
         ),
         (
-            "u: tuple<Us>, t: tuple<Us, Vs>",
+            "u: tuple<...Us>, t: tuple<...Us, ...Vs>",
             "tuple<bool>, tuple<bool, A, i64, bool>",
         ),
     ] {

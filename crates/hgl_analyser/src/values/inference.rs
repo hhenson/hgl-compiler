@@ -1828,13 +1828,6 @@ impl<'a> Typer<'a> {
                 let traced = matches!(pattern, Type::Trace { .. });
                 let reflected_trace = matches!(pattern, Type::Trace { cell, .. }
                     if cell.any_part(&|ty| matches!(ty, Type::PackMember { .. }), &|_| false));
-                let mut resolved_type = |ty| {
-                    let ty = pack_types.project(ty, &map).unwrap_or_else(|missing| {
-                        self.pack_member_fault(node.at(), &missing);
-                        Type::Unknown
-                    });
-                    placed(self.env.program.resolve_instance_type(ty), &own)
-                };
                 let written_type = written_pack
                     .filter(|(generic, _)| slots[index].type_pack == Some(*generic))
                     .and_then(|(_, types)| types.get(pack.as_ref()?.0))
@@ -1846,7 +1839,23 @@ impl<'a> Typer<'a> {
                             .types
                             .get(pack.as_ref()?.0)
                     });
+                // GEN-29a: a pack of the caller's among the written types
+                // stands for a number of them, not for this one argument;
+                // the count is held at the call (`pack.cardinality`).
+                let forwarded_pack = written_type.is_some_and(|ty| {
+                    matches!(ty, Type::Parameter { at, .. } if self.env.signature.generics.iter()
+                        .any(|generic| generic.at == *at
+                            && matches!(generic.kind, GenericKind::Pack { .. })))
+                });
+                let mut resolved_type = |ty| {
+                    let ty = pack_types.project(ty, &map).unwrap_or_else(|missing| {
+                        self.pack_member_fault(node.at(), &missing);
+                        Type::Unknown
+                    });
+                    placed(self.env.program.resolve_instance_type(ty), &own)
+                };
                 let ty = match (written_type, pattern) {
+                    (Some(_), _) if forwarded_pack => Type::Unknown,
                     (Some(ty), Type::Endpoint(_)) => Type::Endpoint(Box::new(ty.clone())),
                     (None, Type::Endpoint(_)) if slots[index].type_pack.is_some() => {
                         Type::Endpoint(Box::new(Type::Unknown))
