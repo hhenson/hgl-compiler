@@ -7,9 +7,10 @@ A compiler for HGL, written from the
 against the [core conformance cases](https://github.com/hhenson/hgl_core).
 The specification is the authority; this project owns no language rule.
 
-[Release 2026.12.5](docs/releases/2026.12.5.md) uses hgraph 0.9.36.
-The examples show how to pass a struct with a nonempty tuple field between
-nodes and how to calculate fees from a list supplied when the graph is built.
+[Release 2026.12.6](docs/releases/2026.12.6.md) uses hgraph 0.9.36.
+A function's `expect` lines are checked as guards while the program runs.
+A graph with no result can return early from a branch, and a graph can
+return from inside a call's argument.
 
 ## Pipeline
 
@@ -29,9 +30,9 @@ touching the front end. The target, `hgraph`, writes C++ against the
 | Stage | State |
 | --- | --- |
 | Lexer | implemented: tokens and literal values under `LEX-1` to `LEX-29`, less the six rules left to the parser; catalogued diagnostic codes |
-| Parser | implemented: a lossless syntax tree for the supported syntax of the pinned grammar; the parser's part of 75 rules, 53 done, 9 partial and 13 planned |
+| Parser | implemented: a lossless syntax tree for the supported syntax of the pinned grammar; the parser's part of 75 rules, 54 done, 9 partial and 12 planned |
 | Formatter | planned |
-| Analyser, error reporting | partial: modules, parts, declarations, imports, names, written and declared types, the typed bodies of value functions, nodes, sources, graphs and tests, phases, constants and generic selection (`hgl check`); what each pass leaves is in [docs/architecture/analyser.md](docs/architecture/analyser.md) |
+| Analyser, error reporting | partial: modules, parts, declarations, imports, names, written and declared types, the typed bodies of value functions, nodes, sources, graphs and tests, phases, constants, `expect` lines and generic selection (`hgl check`); what each pass leaves is in [docs/architecture/analyser.md](docs/architecture/analyser.md) |
 | Test runner | rejection cases: `# expect-error` annotations matched one to one against diagnostics, for every catalogued code the compiler reports (`hgl test`); tests built and run on hgraph (`hgl test --target hgraph`), where the target writes what they need |
 | Optimiser | first pass: in-place string appends (`hgl_lower::optimise`) |
 | Transpiler | hgraph: the program as C++ against hgraph's graph, node, type and runtime layers (`hgl emit`), built with hgraph's C++ SDK and run (`hgl test`, `hgl run`); it runs core's cases but those listed in `crates/hgl_hgraph/ci/unsupported_cases.toml` |
@@ -54,11 +55,11 @@ install one, check it, unpack it where you choose and put its `bin` on
 `PATH`; to upgrade, install the new release the same way and take the old
 one off `PATH`.
 
-The commands below install the published 2026.12.4 bundle. For another
+The commands below install the published 2026.12.5 bundle. For another
 version, set `VERSION` to its published tag.
 
 ```text
-VERSION=2026.12.4
+VERSION=2026.12.5
 case "$(uname -s)" in
   Darwin) PLATFORM=macos-arm64; sha() { shasum -a 256 "$@"; } ;;
   *) PLATFORM=linux-x86_64; sha() { sha256sum "$@"; } ;;
@@ -133,7 +134,9 @@ output. `--integration` adds a test that runs on the host clock.
 
 ### Test tiers
 
-`cargo test --workspace` runs the gate. Use
+`cargo test --workspace` runs the gate. Its source-length check reads
+this checkout's own workspace, even where the checkout is inside another
+Cargo workspace that excludes it. Use
 `cargo test --workspace --features nightly` for the full set of slow,
 corpus and subprocess tests. Both leave the SDK tests and the check
 that needs a current issue list to their own jobs.
