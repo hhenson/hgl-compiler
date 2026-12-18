@@ -129,33 +129,41 @@ fn workspace_table(dir: &Path) -> Option<toml::Table> {
     }
 }
 
-/// Whether the workspace table lists a path that `path` is, or lies under, in its
-/// `exclude` array. An excluded directory is not part of that workspace.
-fn excludes(workspace: &toml::Table, path: &Path) -> bool {
+/// Whether the workspace at `dir` excludes `root` or a directory above it. Each `exclude`
+/// entry is joined to `dir` and compared as a literal path prefix, as Cargo does (so
+/// `./tests/x` and an absolute path work, and nothing is expanded as a glob).
+fn excludes(workspace: &toml::Table, dir: &Path, root: &Path) -> bool {
     workspace
         .get("exclude")
         .and_then(toml::Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(toml::Value::as_str)
-        .any(|entry| path.starts_with(entry))
+        .any(|entry| root.starts_with(dir.join(entry)))
+}
+
+/// Whether a repository root (a directory holding `.git`) lies between `root` and the
+/// workspace at `dir`, `root` included and `dir` not.
+fn repository_between(dir: &Path, root: &Path) -> bool {
+    root.ancestors()
+        .take_while(|between| *between != dir)
+        .any(|between| between.join(".git").exists())
 }
 
 /// The directory names above `root` that count for classification. `root` must be
 /// canonical. Inside a workspace this is `root`'s path below the outermost workspace
-/// root (so a fixture with a `[workspace]` of its own is classified as the enclosing
-/// scan classifies it). The search stops below a workspace that excludes `root`: an
-/// unrelated outer workspace does not own the checkout. Outside any workspace it is
-/// `root`'s own name, so scanning `project/tests` treats its files as the scan of
-/// `project` does.
+/// root (so a fixture with a `[workspace]` of its own, even one its enclosing manifest
+/// excludes, is classified as the enclosing scan classifies it). The search stops below
+/// a workspace that excludes a separate repository holding `root`: an unrelated outer
+/// workspace does not own a checkout. Outside any workspace it is `root`'s own name, so
+/// scanning `project/tests` treats its files as the scan of `project` does.
 fn path_in_workspace(root: &Path) -> PathBuf {
     let mut outermost = None;
     for dir in root.ancestors() {
         let Some(workspace) = workspace_table(dir) else {
             continue;
         };
-        let below = root.strip_prefix(dir).unwrap_or(root);
-        if excludes(&workspace, below) {
+        if excludes(&workspace, dir, root) && repository_between(dir, root) {
             break;
         }
         outermost = Some(dir);

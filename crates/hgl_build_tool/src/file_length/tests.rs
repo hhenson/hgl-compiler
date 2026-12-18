@@ -1,7 +1,7 @@
 //! Keep the CI file-length gate anchored on the workspace crates and edge cases.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::*;
 
@@ -252,34 +252,52 @@ fn a_checkout_path_containing_tests_does_not_make_source_a_test() -> Result<()> 
     Ok(())
 }
 
-#[test]
-fn an_outer_workspace_that_excludes_the_checkout_does_not_own_it() -> Result<()> {
-    let scratch = tempfile::tempdir()?;
-    let outer = scratch.path();
+/// A checkout at `outer/tests/hgl-compiler` (its own repository) whose manifest excludes
+/// its test fixture, under an outer workspace manifest with `outer_exclude`. Returns the
+/// checkout and the fixture, each holding one 8-line file.
+fn excluded_checkout(outer: &Path, outer_exclude: &str) -> Result<(PathBuf, PathBuf)> {
     fs::write(
         outer.join("Cargo.toml"),
-        "[workspace]\nmembers = []\nexclude = [\"tests/hgl-compiler\"]\n",
+        format!("[workspace]\nmembers = []\nexclude = [{outer_exclude}]\n"),
     )?;
     let checkout = outer.join("tests/hgl-compiler");
-    make_workspace(&checkout)?;
+    fs::create_dir_all(checkout.join(".git"))?;
+    fs::write(
+        checkout.join("Cargo.toml"),
+        "[workspace]\nmembers = []\nexclude = [\"crates/pkg/tests/fixture\"]\n",
+    )?;
     fs::create_dir_all(checkout.join("crates/pkg/src"))?;
     fs::write(checkout.join("crates/pkg/src/lib.rs"), "line\n".repeat(8))?;
-    // A fixture with a workspace of its own is still classified as the checkout does.
     let fixture = checkout.join("crates/pkg/tests/fixture");
     make_workspace(&fixture)?;
     fs::create_dir_all(fixture.join("src"))?;
     fs::write(fixture.join("src/lib.rs"), "line\n".repeat(8))?;
+    Ok((checkout, fixture))
+}
+
+#[test]
+fn an_outer_workspace_that_excludes_the_checkout_does_not_own_it() -> Result<()> {
     let limits = Limits {
         source: 5,
         test: 100,
     };
-
-    for root in [checkout.clone(), checkout.join("crates")] {
-        let report = scan(&root, limits)?;
-        assert_eq!(report.violations.len(), 1, "{root:?}");
-        assert_eq!(report.violations[0].kind, Kind::Source);
+    let scratch = tempfile::tempdir()?;
+    let outer = scratch.path().canonicalize()?;
+    let absolute = format!("\"{}\"", outer.join("tests/hgl-compiler").display());
+    for exclusion in [
+        "\"tests/hgl-compiler\"",
+        "\"./tests/hgl-compiler\"",
+        absolute.as_str(),
+    ] {
+        let (checkout, fixture) = excluded_checkout(&outer, exclusion)?;
+        for root in [checkout.clone(), checkout.join("crates")] {
+            let report = scan(&root, limits)?;
+            assert_eq!(report.violations.len(), 1, "{exclusion} {root:?}");
+            assert_eq!(report.violations[0].kind, Kind::Source);
+        }
+        // The checkout excludes its fixture, which is still a test fixture of it.
+        assert!(scan(&fixture, limits)?.violations.is_empty(), "{exclusion}");
     }
-    assert!(scan(&fixture, limits)?.violations.is_empty());
     Ok(())
 }
 
