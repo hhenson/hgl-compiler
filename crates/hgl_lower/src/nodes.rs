@@ -6,7 +6,7 @@
 //! handler's guards, each designation and each line's guard with these
 //! (TIME-3, TIME-4, TIME-9, FN-16, FN-20).
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Header, Local, Stmt, Value};
+use hgl_analyser::hir::{Callee, EndpointOperation, Expr, ExprKind, Header, Local, Stmt, Value};
 use hgl_analyser::{LocalKind, NamedKind, Signature, Type};
 use hgl_diagnostics::Location;
 
@@ -142,15 +142,29 @@ pub fn required_inputs(inputs: &[usize], handlers: &[Handler]) -> Vec<usize> {
 /// a node reads, in the order of `inputs` (FN-20). An empty list is a
 /// line that reads no input: "checked once, as the node starts". Any
 /// other is "checked each time the node evaluates, before its first
-/// `when` condition ... where every input it reads is valid".
+/// `when` condition ... where every input it reads is valid". An
+/// anonymous function the line calls reads the inputs it captures
+/// (FN-17): the hidden inputs an instance's function argument is given.
 pub fn guard_inputs(inputs: &[usize], condition: &Expr) -> Vec<usize> {
     let mut read = Vec::new();
     condition.walk(&mut |part| {
-        if let ExprKind::Local(local) = part.kind
-            && inputs.contains(&local)
-            && !read.contains(&local)
-        {
-            read.push(local);
+        let callee = match &part.kind {
+            ExprKind::Call { callee, .. } => Some(callee),
+            ExprKind::StaticCallable(callee) => Some(callee.as_ref()),
+            _ => None,
+        };
+        let captured = match callee {
+            Some(Callee::Anonymous(function)) => function.captures.as_slice(),
+            _ => &[],
+        };
+        let direct = match part.kind {
+            ExprKind::Local(local) => Some(local),
+            _ => None,
+        };
+        for &local in direct.iter().chain(captured) {
+            if inputs.contains(&local) && !read.contains(&local) {
+                read.push(local);
+            }
         }
     });
     inputs
