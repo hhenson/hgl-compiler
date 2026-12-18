@@ -429,8 +429,9 @@ fn expect_lines_are_guards_on_the_sdk() {
 /// local of its own. `read_rest` reads a pack's entry and `forward_rest`
 /// gives the pack on, though neither body reads it (FN-8, FN-19);
 /// `guarded`'s `result<i64, E>` returns the line's error where E is
-/// `error` (ERR-5); and `shown` formats with each instance's type
-/// (FMT-3).
+/// `error` (ERR-5); `shown` formats with each instance's type
+/// (FMT-3); and `check_named`'s line gives a function its own named
+/// entry in each instance, `a` or `b` (FN-17, FN-19).
 const INSTANCES: &str = r#"module audit.expect_instances
 
 errors { "order.floor", "order.price", "order.lot" }
@@ -498,6 +499,14 @@ const fn shown<T>(value: T) -> T
     expect format("{}", value) != "" raises "order.price"
 => value
 
+const fn apply_to(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+
+const fn score(a: i64 = 0, b: i64 = 0) -> i64 => a - b
+
+const fn check_named<...Fs>(first: i64, rest: ...{Fs}) -> i64
+    expect apply_to(fn(x) => x + score(...rest), first) > 0 raises "order.lot"
+=> first
+
 const fn firsts(first: i64, rest: ...i64) -> i64
     expect {
         let held = first
@@ -522,6 +531,8 @@ const fn forwards(n: i64) -> i64 => forward_rest(n, 1, 2)
 const fn guarded_err(n: i64) -> bool => is_err(guarded(n, error(message: "unused")))
 const fn shown_i(n: i64) -> i64 => shown(n)
 const fn shown_f(x: f64) -> f64 => shown(x)
+const fn named_a(n: i64) -> i64 => check_named(1, a: n)
+const fn named_b(n: i64) -> i64 => check_named(1, b: n)
 
 test a_membership_selects_per_instance {
     assert positive_i(1) == 1
@@ -585,6 +596,12 @@ test a_generic_result_gives_the_line_error {
     assert !guarded_err(1)
 }
 
+test a_line_carries_its_named_entries {
+    assert named_a(5) == 1
+    assert named_b(0) == 1
+    assert raises("order.lot") { named_b(5) }
+}
+
 test a_pattern_is_read_in_each_instance {
     assert shown_i(2) == 2
     assert shown_f(2.5) == 2.5
@@ -605,7 +622,7 @@ fn expect_lines_of_instances_are_guards_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 12 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 13 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

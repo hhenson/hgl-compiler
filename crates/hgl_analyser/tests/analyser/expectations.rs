@@ -644,3 +644,72 @@ fn many_lines_are_read_in_order() {
             .all(|pair| pair[0].at.span.start < pair[1].at.span.start)
     );
 }
+
+/// FN-20, FN-17, FN-19: an instance's `expect` lines are placed with the
+/// instance's own pack entries, though its body reads none: an anonymous
+/// function written in a line carries them (`specialization.pack_inputs`),
+/// so two instances that differ only in a named entry's key give the
+/// function each its own entry (#1883).
+#[test]
+fn an_instance_places_its_lines_with_its_pack_entries() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "errors { \"order.floor\" }\n",
+            "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "const fn score(a: i64 = 0, b: i64 = 0) -> i64 => a\n",
+            "const fn check_named<...Fs>(first: i64, rest: ...{Fs}) -> i64\n",
+            "    expect apply(fn(x) => x + score(...rest), first) > 0 raises \"order.floor\"\n",
+            "=> first\n",
+            "test reaches_both {\n",
+            "    assert check_named(1, a: 5) == 1\n",
+            "    assert check_named(1, b: 5) == 1\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(checked.summary(), NONE);
+    let limits = hgl_analyser::CallableLimits {
+        size: 200_000,
+        depth: 512,
+        growth: 64,
+    };
+    let mut emitted = hgl_diagnostics::Diagnostics::new();
+    let made = hgl_analyser::monomorphise(&checked.program, limits, &mut emitted);
+    assert!(emitted.is_empty(), "{emitted:?}");
+    let mut keys: Vec<String> = made
+        .instances()
+        .iter()
+        .filter(|made| {
+            let (module, declaration) = made.key.declaration;
+            checked.program.modules[module].declarations[declaration].name == "check_named"
+        })
+        .map(|made| {
+            let lines = made.expectations.as_ref().expect("the lines are placed");
+            let mut entries = Vec::new();
+            for line in &lines.lines {
+                hgl_analyser::hir::walk_statements(
+                    &[hgl_analyser::hir::Stmt::Expr(line.condition.clone())],
+                    &mut |expression| {
+                        // The function `apply` is given.
+                        if let hgl_analyser::hir::ExprKind::StaticCallable(callee) =
+                            &expression.kind
+                            && let hgl_analyser::hir::Callee::Anonymous(function) = &**callee
+                        {
+                            entries.extend(
+                                function
+                                    .specialization
+                                    .pack_inputs
+                                    .iter()
+                                    .map(|entry| format!("{:?}", entry.key)),
+                            );
+                        }
+                    },
+                );
+            }
+            entries.join(",")
+        })
+        .collect();
+    keys.sort();
+    assert_eq!(keys, ["Name(\"a\")", "Name(\"b\")"]);
+}

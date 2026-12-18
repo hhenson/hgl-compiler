@@ -534,11 +534,15 @@ impl Program {
             })
             .flatten()
             .and_then(|lines| {
+                // The lines' own pack entries, which an anonymous
+                // function written in them carries (FN-17, FN-19), and
+                // not the body's: the body may forward none.
                 let placing = InstanceArguments {
                     selections: declared
                         .expect_selecting
                         .get(declaration)
                         .map_or(&[], Vec::as_slice),
+                    pack_inputs: inputs.pack_inputs.unwrap_or_default(),
                     changed_results: RefCell::new(Vec::new()),
                     ..arguments
                 };
