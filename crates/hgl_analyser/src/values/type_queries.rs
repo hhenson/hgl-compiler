@@ -7,10 +7,10 @@
 use crate::body::{OwnerId, Site, Use};
 use crate::values::SourceUse;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
-use hgl_source::FileId;
+use hgl_source::{FileId, Span};
 
 use super::{Typer, tables};
 use crate::constant::{
@@ -200,7 +200,7 @@ fn query_type_with_bindings_inner(
                 typer.declare(&parameter.name, parameter.at, kind, ty, true);
             }
             if !instance.is_empty() {
-                typer.declare_query_locals(query, query.used, instance);
+                typer.declare_query_locals(query, instance);
             }
             let Some(operand) = query.operand(crate::body::terms::Operand::Sole) else {
                 return QueryType::Unresolved;
@@ -273,24 +273,30 @@ fn only_in_instance(at: Location, bindings: &[(Location, Argument)]) -> bool {
     bindings.contains(&waits(at))
 }
 
-/// The initializer of the local declared at `at` without a written type,
-/// whose type is the initializer's (EXPR-3).
-fn initializer(body: &crate::body::OwnerBody, at: Location) -> Option<crate::body::Use> {
+/// The initializers of the locals declared in `body` without a written
+/// type, whose type is the initializer's (EXPR-3), by the span of the
+/// name. One walk of the owner serves a whole capture or replay.
+fn initializers(body: &crate::body::OwnerBody) -> HashMap<Span, crate::body::Use> {
     use crate::body::{Term, walk};
+    #[cfg(test)]
+    INITIALIZER_WALKS.set(INITIALIZER_WALKS.get() + 1);
     walk::reached(body, walk::roots(body))
         .into_iter()
-        .find_map(|reached| match body.term(reached.term) {
-            Term::Bind { binder }
-                if binder.annotation.is_none()
-                    && binder
-                        .name
-                        .as_ref()
-                        .is_some_and(|name| name.span == at.span) =>
-            {
-                binder.default
+        .filter_map(|reached| match body.term(reached.term) {
+            Term::Bind { binder } if binder.annotation.is_none() => {
+                Some((binder.name.as_ref()?.span, binder.default?))
             }
             _ => None,
         })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Walks of an owner for its initializers ([`initializers`]).
+    pub(crate) static INITIALIZER_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Initializers read for a replayed local.
+    pub(crate) static REPLAYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Resolves declaration-level `ConstantValue::DeferredTypeQuery` entries left
@@ -1156,13 +1162,45 @@ impl<'a> Typer<'a> {
     /// Any other local left out, and a replayed one that can be null,
     /// stays undeclared: the query is not settled here, and waits for
     /// the instance's reread.
-    fn declare_query_locals(
-        &mut self,
-        query: &SourceUse,
-        root: crate::body::Use,
-        bindings: &[(Location, Argument)],
-    ) {
-        for reference in crate::body::walk::references(query.body(), root) {
+    fn declare_query_locals(&mut self, query: &SourceUse, bindings: &[(Location, Argument)]) {
+        /// The references left to read under one root, and the replayed
+        /// local whose initializer the root is, declared once they are read.
+        struct Replay {
+            references: std::vec::IntoIter<crate::body::Use>,
+            local: Option<(Location, LocalKind, String, crate::body::Use)>,
+        }
+        let body = query.body();
+        let references = |root| {
+            crate::body::walk::references(body, root)
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
+        let mut index = None;
+        // An initializer's locals are declared before it is read. The
+        // stack, not recursion, holds each pending initializer.
+        let mut pending = vec![Replay {
+            references: references(query.used),
+            local: None,
+        }];
+        while let Some(replay) = pending.last_mut() {
+            let Some(reference) = replay.references.next() else {
+                let Some(Replay {
+                    local: Some((at, kind, name, value)),
+                    ..
+                }) = pending.pop()
+                else {
+                    continue;
+                };
+                #[cfg(test)]
+                REPLAYS.set(REPLAYS.get() + 1);
+                let ty = self.in_type_query(|typer| typer.read_source(&query.to(value), None).ty);
+                // ERR-12: where its type was unknown, the declaration
+                // could not tell whether a null test guards the query.
+                if !matches!(ty, Type::Nullable(_)) {
+                    self.declare(&name, at, kind, ty, true);
+                }
+                continue;
+            };
             let Some(Binding::Local { at, kind }) =
                 self.env.program.binding_of(query.owner, reference)
             else {
@@ -1171,28 +1209,24 @@ impl<'a> Typer<'a> {
             if *kind == LocalKind::GenericParameter || self.flow.declared.contains_key(at) {
                 continue;
             }
-            let Some(name) = crate::body::walk::name(query.body(), reference) else {
+            let Some(name) = crate::body::walk::name(body, reference) else {
                 continue;
             };
-            let ty = match bindings.iter().find(|(loc, _)| loc == at) {
-                Some((_, Argument::Type(ty))) => ty.clone(),
-                Some((_, Argument::NoResult)) => {
-                    let Some(value) = initializer(query.body(), *at) else {
-                        continue;
-                    };
-                    self.declare_query_locals(query, value, bindings);
-                    let ty =
-                        self.in_type_query(|typer| typer.read_source(&query.to(value), None).ty);
-                    // ERR-12: where its type was unknown, the declaration
-                    // could not tell whether a null test guards the query.
-                    if matches!(ty, Type::Nullable(_)) {
-                        continue;
-                    }
-                    ty
+            match bindings.iter().find(|(loc, _)| loc == at) {
+                Some((_, Argument::Type(ty))) => {
+                    self.declare(&name.text, *at, *kind, ty.clone(), true);
                 }
-                _ => continue,
-            };
-            self.declare(&name.text, *at, *kind, ty, true);
+                Some((_, Argument::NoResult)) => {
+                    let index = index.get_or_insert_with(|| initializers(body));
+                    if let Some(&value) = index.get(&at.span) {
+                        pending.push(Replay {
+                            references: references(value),
+                            local: Some((*at, *kind, name.text.to_string(), value)),
+                        });
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1216,6 +1250,7 @@ impl<'a> Typer<'a> {
         let mut locals = Vec::new();
         let mut replays = Vec::new();
         // The query, then each initializer replayed for it.
+        let mut index = None;
         let mut roots = vec![(query.used, false)];
         while let Some((root, in_initializer)) = roots.pop() {
             for reference in crate::body::walk::references(query.body(), root) {
@@ -1247,7 +1282,8 @@ impl<'a> Typer<'a> {
                     // GEN-7 I3, TYPE-18: a provisional operator result can
                     // change in the instance. Capture what its initializer
                     // reads, and type the initializer where the query is read.
-                    match initializer(query.body(), *at) {
+                    let index = index.get_or_insert_with(|| initializers(query.body()));
+                    match index.get(&at.span).copied() {
                         // A guard can refine what the initializer gives.
                         Some(value) if !present => {
                             roots.push((value, true));
@@ -1388,4 +1424,50 @@ fn member_queries_keep_their_declaration_level() {
             "{declaration}"
         );
     }
+}
+
+/// TYPE-18, GEN-7 D2: the tag reads `marker`'s result through a chain of
+/// aliases, each a provisional local the capture and each trial replay.
+#[cfg(test)]
+fn alias_chain(length: usize) -> String {
+    let aliases: String = (1..=length)
+        .map(|alias| format!("    let x{alias} = x{}\n", alias - 1))
+        .collect();
+    format!(
+        r#"struct Tag<const K: Type> {{ rank: i64 }}
+const fn values<T>() -> list<T> => []
+operator descriptor<I, O>(input: I) -> O
+impl const fn descriptor(input: list<i64>) -> bool => true
+impl const fn descriptor(input: list<str>) -> str => ""
+operator marker<A, R>(a: A) -> R
+impl const fn marker<A>(a: A) -> i64 => 42
+impl const fn marker(a: str) -> bool => false
+const fn keep<A, B>(a: A, b: B) -> A => a
+const fn probe<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> bool
+    requires T in {{i64, str}} {{
+    let xs = values<T>()
+    let x0 = marker(v)
+{aliases}    let tag = Tag<type(descriptor(keep(xs, x{length})))>(rank: 1)
+    return (tag, 1) == (a, 1)
+}}
+"#
+    )
+}
+
+/// TYPE-18, GEN-7: a capture or a replay walks its owner for initializers
+/// once, however long the chain of aliases it follows (#1846).
+#[test]
+fn an_alias_chain_walks_its_owner_once_per_read() {
+    let walks = |length: usize| {
+        let (diagnostics, walks) = crate::body::tests::analyse_with_core(
+            &alias_chain(length),
+            || INITIALIZER_WALKS.set(0),
+            || INITIALIZER_WALKS.get(),
+        );
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        walks
+    };
+    let short = walks(2);
+    assert!(short > 0);
+    assert_eq!(walks(40), short);
 }
