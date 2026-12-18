@@ -14,6 +14,8 @@
 //!   the operator is called by name or written as a symbol (OPS-2);
 //! * of a function's parameter defaults, those of the parameters the
 //!   call leaves out (UNIT-8);
+//! * of a function's `expect` lines, what each condition reads, as a
+//!   call checks them (FN-20);
 //! * of a callable parameter, the static function the caller supplied
 //!   where the body invokes it (FN-17);
 //! * of a struct's field defaults, the default selected for each field
@@ -187,6 +189,12 @@ struct PackBodies {
     waiting: VecDeque<(Declared, usize)>,
     bound: HashMap<Declared, Vec<Vec<Part>>>,
     guarded_constants: HashMap<(Declared, Location), Vec<Part>>,
+    /// UNIT-8: what the kept readings of the directly invoked anonymous
+    /// function written at a location read, worked out once and without
+    /// repeats. What a reading reads does not depend on where it is
+    /// reached from, so a nested reading, one for each pass of a CTRL-12
+    /// field loop, is walked once, not once for each path to it.
+    direct_reads: HashMap<Location, Vec<Part>>,
 }
 
 impl PackBodies {
@@ -320,16 +328,23 @@ fn reads_of(
             });
         }
         ExprKind::Call {
-            callee: Callee::Unread | Callee::UnreadWithConnection,
+            callee: Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall,
             ..
         } => {
             // UNIT-8: a directly invoked anonymous function, read through
-            // its kept body, including a branch that never runs.
-            for statements in callbacks.direct_bodies(program, visited.at) {
-                walk_statements(statements, &mut |value| {
-                    reads_of(program, value, callbacks, packs, reads);
-                });
+            // its kept bodies, including a branch that never runs.
+            if !packs.direct_reads.contains_key(&visited.at) {
+                let mut found = Vec::new();
+                for statements in callbacks.direct_bodies(program, visited.at) {
+                    walk_statements(statements, &mut |value| {
+                        reads_of(program, value, callbacks, packs, &mut found);
+                    });
+                }
+                found.sort_unstable();
+                found.dedup();
+                packs.direct_reads.insert(visited.at, found);
             }
+            reads.extend(packs.direct_reads[&visited.at].iter().copied());
         }
         ExprKind::Construct {
             module,
@@ -749,6 +764,14 @@ fn parts_of(
             });
             parts.push((Part::Body(declared), reads));
         }
+        // FN-20: a call checks the callee's `expect` lines before its
+        // body runs, so what a condition reads the call reads.
+        if let Some(lines) = module.expectations.get(position)
+            && !lines.lines.is_empty()
+        {
+            let conditions: Vec<&Expr> = lines.lines.iter().map(|line| &line.condition).collect();
+            parts.push((Part::Body(declared), gather(&conditions, packs)));
+        }
         let defaults = module.defaults.get(position).map_or(&[][..], Vec::as_slice);
         match module.details.get(position) {
             Some(Detail::Struct(read)) => {
@@ -1001,5 +1024,74 @@ fn report_defaults(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &m
             message,
             "UNIT-8",
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CallbackUses, PackBodies, parts_of};
+    use crate::body::tests::analyse_files;
+    use hgl_diagnostics::Diagnostics;
+    use hgl_source::SourceMap;
+
+    /// UNIT-8, FN-17, CTRL-12 (#1879): nested direct anonymous calls in a
+    /// field loop keep one reading for each field at each level. Each
+    /// reading is walked once for each pass of the callback summary and
+    /// once for the cycle graph, not once for each path to it, which
+    /// would be `FIELDS ^ (DEPTH - 1)`.
+    #[test]
+    fn nested_direct_readings_in_a_field_loop_are_walked_once() {
+        const FIELDS: usize = 8;
+        const DEPTH: usize = 6;
+        let fields: String = (0..FIELDS)
+            .map(|field| format!("    f{field}: i64 = {field}\n"))
+            .collect();
+        let mut condition = "f(seed())".to_owned();
+        for level in 0..DEPTH {
+            condition = format!("(fn(v{level}: i64) -> bool => {condition})(field)");
+        }
+        let text = format!(
+            "module m\nerrors {{ \"order.lot\" }}\nstruct Row {{\n{fields}}}\n\
+             const fn seed(n: i64 = 0) -> i64 => n\n\
+             const fn apply(row: Row, f: const fn(i64) -> bool) -> bool\n\
+             \x20   expect {{\n\
+             \x20       for name, field in row {{\n\
+             \x20           let held = {condition}\n\
+             \x20       }}\n\
+             \x20       true\n\
+             \x20   }} raises \"order.lot\"\n\
+             => true\n"
+        );
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let mut files: Vec<_> = crate::CORE_FILES
+            .iter()
+            .map(|&(name, text)| sources.add(name, text).unwrap())
+            .collect();
+        files.push(sources.add("m.hgl", &text).unwrap());
+        let program = analyse_files(&sources, &files, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let module = program
+            .modules
+            .iter()
+            .position(|module| module.path == "m")
+            .expect("the module");
+        let readings = program.modules[module].direct_anonymous.len();
+        // Each level but the innermost captures `field`, so keeps one
+        // reading for each field; the innermost reads none, and keeps one.
+        assert_eq!(readings, FIELDS * (DEPTH - 1) + 1);
+
+        let callbacks = CallbackUses::of(&program);
+        let summary = callbacks.direct_walks.get();
+        // One declaration with a callable parameter, read until nothing
+        // changes: a pass that finds the invocation and one that confirms.
+        assert!(summary <= 2 * readings, "{summary} walks of {readings}");
+        let mut packs = PackBodies::default();
+        let mut parts = Vec::new();
+        for index in 0..program.modules.len() {
+            parts_of(&program, index, &callbacks, &mut packs, &mut parts);
+        }
+        let graph = callbacks.direct_walks.get() - summary;
+        assert!(graph <= readings, "{graph} walks of {readings}");
     }
 }

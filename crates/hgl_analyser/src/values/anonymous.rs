@@ -254,6 +254,8 @@ impl Typer<'_> {
             .is_some_and(|scope| scope.immediate_values.is_some());
         self.flow.temporal = None;
         self.flow.dynamic = None;
+        // FN-20: a graph's condition's own reports start here.
+        let reported = self.results.diagnostics.len();
         let (output, needs_pack_inputs, live_result, nested_call) = self.with_env(env, |typer| {
             typer.flow.must_return = false;
             typer.flow.returned = false;
@@ -281,6 +283,11 @@ impl Typer<'_> {
                 ),
                 _ => None,
             };
+            if let Some(body) = statements.as_deref()
+                && direct_call.is_some()
+            {
+                typer.fixed_body(body, reported);
+            }
             let live_result = typer.modes.graph
                 && !typer.modes.type_query
                 && typer

@@ -85,11 +85,12 @@ When several documented declarations have the same label, the second and
 later use `~2`, `~3`, and so on before `#example-N`, in part and source
 order. Ordinary test selectors keep their `module.path::name` spelling.
 
-## JSON model version 2
+## JSON model version 3
 
 The [JSON Schema](documentation.schema.json) specifies the fields of
-`schemaVersion: 2`. Consumers can select the model contract using
-`schemaVersion`.
+`schemaVersion: 3`. Consumers can select the model contract using
+`schemaVersion`. Version 3 adds each declaration's `expects` (FN-20) to
+version 2, and changes nothing else.
 
 - `modules` gives module paths in lexical order. Each module lists
   `parts` in part order, starting with the unnamed part when present.
@@ -108,7 +109,9 @@ The [JSON Schema](documentation.schema.json) specifies the fields of
   ordered by the implementing module, part and source position.
 - Interfaces give analysed types and roles, generic and configuration
   parameters, ordinary parameters, result and any requires clause.
-  Each parameter list preserves declaration order. Types are HGL-like
+  `expects` gives a function's `expect` lines (FN-20) in written order,
+  each as source text from `expect` to its code; the HTML signature keeps
+  them too (SDOC-4). Each parameter list preserves declaration order. Types are HGL-like
   display strings. Where a generic parameter, parameter or result has
   a `written` field, it gives that source fragment, including any
   qualification, modifiers and defaults. Defaults, requires and

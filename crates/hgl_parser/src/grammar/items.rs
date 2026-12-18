@@ -5,7 +5,7 @@
 // Brings every kind into scope by its bare name, so that the grammar reads
 // `self.at(KwFn)` and not `self.at(SyntaxKind::KwFn)`.
 use crate::kind::SyntaxKind::*;
-use crate::parser::{Bracket, Context, Parser};
+use crate::parser::{Bracket, Choice, Context, Parser, Verdict};
 
 /// The declaration that starts at the cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -421,8 +421,9 @@ impl Parser<'_> {
     /// ```text
     /// function_decl = { warning_annotation, NL },
     ///     [ "export" | "impl" ], [ "const" ], "fn",
-    ///     callable_name, [ generic_parameters ], function_signature,
-    ///     [ requires_clause ], function_body ;
+    ///     callable_name, [ generic_parameters ], [ configuration_parameters ],
+    ///     function_signature, [ requires_clause ], { expect_clause },
+    ///     function_body ;
     /// function_body = "=>", expression | block ;
     /// ```
     fn function_decl(&mut self, test_helper: bool) {
@@ -472,6 +473,7 @@ impl Parser<'_> {
         self.expect(KwFn);
         self.expect_name("a function name");
         self.callable_header();
+        self.expect_clauses();
         // LEX-5: `=>` cannot begin a declaration, so it may start a line.
         if self.at(FatArrow) && !self.cut() {
             self.arrow_body();
@@ -481,6 +483,85 @@ impl Parser<'_> {
             self.expected("`=>` or `{`");
         }
         self.finish();
+    }
+
+    /// `{ expect_clause }` after a declaration's signature and its
+    /// `requires`, each clause on a line of its own or not (FN-20).
+    ///
+    /// LEX-10: `expect` is a contextual name, "at the head of a clause
+    /// after a declaration's signature". There, and only there, it begins
+    /// a clause; a function, a parameter or a local may be named `expect`.
+    /// A blank line ends the declaration's header, as it ends any
+    /// statement (LEX-5).
+    fn expect_clauses(&mut self) {
+        while self.at_word("expect") && !self.cut() {
+            self.expect_clause();
+        }
+    }
+
+    /// `expect_clause = "expect", expression, "raises", STRING_LITERAL ;`
+    ///
+    /// FN-20: "a line that lists none is incomplete
+    /// (`syntax.expected_token`)". The code is last on the line, so the
+    /// condition ends at `raises`, a reserved word that continues no
+    /// expression, and the body's `{` after it is no part of the clause.
+    fn expect_clause(&mut self) {
+        self.start(ExpectClause);
+        self.bump();
+        if self.goes_on("a condition") {
+            self.expression();
+            if self.eat(KwRaises) {
+                self.expect(Str);
+            } else {
+                self.expected_rule("`raises` and the code the line lists", "FN-20");
+            }
+        }
+        self.finish();
+    }
+
+    /// FN-20: "A declaration with no body, an operator's or a native one,
+    /// takes no `expect`." The clause is read, so what follows it is
+    /// read as it would be, and reported once. A line that begins
+    /// `expect(`, the `(` directly after the name, may be a call
+    /// (LEX-27): a store statement of an application (UNIT-14), which may
+    /// follow the declaration. It is a clause when `raises` follows:
+    /// `expect(x > 0) raises ...` and `expect (x > 0) raises ...` both are.
+    fn no_expect_clauses(&mut self, what: &str) {
+        while self.at_word("expect")
+            && !self.cut()
+            && !(self.broken()
+                && self.nth(1) == LParen
+                && self.adjacent_at(1)
+                && !self.raises_follows())
+        {
+            self.error(
+                &format!("{what} takes no `expect`: it has no body whose call it guards"),
+                "FN-20",
+                Some("an `expect` line is written on a function or an `impl` candidate"),
+            );
+            self.expect_clause();
+        }
+    }
+
+    /// True when a `raises` (FN-20) follows the condition the name under
+    /// the cursor begins: the line is an `expect` clause, not a statement,
+    /// which no `raises` is part of. The condition is read as the clause
+    /// reads it, then taken back, so it ends where LEX-5 ends it, across a
+    /// line break where an operator waits for its operand (EXPR-10 among
+    /// them) and at a blank line. The probe reads the `(` as a
+    /// parenthesis, a level deeper than a call's argument list, so it
+    /// keeps nothing it learns ([`Parser::choose_apart`]).
+    fn raises_follows(&mut self) -> bool {
+        let verdict = self.choose_apart(Choice::ExpectClause, |parser| {
+            parser.bump();
+            parser.expression();
+            if parser.at(KwRaises) && !parser.cut() {
+                Verdict::Yes
+            } else {
+                Verdict::No
+            }
+        });
+        verdict == Verdict::Yes
     }
 
     /// `warning_annotation = "@", "suppress_warning", "(", STRING_LITERAL, ")" ;`
@@ -907,6 +988,7 @@ impl Parser<'_> {
         self.expect(KwOperator);
         self.expect_name("an operator name");
         self.callable_header();
+        self.no_expect_clauses("an operator's declaration");
         // LEX-10: `properties` is a name with a meaning only here. Like
         // `requires`, a properties clause may stand on its own line.
         // LEX-5: a `properties` clause continues its operator declaration.
@@ -1099,6 +1181,7 @@ impl Parser<'_> {
         self.expect(KwFn);
         self.expect_name("a function name");
         self.callable_header();
+        self.no_expect_clauses("a native declaration");
         // NATIVE-3: no body is a declaration; `{}` and `{ when; }` are
         // implementations. A brace on the next line still opens that
         // body (LEX-5).

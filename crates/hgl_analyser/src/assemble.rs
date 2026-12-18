@@ -185,6 +185,7 @@ fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
         store: Vec::new(),
         store_body: None,
         defaults: Vec::new(),
+        expectations: Vec::new(),
         phases: Vec::new(),
         sources: Vec::new(),
         written: Vec::new(),
@@ -204,6 +205,7 @@ fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
         error_codes: Vec::new(),
         accepted_codes: Default::default(),
         selecting: Vec::new(),
+        expect_selecting: Vec::new(),
         direct_anonymous: Vec::new(),
         graph_return_checks: Vec::new(),
     });

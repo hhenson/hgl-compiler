@@ -93,6 +93,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/requirements/fields.rs",
     "values/requirements/finite.rs",
     "values/requirements/solving.rs",
+    "values/requirements/type_pass.rs",
     "values/quantifiers.rs",
     "values/requirement_solver.rs",
     // Slice 5 (#1441), C3: callbacks.
@@ -109,6 +110,8 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/lifting.rs",
     // Slice 5 (#1441), C4: tests and run.
     "values/evals.rs",
+    // #1331: a declaration's `expect` lines (FN-20).
+    "values/expectations.rs",
     // Slice 5 (#1441), C4: dispatch and remaining helpers.
     "values/expressions.rs",
     "values/anonymous/flow.rs",
@@ -223,6 +226,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/requirements/fields.rs", 0),
     ("values/requirements/finite.rs", 0),
     ("values/requirements/solving.rs", 0),
+    ("values/requirements/type_pass.rs", 0),
     ("values/quantifiers.rs", 0),
     ("values/requirement_solver.rs", 0),
     // Slice 5 (#1441), C3: callbacks.
@@ -239,6 +243,8 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/lifting.rs", 0),
     // Slice 5 (#1441), C4: tests and run.
     ("values/evals.rs", 1),
+    // #1331: a declaration's `expect` lines (FN-20).
+    ("values/expectations.rs", 0),
     // Slice 5 (#1441), C4: dispatch and remaining helpers.
     ("values/expressions.rs", 2),
     ("values/anonymous/flow.rs", 0),
@@ -292,6 +298,7 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/values/calls.rs", 1),
     ("src/values/endpoints.rs", 1),
     ("src/values/evals.rs", 2),
+    ("src/values/expectations.rs", 1),
     ("src/values/expressions.rs", 1),
     ("src/values/operands.rs", 1),
     ("src/values/results.rs", 1),

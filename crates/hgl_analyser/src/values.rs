@@ -61,6 +61,7 @@ pub(crate) use candidates::{Selecting, select_in_instance};
 pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
+pub(crate) use requirements::instance_name;
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;
@@ -98,6 +99,8 @@ pub(crate) use dependent_packs::PackTypes;
 // The endpoint operations and an `endpoint<T>` parameter's argument (TIME-9).
 mod endpoints;
 mod env;
+// A declaration's `expect` lines, read where it is declared (FN-20).
+mod expectations;
 pub(crate) use endpoints::node_endpoint_reads;
 // A test's block, `assert`, `eval` and traces; a run statement and the store (TST-3, RUN-1).
 mod evals;
@@ -291,6 +294,8 @@ pub(crate) fn check(
         let mut generic_field_loops = Vec::new();
         let mut deferred_list_sizes = Vec::new();
         let mut inferred_keys: HashMap<(usize, usize), Vec<TermKey>> = HashMap::new();
+        let mut expectations = Vec::with_capacity(module.declarations.len());
+        let mut expect_selected = Vec::with_capacity(module.declarations.len());
         for (position, declaration) in module.declarations.iter().enumerate() {
             {
                 let of_struct;
@@ -439,6 +444,30 @@ pub(crate) fn check(
             bodies.push(body);
             selected.push(calls);
             graph_return_checks.push(check_return);
+            // FN-20: the `expect` lines, read where the declaration is.
+            let (lines, calls) = match module.details.get(position) {
+                Some(Detail::Callable(signature))
+                    if expectations::has_lines(program, declaration) =>
+                {
+                    // UNIT-8: a condition's directly invoked anonymous
+                    // function keeps its body, as a body's does, so the
+                    // cycle check reads the calls in it.
+                    let lines =
+                        Typer::bare(program, module, declaration, signature, found, diagnostics)
+                            .record_direct_anonymous(&direct)
+                            .expectations(module.phases.get(position).copied().flatten());
+                    // GEN-7: the candidate a condition's call selects in an
+                    // instance is no call of the body's: the lines keep
+                    // their own, which each instance selects as it places
+                    // them (`instance.rs`, #1871).
+                    let mut calls = selecting.take();
+                    candidates::record_tag_tests(&lines.as_body(), &mut calls);
+                    (lines, calls)
+                }
+                _ => (hir::Expectations::default(), Vec::new()),
+            };
+            expectations.push(lines);
+            expect_selected.push(calls);
         }
         for &(file_index, owner) in &module.instantiations {
             let body = tree.owner(owner);
@@ -467,6 +496,7 @@ pub(crate) fn check(
             let body = Typer::read(env, found.selecting, diagnostics)
                 .report_calls(reports, Part::Body)
                 .record_resolved_written(&resolved_written)
+                .record_direct_anonymous(&direct)
                 .test();
             test_bodies.push(body);
         }
@@ -482,6 +512,7 @@ pub(crate) fn check(
             Typer::read(env, found.selecting, diagnostics)
                 .report_calls(reports, Part::Body)
                 .record_resolved_written(&resolved_written)
+                .record_direct_anonymous(&direct)
                 .store(&module.store, &store_stand_ins)
         });
         // RUN-1, RUN-6: an application's run statement reads the
@@ -491,6 +522,7 @@ pub(crate) fn check(
             Typer::new(program, module, &stand_in, &empty, found, diagnostics)
                 .report_calls(reports, Part::Body)
                 .record_resolved_written(&resolved_written)
+                .record_direct_anonymous(&direct)
                 .run_statement(store_body.as_ref())
         });
         // UNIT-8: "Defaults remain required-constant/cold expressions
@@ -568,6 +600,18 @@ pub(crate) fn check(
         if let Some(run) = &mut run_body {
             lifting::record_run(program, run);
         }
+        // FN-20, FN-14, FN-17: a condition's calls are finished as a
+        // body's are, its callback captures given as runtime arguments,
+        // before the instances it asks for are made. A condition is value
+        // code, in a graph too: it reads only what is fixed then.
+        for lines in expectations
+            .iter_mut()
+            .filter(|lines| !lines.lines.is_empty())
+        {
+            let mut body = lines.as_body();
+            lifting::record(program, &mut body, false);
+            *lines = lines.with_body(body);
+        }
         for slot in defaults.iter_mut().flatten() {
             if let Some(default) = slot.take() {
                 let mut body = default.into_body();
@@ -581,7 +625,9 @@ pub(crate) fn check(
         program.modules[index].run_body = run_body;
         program.modules[index].store_body = store_body;
         program.modules[index].defaults = defaults;
+        program.modules[index].expectations = expectations;
         program.modules[index].selecting = selected;
+        program.modules[index].expect_selecting = expect_selected;
         program.modules[index]
             .direct_anonymous
             .extend(direct.into_inner());
@@ -654,6 +700,79 @@ pub(crate) fn reread_instance_body(
     project: &dyn Fn(&Type) -> Type,
     diagnostics: &mut Diagnostics,
 ) -> Option<InstanceRead> {
+    in_instance(
+        program,
+        (module, declaration),
+        (signature, map),
+        inputs,
+        project,
+        |env, found, reading| {
+            read_instance_body(
+                program,
+                (module, declaration),
+                env,
+                found,
+                reading,
+                inputs,
+                diagnostics,
+            )
+        },
+    )
+}
+
+/// FN-20, GEN-7: the `expect` lines of `declaration` read again with
+/// the concrete types and inputs of an instance, as
+/// [`reread_instance_body`] reads its body: what only the instance
+/// decides is read and judged there, the type a selected candidate gives
+/// and each use of it (I3), the failure type of its result, a dependent
+/// pattern, the labels of a `switch` and a pack's entries. What reading
+/// them so reports is put in `diagnostics`, and gives `None`.
+pub(crate) fn reread_instance_expectations(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    (signature, map): (&Signature, &[(Location, &crate::Argument)]),
+    inputs: crate::InstanceInputs<'_>,
+    project: &dyn Fn(&Type) -> Type,
+    diagnostics: &mut Diagnostics,
+) -> Option<hir::Expectations> {
+    let phase = program.modules[module]
+        .phases
+        .get(declaration)
+        .copied()
+        .flatten();
+    in_instance(
+        program,
+        (module, declaration),
+        (signature, map),
+        inputs,
+        project,
+        |env, found, _| {
+            let mut reports = Diagnostics::new();
+            let lines = Typer::from_env(env, found.selecting, &mut reports).expectations(phase);
+            let failed = reports.has_errors();
+            for report in reports.as_slice() {
+                if !diagnostics.as_slice().contains(report) {
+                    diagnostics.emit(report.clone());
+                }
+            }
+            (!failed).then_some(lines)
+        },
+    )
+}
+
+/// Gives `read` the environment, the tables and the signature that
+/// read `declaration`'s source with the concrete types of an instance
+/// (GEN-7): its body ([`reread_instance_body`]) or its `expect` lines
+/// ([`reread_instance_expectations`]). A closure takes them because
+/// they borrow what is made here.
+fn in_instance<R>(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    (signature, map): (&Signature, &[(Location, &crate::Argument)]),
+    inputs: crate::InstanceInputs<'_>,
+    project: &dyn Fn(&Type) -> Type,
+    read: impl for<'e> FnOnce(Env<'e>, Tables<'e>, &'e Signature) -> R,
+) -> R {
     let owner = &program.modules[module];
     let declared = &owner.declarations[declaration];
     let store = &program.body_tree;
@@ -712,6 +831,21 @@ pub(crate) fn reread_instance_body(
         ..Env::new(program, owner, declared, &reading, found)
             .with_test_candidates(inputs.test_candidates)
     };
+    read(env, found, &reading)
+}
+
+/// [`reread_instance_body`]'s reading of the body in `env`.
+fn read_instance_body<'e>(
+    program: &'e Program,
+    (module, declaration): (usize, usize),
+    env: Env<'e>,
+    found: Tables<'e>,
+    reading: &Signature,
+    inputs: crate::InstanceInputs<'_>,
+    diagnostics: &'e mut Diagnostics,
+) -> Option<InstanceRead> {
+    let owner = &program.modules[module];
+    let declared = &owner.declarations[declaration];
     // TST-1: observe the equality in the actual reread of a concrete
     // core inequality default, including when that equality is rejected.
     let comparison = inputs

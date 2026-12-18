@@ -25,6 +25,8 @@ use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
+#[path = "emit/expectations.rs"]
+mod expectations;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]

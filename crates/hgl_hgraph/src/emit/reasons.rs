@@ -36,6 +36,7 @@ catalogue! {
     LIVE_LIST_INDEX = "a child of a connection at a connection", Some("EXPR-7"), None;
     CHILD_CAPABILITY = "a `{name}` read as configuration of a selected branch", Some("CAP-1"), Some(1042);
     VALUE_FUNCTION_BODY = "a value function with no body", Some("FN-1"), None;
+    EXPECT_INSTANCE = "an `expect` line that does not read in its instance of a generic declaration", Some("FN-20"), None;
     WHOLE_PACK_READ = "a read of a pack as a whole", Some("GEN-10"), None;
     CONSTANT_VALUE = "a constant with no value", Some("UNIT-13"), None;
     CONSTANT_FAILURE = "a constant whose value propagates a failure", Some("UNIT-13"), None;
@@ -172,6 +173,7 @@ mod tests {
     fn catalogues_match_their_refusal_sites() {
         let value_and_type_writers = [
             include_str!("values.rs"),
+            include_str!("expectations.rs"),
             include_str!("graphs.rs"),
             include_str!("graphs/children.rs"),
             include_str!("lifting.rs"),

@@ -6,7 +6,7 @@ use serde::{Serialize, Serializer};
 use crate::view::{self, Markdown, WrittenSignature};
 
 /// The current version of the API documentation model.
-pub(crate) const SCHEMA_VERSION: u32 = 2;
+pub(crate) const SCHEMA_VERSION: u32 = 3;
 
 /// A complete program's documentation.
 #[derive(Serialize)]
@@ -75,6 +75,8 @@ pub(crate) struct Interface<'a> {
     pub(crate) parameters: Vec<Parameter<'a>>,
     pub(crate) result: Option<ResultType>,
     pub(crate) requires: Option<String>,
+    /// The `expect` lines as written, in order (FN-20, SDOC-4).
+    pub(crate) expects: Vec<String>,
     pub(crate) properties: Vec<String>,
     pub(crate) parents: Vec<String>,
     #[serde(rename = "type")]

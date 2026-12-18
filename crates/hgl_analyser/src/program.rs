@@ -624,6 +624,10 @@ pub struct Module {
     /// empty for any other declaration. A default names no parameter
     /// and no field (UNIT-7). It can declare local bindings of its own.
     pub defaults: Vec<Vec<Option<DefaultExpr>>>,
+    /// The `expect` lines of each declaration, read where it is declared
+    /// (FN-20): one entry for each of `declarations`, in the same order,
+    /// with no line for a declaration that has none.
+    pub expectations: Vec<crate::hir::Expectations>,
     /// What the body of each temporal function describes (FN-2): one
     /// entry for each of `declarations`, in the same order, `None` for
     /// a declaration that is no temporal function or has no body
@@ -658,6 +662,10 @@ pub struct Module {
     /// each callee and retains its value phase where known.
     /// [`Program::make_instance`] selects the candidate.
     pub(crate) selecting: Vec<Vec<crate::values::Selecting>>,
+    /// [`Module::selecting`] for each declaration's `expect` lines
+    /// (FN-20): the calls of its conditions that a membership authorises,
+    /// whose candidate each instance selects as it places its lines.
+    pub(crate) expect_selecting: Vec<Vec<crate::values::Selecting>>,
     /// The checked body of each directly invoked anonymous function the
     /// declarations, constants and defaults write. The cycle check reads
     /// a call's body from here, by where the call is written (UNIT-8).

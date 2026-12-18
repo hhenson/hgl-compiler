@@ -11,6 +11,7 @@
 //! | `inject clock`, `logger`, `global_state` (TIME-8) | the hgraph view of the hook, and the library's capability made from it at the top of the hook (`endpoints`) |
 //! | `inject scheduler`, `inject alarm` (TIME-8, TIME-9) | the same, made with the hook it is made in and in every `eval`, and what woke the node read as `eval` is entered, which guards the handlers (`scheduling`) |
 //! | `when` handlers (TIME-3) | tested in source order in `eval`, each guarded by what it asks beyond the node's own validity |
+//! | `expect` lines (FN-20) | one that reads no input in `start`, before the hook's own statements; one that reads an input in `eval`, before the first handler, under the validity of what it reads (`expectations`) |
 //! | `return value`, `out = value` (TIME-7, FN-7) | the value published to the node's output, `out_`, as its temporal form publishes; a `return` then leaves the evaluation |
 //! | A generic node (GEN-2) | a struct and a wiring function for each instance `hgl_lower` collects, `n_::i_::record::of_i64::impl_` |
 //!
@@ -24,12 +25,17 @@
 //! `references`'s (FN-16). Not written yet, and reported: a read of
 //! `out`.
 
-use hgl_analyser::hir::{Body, Expr, ExprKind, Hook, Local, Stmt};
+use hgl_analyser::hir::{Body, Expectations, Expr, ExprKind, Hook, Local, Stmt};
 use hgl_analyser::{Detail, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::nodes::{Handler, Timer, is_input, is_out, required_inputs, subscribed_inputs};
+use hgl_lower::nodes::{
+    Handler, Timer, guard_inputs, guarded_inputs, is_input, is_out, required_inputs,
+    subscribed_inputs,
+};
+use hgl_lower::types::read_with_children;
 
 use super::Emitter;
+use super::expectations::{Guard, Raising};
 use super::forms::Family;
 use super::names;
 use super::scheduling::{DROPPED_WAKES, DatedWakes, dated_wakes, drop_log};
@@ -330,7 +336,9 @@ impl Emitter<'_> {
         };
         let instances = self.instances;
         for instance in instances.declared(self.module, index) {
-            if let Some(at) = instance.pack_use {
+            if self.declines_instance_expectations(index, instance) {
+                // Declined: the piece is broken (FN-20).
+            } else if let Some(at) = instance.pack_use {
                 self.unsupported(at, "a read of a pack as a whole");
             } else {
                 self.temporal_piece(
@@ -590,16 +598,32 @@ impl Emitter<'_> {
                 }
             }
         }
+        // FN-20: the node's `expect` lines. One that reads no input is
+        // checked as the node starts; one that reads an input in each
+        // evaluation, where each input it reads is valid. An instance's
+        // have its arguments in place.
+        let expectations = self.expectations_of(index, instance);
+        let mut starting = Vec::new();
+        let mut evaluated = Vec::new();
+        for line in expectations.map_or(&[][..], |expectations| &expectations.lines) {
+            match guard_inputs(&inputs, &line.condition) {
+                read if read.is_empty() => starting.push(line),
+                read => evaluated.push((line, read)),
+            }
+        }
         // TIME-4: "Aggregate subscriptions cover every handler. Node-wide
         // validity includes only requirements common to executable
-        // handlers; other guards stay per-handler."
+        // handlers; other guards stay per-handler." FN-20: a line "is no
+        // handler: it subscribes to no input", and "node-wide validity
+        // counts the line with the handlers, by the inputs it reads".
         let active = subscribed_inputs(&inputs, &running);
         // ERR-12 and ERR-15: a null or Err can fail this node before any
         // handler is admitted. In these variants validity stays per handler.
         let valid = if running.is_empty() || !watched.is_empty() {
             Vec::new()
         } else {
-            required_inputs(&inputs, &running)
+            let read: Vec<Vec<usize>> = evaluated.iter().map(|(_, read)| read.clone()).collect();
+            guarded_inputs(required_inputs(&inputs, &running), &read)
         };
         // FN-16: the ordinary inputs a `ref` result designates, which the
         // node follows (`references`), and the validity that leaves the
@@ -707,7 +731,7 @@ impl Emitter<'_> {
         let state_parameter = format!("::hgraph::State<state_type_> {STATE}");
         // `start`: the state's first values, then the hook's statements
         // (TIME-5: "Start follows initialization").
-        if held || start.is_some() {
+        if held || start.is_some() || !starting.is_empty() {
             let (statements, at) = start.unwrap_or((&[], placed_at));
             let mut hook = configs;
             let mut written = String::new();
@@ -747,6 +771,17 @@ impl Emitter<'_> {
             let mut scope = Scope::with_names(program, body, local_names.clone());
             self.in_context(&mut context, |emitter| {
                 emitter.statements(&mut scope, &initialized, 2, &mut written);
+            });
+            // FN-20: "In a node, a line that reads no input is checked
+            // once, as the node starts, before the `start` hook's own
+            // statements."
+            if let Some(expectations) = expectations
+                && !starting.is_empty()
+            {
+                let guards: Vec<Guard> = starting.iter().copied().map(Guard::always).collect();
+                self.node_guards(&context, expectations, &local_names, &guards, &mut written);
+            }
+            self.in_context(&mut context, |emitter| {
                 emitter.statements(&mut scope, statements, 2, &mut written);
             });
             let closing = self.debug_end(at, at.span.end, format!("{INDENT}}}\n"));
@@ -822,6 +857,64 @@ impl Emitter<'_> {
             written.push_str(&format!("{indent}if (!({})) return;\n", wakes.join(" || ")));
         }
         context.kind = Kind::Hook(Hook::When);
+        // FN-20: "A line that reads an input is checked each time the
+        // node evaluates, before its first `when` condition (TIME-3) ...
+        // where every input it reads is valid, and `all_valid` where that
+        // is a struct, a tuple, a fixed list or a window (FN-12), and is
+        // passed over in an evaluation where one is not." An input is read
+        // "as the argument of a lifted function is": one with children
+        // where no struct, tuple, fixed list or window in it, however deep,
+        // is valid and not all valid (core's LIFT-11). A position of an
+        // unsized list that holds no value is read as TIME-1's table has
+        // it (FN-12): NaN for an `f64`, null for a `T?`, and a failure,
+        // `value.unset_read`, for any other element type.
+        if let Some(expectations) = expectations
+            && !evaluated.is_empty()
+        {
+            let library = runtime::NAMESPACE;
+            let mut guards: Vec<Guard> = Vec::new();
+            for (line, read) in &evaluated {
+                let mut admitted = Vec::new();
+                let mut bound = Vec::new();
+                for &local in read {
+                    let view = local_names.local(&body.locals, local);
+                    let parameter = &signature.parameters[local];
+                    // ERR-12, ERR-15: an input given through a reader (a
+                    // `result` or a nullable read as its payload) is the
+                    // physical input, converted by the reader's chain.
+                    let reader = context
+                        .input_reads
+                        .iter()
+                        .find(|reading| reading.parameter == local);
+                    let physical = reader.map_or(&parameter.ty, |form| &form.reads[0].input);
+                    let whole = read_with_children(program, physical);
+                    let valid = if whole { "fn_admitted" } else { "fn_valid" };
+                    admitted.push(format!("::{library}::{valid}({view})"));
+                    // FN-12: the line reads the value the input holds, as a
+                    // lifted argument is passed: a dictionary's missing key
+                    // and a list's position as an ordinary value's are.
+                    if !parameter.reference {
+                        let mut value = self.temporal_read(physical, &view, line.at);
+                        if let Some(form) = reader {
+                            value = self.apply_reader_chain(&form.reads, &value);
+                            if let Some(Type::Nullable(payload)) =
+                                form.reads.last().map(|last| &last.ty)
+                                && **payload == parameter.ty
+                            {
+                                value = format!("(*({value}))");
+                            }
+                        }
+                        bound.push((local, value));
+                    }
+                }
+                guards.push(Guard {
+                    line,
+                    admitted,
+                    bound,
+                });
+            }
+            self.node_guards(&context, expectations, &local_names, &guards, &mut written);
+        }
         let mut handlers = String::new();
         for (handler, at) in running.iter().zip(&places) {
             if !self.handler(
@@ -972,6 +1065,62 @@ impl Emitter<'_> {
         whole.push_str(&wiring);
         self.piece.declaration.push_str(&prototype);
         self.piece.text.push_str(&whole);
+    }
+
+    /// Writes into `text` the guards of a node's `expect` lines (FN-20),
+    /// in the hook that `context` is written for, each line's condition
+    /// read as the hook reads the node's parameters: "A parameter is its
+    /// value there, in a node and a graph as in a value function".
+    /// `local_names` names the body's locals.
+    pub(super) fn node_guards(
+        &mut self,
+        context: &Context,
+        expectations: &Expectations,
+        local_names: &names::LocalNames,
+        guards: &[Guard<'_>],
+        text: &mut String,
+    ) {
+        let parameters = context
+            .signature
+            .as_ref()
+            .map_or(0, |signature| signature.parameters.len());
+        let names =
+            names::LocalNames::with_parameters(local_names, parameters, &expectations.locals);
+        // A condition's locals are the parameters, then its own `let`s,
+        // which are plain.
+        let mut guarded = Context::new(context.kind, expectations.locals.len(), names.clone());
+        for (role, &outer) in guarded
+            .roles
+            .iter_mut()
+            .zip(&context.roles)
+            .take(parameters)
+        {
+            *role = outer;
+        }
+        // FN-12: an input a line reads is its value there (`Guard::bound`).
+        for guard in guards {
+            for &(local, _) in &guard.bound {
+                guarded.roles[local] = Role::Plain;
+            }
+        }
+        guarded.signature = context.signature.clone();
+        // A bound input's reader has run where it was bound.
+        guarded.input_reads = context
+            .input_reads
+            .iter()
+            .filter(|reading| {
+                !guards.iter().any(|guard| {
+                    guard
+                        .bound
+                        .iter()
+                        .any(|&(local, _)| local == reading.parameter)
+                })
+            })
+            .cloned()
+            .collect();
+        self.in_context(&mut guarded, |emitter| {
+            emitter.guards(expectations, guards, &names, Raising::Fails, 2, text);
+        });
     }
 
     /// The parameters of a node's `eval`, in the order of `signature`:

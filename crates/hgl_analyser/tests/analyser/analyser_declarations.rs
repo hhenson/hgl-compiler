@@ -9,6 +9,7 @@ mod corpus;
 mod declared;
 mod error_codes;
 mod errors;
+mod expectations;
 mod field_types;
 mod forms;
 mod interfaces;

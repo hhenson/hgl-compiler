@@ -359,6 +359,15 @@ impl Lower<'_> {
             let requires = self.lower(&requires);
             self.root(Slot::Requires, requires);
         }
+        // FN-20: any number of `expect` lines, in the order written. The
+        // parser reads one on an operator's or a native declaration only
+        // to report it; the analyser has none to read there.
+        let clauses = kids.all(|kid| kid.kind() == K::ExpectClause);
+        if root.kind() == K::FnDecl {
+            for (index, clause) in clauses.iter().enumerate() {
+                self.expect_clause(index as u32, clause);
+            }
+        }
         // GEN-9: an operator may write several clauses, one per domain.
         for properties in kids.all(|kid| kid.kind() == K::OperatorProperties) {
             self.properties(&properties);
@@ -374,6 +383,31 @@ impl Lower<'_> {
             };
             self.root(Slot::Body, body);
         }
+    }
+
+    /// FN-20: `expect condition raises "code"`. The condition is a root
+    /// read where the declaration is (`Slot::Expect`), and the code a
+    /// string atom at the clause's origin (`Slot::ExpectCode`), as a code
+    /// of an `errors` block is (ERR-16). A part the parser could not read
+    /// is a missing gap.
+    fn expect_clause(&mut self, index: u32, clause: &SyntaxNode) {
+        use SyntaxKind as K;
+        let at = self.origin(clause);
+        // LEX-10: `expect` is a name with a meaning only here.
+        if let Some(word) = tokens(clause).find(|token| token.kind() == K::Ident) {
+            self.retag(at, word.span(), TokenRole::Keyword);
+        }
+        let condition = match clause.children().find(|kid| !self.is_owner(kid)) {
+            Some(condition) => self.lower(&condition),
+            None => self.missing(clause, self.insertion(clause, &[K::Ident])),
+        };
+        self.root(Slot::Expect(index), condition);
+        let code = match tokens(clause).find(|token| token.kind() == K::Str) {
+            Some(text) => self.atom(Literal::String(text.text().into()), at),
+            None => self.missing(clause, clause.span().end),
+        };
+        self.record(clause, code);
+        self.root(Slot::ExpectCode(index), code);
     }
 
     /// `<T, ...Rest, const N: i64 = 3>`: generic binders, each value

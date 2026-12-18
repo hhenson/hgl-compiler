@@ -86,6 +86,27 @@ impl LocalNames {
         Self { duplicated }
     }
 
+    /// The names of `locals`, whose first `parameters` are the parameters
+    /// of a body that `body` names: each parameter is named as the body
+    /// names it, and each other local by `locals` alone. The locals of a
+    /// declaration's `expect` lines (FN-20) are read so, beside its body.
+    pub(crate) fn with_parameters(body: &LocalNames, parameters: usize, locals: &[Local]) -> Self {
+        let own = Self::of(locals);
+        let duplicated: Rc<[bool]> = own
+            .duplicated
+            .iter()
+            .enumerate()
+            .map(|(id, &duplicated)| {
+                if id < parameters {
+                    body.duplicated.get(id).copied().unwrap_or(false)
+                } else {
+                    duplicated
+                }
+            })
+            .collect();
+        Self { duplicated }
+    }
+
     /// The C++ identifier of local binding `id` within `locals` (UNIT-10,
     /// UNIT-12).
     ///

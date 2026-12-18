@@ -146,7 +146,18 @@ impl<'p> PackTypes<'p> {
         ty: &Type,
         map: &[(Location, &GenericArgument)],
     ) -> Result<Type, MemberFault> {
-        let (ty, faults) = self.project_in(ty, map, &[], true);
+        self.project_as(ty, map, true)
+    }
+
+    /// [`PackTypes::project_operand`] where `operand`, for a type a named
+    /// operator requirement supplies, and [`PackTypes::project`] otherwise.
+    pub(super) fn project_as(
+        &self,
+        ty: &Type,
+        map: &[(Location, &GenericArgument)],
+        operand: bool,
+    ) -> Result<Type, MemberFault> {
+        let (ty, faults) = self.project_in(ty, map, &[], operand);
         faults.into_iter().next().map_or(Ok(ty), Err)
     }
 
@@ -738,6 +749,12 @@ impl Typer<'_> {
             }
             if defer {
                 deferred.push(position);
+            } else if self.modes.defer_parts && matches!(callback.kind, ExprKind::StaticCallable(_))
+            {
+                // FN-17, CTRL-12: this reading, kept while part checks
+                // wait, keeps no callback its count rejected, so that a
+                // kept lambda's replay does not check it (#1786).
+                callback.kind = ExprKind::Unread;
             }
             values[position] = Some(callback);
         }

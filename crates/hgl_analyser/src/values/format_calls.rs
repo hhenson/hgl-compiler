@@ -2,6 +2,7 @@
 
 use crate::values::{SourceUse, operands::ungrouped};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_lexer::literal::string_source_range;
@@ -66,15 +67,23 @@ pub(super) fn retry_module_patterns(
         };
         // `owners` holds the stand-in a body is read under, or, for an
         // application's store, one for each statement (#1469).
+        // FMT-4, FN-10: a directly invoked anonymous function's typed call
+        // holds no body; its kept body is retried where the call is.
+        let mut direct_at: HashMap<Location, Vec<usize>> = HashMap::new();
+        for (kept, function) in module.direct_anonymous.iter().enumerate() {
+            direct_at.entry(function.at).or_default().push(kept);
+        }
+        let mut direct_updates: Vec<(usize, Vec<hir::Stmt>)> = Vec::new();
         let mut retry = |body: &Body, owners: &[Declaration], signature: &Signature, part| {
-            let mut ready = std::collections::HashMap::new();
+            let direct = direct_bodies(module, &direct_at, &body.statements);
+            let mut ready = HashMap::new();
             let key_for = |at: Location, arguments: &[Argument]| {
                 owners
                     .iter()
                     .find_map(|owner| program.term_key_at(owner.typing_owner(), at))
                     .map(|term| pattern_key(term, arguments))
             };
-            super::walk_body_calls(body, &mut |call| {
+            let mut find_ready = |call: &Expr| {
                 let ExprKind::Call {
                     callee,
                     arguments,
@@ -95,7 +104,14 @@ pub(super) fn retry_module_patterns(
                 {
                     ready.insert(key, read);
                 }
-            });
+            };
+            super::walk_body_calls(body, &mut find_ready);
+            for &kept in &direct {
+                super::forwarded_packs::walk_nested_calls(
+                    &module.direct_anonymous[kept].statements,
+                    &mut find_ready,
+                );
+            }
             if ready.is_empty() {
                 return None;
             }
@@ -106,7 +122,7 @@ pub(super) fn retry_module_patterns(
                 value: &mut Expr,
                 typer: &mut Typer<'a>,
                 owners: &'a [crate::Declaration],
-                ready: &std::collections::HashMap<PatternKey, &PendingPattern>,
+                ready: &HashMap<PatternKey, &PendingPattern>,
             ) {
                 if let ExprKind::Call {
                     callee,
@@ -156,11 +172,22 @@ pub(super) fn retry_module_patterns(
             hir::walk_statements_mut(&mut body.statements, &mut |value| {
                 visit(value, &mut typer, owners, &ready)
             });
+            // Each distinct reading of a direct body is checked, as each
+            // unrolled pass of a body is: a CTRL-12 field loop reads one
+            // call with each field's type.
+            for kept in direct {
+                let mut statements = module.direct_anonymous[kept].statements.clone();
+                hir::walk_statements_mut(&mut statements, &mut |value| {
+                    visit(value, &mut typer, owners, &ready)
+                });
+                direct_updates.push((kept, statements));
+            }
             Some(body)
         };
         let mut bodies = Vec::new();
         let mut constants = Vec::new();
         let mut defaults = Vec::new();
+        let mut expectations = Vec::new();
         for (position, owner) in module.declarations.iter().enumerate() {
             let signature = match &module.details[position] {
                 Detail::Callable(signature) => signature.clone(),
@@ -192,6 +219,29 @@ pub(super) fn retry_module_patterns(
                     )
                 {
                     defaults.push((position, slot, hir::DefaultExpr::from_body(body)));
+                }
+            }
+            // FN-20: an `expect` line's condition is read as the body is,
+            // and kept apart from it; its conditions are a body's
+            // statements here, in the order written.
+            if let Some(lines) = module.expectations.get(position)
+                && !lines.lines.is_empty()
+            {
+                let conditions = Body {
+                    locals: lines.locals.clone(),
+                    statements: lines
+                        .lines
+                        .iter()
+                        .map(|line| hir::Stmt::Expr(line.condition.clone()))
+                        .collect(),
+                };
+                if let Some(body) = retry(
+                    &conditions,
+                    std::slice::from_ref(owner),
+                    &signature,
+                    Part::Body,
+                ) {
+                    expectations.push((position, body));
                 }
             }
         }
@@ -238,6 +288,9 @@ pub(super) fn retry_module_patterns(
             Some(call)
         });
         let module = &mut program.modules[index];
+        for (kept, statements) in direct_updates {
+            module.direct_anonymous[kept].statements = statements;
+        }
         for (position, body) in bodies {
             module.bodies[position] = Some(body);
         }
@@ -246,6 +299,14 @@ pub(super) fn retry_module_patterns(
         }
         for (position, slot, value) in defaults {
             module.defaults[position][slot] = Some(value);
+        }
+        for (position, body) in expectations {
+            let lines = &mut module.expectations[position].lines;
+            for (line, statement) in lines.iter_mut().zip(body.statements) {
+                if let hir::Stmt::Expr(condition) = statement {
+                    line.condition = condition;
+                }
+            }
         }
         for (position, body) in tests {
             module.test_bodies[position] = Some(body);
@@ -257,6 +318,54 @@ pub(super) fn retry_module_patterns(
             module.run_body.as_mut().expect("existing run").call = call;
         }
     }
+}
+
+/// FMT-4, FN-10: the positions in `Module::direct_anonymous` of the kept
+/// bodies of the anonymous functions `statements` invokes directly, and
+/// of those their bodies invoke in turn. Each location is expanded once,
+/// with all its readings, so the work is linear in the readings.
+fn direct_bodies(
+    module: &crate::Module,
+    direct_at: &HashMap<Location, Vec<usize>>,
+    statements: &[hir::Stmt],
+) -> Vec<usize> {
+    fn reach(
+        direct_at: &HashMap<Location, Vec<usize>>,
+        statements: &[hir::Stmt],
+        expanded: &mut HashSet<Location>,
+        found: &mut Vec<usize>,
+    ) {
+        super::forwarded_packs::walk_nested_calls(statements, &mut |value| {
+            if let ExprKind::Call {
+                callee: Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall,
+                ..
+            } = &value.kind
+                && let Some(readings) = direct_at.get(&value.at)
+                && expanded.insert(value.at)
+            {
+                // A position belongs to one location, so none repeats.
+                found.extend(readings);
+            }
+        });
+    }
+    let mut found = Vec::new();
+    if direct_at.is_empty() {
+        return found;
+    }
+    let mut expanded = HashSet::new();
+    reach(direct_at, statements, &mut expanded, &mut found);
+    // `found` grows as it is read: each body adds those it invokes.
+    let mut next = 0;
+    while let Some(&kept) = found.get(next) {
+        reach(
+            direct_at,
+            &module.direct_anonymous[kept].statements,
+            &mut expanded,
+            &mut found,
+        );
+        next += 1;
+    }
+    found
 }
 
 impl Typer<'_> {

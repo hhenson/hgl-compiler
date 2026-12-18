@@ -456,3 +456,22 @@ fn the_default_limits_fit_the_smallest_stack() {
     // The size advised for the defaults is well above what they need.
     assert!(Limits::DEFAULT.stack_size() >= 2 * 1024 * 1024);
 }
+
+#[test]
+fn an_expect_probe_leaves_no_reading_behind() {
+    // FN-20, GEN-14: after a declaration with no body, a line that begins
+    // `expect(` is tried as a clause and taken back. The trial reads the
+    // `(` as a parenthesis, one level deeper than the store call's
+    // argument list, so at the nesting limit it cannot read `Box<i64>`
+    // as a type; what it found must not decide the call's own reading
+    // (r22 round 5).
+    let limit = Limits {
+        nesting: 2,
+        ..Limits::DEFAULT
+    };
+    let text = "operator bump(x: i64) -> i64\nexpect(Box<i64>(1))";
+    let outcome = run_within(limit, Entry::Declarations, text);
+    assert_eq!(outcome.findings, [], "{text}");
+    let outline = outcome.outline();
+    assert!(outline.contains("TypedConstructor"), "{outline}");
+}

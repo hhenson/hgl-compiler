@@ -156,6 +156,9 @@ define_syntax_kinds! {
         // ---- Constraints (generics-and-operators.md) ----
         /// `requires T in {i64, f64}`
         RequiresClause,
+        /// `expect places >= 0 raises "numeric.out_of_range"` after a
+        /// function's signature and its `requires` (FN-20)
+        ExpectClause,
         /// `a && b` or `a || b` between constraints
         ConstraintBinary,
         /// `!constraint`

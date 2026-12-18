@@ -54,7 +54,7 @@ use crate::call_inputs::{
     runtime_arguments,
 };
 use crate::hir::{
-    Answer, Argument, Body, Callee, Expr, ExprKind, Node, Run, Stmt, TypePackArgument,
+    Answer, Argument, Body, Callee, Expectations, Expr, ExprKind, Node, Run, Stmt, TypePackArgument,
 };
 use crate::hir::{walk_statement_nodes_at, walk_statements};
 use crate::instance_set::{Instance, InstanceId, InstanceKey, InstanceState};
@@ -80,6 +80,11 @@ pub struct Made {
     /// Its body, with them in place, and each operation the declaration
     /// requires as the call of the candidate that answers it (GEN-16).
     pub body: Body,
+    /// The declaration's `expect` lines, placed and expanded as the body
+    /// is (FN-20): `None` for a declaration with none, and where they do
+    /// not read in the instance
+    /// ([`Instance::expectations`](crate::instance_set::Instance::expectations)).
+    pub expectations: Option<Expectations>,
     /// The original slot and key of each runtime parameter, when
     /// expanding its packs changed the parameter list.
     pub slots: Option<Vec<Slot>>,
@@ -111,6 +116,9 @@ pub struct Monomorphised {
     /// Each request written outside every instance, a root, with the
     /// instance it makes (GEN-7: the call that makes the instance).
     roots: Vec<(Location, usize)>,
+    /// How a report names each instance of `made`, by its position
+    /// there (GEN-7: "this call makes the instance").
+    names: Vec<String>,
     /// Each request the target's limits declined, where it is written,
     /// with the limit. The search goes on from every other request. A
     /// `RefCell` lets the search that reads the set record one
@@ -208,8 +216,30 @@ pub fn monomorphise(
         };
         let instance = program.instance(id);
         let (mut signature, mut body) = (instance.signature().clone(), instance.body().clone());
-        let (slots, pack_use) = next.captures.expand(&mut signature, &mut body);
+        // FN-20, FN-8, FN-17: the `expect` lines read the parameters as
+        // the body does, each pack's entries one by one, under the names
+        // the body gives them, and no function.
+        let mut whole_pack = None;
+        let lines = instance.expectations();
+        let expectations = lines.map(|lines| {
+            let mut read = lines.as_body();
+            let (_, whole) = next.captures.clone().expand_beside(
+                &mut signature.clone(),
+                &mut read,
+                &body.locals,
+            );
+            whole_pack = whole;
+            lines.with_body(read)
+        });
+        let beside = lines.map_or(&[][..], |lines| &lines.locals);
+        let (slots, pack_use) = next
+            .captures
+            .expand_beside(&mut signature, &mut body, beside);
+        let pack_use = pack_use.or(whole_pack);
         layouts.instance(&signature, &body);
+        if let Some(lines) = &expectations {
+            layouts.instance(&signature, &lines.as_body());
+        }
         let parent = if next.depths.is_empty() {
             parent
         } else {
@@ -222,18 +252,31 @@ pub fn monomorphise(
             Some(index)
         };
         let index = set.made.len();
+        // FN-20: a line's calls are asked as the body's are.
+        let lines = expectations.iter().flat_map(|lines| &lines.lines);
+        let conditions: Vec<Stmt> = lines
+            .map(|line| Stmt::Expr(line.condition.clone()))
+            .collect();
         waiting.extend(
             set.asked(program, &mut layouts, &body.statements)
                 .into_iter()
+                .chain(set.asked(program, &mut layouts, &conditions))
                 .map(|asked| (asked, root, parent, Some(index))),
         );
         set.by_key.insert(key.clone(), index);
         reached.push(BTreeSet::from([root]));
+        set.names.push(crate::values::instance_name(
+            program,
+            declaration,
+            &next.generics,
+            &next.type_packs,
+        ));
         set.made.push(Made {
             id,
             key,
             signature,
             body,
+            expectations,
             slots,
             pack_use,
             materialized: next.materialized,
@@ -286,7 +329,10 @@ impl Monomorphised {
     /// GEN-7: an instance the checks did not make rejects at each call
     /// outside every instance that makes it. Its faults are stored once,
     /// with the instance; each is reported once for each such call, and
-    /// not where the same report was made already.
+    /// not where the same report was made already. GEN-7p: the outside
+    /// call is the report's location, the failing expression in the
+    /// instance is related, and so is each call between them that
+    /// makes an instance, named.
     fn report_faults(
         &self,
         program: &Program,
@@ -294,7 +340,7 @@ impl Monomorphised {
         reached: &[BTreeSet<usize>],
         diagnostics: &mut Diagnostics,
     ) {
-        for (made, reached) in self.made.iter().zip(reached) {
+        for (index, (made, reached)) in self.made.iter().zip(reached).enumerate() {
             if program.instances().analysed(made.id) {
                 continue;
             }
@@ -302,20 +348,67 @@ impl Monomorphised {
             if instance.state() != InstanceState::Rejected {
                 continue;
             }
-            let name =
-                &program.modules[made.key.declaration.0].declarations[made.key.declaration.1].name;
             for &root in reached {
+                let path = self.making_path(roots[root], index);
                 for report in instance.reports() {
-                    let report = report.clone().with_related(
-                        roots[root],
-                        format!("this call makes an instance of `{name}`"),
-                    );
-                    if !diagnostics.as_slice().contains(&report) {
-                        diagnostics.emit(report);
+                    let mut here = report
+                        .clone()
+                        .with_related(report.primary, "the instance's body rejects here");
+                    here.primary = roots[root];
+                    for &(at, made) in &path {
+                        let message =
+                            format!("this call makes the instance `{}`", self.names[made]);
+                        here = if at == roots[root] {
+                            here.with_note(message)
+                        } else {
+                            here.with_related(at, message)
+                        };
+                    }
+                    if !diagnostics.as_slice().contains(&here) {
+                        diagnostics.emit(here);
                     }
                 }
             }
         }
+    }
+
+    /// The calls from the request written at `root`, outside every
+    /// instance, to the instance at `target`, each with the instance it
+    /// makes: the innermost first. A shortest such path is taken.
+    fn making_path(&self, root: Location, target: usize) -> Vec<(Location, usize)> {
+        // Each instance reached, with the call that reached it and the
+        // instance that call is written in.
+        let mut previous: HashMap<usize, (Location, Option<usize>)> = HashMap::new();
+        let mut queue = VecDeque::new();
+        for &(at, index) in &self.roots {
+            if at == root
+                && let std::collections::hash_map::Entry::Vacant(entry) = previous.entry(index)
+            {
+                entry.insert((at, None));
+                queue.push_back(index);
+            }
+        }
+        while let Some(index) = queue.pop_front() {
+            if index == target {
+                break;
+            }
+            for &(at, next) in &self.made[index].makes {
+                // `entry` looks the key up once: a vacant one is new.
+                if let std::collections::hash_map::Entry::Vacant(entry) = previous.entry(next) {
+                    entry.insert((at, Some(index)));
+                    queue.push_back(next);
+                }
+            }
+        }
+        let mut path = Vec::new();
+        let mut current = Some(target);
+        while let Some(index) = current
+            && let Some(&(at, from)) = previous.get(&index)
+        {
+            path.push((at, index));
+            current = from;
+        }
+        path
     }
 
     /// The requests the search starts from, in source order (module docs).
@@ -331,6 +424,16 @@ impl Monomorphised {
                 let own = self.instanced(program, index, declaration);
                 if let (Some(body), false) = (body, own) {
                     waiting.extend(self.asked(program, layouts, &body.statements));
+                    // FN-20: an `expect` line is a guard as the program
+                    // runs, written with the body, and its condition's
+                    // calls are asked as the body's are.
+                    for line in module
+                        .expectations
+                        .get(declaration)
+                        .map_or(&[][..], |lines| &lines.lines)
+                    {
+                        waiting.extend(self.asked_in(program, layouts, &line.condition));
+                    }
                 }
             }
             for body in module.test_bodies.iter().flatten() {

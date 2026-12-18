@@ -41,6 +41,9 @@ pub(super) struct Modes {
     pub(super) binding_child: Option<Location>,
     /// The argument of `capture` that names the callable, omitted from its argument list (ERR-7).
     pub(super) callable: Option<Site>,
+    /// An `expect` line's condition, which is no hook (FN-20): a `ref`
+    /// parameter of a node has no value to read there.
+    pub(super) expecting: bool,
     /// Depth of blocks and conditionals whose results are used (SOURCE-4).
     pub(super) valued: u32,
 

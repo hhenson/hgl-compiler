@@ -14,6 +14,7 @@
 //! | A call of a temporal function | its wiring function, `w_::f(wiring_, a)`; a generic one's instance's |
 //! | A native temporal candidate (NATIVE-7) | the provider's `wire_<candidate>` function, with the wiring and its inputs |
 //! | A lifted call, `value + 1` (FN-6); `capture` (ERR-7) | the lifting family's (`lifting`) |
+//! | An `expect` line (FN-20) | a guard at the top of `compose`, before the wiring (`expectations`) |
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
 //! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct is reported, hgraph widening a `TS` only |
 //!
@@ -30,6 +31,7 @@ use hgl_lower::wire::{self, Call, Operand, Run, Statement, Wire, Wired};
 
 use super::Emitter;
 use super::anonymous::anonymous_signature;
+use super::expectations::{Guard, Raising};
 use super::forms::Family;
 use super::names;
 use super::nodes::{Context, IMPLEMENTATION, Kind, Placed, ResultForm, Role, nested};
@@ -69,7 +71,11 @@ impl Emitter<'_> {
         let declaration = &program.modules[self.module].declarations[index];
         let at = declaration.at;
         let end = declaration.span().end;
-        let Some(text) = self.graph_definition(IMPLEMENTATION, signature, body, at, end) else {
+        // FN-20: an instance's lines have its arguments in place.
+        let expectations = self.expectations_of(index, instance);
+        let Some(text) =
+            self.guarded_definition(IMPLEMENTATION, signature, body, (at, end), expectations)
+        else {
             return;
         };
         let text = format!("// {shown}\n{text}");
@@ -99,6 +105,22 @@ impl Emitter<'_> {
         body: &Body,
         at: hgl_diagnostics::Location,
         end: u32,
+    ) -> Option<String> {
+        self.guarded_definition(name, signature, body, (at, end), None)
+    }
+
+    /// [`Emitter::graph_definition`], with the guard of each of the
+    /// graph's `expect` lines, `expectations`, at the top of `compose`
+    /// (FN-20): "A graph's are checked where the graph is built", a
+    /// failure of its building. A condition reads only what is fixed
+    /// then (FN-1), so it is written as value code, before the wiring.
+    fn guarded_definition(
+        &mut self,
+        name: &str,
+        signature: &Signature,
+        body: &Body,
+        (at, end): (hgl_diagnostics::Location, u32),
+        expectations: Option<&hgl_analyser::hir::Expectations>,
     ) -> Option<String> {
         let program = self.program;
         // Expansion makes nested selection calls from a flat source range.
@@ -143,8 +165,24 @@ impl Emitter<'_> {
             }
             None => "void".to_string(),
         };
-        let mut scope = Scope::with_names(program, body, local_names);
         let mut statements = String::new();
+        if let Some(expectations) = expectations.filter(|lines| !lines.lines.is_empty()) {
+            let names = names::LocalNames::with_parameters(
+                &local_names,
+                signature.parameters.len(),
+                &expectations.locals,
+            );
+            let guards: Vec<Guard> = expectations.lines.iter().map(Guard::always).collect();
+            self.guards(
+                expectations,
+                &guards,
+                &names,
+                Raising::Fails,
+                2,
+                &mut statements,
+            );
+        }
+        let mut scope = Scope::with_names(program, body, local_names);
         self.in_context(&mut context, |emitter| {
             emitter.statements(&mut scope, &body.statements, 2, &mut statements);
         });
