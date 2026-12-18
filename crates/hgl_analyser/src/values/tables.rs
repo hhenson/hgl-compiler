@@ -314,7 +314,7 @@ pub(super) fn field_default<R>(
 ) -> R {
     project_operand(
         owner,
-        initialized,
+        &[initialized],
         map,
         |ty| crate::declared::substitute_within(ty, map),
         read,
@@ -322,16 +322,18 @@ pub(super) fn field_default<R>(
 }
 
 /// TYPE-18 and TYPE-5: a cold query specializes nested applications,
-/// whereas a field default only substitutes generic parameters.
+/// whereas a field default only substitutes generic parameters. A query
+/// also projects the initializers it replays (GEN-7 D2, I3).
 pub(super) fn project_operand<R>(
     owner: &Module,
-    initialized: super::Written<'_>,
+    initialized: &[super::Written<'_>],
     map: &[(Location, &Argument)],
     project: impl Fn(&Type) -> Type,
     read: impl FnOnce(Tables<'_>) -> R,
 ) -> R {
     let (mut written, mut calls) = tables(owner);
-    let within = |key: TermKey| !map.is_empty() && initialized.contains_term(key);
+    let within =
+        |key: TermKey| !map.is_empty() && initialized.iter().any(|root| root.contains_term(key));
     // A written type or call argument in the expression can refer to
     // the struct's generic parameters, just as its local values can.
     let types: Vec<_> = written

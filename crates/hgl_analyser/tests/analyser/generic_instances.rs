@@ -5101,34 +5101,37 @@ const fn keep<A, B>(a: A, b: B) -> A => a
 /// evaluating it, so neither member rejects the comparison (#1846).
 #[test]
 fn tuple_equality_types_a_provisional_local_read_by_a_query() {
-    let declaration = r#"const fn probe<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> bool
-    requires T in {i64, str} {
-    let xs = values<T>()
-    let marker_value = marker(v)
-    let tag = Tag<type(descriptor(keep(xs, marker_value)))>(rank: 1)
-    return (tag, 1) == (a, 1)
-}
-"#;
-    let checked = module(&format!(
-        r#"{TAG_QUERY}{MARKER}{declaration}
+    // The issue's locals, then an initializer with an explicit generic
+    // argument, which the replay reads with each member in place.
+    let reads = [
+        "    let xs = values<T>()\n    let marker_value = marker(v)\n    let tag = Tag<type(descriptor(keep(xs, marker_value)))>(rank: 1)\n",
+        "    let d = descriptor(values<T>())\n    let tag = Tag<type(d)>(rank: 1)\n",
+    ];
+    for read in reads {
+        let declaration = format!(
+            "const fn probe<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> bool\n    requires T in {{i64, str}} {{\n{read}    return (tag, 1) == (a, 1)\n}}\n"
+        );
+        let checked = module(&format!(
+            r#"{TAG_QUERY}{MARKER}{declaration}
 const fn flag(a: Tag<type(true)>) -> bool => probe(1, a)
 const fn text(a: Tag<type("")>) -> bool => probe("s", a)
 const fn flag_body(a: Tag<type(true)>) -> bool => (a, 1) == (a, 1)
 const fn text_body(a: Tag<type("")>) -> bool => (a, 1) == (a, 1)
 "#,
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    for (caller, concrete) in [("flag", "flag_body"), ("text", "text_body")] {
-        let instance = instance_called_by(&checked, body(&checked, caller));
-        let equality = called(&checked, body(&checked, concrete));
-        assert!(
-            equality.last().is_some_and(|eq| eq != "none"),
-            "{equality:?}"
-        );
-        assert_eq!(called(&checked, &instance).last(), equality.last());
+        ));
+        assert_eq!(checked.summary(), NONE, "{read}{}", checked.report);
+        for (caller, concrete) in [("flag", "flag_body"), ("text", "text_body")] {
+            let instance = instance_called_by(&checked, body(&checked, caller));
+            let equality = called(&checked, body(&checked, concrete));
+            assert!(
+                equality.last().is_some_and(|eq| eq != "none"),
+                "{equality:?}"
+            );
+            assert_eq!(called(&checked, &instance).last(), equality.last());
+        }
+        let fixed = declaration.replace("== (a, 1)", "== (Tag<type(true)>(rank: 1), 1)");
+        rejects_member(&format!("{TAG_QUERY}{MARKER}{fixed}"), "==", "OPS-2", "str");
     }
-    let fixed = declaration.replace("== (a, 1)", "== (Tag<type(true)>(rank: 1), 1)");
-    rejects_member(&format!("{TAG_QUERY}{MARKER}{fixed}"), "==", "OPS-2", "str");
 }
 
 /// GEN-7 D2/D4, TYPE-18, OPS-2: the query's result is the type selected

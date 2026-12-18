@@ -162,9 +162,28 @@ fn query_type_with_bindings_inner(
         _ => &empty,
     };
     let map: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
+    // GEN-7 D2, I3: a replayed initializer's written types and generic
+    // arguments see the instance's arguments, as the query's own do.
+    let index = if instance
+        .iter()
+        .any(|(_, argument)| matches!(argument, Argument::NoResult))
+    {
+        initializers(query.body())
+    } else {
+        HashMap::new()
+    };
+    let replays: Vec<_> = instance
+        .iter()
+        .filter(|(_, argument)| matches!(argument, Argument::NoResult))
+        .filter_map(|(at, _)| index.get(&at.span))
+        .map(|&value| query.to(value))
+        .collect();
+    let roots: Vec<_> = std::iter::once(query.view())
+        .chain(replays.iter().map(SourceUse::view))
+        .collect();
     tables::project_operand(
         module,
-        query.view(),
+        &roots,
         &map,
         |ty| program.specialize_type(ty, &map),
         |found| {
@@ -200,7 +219,7 @@ fn query_type_with_bindings_inner(
                 typer.declare(&parameter.name, parameter.at, kind, ty, true);
             }
             if !instance.is_empty() {
-                typer.declare_query_locals(query, instance);
+                typer.declare_query_locals(query, instance, &index);
             }
             let Some(operand) = query.operand(crate::body::terms::Operand::Sole) else {
                 return QueryType::Unresolved;
@@ -1158,11 +1177,17 @@ impl<'a> Typer<'a> {
     /// TYPE-18, GEN-7: restore the captured local types after substitution.
     /// The resolved reference identifies the binding even under shadowing.
     /// A local the capture marks for replay ([`replayed`]) is typed from
-    /// its initializer under these bindings, which evaluates nothing.
+    /// its initializer, found in `index`, under these bindings, which
+    /// evaluates nothing.
     /// Any other local left out, and a replayed one that can be null,
     /// stays undeclared: the query is not settled here, and waits for
     /// the instance's reread.
-    fn declare_query_locals(&mut self, query: &SourceUse, bindings: &[(Location, Argument)]) {
+    fn declare_query_locals(
+        &mut self,
+        query: &SourceUse,
+        bindings: &[(Location, Argument)],
+        index: &HashMap<Span, crate::body::Use>,
+    ) {
         /// The references left to read under one root, and the replayed
         /// local whose initializer the root is, declared once they are read.
         struct Replay {
@@ -1175,7 +1200,6 @@ impl<'a> Typer<'a> {
                 .collect::<Vec<_>>()
                 .into_iter()
         };
-        let mut index = None;
         // ERR-12: a replay that declares nothing would declare nothing
         // again. Each local is replayed at most once in a read.
         let mut replayed = HashSet::new();
@@ -1220,7 +1244,6 @@ impl<'a> Typer<'a> {
                     self.declare(&name.text, *at, *kind, ty.clone(), true);
                 }
                 Some((_, Argument::NoResult)) if replayed.insert(*at) => {
-                    let index = index.get_or_insert_with(|| initializers(body));
                     if let Some(&value) = index.get(&at.span) {
                         pending.push(Replay {
                             references: references(value),
