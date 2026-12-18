@@ -872,11 +872,35 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         type_packs: &[hir::TypePackArgument],
     ) {
+        self.record_rejection(at, callee, (generics, type_packs), None);
+    }
+
+    /// [`Typer::record_rejected`], of the one reading of the site that
+    /// gave the arguments of types `arguments` (CTRL-12): its arguments
+    /// did not fit the callee.
+    pub(super) fn record_rejected_reading(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: &[Type],
+    ) {
+        self.record_rejection(at, callee, (generics, type_packs), Some(arguments.to_vec()));
+    }
+
+    fn record_rejection(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: Option<Vec<Type>>,
+    ) {
         let rejected = crate::program::RejectedInstance {
             at,
             callee,
             generics: generics.to_vec(),
             type_packs: pack_types(type_packs),
+            arguments,
         };
         let mut recorded = self.env.program.rejected_instances.borrow_mut();
         if !recorded.contains(&rejected) {
@@ -4655,7 +4679,7 @@ pub(super) fn rejected_instance(
     diagnostics: &Diagnostics,
 ) -> bool {
     unmet_reported(diagnostics, at)
-        && rejections::recorded_rejection(program, (callee, at), (generics, type_packs))
+        && rejections::recorded_rejection(program, (callee, at), (generics, type_packs), None)
 }
 
 /// The types of each pack in `type_packs`, by the pack's generic

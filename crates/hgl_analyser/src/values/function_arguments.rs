@@ -127,7 +127,11 @@ impl<'a> Typer<'a> {
                 for read in self.body_callbacks(value.at, &function.body.statements) {
                     let before = self.results.diagnostics.len();
                     match read {
-                        Kept::Call { at, callee } => self.check_direct_call(at, &callee),
+                        Kept::Call {
+                            at,
+                            callee,
+                            arguments,
+                        } => self.check_direct_call(at, &callee, &arguments),
                         Kept::Comparison { at, nullable } => {
                             // OPS-2: the payload of each nullable operand,
                             // as the reading's pairing checks it.
@@ -161,7 +165,7 @@ impl<'a> Typer<'a> {
     /// ([`rejected_reading`], GEN-3, ERR-9, CTRL-12).
     ///
     /// [`rejected_reading`]: super::requirements::rejected_reading
-    fn check_direct_call(&mut self, at: Location, callee: &Callee) {
+    fn check_direct_call(&mut self, at: Location, callee: &Callee, arguments: &[Type]) {
         match callee {
             Callee::Function {
                 module,
@@ -173,11 +177,21 @@ impl<'a> Typer<'a> {
                 ..
             } => {
                 if type_packs.is_empty() {
-                    self.check_call_parts(at, (*module, *declaration), generics, requirements);
+                    self.check_call_parts(
+                        at,
+                        (*module, *declaration),
+                        (generics, arguments),
+                        requirements,
+                    );
                 } else if !defer_pack_members
                     && type_packs.iter().all(|pack| !pack.infer_from_arguments)
                 {
-                    self.check_pack_call_parts(at, (*module, *declaration), (generics, type_packs));
+                    self.check_pack_call_parts(
+                        at,
+                        (*module, *declaration),
+                        (generics, type_packs),
+                        arguments,
+                    );
                 }
             }
             Callee::Candidate {
@@ -273,10 +287,15 @@ impl<'a> Typer<'a> {
         let mut collect = |expression: &Expr| match &expression.kind {
             ExprKind::Call {
                 callee: callee @ (Callee::Function { .. } | Callee::Candidate { .. }),
+                arguments,
                 ..
             } => callbacks.push(Kept::Call {
                 at: expression.at,
                 callee: callee.clone(),
+                arguments: arguments
+                    .iter()
+                    .map(|argument| argument.value.ty.clone())
+                    .collect(),
             }),
             ExprKind::Binary {
                 operator: BinaryOperator::Equal | BinaryOperator::NotEqual,
@@ -2843,6 +2862,9 @@ enum Kept {
         at: Location,
         /// The function or operator candidate it selected.
         callee: Callee,
+        /// The types of its arguments, which tell its reading from
+        /// another of the site (CTRL-12).
+        arguments: Vec<Type>,
     },
     /// `==` or `!=` at `at` of a nullable operand: the nullable operand
     /// types, whose payloads are compared (OPS-2).

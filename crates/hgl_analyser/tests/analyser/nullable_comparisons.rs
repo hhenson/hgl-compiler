@@ -2869,7 +2869,7 @@ fn a_rejected_call_reports_no_part_its_answers_reach() {
 /// (Astra r18 round 2, 1; round 3, 1).
 #[test]
 fn a_declared_part_equality_that_grows_is_bounded() {
-    for grown in ["list<U>", "tuple<U, U>"] {
+    for grown in ["list<U>", "tuple<U, U>", "tuple<U, U, U, U>"] {
         let checked = module(&format!(
             "operator pick<T>(tag: T) -> bool\n\
              impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each U in types(Ps) {{ eq_(tuple<Box<{grown}>, i64>, tuple<Box<{grown}>, i64>) -> bool }} => true\n\
@@ -2907,7 +2907,7 @@ fn a_field_loop_rejection_is_of_its_reading() {
         &'static [(u32, &'static str)],
         bool,
     );
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (
             "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool && judge(U) -> bool => a == b\n",
             "x: Mixed",
@@ -2920,6 +2920,15 @@ fn a_field_loop_rejection_is_of_its_reading() {
             "x: Mixed",
             "same(item, item)",
             &[(32, "type/type.mismatch EXPR-5")],
+            true,
+        ),
+        // Both readings give the callee the same generic arguments; only
+        // the `i64` one fails its second argument (round 3, 2).
+        (
+            "const fn same<U>(a: U, b: tuple<Grade, i64>) -> bool requires eq_(U, U) -> bool => true\n",
+            "x: Mixed",
+            "same(p.a, item)",
+            &[(31, "type/type.mismatch EXPR-5")],
             true,
         ),
         // The reading with the part is the one that does not fit.

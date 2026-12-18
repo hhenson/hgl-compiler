@@ -111,8 +111,10 @@ impl Typer<'_> {
                 ty: ty.clone(),
                 test_candidates: scope,
                 answer: Answer::Unread,
+                past_size: false,
             });
         }
+        let failures = crate::declared::size_failures();
         let answer = self
             .answers(complement.0, complement.1, &[Argument::Type(ty.clone())])
             .into_iter()
@@ -125,6 +127,7 @@ impl Typer<'_> {
             .find(|equality| equality.ty == ty && equality.test_candidates == scope)
         {
             equality.answer = answer;
+            equality.past_size = crate::declared::size_failures() > failures;
         }
     }
 
@@ -271,7 +274,8 @@ impl Typer<'_> {
     /// walked into no more than [`REQUIRING`] times at once, as a
     /// requirement is tested, and none [`GROWING`] times over through a
     /// part each heavier than the last, nor through one heavier than a
-    /// type may be (`declared::WEIGHT`): past it, as where each type it
+    /// type may be (`declared::WEIGHT`), nor to a part whose answer met
+    /// that bound: past it, as where each type it
     /// reaches is a new and larger one, `walk.past` names it and the whole
     /// walk ends, before a type that doubles at each step is built.
     ///
@@ -288,6 +292,17 @@ impl Typer<'_> {
                 continue;
             }
             match part_equality(program, &part, self.env.test_candidates) {
+                // GEN-13d: a part reached through a declared equality whose
+                // answer met the weight bound is past what is followed, not
+                // one no candidate takes: the equality that reached it
+                // keeps growing.
+                PartEquality::Unselected
+                    if !walk.active.is_empty()
+                        && program.equality_past_size(&part, self.env.test_candidates) =>
+                {
+                    walk.past = walk.active.last().map(|(callee, _)| *callee);
+                    return;
+                }
                 PartEquality::Unselected if whole(&part) && !walk.found.contains(&part) => {
                     walk.found.push(part);
                 }
@@ -407,7 +422,7 @@ struct PartWalk {
 /// the walk follows before it takes the types to grow without end
 /// (GEN-13d): a type that is reached again smaller ends the walk where it
 /// repeats, so only one that keeps growing goes on.
-const GROWING: usize = 8;
+pub(super) const GROWING: usize = 8;
 
 impl PartWalk {
     /// True where reaching `callee` through a part of `weight` is past a

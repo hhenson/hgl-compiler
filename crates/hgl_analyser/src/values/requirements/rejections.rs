@@ -7,7 +7,7 @@ use hgl_diagnostics::{Diagnostics, Location, Severity};
 
 use super::{Program, instance_limit, pack_types, unmet_reported};
 use crate::hir;
-use crate::types::Argument;
+use crate::types::{Argument, Type};
 
 /// True where the typer rejected this reading of the call of `callee` at
 /// `at`, given `generics` and `type_packs`: as [`rejected_instance`], or
@@ -18,6 +18,7 @@ pub(in crate::values) fn rejected_reading(
     program: &Program,
     (callee, at): ((usize, usize), Location),
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    arguments: &[Type],
     diagnostics: &Diagnostics,
 ) -> bool {
     let errors_within = || {
@@ -29,7 +30,12 @@ pub(in crate::values) fn rejected_reading(
         })
     };
     (unmet_reported(diagnostics, at) || errors_within())
-        && recorded_rejection(program, (callee, at), (generics, type_packs))
+        && recorded_rejection(
+            program,
+            (callee, at),
+            (generics, type_packs),
+            Some(arguments),
+        )
 }
 
 /// True where the typer recorded the rejection of this call
@@ -38,6 +44,7 @@ pub(super) fn recorded_rejection(
     program: &Program,
     (callee, at): ((usize, usize), Location),
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    arguments: Option<&[Type]>,
 ) -> bool {
     let type_packs = pack_types(type_packs);
     program.rejected_instances.borrow().iter().any(|rejected| {
@@ -46,6 +53,13 @@ pub(super) fn recorded_rejection(
             && rejected.callee == callee
             && rejected.generics == generics
             && rejected.type_packs == type_packs
+            // A rejection of one reading by its arguments is that reading's
+            // alone: another that gives the callee the same generic
+            // arguments, and fits it, is not rejected by it (CTRL-12).
+            && rejected
+                .arguments
+                .as_deref()
+                .is_none_or(|own| arguments == Some(own))
     })
 }
 
@@ -62,10 +76,12 @@ pub(in crate::values) fn past_part_nesting(
     instance_limit(
         &[at],
         format!(
-            "the parts this comparison compares reach the equality `{name}` more than \
-             {} times over, through a new type each time, which this compiler does \
-             not follow",
-            crate::values::requirement_solver::REQUIRING
+            "the parts this comparison compares reach the equality `{name}` through a type \
+             that keeps growing, past what this compiler follows: {} visits at once, {} in a \
+             row each heavier than the last, or a type heavier than {}",
+            crate::values::requirement_solver::REQUIRING,
+            crate::values::part_equalities::GROWING,
+            crate::declared::WEIGHT
         ),
         diagnostics,
     );

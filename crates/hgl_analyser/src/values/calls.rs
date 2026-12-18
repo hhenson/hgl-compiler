@@ -1740,9 +1740,10 @@ impl<'a> Typer<'a> {
             // has an equality for each part (GEN-16), checked once the
             // enclosing candidates are ranked (GEN-5, FN-17).
             let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
-            self.note_rejected_reading(reported, at, (module, declaration), (&[], &[]));
+            let given = given_types(&arguments);
+            self.note_rejected_reading(reported, at, (module, declaration), (&[], &[]), &given);
             if !self.modes.defer_parts {
-                self.check_call_parts(at, (module, declaration), &[], &requirements);
+                self.check_call_parts(at, (module, declaration), (&[], &given), &requirements);
             }
             let callee = Callee::Function {
                 module,
@@ -2140,22 +2141,29 @@ impl<'a> Typer<'a> {
         // reading checks it, a kept lambda's replay included (GEN-5,
         // FN-17).
         // Each reading decides for itself, a deferred one included.
+        let given = given_types(&arguments);
         self.note_rejected_reading(
             reported,
             at,
             (module, declaration),
             (&resolved, &type_packs),
+            &given,
         );
         if self.modes.defer_parts {
         } else if first_pack.is_none() {
-            self.check_call_parts(at, (module, declaration), &resolved, &requirements);
+            self.check_call_parts(
+                at,
+                (module, declaration),
+                (&resolved, &given),
+                &requirements,
+            );
         } else if judged
             && self.results.diagnostics.len() == reported
             && unresolved.is_empty()
             && type_packs.iter().all(|pack| !pack.infer_from_arguments)
             && !defer_pack_members
         {
-            self.check_pack_call_parts(at, (module, declaration), (&resolved, &type_packs));
+            self.check_pack_call_parts(at, (module, declaration), (&resolved, &type_packs), &given);
         }
         // GEN-13, TYPE-18: settlement also follows dependencies inside
         // descriptor constants. Any of these parameters may be left open.
@@ -2553,10 +2561,20 @@ impl<'a> Typer<'a> {
             // OPS-2, GEN-16: as where the call is read with its types,
             // a structural `==` answering a requirement has an equality
             // for each part.
-            self.check_call_parts(call.at, callee, &resolved, requirements);
+            self.check_call_parts(
+                call.at,
+                callee,
+                (&resolved, &given_types(arguments)),
+                requirements,
+            );
         } else if self.results.diagnostics.len() == before && !*defer_pack_members {
             // GEN-10: so with a type pack, once the graph settles it.
-            self.check_pack_call_parts(call.at, callee, (&resolved, &packs));
+            self.check_pack_call_parts(
+                call.at,
+                callee,
+                (&resolved, &packs),
+                &given_types(arguments),
+            );
         }
         call.ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
             placed(
@@ -2591,12 +2609,13 @@ impl<'a> Typer<'a> {
         at: Location,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: &[Type],
     ) {
         if self.results.diagnostics.as_slice()[from..]
             .iter()
             .any(|report| report.severity == hgl_diagnostics::Severity::Error)
         {
-            self.record_rejected(at, callee, generics, type_packs);
+            self.record_rejected_reading(at, callee, (generics, type_packs), arguments);
         }
     }
 
@@ -2610,13 +2629,14 @@ impl<'a> Typer<'a> {
         &mut self,
         at: Location,
         callee: (usize, usize),
-        generics: &[Argument],
+        (generics, arguments): (&[Argument], &[Type]),
         requirements: &[hir::Answer],
     ) {
         if !super::requirements::rejected_reading(
             self.env.program,
             (callee, at),
             (generics, &[]),
+            arguments,
             self.results.diagnostics,
         ) {
             self.check_answers(requirements, at);
@@ -2635,11 +2655,13 @@ impl<'a> Typer<'a> {
         at: Location,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: &[Type],
     ) {
         if super::requirements::rejected_reading(
             self.env.program,
             (callee, at),
             (generics, type_packs),
+            arguments,
             self.results.diagnostics,
         ) {
             return;
@@ -2852,6 +2874,16 @@ pub(super) fn removes(program: &Program, (module, declaration): (usize, usize)) 
 #[cfg(test)]
 pub(super) fn count_anonymous_read() {
     tests::ANONYMOUS_READS.with(|count| count.set(count.get() + 1));
+}
+
+/// The types of the arguments a call gave, as they stand in the call: what
+/// tells one reading of a site from another that gives the callee the same
+/// generic arguments (CTRL-12).
+fn given_types(arguments: &[hir::Argument]) -> Vec<Type> {
+    arguments
+        .iter()
+        .map(|argument| argument.value.ty.clone())
+        .collect()
 }
 
 #[cfg(test)]

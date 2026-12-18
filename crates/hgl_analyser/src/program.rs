@@ -210,6 +210,10 @@ pub(crate) struct Equality {
     /// The candidate selected, as a requirement `eq_(T, T) -> bool` is
     /// answered (GEN-16); [`Answer::Unread`] where none is one.
     pub(crate) answer: Answer,
+    /// True where answering it met the weight bound on the types it
+    /// substitutes: no candidate was told for it, because it was past what
+    /// this compiler follows, not because none takes it (GEN-13d).
+    pub(crate) past_size: bool,
 }
 
 /// One call or struct application rejected because its callee's
@@ -225,6 +229,11 @@ pub(crate) struct RejectedInstance {
     pub(crate) generics: Vec<Argument>,
     /// Each type pack it is given, by the pack's generic position.
     pub(crate) type_packs: Vec<(usize, Vec<Type>)>,
+    /// The types of the arguments the call gave, where it is rejected for
+    /// their not fitting the callee: one reading of a site, among others
+    /// that give it the same generic arguments, as a field loop's for each
+    /// field (CTRL-12). `None` where its generic arguments decide it.
+    pub(crate) arguments: Option<Vec<Type>>,
 }
 
 impl Program {
@@ -254,6 +263,19 @@ impl Program {
             .iter()
             .find(|equality| equality.ty == *ty && equality.test_candidates == test_candidates)
             .map(|equality| equality.answer.clone())
+    }
+
+    /// True where answering `==` of `ty`, with the candidates of
+    /// `test_candidates` in view, met the weight bound on the types it
+    /// substitutes (GEN-13d): see [`Equality::past_size`].
+    pub(crate) fn equality_past_size(
+        &self,
+        ty: &Type,
+        test_candidates: Option<crate::TestCandidateScope>,
+    ) -> bool {
+        self.equalities.borrow().iter().any(|equality| {
+            equality.ty == *ty && equality.test_candidates == test_candidates && equality.past_size
+        })
     }
 
     /// How `==` compares two values of the part's type `ty`, with the

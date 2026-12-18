@@ -1123,6 +1123,7 @@ pub(crate) fn substitute_with_packs(
 ) -> Type {
     let heaviest = heaviest_substituted(ty, map);
     if weight(ty).saturating_mul(heaviest.max(pack_weight)) > WEIGHT {
+        note_size_failure();
         return Type::Unknown;
     }
     substitute(ty, map, member, pack, false, None)
@@ -1139,8 +1140,30 @@ pub(crate) fn substitute_storage(
     pack_weight: usize,
 ) -> Option<Type> {
     let heaviest = heaviest_substituted(ty, map);
-    (weight(ty).saturating_mul(heaviest.max(pack_weight)) <= WEIGHT)
-        .then(|| substitute(ty, map, member, pack, true, None))
+    let within = weight(ty).saturating_mul(heaviest.max(pack_weight)) <= WEIGHT;
+    if !within {
+        note_size_failure();
+    }
+    within.then(|| substitute(ty, map, member, pack, true, None))
+}
+
+thread_local! {
+    /// How many substitutions have been refused for weight on this thread
+    /// ([`size_failures`]).
+    static SIZE_FAILURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a substitution refused for weight: it gives an unknown type,
+/// and what is told with it is not told (GEN-13d).
+fn note_size_failure() {
+    SIZE_FAILURES.with(|count| count.set(count.get().wrapping_add(1)));
+}
+
+/// How many substitutions have been refused for weight on this thread,
+/// so far: a count taken before and after a piece of work says whether
+/// it met the bound, and so did not tell what it was asked (GEN-13d).
+pub(crate) fn size_failures() -> u64 {
+    SIZE_FAILURES.with(std::cell::Cell::get)
 }
 
 /// TYPE-4: "A field is optional when its type is nullable, `T?`, or an
