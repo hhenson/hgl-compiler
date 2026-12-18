@@ -382,8 +382,9 @@ fn an_instance_writes_its_lines() {
 
 /// FN-20, GEN-7: "In the instance the call is of the type its selected
 /// candidate gives." A line that, read so, selects no candidate, `==`
-/// of a `Total` and a `Money`, is reported at the call that makes the
-/// instance, and the instance is declined, so no line is left unchecked.
+/// of a `Total` and a `Money`, is reported at each call outside every
+/// instance that makes it, through a relay too (GEN-7p), and the
+/// instance is declined, so no line is left unchecked.
 #[test]
 fn a_line_that_does_not_read_in_an_instance_is_declined() {
     let emitted = emit(&[(
@@ -402,21 +403,31 @@ fn a_line_that_does_not_read_in_an_instance_is_declined() {
             "    requires add_(T, T)\n",
             "    expect value + zero == value raises \"order.floor\"\n",
             "=> value\n",
+            "const fn relayed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "=> summed(value, zero)\n",
             "test reaches_it {\n",
             "    assert summed(Money(cents: 1), Money(cents: 0)).cents == 1\n",
+            "}\n",
+            "test relays_it {\n",
+            "    assert relayed(Money(cents: 1), Money(cents: 0)).cents == 1\n",
             "}\n",
         ),
     )]);
     let declined = "demo.expects.hgl:12:5 the hgraph target does not write an `expect` line that \
                     does not read in its instance of a generic declaration yet";
+    // GEN-7p: at each call outside every instance that makes it.
+    let fault = "`==` takes no `Total` and `Money` to give `bool`";
     assert_eq!(
         emitted.reported,
         [
-            "demo.expects.hgl:12:25 `==` takes no `Total` and `Money` to give `bool`",
-            declined,
+            format!("demo.expects.hgl:18:12 {fault}"),
+            format!("demo.expects.hgl:21:12 {fault}"),
+            declined.to_string(),
         ]
     );
     assert_eq!(emitted.blocked("reaches_it").as_deref(), Some(declined));
+    assert_eq!(emitted.blocked("relays_it").as_deref(), Some(declined));
 }
 
 /// FN-20, GEN-7: an instance reads its lines again with its own types
@@ -521,7 +532,7 @@ fn an_instance_reads_its_lines_with_its_inputs() {
 /// A generic `result<U, E>` whose E is `str` takes no `expect`
 /// (`result.propagation_type`), and two labels a generic value gives
 /// one value are `switch.duplicate_label` (CTRL-6, GEN-13), each at the
-/// call that makes the instance, which is declined.
+/// call that makes the instance (GEN-7p), which is declined.
 #[test]
 fn an_instance_judges_its_lines() {
     let emitted = emit(&[(
@@ -559,13 +570,13 @@ fn an_instance_judges_its_lines() {
     let reported: Vec<&str> = emitted.reported.iter().map(String::as_str).collect();
     assert!(
         reported.contains(
-            &"demo.expects.hgl:4:5 `guarded` gives `result<i64, str>`, whose failure is `str`, \
+            &"demo.expects.hgl:17:18 `guarded` gives `result<i64, str>`, whose failure is `str`, \
               and an `expect` raises an `error`"
         ),
         "{reported:?}"
     );
     assert!(
-        reported.contains(&"demo.expects.hgl:11:18 this label has the value of an earlier one"),
+        reported.contains(&"demo.expects.hgl:20:12 this label has the value of an earlier one"),
         "{reported:?}"
     );
     assert_eq!(
@@ -576,4 +587,186 @@ fn an_instance_judges_its_lines() {
         emitted.blocked("bad_labels").as_deref(),
         Some(declined(7).as_str())
     );
+}
+
+/// FN-20, FN-17: a node's line that calls a function argument reads
+/// the inputs the argument captures, hidden among the instance's
+/// parameters. It is checked in `eval`, where they are valid, and not
+/// as the node starts.
+#[test]
+fn a_line_reads_the_inputs_its_function_argument_captures() {
+    let emitted = emit(&[(
+        "demo.expects.hgl",
+        concat!(
+            "module demo.expects\n",
+            "errors { \"order.floor\" }\n",
+            "fn checked(f: const fn(i64) -> i64, tick: i64) -> i64\n",
+            "    expect f(0) > 0 raises \"order.floor\"\n",
+            "{\n",
+            "    when modified(tick) { return tick }\n",
+            "}\n",
+            "fn biased(tick: i64, bias: i64) -> i64 => checked(fn(x) => x + bias, tick)\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = unit(&emitted);
+    let eval = between(unit, "static void eval(", "if (::hglrt::fn_valid(tick_hgl)");
+    assert!(
+        eval.contains(
+            "// expect, line 4 (FN-20)\n        if (::hglrt::fn_valid(fn_capture_0_0_hgl))"
+        ),
+        "{eval}"
+    );
+    assert!(eval.contains("::hglrt::fail(\"order.floor\""), "{eval}");
+    assert!(!unit.contains("static void start("), "{unit}");
+}
+
+/// FN-20, FN-19: a line's block may hold statements whose value is
+/// discarded, a loop over a pack's keys (whose passes have no value)
+/// and a call that gives no result; each instance writes the line.
+#[test]
+fn a_line_may_discard_a_statement() {
+    let emitted = emit(&[(
+        "demo.expects.hgl",
+        concat!(
+            "module demo.expects\n",
+            "errors { \"order.floor\" }\n",
+            "const fn noted(x: i64) {}\n",
+            "const fn keyed<...Ts>(first: i64, items: ...Ts) -> i64\n",
+            "    expect {\n",
+            "        var n = 0\n",
+            "        for k in arg_keys(Ts) { n += 1 }\n",
+            "        n > 0\n",
+            "    } raises \"order.floor\"\n",
+            "=> first\n",
+            "const fn logged<T>(first: T, zero: T) -> T\n",
+            "    requires T in {i64, f64}\n",
+            "    expect {\n",
+            "        noted(1)\n",
+            "        first > zero\n",
+            "    } raises \"order.floor\"\n",
+            "=> first\n",
+            "test each_once {\n",
+            "    assert keyed(1, 2, 3.0) == 1\n",
+            "    assert logged(1, 0) == 1\n",
+            "}\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = unit(&emitted);
+    let keyed = between(unit, "// keyed<...Ts>", "}  // namespace i_::keyed_hgl");
+    // One pass of the loop for each of the instance's two entries.
+    assert_eq!(
+        keyed
+            .matches("n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);")
+            .count(),
+        2,
+        "{keyed}"
+    );
+    assert!(keyed.contains("::hglrt::fail(\"order.floor\""), "{keyed}");
+    let logged = guard_of(unit, "logged", "`i64`");
+    assert!(
+        logged.contains("::hgl::demo_hgl::expects_hgl::m_::noted_hgl(1);"),
+        "{logged}"
+    );
+}
+
+/// FN-20, FMT-3: a `const` parameter that only a line reads as its
+/// pattern is a compile-time input, each call's own: two patterns at
+/// one type are written each with its text, and one a relay gives on.
+#[test]
+fn a_pattern_only_a_line_reads_is_constant() {
+    let emitted = emit(&[(
+        "demo.expects.hgl",
+        concat!(
+            "module demo.expects\n",
+            "errors { \"order.floor\" }\n",
+            "const fn shown<T>(const p: str, x: T) -> T\n",
+            "    expect format(p, x) != \"\" raises \"order.floor\"\n",
+            "=> x\n",
+            "const fn relayed<T>(const p: str, x: T) -> T => shown(p, x)\n",
+            "test two_patterns {\n",
+            "    assert shown(\"{}\", 1) == 1\n",
+            "    assert shown(\"<{}>\", 2) == 2\n",
+            "    assert relayed(\"[{}]\", 3) == 3\n",
+            "}\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = unit(&emitted);
+    // `{}`, `<{}>` and `[{}]`: the text before each value.
+    for opened in [
+        "",
+        "format_text_03_.append(\"<\", 1); ",
+        "format_text_03_.append(\"[\", 1); ",
+    ] {
+        let written = format!("::hglrt::str format_text_03_; {opened}format_text_03_ += ");
+        assert!(unit.contains(&written), "{written}\n{unit}");
+    }
+    assert_eq!(
+        unit.matches("// shown<T>(const p: str, x: T) -> T").count(),
+        3,
+        "{unit}"
+    );
+}
+
+/// FN-20, FN-12, FN-19: a node's line reads a pack's entry as it reads
+/// an input, its payload, by index, by spread and in a loop: a window's
+/// entry is its `list` of values, admitted as the window it is.
+#[test]
+fn a_nodes_line_reads_a_packs_entry_as_its_value() {
+    let emitted = emit(&[(
+        "demo.expects.hgl",
+        concat!(
+            "module demo.expects\n",
+            "errors { \"order.floor\" }\n",
+            "const fn filled(xs: list<i64>) -> bool => true\n",
+            "fn collect(reading: i64) -> rolling_window<i64, 3, 2> {\n",
+            "    when { return reading }\n",
+            "}\n",
+            "fn windowed<...Ts>(tick: i64, items: ...Ts) -> i64\n",
+            "    expect filled(items[0]) raises \"order.floor\"\n",
+            "{\n",
+            "    when modified(tick) { return tick }\n",
+            "}\n",
+            "fn spread<...Ts>(tick: i64, items: ...Ts) -> i64\n",
+            "    expect filled(...items) raises \"order.floor\"\n",
+            "{\n",
+            "    when modified(tick) { return tick }\n",
+            "}\n",
+            "fn looped(tick: i64, items: ...rolling_window<i64, 3, 2>) -> i64\n",
+            "    expect {\n",
+            "        var n = 0\n",
+            "        for v in items { if filled(v) { n += 1 } }\n",
+            "        n > 0\n",
+            "    } raises \"order.floor\"\n",
+            "{\n",
+            "    when modified(tick) { return tick }\n",
+            "}\n",
+            "fn made(tick: i64, x: i64) -> i64 => windowed(tick, collect(x))\n",
+            "fn made_spread(tick: i64, x: i64) -> i64 => spread(tick, collect(x))\n",
+            "fn made_looped(tick: i64, x: i64) -> i64 => looped(tick, collect(x))\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = unit(&emitted);
+    // The entry is admitted as the window it is, then read as its values.
+    let admitted = "if (::hglrt::fn_admitted(pack_1_0_hgl))\n        {\n            \
+                    const auto expected_00_ = ::hglrt::window_value(pack_1_0_hgl);";
+    for (line, written) in [
+        (8, "expect filled(items[0])"),
+        (13, "expect filled(...items)"),
+        (18, "expect {"),
+    ] {
+        let guard = between(
+            unit,
+            &format!("// expect, line {line} (FN-20)"),
+            "::hglrt::fail(",
+        );
+        assert!(guard.contains(admitted), "{guard}");
+        assert!(
+            unit.contains(&format!("::hglrt::fail(\"order.floor\", \"{written}")),
+            "{unit}"
+        );
+    }
 }

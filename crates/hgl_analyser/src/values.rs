@@ -61,6 +61,7 @@ pub(crate) use candidates::{Selecting, select_in_instance};
 pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
+pub(crate) use requirements::instance_name;
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;

@@ -40,8 +40,8 @@ use hgl_diagnostics::{Diagnostics, Location};
 use crate::declared::substitute_within;
 use crate::hir::{
     AnonymousFunction, Answer, Body, Callee, ConfigurationRead, DefaultExpr, Expectations, Expr,
-    ExprKind, PackInput, TypePackArgument, Value, ValueCategory, walk_statements,
-    walk_statements_mut,
+    ExprKind, Node, PackInput, Stmt, TypePackArgument, Value, ValueCategory, walk_statement_nodes,
+    walk_statements, walk_statements_mut,
 };
 use crate::program::{LocalKind, Phase, Program, Role};
 use crate::types::{Argument, Constant, ConstantValue, Detail, Parameter, Scalar, Signature, Type};
@@ -142,6 +142,15 @@ impl CheckedInstance {
     /// Visit calls and references in the final body, including nested functions.
     pub(crate) fn walk_calls(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
         crate::values::walk_body_calls(&self.body, visit);
+    }
+
+    /// [`CheckedInstance::walk_calls`], then the calls of its `expect`
+    /// lines where it reads them (FN-20).
+    pub(crate) fn walk_calls_with_lines(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
+        self.walk_calls(visit);
+        if let Some(lines) = &self.expectations {
+            crate::values::walk_body_calls(&lines.as_body(), visit);
+        }
     }
 }
 
@@ -612,8 +621,8 @@ impl Program {
         // A condition is value code, in a graph too (FN-20).
         crate::values::record(self, &mut body, false);
         let mut open = false;
-        walk_within(&body.statements, &mut |expression| {
-            open |= open_part(expression);
+        walk_within(&body.statements, &mut |expression, discarded| {
+            open |= open_part(expression, discarded);
         });
         (!open).then(|| lines.with_body(body))
     }
@@ -1106,19 +1115,52 @@ fn selecting(
 }
 
 /// Visits each expression of `statements`, those of an anonymous
-/// function's body written in them included, at any depth.
-fn walk_within(statements: &[crate::hir::Stmt], visit: &mut dyn FnMut(&Expr)) {
-    walk_statements(statements, &mut |expression| {
-        visit(expression);
-        let callee = match &expression.kind {
-            ExprKind::Call { callee, .. } => Some(callee),
-            ExprKind::StaticCallable(callee) => Some(&**callee),
-            _ => None,
-        };
-        if let Some(Callee::Anonymous(function)) = callee {
-            walk_within(&function.body.statements, visit);
+/// function's body written in them included, at any depth. `visit`
+/// also hears whether the expression is a statement of its own within
+/// a block, whose value is discarded: a resultless call or a pack
+/// loop's passes. One of `statements` themselves is not: a line's
+/// condition, or an anonymous body's value.
+fn walk_within(statements: &[Stmt], visit: &mut dyn FnMut(&Expr, bool)) {
+    // The expression of the last nested statement seen: it is the next
+    // expression visited, as a statement comes before what it holds.
+    let mut discarded: Option<*const Expr> = None;
+    walk_statement_nodes(statements, &mut |node| match node {
+        // `std::ptr::eq` compares addresses: is this statement one of
+        // `statements`, and is that expression the one it holds?
+        Node::Statement(statement @ Stmt::Expr(expression))
+            if !statements.iter().any(|top| std::ptr::eq(top, statement)) =>
+        {
+            discarded = Some(expression)
+        }
+        Node::Statement(_) => discarded = None,
+        Node::Expression(expression) => {
+            let statement = discarded
+                .take()
+                .is_some_and(|at| std::ptr::eq(at, expression));
+            visit(expression, statement);
+            let callee = match &expression.kind {
+                ExprKind::Call { callee, .. } => Some(callee),
+                ExprKind::StaticCallable(callee) => Some(&**callee),
+                _ => None,
+            };
+            if let Some(Callee::Anonymous(function)) = callee {
+                walk_within(&function.body.statements, visit);
+            }
         }
     });
+}
+
+/// True for a block with no value, and for an `if` each of whose
+/// branches is such a block or such an `if` (CTRL-10): what they do is
+/// in their statements.
+fn valueless(expression: &Expr) -> bool {
+    match &expression.kind {
+        ExprKind::Block { value, .. } => value.is_none(),
+        ExprKind::If {
+            then, otherwise, ..
+        } => valueless(then) && otherwise.as_deref().is_none_or(valueless),
+        _ => false,
+    }
 }
 
 /// True for a part of a placed `expect` condition that the instance
@@ -1126,14 +1168,19 @@ fn walk_within(statements: &[crate::hir::Stmt], visit: &mut dyn FnMut(&Expr)) {
 /// that names a generic parameter or a pack's member, or that is not
 /// known; a form that waits for an instance or a graph's settling, a
 /// pack read or loop, a generic value, an unread expression; or a call
-/// whose candidate is still to be read.
-fn open_part(expression: &Expr) -> bool {
+/// whose candidate is still to be read. A `discarded` expression, a
+/// statement of its own, and a block or an `if` that gives no value
+/// ([`valueless`]) have no value to know: the type of one may be
+/// `Unknown` (FN-7: a resultless call; FN-19: a pack loop's passes;
+/// CTRL-10: an `if` with no `else`), and its parts are still each
+/// judged.
+fn open_part(expression: &Expr, discarded: bool) -> bool {
+    let no_value = discarded || valueless(expression);
     let generic = expression.ty.any_part(
-        &|part| {
-            matches!(
-                part,
-                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
-            )
+        &|part| match part {
+            Type::Parameter { .. } | Type::PackMember { .. } => true,
+            Type::Unknown => !no_value,
+            _ => false,
         },
         &|constant| constant.value.key().is_none(),
     );
