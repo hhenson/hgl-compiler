@@ -175,12 +175,16 @@ if [ "$checked" = yes ]; then
     tar -xzf "$ARCHIVES/hgl-$VERSION-$PLATFORM.tar.gz" -C "$W" &&
     export PATH="$W/hgl-$VERSION-$PLATFORM/bin:$PATH" &&
     cp -R "$REPO/examples" "$W/examples" &&
-    cp -R "$REPO/docs/releases/$VERSION" "$W/note"
+    cp -R "$REPO/docs/releases/$VERSION" "$W/note" ||
+    { echo "unpack failed: stop" >&2; checked=no; }
 else
   echo "checksum gate failed: stop; nothing unpacked" >&2
-  false
 fi
 ```
+
+Setup succeeded only if `checked` is `yes`. Pasted, stop when it says `stop`.
+In a `-c` script, follow Setup with `[ "$checked" = yes ] || exit 1`; without
+it the script goes on to the checks below with the caller's own `PATH`.
 
 The gate passes an archive only when its digest is the handoff's and its
 `.sha256` is, byte for byte, the line the tool prints for it. An earlier
