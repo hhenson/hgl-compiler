@@ -721,38 +721,37 @@ pub(crate) fn mentions(ty: &Type, own: &[Location]) -> bool {
 
 /// The most a type may weigh once arguments stand for its parameters.
 /// A type weighs one for itself and for each type inside it.
-const WEIGHT: usize = 10_000;
+pub(crate) const WEIGHT: usize = 10_000;
 
 /// How much a type weighs: one for itself and for each type inside it.
+/// A query's captured types are copies, and each is charged.
 pub(crate) fn weight(ty: &Type) -> usize {
-    1 + match ty {
-        Type::Named { arguments, .. } => arguments
-            .iter()
-            .map(|argument| match argument {
-                Argument::Type(argument) => weight(argument),
-                Argument::Constant(_) | Argument::NoResult => 1,
-            })
-            .sum(),
-        Type::Tuple(elements) => elements.iter().map(weight).sum(),
-        Type::List { element, .. } => weight(element),
+    let sum = |types: &mut dyn Iterator<Item = usize>| types.fold(1, usize::saturating_add);
+    match ty {
+        Type::Named { arguments, .. } => sum(&mut arguments.iter().map(argument_weight)),
+        Type::Tuple(elements) => sum(&mut elements.iter().map(weight)),
+        Type::List { element, .. } => sum(&mut std::iter::once(weight(element))),
         Type::Set(inner)
         | Type::Endpoint(inner)
         | Type::Atomic(inner)
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
-        | Type::StripNull(inner) => weight(inner),
-        Type::Dict { key, value } => weight(key) + weight(value),
-        Type::RollingWindow { value, .. } => weight(value),
-        Type::Result { value, error } => weight(value) + weight(error),
-        Type::Function(function) => {
-            function
-                .parameters
-                .iter()
-                .map(|parameter| weight(parameter.ty()))
-                .sum::<usize>()
-                + function.result.as_ref().map_or(0, weight)
+        | Type::StripNull(inner)
+        | Type::RollingWindow { value: inner, .. } => sum(&mut std::iter::once(weight(inner))),
+        Type::Dict {
+            key: first,
+            value: second,
         }
+        | Type::Result {
+            value: first,
+            error: second,
+        } => sum(&mut [weight(first), weight(second)].into_iter()),
+        Type::Function(function) => sum(&mut function
+            .parameters
+            .iter()
+            .map(|parameter| weight(parameter.ty()))
+            .chain(function.result.as_ref().map(weight))),
         Type::TypeValue
         | Type::Scalar(_)
         | Type::Parameter { .. }
@@ -760,7 +759,39 @@ pub(crate) fn weight(ty: &Type) -> usize {
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => 0,
+        | Type::Unknown => 1,
+    }
+}
+
+/// How much a generic argument weighs: a type as [`weight`] has it, and
+/// a constant as [`constant_weight`] has it.
+pub(crate) fn argument_weight(argument: &Argument) -> usize {
+    match argument {
+        Argument::Type(ty) => weight(ty),
+        Argument::Constant(constant) => constant_weight(&constant.value),
+        Argument::NoResult => 1,
+    }
+}
+
+/// TYPE-18: a constant weighs one, and also each type it holds: a type
+/// value, the types a deferred query captured, and those of its parts.
+fn constant_weight(value: &ConstantValue) -> usize {
+    let sum = |parts: &mut dyn Iterator<Item = usize>| parts.fold(1, usize::saturating_add);
+    match value {
+        ConstantValue::Type(ty) => sum(&mut std::iter::once(weight(ty))),
+        ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
+            .iter()
+            .map(|(_, argument)| argument_weight(argument))),
+        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
+            sum(&mut parts.iter().map(constant_weight))
+        }
+        ConstantValue::Constructed { from: part, .. } | ConstantValue::Unary(_, part) => {
+            sum(&mut std::iter::once(constant_weight(part)))
+        }
+        ConstantValue::Binary(_, first, second) | ConstantValue::RangeLength(first, second) => {
+            sum(&mut [constant_weight(first), constant_weight(second)].into_iter())
+        }
+        _ => 1,
     }
 }
 
@@ -964,7 +995,11 @@ impl Program {
             },
             &|_| false,
         );
-        let bound = if expands {
+        // GEN-13: a member that does not name the pack takes none of its
+        // types, so is not charged their weight.
+        let bound = if !mentions(ty, &[pack.at]) {
+            1
+        } else if expands {
             pack.heaviest.max(pack.sequence)
         } else {
             pack.heaviest
@@ -1067,6 +1102,16 @@ pub(crate) fn substitute_with_members(
     substitute_with_packs(ty, map, member, &|_| None, pack_weight)
 }
 
+/// GEN-13: the weight of the heaviest argument `ty` can take. An argument
+/// for a parameter it does not name stands nowhere in it, so is not charged.
+fn heaviest_substituted(ty: &Type, map: &[(Location, &Argument)]) -> usize {
+    map.iter()
+        .filter(|(at, _)| mentions(ty, &[*at]))
+        .map(|(_, argument)| argument_weight(argument))
+        .max()
+        .unwrap_or(1)
+}
+
 /// GEN-10 and GEN-17: specialize member types and expand type packs in
 /// a tuple's element sequence. A scalar type parameter remains one element.
 pub(crate) fn substitute_with_packs(
@@ -1076,14 +1121,7 @@ pub(crate) fn substitute_with_packs(
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
     pack_weight: usize,
 ) -> Type {
-    let heaviest = map
-        .iter()
-        .map(|(_, argument)| match argument {
-            Argument::Type(argument) => weight(argument),
-            Argument::Constant(_) | Argument::NoResult => 1,
-        })
-        .max()
-        .unwrap_or(1);
+    let heaviest = heaviest_substituted(ty, map);
     if weight(ty).saturating_mul(heaviest.max(pack_weight)) > WEIGHT {
         return Type::Unknown;
     }
@@ -1100,14 +1138,7 @@ pub(crate) fn substitute_storage(
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
     pack_weight: usize,
 ) -> Option<Type> {
-    let heaviest = map
-        .iter()
-        .map(|(_, argument)| match argument {
-            Argument::Type(ty) => weight(ty),
-            _ => 1,
-        })
-        .max()
-        .unwrap_or(1);
+    let heaviest = heaviest_substituted(ty, map);
     (weight(ty).saturating_mul(heaviest.max(pack_weight)) <= WEIGHT)
         .then(|| substitute(ty, map, member, pack, true, None))
 }

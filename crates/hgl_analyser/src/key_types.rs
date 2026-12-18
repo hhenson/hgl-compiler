@@ -273,11 +273,8 @@ impl FloatStorage {
                     };
                     let weight = arguments
                         .iter()
-                        .map(|argument| match argument {
-                            Argument::Type(ty) => crate::declared::weight(ty),
-                            _ => 1,
-                        })
-                        .sum::<usize>()
+                        .map(crate::declared::argument_weight)
+                        .fold(0, usize::saturating_add)
                         .max(1);
                     for field in &read.members {
                         pending.push_back(
