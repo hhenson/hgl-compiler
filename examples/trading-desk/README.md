@@ -33,8 +33,9 @@ expiry, [positions](../positions/)' child graph for each key, and the
   [SOURCE-2][sources], [SOURCE-4][sources], [TIME-6][temporal]).
 - Value code that loops, appends to a list and writes a dictionary one
   key at a time ([FN-1][functions], [CTRL-12][control],
-  [LIST-1][core-lists]), and a list of pairs written `["AAPL": 18750]`
-  ([EXPR-9][expressions], [EXPR-17][expressions]).
+  [LIST-1][core-lists]), and makes a list with a loop form
+  ([EXPR-17][expressions]); a list of pairs written `["AAPL": 18750]`
+  ([EXPR-9][expressions]).
 - Structs, one with defaults, and an enum ([TYPE-3][types],
   [TYPE-4][types], [TYPE-7][types]); a struct taken whole, `atomic<Order>`,
   and a dictionary of them written one entry at a time ([TYPE-9][types],
@@ -101,25 +102,28 @@ export fn market(const instruments: list<tuple<str, i64>>, const seed: i64, cons
     state draw: i64 = seed
     state mids: list<i64> = opens_of(instruments)
     while {
-        draw = next_seed(draw)
-        mids = walked(mids, draw, volatility)
+        let step = walked(mids, draw, volatility)
+        mids = step[0]
+        draw = step[1]
         yield every: named(instruments, mids)
     }
 }
 ```
 
 A source declares no `var` ([SOURCE-1][sources]), so the walk itself is a
-value function, which may ([CTRL-12][control], [LIST-1][core-lists]):
+value function, which may ([CTRL-12][control], [LIST-1][core-lists]). It
+draws once for each instrument, and gives back the seed after its last
+draw, which `market` keeps for the next quote: no draw is used twice.
 
 ```hgl
-const fn walked(mids: list<i64>, seed: i64, volatility: i64) -> list<i64> {
+const fn walked(mids: list<i64>, seed: i64, volatility: i64) -> tuple<list<i64>, i64> {
     var moved: list<i64> = []
     var draw = seed
     for mid in mids {
         draw = next_seed(draw)
         append(moved, mid + drawn(draw, -volatility, volatility))
     }
-    return moved
+    return (moved, draw)
 }
 ```
 
@@ -504,7 +508,7 @@ test the_desk_view_is_a_table {
         table(desk_rows(instruments, 71, 15, 5, 1s, 1s, 60, 100, 500, 150000, 25, 3s), names_of(instruments))
     assert eval{length: 2s} view(instruments: ["AAPL": 18750, "MSFT": 41520]) == [1s: """
                      bid       ask   average    pos    exposure        P&L  order        refused
-        AAPL      187.60    187.70    187.65   -400   -75060.00     -20.00  #1 filled
+        AAPL      187.44    187.54    187.49   -400   -74996.00     -20.00  #1 filled
         MSFT      415.30    415.40    415.35      0        0.00      +0.00
         total                                                      -20.00
 
@@ -614,31 +618,31 @@ four seconds:
 $ hgl run . --application examples.trading_desk.backtest --config length=5s
 SIM 00:00:01
              bid       ask   average    pos    exposure        P&L  order        refused
-AAPL      187.60    187.70    187.65   -400   -75060.00     -20.00  #1 filled
+AAPL      187.44    187.54    187.49   -400   -74996.00     -20.00  #1 filled
 MSFT      415.30    415.40    415.35      0        0.00      +0.00
-TSLA      251.37    251.47    251.42      0        0.00      +0.00
+TSLA      251.50    251.60    251.55      0        0.00      +0.00
 total                                                      -20.00
 
 SIM 00:00:02
              bid       ask   average    pos    exposure        P&L  order        refused
-AAPL      187.75    187.85    187.72   -400   -75120.00     -80.00  #1 filled
-MSFT      415.32    415.42    415.36      0        0.00      +0.00  #2 working
-TSLA      251.50    251.60    251.49      0        0.00      +0.00
-total                                                      -80.00
+AAPL      187.46    187.56    187.50   -400   -75004.00     -28.00  #1 filled
+MSFT      415.43    415.53    415.42      0        0.00      +0.00  #2 working
+TSLA      251.49    251.59    251.54      0        0.00      +0.00
+total                                                      -28.00
 
 SIM 00:00:03
              bid       ask   average    pos    exposure        P&L  order        refused
-AAPL      187.77    187.87    187.76   -400   -75128.00     -88.00  #1 filled    #3 order.position
-MSFT      415.45    415.55    415.41      0        0.00      +0.00  #2 working
-TSLA      251.49    251.59    251.50      0        0.00      +0.00
-total                                                      -88.00
+AAPL      187.37    187.47    187.47   -400   -74968.00      +8.00  #1 filled    #3 order.position
+MSFT      415.45    415.55    415.44      0        0.00      +0.00  #2 working
+TSLA      251.54    251.64    251.56      0        0.00      +0.00
+total                                                       +8.00
 
 SIM 00:00:04
              bid       ask   average    pos    exposure        P&L  order        refused
-AAPL      187.90    188.00    187.81   -400   -75180.00    -140.00  #1 filled    #3 order.position
-MSFT      415.44    415.54    415.43      0        0.00      +0.00  #2 working   #4 order.exposure
-TSLA      251.40    251.50    251.49      0        0.00      +0.00
-total                                                     -140.00
+AAPL      187.38    187.48    187.46   -400   -74972.00      +4.00  #1 filled    #3 order.position
+MSFT      415.51    415.61    415.47      0        0.00      +0.00  #2 working   #4 order.exposure
+TSLA      251.53    251.63    251.56      0        0.00      +0.00
+total                                                       +4.00
 
 1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
 1970-01-01T00:00:02.000001Z  "MSFT #2 working"
@@ -727,16 +731,16 @@ are the host's, so this is not checked. The last screen of four seconds:
 
 ```console no-run
 $ hgl run . --application examples.trading_desk.live --config length=4s
-LIVE 13:43:15
+LIVE 14:35:22
              bid       ask   average    pos    exposure        P&L  order        refused
-AAPL      187.82    187.92    187.89   -400   -75148.00     -48.00  #1 filled    #3 order.position
-MSFT      415.42    415.52    415.46      0        0.00      +0.00  #2 working
-TSLA      251.48    251.58    251.50      0        0.00      +0.00
-total                                                      -48.00
+AAPL      187.61    187.71    187.53   -400   -75064.00     -80.00  #1 filled    #3 order.position
+MSFT      415.37    415.47    415.50      0        0.00      +0.00  #2 working
+TSLA      251.69    251.79    251.66      0        0.00      +0.00
+total                                                      -80.00
 
-2026-12-18T13:43:13.335193Z  "AAPL #1 filled"
-2026-12-18T13:43:14.335193Z  "MSFT #2 working"
-2026-12-18T13:43:15.335193Z  "AAPL refused #3 order.position"
+2026-12-18T14:35:19.566755Z  "AAPL #1 filled"
+2026-12-18T14:35:20.566755Z  "MSFT #2 working"
+2026-12-18T14:35:21.566755Z  "AAPL refused #3 order.position"
 ran examples.trading_desk.live on hgraph: 3 publications
 ```
 

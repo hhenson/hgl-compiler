@@ -7,15 +7,15 @@ const fn next_seed(seed: i64) -> i64 => 16807 * seed % 2147483647
 /** A number from `low` to `high`, both included, read from a seed. */
 const fn drawn(seed: i64, low: i64, high: i64) -> i64 => low + seed % (high - low + 1)
 
-/** Each mid moved by up to `volatility` cents either way, each instrument by a draw of its own. */
-const fn walked(mids: list<i64>, seed: i64, volatility: i64) -> list<i64> {
+/** Each mid moved by up to `volatility` cents either way, each instrument by a draw of its own, and the seed after the last draw. */
+const fn walked(mids: list<i64>, seed: i64, volatility: i64) -> tuple<list<i64>, i64> {
     var moved: list<i64> = []
     var draw = seed
     for mid in mids {
         draw = next_seed(draw)
         append(moved, mid + drawn(draw, -volatility, volatility))
     }
-    return moved
+    return (moved, draw)
 }
 
 /** The opening mid of each instrument. */
@@ -40,8 +40,9 @@ export fn market(const instruments: list<tuple<str, i64>>, const seed: i64, cons
     state draw: i64 = seed
     state mids: list<i64> = opens_of(instruments)
     while {
-        draw = next_seed(draw)
-        mids = walked(mids, draw, volatility)
+        let step = walked(mids, draw, volatility)
+        mids = step[0]
+        draw = step[1]
         yield every: named(instruments, mids)
     }
 }
@@ -423,13 +424,13 @@ test a_seed_gives_the_same_numbers_every_time {
     assert next_seed(1) == 16807
     assert next_seed(16807) == 282475249
     assert drawn(16807, -15, 15) == -10
-    assert walked([10000, 20000], 1, 15) == [9990, 20010]
+    assert walked([10000, 20000], 1, 15) == ([9990, 20010], 282475249)
 }
 
 test the_market_walks_each_instrument_from_its_open {
     assert eval{length: 3s} market(instruments: ["AAPL": 18750, "MSFT": 41520], seed: 71, volatility: 15, every: 1s) == [
-        1s: ["AAPL": 18765, "MSFT": 41535],
-        2s: ["AAPL": 18780, "MSFT": 41537],
+        1s: ["AAPL": 18749, "MSFT": 41535],
+        2s: ["AAPL": 18764, "MSFT": 41537],
     ]
 }
 
@@ -532,7 +533,7 @@ test the_desk_view_is_a_table {
         table(desk_rows(instruments, 71, 15, 5, 1s, 1s, 60, 100, 500, 150000, 25, 3s), names_of(instruments))
     assert eval{length: 2s} view(instruments: ["AAPL": 18750, "MSFT": 41520]) == [1s: """
                      bid       ask   average    pos    exposure        P&L  order        refused
-        AAPL      187.60    187.70    187.65   -400   -75060.00     -20.00  #1 filled
+        AAPL      187.44    187.54    187.49   -400   -74996.00     -20.00  #1 filled
         MSFT      415.30    415.40    415.35      0        0.00      +0.00
         total                                                      -20.00
 
