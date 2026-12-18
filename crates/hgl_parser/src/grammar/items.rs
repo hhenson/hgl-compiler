@@ -548,9 +548,11 @@ impl Parser<'_> {
     /// which no `raises` is part of. The condition is read as the clause
     /// reads it, then taken back, so it ends where LEX-5 ends it, across a
     /// line break where an operator waits for its operand (EXPR-10 among
-    /// them) and at a blank line.
+    /// them) and at a blank line. The probe reads the `(` as a
+    /// parenthesis, a level deeper than a call's argument list, so it
+    /// keeps nothing it learns ([`Parser::choose_apart`]).
     fn raises_follows(&mut self) -> bool {
-        let verdict = self.choose(Choice::ExpectClause, |parser| {
+        let verdict = self.choose_apart(Choice::ExpectClause, |parser| {
             parser.bump();
             parser.expression();
             if parser.at(KwRaises) && !parser.cut() {

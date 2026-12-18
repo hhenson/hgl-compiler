@@ -862,6 +862,29 @@ impl<'a> Parser<'a> {
         verdict
     }
 
+    /// As [`Parser::choose`], for a probe that reads at another depth
+    /// than the reading it decides: what it learns on the way, a
+    /// verdict, a trial or an unclosed list, depends on how deep it read
+    /// (`Limits::nesting`), and is forgotten with the probe, so that the
+    /// real reading of the same tokens works it out again at its own
+    /// depth. Nothing is kept of the answer either.
+    pub(crate) fn choose_apart(
+        &mut self,
+        choice: Choice,
+        probe: impl FnOnce(&mut Self) -> Verdict,
+    ) -> Verdict {
+        // `clone` copies the caches; putting the copies back drops all the
+        // probe added to them.
+        let decisions = self.decisions.clone();
+        let unclosed_from = self.unclosed_from.clone();
+        let comparisons = self.comparisons.clone();
+        let verdict = self.choose(choice, probe);
+        self.decisions = decisions;
+        self.unclosed_from = unclosed_from;
+        self.comparisons = comparisons;
+        verdict
+    }
+
     // ---- `=` after `>` ----
 
     /// True at `=`, or where a `>=` was split into `>` and `=` (LEX-17).

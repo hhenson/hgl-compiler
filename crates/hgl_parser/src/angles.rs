@@ -23,6 +23,7 @@ pub(crate) type Trials = HashMap<RangeKey, Trial>;
 
 /// A comma can belong to this reading or to another undecided run
 /// exposed only under this reading (GEN-14, EXPR-9).
+#[derive(Clone)]
 pub(crate) struct Trial {
     pub(crate) events: Vec<Event>,
     pub(crate) split: bool,
@@ -31,6 +32,7 @@ pub(crate) struct Trial {
 }
 
 /// Where to restrict a comma once a pair delimiter is known (EXPR-9).
+#[derive(Clone)]
 pub(crate) enum Split {
     /// Local opening event of a constructor whose comparison splits.
     Here(usize),
