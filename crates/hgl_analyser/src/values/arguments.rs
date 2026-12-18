@@ -754,11 +754,29 @@ impl<'a> Typer<'a> {
         (minimum, maximum): (u64, Option<u64>),
         given: &[Location],
     ) {
-        let count = given.len() as u64;
+        self.check_pack_width(
+            list,
+            name,
+            (minimum, maximum),
+            given.len() as u64,
+            |index| given[index],
+        );
+    }
+
+    /// [`Typer::check_pack_count`] for a pack of `count` entries that are
+    /// not listed one by one; `excess` gives where the entry at an index is.
+    pub(super) fn check_pack_width(
+        &mut self,
+        list: &SourceUse,
+        name: &str,
+        (minimum, maximum): (u64, Option<u64>),
+        count: u64,
+        excess: impl FnOnce(usize) -> Location,
+    ) {
         let at = if let Some(maximum) = maximum
             && count > maximum
         {
-            given[maximum as usize]
+            excess(maximum as usize)
         } else if count < minimum {
             list.list_site()
                 .and_then(|site| {

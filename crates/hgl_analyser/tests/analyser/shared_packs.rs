@@ -914,3 +914,130 @@ fn a_concrete_callback_that_held_the_width_leaves_the_generic_bound_reported_onc
         accepts(&source("{2}", &order, arguments));
     }
 }
+
+/// `sample` takes the tuple first, or the function first when `first`, with
+/// the function type written `template`; `probe` declares `generics` and
+/// `parameters` and passes `g` and `x` in `sample`'s order.
+fn shared(first: bool, template: &str, generics: &str, parameters: &str) -> String {
+    let function = format!("f: const fn(...{{Ps}}{template}) -> R");
+    let (order, arguments) = if first {
+        (format!("{function}, xs: tuple<...Ps>"), "g, x")
+    } else {
+        (format!("xs: tuple<...Ps>, {function}"), "x, g")
+    };
+    format!(
+        "module m\nconst fn sample<R, ...Ps>({order}) -> bool => true\nconst fn probe<{generics}>({parameters}) -> bool => sample({arguments})\n"
+    )
+}
+
+#[test]
+fn a_type_between_packs_of_one_width_has_a_position() {
+    // GEN-7, GEN-10, FN-17 (#1772): `Vs{1}` and `Ws{1}` each take one
+    // type, so the tuple's `str` is the second type, where `g` reads an
+    // `i64`.
+    let generics = "...Vs{1}, ...Ws{1}";
+    let parameters = |middle: &str| {
+        format!("g: const fn(f64, i64, bool) -> f64, x: tuple<...Vs, {middle}, ...Ws>")
+    };
+    expect(
+        &shared(false, "", generics, &parameters("str")),
+        &[("type/type.mismatch", "g")],
+    );
+    accepts(&shared(false, "", generics, &parameters("i64")));
+    // The function first binds the pack, and the tuple is held to it once.
+    expect(
+        &shared(true, "", generics, &parameters("str")),
+        &[("type/type.mismatch", "x")],
+    );
+    let checked = check(&[("m.hgl", &shared(false, "", generics, &parameters("str")))]);
+    assert!(
+        checked.findings[0]
+            .message
+            .contains("with `str` at index 1"),
+        "{}",
+        checked.report
+    );
+    // A pack of several widths after it leaves `str` a position from the
+    // start, and one before it a position from the end.
+    for (generics, middle) in [
+        ("...Vs{1}, ...Ws{0:2}", "str"),
+        ("...Vs{0:2}, ...Ws{1}", "str"),
+    ] {
+        expect(
+            &shared(false, "", generics, &parameters(middle)),
+            &[("type/type.mismatch", "g")],
+        );
+    }
+    accepts(&shared(
+        false,
+        "",
+        "...Vs{0:2}, ...Ws{1}",
+        "g: const fn(f64, str, bool) -> f64, x: tuple<...Vs, str, ...Ws>",
+    ));
+}
+
+#[test]
+fn an_empty_pack_in_a_nested_tuple_takes_no_place() {
+    // GEN-10, FN-17 (#1771): `Vs{0}` supplies no type, so
+    // `tuple<...Vs, f64>` is `tuple<f64>`, in the tuple or in the function's
+    // input, in either order.
+    for first in [true, false] {
+        accepts(&shared(
+            first,
+            "",
+            "...Vs{0}",
+            "g: const fn(x: tuple<f64>) -> f64, x: tuple<tuple<...Vs, f64>>",
+        ));
+        accepts(&shared(
+            first,
+            "",
+            "...Vs{0}",
+            "g: const fn(x: tuple<...Vs, f64>) -> f64, x: tuple<tuple<f64>>",
+        ));
+    }
+    // A type that differs, or a pack that takes a type, still rejects.
+    for generics_and_tuple in [("...Vs{0}", "i64"), ("...Vs{1}", "f64")] {
+        let (generics, inner) = generics_and_tuple;
+        expect(
+            &shared(
+                false,
+                "",
+                generics,
+                &format!("g: const fn(x: tuple<{inner}>) -> f64, x: tuple<tuple<...Vs, f64>>"),
+            ),
+            &[("type/type.mismatch", "g")],
+        );
+    }
+}
+
+#[test]
+fn a_forwarded_tuple_of_one_width_is_held_to_the_function_types_bound() {
+    // GEN-10c.2 (#1774): `Vs{2}` settles a width of two with its types
+    // unknown, and `g` forwards a pack, so the width is held to the
+    // function type's bound once, in either order.
+    let parameters = "g: const fn(...{Us}) -> f64, x: tuple<...Vs>";
+    for first in [true, false] {
+        for template in ["{3}", "{1}"] {
+            let rejected = findings(&shared(first, template, "...Us{0:4}, ...Vs{2}", parameters));
+            assert_eq!(
+                rejected,
+                vec![("type/pack.cardinality".to_string(), rejected[0].1.clone())],
+                "{first} {template}"
+            );
+        }
+        for template in ["{2}", ""] {
+            accepts(&shared(first, template, "...Us{0:4}, ...Vs{2}", parameters));
+        }
+    }
+    // A width far past the bound is counted, not listed.
+    let wide = findings(&shared(
+        false,
+        "{3}",
+        "...Us{0:4}, ...Vs{200000000}",
+        parameters,
+    ));
+    assert!(
+        wide.iter().any(|(code, _)| code == "type/pack.cardinality"),
+        "{wide:?}"
+    );
+}
