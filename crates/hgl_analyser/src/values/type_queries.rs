@@ -1176,6 +1176,9 @@ impl<'a> Typer<'a> {
                 .into_iter()
         };
         let mut index = None;
+        // ERR-12: a replay that declares nothing would declare nothing
+        // again. Each local is replayed at most once in a read.
+        let mut replayed = HashSet::new();
         // An initializer's locals are declared before it is read. The
         // stack, not recursion, holds each pending initializer.
         let mut pending = vec![Replay {
@@ -1216,7 +1219,7 @@ impl<'a> Typer<'a> {
                 Some((_, Argument::Type(ty))) => {
                     self.declare(&name.text, *at, *kind, ty.clone(), true);
                 }
-                Some((_, Argument::NoResult)) => {
+                Some((_, Argument::NoResult)) if replayed.insert(*at) => {
                     let index = index.get_or_insert_with(|| initializers(body));
                     if let Some(&value) = index.get(&at.span) {
                         pending.push(Replay {
@@ -1470,4 +1473,46 @@ fn an_alias_chain_walks_its_owner_once_per_read() {
     let short = walks(2);
     assert!(short > 0);
     assert_eq!(walks(40), short);
+}
+
+/// ERR-12, TYPE-18: each local reads the one before it twice, and each
+/// is nullable in the instance, so its replay declares nothing.
+#[cfg(test)]
+fn nullable_chain(length: usize) -> String {
+    let chain: String = (1..=length)
+        .map(|local| format!("    let x{local} = maybe(both(x{0}, x{0}, v))\n", local - 1))
+        .collect();
+    format!(
+        r#"struct Tag<const K: Type> {{ rank: i64 }}
+operator maybe<A, R>(a: A) -> R
+impl const fn maybe<A>(a: A) -> i64? => 1
+impl const fn maybe(a: str) -> str? => "s"
+const fn both<A, B, C>(a: A, b: B, c: C) -> C => c
+const fn probe<T>(v: T) -> bool requires T in {{i64, str}} {{
+    let x0 = maybe(v)
+{chain}    let tag = Tag<type(x{length})>(rank: 1)
+    return (tag, 1) == (Tag<type(0)>(rank: 1), 1)
+}}
+"#
+    )
+}
+
+/// ERR-12, TYPE-18: a replay that declares nothing is not repeated in
+/// the same read, so a chain that reads each local twice replays each
+/// once (#1846).
+#[test]
+fn a_failed_replay_is_not_repeated() {
+    let replays = |length: usize| {
+        crate::body::tests::analyse_with_core(
+            &nullable_chain(length),
+            || REPLAYS.set(0),
+            || REPLAYS.get(),
+        )
+        .1
+    };
+    let (short, long) = (replays(4), replays(12));
+    assert!(short > 0);
+    // Each read replays each local once: three times the locals, at most
+    // three times the replays. Repeated, it would be 2^8 times as many.
+    assert!(long <= 3 * short, "{short} {long}");
 }
