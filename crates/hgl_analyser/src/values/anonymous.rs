@@ -58,9 +58,21 @@ pub(super) struct ChildLift {
     /// lifted only where these admit it; one a test in the body admits
     /// is read where that test is.
     pub(super) facts: Vec<super::Fact>,
-    /// Each child lifted: its path, its input of the body and its read
-    /// where the call is.
-    pub(super) reads: Vec<(ChildPath, LocalId, Expr)>,
+    /// Each child lifted, in the order the body is given them.
+    pub(super) reads: Vec<LiftedChild>,
+}
+
+/// A child of an enclosing hook's input that a direct call's body is given.
+#[derive(Clone)]
+pub(super) struct LiftedChild {
+    /// The child, as the hook names it.
+    pub(super) path: ChildPath,
+    /// True where it is read whole, a struct, a tuple or a fixed list.
+    pub(super) whole: bool,
+    /// The local of the body that holds it.
+    pub(super) input: LocalId,
+    /// Its read where the call is.
+    pub(super) read: Expr,
 }
 
 pub(super) struct AnonymousDefinition {
@@ -69,7 +81,7 @@ pub(super) struct AnonymousDefinition {
     pub(super) pack_captures: Vec<(usize, PackKey)>,
     /// The reads of an enclosing hook's children, where a direct call is,
     /// that its body is given after its other inputs (TIME-1).
-    pub(super) lifted: Vec<Expr>,
+    pub(super) lifted: Vec<LiftedChild>,
 }
 
 impl Typer<'_> {
@@ -341,8 +353,8 @@ impl Typer<'_> {
                 && statements
                     .as_deref()
                     .is_some_and(super::forwarded_packs::statements_need_pack_inputs);
-            // UNIT-8: the typed call keeps no callee, so keep the body for
-            // the cycle check. A dependency in an arm that never runs counts.
+            // UNIT-8: a call not closed into a callee keeps none, so keep
+            // the body for the cycle check. A dependency in an arm that never runs counts.
             if let Some((at, _)) = direct_call
                 && let Some(statements) = &statements
             {
@@ -499,7 +511,16 @@ impl Typer<'_> {
                 lifted,
             } = definition;
             // TIME-1: the body's other inputs are the children it reads.
-            for value in lifted {
+            for child in lifted {
+                // A call in a direct call that is given its children is
+                // given them by that call in turn, not the whole input.
+                let value = match self.lift_child(&child.path, child.whole, &child.read) {
+                    Some(input) => Expr {
+                        kind: ExprKind::Local(input),
+                        ..child.read
+                    },
+                    None => child.read,
+                };
                 template.parameters.push(FunctionParameter::Fixed {
                     name: None,
                     ty: value.ty.clone(),
@@ -556,7 +577,7 @@ fn typed(result: Option<&Type>, body: &Body) -> bool {
 fn close(
     mut body: Body,
     (first, parameters): (LocalId, usize),
-    lifted: &[(ChildPath, LocalId, Expr)],
+    lifted: &[LiftedChild],
     value: bool,
 ) -> AnonymousDefinition {
     let mut captures = Vec::new();
@@ -638,9 +659,9 @@ fn close(
     let pack_captures = materialize_pack_captures(&mut body, &mut captures, &packed);
     let mut remapped = vec![0; body.locals.len()];
     // TIME-1: the children a direct call is given follow its parameters.
-    let given = |local: &LocalId| lifted.iter().any(|(_, input, _)| input == local);
+    let given = |local: &LocalId| lifted.iter().any(|child| child.input == *local);
     let order = (first..first + parameters)
-        .chain(lifted.iter().map(|(_, input, _)| *input))
+        .chain(lifted.iter().map(|child| child.input))
         .chain(captures[..ordinary_captures].iter().copied())
         .chain(ordinary_locals..body.locals.len())
         .chain((first + parameters..ordinary_locals).filter(|local| !given(local)));
@@ -660,7 +681,7 @@ fn close(
         body,
         captures,
         pack_captures,
-        lifted: lifted.iter().map(|(_, _, read)| read.clone()).collect(),
+        lifted: lifted.to_vec(),
     }
 }
 

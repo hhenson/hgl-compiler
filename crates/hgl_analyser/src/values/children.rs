@@ -27,6 +27,7 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Location};
 
+use super::anonymous::LiftedChild;
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable, window_value};
 use super::node::RefRead;
 use super::{BOOL, Fact, Read, Typer};
@@ -615,10 +616,29 @@ impl Typer<'_> {
     /// is. `None` where the read is not a direct call's, is of a child
     /// the hook has not admitted before the call (a test in the body
     /// admits it there, not at the call), or is a pack's.
-    fn lift_child(&mut self, path: &ChildPath, whole: bool, read: &Expr) -> Option<LocalId> {
+    pub(super) fn lift_child(
+        &mut self,
+        path: &ChildPath,
+        whole: bool,
+        read: &Expr,
+    ) -> Option<LocalId> {
         let first = self.env.anonymous.as_ref()?.first_local;
         let lift = self.anonymous_flow.as_mut()?.lift.as_mut()?;
         if path.input >= first || path.entry.is_some() {
+            return None;
+        }
+        // ERR-14: a read through an alias of the body, `let x = q.bid`, is
+        // the body's to make, with its endpoint of the input.
+        let mut outer = true;
+        read.walk(&mut |part| {
+            if let ExprKind::Local(local)
+            | ExprKind::BoundChild(local)
+            | ExprKind::EndpointOf(local) = part.kind
+            {
+                outer &= local < first;
+            }
+        });
+        if !outer {
             return None;
         }
         let admitted = if whole {
@@ -630,8 +650,8 @@ impl Typer<'_> {
         if !admitted {
             return None;
         }
-        if let Some((_, input, _)) = lift.reads.iter().find(|(known, ..)| known == path) {
-            return Some(*input);
+        if let Some(known) = lift.reads.iter().find(|known| known.path == *path) {
+            return Some(known.input);
         }
         let mut name = format!("child_{}", lift.reads.len());
         while self.flow.locals.iter().any(|local| local.name == name) {
@@ -646,11 +666,17 @@ impl Typer<'_> {
             category: ValueCategory::Value,
         });
         self.flow.assigned.push(true);
-        self.anonymous_flow.as_mut()?.lift.as_mut()?.reads.push((
-            path.clone(),
-            input,
-            read.clone(),
-        ));
+        self.anonymous_flow
+            .as_mut()?
+            .lift
+            .as_mut()?
+            .reads
+            .push(LiftedChild {
+                path: path.clone(),
+                whole,
+                input,
+                read: read.clone(),
+            });
         Some(input)
     }
 

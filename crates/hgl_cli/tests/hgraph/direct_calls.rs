@@ -183,6 +183,75 @@ fn a_direct_call_in_a_hook_is_given_only_the_child_it_reads() {
     );
 }
 
+/// FN-14, TIME-1, ERR-14, EXPR-9: the child a direct call reads is given
+/// it alone where the read is rewritten and read again (a dictionary
+/// literal's keys are inferred and the value read twice), and where the
+/// call is inside another direct call. A child read through a `let`
+/// alias of the body is the body's: it takes the input's endpoint, and
+/// the caller is given no alias.
+#[test]
+fn a_direct_call_is_given_its_child_through_a_reread_an_alias_and_a_nest() {
+    let root = scratch("direct-anonymous-call-child-forms");
+    let file = write(
+        &root,
+        "src/review/forms.hgl",
+        concat!(
+            "module review.forms\n",
+            "struct Quote {\n    bid: i64\n    ask: i64\n}\n",
+            "fn looked(q: Quote) -> i64 {\n",
+            "    when valid(q.bid) { return (fn() -> i64 => ({\"bid\": q.bid})[\"bid\"])() }\n",
+            "}\n",
+            "fn aliased(q: Quote) -> i64 {\n",
+            "    when valid(q.bid) {\n",
+            "        return (fn() -> i64 {\n",
+            "            let x = q.bid\n",
+            "            return x\n",
+            "        })()\n",
+            "    }\n",
+            "}\n",
+            "fn within(q: Quote) -> i64 {\n",
+            "    when valid(q.bid) { return (fn() -> i64 => (fn() -> i64 => q.bid)())() }\n",
+            "}\n",
+        ),
+    );
+    let out = root.join("out");
+    let output = hgl_in(
+        &[
+            "emit",
+            &file,
+            "--target",
+            "hgraph",
+            "--out",
+            &argument(&out),
+        ],
+        &[],
+        &[],
+    );
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let code = std::fs::read_to_string(out.join("modules/mod-review-forms.cpp"))
+        .expect("the module is written");
+    // The reads are of the child: nothing reads the whole input, and the
+    // alias's helper is given the input's endpoint.
+    assert!(!code.contains("whole_value"), "{code}");
+    let calls: Vec<&str> = code
+        .lines()
+        .filter(|line| line.contains("out_.set(anonymous_0"))
+        .collect();
+    assert_eq!(calls.len(), 3, "{code}");
+    assert!(
+        calls[0].contains("checked_value(::hglrt::child<0>(q_hgl))"),
+        "{}",
+        calls[0]
+    );
+    assert!(calls[1].contains("anonymous_01_(q_hgl)"), "{}", calls[1]);
+    assert!(
+        calls[2].contains("checked_value(::hglrt::child<0>(q_hgl))"),
+        "{}",
+        calls[2]
+    );
+}
+
 /// FN-7, FN-10, FN-14, CTRL-12: the calls are run. #1884's field loop
 /// calls its lambda once for each field; a field loop's call reads the
 /// name of each field and an immutable local and a parameter it
@@ -244,6 +313,20 @@ fn direct_anonymous_calls_run_on_the_sdk() {
                 "fn read_bid(q: Quote) -> i64 {\n",
                 "    when valid(q.bid) { return (fn(b: i64) -> i64 => b + q.bid)(7) }\n",
                 "}\n",
+                "fn read_looked(q: Quote) -> i64 {\n",
+                "    when valid(q.bid) { return (fn() -> i64 => ({\"bid\": q.bid})[\"bid\"])() }\n",
+                "}\n",
+                "fn read_aliased(q: Quote) -> i64 {\n",
+                "    when valid(q.bid) {\n",
+                "        return (fn() -> i64 {\n",
+                "            let x = q.bid\n",
+                "            return x\n",
+                "        })()\n",
+                "    }\n",
+                "}\n",
+                "fn read_within(q: Quote) -> i64 {\n",
+                "    when valid(q.bid) { return (fn() -> i64 => (fn() -> i64 => q.bid)())() }\n",
+                "}\n",
                 "test the_calls_run {\n",
                 "    let x = Mixed(a: (1, 2), b: \"z\", c: 3)\n",
                 "    assert probe(x)\n",
@@ -262,6 +345,9 @@ fn direct_anonymous_calls_run_on_the_sdk() {
                 "}\n",
                 "test a_hook_reads_only_the_child {\n",
                 "    assert eval read_bid(feed(step: [3, 5])) == [10, 12]\n",
+                "    assert eval read_looked(feed(step: [7])) == [7]\n",
+                "    assert eval read_aliased(feed(step: [7])) == [7]\n",
+                "    assert eval read_within(feed(step: [7])) == [7]\n",
                 "}\n",
             )
         ),
