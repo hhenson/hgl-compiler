@@ -54,7 +54,7 @@ use crate::call_inputs::{
     runtime_arguments,
 };
 use crate::hir::{
-    Answer, Argument, Body, Callee, Expr, ExprKind, Node, Run, Stmt, TypePackArgument,
+    Answer, Argument, Body, Callee, Expectations, Expr, ExprKind, Node, Run, Stmt, TypePackArgument,
 };
 use crate::hir::{walk_statement_nodes_at, walk_statements};
 use crate::instance_set::{Instance, InstanceId, InstanceKey, InstanceState};
@@ -80,6 +80,11 @@ pub struct Made {
     /// Its body, with them in place, and each operation the declaration
     /// requires as the call of the candidate that answers it (GEN-16).
     pub body: Body,
+    /// The declaration's `expect` lines, placed and expanded as the body
+    /// is (FN-20): `None` for a declaration with none, and where they do
+    /// not read in the instance
+    /// ([`Instance::expectations`](crate::instance_set::Instance::expectations)).
+    pub expectations: Option<Expectations>,
     /// The original slot and key of each runtime parameter, when
     /// expanding its packs changed the parameter list.
     pub slots: Option<Vec<Slot>>,
@@ -208,7 +213,21 @@ pub fn monomorphise(
         };
         let instance = program.instance(id);
         let (mut signature, mut body) = (instance.signature().clone(), instance.body().clone());
+        // FN-20, FN-8, FN-17: the `expect` lines read the parameters as
+        // the body does, each pack's entries one by one and no function.
+        let mut whole_pack = None;
+        let expectations = instance.expectations().map(|lines| {
+            let mut read = lines.as_body();
+            let (_, whole) = next
+                .captures
+                .clone()
+                .expand(&mut signature.clone(), &mut read);
+            whole_pack = whole;
+            layouts.instance(&signature, &read);
+            lines.with_body(read)
+        });
         let (slots, pack_use) = next.captures.expand(&mut signature, &mut body);
+        let pack_use = pack_use.or(whole_pack);
         layouts.instance(&signature, &body);
         let parent = if next.depths.is_empty() {
             parent
@@ -222,9 +241,15 @@ pub fn monomorphise(
             Some(index)
         };
         let index = set.made.len();
+        // FN-20: a line's calls are asked as the body's are.
+        let lines = expectations.iter().flat_map(|lines| &lines.lines);
+        let conditions: Vec<Stmt> = lines
+            .map(|line| Stmt::Expr(line.condition.clone()))
+            .collect();
         waiting.extend(
             set.asked(program, &mut layouts, &body.statements)
                 .into_iter()
+                .chain(set.asked(program, &mut layouts, &conditions))
                 .map(|asked| (asked, root, parent, Some(index))),
         );
         set.by_key.insert(key.clone(), index);
@@ -234,6 +259,7 @@ pub fn monomorphise(
             key,
             signature,
             body,
+            expectations,
             slots,
             pack_use,
             materialized: next.materialized,

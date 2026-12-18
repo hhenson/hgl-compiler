@@ -1,7 +1,8 @@
 //! The hgraph target against FN-20's `expect` lines (#1332): each is
-//! written as a guard where its declaration checks it, and an instance
-//! of a generic declaration, which has no lines read, is declined
-//! (#1871). The SDK cases run them (`hgl_cli`'s `expect_guards`).
+//! written as a guard where its declaration checks it, an instance of a
+//! generic declaration's with its arguments in place (GEN-2, GEN-7,
+//! FN-8, FN-17, #1871). The SDK cases run them (`hgl_cli`'s
+//! `expect_guards`).
 
 use super::{Emitted, emit_with};
 
@@ -32,9 +33,9 @@ fn between<'u>(unit: &'u str, from: &str, to: &str) -> &'u str {
 }
 
 /// FN-20: a value function, a node, a graph and a source with a line
-/// are written, and a test that reaches one is not blocked. Each
-/// instance of a generic function with a line is declined, and so is a
-/// test that reaches one (TST-14).
+/// are written, and a test that reaches one is not blocked. So is an
+/// instance of a generic function with a line, and a test that reaches
+/// one (GEN-2, #1871).
 #[test]
 fn a_declaration_with_an_expect_line_is_written() {
     let emitted = emit(&[(
@@ -76,16 +77,22 @@ fn a_declaration_with_an_expect_line_is_written() {
             "}\n",
         ),
     )]);
-    let declined = "demo.expects.hgl:21:5 the hgraph target does not write an `expect` line of an \
-                    instance of a generic declaration yet";
-    assert_eq!(emitted.reported, [declined]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     assert_eq!(emitted.blocked("written"), None);
     assert_eq!(emitted.blocked("reaches_a_line"), None);
-    assert_eq!(
-        emitted.blocked("reaches_an_instance").as_deref(),
-        Some(declined)
-    );
+    assert_eq!(emitted.blocked("reaches_an_instance"), None);
+
     let unit = unit(&emitted);
+    // An instance's, with the candidate of `==` it selects (GEN-7).
+    let same = between(unit, "the instance `i64`", "return value_hgl;");
+    assert!(
+        same.contains(
+            "if (!(::hglrt::eq__i64_i64_f64_f64(value_hgl, value_hgl, 0.0, 0.0)))\n\
+             \x20       {\n\
+             \x20           ::hglrt::fail(\"order.floor\", \"expect value == value\");"
+        ),
+        "{same}"
+    );
     // A value function's, at the top of its body.
     let rounded = between(unit, "rounded_hgl(", "return value_hgl;");
     assert!(
@@ -178,4 +185,236 @@ fn a_node_checks_its_lines_where_they_read() {
         handler.contains("::hglrt::fn_valid(price_hgl) && ::hglrt::fn_valid(floor_hgl)"),
         "{handler}"
     );
+}
+
+/// The guards an instance writes: the text of `unit` from the comment
+/// of `declaration`'s instance `instance` to the end of its first guard.
+fn guard_of<'u>(unit: &'u str, declaration: &str, instance: &str) -> &'u str {
+    let from = format!("// {declaration}");
+    let start = unit
+        .match_indices(&from)
+        .map(|(at, _)| at)
+        .find(|at| {
+            unit[*at..]
+                .lines()
+                .next()
+                .is_some_and(|line| line.contains(instance))
+        })
+        .unwrap_or_else(|| panic!("no instance `{instance}` of `{declaration}`"));
+    let end = unit[start..].find("::hglrt::fail(").expect("a guard");
+    let close = unit[start + end..].find('\n').expect("a line");
+    &unit[start..start + end + close]
+}
+
+/// FN-20, GEN-2: each instance writes its declaration's lines with its
+/// arguments in place: the candidate a membership selects for it and a
+/// requirement's answer (GEN-7, GEN-16), a generic value's constant
+/// (GEN-13), a requirement with no arrow read with the instance's types
+/// (GEN-7), in a value function, a node, a graph and a source, and an
+/// instance written for its function parameter, a capture among its
+/// parameters (FN-17), or for its pack, the pack's entries each one
+/// (FN-8).
+#[test]
+fn an_instance_writes_its_lines() {
+    let emitted = emit(&[(
+        "demo.expects.hgl",
+        concat!(
+            "module demo.expects\n",
+            "errors { \"order.floor\" }\n",
+            "const fn positive<T>(value: T, zero: T) -> T\n",
+            "    requires T in {i64, f64}\n",
+            "    expect value > zero raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn above<T>(value: T, zero: T) -> T\n",
+            "    requires gt_(T, T) -> bool\n",
+            "    expect value > zero raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn under<const N: i64>(value: i64) -> i64\n",
+            "    expect value < N raises \"order.floor\"\n",
+            "=> value\n",
+            "fn floored<T>(price: T, floor: T) -> T\n",
+            "    requires T in {i64, f64}\n",
+            "    expect floor <= price raises \"order.floor\"\n",
+            "{\n",
+            "    when modified(price) { return price }\n",
+            "}\n",
+            "fn scaled<T>(price: T, const n: T, const zero: T) -> T\n",
+            "    requires T in {i64, f64}\n",
+            "    expect n > zero raises \"order.floor\"\n",
+            "=> price\n",
+            "fn counted<T>(const limit: T, const zero: T) -> T\n",
+            "    requires T in {i64, f64}\n",
+            "    expect limit > zero raises \"order.floor\"\n",
+            "{\n",
+            "    yield 1us: limit\n",
+            "}\n",
+            "const fn applied(f: const fn(i64) -> i64, x: i64) -> i64\n",
+            "    expect f(x) > 0 raises \"order.floor\"\n",
+            "=> f(x)\n",
+            "const fn firsts(first: i64, rest: ...i64) -> i64\n",
+            "    expect {\n",
+            "        let held = first\n",
+            "        held > 0\n",
+            "    } raises \"order.floor\"\n",
+            "=> first\n",
+            "const fn inc(x: i64) -> i64 => x + 1\n",
+            "const fn applied_by(n: i64, k: i64) -> i64 => applied(fn(x) => x + k, n)\n",
+            "test reaches_each {\n",
+            "    assert positive(1, 0) == 1\n",
+            "    assert positive(1.5, 0.0) == 1.5\n",
+            "    assert above(2, 0) == 2\n",
+            "    assert summed(2, 0) == 2\n",
+            "    assert under<3>(2) == 2\n",
+            "    assert eval floored(price: [2], floor: [1]) == [2]\n",
+            "    assert eval scaled(price: [1.0], n: 2.0, zero: 0.0) == [1.0]\n",
+            "    assert eval counted(limit: 2, zero: 0) == [_, 2]\n",
+            "    assert applied(inc, 1) == 2\n",
+            "    assert applied_by(1, 2) == 3\n",
+            "    assert firsts(4, 1, 2) == 4\n",
+            "}\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("reaches_each"), None);
+    let unit = unit(&emitted);
+    let greater = "::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_";
+    for (declaration, instance, condition, message) in [
+        (
+            "positive",
+            "`i64`",
+            format!("{greater}::of_i64_hgl(value_hgl, zero_hgl)"),
+            "expect value > zero",
+        ),
+        (
+            "positive",
+            "`f64`",
+            format!("{greater}::of_f64_hgl(value_hgl, zero_hgl)"),
+            "expect value > zero",
+        ),
+        (
+            "above",
+            "`i64`",
+            format!("{greater}::of_i64_hgl(value_hgl, zero_hgl)"),
+            "expect value > zero",
+        ),
+        (
+            "summed",
+            "`i64`",
+            "::hglrt::eq__i64_i64_f64_f64(::hglrt::add__i64_i64(value_hgl, zero_hgl), value_hgl, \
+             0.0, 0.0)"
+                .to_string(),
+            "expect value + zero == value",
+        ),
+        (
+            "under",
+            "`3`",
+            "::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d57_::of_i64_hgl(value_hgl, 3)"
+                .to_string(),
+            "expect value < N",
+        ),
+        (
+            "floored",
+            "`i64`",
+            "::hgl::core_hgl::m_::c_::i_::le_1_1T_1T_1hgl_d59_::of_i64_hgl(floor_hgl, price_hgl)"
+                .to_string(),
+            "expect floor <= price",
+        ),
+        (
+            "scaled",
+            "`f64`",
+            format!("{greater}::of_f64_hgl(n_hgl, zero_hgl)"),
+            "expect n > zero",
+        ),
+        (
+            "counted",
+            "`i64`",
+            format!("{greater}::of_i64_hgl(limit_hgl.value(), zero_hgl.value())"),
+            "expect limit > zero",
+        ),
+        (
+            "applied",
+            "`function_0___",
+            format!("{greater}::of_i64_hgl(::hgl::demo_hgl::expects_hgl::m_::inc_hgl(x_hgl), 0)"),
+            "expect f(x) > 0",
+        ),
+        (
+            "applied",
+            "`function_0__anonymous",
+            format!("{greater}::of_i64_hgl(anonymous_00_(x_hgl, fn_capture_0_0_hgl), 0)"),
+            "expect f(x) > 0",
+        ),
+    ] {
+        let guard = guard_of(unit, declaration, instance);
+        assert!(
+            guard.contains(&format!("if (!({condition}))")),
+            "{declaration} {instance}: {guard}"
+        );
+        assert!(
+            guard.ends_with(&format!("::hglrt::fail(\"order.floor\", \"{message}\");")),
+            "{declaration} {instance}: {guard}"
+        );
+    }
+    // FN-8: the pack's entries are parameters of their own, and the
+    // condition's own binding follows them.
+    let firsts = guard_of(unit, "firsts", "arguments");
+    assert!(
+        firsts.contains(
+            "::hgraph::Int first_hgl, [[maybe_unused]] ::hgraph::Int pack_1_0_hgl, \
+             [[maybe_unused]] ::hgraph::Int pack_1_1_hgl)"
+        ),
+        "{firsts}"
+    );
+    assert!(
+        firsts.contains("const ::hgraph::Int held_hgl = first_hgl;"),
+        "{firsts}"
+    );
+    // A node's line that reads its inputs is checked where they are valid.
+    let floored = guard_of(unit, "floored", "`i64`");
+    assert!(
+        floored.contains("if (::hglrt::fn_valid(price_hgl) && ::hglrt::fn_valid(floor_hgl))"),
+        "{floored}"
+    );
+}
+
+/// FN-20, GEN-7: "In the instance the call is of the type its selected
+/// candidate gives." A line that, read so, selects no candidate, `==`
+/// of a `Total` and a `Money`, is reported at the call that makes the
+/// instance, and the instance is declined, so no line is left unchecked.
+#[test]
+fn a_line_that_does_not_read_in_an_instance_is_declined() {
+    let emitted = emit(&[(
+        "demo.expects.hgl",
+        concat!(
+            "module demo.expects\n",
+            "errors { \"order.floor\" }\n",
+            "struct Money {\n",
+            "    cents: i64\n",
+            "}\n",
+            "struct Total {\n",
+            "    cents: i64\n",
+            "}\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> value\n",
+            "test reaches_it {\n",
+            "    assert summed(Money(cents: 1), Money(cents: 0)).cents == 1\n",
+            "}\n",
+        ),
+    )]);
+    let declined = "demo.expects.hgl:12:5 the hgraph target does not write an `expect` line that \
+                    does not read in its instance of a generic declaration yet";
+    assert_eq!(
+        emitted.reported,
+        [
+            "demo.expects.hgl:12:25 `==` takes no `Total` and `Money` to give `bool`",
+            declined,
+        ]
+    );
+    assert_eq!(emitted.blocked("reaches_it").as_deref(), Some(declined));
 }

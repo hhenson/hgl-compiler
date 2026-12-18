@@ -417,6 +417,154 @@ fn expect_lines_are_guards_on_the_sdk() {
     );
 }
 
+/// FN-20, GEN-2: the lines of an instance of a generic declaration,
+/// and of one written by instance for its function or pack parameter
+/// (FN-17, FN-8), with its arguments in place (hgl-compiler#1871).
+/// `positive` selects `>` by a membership for each instance (GEN-7),
+/// `above` by the answer to a requirement (GEN-16), and `summed`'s
+/// requirement, which writes no arrow, is read with the instance's types
+/// (GEN-7); `under` reads its generic value (GEN-13); `floored` is a node, `scaled` a graph and
+/// `counted` a source; `applied` is given a function, one with a
+/// capture among them, and `firsts` a pack, its condition binding a
+/// local of its own.
+const INSTANCES: &str = r#"module audit.expect_instances
+
+errors { "order.floor", "order.price", "order.lot" }
+
+const fn positive<T>(value: T, zero: T) -> T
+    requires T in {i64, f64}
+    expect value > zero raises "order.price"
+=> value
+
+const fn above<T>(value: T, zero: T) -> T
+    requires gt_(T, T) -> bool
+    expect value > zero raises "order.price"
+=> value
+
+const fn summed<T>(value: T, zero: T) -> T
+    requires add_(T, T)
+    expect value + zero == value raises "order.price"
+=> value
+
+const fn under<const N: i64>(value: i64) -> i64
+    expect value < N raises "order.lot"
+=> value
+
+fn floored<T>(price: T, floor: T) -> T
+    requires T in {i64, f64}
+    expect floor <= price raises "order.floor"
+{
+    when modified(price) { return price }
+}
+
+fn scaled<T>(price: T, const n: T, const zero: T) -> T
+    requires T in {i64, f64}
+    expect n > zero raises "numeric.out_of_range"
+=> price
+
+fn counted<T>(const limit: T, const zero: T) -> T
+    requires T in {i64, f64}
+    expect limit > zero raises "numeric.out_of_range"
+{
+    yield 1us: limit
+}
+
+const fn applied(f: const fn(i64) -> i64, x: i64) -> i64
+    expect f(x) > 0 raises "order.lot"
+=> f(x)
+
+const fn inc(x: i64) -> i64 => x + 1
+
+const fn firsts(first: i64, rest: ...i64) -> i64
+    expect {
+        let held = first
+        held > 0
+    } raises "order.lot"
+=> first
+
+const fn positive_i(n: i64) -> i64 => positive(n, 0)
+const fn positive_f(x: f64) -> f64 => positive(x, 0.0)
+const fn above_i(n: i64) -> i64 => above(n, 0)
+const fn summed_i(n: i64, zero: i64) -> i64 => summed(n, zero)
+const fn under_3(n: i64) -> i64 => under<3>(n)
+fn floored_i(price: i64, floor: i64) -> i64 => floored(price, floor)
+fn floored_f(price: f64, floor: f64) -> f64 => floored(price, floor)
+fn scaled_by(price: f64, const n: f64) -> f64 => scaled(price, n, 0.0)
+fn counted_by(const n: i64) -> i64 => counted(n, 0)
+const fn applied_inc(n: i64) -> i64 => applied(inc, n)
+const fn applied_by(n: i64, k: i64) -> i64 => applied(fn(x) => x + k, n)
+const fn firsts_of(n: i64) -> i64 => firsts(n, 1, 2)
+
+test a_membership_selects_per_instance {
+    assert positive_i(1) == 1
+    assert positive_f(1.5) == 1.5
+    assert raises("order.price") { positive_i(0) }
+    assert raises("order.price") { positive_f(-0.5) }
+}
+
+test a_requirement_answers_per_instance {
+    assert above_i(2) == 2
+    assert raises("order.price") { above_i(0) }
+}
+
+test a_requirement_with_no_arrow_reads_in_its_instance {
+    assert summed_i(2, 0) == 2
+    assert raises("order.price") { summed_i(2, 1) }
+}
+
+test a_generic_value_is_its_constant {
+    assert under_3(2) == 2
+    assert raises("order.lot") { under_3(3) }
+}
+
+test a_generic_node_checks_its_lines {
+    assert eval floored_i(price: [2, 3], floor: [1]) == [2, 3]
+    assert raises("order.floor") { eval floored_i(price: [2], floor: [5]) }
+    assert raises("order.floor") { eval floored_f(price: [2.0], floor: [5.0]) }
+}
+
+test a_generic_graph_checks_where_built {
+    assert eval scaled_by(price: [1.0], n: 2.0) == [1.0]
+    assert raises("numeric.out_of_range") { eval scaled_by(price: [1.0], n: 0.0) }
+}
+
+test a_generic_source_checks_as_it_starts {
+    assert eval counted_by(n: 2) == [_, 2]
+    assert raises("numeric.out_of_range") { eval counted_by(n: 0) }
+}
+
+test a_function_parameter_instance_checks_its_lines {
+    assert applied_inc(1) == 2
+    assert raises("order.lot") { applied_inc(-1) }
+    assert applied_by(1, 2) == 3
+    assert raises("order.lot") { applied_by(1, -5) }
+}
+
+test a_pack_instance_checks_its_lines {
+    assert firsts_of(4) == 4
+    assert raises("order.lot") { firsts_of(0) }
+}
+"#;
+
+/// FN-20, GEN-2: an instance checks its lines as its declaration does,
+/// with the instance's arguments in place.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn expect_lines_of_instances_are_guards_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("expect-instances");
+    let file = write(&root, "audit.expect_instances.hgl", INSTANCES);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 9 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// FN-20: the error's "message is `expect` and the condition as
 /// written", its grouping kept (EXPR-1), and the failure names the line
 /// that states it: in a value

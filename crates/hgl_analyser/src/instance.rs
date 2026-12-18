@@ -39,8 +39,9 @@ use hgl_diagnostics::{Diagnostics, Location};
 
 use crate::declared::substitute_within;
 use crate::hir::{
-    AnonymousFunction, Answer, Body, Callee, ConfigurationRead, DefaultExpr, Expr, ExprKind,
-    PackInput, TypePackArgument, Value, ValueCategory, walk_statements, walk_statements_mut,
+    AnonymousFunction, Answer, Body, Callee, ConfigurationRead, DefaultExpr, Expectations, Expr,
+    ExprKind, PackInput, TypePackArgument, Value, ValueCategory, walk_statements,
+    walk_statements_mut,
 };
 use crate::program::{LocalKind, Phase, Program, Role};
 use crate::types::{Argument, Constant, ConstantValue, Detail, Parameter, Scalar, Signature, Type};
@@ -79,6 +80,9 @@ struct InstanceArguments<'a> {
     constants: &'a [crate::ConstInput],
     test_candidates: Option<crate::TestCandidateScope>,
     requirements: &'a [Answer],
+    /// The calls of what is placed that each instance selects for itself
+    /// (GEN-7): the body's, or its `expect` lines' (FN-20).
+    selections: &'a [crate::values::Selecting],
     diagnostics: &'a RefCell<Diagnostics>,
     changed_results: RefCell<Vec<Location>>,
 }
@@ -107,6 +111,11 @@ pub(crate) struct CheckedInstance {
     pub(crate) signature: Signature,
     /// The body with its concrete types and callees.
     pub(crate) body: Body,
+    /// The declaration's `expect` lines, placed as the body is (FN-20):
+    /// `None` for a declaration with none, and where they do not read in
+    /// the instance: read again with its types (GEN-7), they report an
+    /// error, which is the instance's own.
+    pub(crate) expectations: Option<Expectations>,
     /// The instance read the body from its store root with concrete types.
     pub(crate) reread_body: bool,
     /// Pack-key branches selected by this body for folded dependencies (CTRL-16).
@@ -282,6 +291,7 @@ impl Program {
             constants: &[],
             test_candidates: None,
             requirements: &requirements,
+            selections: selecting(self, operator),
             diagnostics: &reports,
             changed_results: RefCell::new(Vec::new()),
         };
@@ -369,7 +379,11 @@ impl Program {
         };
         let mut body = body.clone();
         let temporal = declared.declarations[declaration].kind.role() == Some(Role::Temporal);
+        let parameters = taken.parameters.len();
         let functions = hidden_captures(inputs.functions, &mut taken, &mut body, temporal);
+        // FN-17: the locals of the captures given as parameters, which
+        // the `expect` lines read as the body does.
+        let captured = body.locals[parameters..taken.parameters.len()].to_vec();
         let pending_forwards = inputs
             .pack_inputs
             .filter(|_| crate::values::has_forwarded_calls(&body));
@@ -384,6 +398,7 @@ impl Program {
             constants: inputs.constants,
             test_candidates: inputs.test_candidates,
             requirements,
+            selections: selecting(self, (module, declaration)),
             diagnostics,
             changed_results: RefCell::new(Vec::new()),
         };
@@ -496,9 +511,50 @@ impl Program {
         if !reread_body {
             crate::values::check_instance_switch_labels(self, &body, &mut label_reports);
         }
+        // FN-20: the `expect` lines, placed as the body is; where that
+        // leaves a part only the instance's types decide, read again
+        // with them, as the body is (GEN-7).
+        let lines = declared
+            .expectations
+            .get(declaration)
+            .filter(|lines| !lines.lines.is_empty());
+        let expectations = lines.and_then(|lines| {
+            let placing = InstanceArguments {
+                selections: declared
+                    .expect_selecting
+                    .get(declaration)
+                    .map_or(&[], Vec::as_slice),
+                changed_results: RefCell::new(Vec::new()),
+                ..arguments
+            };
+            let before = diagnostics.borrow().len();
+            self.placed_expectations(lines, (parameters, &captured), &placing, &functions)
+                .or_else(|| {
+                    // The reading stands for the placing.
+                    diagnostics.borrow_mut().truncate(before);
+                    let reread = crate::values::reread_instance_expectations(
+                        self,
+                        (module, declaration),
+                        (&taken, &map),
+                        reread_inputs,
+                        &project,
+                        body_diagnostics,
+                    )?;
+                    // The reading's calls are selected already, and its
+                    // parameters hold the captures (FN-17).
+                    let placing = InstanceArguments {
+                        selections: &[],
+                        changed_results: RefCell::new(Vec::new()),
+                        ..arguments
+                    };
+                    let parameters = taken.parameters.len();
+                    self.placed_expectations(&reread, (parameters, &[]), &placing, &functions)
+                })
+        });
         Some(CheckedInstance {
             signature: taken,
             body,
+            expectations,
             reread_body,
             selected_pack_branches,
             result_uses,
@@ -528,10 +584,64 @@ impl Program {
             instance.generics,
             instance.packs,
             instance.test_candidates,
+            instance.selections,
             body,
             &|call| call.walk_mut(&mut |inner| self.place(inner, instance, functions)),
         );
         instance.changed_results.borrow_mut().extend(changed);
+    }
+
+    /// FN-20: a declaration's `expect` `lines` for one instance, placed
+    /// as its body is ([`Program::place_body`]): each type and call with
+    /// the instance's arguments in place, and each call a membership
+    /// authorises the candidate the instance selects (GEN-7). `captured`
+    /// is the count of the declaration's parameters and the locals of
+    /// the captures its functions give as parameters after them (FN-17),
+    /// which the lines read as the body does.
+    ///
+    /// `None` for a declaration with no line, and where a condition is
+    /// left with a part the instance does not decide: a type that names
+    /// a generic parameter, a call with no candidate, or one whose
+    /// selected candidate gives another type than the declaration read.
+    /// Reading the lines again with the instance's types judges those
+    /// (`values::reread_instance_expectations`).
+    fn placed_expectations(
+        &self,
+        lines: &Expectations,
+        (parameters, captured): (usize, &[crate::hir::Local]),
+        instance: &InstanceArguments<'_>,
+        functions: &[(usize, Callee)],
+    ) -> Option<Expectations> {
+        if lines.lines.is_empty() {
+            return None;
+        }
+        let mut body = lines.as_body();
+        if !captured.is_empty() {
+            let added = captured.len();
+            let remapped: Vec<_> = (0..body.locals.len())
+                .map(|index| {
+                    if index < parameters {
+                        index
+                    } else {
+                        index + added
+                    }
+                })
+                .collect();
+            crate::values::remap_locals(&mut body, &remapped);
+            body.locals
+                .splice(parameters..parameters, captured.iter().cloned());
+        }
+        self.place_body(&mut body, instance, functions);
+        if !instance.changed_results.borrow().is_empty() {
+            return None;
+        }
+        // A condition is value code, in a graph too (FN-20).
+        crate::values::record(self, &mut body, false);
+        let mut open = false;
+        walk_statements(&body.statements, &mut |expression| {
+            open |= open_part(expression);
+        });
+        (!open).then(|| lines.with_body(body))
     }
 
     /// Puts the instance's arguments in place in an expression's type,
@@ -1006,6 +1116,47 @@ pub(crate) fn used_function_parameters(body: &Body, used: &mut Vec<usize>) {
             _ => {}
         }
     });
+}
+
+/// The calls of the body of `declaration` that each instance selects
+/// for itself (GEN-7): none for one the program does not hold.
+fn selecting(
+    program: &Program,
+    (module, declaration): (usize, usize),
+) -> &[crate::values::Selecting] {
+    program
+        .modules
+        .get(module)
+        .and_then(|unit| unit.selecting.get(declaration))
+        .map_or(&[], Vec::as_slice)
+}
+
+/// True for a part of a placed `expect` condition that the instance
+/// does not decide (FN-20, [`Program::placed_expectations`]): a type
+/// that names a generic parameter or a pack's member, or a call whose
+/// candidate is still to be read.
+fn open_part(expression: &Expr) -> bool {
+    let generic = expression.ty.any_part(
+        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
+        &|constant| constant.value.key().is_none(),
+    );
+    let callee = match &expression.kind {
+        ExprKind::Call { callee, .. } => Some(callee),
+        ExprKind::StaticCallable(callee) => Some(&**callee),
+        _ => None,
+    };
+    let unread = callee.is_some_and(|callee| {
+        matches!(
+            callee,
+            Callee::Required { .. }
+                | Callee::DeferredOperator(_)
+                | Callee::DeferredPackCall
+                | Callee::DeferredValue
+                | Callee::UnreadWithConnection
+                | Callee::Unread
+        )
+    });
+    generic || unread
 }
 
 /// Carry an anonymous function's immutable environment as ordinary
