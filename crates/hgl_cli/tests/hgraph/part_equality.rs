@@ -1189,8 +1189,14 @@ fn a_callback_compares_a_part_by_its_declared_equality_on_the_sdk() {
 /// A module whose `Mixed` holds `fields`, with `Grade`'s and `Mark`'s
 /// `==` crossed (two `eq_` that tie, GEN-5) where `crossed` names them,
 /// and declared otherwise, whose `probe` gives `receiver` a lambda whose
-/// field loop runs `step` for each field (CTRL-12).
-fn field_loop_module(crossed: [bool; 2], fields: &str, receiver: &str, step: &str) -> String {
+/// field loop runs `step` for each field (CTRL-12). `requires` adds to
+/// the `requires` of `same` and gives `twice` one, where not empty.
+fn field_loop_module(
+    crossed: [bool; 2],
+    fields: &str,
+    (receiver, step): (&str, &str),
+    requires: [&str; 2],
+) -> String {
     let equality = |crossed: bool, name: &str| {
         if crossed {
             format!(
@@ -1201,14 +1207,27 @@ fn field_loop_module(crossed: [bool; 2], fields: &str, receiver: &str, step: &st
             format!("impl const fn eq_(lhs: {name}, rhs: {name}) -> bool => lhs.rank == rhs.rank\n")
         }
     };
+    let [same, twice] = requires;
     format!(
         "module review\n\
          struct Grade {{ rank: i64 }}\n\
          struct Mark {{ rank: i64 }}\n\
          {}{}\
-         const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
-         const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
-         struct Mixed {{\n{fields}}}\n\
+         const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool{same} => a == b\n\
+         const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool{twice} => f(a, a)\n\
+         {}",
+        equality(crossed[0], "Grade"),
+        equality(crossed[1], "Mark"),
+        field_loop_probe(fields, receiver, step),
+    )
+}
+
+/// `Mixed` holding `fields`, the receivers `reflected` and `fixed`, and
+/// a `probe` that gives `receiver` a lambda whose field loop runs `step`
+/// for each field (CTRL-12).
+fn field_loop_probe(fields: &str, receiver: &str, step: &str) -> String {
+    format!(
+        "struct Mixed {{\n{fields}}}\n\
          const key: str = \"p\"\n\
          const fn reflected<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
          const fn fixed(f: const fn(Mixed) -> bool, x: Mixed) -> bool => f(x)\n\
@@ -1218,16 +1237,14 @@ fn field_loop_module(crossed: [bool; 2], fields: &str, receiver: &str, step: &st
          {step}\n    \
          }}\n    \
          return hit\n\
-         }}, x)\n",
-        equality(crossed[0], "Grade"),
-        equality(crossed[1], "Mark"),
+         }}, x)\n"
     )
 }
 
 /// The field loop steps of [`field_loop_module`]: a direct anonymous call
-/// (FN-10) and a `type(...)` query's operand (TYPE-18) in a folded guard
-/// (CTRL-16).
-const FIELD_LOOP_STEPS: [(&str, &str); 2] = [
+/// (FN-10), a `type(...)` query's operand (TYPE-18) in a folded guard
+/// (CTRL-16), and a call in the loop's body itself.
+const FIELD_LOOP_STEPS: [(&str, &str); 3] = [
     (
         "direct",
         "hit = (fn(b) -> bool => twice(same, b))(item) && hit",
@@ -1236,35 +1253,60 @@ const FIELD_LOOP_STEPS: [(&str, &str); 2] = [
         "query",
         "if type(twice(same, item)) == type(true) { hit = true }",
     ),
+    ("plain", "hit = twice(same, item) && hit"),
 ];
 
-/// `hgl check`, then `hgl emit`, of `module` named `name` under `root`:
-/// for each, its exit code and the parts its `operator.no_candidate`
-/// errors name, in order.
-fn reported_parts(
-    root: &std::path::Path,
-    name: &str,
-    module: &str,
-) -> [(&'static str, Option<i32>, Vec<String>); 2] {
-    let file = write(root, &format!("{name}/review.hgl"), module);
+/// What one `hgl` command reported of a program.
+struct Run {
+    /// `check` or `emit`.
+    command: &'static str,
+    /// The exit code.
+    code: Option<i32>,
+    /// The parts its `operator.no_candidate` errors name, in order.
+    parts: Vec<String>,
+    /// Its standard error.
+    stderr: String,
+}
+
+/// `hgl check`, then `hgl emit`, of the program of `files`, by path and
+/// text, written under `root` in `name`.
+fn reported_parts(root: &std::path::Path, name: &str, files: &[(&str, &str)]) -> [Run; 2] {
+    for (path, text) in files {
+        write(root, &format!("{name}/src/{path}"), text);
+    }
+    let source = argument(&root.join(name).join("src"));
     let out = argument(&root.join(name).join("out"));
     [
-        ("check", vec!["check", file.as_str()]),
+        ("check", vec!["check", source.as_str()]),
         (
             "emit",
-            vec!["emit", file.as_str(), "--target", "hgraph", "--out", &out],
+            vec!["emit", source.as_str(), "--target", "hgraph", "--out", &out],
         ),
     ]
     .map(|(command, arguments)| {
         let output = hgl_in(&arguments, &[], &[]);
-        let parts = text(&output.stderr)
+        let stderr = text(&output.stderr);
+        let parts = stderr
             .lines()
             .filter(|line| line.starts_with("error[operator/operator.no_candidate]"))
             .filter_map(|line| line.split("its part of `").nth(1)?.split('`').next())
             .map(str::to_string)
             .collect();
-        (command, output.status.code(), parts)
+        Run {
+            command,
+            code: output.status.code(),
+            parts,
+            stderr,
+        }
     })
+}
+
+/// The errors `stderr` reports, by their heading.
+fn errors(stderr: &str) -> usize {
+    stderr
+        .lines()
+        .filter(|line| line.starts_with("error["))
+        .count()
 }
 
 /// OPS-2, FN-10, FN-17, CTRL-12: a field loop in a lambda compares
@@ -1295,16 +1337,69 @@ fn a_field_loop_reports_each_distinct_part_at_one_site() {
                     ("grade", [true, false]),
                 ] {
                     let name = format!("{order}-{receiver}-{form}-{crossing}");
-                    let module = field_loop_module(crossed, fields, receiver, step);
+                    let module = field_loop_module(crossed, fields, (receiver, step), ["", ""]);
                     let expected: Vec<&str> = match crossing {
                         "both" if first == "Grade" => vec!["Grade", "Mark"],
                         "both" => vec!["Mark", "Grade"],
                         "mark" => vec!["Mark"],
                         _ => vec!["Grade"],
                     };
-                    for (command, code, parts) in reported_parts(&root, &name, &module) {
-                        assert_eq!(code, Some(1), "{name} {command}");
-                        assert_eq!(parts, expected, "{name} {command}");
+                    for run in reported_parts(&root, &name, &[("review.hgl", &module)]) {
+                        let (command, stderr) = (run.command, &run.stderr);
+                        assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
+                        assert_eq!(run.parts, expected, "{name} {command}: {stderr}");
+                        assert_eq!(errors(stderr), expected.len(), "{name} {command}: {stderr}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// GEN-3, OPS-2, FN-17, CTRL-12: in a field loop in a lambda, the
+/// reading for `tuple<Grade, i64>` is rejected by a `requires` that
+/// `tuple<Mark, i64>` meets, of `same` or of the `twice` given it, and
+/// `Mark`'s `==` is crossed. The `requires.unmet` and `Mark`'s part are
+/// each reported once, whichever field is declared first, for a
+/// reflected and a fixed receiver: one reading's rejection does not
+/// stand for another's (#1786).
+#[test]
+fn a_field_loop_reading_rejected_by_its_requires_leaves_another_checked() {
+    let root = scratch("part-equality-field-loop-rejected");
+    let only_mark = " U in {tuple<Mark, i64>}";
+    for (order, fields) in [
+        ("gm", "    a: tuple<Grade, i64>\n    b: tuple<Mark, i64>\n"),
+        ("mg", "    b: tuple<Mark, i64>\n    a: tuple<Grade, i64>\n"),
+    ] {
+        for (rejecting, requires) in [
+            ("same", [format!(" &&{only_mark}"), String::new()]),
+            (
+                "twice",
+                [
+                    String::new(),
+                    format!(" requires{}", only_mark.replace('U', "V")),
+                ],
+            ),
+        ] {
+            for receiver in ["reflected", "fixed"] {
+                for (form, step) in FIELD_LOOP_STEPS {
+                    let name = format!("{order}-{rejecting}-{receiver}-{form}");
+                    let module = field_loop_module(
+                        [false, true],
+                        fields,
+                        (receiver, step),
+                        [&requires[0], &requires[1]],
+                    );
+                    for run in reported_parts(&root, &name, &[("review.hgl", &module)]) {
+                        let (command, stderr) = (run.command, &run.stderr);
+                        assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
+                        assert_eq!(run.parts, ["Mark"], "{name} {command}: {stderr}");
+                        assert_eq!(
+                            stderr.matches("error[constraint/requires.unmet]").count(),
+                            1,
+                            "{name} {command}: {stderr}"
+                        );
+                        assert_eq!(errors(stderr), 2, "{name} {command}: {stderr}");
                     }
                 }
             }
@@ -1316,7 +1411,7 @@ fn a_field_loop_reports_each_distinct_part_at_one_site() {
 /// `tuple<Grade, i64>` for two fields at one site. With `Grade`'s `==`
 /// crossed, the part is reported once there, for a fixed and a reflected
 /// receiver, by `hgl check` and `hgl emit`; with it declared, by
-/// neither (#1789).
+/// neither, and the program is written (#1789).
 #[test]
 fn a_field_loop_reports_a_repeated_part_once_at_one_site() {
     let root = scratch("part-equality-field-loop-repeated");
@@ -1325,21 +1420,92 @@ fn a_field_loop_reports_a_repeated_part_once_at_one_site() {
         for (form, step) in FIELD_LOOP_STEPS {
             for crossed in [true, false] {
                 let name = format!("{receiver}-{form}-{crossed}");
-                let module = field_loop_module([crossed, false], fields, receiver, step);
-                for (command, code, parts) in reported_parts(&root, &name, &module) {
+                let module =
+                    field_loop_module([crossed, false], fields, (receiver, step), ["", ""]);
+                for run in reported_parts(&root, &name, &[("review.hgl", &module)]) {
+                    let (command, stderr) = (run.command, &run.stderr);
                     if crossed {
-                        assert_eq!(code, Some(1), "{name} {command}");
-                        assert_eq!(parts, ["Grade"], "{name} {command}");
+                        assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
+                        assert_eq!(run.parts, ["Grade"], "{name} {command}: {stderr}");
+                        assert_eq!(errors(stderr), 1, "{name} {command}: {stderr}");
+                    } else if command == "emit" && receiver == "fixed" && form == "direct" {
+                        // The target does not yet write this direct
+                        // anonymous call (#1884): that is its one error.
+                        assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
+                        assert_eq!(
+                            stderr.matches("error[build/target.unsupported]").count(),
+                            1,
+                            "{name} {command}: {stderr}"
+                        );
+                        assert_eq!(errors(stderr), 1, "{name} {command}: {stderr}");
                     } else {
-                        // The target does not yet write every direct
-                        // anonymous call: `emit` is checked for parts alone.
-                        if command == "check" {
-                            assert_eq!(code, Some(0), "{name} {command}");
-                        }
-                        assert!(parts.is_empty(), "{name} {command}");
+                        assert_eq!(run.code, Some(0), "{name} {command}: {stderr}");
                     }
                 }
             }
+        }
+    }
+}
+
+/// OPS-2, UNIT-4: `Grade` of `first` and `Grade` of `second` are two
+/// types, each with its `==` crossed. Each is reported where one `==`
+/// compares both, `tuple<first::Grade, second::Grade>`, and where a field
+/// loop compares one for each field, for a reflected and a fixed
+/// receiver; `tuple<first::Grade, first::Grade>` reports its one once.
+#[test]
+fn a_part_named_alike_in_two_modules_is_reported_for_each() {
+    let root = scratch("part-equality-two-modules");
+    let module = |name: &str| {
+        format!(
+            "module {name}\n\
+             export struct Grade {{ rank: i64 }}\n\
+             impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+        )
+    };
+    let (first, second) = (module("first"), module("second"));
+    let head = "module review\n\
+                use first as f\n\
+                use second as s\n\
+                const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n";
+    let mut cases = vec![
+        (
+            "both".to_string(),
+            format!("{head}export const fn pair(x: tuple<f::Grade, s::Grade>) -> bool => x == x\n"),
+            2,
+        ),
+        (
+            "one".to_string(),
+            format!("{head}export const fn pair(x: tuple<f::Grade, f::Grade>) -> bool => x == x\n"),
+            1,
+        ),
+    ];
+    for receiver in ["reflected", "fixed"] {
+        for (form, step) in FIELD_LOOP_STEPS {
+            let fields = "    a: tuple<f::Grade, i64>\n    b: tuple<s::Grade, i64>\n";
+            cases.push((
+                format!("loop-{receiver}-{form}"),
+                format!("{head}{}", field_loop_probe(fields, receiver, step)),
+                2,
+            ));
+        }
+    }
+    for (name, review, reports) in cases {
+        let files = [
+            ("first.hgl", first.as_str()),
+            ("second.hgl", second.as_str()),
+            ("review.hgl", review.as_str()),
+        ];
+        for run in reported_parts(&root, &name, &files) {
+            let (command, stderr) = (run.command, &run.stderr);
+            assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
+            assert_eq!(
+                run.parts,
+                vec!["Grade"; reports],
+                "{name} {command}: {stderr}"
+            );
+            assert_eq!(errors(stderr), reports, "{name} {command}: {stderr}");
         }
     }
 }

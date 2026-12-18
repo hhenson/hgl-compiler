@@ -115,26 +115,39 @@ impl<'a> Typer<'a> {
                 ..
             } => self.check_structural((*module, *declaration), generics, requirements, value.at),
             // FN-17: a lambda read while its check waited, kept as it
-            // was read, has its body's callbacks checked now. One with
-            // another error where it is written was rejected there: it
-            // is not checked again. One with only a part reported there
-            // is checked: a field loop's reading for another field may
-            // compare another part at that site (CTRL-12, #1786), and a
-            // part already reported there is not reported again
-            // ([`Typer::check_parts`]).
+            // was read, has its body's callbacks checked now, each
+            // reading as a fixed receiver checks it: a field loop's
+            // reading for one field does not stand for another's
+            // (CTRL-12, #1786). A kept callback fits its template, so
+            // what rejects a reading is its own `requires`, tested
+            // again here: a report the sink already holds, as that
+            // `requires` reported where it was read, is not repeated,
+            // and a part already reported at its site is not reported
+            // again ([`Typer::check_parts`]).
             Callee::Anonymous(function) => {
                 for callback in self.body_callbacks(value.at, &function.body.statements) {
-                    let rejected = self.results.diagnostics.as_slice().iter().any(|report| {
-                        report.severity == hgl_diagnostics::Severity::Error
-                            && super::inference::overlaps(report.primary, callback.at)
-                            && !super::part_equalities::is_part_report(report)
-                    });
-                    if !rejected {
-                        self.check_selected_callback(&callback);
-                    }
+                    let before = self.results.diagnostics.len();
+                    self.check_selected_callback(&callback);
+                    self.drop_repeated_reports(before);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Drops each report made since `before` that repeats one the sink
+    /// holds; a part's report is judged by its type where it is made
+    /// ([`Typer::check_parts`]), as two types can be shown alike.
+    fn drop_repeated_reports(&mut self, before: usize) {
+        let mut index = self.results.diagnostics.len();
+        while index > before {
+            index -= 1;
+            let reports = self.results.diagnostics.as_slice();
+            let report = &reports[index];
+            if !super::part_equalities::is_part_report(report) && reports[..index].contains(report)
+            {
+                self.results.diagnostics.remove(index);
+            }
         }
     }
 
@@ -145,8 +158,8 @@ impl<'a> Typer<'a> {
     /// direct anonymous call's body (FN-10), every typed reading of it,
     /// as a field loop's for each field (CTRL-12), and a `type(...)`
     /// query's operand (TYPE-18), a folded guard's included (CTRL-16).
-    /// The readings are taken; a callback already reported is not
-    /// checked again ([`Typer::check_selected_callback`]).
+    /// The readings are taken; each callback is checked as its reading
+    /// made it ([`Typer::check_selected_callback`]).
     fn body_callbacks(&mut self, lambda: Location, statements: &[crate::hir::Stmt]) -> Vec<Expr> {
         let mut callbacks = Vec::new();
         let mut collect = |expression: &Expr| {
@@ -217,7 +230,8 @@ impl<'a> Typer<'a> {
     /// GEN-3: where a structural `==` is reached and the callback's
     /// `requires` was not `tested` where it was read, as where its
     /// template's result was still open, it is tested first: one that
-    /// does not hold is that report, with no part reported beside it.
+    /// does not hold is that report, with no part reported beside it,
+    /// and so is one rejected where it was read.
     /// GEN-10: beside a type pack, the scalar requirements are answered
     /// for this check alone, the pack left unknown; one over the pack's
     /// members is not answered here (#1779).
@@ -253,6 +267,18 @@ impl<'a> Typer<'a> {
             if self.results.diagnostics.len() != reported {
                 return;
             }
+        }
+        // GEN-3: a reading whose `requires` does not hold is rejected,
+        // though its report, a repeat of one at this site, as a field
+        // loop's for another field, is left out (ERR-9): no part is
+        // reported beside it (CTRL-12, #1786).
+        if super::requirements::rejected_instance(
+            self.env.program,
+            ((module, declaration), at),
+            (generics, type_packs),
+            self.results.diagnostics,
+        ) {
+            return;
         }
         self.check_answers(answers, at);
     }

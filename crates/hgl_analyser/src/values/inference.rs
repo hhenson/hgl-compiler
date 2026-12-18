@@ -2062,7 +2062,8 @@ impl<'a> Typer<'a> {
     /// part checked once the shared packs have settled and every argument
     /// has taken its place. Each error reported since the packs were read
     /// rejects what it is about: one in a callback, that callback (a
-    /// sibling that fits is still checked); one in another argument,
+    /// sibling that fits is still checked), but for one in a kept lambda's
+    /// body, which is its reading's (FN-17, CTRL-12); one in another argument,
     /// each callback reflecting a pack that argument's parameter names,
     /// as `Ps[key]` or `...Ps` (GEN-10, GEN-17); one in no argument, as
     /// a count held where the call closes, the call, so every callback.
@@ -2109,7 +2110,16 @@ impl<'a> Typer<'a> {
                 continue;
             };
             if matches!(patterns[slot], Type::Function(_)) {
-                callbacks.push(position);
+                // FN-17, CTRL-12: an error in a kept lambda's body is one
+                // reading's, as a field loop's for one field: each of its
+                // callbacks is judged by its own reading
+                // ([`Typer::check_selected_callback`], #1786).
+                if !deferred
+                    .iter()
+                    .any(|(at, value)| *at == position && kept_lambda(value))
+                {
+                    callbacks.push(position);
+                }
                 continue;
             }
             packs.extend(super::dependent_packs::named_packs(patterns[slot]));
@@ -2906,6 +2916,13 @@ pub(super) fn defaulted_argument(
 
 /// True where the places `a` and `b` share a file and some of its text,
 /// or are both empty at one offset.
+/// True where `value` is a lambda kept as its reading made it
+/// (FN-17): one its template rejected is not.
+fn kept_lambda(value: &hir::Expr) -> bool {
+    matches!(&value.kind, hir::ExprKind::StaticCallable(callee)
+        if matches!(callee.as_ref(), hir::Callee::Anonymous(_)))
+}
+
 pub(super) fn overlaps(a: Location, b: Location) -> bool {
     a.file == b.file
         && (a.span.start < b.span.end && b.span.start < a.span.end || a.span.start == b.span.start)

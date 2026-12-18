@@ -153,9 +153,11 @@ impl Typer<'_> {
     /// [`Typer::check_parts`] of each type in `roots`, the types one call
     /// compares structurally, in one walk: a part two of them hold, as
     /// the `Grade` of `tuple<Grade, i64>` and of `tuple<Grade, Grade>`,
-    /// is reported once, naming the first that holds it. A part already
-    /// reported at `at` is not reported again, as where a field loop
-    /// reads its body for two fields of one type (CTRL-12, #1789).
+    /// is reported once, naming the first that holds it. A part, by its
+    /// type, already reported at `at` is not reported again, as where a
+    /// field loop reads its body for two fields of one type (CTRL-12,
+    /// #1789); another type there is, a same-named one of another module
+    /// included (UNIT-4).
     fn check_roots(&mut self, roots: &[Type], at: Location) {
         let program = self.env.program;
         // Shared across the roots: each type is walked once, and each
@@ -169,32 +171,39 @@ impl Typer<'_> {
                 // GEN-7: a part the declaration reported at this site where
                 // it was read is not reported again by each instance.
                 let owner = self.env.declaration.typing_owner();
-                if self.env.instance().is_empty() {
-                    program.record_reported_part((owner, at, part.clone()));
-                } else if program
-                    .reported_parts
-                    .borrow()
-                    .contains(&(owner, at, part.clone()))
-                {
+                let key = (owner, at, part.clone());
+                let declaration = self.env.instance().is_empty();
+                if !declaration && program.reported_parts.borrow().contains(&key) {
                     continue;
                 }
-                let clause = part_clause(part);
-                if self.results.diagnostics.as_slice().iter().any(|report| {
-                    report.primary == at
-                        && is_part_report(report)
-                        && report.message.ends_with(&clause)
-                }) {
+                if self.part_reported(at, part) {
                     continue;
                 }
-                self.results.diagnostics.emit(error(
+                if declaration {
+                    program.record_reported_part(key);
+                }
+                let report = error(
                     Category::Operator,
                     codes::OPERATOR_NO_CANDIDATE,
                     at,
-                    format!("`==` of `{compared}` {clause}"),
+                    format!(
+                        "`==` of `{compared}` compares its part of `{part}` by `==`, which selects no one candidate"
+                    ),
                     PART_RULE,
-                ));
+                );
+                self.part_reports.push((at, part.clone(), report.clone()));
+                self.results.diagnostics.emit(report);
             }
         }
+    }
+
+    /// True where `part`, by its type, has a report at `at` that stands
+    /// in the sink ([`Typer::part_reports`]).
+    fn part_reported(&self, at: Location, part: &Type) -> bool {
+        let reports = self.results.diagnostics.as_slice();
+        self.part_reports
+            .iter()
+            .any(|(site, ty, report)| *site == at && ty == part && reports.contains(report))
     }
 
     /// Where `(module, declaration)` is core's structural `eq_<T>`, with
@@ -244,12 +253,6 @@ impl Typer<'_> {
 /// The rules cited by the report of a part with no one `==`
 /// ([`Typer::check_parts`]).
 const PART_RULE: &str = "OPS-2, GEN-5";
-
-/// The end of the message reporting `part` ([`Typer::check_parts`]):
-/// what two reports of one part, of two compared types, have alike.
-fn part_clause(part: &Type) -> String {
-    format!("compares its part of `{part}` by `==`, which selects no one candidate")
-}
 
 /// True where `report` is the report of a part with no one `==`
 /// ([`Typer::check_parts`]), not another rejection.

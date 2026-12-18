@@ -993,6 +993,12 @@ struct Typer<'a> {
     /// to, so a reading taken back, as an overload's trial (GEN-5), is
     /// cut from it ([`Typer::take_back`]).
     deferred_bodies: Vec<(Location, Option<Vec<hir::Stmt>>)>,
+    /// OPS-2: each part reported to have no one `==`, by the comparison
+    /// site and the part's type, with the report made
+    /// ([`Typer::check_parts`]). A part counts as reported at its site
+    /// while that report stands in the sink, so a reading taken back, or
+    /// a report dropped another way, leaves no stale entry. Only added to.
+    part_reports: Vec<(Location, Type, hgl_diagnostics::Diagnostic)>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -1114,6 +1120,7 @@ impl<'a> Typer<'a> {
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
+            part_reports: Vec::new(),
             rereads,
             expressing: 0,
             construct: declaration.at,
