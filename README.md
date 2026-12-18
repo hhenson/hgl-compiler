@@ -11,6 +11,8 @@ The specification is the authority; this project owns no language rule.
 A function's `expect` lines are checked as guards while the program runs.
 A graph with no result can return early from a branch, and a graph can
 return from inside a call's argument.
+The [trading desk](examples/trading-desk/README.md) example runs one desk
+as a backtest and live.
 
 ## Pipeline
 
