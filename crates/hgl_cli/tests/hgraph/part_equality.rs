@@ -1752,7 +1752,7 @@ fn a_query_argument_a_folded_guard_and_a_type_pack_report_their_parts() {
         (
             "type-pack",
             format!(
-                "{head}const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
+                "{head}const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
                  const fn apply2(f: const fn(i64, i64, tuple<tuple<Grade, i64>, i64>) -> bool, a: tuple<tuple<Grade, i64>, i64>) -> bool => f(1, 1, a)\n\
                  export const fn direct(x: tuple<Grade, Grade>) -> bool => splat(x, x, (1, 2))\n\
                  export const fn member(x: tuple<tuple<Grade, i64>, i64>) -> bool => apply2(splat, x)\n"

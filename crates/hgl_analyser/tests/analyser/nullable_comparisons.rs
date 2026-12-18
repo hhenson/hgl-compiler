@@ -2381,7 +2381,7 @@ fn a_folded_field_loop_guard_checks_a_bare_callback() {
 #[test]
 fn a_function_with_a_type_pack_checks_its_requirements_parts() {
     let splat = concat!(
-        "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) { eq_(T, T) -> bool } => a == b\n",
+        "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) { eq_(T, T) -> bool } => a == b\n",
         "const fn apply2(f: const fn(i64, i64, tuple<tuple<Grade, i64>, i64>) -> bool, a: tuple<tuple<Grade, i64>, i64>) -> bool => f(1, 1, a)\n",
         "const fn direct(x: tuple<Grade, Grade>) -> bool => splat(x, x, (1, 2))\n",
         "const fn member(x: tuple<Grade, i64>) -> bool => splat(1, 1, (x, 2))\n",
@@ -2408,7 +2408,7 @@ fn a_function_with_a_type_pack_checks_its_requirements_parts() {
         callback_grade(true),
         concat!(
             "operator judge<T>(a: T) -> bool\n",
-            "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) { eq_(T, T) -> bool && judge(T) -> bool } => a == b\n",
+            "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) { eq_(T, T) -> bool && judge(T) -> bool } => a == b\n",
             "const fn member(x: tuple<Grade, i64>) -> bool => splat(1, 1, (x, 2))\n",
         ),
     ));
@@ -2469,7 +2469,7 @@ fn a_member_requirement_not_required_of_every_member_is_not_answered() {
     ] {
         let source = format!(
             "{PACK_GRADE}\
-             const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && ({condition}) => a == b\n\
+             const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && ({condition}) => a == b\n\
              const fn probe(x: tuple<Grade, i64>) -> bool => splat(1, 1, (x, {tag}))\n"
         );
         let checked = module(&source);
@@ -2494,7 +2494,7 @@ fn a_member_requirement_not_required_of_every_member_is_not_answered() {
 fn a_rejected_type_pack_call_reports_no_part_beside_it() {
     let source = format!(
         "{PACK_GRADE}\
-         const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
+         const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
          const fn g<W>(x: tuple<Grade, Grade>, w: W) -> bool => splat(x, x, (w, 1))\n"
     );
     let checked = module(&source);
@@ -2520,7 +2520,7 @@ fn a_type_pack_call_settled_in_a_graph_checks_its_parts() {
              operator predicate<T>(input: T) -> bool\n\
              impl const fn predicate<T>(input: T) -> bool => true\n\
              impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
-             const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
+             const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
              const fn many<U, ...Ps>(a: U, b: U, rest: ...Ps) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool && judge(T) -> bool }} => a == b\n\
              fn wrapper<T>(const input: T, x: tuple<Grade, i64>) -> bool {{\n    \
              let chosen = if predicate(input) {{ {chosen} }}\n    \
@@ -2579,7 +2579,7 @@ fn an_operator_candidate_with_a_type_pack_checks_its_members() {
             "struct Grade {{ rank: i64 }}\n\
              {equality}\
              operator pick<T>(tag: T) -> bool\n\
-             impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each T in types(Ps) {{ eq_(T, T) -> bool }} => true\n\
+             impl const fn pick<...Ps>(tag: tuple<...Ps>) -> bool requires each T in types(Ps) {{ eq_(T, T) -> bool }} => true\n\
              const fn apply(f: const fn(tuple<tuple<Grade, i64>, i64>) -> bool, a: tuple<tuple<Grade, i64>, i64>) -> bool => f(a)\n\
              const fn outer<U>(a: U) -> bool requires pick(U) -> bool => pick(a)\n\
              const fn direct(x: tuple<Grade, i64>) -> bool => pick((x, 1))\n\
@@ -2628,9 +2628,9 @@ fn a_ranked_lambdas_direct_call_keeps_the_exact_candidate() {
         ("pick((a, 1))", 50, TUPLE),
     ] {
         let body = format!(
-            "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
+            "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
              operator pick<T>(tag: T) -> bool\n\
-             impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each T in types(Ps) {{ eq_(T, T) -> bool }} => true\n\
+             impl const fn pick<...Ps>(tag: tuple<...Ps>) -> bool requires each T in types(Ps) {{ eq_(T, T) -> bool }} => true\n\
              const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
              operator chosen<X, Y>(f: const fn(X) -> bool, x: Y) -> i64\n\
              impl const fn chosen(f: const fn({input}) -> bool, x: i64) -> i64 => 1\n\
@@ -2704,9 +2704,9 @@ fn a_kept_lambdas_direct_call_is_checked() {
                      {equality}\
                      const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
                      const fn idb(b: bool) -> bool => b\n\
-                     const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
+                     const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
                      operator pick<T>(tag: T) -> bool\n\
-                     impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each T in types(Ps) {{ eq_(T, T) -> bool }} => true\n\
+                     impl const fn pick<...Ps>(tag: tuple<...Ps>) -> bool requires each T in types(Ps) {{ eq_(T, T) -> bool }} => true\n\
                      const key: str = \"p\"\n\
                      {receiver}\
                      const fn probe(x: tuple<Grade, i64>) -> bool => keep(fn(p: tuple<Grade, i64>) => {lambda}, x)\n"
@@ -2753,7 +2753,7 @@ fn a_declared_part_equality_reaches_a_packs_members() {
         let checked = module(&format!(
             "{PACK_GRADE}\
              operator pick<T>(tag: T) -> bool\n\
-             impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each T in types(Ps) {{ eq_(T, T) -> bool }} => true\n\
+             impl const fn pick<...Ps>(tag: tuple<...Ps>) -> bool requires each T in types(Ps) {{ eq_(T, T) -> bool }} => true\n\
              struct Box<T> {{\n    value: T\n}}\n\
              {equality}\
              const fn whole(a: Box<tuple<tuple<Grade, i64>, i64>>) -> bool => a == a\n\
@@ -2774,24 +2774,24 @@ fn a_declared_part_equality_reaches_a_packs_members() {
 /// GEN-10, GEN-15, GEN-17, OPS-2: a requirement of every member written
 /// over `arg_keys(Ps)`, `eq_(Ps[k], Ps[k])`, or in an `each` nested in
 /// one, is answered for the part check; and a requirement that spells
-/// the pack, `eq_(tuple<Ps>, tuple<Ps>)`, is read with the pack's types,
+/// the pack, `eq_(tuple<...Ps>, tuple<...Ps>)`, is read with the pack's types,
 /// as admission reads it (Astra r18 3, 4).
 #[test]
 fn a_member_requirement_by_key_nested_or_spelling_the_pack_is_checked() {
     for (declared, call, column) in [
         (
-            "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each k in arg_keys(Ps) { eq_(Ps[k], Ps[k]) -> bool } => a == b\n",
+            "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each k in arg_keys(Ps) { eq_(Ps[k], Ps[k]) -> bool } => a == b\n",
             "const fn probe(x: tuple<Grade, i64>) -> bool => splat(1, 1, (x, 2))\n",
             49,
         ),
         (
-            "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) { each V in types(Ps) { eq_(V, V) -> bool } } => a == b\n",
+            "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) { each V in types(Ps) { eq_(V, V) -> bool } } => a == b\n",
             "const fn probe(x: tuple<Grade, i64>) -> bool => splat(1, 1, (x, 2))\n",
             49,
         ),
         (
             "operator pick<T>(tag: T) -> bool\n\
-             impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires eq_(tuple<Ps>, tuple<Ps>) -> bool => true\n",
+             impl const fn pick<...Ps>(tag: tuple<...Ps>) -> bool requires eq_(tuple<...Ps>, tuple<...Ps>) -> bool => true\n",
             "const fn probe(x: Grade) -> bool => pick((x, 1))\n",
             37,
         ),
@@ -2819,7 +2819,7 @@ fn a_member_requirement_by_key_nested_or_spelling_the_pack_is_checked() {
 #[test]
 fn a_rejected_call_reports_no_part_its_answers_reach() {
     let pick = "operator pick<T>(tag: T) -> bool\n\
-                impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each T in types(Ps) { eq_(T, T) -> bool } => true\n";
+                impl const fn pick<...Ps>(tag: tuple<...Ps>) -> bool requires each T in types(Ps) { eq_(T, T) -> bool } => true\n";
     for (declared, call, expected, column) in [
         (
             format!("{pick}const fn outer<U>(a: U) -> bool requires pick(U) -> bool && judge(U) -> bool => pick(a)\n"),
@@ -2872,7 +2872,7 @@ fn a_declared_part_equality_that_grows_is_bounded() {
     for grown in ["list<U>", "tuple<U, U>", "tuple<U, U, U, U>"] {
         let checked = module(&format!(
             "operator pick<T>(tag: T) -> bool\n\
-             impl const fn pick<...Ps>(tag: tuple<Ps>) -> bool requires each U in types(Ps) {{ eq_(tuple<Box<{grown}>, i64>, tuple<Box<{grown}>, i64>) -> bool }} => true\n\
+             impl const fn pick<...Ps>(tag: tuple<...Ps>) -> bool requires each U in types(Ps) {{ eq_(tuple<Box<{grown}>, i64>, tuple<Box<{grown}>, i64>) -> bool }} => true\n\
              struct Box<T> {{\n    value: T\n}}\n\
              impl const fn eq_<T>(lhs: Box<T>, rhs: Box<T>) -> bool requires pick(tuple<T, T>) -> bool => true\n\
              const fn probe(a: Box<i64>) -> bool => a == a\n"

@@ -370,7 +370,7 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
-        // GEN-10: a type that spells a type pack, `tuple<Ps>`, is read
+        // GEN-10: a type that spells a type pack, `tuple<...Ps>`, is read
         // with the pack's types, as admission reads it.
         let packs = (!type_packs.is_empty()).then(|| PackTypes::new(parameters, type_packs));
         // What a type written in the condition means, the declaration's
