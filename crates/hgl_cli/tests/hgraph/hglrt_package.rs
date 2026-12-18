@@ -191,6 +191,7 @@ if(OPTIONAL_HGLRT)
                 string(APPEND said "${when} ${target}\n")
             endif()
         endforeach()
+        string(APPEND said "${when} Threads_DIR [$CACHE{Threads_DIR}]\n")
         if(TARGET simdjson::simdjson)
             get_property(version TARGET simdjson::simdjson PROPERTY _HGRAPH_SIMDJSON_VERSION)
             string(APPEND said "${when} simdjson-version-property [${version}]\n")
@@ -937,6 +938,45 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         )),
     );
     assert!(said.contains("found\n"), "Threads required again: {said}");
+
+    // A redirect sees the consumer's module path, Threads being asked once
+    // all the same, and no Threads package directory is left cached
+    // (#1838).
+    let said = optional_after(
+        false,
+        Some(&format!(
+            "set(CMAKE_MODULE_PATH sentinel)\n{}",
+            redirected(
+                "fmt",
+                "if(\"${CMAKE_MODULE_PATH}\" STREQUAL \"sentinel\")\n@\nendif()"
+            )
+        )),
+    );
+    assert!(
+        said.contains("found\n") && said.contains("defined Threads_DIR []\n"),
+        "fmt redirect on the consumer's module path: {said}"
+    );
+    // With a module of the consumer's on that path, a redirect that asks
+    // for Threads again is answered as the consumer was, once.
+    let said = optional_after(
+        false,
+        Some(&format!(
+            "list(PREPEND CMAKE_MODULE_PATH \"{0}\")\n{1}",
+            once_threads.display(),
+            redirected(
+                "fmt",
+                &format!(
+                    "if(\"${{CMAKE_MODULE_PATH}}\" STREQUAL \"{}\")\n@\nendif()\n\
+                     find_package(Threads REQUIRED)",
+                    once_threads.display()
+                )
+            )
+        )),
+    );
+    assert!(
+        said.contains("found\n"),
+        "fmt redirect asking for Threads, on the consumer's module: {said}"
+    );
 
     // The recorded simdjson, saying it is another once it is loaded.
     stopped(
