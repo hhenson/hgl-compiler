@@ -281,6 +281,26 @@ test an_unset_position_is_read_by_the_line {
     assert eval unset_second(step: [1]) == [7]
 }
 
+fn write_book(step: i64) -> dict<i64, i64> {
+    when {
+        if step == 0 { return [1: 4] }
+        return [1: -1]
+    }
+}
+
+fn booked(book: dict<i64, i64>) -> i64
+    expect book[1] >= 0 raises "order.price"
+{
+    when modified(book) && valid(book[1]) { return book[1] }
+}
+
+fn booked_of(step: i64) -> i64 => booked(write_book(step))
+
+test a_dictionary_input_is_read_by_the_line {
+    assert eval booked_of(step: [0]) == [4]
+    assert raises("order.price") { eval booked_of(step: [1]) }
+}
+
 test a_source_checks_its_lines_as_it_starts {
     assert eval counted_by(n: 2) == [_, 2]
     assert raises("numeric.out_of_range") { eval counted_by(n: 0) }
@@ -313,7 +333,7 @@ fn expect_lines_are_guards_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 20 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 21 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

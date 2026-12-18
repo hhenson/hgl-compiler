@@ -30,7 +30,8 @@ template <class S>
 struct dict_schema : std::false_type {};
 template <class K, class V>
 struct dict_schema<hgraph::TSD<K, V>> : std::true_type {
-    using value = V;
+    /// The schema of an entry.
+    using entry = V;
 };
 
 /// Whether `S` is a form LIFT-11 asks to be all valid: a struct, a tuple, a
@@ -54,7 +55,7 @@ constexpr bool may_hold_back() {
     } else if constexpr (list_schema<S>::value) {
         return may_hold_back<typename list_schema<S>::element>();
     } else if constexpr (dict_schema<S>::value) {
-        return may_hold_back<typename dict_schema<S>::value>();
+        return may_hold_back<typename dict_schema<S>::entry>();
     } else {
         return false;
     }
@@ -86,7 +87,7 @@ bool holds_back_below(const E& view) {
             return false;
         }
     } else if constexpr (dict_schema<S>::value) {
-        if constexpr (!may_hold_back<typename dict_schema<S>::value>() ||
+        if constexpr (!may_hold_back<typename dict_schema<S>::entry>() ||
                       !requires { viewed(view).values(); }) {
             return false;
         } else {
