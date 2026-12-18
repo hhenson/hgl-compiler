@@ -1221,6 +1221,7 @@ analyser: partial
 
 - A specifier is checked against the argument's type at compile time.
 - The zero flag on `bool` or `str` and the integer `c` specifier reject with `format.specifier`. Boolean width and alignment, including an explicit fill, still apply.
+- A pattern that is a module constant the first read could not work out is checked once it can be: in a body, a default, a constant, an `expect` condition (FN-20), a test, an application's store and run statements, and each reading of a directly invoked anonymous function in any of them (`values/format_calls.rs`, tested in `expectations.rs`).
 
 transpiler: partial
 
