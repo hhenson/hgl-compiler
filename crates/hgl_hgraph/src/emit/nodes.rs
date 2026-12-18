@@ -336,8 +336,8 @@ impl Emitter<'_> {
         };
         let instances = self.instances;
         for instance in instances.declared(self.module, index) {
-            if self.declines_instance_expectations(index) {
-                // Declined: the piece is broken (FN-20, #1871).
+            if self.declines_instance_expectations(index, instance) {
+                // Declined: the piece is broken (FN-20).
             } else if let Some(at) = instance.pack_use {
                 self.unsupported(at, "a read of a pack as a whole");
             } else {
@@ -600,15 +600,9 @@ impl Emitter<'_> {
         }
         // FN-20: the node's `expect` lines. One that reads no input is
         // checked as the node starts; one that reads an input in each
-        // evaluation, where each input it reads is valid. An instance
-        // has none read, and is declined (#1871).
-        let expectations = match instance {
-            None => program.modules[self.module]
-                .expectations
-                .get(index)
-                .filter(|expectations| !expectations.lines.is_empty()),
-            Some(_) => None,
-        };
+        // evaluation, where each input it reads is valid. An instance's
+        // have its arguments in place.
+        let expectations = self.expectations_of(index, instance);
         let mut starting = Vec::new();
         let mut evaluated = Vec::new();
         for line in expectations.map_or(&[][..], |expectations| &expectations.lines) {
