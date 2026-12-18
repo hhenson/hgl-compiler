@@ -2651,14 +2651,21 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         arguments: &[hir::Argument],
     ) {
-        let inside = |site: Location| {
+        let inside = |report: &hgl_diagnostics::Diagnostic| {
+            let site = report.primary;
+            // The argument's value not fitting its parameter is this
+            // call's own report, at the argument's span (EXPR-5): the
+            // call that argument holds, rejected, keeps its result, and
+            // that result may not fit (`same(item, pass_i(item))`).
+            let fit = report.code == hgl_diagnostics::Code::Catalogued(crate::codes::TYPE_MISMATCH);
             arguments.iter().any(|argument| {
                 let given = argument.value.at;
-                // An error at the argument's own span is the argument
-                // call's where that call was rejected, and this call's
-                // where it was not (a mismatch, EXPR-5).
+                // An error at the argument's own span, but a fit, is the
+                // argument call's where that call was rejected, and this
+                // call's where it was not.
                 (site != given
-                    || super::requirements::rejected_call(self.env.program, &argument.value))
+                    || (!fit
+                        && super::requirements::rejected_call(self.env.program, &argument.value)))
                     && site.file == given.file
                     && given.span.start <= site.span.start
                     && site.span.end <= given.span.end
@@ -2666,9 +2673,7 @@ impl<'a> Typer<'a> {
         };
         if self.results.diagnostics.as_slice()[from..]
             .iter()
-            .any(|report| {
-                report.severity == hgl_diagnostics::Severity::Error && !inside(report.primary)
-            })
+            .any(|report| report.severity == hgl_diagnostics::Severity::Error && !inside(report))
         {
             self.record_rejected_reading(
                 at,

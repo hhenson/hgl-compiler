@@ -2907,7 +2907,7 @@ fn a_field_loop_rejection_is_of_its_reading() {
         &'static [(u32, &'static str)],
         bool,
     );
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
         (
             "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool && judge(U) -> bool => a == b\n",
             "x: Mixed",
@@ -2952,6 +2952,22 @@ fn a_field_loop_rejection_is_of_its_reading() {
             "same(p.a, pass_pair(p.a, item))",
             &[(31, "constraint/requires.unmet GEN-3")],
             true,
+        ),
+        // The inner call is rejected for the `tuple<Grade, i64>` field, and
+        // keeps its `i64` result, which does not fit `U` there: that is
+        // `same`'s own report, at the argument's span as the inner call's
+        // is, so the reading is rejected, and no part is reported
+        // (round 7).
+        (
+            "const fn pass_i(v: i64) -> i64 => v\n\
+             const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => true\n",
+            "x: Mixed",
+            "same(item, pass_i(item))",
+            &[
+                (32, "type/type.mismatch EXPR-5"),
+                (39, "type/type.mismatch EXPR-5"),
+            ],
+            false,
         ),
         // The reading with the part is the one that does not fit.
         (
