@@ -2196,7 +2196,12 @@ impl<'a> Typer<'a> {
             self.results.reports.map(|_| at),
         );
         // OPS-2: core's structural `==` has an equality for each part.
-        self.check_structural((module, declaration), &generics, &requirements, at);
+        self.check_structural(
+            (module, declaration),
+            (&generics, &type_packs),
+            &requirements,
+            at,
+        );
         let mut kind = ExprKind::Call {
             callee: Callee::Candidate {
                 operator: (operator.module, operator.declaration),

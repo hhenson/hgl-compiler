@@ -22,7 +22,7 @@
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use crate::hir::{self, Answer, Callee, Expr, ExprKind, Form, ValueCategory};
+use crate::hir::{self, Answer, Callee, Expr, ExprKind, Form, TypePackArgument, ValueCategory};
 use crate::program::Equality;
 use crate::types::{Argument, Detail, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
@@ -214,11 +214,13 @@ impl Typer<'_> {
     /// program's `same<T>(a: T, b: T) requires eq_(T, T) -> bool`, check
     /// the structural `eq_<T>` that answers its `requirements`, at any
     /// depth: that comparison is made for this call, which is where its
-    /// types are known (OPS-2, GEN-5, GEN-16).
+    /// types are known (OPS-2, GEN-5, GEN-16). A candidate with
+    /// `type_packs` has those it states of every pack member answered
+    /// with them (GEN-10, [`Typer::member_answers`]).
     pub(in crate::values) fn check_structural(
         &mut self,
         (module, declaration): (usize, usize),
-        generics: &[Argument],
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
         requirements: &[Answer],
         at: Location,
     ) {
@@ -229,15 +231,19 @@ impl Typer<'_> {
             {
                 self.check_parts(ty, at);
             }
-        } else {
+        } else if type_packs.is_empty() {
             self.check_answers(requirements, at);
+        } else {
+            let mut answers = requirements.to_vec();
+            answers.extend(self.member_answers((module, declaration), generics, type_packs));
+            self.check_answers(&answers, at);
         }
     }
 
     /// True where a structural `==` answers one of `answers`, at any
     /// depth: a call with them compares some type part by part.
-    pub(in crate::values) fn compares_structurally(&self, answers: &[Answer]) -> bool {
-        !structural_answers(self.env.program, answers).is_empty()
+    pub(in crate::values) fn compares_structurally(&mut self, answers: &[Answer]) -> bool {
+        !self.structural_roots(answers).is_empty()
     }
 
     /// [`Typer::check_structural`] of each candidate in `answers`, the
@@ -247,8 +253,49 @@ impl Typer<'_> {
     /// `judge(U, U)` that requires it again, or through two, as
     /// `eq_(A, A)` and `eq_(B, B)`, is reported once.
     pub(in crate::values) fn check_answers(&mut self, answers: &[Answer], at: Location) {
-        let roots = structural_answers(self.env.program, answers);
+        let roots = self.structural_roots(answers);
         self.check_roots(&roots, at);
+    }
+
+    /// The types `T` of each structural `eq_<T>` among `answers` and the
+    /// answers of their candidates' requirements, at any depth
+    /// ([`structural_answers`]), a candidate with a type pack's
+    /// requirements over the pack's members included (GEN-10, GEN-16):
+    /// those are answered here, for this check alone, as deep as a
+    /// requirement is tested ([`REQUIRING`]).
+    ///
+    /// [`REQUIRING`]: super::requirement_solver::REQUIRING
+    fn structural_roots(&mut self, answers: &[Answer]) -> Vec<Type> {
+        let mut found = Vec::new();
+        self.walk_structural(answers, 0, &mut found);
+        found
+    }
+
+    /// One level of [`Typer::structural_roots`], at `depth`.
+    fn walk_structural(&mut self, answers: &[Answer], depth: usize, found: &mut Vec<Type>) {
+        let program = self.env.program;
+        for answer in answers {
+            let Answer::Candidate {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                requirements,
+                ..
+            } = answer
+            else {
+                continue;
+            };
+            if structural_equality(program) == Some((*module, *declaration)) {
+                found.extend(structural_answers(program, std::slice::from_ref(answer)));
+                continue;
+            }
+            self.walk_structural(requirements, depth + 1, found);
+            if !type_packs.is_empty() && depth < super::requirement_solver::REQUIRING {
+                let members = self.member_answers((*module, *declaration), generics, type_packs);
+                self.walk_structural(&members, depth + 1, found);
+            }
+        }
     }
 }
 

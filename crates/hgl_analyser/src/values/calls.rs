@@ -2129,25 +2129,18 @@ impl<'a> Typer<'a> {
         };
         // OPS-2: a structural `==` that answers a requirement at this
         // call, where its types are known, has an equality for each
-        // part (GEN-16). Beside a type pack, the scalar requirements and
-        // those over the pack's members are answered for this check
-        // alone, where the call's `requires` was judged and holds
-        // (GEN-3, GEN-10, #1779).
+        // part (GEN-16). Beside a type pack, where its `requires` was
+        // judged with the packs settled and nothing else was reported of
+        // the call (GEN-3, ERR-9; [`Typer::check_pack_call_parts`]).
         if first_pack.is_none() {
             self.check_answers(&requirements, at);
         } else if judged
+            && self.results.diagnostics.len() == reported
             && unresolved.is_empty()
+            && type_packs.iter().all(|pack| !pack.infer_from_arguments)
             && !defer_pack_members
-            && !super::requirements::rejected_instance(
-                program,
-                ((module, declaration), at),
-                (&resolved, &type_packs),
-                self.results.diagnostics,
-            )
         {
-            let mut answers = self.answers(module, declaration, &resolved);
-            answers.extend(self.member_answers((module, declaration), &resolved, &type_packs));
-            self.check_answers(&answers, at);
+            self.check_pack_call_parts(at, (module, declaration), (&resolved, &type_packs));
         }
         // GEN-13, TYPE-18: settlement also follows dependencies inside
         // descriptor constants. Any of these parameters may be left open.
@@ -2546,6 +2539,9 @@ impl<'a> Typer<'a> {
             // a structural `==` answering a requirement has an equality
             // for each part.
             self.check_answers(requirements, call.at);
+        } else if self.results.diagnostics.len() == before && !*defer_pack_members {
+            // GEN-10: so with a type pack, once the graph settles it.
+            self.check_pack_call_parts(call.at, callee, (&resolved, &packs));
         }
         call.ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
             placed(
@@ -2564,6 +2560,32 @@ impl<'a> Typer<'a> {
             super::call_checks::CheckedArguments::Settled,
         );
         true
+    }
+
+    /// OPS-2, GEN-10, GEN-16: the part check of a call of `callee` with
+    /// a type pack, at `at`, with `generics` and `type_packs` settled and
+    /// its `requires` judged: its scalar requirements and those it states
+    /// of every member of a pack are answered for this check alone
+    /// ([`Typer::member_answers`]), and each structural `==` that
+    /// answers one has an equality for each part (#1779). Not for a call
+    /// rejected, its report left out as a repeat or not (GEN-3, ERR-9).
+    fn check_pack_call_parts(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    ) {
+        if super::requirements::rejected_instance(
+            self.env.program,
+            (callee, at),
+            (generics, type_packs),
+            self.results.diagnostics,
+        ) {
+            return;
+        }
+        let mut answers = self.answers(callee.0, callee.1, generics);
+        answers.extend(self.member_answers(callee, generics, type_packs));
+        self.check_answers(&answers, at);
     }
 
     /// GEN-8, GEN-10 and FN-8: an inferred pack keeps its capture order

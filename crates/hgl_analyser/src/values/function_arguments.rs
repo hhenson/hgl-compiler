@@ -111,9 +111,15 @@ impl<'a> Typer<'a> {
                 module,
                 declaration,
                 generics,
+                type_packs,
                 requirements,
                 ..
-            } => self.check_structural((*module, *declaration), generics, requirements, value.at),
+            } => self.check_structural(
+                (*module, *declaration),
+                (generics, type_packs),
+                requirements,
+                value.at,
+            ),
             // FN-17: a lambda read while its check waited, kept as it
             // was read, has its body's callbacks checked now, each
             // reading as a fixed receiver checks it ([`Typer::replays`]).
@@ -931,7 +937,12 @@ impl<'a> Typer<'a> {
             // otherwise the report, and not while an enclosing call's
             // candidates are ranked: the selected one's is read again.
             if matches_template(template, &actual) && !self.modes.defer_parts {
-                self.check_structural((module, declaration), &chosen.generics, &requirements, at);
+                self.check_structural(
+                    (module, declaration),
+                    (&chosen.generics, &chosen.type_packs),
+                    &requirements,
+                    at,
+                );
             }
             let operator_generics = explicit.map_or_else(Vec::new, |reference| {
                 let mut found: Vec<_> = reference

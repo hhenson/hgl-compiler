@@ -490,8 +490,8 @@ impl<'a> Typer<'a> {
     /// `declaration` of `module` states over the members of its type
     /// packs, `each T in types(Ps) { eq_(T, T) -> bool }`, at a call that
     /// takes it with `generics` and `type_packs`: one answer for each
-    /// member's requirement that holds, in the order the test reached
-    /// them. [`Typer::answers`] gives the others. The test that finds
+    /// member's requirement that holds wherever the condition does
+    /// ([`required_member_calls`]), in the order the test reached them. [`Typer::answers`] gives the others. The test that finds
     /// the members' types is taken back; the call has made it.
     pub(in crate::values) fn member_answers(
         &mut self,
@@ -524,9 +524,13 @@ impl<'a> Typer<'a> {
         );
         self.solver.set_answering(answering);
         self.take_back(mark, false);
+        // GEN-15: only a call the condition requires of every member is
+        // answered, not one under a `!`, an `||` or an `any`.
+        let required = required_member_calls(&condition);
         reads
             .into_inner()
             .into_iter()
+            .filter(|(call, _)| required.contains(&call.site()))
             .map(|(call, read)| {
                 // Answering reports nothing of its own: the test above
                 // was the call's (GEN-16). The index serves only an
@@ -1479,4 +1483,28 @@ impl<'a> Typer<'a> {
         note.push_str(", the candidate being tested; it is left out");
         Some(note)
     }
+}
+
+/// GEN-10, GEN-15: the sites of the constraint calls `condition` requires
+/// of every member of a type pack: each in the body of an `each` over
+/// `types(Ps)` that the condition itself, or a side of its `&&`, is, and
+/// there the body itself or a side of its `&&` ([`required_calls`]). A
+/// call under a `!`, an `||` or an `any` is not required.
+fn required_member_calls(condition: &SourceUse) -> Vec<crate::body::Site> {
+    let mut terms = Vec::new();
+    conjoined_terms(
+        condition,
+        &|term| term.quantifier() == Some(CollectionMode::All),
+        &mut terms,
+    );
+    let mut calls = Vec::new();
+    for term in terms {
+        let (Some(domain), Some(body)) = (term.iteration_domain(), term.iteration_body()) else {
+            continue;
+        };
+        if pack_view(domain).is_some_and(|(view, _)| view.bare_name() == Some("types")) {
+            required_calls(&body, &mut calls);
+        }
+    }
+    calls.iter().map(SourceUse::site).collect()
 }
