@@ -671,7 +671,7 @@ impl Program {
         };
         let mut calls = Vec::new();
         let mut required = false;
-        instance.walk_calls(&mut |call| {
+        instance.walk_calls_with_lines(&mut |call| {
             let ExprKind::Call {
                 callee, arguments, ..
             } = &call.kind
@@ -2359,8 +2359,20 @@ pub(crate) fn demands(
                     });
                 }
             };
+            // FN-20: the `expect` lines are read with the body; a
+            // `const` parameter only a line reads, a pattern among them,
+            // is demanded as one the body reads is.
+            let lines = module
+                .expectations
+                .get(declaration)
+                .filter(|lines| !lines.lines.is_empty())
+                .map(crate::hir::Expectations::as_body);
+            let line_selecting = module
+                .expect_selecting
+                .get(declaration)
+                .map_or(&[][..], Vec::as_slice);
             let mut deferred_at = HashSet::new();
-            for selection in &module.selecting[declaration] {
+            for selection in module.selecting[declaration].iter().chain(line_selecting) {
                 if let Some(key) = crate::store_keys::deferred_key(program, selection) {
                     read_compile_time_value(key, Demand::StoreKey);
                 }
@@ -2430,7 +2442,7 @@ pub(crate) fn demands(
                 }
             }
             let mut forwarding = Vec::new();
-            crate::values::walk_body_calls(body, &mut |call| {
+            let mut visit_call = |call: &Expr| {
                 // A provisional candidate does not make its demands unconditional.
                 if deferred_at.contains(&call.at) {
                     return;
@@ -2506,7 +2518,11 @@ pub(crate) fn demands(
                             .push(((caller, slot), Demand::Always));
                     });
                 }
-            });
+            };
+            crate::values::walk_body_calls(body, &mut visit_call);
+            if let Some(lines) = &lines {
+                crate::values::walk_body_calls(lines, &mut visit_call);
+            }
             // FN-19 and GEN-7: pack calls and named requirements are read
             // in each instance, where the selected callee
             // and the slot of each written argument are known. A const read

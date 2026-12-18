@@ -5380,7 +5380,9 @@ fn instance_note(
     )
 }
 
-fn instance_name(
+/// How a report names an instance: its declaration's name and its
+/// generic arguments, a pack's types in brackets (GEN-7).
+pub(crate) fn instance_name(
     program: &Program,
     (module, declaration): (usize, usize),
     generics: &[Argument],
@@ -6158,6 +6160,10 @@ fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
             size,
         }),
         Type::Set(inner) => Some(Type::Set(part(*inner)?)),
+        Type::Expansion { pack, pattern } => Some(Type::Expansion {
+            pack,
+            pattern: part(*pattern)?,
+        }),
         Type::Endpoint(inner) => Some(Type::Endpoint(part(*inner)?)),
         Type::Atomic(inner) => Some(Type::Atomic(part(*inner)?)),
         Type::Delta(inner) => Some(Type::Delta(part(*inner)?)),

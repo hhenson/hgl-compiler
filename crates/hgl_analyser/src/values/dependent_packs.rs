@@ -210,21 +210,30 @@ impl<'p> PackTypes<'p> {
                 untold_sequence.set(true);
                 return Some(Vec::new());
             }
+            // GEN-30 (proposed): a pack the caller passes on stands among
+            // the types as its own expansion, so that a pattern written
+            // for it stays an expansion of it.
+            let types = types
+                .into_iter()
+                .map(|ty| match ty {
+                    Type::Parameter { at, .. } if pack.tuple_sources.contains(&at) => {
+                        Type::Expansion {
+                            pack: at,
+                            pattern: Box::new(ty),
+                        }
+                    }
+                    other => other,
+                })
+                .collect();
             Some(types)
         };
         // Only a tuple expansion spends the sequence's combined weight;
         // a lookup of one reflected member keeps its existing bound.
-        let names_pack = |part: &Type| {
-            matches!(part, Type::Parameter { at, .. }
-                if self.packs.iter().any(|(bound, _)| bound == at))
-        };
         let expands = ty.any_part(
-            &|part| match part {
-                Type::Tuple(elements) => elements.iter().any(names_pack),
-                Type::Named { arguments, .. } => arguments.iter().any(
-                    |argument| matches!(argument, GenericArgument::Type(ty) if names_pack(ty)),
-                ),
-                _ => false,
+            &|part| {
+                self.packs
+                    .iter()
+                    .any(|(bound, _)| crate::declared::spreads(part, *bound))
             },
             &|_| false,
         );

@@ -548,14 +548,16 @@ fn substitute(
                 .iter()
                 .flat_map(|argument| {
                     let expanded = match argument {
-                        Argument::Type(Type::Parameter { at, .. }) if applications => pack(*at),
+                        Argument::Type(Type::Parameter { at, .. }) if applications => {
+                            pack(*at).map(spread)
+                        }
                         // GEN-30: a pattern is written once for each type.
                         Argument::Type(Type::Expansion { pack: at, pattern }) => {
                             pack(*at).map(|types| {
                                 types
                                     .iter()
                                     .map(|ty| {
-                                        expanded(pattern, *at, Some(ty), map, member, pack, resolve)
+                                        expanded_each(pattern, *at, ty, map, member, pack, resolve)
                                     })
                                     .collect()
                             })
@@ -589,7 +591,7 @@ fn substitute(
                     if let Type::Parameter { at, .. } = element
                         && let Some(types) = pack(*at)
                     {
-                        return types;
+                        return spread(types);
                     }
                     // GEN-30: a pattern is written once for each type.
                     if let Type::Expansion { pack: at, pattern } = element
@@ -597,7 +599,7 @@ fn substitute(
                     {
                         return types
                             .iter()
-                            .map(|ty| expanded(pattern, *at, Some(ty), map, member, pack, resolve))
+                            .map(|ty| expanded_each(pattern, *at, ty, map, member, pack, resolve))
                             .collect();
                     }
                     vec![substitute(
@@ -740,6 +742,64 @@ fn expanded(
     // spread there.
     let inner = |declared: Location| if declared == at { None } else { pack(declared) };
     substitute(pattern, &map, member, &inner, true, resolve)
+}
+
+/// GEN-10, GEN-10d and GEN-30: whether `part` spreads the pack declared
+/// at `pack` among a tuple's elements or a struct's arguments, as `...Ts`
+/// or as a pattern, `...list<Ts>`. Such a part is charged the weight of
+/// the pack's whole sequence.
+pub(crate) fn spreads(part: &Type, pack: Location) -> bool {
+    let spread = |ty: &Type| matches!(ty, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } if *at == pack);
+    match part {
+        Type::Tuple(elements) => elements.iter().any(spread),
+        Type::Named { arguments, .. } => arguments
+            .iter()
+            .any(|argument| matches!(argument, Argument::Type(ty) if spread(ty))),
+        _ => false,
+    }
+}
+
+/// GEN-30 (proposed): `pattern`, the pattern of an expansion of the pack
+/// at `at`, written for `each`, one of the types the pack holds. Where
+/// that is itself an expansion of another pack, a pack the caller passes
+/// on, the pattern is written for it and stays an expansion of that pack:
+/// `...list<Ts>` for `Ts` given `...Us` is `...list<Us>`.
+fn expanded_each(
+    pattern: &Type,
+    at: Location,
+    each: &Type,
+    map: &[(Location, &Argument)],
+    member: &PackMember<'_>,
+    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
+    resolve: Option<&QueryResolver<'_>>,
+) -> Type {
+    match each {
+        Type::Expansion {
+            pack: passed,
+            pattern: one,
+        } => Type::Expansion {
+            pack: *passed,
+            pattern: Box::new(expanded(pattern, at, Some(one), map, member, pack, resolve)),
+        },
+        _ => expanded(pattern, at, Some(each), map, member, pack, resolve),
+    }
+}
+
+/// GEN-10: the types a pack holds as they stand among a tuple's elements
+/// or a struct's arguments. The expansion of a passed-on pack's lone name
+/// is held as that pack's parameter (see [`Type::Expansion`]).
+fn spread(types: Vec<Type>) -> Vec<Type> {
+    types
+        .into_iter()
+        .map(|ty| match ty {
+            Type::Expansion { pack, pattern }
+                if matches!(*pattern, Type::Parameter { at, .. } if at == pack) =>
+            {
+                *pattern
+            }
+            other => other,
+        })
+        .collect()
 }
 
 /// True when `ty` names one of the generic parameters declared at
@@ -1036,13 +1096,7 @@ impl Program {
         // Only a tuple expansion spends the sequence's combined weight;
         // a lookup of one member by key keeps the single-element bound
         // (as `dependent_packs` charges them).
-        let expands = ty.any_part(
-            &|part| {
-                matches!(part, Type::Tuple(elements) if elements.iter()
-                    .any(|element| matches!(element, Type::Parameter { at, .. } if *at == pack.at)))
-            },
-            &|_| false,
-        );
+        let expands = ty.any_part(&|part| spreads(part, pack.at), &|_| false);
         // GEN-13: a member that does not name the pack takes none of its
         // types, so is not charged their weight.
         let bound = if !mentions(ty, &[pack.at]) {
@@ -1173,7 +1227,8 @@ pub(crate) fn substitute_with_packs(
     if weight(ty).saturating_mul(heaviest.max(pack_weight)) > WEIGHT {
         return Type::Unknown;
     }
-    substitute(ty, map, member, pack, false, None)
+    // GEN-10d: a struct's arguments take a pack as a tuple's elements do.
+    substitute(ty, map, member, pack, true, None)
 }
 
 /// TYPE-18: project stored field types, including forwarded generic type
@@ -2413,7 +2468,8 @@ fn may_be(given: &Argument, applied: &Argument, found: &mut Matching<'_>) -> boo
 /// The cardinality of the type pack `ty` names, when it names one.
 fn pack_of(ty: &Type, packs: &Packs) -> Option<Cardinality> {
     match ty {
-        Type::Parameter { at, .. } => packs.get(at).copied(),
+        // GEN-30: a pattern stands for as many types as its pack holds.
+        Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } => packs.get(at).copied(),
         _ => None,
     }
 }

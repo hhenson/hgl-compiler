@@ -844,11 +844,10 @@ impl Reader<'_> {
         if self.names_callable(node)
             && let Some(list) = generic_list(body, node)
         {
-            // GEN-29: an expansion for no type pack of the callee.
-            if let Some(callee) = self.callable_named(node)
-                && !self.callable_has_pair(node)
-                && !self.check_call_expansions(node, callee)
-            {
+            // GEN-29: an expansion for no type pack of the callee, or of
+            // either member of a pair.
+            let callees = self.callables_named(node);
+            if !callees.is_empty() && !self.check_call_expansions(node, &callees) {
                 self.record(node, span, Type::Unknown);
                 return;
             }

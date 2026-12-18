@@ -87,6 +87,19 @@ impl Captures {
         signature: &mut Signature,
         body: &mut Body,
     ) -> (Option<Vec<Slot>>, Option<Location>) {
+        self.expand_beside(signature, body, &[])
+    }
+
+    /// [`Captures::expand`], where an entry's name is also none of
+    /// `beside`'s: the locals of another body that reads the same
+    /// parameters, a declaration's `expect` lines beside its body
+    /// (FN-20), so that both expand each entry under one name.
+    pub fn expand_beside(
+        self,
+        signature: &mut Signature,
+        body: &mut Body,
+        beside: &[crate::hir::Local],
+    ) -> (Option<Vec<Slot>>, Option<Location>) {
         let packed: Vec<_> = signature
             .parameters
             .iter()
@@ -130,7 +143,11 @@ impl Captures {
                     Some(PackKey::Name(key)) => format!("pack_{index}_{offset}_{key}"),
                     _ => format!("pack_{index}_{offset}"),
                 };
-                while original.iter().any(|local| local.name == name) {
+                while original
+                    .iter()
+                    .chain(beside)
+                    .any(|local| local.name == name)
+                {
                     name.push('_');
                 }
                 let mut local = original[index].clone();

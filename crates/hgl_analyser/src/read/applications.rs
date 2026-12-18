@@ -606,6 +606,11 @@ impl Reader<'_> {
                 else {
                     return None;
                 };
+                // GEN-30 (proposed), condition 1: in its own expansion's
+                // pattern a pack's lone name is one of its types.
+                if self.expanding.contains(at) && self.expansion_of(argument).is_none() {
+                    return None;
+                }
                 *at
             }
         };
@@ -983,7 +988,10 @@ impl Reader<'_> {
                 // known to be a type is not: a declared type, or a
                 // generic parameter settled as a type.
                 let is_type = !self.named_type(argument)
-                    || matches!(ty, Type::TypeValue | Type::Named { .. })
+                    || matches!(
+                        ty,
+                        Type::TypeValue | Type::Named { .. } | Type::Expansion { .. }
+                    )
                     || self.is_type_parameter(&ty);
                 // Where its place is known, the parameter there takes a
                 // value; where the packs before leave several, every

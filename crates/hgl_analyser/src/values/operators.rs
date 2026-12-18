@@ -24,7 +24,7 @@ use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, whole}
 use super::function_arguments::CallbackInputs;
 use super::inference::{
     ExplicitGenerics, bare_parameter, defaulted_argument, infer, infer_from_place, mentions,
-    pack_bounds, placed, type_pack, unsaid,
+    placed, type_pack, unsaid,
 };
 use super::lifting::contextual_type_is_pending;
 use super::operands::generic_default;
@@ -1937,12 +1937,26 @@ impl<'a> Typer<'a> {
                     && ready.is_none()
                     && (public_type.is_some_and(fixed_template)
                         || public_type.is_none() && candidate_callback());
+                // GEN-29a (proposed), condition 2: where the written
+                // types expand a pack of the caller's, an argument
+                // written out for them has the type at its place among
+                // them, where that is known.
                 let explicit = match &key {
-                    Key::Position(position) => position
-                        .checked_sub(fixed)
-                        .and_then(|index| pack?.types.get(index)),
+                    Key::Position(position) => position.checked_sub(fixed).and_then(|index| {
+                        let types = &pack?.types;
+                        if super::calls::forwards_caller_pack(types, &self.env.signature.generics) {
+                            super::members::tuple_element(
+                                self.env.program,
+                                types,
+                                i64::try_from(index).ok()?,
+                            )
+                        } else {
+                            types.get(index).cloned()
+                        }
+                    }),
                     _ => None,
                 };
+                let explicit = explicit.as_ref();
                 if let Some(replayed) = replay {
                     let by_place = replayed.contextual[position] && !by_function;
                     Given {
@@ -2783,7 +2797,13 @@ impl<'a> Typer<'a> {
                 Some(Pack::Named) => &named,
                 None => continue,
             };
-            let bounds = pack_bounds(parameter, &public.generics, written_pack);
+            let bounds = super::calls::call_pack_bounds(
+                parameter,
+                &public.generics,
+                written_pack,
+                &self.env.signature.generics,
+                self.env.program,
+            );
             self.check_pack_count(list, &parameter.name, bounds, captured);
         }
         arguments
