@@ -2921,3 +2921,57 @@ fn a_nullable_tie_holds_on_a_quantifier_pass_over_a_captured_pack() {
         assert!(no_candidate(&checked), "{condition}: {}", checked.report);
     }
 }
+
+/// GEN-5, GEN-10, GEN-16: where a quantifier pass ties, a requirement
+/// that fails only for the whole entry of a pass, or the whole pack, is not
+/// told when the conditions are weighed: once read it is asked with other
+/// types. So the tie still refuses the read. An entry no read changes is
+/// told, and its failure rejects at every reading.
+#[test]
+fn a_quantifier_pass_tie_holds_beside_a_requirement_the_read_changes() {
+    let check = |condition: &str, operand: &str, argument: &str| {
+        module(&format!(
+            "{GRADE}struct Boxed<T> {{\n    value: T\n}}\n\
+             operator marked<X, Y>(x: X, y: Y) -> bool\n\
+             impl const fn marked<T>(x: Grade, y: tuple<str?, T, bool>) -> bool => true\n\
+             impl const fn marked<T>(x: T, y: tuple<str?, i64, bool>) -> bool => false\n\
+             impl const fn marked(x: Grade, y: tuple<str, i64, bool>) -> bool => true\n\
+             impl const fn marked(x: Grade, y: tuple<list<str>, i64, bool>) -> bool => true\n\
+             impl const fn marked(x: Grade, y: tuple<bool, i64, bool>) -> bool => true\n\
+             operator ready<X>(x: X) -> bool\n\
+             impl const fn ready(x: str) -> bool => true\n\
+             impl const fn ready(x: tuple<str>) -> bool => true\n\
+             operator via<...Us>(t: Boxed<tuple<...Us>>) -> bool\n\
+             impl const fn via<...Us>(t: Boxed<tuple<...Us>>) -> bool\n    \
+                 requires {condition} => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via({operand}) => 31\n\
+             const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+        ))
+    };
+    let marked = "marked(Grade, tuple<E, i64, bool>)";
+    let each = format!("each E in types(Us) {{ {marked} }}");
+    let ready = format!("each E in types(Us) {{ {marked} && ready(E) }}");
+    for (condition, operand) in [
+        (each.clone(), "Boxed<tuple<A, list<A>>>"),
+        (ready.clone(), "Boxed<tuple<A>>"),
+        (
+            format!("any E in types(Us) {{ {marked} && ready(E) }}"),
+            "Boxed<tuple<A>>",
+        ),
+        (
+            format!("{each} && each E in types(Us) {{ ready(E) }}"),
+            "Boxed<tuple<A>>",
+        ),
+        (format!("{each} && ready(tuple<...Us>)"), "Boxed<tuple<A>>"),
+    ] {
+        let checked = check(&condition, operand, "str?");
+        assert!(no_candidate(&checked), "{condition}: {}", checked.report);
+        let checked = check(&condition, operand, "str");
+        assert!(!checked.rejected, "{condition}: {}", checked.report);
+    }
+    for argument in ["str?", "str"] {
+        let checked = check(&ready, "Boxed<tuple<A, bool>>", argument);
+        assert!(no_candidate(&checked), "{argument}: {}", checked.report);
+    }
+}

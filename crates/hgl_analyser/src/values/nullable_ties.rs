@@ -463,8 +463,9 @@ enum Asking {
     /// The same conditions at another reading, asked whether they could
     /// hold. One that ties, and whose operands change once `as_read` is
     /// read, is taken to hold. One that does not hold and names a
-    /// parameter in `read`, in an operand or its arrow, is not told: the
-    /// reading under judgement gives it other types. While `searching`
+    /// parameter in `read`, in an operand or its arrow, or whose operands
+    /// or arrow change once `as_read` is read, is not told: the reading
+    /// under judgement gives it other types. While `searching`
     /// for a tie none is told, so that each one is come to.
     Proof {
         as_read: AsRead,
@@ -541,6 +542,8 @@ pub(super) struct RequirementOutcome {
     /// The requirement as it is asked once the outer reads are made,
     /// where those give it other operands.
     read: Option<Ask>,
+    /// Those reads ask it for another result.
+    result_changed: bool,
 }
 
 impl NullableTies {
@@ -616,6 +619,7 @@ impl NullableTies {
         let below = std::mem::replace(&mut self.frame, scope.frame);
         let tied = self.count > scope.count;
         self.count = scope.count;
+        let result_changed = below.result_read.is_some();
         let read = below.supplied_read.map(|operands| Ask {
             site: scope.asked.site,
             operands,
@@ -625,6 +629,7 @@ impl NullableTies {
             tied,
             asked: scope.asked,
             read,
+            result_changed,
         }
     }
 
@@ -637,6 +642,9 @@ impl NullableTies {
         outcome: RequirementOutcome,
         verdict: Option<bool>,
     ) -> Option<bool> {
+        // The outer reads give it other operands or another result, a
+        // quantifier pass's entry or a read pack's included (GEN-10).
+        let asked_otherwise = outcome.read.is_some() || outcome.result_changed;
         let tied = outcome.read.filter(|_| outcome.tied);
         match &self.frame.asking {
             Asking::Call => verdict,
@@ -655,7 +663,8 @@ impl NullableTies {
                 read, searching, ..
             } => {
                 let searching = *searching;
-                let changes = node.generic_reads(program).any(|at| read.contains(&at));
+                let changes =
+                    asked_otherwise || node.generic_reads(program).any(|at| read.contains(&at));
                 let holds = if let Some(read) = tied {
                     self.frame.noted.push(read);
                     Some(true)
