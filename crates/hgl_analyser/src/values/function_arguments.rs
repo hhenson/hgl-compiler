@@ -115,21 +115,72 @@ impl<'a> Typer<'a> {
                 ..
             } => self.check_structural((*module, *declaration), generics, requirements, value.at),
             // FN-17: a lambda read while its check waited, kept as it
-            // was read, has its body's callbacks checked now. One with an
-            // error where it is written was rejected there, or checked:
-            // it is not checked again.
+            // was read, has its body's callbacks checked now, each
+            // reading as a fixed receiver checks it ([`Typer::replays`]).
             Callee::Anonymous(function) => {
                 for callback in self.body_callbacks(value.at, &function.body.statements) {
-                    let reported = self.results.diagnostics.as_slice().iter().any(|report| {
-                        report.severity == hgl_diagnostics::Severity::Error
-                            && super::inference::overlaps(report.primary, callback.at)
-                    });
-                    if !reported {
+                    if self.replays(&callback) {
+                        let before = self.results.diagnostics.len();
                         self.check_selected_callback(&callback);
+                        self.drop_repeated_reports(before);
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    /// FN-17: whether a kept lambda's body `callback` is checked again.
+    /// A reading keeps no callback it rejected, by an error at it or by
+    /// its packs (GEN-10, GEN-17): each reading, as a field loop's for
+    /// each field, keeps its own (CTRL-12, #1786). A part already
+    /// reported at the site is not reported again
+    /// ([`Typer::check_parts`]). A `requires.unmet` is of the reading
+    /// whose callee and arguments it rejected (GEN-3), and is reported
+    /// once at a site: the callback is not checked again where its own
+    /// reading was so rejected, at its name within a grouped callback
+    /// `(same)` included (ERR-9).
+    fn replays(&self, callback: &Expr) -> bool {
+        let reports = self.results.diagnostics.as_slice();
+        let unmet = hgl_diagnostics::Code::Catalogued(codes::REQUIRES_UNMET);
+        let ExprKind::StaticCallable(callee) = &callback.kind else {
+            return false;
+        };
+        let Callee::Function {
+            module,
+            declaration,
+            generics,
+            type_packs,
+            ..
+        } = callee.as_ref()
+        else {
+            return true;
+        };
+        !reports.iter().any(|report| {
+            report.code == unmet
+                && within(report.primary, callback.at)
+                && super::requirements::rejected_instance(
+                    self.env.program,
+                    ((*module, *declaration), report.primary),
+                    (generics, type_packs),
+                    self.results.diagnostics,
+                )
+        })
+    }
+
+    /// Drops each report made since `before` that repeats one the sink
+    /// holds; a part's report is judged by its type where it is made
+    /// ([`Typer::check_parts`]).
+    fn drop_repeated_reports(&mut self, before: usize) {
+        let mut index = self.results.diagnostics.len();
+        while index > before {
+            index -= 1;
+            let reports = self.results.diagnostics.as_slice();
+            let report = &reports[index];
+            if !super::part_equalities::is_part_report(report) && reports[..index].contains(report)
+            {
+                self.results.diagnostics.remove(index);
+            }
         }
     }
 
@@ -140,8 +191,8 @@ impl<'a> Typer<'a> {
     /// direct anonymous call's body (FN-10), every typed reading of it,
     /// as a field loop's for each field (CTRL-12), and a `type(...)`
     /// query's operand (TYPE-18), a folded guard's included (CTRL-16).
-    /// The readings are taken; a callback already reported is not
-    /// checked again ([`Typer::check_selected_callback`]).
+    /// The readings are taken; each callback is checked as its reading
+    /// made it ([`Typer::check_selected_callback`]).
     fn body_callbacks(&mut self, lambda: Location, statements: &[crate::hir::Stmt]) -> Vec<Expr> {
         let mut callbacks = Vec::new();
         let mut collect = |expression: &Expr| {
@@ -212,7 +263,8 @@ impl<'a> Typer<'a> {
     /// GEN-3: where a structural `==` is reached and the callback's
     /// `requires` was not `tested` where it was read, as where its
     /// template's result was still open, it is tested first: one that
-    /// does not hold is that report, with no part reported beside it.
+    /// does not hold is that report, with no part reported beside it,
+    /// and so is one rejected where it was read.
     /// GEN-10: beside a type pack, the scalar requirements are answered
     /// for this check alone, the pack left unknown; one over the pack's
     /// members is not answered here (#1779).
@@ -248,6 +300,18 @@ impl<'a> Typer<'a> {
             if self.results.diagnostics.len() != reported {
                 return;
             }
+        }
+        // GEN-3: a reading whose `requires` does not hold is rejected,
+        // though its report, a repeat of one at this site, as a field
+        // loop's for another field, is left out (ERR-9): no part is
+        // reported beside it (CTRL-12, #1786).
+        if super::requirements::rejected_instance(
+            self.env.program,
+            ((module, declaration), at),
+            (generics, type_packs),
+            self.results.diagnostics,
+        ) {
+            return;
         }
         self.check_answers(answers, at);
     }
@@ -2657,4 +2721,12 @@ pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -
             (Some(_), None) => expected.result_admits_none,
             _ => false,
         }
+}
+
+/// True where `inner` lies within `outer`, as a grouped callback's name
+/// does within its parentheses.
+fn within(inner: Location, outer: Location) -> bool {
+    inner.file == outer.file
+        && outer.span.start <= inner.span.start
+        && inner.span.end <= outer.span.end
 }
