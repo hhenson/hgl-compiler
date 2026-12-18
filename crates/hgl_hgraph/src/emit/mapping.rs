@@ -30,7 +30,7 @@ impl Emitter<'_> {
         let mut scalar_parameters = Vec::new();
         let mut input_ports = Vec::new();
         let mut scalars = Vec::new();
-        let mut captures = String::new();
+        let mut captures = Vec::new();
         let mut key_parameter = None;
         let mut split = Vec::new();
         let mut given = Vec::new();
@@ -38,7 +38,7 @@ impl Emitter<'_> {
             let ty = &input.ty;
             let at = input.at;
             let child_name = format!("input_{position}_");
-            let parent_name = |source| format!("map_argument_{source}_");
+            let parent_name = |source| format!("{name}argument_{source}_");
             if map.child.captures.configured.contains(&position) {
                 let Some((parameter, written, read)) = self.map_scalar(ty, at, &child_name) else {
                     return "0".to_string();
@@ -49,9 +49,8 @@ impl Emitter<'_> {
                         parent_name(source.position)
                     }
                     MapSource::Captured(capture) => {
-                        let parent = format!("map_capture_{position}_");
-                        let expression = printer.supply(self, scope, capture);
-                        captures.push_str(&format!("const {written} {parent} = {expression}; "));
+                        let parent = format!("{name}capture_{position}_");
+                        captures.push((capture, written.clone(), parent.clone()));
                         parent
                     }
                     _ => unreachable!("a configuration input"),
@@ -76,9 +75,8 @@ impl Emitter<'_> {
                     input_ports.push(format!("{}.erased()", parent_name(source.position)));
                 }
                 MapSource::Captured(capture) => {
-                    let parent = format!("map_capture_{position}_");
-                    let port = printer.supply(self, scope, capture);
-                    captures.push_str(&format!("const auto {parent} = {port}; "));
+                    let parent = format!("{name}capture_{position}_");
+                    captures.push((capture, "auto".into(), parent.clone()));
                     runtime_parameters.push(parameter);
                     input_ports.push(format!("{parent}.erased()"));
                 }
@@ -86,7 +84,7 @@ impl Emitter<'_> {
             }
             given.push((position, child_name));
         }
-        let call = Printer::callback(self, scope, map.child.steps, &callback, &given);
+        let (before, call) = Printer::callback(self, scope, map.child.steps, &callback, &given);
         let Some(result) = self.temporal_schema(map.gives.ty(&[]), map.at) else {
             return "0".to_string();
         };
@@ -120,14 +118,14 @@ impl Emitter<'_> {
             "// MAP-9: hgraph supplies the key first, whatever its callback slot.\n\
              struct {name}\n{{\n\
              {INDENT}static ::hgraph::Port<{child_result}> compose({})\n\
-             {INDENT}{{\n{INDENT}{INDENT}return {call};\n{INDENT}}}\n}};\n",
+             {INDENT}{{\n{before}{INDENT}{INDENT}return {call};\n{INDENT}}}\n}};\n",
             parameters.join(", ")
         ));
 
         // MAP-5: the split ports are already in the callback's parameter order.
         let keys = if let Some(keys) = &map.keys {
             parents.push((keys, "auto".into()));
-            format!("map_argument_{}_.erased()", keys.position)
+            format!("{name}argument_{}_.erased()", keys.position)
         } else if split.len() == 1 {
             "::std::nullopt".to_string()
         } else {
@@ -141,31 +139,34 @@ impl Emitter<'_> {
                 let left = names::identifier("left");
                 let outer = names::identifier("outer");
                 format!(
-                    "map_argument_{join}_ == {ty}::{left} ? ::hglrt::MapKeyJoin::Left : \
-                     map_argument_{join}_ == {ty}::{outer} ? ::hglrt::MapKeyJoin::Outer : \
+                    "{name}argument_{join}_ == {ty}::{left} ? ::hglrt::MapKeyJoin::Left : \
+                     {name}argument_{join}_ == {ty}::{outer} ? ::hglrt::MapKeyJoin::Outer : \
                      ::hglrt::MapKeyJoin::Inner"
                 )
             } else {
                 "::hglrt::MapKeyJoin::Inner".to_string()
             };
-            format!("::hglrt::joined_map_keys({WIRING}, inputs_, split_, {join})")
+            format!("::hglrt::joined_map_keys({WIRING}, {name}inputs_, {name}split_, {join})")
         };
         // MAP-6, MAP-10: hgraph's list map publishes each position's child
         // as a list element, with no key set for SET-1 to read.
         let publish = if map.positional {
-            "children_".to_string()
+            format!("{name}children_")
         } else {
-            format!("::hglrt::published_map_entries({WIRING}, children_)")
+            format!("::hglrt::published_map_entries({WIRING}, {name}children_)")
         };
-        let mut wiring = String::new();
         // EXPR-2: keys and join are held at their written positions too.
         parents.sort_by_key(|(arg, _)| arg.position);
         for (argument, written_type) in parents {
             let source = argument.position;
             let expression = printer.supply(self, scope, &argument.binding.from);
-            wiring.push_str(&format!(
-                "const {written_type} map_argument_{source}_ = {expression}; "
+            scope.before.push(format!(
+                "const {written_type} {name}argument_{source}_ = {expression};"
             ));
+        }
+        for (capture, ty, parent) in captures {
+            let value = printer.supply(self, scope, capture);
+            scope.before.push(format!("const {ty} {parent} = {value};"));
         }
         // FN-9, MAP-7: a member may compose a different graph on each
         // activation. Preserve direct dictionary pass-through where the
@@ -177,15 +178,13 @@ impl Emitter<'_> {
             self.line_of(map.at)
         ));
         let preserve = !own_terminal;
-        format!(
-            "[&] {{ {wiring}{captures}\
-             const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}}; \
-             constexpr ::std::array<::std::size_t, {}> split_{{{}}}; \
-             auto boundary_ = ::hgraph::boundary_of<{name}>(); boundary_.preserve_terminal = {preserve}; \
-             const ::hgraph::Port<{result}> children_{{{WIRING}, ::hgraph::compiled::map_(\
-             {WIRING}, inputs_, split_, ::hgraph::DeferredSubGraph{{::std::move(boundary_), {compose}, {signature}}}, \
-             ::hgraph::MapKeyArg::{key_policy}, {keys})}}; \
-             return {publish}; }}()",
+        scope.before.push(format!(
+            "const ::std::array<::hgraph::WiringPortRef, {}> {name}inputs_{{{}}};\n\
+             constexpr ::std::array<::std::size_t, {}> {name}split_{{{}}};\n\
+             auto {name}boundary_ = ::hgraph::boundary_of<{name}>(); {name}boundary_.preserve_terminal = {preserve};\n\
+             const ::hgraph::Port<{result}> {name}children_{{{WIRING}, ::hgraph::compiled::map_(\
+             {WIRING}, {name}inputs_, {name}split_, ::hgraph::DeferredSubGraph{{::std::move({name}boundary_), {compose}, {signature}}}, \
+             ::hgraph::MapKeyArg::{key_policy}, {keys})}};",
             input_ports.len(),
             input_ports.join(", "),
             split.len(),
@@ -194,7 +193,8 @@ impl Emitter<'_> {
                 .map(usize::to_string)
                 .collect::<Vec<_>>()
                 .join(", "),
-        )
+        ));
+        publish
     }
 
     fn map_scalar(

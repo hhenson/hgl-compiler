@@ -29,7 +29,30 @@ fn a_field_assignment_rebinds_the_var_on_the_sdk() {
     );
     assert!(stdout.contains("rejection cases: 0 passed, 0 failed\n"));
     assert!(
-        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// EXPR-2, CTRL-4, CTRL-11, CTRL-14: compile and run both capture orders
+/// and both orders of a nullable comparison that rebinds its operand.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn graph_operands_capture_at_their_evaluation_point() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("ordered-bindings");
+    let file = write(
+        &root,
+        "demo.ordered_bindings.hgl",
+        include_str!("../fixtures/demo.ordered_bindings.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

@@ -12,7 +12,8 @@ namespace hgl::demo_hgl::store_hgl::unbuilt_hgl::m_
     ::hglrt::application::Store store_;
     const ::hglrt::testing::Bounds bounds_ = ::hglrt::testing::Bounds{};
     return ::hglrt::application::run<::hgraph::Int>(store_, [&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, ::hgl::demo_hgl::store_hgl::m_::w_::read_at_build_hgl(wiring_, ::hglrt::list<::hgraph::Int>{1, 2}), ::hgraph::Str{::hglrt::testing::run_output});
+        const auto port_00_ = ::hgl::demo_hgl::store_hgl::m_::w_::read_at_build_hgl(wiring_, ::hglrt::list<::hgraph::Int>{1, 2});
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_00_, ::hgraph::Str{::hglrt::testing::run_output});
     }, bounds_, ::hglrt::testing::Mode::simulation);
 }
 

@@ -79,3 +79,44 @@ test other_field_ticks {
     assert eval ticking(first: [Point(x: 1, y: 2), Point(x: 3, y: 4)], second: [7, _])
         == [Point(x: 7, y: 2), Point(x: 7, y: 4)]
 }
+
+# GEN-21e.2–3, EXPR-18. The right operand rebinds the root. A plain
+# write takes the new parents, a compound one keeps the original path.
+fn plain(first: Segment, other: Segment, flag: bool, height: i64) -> i64 {
+    var current = first
+    current.start.y = if flag {
+        current = other
+        height
+    } else { height }
+    return current.start.x * 100 + current.start.y * 10 + current.end.x
+}
+
+fn compound(first: Segment, other: Segment, flag: bool, height: i64) -> i64 {
+    var current = first
+    current.start.y += if flag {
+        current = other
+        height
+    } else { height }
+    return current.start.x * 100 + current.start.y * 10 + current.end.x
+}
+
+test saved_parents {
+    let first = Segment(start: Point(x: 1, y: 2), end: Point(x: 3, y: 4))
+    let other = Segment(start: Point(x: 5, y: 6), end: Point(x: 7, y: 8))
+    assert eval plain(first: [first], other: [other], flag: [true], height: [4]) == [547]
+    assert eval compound(first: [first], other: [other], flag: [true], height: [4]) == [163]
+}
+
+# EXPR-2. A port supplied before a selection keeps its old binding.
+fn digits(a: i64, b: i64, c: i64) -> i64 => a * 100 + b * 10 + c
+fn ordered(first: i64, other: i64, flag: bool) -> i64 {
+    var current = first
+    return digits(c: current, b: if flag {
+        current = other
+        first + 1
+    } else { first }, a: current)
+}
+
+test written_order {
+    assert eval ordered(first: [1], other: [3], flag: [true]) == [321]
+}

@@ -39,7 +39,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | `let`, `var` (EXPR-3) | `const T` or `const T&` as the copy rule says (`hgl_lower::copies`), `T` |
 | `if`, `switch`, `while`, `for` over a list (CTRL-6, CTRL-10, CTRL-12) | `if`, a chain of `if`s on the selector held once, each case a block (a case's binding read after the `switch`, which UNIT-12 binds in the block around it, is reported), `while`, a range `for` over the list or a copy of it |
 | A native candidate or function of core | The runtime library's function, named by its operation and its parameters' types ("The C++ runtime library" below): `::hglrt::add__i64_i64`, a generic one's arguments its template's, `::hglrt::div__f64_f64<::hglrt::ZeroPolicy::nan>`; `convert`'s, of one value, given the type it gives first, `::hglrt::convert_i64<::hgraph::Float>` |
-| A call with more than one argument that may fail | Its arguments evaluated one statement at a time, in the order written (EXPR-2), in a lambda called where it stands |
+| An ordinary value call with more than one argument that may fail | Its arguments evaluated one statement at a time, in the order written (EXPR-2), in a lambda called where it stands |
 | A tuple or a list with an entry after the first that runs statements; an element read whose list and index both may fail, or either runs statements | Each entry held as a value of its own type first, in order; the list held, then the index (`expressions::held_read`), the element a value of its own |
 | Named test | A function of `hgl::demo::calc::m_::t_`; each statement told to the library's test host first, `::hglrt::testing::statement()`; `assert` is `::hglrt::testing::check`, `assert raises` `::hglrt::testing::raises` of a lambda (TST-10) |
 | The tests of a module | `tests/test-demo-calc.cpp` registers each test by its identity with `hglrt::testing::Registration` and defines the executable's `main` |
@@ -156,7 +156,7 @@ module `demo.m`, a node, a source or a graph, is two things:
 | Its wiring function, `::hgl::demo::m::m_::w_::f(::hgraph::Wiring& wiring_, ...)` | Declared in the header, defined in the unit | Takes a temporal parameter as an `hgraph::Port` of its temporal form and a `const` one as a value function takes it, gives the result's `Port` (or nothing), and is `return ::hgraph::wire<n_::f::impl_>(wiring_, ...)` for a node, `n_::f::impl_::compose(wiring_, ...)` for a graph |
 
 Every call of a temporal function, in a graph or an eval's entry, is a
-call of its wiring function (`graphs::temporal_call`), so no other
+call of its wiring function (`graphs::Printer`), so no other
 unit instantiates hgraph's templates of a node, and a node's struct and
 state never leave its unit. A generic one is written for each instance
 `hgl_lower::instances` collects, `n_::i_::f::of_i64::impl_` and
@@ -174,6 +174,15 @@ so that a module, a type or a parameter named `std` hides none of it;
 a specialization of `std::hash`, written in the global namespace, names
 it as it is.
 
+**Graph wiring** (EXPR-2, FN-3). `graphs::Printer` visits operands in
+written order. When a reader takes a temporary, the printer takes its
+producer from the corresponding step slot and emits one `const auto`
+declaration. A nested selection then sees the bindings established by
+earlier operands, including ordinary choices (CTRL-11, CTRL-14). A refused
+call can skip its inputs. A named call fills its parameter slots in
+written order. A child graph or comprehension pass has its own
+slots and emits its declarations inside its own body.
+
 **Child connections** (EXPR-7, TIME-9) arrive as `Wired::Child`.
 Lowering selects a member, an ordinary list position or a followed
 child. For `Selector::Followed` the printer uses a live index port or
@@ -187,9 +196,8 @@ or rebuilds a field or tuple position (EXPR-15). For plain assignment,
 its parent and index as it reads the member. The binary operation takes
 the leaf. Even if the right operand rebinds the root, `Parts::Compound`
 uses the original parents (GEN-21e.3, EXPR-18). Both forms consume
-`SavedParents` innermost first (Core IDX-7). The printer still inlines
-the parent expressions. Ordering
-their C++ evaluation against the right-hand side remains part of #1656.
+`SavedParents` innermost first (Core IDX-7). The printer holds each
+intermediate port once for both the read and the replacement.
 
 **A lifted call** (FN-6) is a node of its own, a struct `lifted_00_` in
 the graph's struct. Lowering supplies the ordinary body, the input

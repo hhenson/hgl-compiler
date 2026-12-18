@@ -63,10 +63,11 @@ fn check_extent(items: &str, count: i64) -> String {
     )
 }
 
-/// The fixed list's structural port, made from its wired children.
+/// The fixed list's structural port, made from its wired children. It
+/// names its type so a held `const auto` declaration can take it.
 fn structural_list_port(schema: &str, children: &str) -> String {
     format!(
-        "{{&{WIRING}, ::hgraph::WiringPortRef::structural_source(::hgraph::schema_descriptor<{schema}>::ts_meta(), ::std::move({children}))}}"
+        "::hgraph::Port<{schema}>{{&{WIRING}, ::hgraph::WiringPortRef::structural_source(::hgraph::schema_descriptor<{schema}>::ts_meta(), ::std::move({children}))}}"
     )
 }
 
@@ -331,35 +332,30 @@ impl Emitter<'_> {
         let Some(schema) = self.temporal_schema(ty, at) else {
             return "0".to_string();
         };
-        let children = names::temporary("list_children", self.temporary());
-        let saved = std::mem::take(&mut scope.before);
-        scope.conditional += 1;
-        let mut written = Vec::new();
-        for entry in entries {
-            let port = printer.supply(self, scope, entry);
-            written.append(&mut scope.before);
-            written.push(format!("{children}.push_back(({port}).erased());"));
-        }
-        scope.conditional -= 1;
-        scope.before = saved;
         scope.acted = true;
-        let written = written.join("\n");
         let count = entries.len();
         // TIME-7: an empty literal needs an initial publication too.
-        let port = if count == 0 {
+        if count == 0 {
             let Some(list) = super::types::cpp_type(self.program, ty) else {
                 return self.missing_reason(at, reasons::with(&reasons::VALUE_TYPE, &[ty]));
             };
-            format!(
+            return format!(
                 "::{}::constant<{list}, {schema}>({WIRING}, {list}{{}})",
                 runtime::NAMESPACE
-            )
-        } else {
-            structural_list_port(&schema, &children)
-        };
-        format!(
-            "[&]() -> ::hgraph::Port<{schema}> {{\n::std::vector<::hgraph::WiringPortRef> {children};\n{children}.reserve({count});\n{written}\nreturn {port};\n}}()"
-        )
+            );
+        }
+        let children = names::temporary("list_children", self.temporary());
+        scope.before.push(format!(
+            "::std::vector<::hgraph::WiringPortRef> {children};"
+        ));
+        scope.before.push(format!("{children}.reserve({count});"));
+        for entry in entries {
+            let port = printer.supply(self, scope, entry);
+            scope
+                .before
+                .push(format!("{children}.push_back(({port}).erased());"));
+        }
+        structural_list_port(&schema, &children)
     }
 
     /// TYPE-9: the target must support the parent's element form.

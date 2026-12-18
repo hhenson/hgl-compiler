@@ -7,7 +7,7 @@ use hgl_lower::reasons::{WIRE_CHILD, WIRE_PLACE};
 use hgl_lower::types::fixed_list_size;
 use hgl_lower::wire::{Follow, Operand, Parts, Selector, Unwritten, Wire};
 
-use super::{Emitter, Printer, ResultForm, Scope, WIRING, names, reasons, runtime};
+use super::{Emitter, Printer, Scope, WIRING, reasons, runtime};
 
 impl Printer<'_> {
     /// EXPR-7, TYPE-9: check the target's parent form before taking the
@@ -46,12 +46,10 @@ impl Printer<'_> {
             Selector::At(index) => {
                 let port = self.supply(emitter, scope, of);
                 if wire.sequenced {
-                    let held = names::temporary("list", emitter.temporary());
-                    let at = names::temporary("index", emitter.temporary());
+                    let held = Self::hold(emitter, scope, "list", "auto", port);
                     let index = emitter.expression(scope, index);
-                    return format!(
-                        "[&]() {{ const auto {held} = {port}; const ::hgraph::Int {at} = {index}; return ::{ns}::element_port({held}, {at}); }}()"
-                    );
+                    let at = Self::hold(emitter, scope, "index", "::hgraph::Int", index);
+                    return format!("::{ns}::element_port({held}, {at})");
                 }
                 let index = emitter.expression(scope, index);
                 return format!("::{ns}::element_port({port}, {index})");
@@ -86,23 +84,17 @@ impl Printer<'_> {
         };
         // EXPR-2: hold the parent before evaluating a dependent selector.
         let port = self.supply(emitter, scope, of);
-        let (steps, port) = if wire.sequenced {
-            let kept = names::temporary(label, emitter.temporary());
-            (format!("const auto {kept} = {port}; "), kept)
+        let port = if wire.sequenced && !matches!(of, Ok(Operand::Temp { .. })) {
+            Self::hold(emitter, scope, label, "auto", port)
         } else {
-            (String::new(), port)
+            port
         };
         let key = self.supply(emitter, scope, key);
-        let wired = match node {
+        match node {
             Some((name, element)) => {
                 format!("::hgraph::wire<{name}>({WIRING}, {port}, {key}).as<{element}>()")
             }
             None => format!("::{ns}::element_port({port}, {key})"),
-        };
-        if steps.is_empty() {
-            wired
-        } else {
-            format!("[&]() {{ {steps}return {wired}; }}()")
         }
     }
 
@@ -136,7 +128,13 @@ impl Printer<'_> {
             }
             Parts::Entries(entries) => emitter.list_literal_port(scope, self, at, ty, entries),
             Parts::Replaced { place, part } => {
-                let part = self.supply(emitter, scope, part);
+                // GEN-21e.2: even an ordinary choice can rebind the root.
+                let written = self.supply(emitter, scope, part);
+                let part = if matches!(part, Ok(Operand::Hir { .. })) {
+                    Self::hold(emitter, scope, "part", "auto", written)
+                } else {
+                    written
+                };
                 let place = match place {
                     Ok(place) => place,
                     Err(error) => return emitter.unwritten_wire(error),
@@ -152,15 +150,22 @@ impl Printer<'_> {
                     return emitter.missing_reason(at, &WIRE_PLACE);
                 }
                 let root = self
-                    .operand(emitter, scope, &place.root, ResultForm::Whole)
+                    .operand(emitter, scope, &place.root)
                     .unwrap_or_else(|| "0".into());
-                // Keep the nested C++ spelling until the ordered printer
-                // can give each saved parent a name (#1656).
+                // GEN-21e.2: keep each intermediate parent for writeback.
                 place
                     .rebuild(
                         root,
                         part,
-                        |parent, index, _| Some(format!("::{ns}::field_port<{index}>({parent})")),
+                        |parent, index, _| {
+                            Some(Self::hold(
+                                emitter,
+                                scope,
+                                "parent",
+                                "auto",
+                                format!("::{ns}::field_port<{index}>({parent})"),
+                            ))
+                        },
                         replace,
                     )
                     .unwrap_or_else(|| emitter.missing_reason(at, &WIRE_PLACE))

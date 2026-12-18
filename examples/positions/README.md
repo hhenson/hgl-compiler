@@ -35,6 +35,8 @@ and not the whole book each time.
   entry ([EXPR-17][expressions], [CTRL-12][control]).
 - A loop form over fees fixed when the graph is built, an ordinary list
   given to a value function ([EXPR-17][expressions], [FN-1][functions]).
+- A `return` inside a call's argument, which leaves the graph before the
+  call ([CTRL-5][sources], [EXPR-2][expressions]).
 - Tests that compare whole values and the deltas a reader sees
   ([TST-5][tests], [TST-6][tests]).
 - Sources that replay fills and price changes, and an application that
@@ -387,6 +389,23 @@ test the_first_short_position_ends_the_search {
 }
 ```
 
+A `return` can also stand inside a call's argument. While a position is
+flat, `open_exposure` returns zero from the graph and does not call
+`exposure`. Otherwise the branch gives the position to `exposure`. The
+argument is evaluated before the call ([EXPR-2][expressions]), so the call
+runs only on the branch that goes on ([CTRL-5][sources]):
+
+```hgl
+/** The exposure of one position at its price, zero while the position is flat. */
+export fn open_exposure(position: i64, price: f64) -> f64 {
+    return exposure(if position == 0 { return 0.0 } else { position }, price)
+}
+
+test a_flat_position_has_no_exposure {
+    assert eval open_exposure(position: [100, 0, -40], price: [10.0, 10.0, 10.5]) == [1000.0, 0.0, -420.0]
+}
+```
+
 A position snapshot can arrive as one event. With [TYPE-9][types], the
 lifted lookup gets the whole snapshot and reads its ordinary dictionary.
 Each event replaces the snapshot, so an instrument omitted from the next
@@ -494,11 +513,12 @@ passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
 passed   executable  examples.positions::both_scenarios_start_at_the_same_balance
 passed   executable  examples.positions::configured_fees_are_charged_per_lot
 passed   executable  examples.positions::the_first_short_position_ends_the_search
+passed   executable  examples.positions::a_flat_position_has_no_exposure
 passed   executable  examples.positions::a_snapshot_arrives_whole
 passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
 passed   executable  examples.positions::a_returning_price_starts_a_new_session
 rejection cases: 0 passed, 0 failed
-executable cases: 13 passed, 0 failed, 0 not run
+executable cases: 14 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

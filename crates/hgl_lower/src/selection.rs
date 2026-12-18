@@ -30,9 +30,9 @@ use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
 
 use crate::graphs::{
-    alternative_statements, always_returns, assigned_outside, composes_store, computed_while_built,
-    configured, continued, may_return, named_in, nested_return, parts, returning_temporal_if,
-    taken, temporal_return,
+    ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
+    composes_store, computed_while_built, configured, continued, may_return, named_in,
+    nested_return, parts, returning_temporal_if, taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -426,8 +426,8 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                 ..
             },
         ) if !rest.is_empty()
-            && (nested_return(&alternative_statements(Some(then)))
-                || nested_return(&alternative_statements(otherwise.as_deref()))) =>
+            && (nested_return(site.program, &alternative_statements(Some(then)))
+                || nested_return(site.program, &alternative_statements(otherwise.as_deref()))) =>
         {
             let block = |statements: Vec<Stmt>| {
                 Box::new(Expr {
@@ -470,8 +470,12 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
             default,
             at,
         } if !rest.is_empty()
-            && (cases.iter().any(|case| nested_return(&case.body))
-                || default.as_deref().is_some_and(nested_return)) =>
+            && (cases
+                .iter()
+                .any(|case| nested_return(site.program, &case.body))
+                || default
+                    .as_deref()
+                    .is_some_and(|default| nested_return(site.program, default))) =>
         {
             Lowered::Continued(Stmt::Switch {
                 selector: selector.clone(),
@@ -491,7 +495,43 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                 at: *at,
             })
         }
-        _ => Lowered::No,
+        _ => match argument_arms(site.program, statement) {
+            // CTRL-5, CTRL-14: a returning `if` given as an argument
+            // stands as a statement, each branch followed by the statement
+            // with that branch's value in its place, and then by `rest`.
+            Some(ArgumentReturn {
+                at,
+                condition,
+                arms,
+            }) => {
+                let block = |statements: Vec<Stmt>| {
+                    Box::new(Expr {
+                        kind: ExprKind::Block {
+                            statements,
+                            value: None,
+                        },
+                        ty: Type::Unknown,
+                        category: ValueCategory::Value,
+                        at,
+                    })
+                };
+                let [then, other] = arms.map(|arm| continue_block(site.program, arm, rest, at));
+                // A run of its own, so the `if` is lowered as a selection.
+                let selected = Stmt::Expr(Expr {
+                    kind: ExprKind::If {
+                        condition: Box::new(condition.clone()),
+                        then: block(then),
+                        otherwise: Some(block(other)),
+                        inference: IfInference::None,
+                    },
+                    ty: Type::Unknown,
+                    category: ValueCategory::Value,
+                    at,
+                });
+                Lowered::Continued(statement_block(vec![selected], at))
+            }
+            None => Lowered::No,
+        },
     }
 }
 
@@ -509,7 +549,7 @@ pub(crate) fn continuation_arms(
 ) -> Option<Vec<Vec<Stmt>>> {
     // A loop left to stand for returning passes puts their returning
     // selections directly in the arm, as `nested_return` sees them once expanded.
-    let nested = |arm: &Vec<Stmt>| nested_return(arm) || arm.iter().any(passes);
+    let nested = |arm: &Vec<Stmt>| nested_return(program, arm) || arm.iter().any(passes);
     match statement {
         Stmt::Expr(Expr {
             kind:
@@ -587,7 +627,7 @@ pub(crate) fn continuation_arms(
         ) if temporal_return(std::slice::from_ref(statement)) => {
             Some(vec![alternative_statements(Some(block))])
         }
-        _ => None,
+        _ => argument_arms(program, statement).map(|found| found.arms.to_vec()),
     }
 }
 
@@ -684,10 +724,13 @@ pub(crate) fn named_value(
         bound,
         (condition, Form::If),
         branches,
-        Some(Output::Value {
-            name,
-            ty: value.ty.clone(),
-        }),
+        (
+            Some(Output::Value {
+                name,
+                ty: value.ty.clone(),
+            }),
+            false,
+        ),
         value.at,
     ))
 }
@@ -736,7 +779,10 @@ fn reads(statements: &[Stmt], local: usize) -> bool {
 /// in a branch of a temporal `if` makes the graph's result that value
 /// while the branch is selected and the continuation's otherwise": each
 /// branch is its statements and then `rest`, where it reaches them, and
-/// the graph returns what the selection gives.
+/// the graph returns what the selection gives. CTRL-5: "Work after a
+/// conditional early return belongs to the non-returning continuation and
+/// its lifetime": in a graph with no result the selection gives nothing,
+/// and a branch that returns composes nothing after its `return`.
 fn returned(
     site: &Site,
     (key, form): (&Expr, Form),
@@ -752,12 +798,6 @@ fn returned(
             reason: &reasons::UNROLLED_RETURN,
         });
     }
-    let Some(result) = site.result else {
-        return Err(Unwritten {
-            at,
-            reason: &reasons::NO_RESULT,
-        });
-    };
     let branches = branches
         .into_iter()
         .map(|(key, statements)| Pending {
@@ -775,7 +815,10 @@ fn returned(
         site.bound,
         (key, form),
         branches,
-        Some(Output::Returned(result.clone())),
+        (
+            site.result.map(|result| Output::Returned(result.clone())),
+            true,
+        ),
         at,
     )
 }
@@ -838,7 +881,7 @@ fn assigned(
             value: None,
         })
         .collect();
-    selection(site, site.bound, (key, form), branches, None, at)
+    selection(site, site.bound, (key, form), branches, (None, false), at)
 }
 
 /// CTRL-11, CTRL-14: a first binding can cross a child boundary only
@@ -972,6 +1015,9 @@ pub(crate) fn bind_expression(bound: &mut Cow<'_, [usize]>, value: &Expr) -> boo
 
 /// The selection over the connection `key` of `branches`, giving
 /// the consumed value and escaping connections, or the enclosing return.
+/// Where `continues`, the statements after it are each branch's own
+/// (CTRL-5): its writes stay in the branch, which gives only `result`, the
+/// graph's return where it has one.
 ///
 /// CTRL-7: "Captured temporal connections are bound whole and add no
 /// membership": each branch takes every connection any branch reads that
@@ -982,10 +1028,11 @@ fn selection(
     entry: &[usize],
     (key, form): (&Expr, Form),
     branches: Vec<Pending>,
-    result: Option<Output>,
+    (result, continues): (Option<Output>, bool),
     at: Location,
 ) -> Result<Selection, Unwritten> {
     let (program, locals) = (site.program, site.locals);
+    // CTRL-14: a branch of a graph with a result returns on every path.
     let returns = matches!(result, Some(Output::Returned(_)));
     let mut gives: Vec<Output> = result.into_iter().collect();
     let mut read = Vec::new();
@@ -999,7 +1046,7 @@ fn selection(
             value.walk_nodes(&mut visit);
         }
         let writes = assigned_outside(&branch.statements, branch.value.as_ref());
-        if !returns {
+        if !continues {
             assigned.extend_from_slice(&writes);
         }
         branch_writes.push(writes);
@@ -1079,7 +1126,7 @@ fn selection(
                 .collect();
             // The continuation owns its ordinary variables and can rebind
             // them between passes, including through a var parameter.
-            if returns {
+            if continues {
                 declares.extend(
                     captures
                         .configured

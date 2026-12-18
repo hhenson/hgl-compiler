@@ -3264,12 +3264,17 @@ export fn split_literal(bonus: i64) -> dict<str, i64> =>
         3,
         "{cpp}"
     );
-    assert_eq!(
-        cpp.matches("constexpr ::std::array<::std::size_t, 1> split_{0};")
-            .count(),
-        3,
-        "{cpp}"
-    );
+    // Each graph's one `compiled::map_` call splits at index zero: the array
+    // passed as its split argument (`inputs, split, ...`) holds `{0}`.
+    for graph in ["inline_catalog", "typed_catalog", "split_literal"] {
+        // The graph's namespace opens and closes on lines ending in its name.
+        let body = cpp.split(&format!("n_::{graph}_hgl\n")).nth(1).unwrap();
+        let calls: Vec<_> = body.split("compiled::map_(wiring_, ").skip(1).collect();
+        assert_eq!(calls.len(), 1, "{graph}: {body}");
+        let split = calls[0].split(", ").nth(1).unwrap();
+        let array = format!("constexpr ::std::array<::std::size_t, 1> {split}{{0}};");
+        assert_eq!(body.matches(&array).count(), 1, "{graph}: {body}");
+    }
 }
 
 /// RED-5 and TYPE-14: a plain seed widens to the selected nullable accumulator.
@@ -4609,7 +4614,7 @@ fn control_flow_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 18 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 20 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

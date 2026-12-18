@@ -161,6 +161,235 @@ pub(crate) fn returning_temporal_if(expr: &Expr) -> bool {
             })
 }
 
+/// CTRL-5, CTRL-14: a statement that gives a call an argument that is an
+/// `if` over a connection with a `return` in a branch, as that `if` standing
+/// as a statement. An operator's operand is such an argument too.
+pub(crate) struct ArgumentReturn<'s> {
+    /// Where the `if` is.
+    pub(crate) at: Location,
+    /// Its condition.
+    pub(crate) condition: &'s Expr,
+    /// The statements of each branch, `true`'s first. A branch that returns
+    /// on every path is its statements. Another is its statements and then
+    /// the statement with the branch's value in the `if`'s place.
+    pub(crate) arms: [Vec<Stmt>; 2],
+}
+
+/// The one test of whether [`crate::selection::statement`] writes `statement`
+/// as an [`ArgumentReturn`], and how. The returning `if` is reached through
+/// call arguments in written order. `None` where:
+///
+/// - an argument written before it does more than read a local or a literal
+///   that cannot fail (EXPR-2, LEX-12, UNIT-13: a constant can fail where it
+///   is first read);
+/// - the condition or a continuing branch's statements name such a local, so
+///   they could change it before the call reads it (EXPR-2, FN-15);
+/// - building a continuing branch as rewritten, its statements and the
+///   statement with its value in the `if`'s place, through the graphs it
+///   calls, can check a literal that can fail (LEX-12): its child graph is
+///   built, and such a literal checked, even while the returning branch is
+///   selected (CTRL-5);
+/// - a continuing branch can also return, or gives no value or an ordinary
+///   one (CTRL-13, FN-6);
+/// - the `if` has no `else`, or is the statement's whole value, which the
+///   statement forms lower as they stand.
+///
+/// Such an `if` keeps the value refusal where it is lowered as a value.
+pub(crate) fn argument_arms<'s>(
+    program: &Program,
+    statement: &'s Stmt,
+) -> Option<ArgumentReturn<'s>> {
+    let mut path = Vec::new();
+    let mut earlier = Vec::new();
+    let found = returning_argument(statement_value(statement)?, &mut path, &mut earlier)?;
+    let ExprKind::If {
+        condition,
+        then,
+        otherwise: Some(otherwise),
+        ..
+    } = &found.kind
+    else {
+        return None;
+    };
+    let mut named = Vec::new();
+    let mut declared = Vec::new();
+    condition.walk_nodes(&mut |node| named_in(node, &mut named, &mut declared));
+    let mut arm = |branch: &Expr| {
+        let (statements, value) = parts(branch);
+        if always_returns(program, statements) {
+            return Some((statements.to_vec(), false));
+        }
+        if may_return(statements) || returning(value) {
+            return None;
+        }
+        // CTRL-13, FN-6: an ordinary value in the `if`'s place could leave a
+        // lifted call with no connection to run on.
+        let value = value.filter(|value| value.is_connection())?;
+        walk_statement_nodes(statements, &mut |node| {
+            named_in(node, &mut named, &mut declared);
+        });
+        // As a `let` given a returning `if` has it: the branch's statements,
+        // then what it gives.
+        let mut arm = statements.to_vec();
+        arm.push(with_argument(statement, &path, value.clone()));
+        Some((arm, true))
+    };
+    let arms = [arm(then)?, arm(otherwise)?];
+    if earlier.iter().any(|local| named.contains(local)) {
+        return None;
+    }
+    // LEX-12: one pass over each continuing arm covers the arguments after
+    // the `if`, every call around it and the branch itself.
+    let mut seen = Vec::new();
+    if arms.iter().any(|(arm, continuing)| {
+        *continuing && builds_fallible_literal(program, arm, None, &mut seen)
+    }) {
+        return None;
+    }
+    let [(then, _), (otherwise, _)] = arms;
+    Some(ArgumentReturn {
+        at: found.at,
+        condition,
+        arms: [then, otherwise],
+    })
+}
+
+/// The value a statement evaluates, where [`argument_arms`] looks.
+fn statement_value(statement: &Stmt) -> Option<&Expr> {
+    match statement {
+        Stmt::Return {
+            value: Some(value), ..
+        }
+        | Stmt::Declare {
+            value: Some(value), ..
+        }
+        | Stmt::Assign { value, .. }
+        | Stmt::Expr(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// The returning `if` among `value`'s arguments, at any depth of calls.
+/// Pushes the argument positions down to it to `path`, and the locals the
+/// arguments before it read to `earlier`.
+fn returning_argument<'e>(
+    value: &'e Expr,
+    path: &mut Vec<usize>,
+    earlier: &mut Vec<usize>,
+) -> Option<&'e Expr> {
+    let ExprKind::Call { arguments, .. } = &value.kind else {
+        return None;
+    };
+    for (index, argument) in arguments.iter().enumerate() {
+        let value = &argument.value;
+        path.push(index);
+        if returning_temporal_if(value) {
+            return Some(value);
+        }
+        if let Some(found) = returning_argument(value, path, earlier) {
+            return Some(found);
+        }
+        path.pop();
+        // EXPR-2: an argument that acts or can fail stays before the
+        // condition.
+        match value.kind {
+            ExprKind::Local(local) if !may_fail(value) => earlier.push(local),
+            ExprKind::Literal(_) if !may_fail(value) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// LEX-12, FN-9: whether building `statements` and `value` can check a
+/// literal that can fail where it is evaluated. A graph called is composed
+/// while it is built, so its body is followed, once each (`seen`). A callee
+/// whose body is not known here, a callable parameter or an operator not
+/// yet selected (also one in a generic body not yet instantiated), may hold
+/// one.
+fn builds_fallible_literal<'a>(
+    program: &Program,
+    statements: &'a [Stmt],
+    value: Option<&'a Expr>,
+    seen: &mut Vec<(usize, usize)>,
+) -> bool {
+    let mut found = false;
+    let mut called = Vec::new();
+    let mut bodies = Vec::new();
+    let mut visit = |node: Node<'a>| {
+        let Node::Expression(inner) = node else {
+            return;
+        };
+        match &inner.kind {
+            ExprKind::Literal(_) => found |= may_fail(inner),
+            ExprKind::Call { callee, .. } => match callee {
+                Callee::Anonymous(function) => bodies.push(&function.body),
+                _ => match callee.declaration() {
+                    Some(declared) => called.push(declared),
+                    None => found = true,
+                },
+            },
+            ExprKind::DeferredBinary { .. } | ExprKind::DeferredNegation { .. } => found = true,
+            _ => {}
+        }
+    };
+    walk_statement_nodes(statements, &mut visit);
+    if let Some(value) = value {
+        value.walk_nodes(&mut visit);
+    }
+    if found {
+        return true;
+    }
+    if bodies
+        .into_iter()
+        .any(|body| builds_fallible_literal(program, &body.statements, None, seen))
+    {
+        return true;
+    }
+    for (module, declaration) in called {
+        if seen.contains(&(module, declaration)) {
+            continue;
+        }
+        seen.push((module, declaration));
+        let unit = &program.modules[module];
+        if unit.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
+            continue;
+        }
+        let Some(Some(body)) = unit.bodies.get(declaration) else {
+            continue;
+        };
+        if builds_fallible_literal(program, &body.statements, None, seen) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `statement` with the argument at `path` (from [`returning_argument`])
+/// replaced by `by`.
+fn with_argument(statement: &Stmt, path: &[usize], by: Expr) -> Stmt {
+    let mut statement = statement.clone();
+    let mut at = match &mut statement {
+        Stmt::Return {
+            value: Some(value), ..
+        }
+        | Stmt::Declare {
+            value: Some(value), ..
+        }
+        | Stmt::Assign { value, .. }
+        | Stmt::Expr(value) => value,
+        _ => unreachable!("argument_arms found the argument"),
+    };
+    for &index in path {
+        let ExprKind::Call { arguments, .. } = &mut at.kind else {
+            unreachable!("returning_argument followed calls");
+        };
+        at = &mut arguments[index].value;
+    }
+    *at = by;
+    statement
+}
+
 /// CTRL-5, CTRL-14: a selection over a connection can return from inside this body.
 pub(crate) fn temporal_return(body: &[Stmt]) -> bool {
     let mut found = false;
@@ -182,13 +411,16 @@ pub(crate) fn temporal_return(body: &[Stmt]) -> bool {
 
 /// True where an `if` or a `switch` among `statements` has a `return`
 /// in it: it needs what follows it to lower its other paths.
-pub fn nested_return(statements: &[Stmt]) -> bool {
+pub fn nested_return(program: &Program, statements: &[Stmt]) -> bool {
     statements.iter().any(|statement| match statement {
         // CTRL-14: a directly bound temporal selection can return just as
         // one standing as a statement can.
         Stmt::Declare {
             value: Some(value), ..
-        } => returning_temporal_if(value),
+        } if returning_temporal_if(value) => true,
+        // CTRL-5: an argument that returns is lowered as an `if` standing
+        // as a statement.
+        _ if argument_arms(program, statement).is_some() => true,
         Stmt::Expr(Expr {
             kind: ExprKind::Block { .. },
             ..
