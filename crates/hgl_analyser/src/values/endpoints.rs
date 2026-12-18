@@ -795,6 +795,24 @@ if only.sequence() && only.view().entries().next().is_none());
     pub(super) fn borrow_forwarded_entry(&mut self, entry: Expr, input: Option<LocalId>) -> Expr {
         let at = entry.at;
         if input.is_some() {
+            // The endpoint is of the input's own type, not of the payload
+            // a hook's ordinary read of the entry gives (FN-12).
+            let ty = match &entry.kind {
+                ExprKind::PackEntry { pack, key } => {
+                    self.env.inputs.pack_inputs.and_then(|inputs| {
+                        inputs
+                            .values
+                            .iter()
+                            .find(|input| input.parameter == *pack && input.key == *key)
+                            .map(|input| input.ty.clone())
+                    })
+                }
+                _ => None,
+            };
+            let entry = match ty {
+                Some(ty) => Expr { ty, ..entry },
+                None => entry,
+            };
             return Expr {
                 ty: Type::Endpoint(Box::new(entry.ty.clone())),
                 kind: ExprKind::ChildEndpointOf(Box::new(entry)),

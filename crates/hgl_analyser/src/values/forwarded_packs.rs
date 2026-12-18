@@ -831,12 +831,20 @@ impl<'a> Typer<'a> {
                 .filter(|input| input.parameter == local)
             {
                 let key = input.key.clone();
+                // FN-12, FN-19: a hook reads each entry of an input pack
+                // it spreads as its payload, as an index of it does
+                // (TYPE-9, TYPE-11).
+                let ty = if temporal.is_some() {
+                    super::fit::hook_payload_type(&input.ty)
+                } else {
+                    input.ty.clone()
+                };
                 let value = Expr {
                     kind: ExprKind::PackEntry {
                         pack: local,
                         key: key.clone(),
                     },
-                    ty: input.ty.clone(),
+                    ty,
                     at: source.at(),
                     category,
                 };
