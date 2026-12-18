@@ -161,6 +161,7 @@ pub(super) fn retry_module_patterns(
         let mut bodies = Vec::new();
         let mut constants = Vec::new();
         let mut defaults = Vec::new();
+        let mut expectations = Vec::new();
         for (position, owner) in module.declarations.iter().enumerate() {
             let signature = match &module.details[position] {
                 Detail::Callable(signature) => signature.clone(),
@@ -192,6 +193,29 @@ pub(super) fn retry_module_patterns(
                     )
                 {
                     defaults.push((position, slot, hir::DefaultExpr::from_body(body)));
+                }
+            }
+            // FN-20: an `expect` line's condition is read as the body is,
+            // and kept apart from it; its conditions are a body's
+            // statements here, in the order written.
+            if let Some(lines) = module.expectations.get(position)
+                && !lines.lines.is_empty()
+            {
+                let conditions = Body {
+                    locals: lines.locals.clone(),
+                    statements: lines
+                        .lines
+                        .iter()
+                        .map(|line| hir::Stmt::Expr(line.condition.clone()))
+                        .collect(),
+                };
+                if let Some(body) = retry(
+                    &conditions,
+                    std::slice::from_ref(owner),
+                    &signature,
+                    Part::Body,
+                ) {
+                    expectations.push((position, body));
                 }
             }
         }
@@ -246,6 +270,14 @@ pub(super) fn retry_module_patterns(
         }
         for (position, slot, value) in defaults {
             module.defaults[position][slot] = Some(value);
+        }
+        for (position, body) in expectations {
+            let lines = &mut module.expectations[position].lines;
+            for (line, statement) in lines.iter_mut().zip(body.statements) {
+                if let hir::Stmt::Expr(condition) = statement {
+                    line.condition = condition;
+                }
+            }
         }
         for (position, body) in tests {
             module.test_bodies[position] = Some(body);

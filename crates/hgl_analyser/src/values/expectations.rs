@@ -10,30 +10,58 @@
 //! against the module's accepted codes (ERR-16). What a call of the
 //! declaration does with the lines is for the stages after this one.
 
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Code, Location};
 use hgl_lexer::literal::decode_string;
 
 use super::Typer;
-use crate::body::{Slot, Term, terms::Literal};
+use crate::body::{Slot, Term, Use, terms::Literal};
 use crate::hir::{Expectation, Expectations, Expr, ExprKind, ValueCategory};
 use crate::program::{Declaration, LocalKind, Phase, Program};
-use crate::types::Type;
+use crate::types::{Scalar, Type};
 use crate::{codes, error};
 
-/// The number of `expect` lines `declaration` writes (FN-20): none for a
+/// True when `declaration` writes an `expect` line (FN-20): never for a
 /// stand-in or a declaration that has no owner.
-pub(super) fn lines(program: &Program, declaration: &Declaration) -> u32 {
-    let Some(owner) = declaration.owner else {
-        return 0;
-    };
-    program
-        .body_tree
-        .owner(owner)
-        .roots
-        .iter()
-        .filter(|(slot, _)| matches!(slot, Slot::Expect(_)))
-        .count() as u32
+pub(super) fn has_lines(program: &Program, declaration: &Declaration) -> bool {
+    declaration.owner.is_some_and(|owner| {
+        program
+            .body_tree
+            .owner(owner)
+            .roots
+            .iter()
+            .any(|(slot, _)| matches!(slot, Slot::Expect(_)))
+    })
 }
+
+/// The roots of each `expect` line `declaration` writes, its condition
+/// and its code, in the order written: one pass over the owner's roots,
+/// so each line costs the same however many there are.
+fn line_roots(program: &Program, declaration: &Declaration) -> Vec<(Option<Use>, Option<Use>)> {
+    let Some(owner) = declaration.owner else {
+        return Vec::new();
+    };
+    let mut lines: Vec<(Option<Use>, Option<Use>)> = Vec::new();
+    for &(slot, root) in &program.body_tree.owner(owner).roots {
+        let (line, code) = match slot {
+            Slot::Expect(line) => (line, false),
+            Slot::ExpectCode(line) => (line, true),
+            _ => continue,
+        };
+        let line = line as usize;
+        if lines.len() <= line {
+            lines.resize(line + 1, (None, None));
+        }
+        if code {
+            lines[line].1 = Some(root);
+        } else {
+            lines[line].0 = Some(root);
+        }
+    }
+    lines
+}
+
+/// What visits each part of a condition, as [`Expr::walk`] calls it.
+type Visit<'v> = dyn FnMut(&Expr) + 'v;
 
 impl Typer<'_> {
     /// The `expect` lines of the declaration being read, each checked,
@@ -43,15 +71,18 @@ impl Typer<'_> {
     /// The reader is a bare one: the body's reading has already checked
     /// what the declaration's header applies, and reports it once.
     pub(super) fn expectations(mut self, phase: Option<Phase>) -> Expectations {
-        let lines = lines(self.env.program, self.env.declaration);
-        if lines == 0 {
+        let lines = line_roots(self.env.program, self.env.declaration);
+        if lines.is_empty() {
             return Expectations::default();
         }
         self.declare_parameters(phase == Some(Phase::Graph));
         // FN-20: "A condition is no hook": a node's hook mode stays off,
         // and its temporal parameters are read as values.
         self.modes.expecting = true;
-        let lines = (0..lines).map(|line| self.expectation(line)).collect();
+        let lines = lines
+            .into_iter()
+            .map(|(condition, code)| self.expectation(condition, code))
+            .collect();
         // A condition's own bindings, a block's `let`, are kept with the
         // lines, after the parameters, as a body keeps its locals.
         Expectations {
@@ -85,17 +116,17 @@ impl Typer<'_> {
         self.modes.graph = graph;
     }
 
-    /// Line `line`: its condition and its code.
-    fn expectation(&mut self, line: u32) -> Expectation {
+    /// One line, from the roots of its condition and its code.
+    fn expectation(&mut self, condition: Option<Use>, code: Option<Use>) -> Expectation {
         let program = self.env.program;
-        let condition = match self
-            .env
-            .declaration
-            .source_root(program, Slot::Expect(line))
-        {
+        let owner = self.env.declaration.typing_owner();
+        let written = |root| program.operand_use(owner, root).retain();
+        let condition = match condition.map(written) {
             Some(condition) => {
+                let reported = self.results.diagnostics.len();
                 let value = self.condition(&condition);
-                self.fixed_condition(&value);
+                self.boolean_condition(&value);
+                self.fixed_condition(&value, reported);
                 value
             }
             None => Expr {
@@ -105,11 +136,7 @@ impl Typer<'_> {
                 category: ValueCategory::Unsettled,
             },
         };
-        let (code, at) = match self
-            .env
-            .declaration
-            .source_root(program, Slot::ExpectCode(line))
-        {
+        let (code, at) = match code.map(written) {
             Some(written) => {
                 let at = written.at();
                 let token = written
@@ -137,24 +164,81 @@ impl Typer<'_> {
         }
     }
 
+    /// FN-20: "The condition is a `bool` expression". A condition of
+    /// `any` is a boxed value of no known type, not a `bool` (TYPE-8),
+    /// which [`Typer::condition`] leaves to a later pass; here there is
+    /// none, so it rejects. A type not known has been reported.
+    fn boolean_condition(&mut self, condition: &Expr) {
+        if condition.ty != Type::Scalar(Scalar::Any) {
+            return;
+        }
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            condition.at,
+            format!(
+                "this is `{}`, and the condition of an `expect` is a `bool`",
+                condition.ty
+            ),
+            "FN-20",
+        ));
+    }
+
     /// FN-20: "A graph's are checked where the graph is built, and a
     /// condition there reads only what is fixed then (FN-1): a connection
     /// rejects (`connection.as_constant`)."
     ///
     /// A connection anywhere in the condition rejects, one a statement of
     /// a block reads or makes among them, a temporal call bound to a local
-    /// no one reads say, and not only one its value depends on. It is
-    /// reported where it begins: the first part that is a connection and
-    /// holds none.
-    fn fixed_condition(&mut self, condition: &Expr) {
-        if !self.modes.graph {
+    /// no one reads say, and not only one its value depends on. The body
+    /// of a function the condition calls where it writes it has been
+    /// checked as it was read ([`Typer::fixed_body`]); one reported since
+    /// `reported`, the length of the diagnostics then, is not reported
+    /// again.
+    fn fixed_condition(&mut self, condition: &Expr, reported: usize) {
+        if !self.modes.graph || self.reports_connection_since(reported) {
             return;
         }
-        // `walk` gives an outer part before those it holds, so the part
-        // found narrows while each next one is inside it.
+        if let Some(at) = self.first_connection(|visit| condition.walk(visit)) {
+            self.report_connection(at);
+        }
+    }
+
+    /// FN-20, as [`Typer::fixed_condition`]: the body of an anonymous
+    /// function a graph's condition calls where it writes it, checked
+    /// while its locals are in scope, as the typed call keeps no body. A
+    /// cold `type(...)` operand is no part of the body, and reads
+    /// nothing (TYPE-18). `reported` is the length of the diagnostics
+    /// before the body was read.
+    pub(super) fn fixed_body(&mut self, body: &[crate::hir::Stmt], reported: usize) {
+        if !self.modes.expecting
+            || !self.modes.graph
+            || self.modes.type_query
+            || self.reports_connection_since(reported)
+        {
+            return;
+        }
+        if let Some(at) = self.first_connection(|visit| crate::hir::walk_statements(body, visit)) {
+            self.report_connection(at);
+        }
+    }
+
+    /// True when a `connection.as_constant` has been reported since the
+    /// diagnostics were `reported` long: a nested body's.
+    fn reports_connection_since(&self, reported: usize) -> bool {
+        self.results.diagnostics.as_slice()[reported..]
+            .iter()
+            .any(|report| report.code == Code::Catalogued(codes::CONNECTION_AS_CONSTANT))
+    }
+
+    /// Where the first connection among the parts `walk` visits begins:
+    /// the first part that is a connection and holds none. `walk` gives
+    /// an outer part before those it holds, so the part found narrows
+    /// while each next one is inside it.
+    fn first_connection(&self, walk: impl FnOnce(&mut Visit<'_>)) -> Option<Location> {
         let mut found: Option<Location> = None;
         let mut settled = false;
-        condition.walk(&mut |part| {
+        walk(&mut |part| {
             if settled || self.category(part) != ValueCategory::Connection {
                 return;
             }
@@ -163,9 +247,11 @@ impl Typer<'_> {
                 _ => found = Some(part.at),
             }
         });
-        let Some(at) = found else {
-            return;
-        };
+        found
+    }
+
+    /// Reports a connection a graph's condition reads at `at` (FN-20).
+    fn report_connection(&mut self, at: Location) {
         self.results.diagnostics.emit(
             error(
                 Category::Phase,

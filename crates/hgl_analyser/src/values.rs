@@ -445,7 +445,7 @@ pub(crate) fn check(
             // FN-20: the `expect` lines, read where the declaration is.
             let lines = match module.details.get(position) {
                 Some(Detail::Callable(signature))
-                    if expectations::lines(program, declaration) > 0 =>
+                    if expectations::has_lines(program, declaration) =>
                 {
                     let lines =
                         Typer::bare(program, module, declaration, signature, found, diagnostics)

@@ -868,16 +868,21 @@ impl<'a> Parser<'a> {
     /// (`Limits::nesting`), and is forgotten with the probe, so that the
     /// real reading of the same tokens works it out again at its own
     /// depth. Nothing is kept of the answer either.
+    ///
+    /// The probe reads with empty caches, and what it fills is dropped:
+    /// the caches so far are moved aside, not copied, so each probe costs
+    /// what it reads and no more. FN-20's probe is asked between
+    /// declarations, where no reading is pending that one could hold.
     pub(crate) fn choose_apart(
         &mut self,
         choice: Choice,
         probe: impl FnOnce(&mut Self) -> Verdict,
     ) -> Verdict {
-        // `clone` copies the caches; putting the copies back drops all the
-        // probe added to them.
-        let decisions = self.decisions.clone();
-        let unclosed_from = self.unclosed_from.clone();
-        let comparisons = self.comparisons.clone();
+        // `std::mem::take` moves a value out and leaves its empty default
+        // in its place; assigning the saved one back drops the probe's.
+        let decisions = std::mem::take(&mut self.decisions);
+        let unclosed_from = std::mem::take(&mut self.unclosed_from);
+        let comparisons = std::mem::take(&mut self.comparisons);
         let verdict = self.choose(choice, probe);
         self.decisions = decisions;
         self.unclosed_from = unclosed_from;
@@ -1312,4 +1317,47 @@ fn angle_list_keeps_entry_runs_local() {
     });
     assert!(shape.closed);
     assert!(parser.runs.is_empty());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hgl_diagnostics::Diagnostics;
+    use hgl_source::SourceMap;
+
+    /// A probe apart reads with the caches so far moved aside, not
+    /// copied, and leaves them as they were (FN-20's `expect(` probe,
+    /// r6): so a run of such probes costs what each one reads.
+    #[test]
+    fn a_probe_apart_moves_the_caches_aside() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.hgl", "a b").unwrap();
+        let mut diagnostics = Diagnostics::new();
+        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+        let input = Input::new(sources.file(file), &tokens);
+        let mut parser = Parser::new(&input, file, 8);
+        parser
+            .decisions
+            .insert((Choice::Constructor, 1, 0), Verdict::No);
+        parser.unclosed_from.insert(1);
+        let verdict = parser.choose_apart(Choice::ExpectClause, |parser| {
+            assert!(parser.decisions.is_empty());
+            assert!(parser.unclosed_from.is_empty());
+            assert!(parser.comparisons.is_empty());
+            parser
+                .decisions
+                .insert((Choice::Constructor, 2, 0), Verdict::Yes);
+            parser.unclosed_from.insert(2);
+            Verdict::Yes
+        });
+        assert_eq!(verdict, Verdict::Yes);
+        assert_eq!(
+            parser.decisions.keys().copied().collect::<Vec<_>>(),
+            [(Choice::Constructor, 1, 0)]
+        );
+        assert_eq!(
+            parser.unclosed_from.iter().copied().collect::<Vec<_>>(),
+            [1]
+        );
+    }
 }

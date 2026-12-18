@@ -491,3 +491,156 @@ fn a_result_of_a_failure_built_of_a_parameter_takes_no_expect() {
         checked.report
     );
 }
+
+/// FN-20: a graph's condition reads no connection, in the body of a
+/// function it calls where it writes it too, whose result is a literal
+/// (r6). A cold `type(...)` operand there reads nothing (TYPE-18).
+#[test]
+fn a_graphs_condition_reads_no_connection_in_a_function_it_calls() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "fn g(price: i64) -> i64\n",
+            "    expect (fn() -> bool {\n",
+            "        let ignored = price\n",
+            "        return true\n",
+            "    })() raises \"numeric.out_of_range\"\n",
+            "    expect (fn() -> bool {\n",
+            "        let kind = type(price)\n",
+            "        return true\n",
+            "    })() raises \"numeric.out_of_range\"\n",
+            "=> price\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:23 phase/connection.as_constant FN-20"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: "The condition is a `bool` expression": an `any` is a boxed
+/// value, no `bool` (TYPE-8), and rejects (r6); a type not known is
+/// reported once, where it is written.
+#[test]
+fn a_condition_of_any_is_no_bool() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn f(x: any) -> i64\n",
+            "    expect x raises \"numeric.out_of_range\"\n",
+            "=> 1\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:12 type/type.mismatch FN-20"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20, UNIT-8: a call checks the callee's lines, so a default that
+/// calls a function whose condition needs the default depends on itself
+/// (`default.cycle`, r6); one whose condition supplies the argument does
+/// not.
+#[test]
+fn a_condition_is_part_of_what_a_call_reads() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn f(x: bool = g()) -> bool => x\n",
+            "const fn g() -> bool\n",
+            "    expect f() raises \"numeric.out_of_range\"\n",
+            "=> true\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:22 name/default.cycle UNIT-8"],
+        "{}",
+        checked.report
+    );
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn f(x: bool = g()) -> bool => x\n",
+            "const fn g() -> bool\n",
+            "    expect f(true) raises \"numeric.out_of_range\"\n",
+            "=> true\n",
+        )),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-20, FMT-4: a condition's `format` whose pattern is a constant the
+/// first reading could not yet work out is checked when it can be, as a
+/// body's is (r6).
+#[test]
+fn a_conditions_format_is_checked_once_its_pattern_is_known() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn pat(s: str) -> str => s\n",
+            "const P: str = pat(\"{:x}\")\n",
+            "const fn f() -> i64\n",
+            "    expect format(P, 1.5) == \"\" raises \"numeric.out_of_range\"\n",
+            "=> 1\n",
+        )),
+    )]);
+    let summary = checked.summary();
+    assert!(
+        summary
+            .iter()
+            .any(|found| found.contains("format.specifier")),
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: each line is read once, in the order written, with its own
+/// code, however many a declaration writes (r6).
+#[test]
+fn many_lines_are_read_in_order() {
+    let lines: String = (0..200)
+        .map(|line| {
+            let code = if line % 2 == 0 {
+                "order.lot"
+            } else {
+                "order.floor"
+            };
+            format!("    expect x > {line} raises \"{code}\"\n")
+        })
+        .collect();
+    let checked = check(&[(
+        "m.hgl",
+        &module(&format!("const fn b(x: i64) -> i64\n{lines}=> x\n")),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked
+        .program
+        .modules
+        .iter()
+        .find(|module| module.path == "m")
+        .expect("the module");
+    let position = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == "b")
+        .expect("b");
+    let read = &module.expectations[position].lines;
+    assert_eq!(read.len(), 200);
+    for (line, expectation) in read.iter().enumerate() {
+        let code = if line % 2 == 0 {
+            "order.lot"
+        } else {
+            "order.floor"
+        };
+        assert_eq!(expectation.code, code, "line {line}");
+    }
+    assert!(
+        read.windows(2)
+            .all(|pair| pair[0].at.span.start < pair[1].at.span.start)
+    );
+}

@@ -14,6 +14,8 @@
 //!   the operator is called by name or written as a symbol (OPS-2);
 //! * of a function's parameter defaults, those of the parameters the
 //!   call leaves out (UNIT-8);
+//! * of a function's `expect` lines, what each condition reads, as a
+//!   call checks them (FN-20);
 //! * of a callable parameter, the static function the caller supplied
 //!   where the body invokes it (FN-17);
 //! * of a struct's field defaults, the default selected for each field
@@ -748,6 +750,14 @@ fn parts_of(
                 reads_of(program, visited, callbacks, packs, &mut reads);
             });
             parts.push((Part::Body(declared), reads));
+        }
+        // FN-20: a call checks the callee's `expect` lines before its
+        // body runs, so what a condition reads the call reads.
+        if let Some(lines) = module.expectations.get(position)
+            && !lines.lines.is_empty()
+        {
+            let conditions: Vec<&Expr> = lines.lines.iter().map(|line| &line.condition).collect();
+            parts.push((Part::Body(declared), gather(&conditions, packs)));
         }
         let defaults = module.defaults.get(position).map_or(&[][..], Vec::as_slice);
         match module.details.get(position) {
