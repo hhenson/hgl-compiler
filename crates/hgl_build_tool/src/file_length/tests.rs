@@ -258,13 +258,14 @@ fn toml_string(text: &str) -> String {
 }
 
 /// A checkout at `outer/tests/hgl-compiler` whose manifest excludes its test fixture,
-/// marked as a project root by the file `marker` (`.git` is made as a directory), under
+/// marked as a project root by the file `marker`, given as path components (`.git` is
+/// made as a directory), under
 /// an outer workspace manifest with `outer_exclude` (a TOML string). Returns the checkout
 /// and the fixture, each holding one 8-line file.
 fn excluded_checkout(
     outer: &Path,
     outer_exclude: &str,
-    marker: &str,
+    marker: &[&str],
 ) -> Result<(PathBuf, PathBuf)> {
     let manifest = format!("[workspace]\nmembers = []\nexclude = [{outer_exclude}]\n");
     // The scan ignores a manifest that does not parse, which would hide a bad exclusion.
@@ -272,11 +273,12 @@ fn excluded_checkout(
     fs::write(outer.join("Cargo.toml"), manifest)?;
     let checkout = outer.join("tests/hgl-compiler");
     fs::create_dir_all(&checkout)?;
-    if marker == ".git" {
-        fs::create_dir_all(checkout.join(marker))?;
+    let marker_path = marker.iter().collect::<PathBuf>();
+    if marker == [".git"] {
+        fs::create_dir_all(checkout.join(marker_path))?;
     } else {
-        fs::create_dir_all(checkout.join(marker).parent().unwrap_or(&checkout))?;
-        fs::write(checkout.join(marker), "")?;
+        fs::create_dir_all(checkout.join(&marker_path).parent().unwrap_or(&checkout))?;
+        fs::write(checkout.join(marker_path), "")?;
     }
     fs::write(
         checkout.join("Cargo.toml"),
@@ -303,7 +305,7 @@ fn an_outer_workspace_that_excludes_the_checkout_does_not_own_it() -> Result<()>
         test: 100,
     };
     // A git checkout and a source export, each excluded three ways.
-    for marker in [".git", "crates/hgl_build_tool/Cargo.toml"] {
+    for marker in [&[".git"][..], &["crates", "hgl_build_tool", "Cargo.toml"]] {
         let scratch = tempfile::tempdir()?;
         let outer = scratch.path().canonicalize()?;
         let absolute = toml_string(&outer.join("tests/hgl-compiler").to_string_lossy());
@@ -315,13 +317,17 @@ fn an_outer_workspace_that_excludes_the_checkout_does_not_own_it() -> Result<()>
             let (checkout, fixture) = excluded_checkout(&outer, &exclusion, marker)?;
             for root in [checkout.clone(), checkout.join("crates")] {
                 let report = scan(&root, limits)?;
-                assert_eq!(report.violations.len(), 1, "{marker} {exclusion} {root:?}");
+                assert_eq!(
+                    report.violations.len(),
+                    1,
+                    "{marker:?} {exclusion} {root:?}"
+                );
                 assert_eq!(report.violations[0].kind, Kind::Source);
             }
             // The checkout excludes its fixture, which is still a test fixture of it.
             assert!(
                 scan(&fixture, limits)?.violations.is_empty(),
-                "{marker} {exclusion}"
+                "{marker:?} {exclusion}"
             );
         }
     }
@@ -332,7 +338,8 @@ fn an_outer_workspace_that_excludes_the_checkout_does_not_own_it() -> Result<()>
 fn an_excluded_tree_that_only_has_an_agents_file_is_not_a_project_root() -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let outer = scratch.path().canonicalize()?;
-    let (checkout, _) = excluded_checkout(&outer, &toml_string("tests/hgl-compiler"), "AGENTS.md")?;
+    let (checkout, _) =
+        excluded_checkout(&outer, &toml_string("tests/hgl-compiler"), &["AGENTS.md"])?;
     // The outer workspace still owns the tree, so its `tests` directory counts.
     let report = scan(
         &checkout,

@@ -146,14 +146,21 @@ fn excludes(workspace: &toml::Table, dir: &Path, root: &Path) -> bool {
 /// (`.git`) or a source export of this repository (this tool's own manifest, which no
 /// fixture or unrelated tree carries; a fixture may pin a `rust-toolchain.toml` and an
 /// unrelated project may have an `AGENTS.md`, so neither counts).
-const ROOT_MARKERS: [&str; 2] = [".git", "crates/hgl_build_tool/Cargo.toml"];
+///
+/// Each marker is a list of path components, joined one by one so the separator is the
+/// platform's (a verbatim `\\?\` Windows path treats `/` as an ordinary character).
+const ROOT_MARKERS: [&[&str]; 2] = [&[".git"], &["crates", "hgl_build_tool", "Cargo.toml"]];
 
 /// Whether a project root (see [`ROOT_MARKERS`]) lies between `root` and the workspace at
 /// `dir`, `root` included and `dir` not.
 fn project_root_between(dir: &Path, root: &Path) -> bool {
     root.ancestors()
         .take_while(|between| *between != dir)
-        .any(|between| ROOT_MARKERS.iter().any(|name| between.join(name).exists()))
+        .any(|between| {
+            ROOT_MARKERS
+                .iter()
+                .any(|marker| between.join(marker.iter().collect::<PathBuf>()).exists())
+        })
 }
 
 /// The directory names above `root` that count for classification. `root` must be
