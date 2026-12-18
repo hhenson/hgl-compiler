@@ -284,12 +284,19 @@ impl<'a> Typer<'a> {
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             typer.borrow().source_constant(node, ty).ok()
         };
-        let quantified = |call: &SourceUse, written: &RequirementType<'_>| -> Option<bool> {
+        // GEN-10: the pack entries the quantifiers' names stand for on this
+        // pass go with the requirement to the nullable-tie replay.
+        let quantified = |call: &SourceUse,
+                          written: &RequirementType<'_>,
+                          entries: &[PackEntry]|
+         -> Option<bool> {
             let file = declared.at.file;
             let (operator, operands, result) = read_requirement(program, call, written)?;
-            typer
-                .borrow_mut()
-                .callable(operator, (file, operands), result.as_ref(), call)
+            let mut typer = typer.borrow_mut();
+            typer.nullable_ties.ask_on_passes(entries);
+            let held = typer.callable(operator, (file, operands), result.as_ref(), call);
+            typer.nullable_ties.ask_on_passes(&[]);
+            held
         };
         let unvalued = std::cell::Cell::new(false);
         let held = requires_holds(
