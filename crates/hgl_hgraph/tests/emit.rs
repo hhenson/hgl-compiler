@@ -3265,10 +3265,11 @@ export fn restore(step: i64) -> dict<i64, {entry}> {{
     }
 }
 
-/// TIME-7 (hgl-compiler#1822): staging counts the potential writes of every
-/// selected handler, mutually exclusive ones included. A whole read of a
-/// dictionary `out` in a condition or a body writes directly; one confined
-/// to `stop` leaves staging in place.
+/// TIME-7 (hgl-compiler#1822): staging counts the potential writes along one
+/// path through the selected handlers, mutually exclusive ones included. A
+/// whole read of a dictionary `out` in a condition or a body writes
+/// directly; one confined to `stop` leaves staging in place. Each read is
+/// written as `::hglrt::keyed_value(out_)`, the `stop` one too.
 #[test]
 fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
     for (read, staged) in [
@@ -3287,21 +3288,57 @@ export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
     {read}}}
 "#
         );
-        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        assert_eq!(emitted.reported, Vec::<String>::new(), "{read}");
-        let unit = &emitted
-            .output
-            .files
-            .iter()
-            .find(|file| file.path == "modules/mod-m.cpp")
-            .unwrap()
-            .text;
+        let unit = keyed_unit(&source, read);
         assert_eq!(
             unit.contains("::hglrt::KeyedEvaluation<"),
             staged,
             "{read}\n{unit}"
         );
+        assert_eq!(
+            unit.contains("::hglrt::keyed_value(out_)"),
+            !read.is_empty(),
+            "{read}\n{unit}"
+        );
     }
+}
+
+/// TIME-7 (hgl-compiler#1822): a `return` ends its path, so handlers that
+/// each only return write at most once and stay direct, where a handler
+/// that assigns `out` and may continue makes two.
+#[test]
+fn handlers_that_only_return_write_directly() {
+    for (first, staged) in [("return [1: []]", false), ("out = [1: []]", true)] {
+        let source = format!(
+            r#"module m
+export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
+    inject out
+    when step > 0 {{ {first} }}
+    when step <= 0 {{ return [2: []] }}
+}}
+"#
+        );
+        let unit = keyed_unit(&source, first);
+        assert_eq!(
+            unit.contains("::hglrt::KeyedEvaluation<"),
+            staged,
+            "{first}\n{unit}"
+        );
+    }
+}
+
+/// The text of `modules/mod-m.cpp` emitted for `source`, which reports
+/// nothing; `case` names the case in a failure.
+fn keyed_unit(source: &str, case: &str) -> String {
+    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.reported, Vec::<String>::new(), "{case}");
+    emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text
+        .clone()
 }
 
 /// TIME-7 (hgl-compiler#1822): a set `out` read whole is not yet written on

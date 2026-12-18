@@ -158,8 +158,10 @@ transpiler: partial
   them), a `ref` result, a result with fewer than two potential writes counted across the
   selected `when` handlers, and one whose `when` conditions or bodies use `out` other than
   through `valid`, `all_valid`, `modified`, `last_modified`, `delta_value` and
-  `invalidate`, such as a whole dictionary read. The count is static: mutually exclusive
-  handlers add their writes, and `invalidate(out)` counts as a write. A read in `stop` changes
+  `invalidate`, such as a whole dictionary read. The count is static, the most writes
+  along one path through the handlers: mutually exclusive handlers add their writes where a
+  path continues from one to the next, `invalidate(out)` counts as a write, and a `return`
+  ends its path, so two handlers that each only return count one. A read in `stop` changes
   neither.
 - Otherwise a set or dictionary of sets, atomic structs or dictionaries (nested
   leaves of scalars, sets or atomic structs) with at least two potential writes stages whole

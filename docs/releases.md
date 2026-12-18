@@ -138,7 +138,10 @@ with gdb and on macOS arm64 with lldb. Copy the two archives and their
 `RELEASE_SHA256` and `DEBUG_SHA256` to this platform's digests from the
 handoff (lowercase hex), never from a file in `ARCHIVES`. Setup runs in Bash
 or zsh, pasted or with `-c`. `sha` is a function, so zsh, which does not split
-a variable's value into words, still passes `-a 256` to `shasum`.
+a variable's value into words, still passes `-a 256` to `shasum`. Run the
+checks that follow in the same shell as Setup, inside the `-c` script when
+one is used: they need its `W`, the bundle's `PATH` and its isolated
+`HGL_NATIVE_CACHE`.
 
 ```sh
 VERSION=2026.12.5
@@ -189,7 +192,12 @@ Debug pair, stops it before anything is unpacked. After it passes:
    `arrow=off`, with no `build-type` line. Unpacked into a second clean copy
    of the release, the debug archive's stamp adds `build-type=Debug`, and
    `libexec/hgraph-debug/hgl-debug.txt` is the version. From `$REPO`,
-   `hgl_build_tool verify` and `verify-debug` pass on the two trees.
+   `cargo run --locked -p hgl_build_tool -- verify --target TARGET RELEASE_TREE`
+   and `... verify-debug --target TARGET DEBUG_TREE` pass, `TARGET` being
+   `aarch64-apple-darwin` on macOS and `x86_64-unknown-linux-gnu` on Linux
+   (the default is the macOS one), `RELEASE_TREE` the release's unpacked
+   `hgl-$VERSION-$PLATFORM` directory and `DEBUG_TREE` the one that also has
+   the debug archive unpacked into it.
 2. In `"$W"`, the README's consumer commands exit 0.
 3. In `"$W/note"`, the release note's commands print what the note shows.
 4. From `$REPO`, `scripts/check-debug-release.sh "$ARCHIVES"` passes.
