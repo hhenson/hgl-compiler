@@ -191,7 +191,6 @@ if(OPTIONAL_HGLRT)
                 string(APPEND said "${when} ${target}\n")
             endif()
         endforeach()
-        string(APPEND said "${when} Threads_DIR [$CACHE{Threads_DIR}]\n")
         if(TARGET simdjson::simdjson)
             get_property(version TARGET simdjson::simdjson PROPERTY _HGRAPH_SIMDJSON_VERSION)
             string(APPEND said "${when} simdjson-version-property [${version}]\n")
@@ -220,6 +219,9 @@ ${CMAKE_MATCH_1}|${CMAKE_MATCH_2}]\n")
     note_targets(before)
     find_package(hglrt CONFIG QUIET ${HGLRT_ARGUMENTS})
     note_targets(defined)
+    # Not compared with before: the consumer's own search for Threads may
+    # cache it, and that stays done.
+    string(APPEND said "cached Threads_DIR [$CACHE{Threads_DIR}]\n")
     if(hglrt_FOUND)
         string(APPEND said "found
 ")
@@ -953,7 +955,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         )),
     );
     assert!(
-        said.contains("found\n") && said.contains("defined Threads_DIR []\n"),
+        said.contains("found\n") && said.contains("cached Threads_DIR []\n"),
         "fmt redirect on the consumer's module path: {said}"
     );
     // With a module of the consumer's on that path, a redirect that asks
