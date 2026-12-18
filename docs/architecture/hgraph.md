@@ -305,7 +305,13 @@ an `Unwritten` with the source location and a named reason from
 `hgl_lower::reasons::WIRE`. The printer reports it at its use through
 `Emitter::unwritten_wire` in `emit/graphs.rs`. Statements and expressions
 that no family claims fall to the value writer, which reports any form it
-cannot write. Each reason is a key of `crates/hgl_hgraph/ci/unsupported_cases.toml`.
+cannot write. `crates/hgl_hgraph/ci/unsupported_cases.toml` holds only the
+reasons observed for listed Core cases: `hgl_build_tool check-core
+--write-list` keys each case by the text of the diagnostic its run reports.
+A named reason no listed case reaches has no key there; for example
+`COMPOSED_SOURCE_SIZE` is in `hgl_lower::reasons::WIRE` and its text is not
+a key. The catalogues of every named refusal are `hgl_lower::reasons` and
+`hgl_hgraph::emit::reasons`.
 
 **Adding a family**, as `nullables` adds `T?`:
 

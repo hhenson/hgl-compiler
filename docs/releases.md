@@ -128,6 +128,72 @@ artifacts. Publication depends on those verifiers and can proceed while
 `hgraph-macos` is pending or after it fails. If no run has both verified
 artifacts available, the tag run builds and verifies both bundles.
 
+## Check the cut's installed bundles
+
+Before the tag, the operator builds each platform's Release and Debug
+archive pair from the frozen cut and records each archive's SHA-256 in the
+handoff. The installed-consumer checklist runs on that pair, on Linux x86-64
+with gdb and on macOS arm64 with lldb. Copy the two archives and their
+`.sha256` files into `ARCHIVES`; Setup downloads nothing. Set
+`RELEASE_SHA256` and `DEBUG_SHA256` to this platform's digests from the
+handoff (lowercase hex), never from a file in `ARCHIVES`. Setup runs in Bash
+or zsh, pasted or with `-c`. `sha` is a function, so zsh, which does not split
+a variable's value into words, still passes `-a 256` to `shasum`.
+
+```sh
+VERSION=2026.12.5
+ARCHIVES=/path/to/archives
+REPO=/path/to/checkout-of-the-cut
+RELEASE_SHA256=release-digest-from-the-handoff
+DEBUG_SHA256=debug-digest-from-the-handoff
+case "$(uname -s)" in
+  Darwin) PLATFORM=macos-arm64; sha() { shasum -a 256 "$@"; } ;;
+  *) PLATFORM=linux-x86_64; sha() { sha256sum "$@"; } ;;
+esac
+unset HGL_HGRAPH_SDK HGL_HGRAPH_DEPS HGL_HGRAPH_DEBUG HGL_CPP_FLAGS LD_LIBRARY_PATH DYLD_LIBRARY_PATH
+SUMS="$(mktemp -d)"
+gate() {
+  if printf '%s  %s\n' "$2" "$1" > "$SUMS/$1.recorded" &&
+    (cd "$ARCHIVES" && sha "$1") > "$SUMS/$1.computed" &&
+    cmp -s "$SUMS/$1.computed" "$SUMS/$1.recorded" &&
+    cmp -s "$SUMS/$1.computed" "$ARCHIVES/$1.sha256"; then
+    echo "$1: OK"
+  else
+    echo "$1: not the recorded archive, or its checksum file is missing or wrong" >&2
+    return 1
+  fi
+}
+checked=yes
+gate "hgl-$VERSION-$PLATFORM.tar.gz" "$RELEASE_SHA256" || checked=no
+gate "hgl-debug-$VERSION-$PLATFORM.tar.gz" "$DEBUG_SHA256" || checked=no
+if [ "$checked" = yes ]; then
+  W="$(mktemp -d)/clean unpack" && mkdir -p "$W" &&
+    export HGL_NATIVE_CACHE="$W/../empty cache" &&
+    tar -xzf "$ARCHIVES/hgl-$VERSION-$PLATFORM.tar.gz" -C "$W" &&
+    export PATH="$W/hgl-$VERSION-$PLATFORM/bin:$PATH" &&
+    cp -R "$REPO/examples" "$W/examples" &&
+    cp -R "$REPO/docs/releases/$VERSION" "$W/note"
+else
+  echo "checksum gate failed: stop; nothing unpacked" >&2
+  false
+fi
+```
+
+The gate passes an archive only when its digest is the handoff's and its
+`.sha256` is, byte for byte, the line the tool prints for it. An earlier
+pair with matching checksum files, or a current Release beside an earlier
+Debug pair, stops it before anything is unpacked. After it passes:
+
+1. `hgl --version` prints the version and hgraph tag. The release's
+   `libexec/hgraph-sdk/hgl-sdk.txt` names the pinned tag and commit and
+   `arrow=off`, with no `build-type` line. Unpacked into a second clean copy
+   of the release, the debug archive's stamp adds `build-type=Debug`, and
+   `libexec/hgraph-debug/hgl-debug.txt` is the version. From `$REPO`,
+   `hgl_build_tool verify` and `verify-debug` pass on the two trees.
+2. In `"$W"`, the README's consumer commands exit 0.
+3. In `"$W/note"`, the release note's commands print what the note shows.
+4. From `$REPO`, `scripts/check-debug-release.sh "$ARCHIVES"` passes.
+
 ## Update the Homebrew tap
 
 The tag run does this itself once it has published the release
