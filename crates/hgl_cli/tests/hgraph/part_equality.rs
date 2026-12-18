@@ -1707,3 +1707,65 @@ fn a_part_shown_alike_is_reported_by_its_type() {
         }
     }
 }
+
+/// OPS-2, TYPE-18, CTRL-16, GEN-10, GEN-16: the crossed `Grade` is
+/// reported by `hgl check` and `hgl emit` where a kept lambda's
+/// Type-valued generic argument queries `twice(same, p)` (#1787), where a
+/// field loop's folded guard queries a bare `eq_` or `ne_` callback
+/// (#1788), and at a direct call and a callback of a function with a type
+/// pack, through its scalar requirement and one over its members (#1779).
+#[test]
+fn a_query_argument_a_folded_guard_and_a_type_pack_report_their_parts() {
+    let root = scratch("part-equality-1787-1788-1779");
+    let head = "module review\n\
+                struct Grade { rank: i64 }\n\
+                impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+                impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n\
+                const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n";
+    let guard = |callback: &str| {
+        format!(
+            "{head}struct Mixed {{\n    a: tuple<Grade, i64>\n    b: i64\n}}\n\
+             export const fn probe(p: Mixed) -> bool {{\n    \
+             var hit = false\n    \
+             for k, item in p {{\n        \
+             if type(twice({callback}, item)) == type(true) {{ hit = true }}\n    \
+             }}\n    \
+             return hit\n\
+             }}\n"
+        )
+    };
+    let cases = [
+        (
+            "query-argument",
+            format!(
+                "{head}const key: str = \"p\"\n\
+                 const fn tag<const K: Type>() -> Type => K\n\
+                 const fn keep<...Ps>(f: const fn(...{{Ps}}) -> bool, x: Ps[key]) -> bool => true\n\
+                 export const fn probe(x: tuple<Grade, i64>) -> bool =>\n    \
+                 keep(fn(p: tuple<Grade, i64>) => tag<type(twice(same, p))>() == type(true), x)\n"
+            ),
+            vec!["Grade"],
+        ),
+        ("guard-eq", guard("eq_"), vec!["Grade"]),
+        ("guard-ne", guard("ne_"), vec!["Grade"]),
+        (
+            "type-pack",
+            format!(
+                "{head}const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
+                 const fn apply2(f: const fn(i64, i64, tuple<tuple<Grade, i64>, i64>) -> bool, a: tuple<tuple<Grade, i64>, i64>) -> bool => f(1, 1, a)\n\
+                 export const fn direct(x: tuple<Grade, Grade>) -> bool => splat(x, x, (1, 2))\n\
+                 export const fn member(x: tuple<tuple<Grade, i64>, i64>) -> bool => apply2(splat, x)\n"
+            ),
+            vec!["Grade", "Grade"],
+        ),
+    ];
+    for (name, review, parts) in cases {
+        for run in reported_parts(&root, name, &[("review.hgl", review.as_str())]) {
+            let (command, stderr) = (run.command, &run.stderr);
+            assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
+            assert_eq!(run.parts, parts, "{name} {command}: {stderr}");
+            assert_eq!(errors(stderr), parts.len(), "{name} {command}: {stderr}");
+        }
+    }
+}

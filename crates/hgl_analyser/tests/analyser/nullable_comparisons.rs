@@ -739,7 +739,7 @@ fn a_callback_part_does_not_rank_the_enclosing_candidates() {
 /// GEN-10, GEN-16: a callback with a type pack still answers its
 /// requirement over a scalar generic, `eq_(U, U)`, and that structural
 /// `==`'s parts are checked; with one `Grade` equality it is accepted
-/// (#1773, Sol r1). A requirement over the pack's members is #1779.
+/// (#1773, Sol r1). One over the pack's members is checked too (#1779).
 #[test]
 fn a_callback_with_a_type_pack_checks_its_scalar_requirement() {
     let splat = concat!(
@@ -2254,4 +2254,170 @@ fn a_folded_field_loop_guard_keeps_its_query_checks() {
             }
         }
     }
+}
+
+/// TYPE-18, FN-17, GEN-5, OPS-2: a `type(...)` query given as a
+/// Type-valued generic argument, `tag<type(...)>()` or `tag(K:
+/// type(...))`, in a lambda kept against a reflected template keeps the
+/// part checks of the callbacks read in it, `same`, `eq_` and `ne_`. The
+/// crossed `Grade` is reported once at the callback for a keyed function
+/// and a keyed public operator; with one equality both are accepted
+/// (#1787).
+#[test]
+fn a_type_argument_query_in_a_kept_lambda_keeps_its_checks() {
+    for crossed in [true, false] {
+        let equality = if crossed {
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+        } else {
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+        };
+        for callback in ["same", "eq_", "ne_"] {
+            for (argument, column) in [
+                (format!("tag<type(twice({callback}, p))>()"), 53),
+                (format!("tag(K: type(twice({callback}, p)))"), 56),
+            ] {
+                for (receiver, line) in [
+                    (
+                        "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                        11,
+                    ),
+                    (
+                        "operator keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool\n\
+                         impl const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                        12,
+                    ),
+                ] {
+                    let source = format!(
+                        "struct Grade {{ rank: i64 }}\n\
+                         {equality}\
+                         const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                         const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+                         const key: str = \"p\"\n\
+                         const fn tag<const K: Type>() -> Type => K\n\
+                         {receiver}\
+                         const fn probe(x: tuple<Grade, i64>) -> bool =>\n    \
+                         keep(fn(p: tuple<Grade, i64>) => {argument} == type(true), x)\n"
+                    );
+                    let checked = module(&source);
+                    let mut summary = checked.summary();
+                    summary.retain(|line| !line.contains("candidates_tie"));
+                    let expected = if crossed {
+                        vec![format!(
+                            "m.hgl:{line}:{column} operator/operator.no_candidate OPS-2, GEN-5"
+                        )]
+                    } else {
+                        vec![]
+                    };
+                    assert_eq!(summary, expected, "{source}\n{}", checked.report);
+                }
+            }
+        }
+    }
+}
+
+/// CTRL-12, CTRL-16, TYPE-18, OPS-2: a field loop's `if` whose guard is a
+/// `type(...)` query is checked before it folds, with no enclosing
+/// callback: a bare `eq_` or `ne_` read in the query, as `same`, has its
+/// parts checked, the query's operand typed and not evaluated. The
+/// crossed `Grade` is reported once at the callback in both field orders,
+/// whichever branch the guard selects; with one equality all are
+/// accepted (#1788).
+#[test]
+fn a_folded_field_loop_guard_checks_a_bare_callback() {
+    for crossed in [true, false] {
+        let equality = if crossed {
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+        } else {
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+        };
+        for fields in [
+            "    a: tuple<Grade, i64>\n    b: i64\n",
+            "    b: i64\n    a: tuple<Grade, i64>\n",
+        ] {
+            for callback in ["same", "eq_", "ne_"] {
+                for guard in [
+                    format!("type(twice({callback}, item)) == type(true)"),
+                    format!("type(twice({callback}, item)) == type(1)"),
+                ] {
+                    let source = format!(
+                        "struct Grade {{ rank: i64 }}\n\
+                         {equality}\
+                         const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                         const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n\
+                         struct Mixed {{\n{fields}}}\n\
+                         const fn probe(p: Mixed) -> bool {{\n    \
+                         var hit = false\n    \
+                         for k, item in p {{\n        \
+                         if {guard} {{ hit = true }}\n    \
+                         }}\n    \
+                         return hit\n\
+                         }}\n"
+                    );
+                    let checked = module(&source);
+                    let mut summary = checked.summary();
+                    summary.retain(|line| !line.contains("candidates_tie"));
+                    let expected = if crossed {
+                        vec!["m.hgl:14:23 operator/operator.no_candidate OPS-2, GEN-5".to_string()]
+                    } else {
+                        vec![]
+                    };
+                    assert_eq!(summary, expected, "{source}\n{}", checked.report);
+                }
+            }
+        }
+    }
+}
+
+/// OPS-2, GEN-10, GEN-16: a function with a type pack answers its scalar
+/// requirement, `eq_(U, U)`, and its requirement over the pack's members,
+/// `each T in types(Ps) { eq_(T, T) -> bool }`, at a direct call and at
+/// a callback, and the parts of each structural `==` are checked: the
+/// crossed `Grade` of `tuple<Grade, Grade>` given for `U`, and inside
+/// `tuple<Grade, i64>` given as a member, is reported once at each call.
+/// A call whose `requires` does not hold reports that alone; with one
+/// equality all are accepted (#1779).
+#[test]
+fn a_function_with_a_type_pack_checks_its_requirements_parts() {
+    let splat = concat!(
+        "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) { eq_(T, T) -> bool } => a == b\n",
+        "const fn apply2(f: const fn(i64, i64, tuple<tuple<Grade, i64>, i64>) -> bool, a: tuple<tuple<Grade, i64>, i64>) -> bool => f(1, 1, a)\n",
+        "const fn direct(x: tuple<Grade, Grade>) -> bool => splat(x, x, (1, 2))\n",
+        "const fn member(x: tuple<Grade, i64>) -> bool => splat(1, 1, (x, 2))\n",
+        "const fn callback(x: tuple<tuple<Grade, i64>, i64>) -> bool => apply2(splat, x)\n",
+        "const fn clean(x: i64) -> bool => splat(x, x, (1, \"a\"))\n",
+    );
+    let crossed = module(&format!("{}{splat}", callback_grade(true)));
+    assert_eq!(
+        crossed.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:10:52 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:11:50 operator/operator.no_candidate OPS-2, GEN-5",
+            "m.hgl:12:71 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        crossed.report
+    );
+    let declared = module(&format!("{}{splat}", callback_grade(false)));
+    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+    let unmet = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "operator judge<T>(a: T) -> bool\n",
+            "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) { eq_(T, T) -> bool && judge(T) -> bool } => a == b\n",
+            "const fn member(x: tuple<Grade, i64>) -> bool => splat(1, 1, (x, 2))\n",
+        ),
+    ));
+    let mut summary = unmet.summary();
+    summary.retain(|line| !line.contains("candidates_tie"));
+    assert_eq!(
+        summary,
+        ["m.hgl:10:50 constraint/requires.unmet GEN-3"],
+        "{}",
+        unmet.report
+    );
 }

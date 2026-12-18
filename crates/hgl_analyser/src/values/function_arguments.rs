@@ -265,9 +265,8 @@ impl<'a> Typer<'a> {
     /// template's result was still open, it is tested first: one that
     /// does not hold is that report, with no part reported beside it,
     /// and so is one rejected where it was read.
-    /// GEN-10: beside a type pack, the scalar requirements are answered
-    /// for this check alone, the pack left unknown; one over the pack's
-    /// members is not answered here (#1779).
+    /// GEN-10: beside a type pack, the scalar requirements and those over
+    /// the pack's members are answered for this check alone (#1779).
     ///
     /// [`Modes::defer_parts`]: super::Modes::defer_parts
     fn check_function_callback(
@@ -284,7 +283,11 @@ impl<'a> Typer<'a> {
         let answers = if type_packs.is_empty() {
             requirements
         } else {
-            packed = self.answers(module, declaration, generics);
+            packed = [
+                self.answers(module, declaration, generics),
+                self.member_answers((module, declaration), generics, type_packs),
+            ]
+            .concat();
             &packed
         };
         if !self.compares_structurally(answers) {

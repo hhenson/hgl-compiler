@@ -2129,8 +2129,26 @@ impl<'a> Typer<'a> {
         };
         // OPS-2: a structural `==` that answers a requirement at this
         // call, where its types are known, has an equality for each
-        // part (GEN-16).
-        self.check_answers(&requirements, at);
+        // part (GEN-16). Beside a type pack, the scalar requirements and
+        // those over the pack's members are answered for this check
+        // alone, where the call's `requires` was judged and holds
+        // (GEN-3, GEN-10, #1779).
+        if first_pack.is_none() {
+            self.check_answers(&requirements, at);
+        } else if judged
+            && unresolved.is_empty()
+            && !defer_pack_members
+            && !super::requirements::rejected_instance(
+                program,
+                ((module, declaration), at),
+                (&resolved, &type_packs),
+                self.results.diagnostics,
+            )
+        {
+            let mut answers = self.answers(module, declaration, &resolved);
+            answers.extend(self.member_answers((module, declaration), &resolved, &type_packs));
+            self.check_answers(&answers, at);
+        }
         // GEN-13, TYPE-18: settlement also follows dependencies inside
         // descriptor constants. Any of these parameters may be left open.
         if self.modes.graph
