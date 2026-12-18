@@ -268,7 +268,7 @@ impl<'a> Typer<'a> {
                 let written = |operand: &SourceUse| -> Option<Type> {
                     let read = program.written_of(operand.owner, operand.used)?;
                     let ty = match &packs {
-                        Some(packs) => packs.project_operand(&read.ty, &map).ok()?,
+                        Some(packs) => packs.project(&read.ty, &map).ok()?,
                         None => substitute_within(&read.ty, &map),
                     };
                     let ty = placed(ty, &own);

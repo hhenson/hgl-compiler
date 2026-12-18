@@ -455,7 +455,7 @@ fn a_valid_exclusion_checks_the_reflected_pack_against_its_bound() {
 #[test]
 fn a_failed_callback_argument_leaves_the_reflected_pack_unchecked() {
     let checked = module(concat!(
-        "const fn sample<R, ...Ps{2}>(given: tuple<Ps>, f: const fn(...{Ps}) -> R) -> bool => true\n",
+        "const fn sample<R, ...Ps{2}>(given: tuple<...Ps>, f: const fn(...{Ps}) -> R) -> bool => true\n",
         "const fn probe() -> bool => sample((2.0, 3), true)\n",
     ));
     assert_eq!(

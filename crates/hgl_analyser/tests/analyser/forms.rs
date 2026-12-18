@@ -532,9 +532,9 @@ fn candidate_results_refine_their_public_declaration() {
 #[test]
 fn a_homogeneous_candidate_binds_its_operator_tuple_pack() {
     let checked = module(concat!(
-        "operator pair<...Ts>(values: ...Ts) -> tuple<Ts>\n",
+        "operator pair<...Ts>(values: ...Ts) -> tuple<...Ts>\n",
         "impl const fn pair(values: ...i64{2}) -> tuple<i64, i64> => (1, 2)\n",
-        "operator nested<...Ts>(values: ...Ts) -> list<tuple<bool, Ts>>\n",
+        "operator nested<...Ts>(values: ...Ts) -> list<tuple<bool, ...Ts>>\n",
         "impl const fn nested(values: ...i64{2}) -> list<tuple<bool, i64, i64>> => [(true, 1, 2)]\n",
         "test pair_value { assert pair(10, 20) == (1, 2) }\n",
     ));
@@ -546,9 +546,9 @@ fn a_homogeneous_candidate_binds_its_operator_tuple_pack() {
 #[test]
 fn a_homogeneous_candidate_rejects_incompatible_tuple_results() {
     let checked = module(concat!(
-        "operator short<...Ts>(values: ...Ts) -> tuple<Ts>\n",
+        "operator short<...Ts>(values: ...Ts) -> tuple<...Ts>\n",
         "impl const fn short(values: ...i64{2}) -> tuple<i64> => (1,)\n",
-        "operator mixed<...Ts>(values: ...Ts) -> tuple<Ts>\n",
+        "operator mixed<...Ts>(values: ...Ts) -> tuple<...Ts>\n",
         "impl const fn mixed(values: ...i64{2}) -> tuple<i64, f64> => (1, 2.0)\n",
     ));
     assert_eq!(checked.findings.len(), 2, "{}", checked.report);

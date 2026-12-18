@@ -257,7 +257,8 @@ const fn growing(a: list<i64>) -> i64 => pick(a)"
 
 /// TYPE-10, GEN-5: Core's `join` selects its `...list<str>{1}` candidate
 /// for a `list<str, 3>` and, lifted, for `map`'s fixed-size result. Core's
-/// `convert` to `str` selects its sized list candidates, with no tie.
+/// `convert` to `str` selects its one list candidate, `list<T>`, for a
+/// fixed-size list (Core #618), with no tie.
 #[test]
 fn cores_join_takes_a_fixed_list_and_a_map_result() {
     let checked = module(
@@ -280,14 +281,11 @@ const fn shown_nullable(a: list<i64?, 3>) -> str => convert<str>(a)",
         "{:?}",
         selected(&checked, "joined")
     );
-    assert_eq!(selected(&checked, "shown"), ["convert(list<T, N>)"]);
+    assert_eq!(selected(&checked, "shown"), ["convert(list<T>)"]);
     // Core #224 removed the nullable-list convert candidates: a nullable
-    // part is written through collection_text_member, so the sized list
+    // part is written through collection_text_member, so the list
     // candidate binds its T to i64? here.
-    assert_eq!(
-        selected(&checked, "shown_nullable"),
-        ["convert(list<T, N>)"]
-    );
+    assert_eq!(selected(&checked, "shown_nullable"), ["convert(list<T>)"]);
 }
 
 /// FN-11, TYPE-10: a lifted call of a value candidate whose `list<T>`

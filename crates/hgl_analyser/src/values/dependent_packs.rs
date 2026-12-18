@@ -13,7 +13,7 @@ use super::candidates::Given;
 use super::function_arguments::CallbackInputs;
 use super::inference::{pack_bounds, type_pack};
 use super::{Candidate, Typer};
-use crate::declared::{substitute_storage, substitute_with_packs, weight};
+use crate::declared::{substitute_storage, weight};
 use crate::hir::{Callee, Expr, ExprKind, PackKey, ReflectedInputs, TypePackArgument};
 use crate::types::{
     Argument as GenericArgument, Constant, ConstantValue, Detail, FunctionType, GenericParameter,
@@ -67,9 +67,14 @@ impl<'p> PackTypes<'p> {
             let mut unresolved = Vec::new();
             let mut types = Vec::new();
             for ty in std::mem::take(&mut pack.types) {
-                let source = match &ty {
-                    Type::Parameter { at, .. } if sources.contains(at) => Some(*at),
-                    _ => None,
+                // GEN-30: `...list<Us>` takes the pattern for each of the
+                // types the source supplies.
+                let (source, pattern) = match &ty {
+                    Type::Parameter { at, .. } if sources.contains(at) => (Some(*at), None),
+                    Type::Expansion { pack: at, pattern } if sources.contains(at) => {
+                        (Some(*at), Some(pattern.as_ref().clone()))
+                    }
+                    _ => (None, None),
                 };
                 let supplied = source.and_then(|source| {
                     self.packs
@@ -80,7 +85,15 @@ impl<'p> PackTypes<'p> {
                 if let Some(given) = supplied
                     && (given.forwarded_from.is_none() || !given.tuple_sources.is_empty())
                 {
-                    types.extend(given.types.iter().cloned());
+                    match (&pattern, source) {
+                        (Some(pattern), Some(source)) => types.extend(
+                            given
+                                .types
+                                .iter()
+                                .map(|each| crate::declared::expand_pattern(pattern, source, each)),
+                        ),
+                        _ => types.extend(given.types.iter().cloned()),
+                    }
                     for source in &given.tuple_sources {
                         if !unresolved.contains(source) {
                             unresolved.push(*source);
@@ -95,9 +108,13 @@ impl<'p> PackTypes<'p> {
                     types.push(ty);
                 }
             }
-            pack.keys = (0..types.len())
-                .map(crate::hir::PackKey::Position)
-                .collect();
+            // GEN-32 (proposed): keys a named pack took from the call keep
+            // their names once the source gives as many types.
+            if pack.keys.len() != types.len() {
+                pack.keys = (0..types.len())
+                    .map(crate::hir::PackKey::Position)
+                    .collect();
+            }
             pack.types = types;
             pack.forwarded_from = unresolved.first().copied();
             pack.tuple_sources = unresolved;
@@ -128,36 +145,15 @@ impl<'p> PackTypes<'p> {
         }
     }
 
-    /// Specialize a written type, including its GEN-17 member types.
+    /// Specialize a written type, including its GEN-17 member types. A
+    /// type pack expands in a struct application's arguments, as in
+    /// `Packed<bool, ...Ts, A>`, as it does in a tuple's elements (GEN-10d).
     pub(crate) fn project(
         &self,
         ty: &Type,
         map: &[(Location, &GenericArgument)],
     ) -> Result<Type, MemberFault> {
         let (ty, faults) = self.project_known(ty, map, &[]);
-        faults.into_iter().next().map_or(Ok(ty), Err)
-    }
-
-    /// Specialize the type a named operator requirement supplies. GEN-10: a
-    /// type pack expands in a struct application's arguments, as in
-    /// `Packed<bool, ...Ts, A>`, as it does in a tuple's elements.
-    pub(super) fn project_operand(
-        &self,
-        ty: &Type,
-        map: &[(Location, &GenericArgument)],
-    ) -> Result<Type, MemberFault> {
-        self.project_as(ty, map, true)
-    }
-
-    /// [`PackTypes::project_operand`] where `operand`, for a type a named
-    /// operator requirement supplies, and [`PackTypes::project`] otherwise.
-    pub(super) fn project_as(
-        &self,
-        ty: &Type,
-        map: &[(Location, &GenericArgument)],
-        operand: bool,
-    ) -> Result<Type, MemberFault> {
-        let (ty, faults) = self.project_in(ty, map, &[], operand);
         faults.into_iter().next().map_or(Ok(ty), Err)
     }
 
@@ -171,17 +167,16 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         unresolved: &[Location],
     ) -> (Type, Vec<MemberFault>) {
-        self.project_in(ty, map, unresolved, false)
+        self.project_in(ty, map, unresolved)
     }
 
-    /// [`PackTypes::project_known`], with `applications` saying whether a
-    /// pack also expands in a struct application's arguments.
+    /// [`PackTypes::project_known`]. A pack expands in a struct
+    /// application's arguments as in a tuple's elements (GEN-10d).
     fn project_in(
         &self,
         ty: &Type,
         map: &[(Location, &GenericArgument)],
         unresolved: &[Location],
-        applications: bool,
     ) -> (Type, Vec<MemberFault>) {
         let faults = RefCell::new(Vec::new());
         let member = |at, name: &str, key: &Constant| {
@@ -222,31 +217,36 @@ impl<'p> PackTypes<'p> {
             }
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let types = pack.types.clone();
-            if let Some(source) = pack.forwarded_from
-                && !types
-                    .iter()
-                    .any(|ty| matches!(ty, Type::Parameter { at, .. } if *at == source))
-            {
+            if pack.forwarded_from.is_some() && !pack.holds_its_source() {
                 // A reflected callback whose suffix is not yet supplied
                 // has no tuple arity. Keep the entire type unresolved.
                 untold_sequence.set(true);
                 return Some(Vec::new());
             }
+            // GEN-30 (proposed): a pack the caller passes on stands among
+            // the types as its own expansion, so that a pattern written
+            // for it stays an expansion of it.
+            let types = types
+                .into_iter()
+                .map(|ty| match ty {
+                    Type::Parameter { at, .. } if pack.tuple_sources.contains(&at) => {
+                        Type::Expansion {
+                            pack: at,
+                            pattern: Box::new(ty),
+                        }
+                    }
+                    other => other,
+                })
+                .collect();
             Some(types)
         };
         // Only a tuple expansion spends the sequence's combined weight;
         // a lookup of one reflected member keeps its existing bound.
-        let names_pack = |part: &Type| {
-            matches!(part, Type::Parameter { at, .. }
-                if self.packs.iter().any(|(bound, _)| bound == at))
-        };
         let expands = ty.any_part(
-            &|part| match part {
-                Type::Tuple(elements) => elements.iter().any(names_pack),
-                Type::Named { arguments, .. } if applications => arguments.iter().any(
-                    |argument| matches!(argument, GenericArgument::Type(ty) if names_pack(ty)),
-                ),
-                _ => false,
+            &|part| {
+                self.packs
+                    .iter()
+                    .any(|(bound, _)| crate::declared::spreads(part, *bound))
             },
             &|_| false,
         );
@@ -255,11 +255,7 @@ impl<'p> PackTypes<'p> {
         } else {
             self.heaviest
         };
-        let ty = if applications {
-            substitute_storage(ty, map, &member, &sequence, bound).unwrap_or(Type::Unknown)
-        } else {
-            substitute_with_packs(ty, map, &member, &sequence, bound)
-        };
+        let ty = substitute_storage(ty, map, &member, &sequence, bound).unwrap_or(Type::Unknown);
         let ty = if untold_sequence.get() {
             Type::Unknown
         } else {

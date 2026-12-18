@@ -339,9 +339,11 @@ impl<'a> RankingType<'a> {
         (!pack).then_some(at)
     }
 
+    /// The pack a tuple's element spreads: `...Ts`, held as the pack's
+    /// parameter, or a pattern's, `...list<Ts>` (GEN-30).
     fn pack_index(self, element: &Type) -> Option<usize> {
         let generics = self.generics;
-        let Type::Parameter { at, .. } = element else {
+        let (Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }) = element else {
             return None;
         };
         generics
@@ -375,6 +377,11 @@ impl<'a> RankingType<'a> {
                     .pack_index(element)
                     .and_then(self.pack_length)
                     .unwrap_or(1);
+                // Each entry of a pattern's expansion is the pattern.
+                let element = match element {
+                    Type::Expansion { pattern, .. } => pattern.as_ref(),
+                    other => other,
+                };
                 std::iter::repeat_n(Some(element), length)
             })
             .chain(std::iter::repeat(None));
