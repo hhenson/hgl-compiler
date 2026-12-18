@@ -261,6 +261,18 @@ fn replayed(at: Location) -> (Location, Argument) {
     (at, Argument::NoResult)
 }
 
+/// TYPE-18, GEN-7, ERR-12: mark a capture that only the instance's reread
+/// can settle. The query itself, bound to no result, says that the capture
+/// left out a type a trial needs, such as a guarded parameter's.
+fn waits(query: Location) -> (Location, Argument) {
+    (query, Argument::NoResult)
+}
+
+/// True where [`waits`] marked the capture of the query at `at`.
+fn only_in_instance(at: Location, bindings: &[(Location, Argument)]) -> bool {
+    bindings.contains(&waits(at))
+}
+
 /// The initializer of the local declared at `at` without a written type,
 /// whose type is the initializer's (EXPR-3).
 fn initializer(body: &crate::body::OwnerBody, at: Location) -> Option<crate::body::Use> {
@@ -1106,6 +1118,9 @@ impl Program {
         at: Location,
         bindings: &[(Location, Argument)],
     ) -> Option<Type> {
+        if only_in_instance(at, bindings) {
+            return None;
+        }
         if bindings.iter().any(|(_, arg)| match arg {
             Argument::Type(ty) => ty.identity().is_none(),
             Argument::Constant(c) => c.value.key().is_none(),
@@ -1189,7 +1204,14 @@ impl<'a> Typer<'a> {
     /// arguments are kept and the instance's reread settles the query.
     pub(super) fn query_bindings(&self, query: &SourceUse) -> Vec<(Location, Argument)> {
         let signature = self.env.signature;
-        let deferred = || signature.generics.iter().map(query_binding).collect();
+        let deferred = || {
+            signature
+                .generics
+                .iter()
+                .map(query_binding)
+                .chain([waits(query.at())])
+                .collect()
+        };
         let mut used = HashSet::new();
         let mut locals = Vec::new();
         let mut replays = Vec::new();

@@ -5303,6 +5303,43 @@ fn a_replayed_initializer_does_not_see_a_later_null_test() {
     );
 }
 
+/// GEN-7 D2/D4, ERR-12, TYPE-18, OPS-2: a capture that keeps only the
+/// generic arguments, for a replayed local or past the type-size bound,
+/// must not be read in a trial. There `p` would take its unguarded
+/// signature type and select `str` for `i64`, accepting the comparison.
+#[test]
+fn a_deferred_capture_does_not_read_a_guarded_parameter_unguarded() {
+    let chain: String = (0..22)
+        .map(|local| {
+            let operand = if local < 2 {
+                "xs".to_owned()
+            } else {
+                format!("keep(xs, l{}.rank, l{}.rank)", local - 2, local - 1)
+            };
+            format!("    var l{local}: Tag<type(descriptor({operand}))>\n")
+        })
+        .collect();
+    let ranks: Vec<String> = (0..22).map(|local| format!("l{local}.rank")).collect();
+    let past_bound = format!(
+        "{chain}    if p != null {{\n        let tag = Tag<type(pick(describe(p), {}))>(rank: 1)\n",
+        ranks.join(" + ")
+    );
+    let replayed = "    let m = describe(p)\n    if p != null {\n        let tag = Tag<type(pick(describe(p), m))>(rank: 1)\n";
+    for body in [replayed.to_owned(), past_bound] {
+        let declaration = format!(
+            r#"{TAG_QUERY}{MAYBE}const fn keep<T>(xs: list<T>, x: i64, y: i64) -> list<T> => xs
+const fn pick<A, B>(a: A, b: B) -> A => a
+const fn probe<T>(xs: list<T>, p: T?) -> bool requires T in {{i64, str}} {{
+{body}        return (tag, 1) == (Tag<type("")>(rank: 1), 1)
+    }}
+    return false
+}}
+"#
+        );
+        rejects_member(&declaration, "==", "OPS-2", "i64");
+    }
+}
+
 /// GEN-7 D2: check the failing member at the operator in an uncalled declaration.
 fn rejects_member(source: &str, operator: &str, rule: &str, member: &str) {
     let checked = module(source);
