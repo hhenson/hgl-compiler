@@ -254,6 +254,13 @@ fn query_binding(g: &crate::GenericParameter) -> (Location, Argument) {
     (g.at, arg)
 }
 
+/// TYPE-18, GEN-7: mark a provisional local for replay. A local is
+/// otherwise bound to its type; binding it to no result says its type
+/// is its initializer's where the query is read.
+fn replayed(at: Location) -> (Location, Argument) {
+    (at, Argument::NoResult)
+}
+
 /// The initializer of the local declared at `at` without a written type,
 /// whose type is the initializer's (EXPR-3).
 fn initializer(body: &crate::body::OwnerBody, at: Location) -> Option<crate::body::Use> {
@@ -1129,8 +1136,11 @@ impl Program {
 impl<'a> Typer<'a> {
     /// TYPE-18, GEN-7: restore the captured local types after substitution.
     /// The resolved reference identifies the binding even under shadowing.
-    /// A local left out of the capture is typed from its initializer
-    /// under these bindings. Typing it evaluates nothing (TYPE-18).
+    /// A local the capture marks for replay ([`replayed`]) is typed from
+    /// its initializer under these bindings, which evaluates nothing.
+    /// Any other local left out, and a replayed one that can be null,
+    /// stays undeclared: the query is not settled here, and waits for
+    /// the instance's reread.
     fn declare_query_locals(
         &mut self,
         query: &SourceUse,
@@ -1149,15 +1159,24 @@ impl<'a> Typer<'a> {
             let Some(name) = crate::body::walk::name(query.body(), reference) else {
                 continue;
             };
-            let ty =
-                if let Some((_, Argument::Type(ty))) = bindings.iter().find(|(loc, _)| loc == at) {
-                    ty.clone()
-                } else if let Some(value) = initializer(query.body(), *at) {
+            let ty = match bindings.iter().find(|(loc, _)| loc == at) {
+                Some((_, Argument::Type(ty))) => ty.clone(),
+                Some((_, Argument::NoResult)) => {
+                    let Some(value) = initializer(query.body(), *at) else {
+                        continue;
+                    };
                     self.declare_query_locals(query, value, bindings);
-                    self.in_type_query(|typer| typer.read_source(&query.to(value), None).ty)
-                } else {
-                    continue;
-                };
+                    let ty =
+                        self.in_type_query(|typer| typer.read_source(&query.to(value), None).ty);
+                    // ERR-12: where its type was unknown, the declaration
+                    // could not tell whether a null test guards the query.
+                    if matches!(ty, Type::Nullable(_)) {
+                        continue;
+                    }
+                    ty
+                }
+                _ => continue,
+            };
             self.declare(&name.text, *at, *kind, ty, true);
         }
     }
@@ -1165,27 +1184,40 @@ impl<'a> Typer<'a> {
     /// TYPE-18, GEN-7: capture only bindings the cold operand uses. An
     /// unrelated generic may remain open in a membership trial. A default
     /// likewise need not depend on the parameter it supplies.
+    ///
+    /// Where the capture cannot be read in a trial, only the generic
+    /// arguments are kept and the instance's reread settles the query.
     pub(super) fn query_bindings(&self, query: &SourceUse) -> Vec<(Location, Argument)> {
         let signature = self.env.signature;
+        let deferred = || signature.generics.iter().map(query_binding).collect();
         let mut used = HashSet::new();
         let mut locals = Vec::new();
-        let mut roots = vec![query.used];
-        while let Some(root) = roots.pop() {
+        let mut replays = Vec::new();
+        // The query, then each initializer replayed for it.
+        let mut roots = vec![(query.used, false)];
+        while let Some((root, in_initializer)) = roots.pop() {
             for reference in crate::body::walk::references(query.body(), root) {
                 let Some(Binding::Local { at, .. }) =
                     self.env.program.binding_of(query.owner, reference)
                 else {
                     continue;
                 };
+                let declared = self.flow.declared.get(at).copied();
+                let read = declared.map(|id| self.flow.local_read_type(id));
+                // ERR-12: a guard at the query may postdate the local whose
+                // initializer reads this binding. Replay reads it unrefined.
+                if in_initializer && read.is_some_and(|(_, present)| present) {
+                    return deferred();
+                }
+                // A generic parameter is recorded as used, and has no local.
                 if !used.insert(*at) {
                     continue;
                 }
-                let Some(&id) = self.flow.declared.get(at) else {
+                let (Some(id), Some((ty, present))) = (declared, read) else {
                     continue;
                 };
                 // TYPE-18, ERR-12: replay starts outside the enclosing
                 // guard. Only unrefined parameters can use the signature.
-                let (ty, present) = self.flow.local_read_type(id);
                 if !present && signature.parameters.iter().any(|p| p.at == *at) {
                     continue;
                 }
@@ -1194,42 +1226,51 @@ impl<'a> Typer<'a> {
                     // change in the instance. Capture what its initializer
                     // reads, and type the initializer where the query is read.
                     match initializer(query.body(), *at) {
-                        Some(value) if !present => roots.push(value),
                         // A guard can refine what the initializer gives.
-                        _ => return signature.generics.iter().map(query_binding).collect(),
+                        Some(value) if !present => {
+                            roots.push((value, true));
+                            replays.push(*at);
+                        }
+                        _ => return deferred(),
                     }
                     continue;
                 }
                 locals.push((*at, ty));
             }
         }
+        let visible: Vec<_> = signature
+            .generics
+            .iter()
+            .filter(|generic| {
+                let mentions = |ty: &Type| super::inference::mentions(ty, &[generic.at]);
+                used.contains(&generic.at)
+                    || signature
+                        .parameters
+                        .iter()
+                        .any(|p| used.contains(&p.at) && mentions(&p.ty))
+                    || locals.iter().any(|(_, ty)| mentions(ty))
+            })
+            .collect();
         // TYPE-18, GEN-13: a local's type can hold an earlier capture, so
-        // each capture can repeat all before it. Weigh before copying; past
-        // the type-size bound, keep the body dependent on its generics.
-        let captured = locals
+        // each capture can repeat all before it. Weigh the query before
+        // copying, with room for the type that holds it.
+        let query_weight = locals
             .iter()
             .map(|(_, ty)| crate::declared::weight(ty))
-            .fold(signature.generics.len(), usize::saturating_add);
-        if captured > crate::declared::WEIGHT {
-            return signature.generics.iter().map(query_binding).collect();
+            .fold(1 + visible.len() + replays.len(), usize::saturating_add);
+        if query_weight >= crate::declared::WEIGHT {
+            return deferred();
         }
-        let visible = signature.generics.iter().filter(|generic| {
-            let mentions = |ty: &Type| super::inference::mentions(ty, &[generic.at]);
-            used.contains(&generic.at)
-                || signature
-                    .parameters
-                    .iter()
-                    .any(|p| used.contains(&p.at) && mentions(&p.ty))
-                || locals.iter().any(|(_, ty)| mentions(ty))
-        });
         // Capture only types, so no initializer runs in the query.
         visible
+            .into_iter()
             .map(query_binding)
             .chain(
                 locals
                     .iter()
                     .map(|&(at, ty)| (at, Argument::Type(ty.clone()))),
             )
+            .chain(replays.into_iter().map(replayed))
             .collect()
     }
 

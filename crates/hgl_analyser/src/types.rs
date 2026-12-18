@@ -655,6 +655,8 @@ pub enum ConstantValue {
         /// Location of the lexical type query.
         at: Location,
         /// Generic arguments and types of referenced locals, keyed by declaration.
+        /// A local bound to [`Argument::NoResult`] takes its initializer's type
+        /// where the query is read (GEN-7 I3).
         bindings: Vec<(Location, Argument)>,
     },
     /// An `i64`.

@@ -724,36 +724,34 @@ pub(crate) fn mentions(ty: &Type, own: &[Location]) -> bool {
 pub(crate) const WEIGHT: usize = 10_000;
 
 /// How much a type weighs: one for itself and for each type inside it.
+/// A query's captured types are copies, and each is charged.
 pub(crate) fn weight(ty: &Type) -> usize {
-    1 + match ty {
-        Type::Named { arguments, .. } => arguments
-            .iter()
-            .map(|argument| match argument {
-                Argument::Type(argument) => weight(argument),
-                Argument::Constant(constant) => constant_weight(&constant.value),
-                Argument::NoResult => 1,
-            })
-            .sum(),
-        Type::Tuple(elements) => elements.iter().map(weight).sum(),
-        Type::List { element, .. } => weight(element),
+    let sum = |types: &mut dyn Iterator<Item = usize>| types.fold(1, usize::saturating_add);
+    match ty {
+        Type::Named { arguments, .. } => sum(&mut arguments.iter().map(argument_weight)),
+        Type::Tuple(elements) => sum(&mut elements.iter().map(weight)),
+        Type::List { element, .. } => sum(&mut std::iter::once(weight(element))),
         Type::Set(inner)
         | Type::Endpoint(inner)
         | Type::Atomic(inner)
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
-        | Type::StripNull(inner) => weight(inner),
-        Type::Dict { key, value } => weight(key) + weight(value),
-        Type::RollingWindow { value, .. } => weight(value),
-        Type::Result { value, error } => weight(value) + weight(error),
-        Type::Function(function) => {
-            function
-                .parameters
-                .iter()
-                .map(|parameter| weight(parameter.ty()))
-                .sum::<usize>()
-                + function.result.as_ref().map_or(0, weight)
+        | Type::StripNull(inner)
+        | Type::RollingWindow { value: inner, .. } => sum(&mut std::iter::once(weight(inner))),
+        Type::Dict {
+            key: first,
+            value: second,
         }
+        | Type::Result {
+            value: first,
+            error: second,
+        } => sum(&mut [weight(first), weight(second)].into_iter()),
+        Type::Function(function) => sum(&mut function
+            .parameters
+            .iter()
+            .map(|parameter| weight(parameter.ty()))
+            .chain(function.result.as_ref().map(weight))),
         Type::TypeValue
         | Type::Scalar(_)
         | Type::Parameter { .. }
@@ -761,22 +759,38 @@ pub(crate) fn weight(ty: &Type) -> usize {
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => 0,
+        | Type::Unknown => 1,
     }
 }
 
-/// TYPE-18: a constant weighs one, and a deferred query also carries
-/// the types it captured. Each capture is a copy, so each is charged.
+/// How much a generic argument weighs: a type as [`weight`] has it, and
+/// a constant as [`constant_weight`] has it.
+pub(crate) fn argument_weight(argument: &Argument) -> usize {
+    match argument {
+        Argument::Type(ty) => weight(ty),
+        Argument::Constant(constant) => constant_weight(&constant.value),
+        Argument::NoResult => 1,
+    }
+}
+
+/// TYPE-18: a constant weighs one, and also each type it holds: a type
+/// value, the types a deferred query captured, and those of its parts.
 fn constant_weight(value: &ConstantValue) -> usize {
+    let sum = |parts: &mut dyn Iterator<Item = usize>| parts.fold(1, usize::saturating_add);
     match value {
-        ConstantValue::InstanceTypeQuery { bindings, .. } => bindings
+        ConstantValue::Type(ty) => sum(&mut std::iter::once(weight(ty))),
+        ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
             .iter()
-            .map(|(_, argument)| match argument {
-                Argument::Type(ty) => weight(ty),
-                Argument::Constant(constant) => constant_weight(&constant.value),
-                Argument::NoResult => 1,
-            })
-            .fold(1, usize::saturating_add),
+            .map(|(_, argument)| argument_weight(argument))),
+        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
+            sum(&mut parts.iter().map(constant_weight))
+        }
+        ConstantValue::Constructed { from: part, .. } | ConstantValue::Unary(_, part) => {
+            sum(&mut std::iter::once(constant_weight(part)))
+        }
+        ConstantValue::Binary(_, first, second) | ConstantValue::RangeLength(first, second) => {
+            sum(&mut [constant_weight(first), constant_weight(second)].into_iter())
+        }
         _ => 1,
     }
 }
@@ -1095,10 +1109,7 @@ pub(crate) fn substitute_with_packs(
 ) -> Type {
     let heaviest = map
         .iter()
-        .map(|(_, argument)| match argument {
-            Argument::Type(argument) => weight(argument),
-            Argument::Constant(_) | Argument::NoResult => 1,
-        })
+        .map(|(_, argument)| argument_weight(argument))
         .max()
         .unwrap_or(1);
     if weight(ty).saturating_mul(heaviest.max(pack_weight)) > WEIGHT {
@@ -1119,10 +1130,7 @@ pub(crate) fn substitute_storage(
 ) -> Option<Type> {
     let heaviest = map
         .iter()
-        .map(|(_, argument)| match argument {
-            Argument::Type(ty) => weight(ty),
-            _ => 1,
-        })
+        .map(|(_, argument)| argument_weight(argument))
         .max()
         .unwrap_or(1);
     (weight(ty).saturating_mul(heaviest.max(pack_weight)) <= WEIGHT)
