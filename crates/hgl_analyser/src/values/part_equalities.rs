@@ -190,7 +190,7 @@ impl Typer<'_> {
 
     /// True where the sink holds a report of the part `report` reports,
     /// at its site, whatever type held it: of the part's type, as its
-    /// related places name each declaration in it ([`part_report`]).
+    /// related places and its note tell it ([`part_report`]).
     fn part_reported(&self, report: &Diagnostic) -> bool {
         let Some(clause) = report
             .message
@@ -203,6 +203,7 @@ impl Typer<'_> {
             other.primary == report.primary
                 && is_part_report(other)
                 && other.related == report.related
+                && other.notes == report.notes
                 && other.message.ends_with(clause)
         })
     }
@@ -258,8 +259,10 @@ const PART_RULE: &str = "OPS-2, GEN-5";
 /// The report that `==` of `compared`, at `at`, compares `part` by an
 /// `==` that selects no one candidate. Two types can be shown alike, as
 /// `Grade` of two modules (UNIT-4): the report names, as related
-/// places, the declaration of each named type in `part`, so that it is
-/// told by its type, by a reader and by [`Typer::part_reported`].
+/// places, the declaration of each named type in `part`, and, where two
+/// named types in it are shown alike, notes `part` with each named type
+/// written with its module's path, so that it is told by its type, by a
+/// reader and by [`Typer::part_reported`].
 fn part_report(program: &Program, compared: &Type, part: &Type, at: Location) -> Diagnostic {
     let mut report = error(
         Category::Operator,
@@ -293,11 +296,66 @@ fn part_report(program: &Program, compared: &Type, part: &Type, at: Location) ->
         },
         &|_| false,
     );
-    for (module, declaration, name) in named.into_inner() {
-        let declared = program.modules[module].declarations[declaration].at;
+    let named = named.into_inner();
+    for (module, declaration, name) in &named {
+        let declared = program.modules[*module].declarations[*declaration].at;
         report = report.with_related(declared, format!("`{name}` is declared here"));
     }
+    let alike = named
+        .iter()
+        .enumerate()
+        .any(|(index, (_, _, name))| named[..index].iter().any(|(_, _, other)| other == name));
+    if alike {
+        let mut qualified = part.clone();
+        qualify(program, &mut qualified);
+        report = report.with_note(format!("the part's type is `{qualified}`"));
+    }
     report
+}
+
+/// Writes each named type in `ty`, at any depth, with its module's path,
+/// and its test's where it is a test's (UNIT-4, TST-1), as
+/// [`part_report`] notes a part: `first::Grade`.
+fn qualify(program: &Program, ty: &mut Type) {
+    let inner = |ty: &mut Type| qualify(program, ty);
+    match ty {
+        Type::Named {
+            name,
+            module,
+            declaration,
+            arguments,
+            ..
+        } => {
+            let unit = &program.modules[*module];
+            let owner = unit.declarations[*declaration].test_owner;
+            *name = unit.qualified_declaration_name(name, owner);
+            for argument in arguments {
+                if let Argument::Type(argument) = argument {
+                    inner(argument);
+                }
+            }
+        }
+        Type::Tuple(elements) => elements.iter_mut().for_each(inner),
+        Type::List { element: one, .. }
+        | Type::Set(one)
+        | Type::Endpoint(one)
+        | Type::Atomic(one)
+        | Type::Delta(one)
+        | Type::Trace { cell: one, .. }
+        | Type::Nullable(one)
+        | Type::StripNull(one)
+        | Type::RollingWindow { value: one, .. } => inner(one),
+        Type::Dict { key, value } => {
+            inner(key);
+            inner(value);
+        }
+        Type::Result { value, error } => {
+            inner(value);
+            inner(error);
+        }
+        // A function's type is not compared part by part.
+        _ => {}
+    }
 }
 
 /// True where `report` is the report of a part with no one `==`

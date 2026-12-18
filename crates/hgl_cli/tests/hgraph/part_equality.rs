@@ -1571,3 +1571,139 @@ fn a_restored_or_shifted_part_report_is_not_repeated() {
         }
     }
 }
+
+/// OPS-2, CTRL-12, FN-17, GEN-17: a field loop in a lambda gives
+/// `sample((item, item), same<tuple<Grade, i64>>)` for an `i64` field,
+/// whose pack rejects `same`, and a `tuple<Grade, i64>` field, which
+/// fits. Each reading keeps its own verdict: the pack's mismatch and the
+/// crossed `Grade` are each reported once, whichever field is declared
+/// first, for a reflected and a fixed receiver (#1786, Astra r18).
+#[test]
+fn a_field_loop_reading_rejected_by_its_pack_leaves_another_checked() {
+    let root = scratch("part-equality-field-loop-pack");
+    let head = "module review\n\
+                struct Grade { rank: i64 }\n\
+                impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+                impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n\
+                const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+                const fn sample<...Ps>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n";
+    let step = "hit = sample((item, item), same<tuple<Grade, i64>>) && hit";
+    for (order, fields) in [
+        ("ab", "    a: i64\n    b: tuple<Grade, i64>\n"),
+        ("ba", "    b: tuple<Grade, i64>\n    a: i64\n"),
+    ] {
+        for receiver in ["reflected", "fixed"] {
+            let name = format!("{order}-{receiver}");
+            let module = format!("{head}{}", field_loop_probe(fields, receiver, step));
+            for run in reported_parts(&root, &name, &[("review.hgl", &module)]) {
+                let (command, stderr) = (run.command, &run.stderr);
+                assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
+                assert_eq!(run.parts, ["Grade"], "{name} {command}: {stderr}");
+                assert_eq!(errors(stderr), 2, "{name} {command}: {stderr}");
+                assert_eq!(
+                    stderr.matches("error[type/type.mismatch]").count(),
+                    1,
+                    "{name} {command}: {stderr}"
+                );
+            }
+        }
+    }
+}
+
+/// OPS-2, UNIT-4: parts shown alike, `tuple<Grade, Grade, Grade>` of
+/// `Grade`s from two modules in the orders (f, s, f), (f, s, s) and
+/// (s, f, s), each with its `==` crossed, are each reported, in one
+/// comparison and in a field loop's readings at one site; a part
+/// repeated is reported once. Each report notes the part's type with
+/// its modules (Astra r18).
+#[test]
+fn a_part_shown_alike_is_reported_by_its_type() {
+    let root = scratch("part-equality-shown-alike");
+    let module = |name: &str| {
+        format!(
+            "module {name}\n\
+             export struct Grade {{ rank: i64 }}\n\
+             impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+        )
+    };
+    let (first, second) = (module("first"), module("second"));
+    let [fsf, fss, sfs] = [
+        "tuple<f::Grade, s::Grade, f::Grade>",
+        "tuple<f::Grade, s::Grade, s::Grade>",
+        "tuple<s::Grade, f::Grade, s::Grade>",
+    ];
+    let mut head = "module review\nuse first as f\nuse second as s\n".to_string();
+    for triple in [fsf, fss, sfs] {
+        head.push_str(&format!(
+            "impl const fn eq_<T>(lhs: T, rhs: {triple}) -> bool => true\n\
+             impl const fn eq_<T>(lhs: {triple}, rhs: T) -> bool => false\n"
+        ));
+    }
+    head.push_str(
+        "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
+         const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)\n",
+    );
+    let noted = |triple: &str| {
+        format!(
+            "the part's type is `{}`",
+            triple.replace("f::", "first::").replace("s::", "second::")
+        )
+    };
+    let compared = |types: &[&str]| {
+        format!(
+            "{head}export const fn probe(x: tuple<{}>) -> bool => x == x\n",
+            types.join(", ")
+        )
+    };
+    let mut cases = vec![
+        (
+            "three".to_string(),
+            compared(&[fsf, fss, sfs]),
+            vec![fsf, fss, sfs],
+        ),
+        ("repeated".to_string(), compared(&[fsf, fsf]), vec![fsf]),
+    ];
+    for receiver in ["reflected", "fixed"] {
+        for (form, triples) in [("two", [fsf, fss]), ("one", [fsf, fsf])] {
+            let fields = format!(
+                "    a: tuple<{}, i64>\n    b: tuple<{}, i64>\n",
+                triples[0], triples[1]
+            );
+            let step = "hit = twice(same, item) && hit";
+            let mut expected = vec![triples[0]];
+            if triples[1] != triples[0] {
+                expected.push(triples[1]);
+            }
+            cases.push((
+                format!("loop-{receiver}-{form}"),
+                format!("{head}{}", field_loop_probe(&fields, receiver, step)),
+                expected,
+            ));
+        }
+    }
+    for (name, review, triples) in cases {
+        let files = [
+            ("first.hgl", first.as_str()),
+            ("second.hgl", second.as_str()),
+            ("review.hgl", review.as_str()),
+        ];
+        for run in reported_parts(&root, &name, &files) {
+            let (command, stderr) = (run.command, &run.stderr);
+            assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
+            assert_eq!(
+                run.parts,
+                vec!["tuple<Grade, Grade, Grade>"; triples.len()],
+                "{name} {command}: {stderr}"
+            );
+            assert_eq!(errors(stderr), triples.len(), "{name} {command}: {stderr}");
+            for triple in triples.iter().copied() {
+                assert_eq!(
+                    stderr.matches(&noted(triple)).count(),
+                    1,
+                    "{name} {command}: {stderr}"
+                );
+            }
+        }
+    }
+}

@@ -997,6 +997,44 @@ fn a_kept_lambda_is_rejected_by_its_own_pack_and_keeps_its_callbacks_verdicts() 
     );
 }
 
+/// GEN-10, GEN-17, OPS-2, FN-17: a callback an inner call rejects with
+/// no error at it, through a separate `Ps[akey]` input or a count held
+/// where the call closes, reports that rejection alone within a kept
+/// lambda, as it does in a call of its own: the lambda's replay does
+/// not check it (#1786, Astra r18 round 2).
+#[test]
+fn a_kept_lambda_does_not_replay_a_callback_its_call_rejected_elsewhere() {
+    let checked = module(&format!(
+        "{}{}",
+        callback_grade(true),
+        concat!(
+            "const akey: str = \"a\"\n",
+            "const fn sample<...Ps>(f: const fn(...{Ps}) -> bool, given: Ps[akey]) -> bool => true\n",
+            "const fn bound<...Ps{3}>(given: tuple<Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n",
+            "const key: str = \"p\"\n",
+            "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+            "struct Mixed {\n    p: i64\n}\n",
+            "const fn keyed(x: Mixed) -> bool => keep(fn(p: Mixed) -> bool => sample(same<tuple<Grade, i64>>, 1), x)\n",
+            "const fn keyed_alone() -> bool => sample(same<tuple<Grade, i64>>, 1)\n",
+            "const fn counted(x: Mixed, y: tuple<Grade, i64>) -> bool => keep(fn(p: Mixed) -> bool => bound((y, y), same<tuple<Grade, i64>>), x)\n",
+            "const fn counted_alone(y: tuple<Grade, i64>) -> bool => bound((y, y), same<tuple<Grade, i64>>)\n",
+        ),
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:16:98 type/type.mismatch EXPR-5",
+            "m.hgl:17:67 type/type.mismatch EXPR-5",
+            "m.hgl:18:127 type/pack.cardinality GEN-10",
+            "m.hgl:19:94 type/pack.cardinality GEN-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-17, OPS-2: a sibling callback the shared pack rejects leaves the
 /// one that fits to its part check: in `paired`, `scalar` reports the
 /// pack's `type.mismatch` and `same` its crossed `Grade`; in `alone`,

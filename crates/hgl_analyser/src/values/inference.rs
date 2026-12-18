@@ -1774,7 +1774,9 @@ impl<'a> Typer<'a> {
         // The callbacks whose part check waits for the arguments to take
         // their places, below. Where the pack declared for a callback did
         // not match its arguments (FN-8), the call reports that alone.
+        let mut unchecked = Vec::new();
         let deferred_parts: Vec<(usize, Expr)> = if rejected_dependent {
+            unchecked = deferred_parts;
             Vec::new()
         } else {
             deferred_parts
@@ -1803,7 +1805,7 @@ impl<'a> Typer<'a> {
         let mut checked = callable.map_or_else(Default::default, |(module, declaration, _)| {
             super::call_checks::CheckedArguments::new(self.env.program, module, declaration)
         });
-        let arguments: Vec<hir::Argument> = assigned
+        let mut arguments: Vec<hir::Argument> = assigned
             .iter()
             .enumerate()
             .map(|(position, assigned)| {
@@ -2008,12 +2010,25 @@ impl<'a> Typer<'a> {
                 argument
             })
             .collect();
-        self.check_deferred_parts(
+        unchecked.extend(self.check_deferred_parts(
             (deferred_parts, &owned_faults),
             before_packs,
             (&assigned, slots, patterns),
             generics,
-        );
+        ));
+        if self.modes.defer_parts {
+            // FN-17, CTRL-12: this reading, kept while part checks wait,
+            // keeps no callback its packs rejected, so that a kept
+            // lambda's replay does not check it, while another reading,
+            // as a field loop's for another field, keeps its own
+            // ([`Typer::check_selected_callback`], #1786).
+            for position in unchecked {
+                let value = &mut arguments[position].value;
+                if matches!(value.kind, hir::ExprKind::StaticCallable(_)) {
+                    value.kind = hir::ExprKind::Unread;
+                }
+            }
+        }
         let unknown = assigned.iter().zip(&arguments).any(|(assigned, argument)| {
             if whole(&argument.value.ty) || takes_its_type(&assigned.value) {
                 return false;
@@ -2070,16 +2085,17 @@ impl<'a> Typer<'a> {
     /// a count held where the call closes, the call, so every callback.
     /// A count fault of a callback's own reflected pack (`owned`, by its
     /// index among the reports) is that callback's, which is not
-    /// deferred, wherever it is placed.
+    /// deferred, wherever it is placed. Gives the positions of the
+    /// callbacks rejected.
     fn check_deferred_parts(
         &mut self,
         (deferred, owned): (Vec<(usize, Expr)>, &[usize]),
         before: usize,
         (assigned, slots, patterns): (&[Assigned], &[Slot<'_>], &[&Type]),
         generics: &[GenericParameter],
-    ) {
+    ) -> Vec<usize> {
         if deferred.is_empty() {
-            return;
+            return Vec::new();
         }
         let reflected = |position: usize| -> Option<Location> {
             let slot = assigned[position].slot?;
@@ -2132,15 +2148,19 @@ impl<'a> Typer<'a> {
                 packs.push(generics[generic].at);
             }
         }
-        if call {
-            return;
-        }
+        let mut rejected = Vec::new();
         for (position, value) in deferred {
             let pack = reflected(position);
-            if !callbacks.contains(&position) && pack.is_none_or(|pack| !packs.contains(&pack)) {
+            if !call
+                && !callbacks.contains(&position)
+                && pack.is_none_or(|pack| !packs.contains(&pack))
+            {
                 self.check_selected_callback(&value);
+            } else {
+                rejected.push(position);
             }
         }
+        rejected
     }
 
     /// GEN-10: every length the enclosing tuple admits must fit the

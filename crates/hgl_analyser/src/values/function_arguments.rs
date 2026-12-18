@@ -131,27 +131,18 @@ impl<'a> Typer<'a> {
     }
 
     /// FN-17: whether a kept lambda's body `callback` is checked again.
-    /// One with an error where it is written was rejected there, as by
-    /// its packs (GEN-10, GEN-17), or checked: it is not checked again.
-    /// Two kinds of report are told by the reading they are of, so that a
-    /// field loop's reading for one field does not stand for another's
-    /// (CTRL-12, #1786). A part's report is by its type, and a part
-    /// already reported at the site is not reported again
+    /// A reading keeps no callback it rejected, by an error at it or by
+    /// its packs (GEN-10, GEN-17): each reading, as a field loop's for
+    /// each field, keeps its own (CTRL-12, #1786). A part already
+    /// reported at the site is not reported again
     /// ([`Typer::check_parts`]). A `requires.unmet` is of the reading
-    /// whose callee and arguments it rejected (GEN-3): the callback is
-    /// not checked again where its own reading was so rejected, at its
-    /// name within a grouped callback `(same)` included (ERR-9).
+    /// whose callee and arguments it rejected (GEN-3), and is reported
+    /// once at a site: the callback is not checked again where its own
+    /// reading was so rejected, at its name within a grouped callback
+    /// `(same)` included (ERR-9).
     fn replays(&self, callback: &Expr) -> bool {
         let reports = self.results.diagnostics.as_slice();
         let unmet = hgl_diagnostics::Code::Catalogued(codes::REQUIRES_UNMET);
-        if reports.iter().any(|report| {
-            report.severity == hgl_diagnostics::Severity::Error
-                && super::inference::overlaps(report.primary, callback.at)
-                && !super::part_equalities::is_part_report(report)
-                && report.code != unmet
-        }) {
-            return false;
-        }
         let ExprKind::StaticCallable(callee) = &callback.kind else {
             return false;
         };

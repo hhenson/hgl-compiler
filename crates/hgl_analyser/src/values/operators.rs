@@ -865,6 +865,19 @@ impl<'a> Typer<'a> {
                     // OPS-2: a callback whose own pack holds keeps its
                     // part check beside a sibling's pack fault.
                     self.check_reflected_public_callbacks(public, &given, Some(&fitting));
+                    if self.modes.defer_parts {
+                        // FN-17, CTRL-12: this reading keeps no callback
+                        // its own pack rejected, for a kept lambda's
+                        // replay (#1786).
+                        for (index, argument) in given.iter_mut().enumerate() {
+                            if !fitting.contains(&index)
+                                && reflected_callback(public, argument)
+                                && matches!(argument.value.kind, ExprKind::StaticCallable(_))
+                            {
+                                argument.value.kind = ExprKind::Unread;
+                            }
+                        }
+                    }
                     return (self.unselected(given, Form::Named), Type::Unknown);
                 }
             }
@@ -1166,11 +1179,7 @@ impl<'a> Typer<'a> {
             {
                 continue;
             }
-            let reflected = argument.key.public_parameter(public).is_some_and(|slot| {
-                matches!(&public.parameters[slot].ty, Type::Function(template)
-                    if template.named_pack.is_some())
-            });
-            if reflected {
+            if reflected_callback(public, argument) {
                 self.check_selected_callback(&argument.value);
             }
         }
@@ -3407,4 +3416,13 @@ pub(super) fn inherit_configuration_defaults(program: &mut Program) {
     for (module, index, place, default) in inherited {
         program.modules[module].defaults[index][place] = Some(default);
     }
+}
+
+/// True where `argument` is given for a parameter of `public` whose
+/// template reflects a named pack (GEN-17).
+fn reflected_callback(public: &Signature, argument: &Given) -> bool {
+    argument.key.public_parameter(public).is_some_and(|slot| {
+        matches!(&public.parameters[slot].ty, Type::Function(template)
+            if template.named_pack.is_some())
+    })
 }
