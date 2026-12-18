@@ -384,7 +384,9 @@ fn an_instance_writes_its_lines() {
 /// candidate gives." A line that, read so, selects no candidate, `==`
 /// of a `Total` and a `Money`, is reported at each call outside every
 /// instance that makes it, through a relay too (GEN-7p), and the
-/// instance is declined, so no line is left unchecked.
+/// instance is declined, so no line is left unchecked. The calls are a
+/// line's of a function that is not generic, which only a target
+/// follows (#1915): the checks judge one a body writes (#1882).
 #[test]
 fn a_line_that_does_not_read_in_an_instance_is_declined() {
     let emitted = emit(&[(
@@ -406,11 +408,17 @@ fn a_line_that_does_not_read_in_an_instance_is_declined() {
             "const fn relayed<T>(value: T, zero: T) -> T\n",
             "    requires add_(T, T)\n",
             "=> summed(value, zero)\n",
+            "const fn direct(x: Money) -> Money\n",
+            "    expect summed(x, x).cents >= 0 raises \"order.floor\"\n",
+            "=> x\n",
+            "const fn relay(x: Money) -> Money\n",
+            "    expect relayed(x, x).cents >= 0 raises \"order.floor\"\n",
+            "=> x\n",
             "test reaches_it {\n",
-            "    assert summed(Money(cents: 1), Money(cents: 0)).cents == 1\n",
+            "    assert direct(Money(cents: 1)).cents == 1\n",
             "}\n",
             "test relays_it {\n",
-            "    assert relayed(Money(cents: 1), Money(cents: 0)).cents == 1\n",
+            "    assert relay(Money(cents: 1)).cents == 1\n",
             "}\n",
         ),
     )]);

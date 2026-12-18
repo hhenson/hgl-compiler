@@ -41,6 +41,10 @@ pub(super) struct Results<'a> {
     /// The source region currently being typed.
     pub(super) part: crate::selections::Part,
     changes: RefCell<Vec<Change>>,
+    /// The operator of each selection recorded, those a reading took
+    /// back among them: a directly invoked anonymous function's are
+    /// (GEN-7).
+    recorded: Vec<crate::program::OperatorRef>,
 }
 
 /// Which of a read's optional sinks are collecting, with the flags a
@@ -120,6 +124,7 @@ impl<'a> Results<'a> {
             reports: None,
             part: crate::selections::Part::Body,
             changes: RefCell::new(Vec::new()),
+            recorded: Vec::new(),
         }
     }
 
@@ -283,8 +288,38 @@ impl<'a> Results<'a> {
 
     /// Defers the selection of a call to its concrete graph instance (GEN-7).
     pub(super) fn record_selection(&mut self, call: Selecting) {
+        self.recorded.push(call.operator);
         self.selecting.borrow_mut().push(call);
         self.changes.get_mut().push(Change::Selection);
+    }
+
+    /// How many selections this read has recorded, kept or taken back
+    /// ([`Results::record_selection`]).
+    pub(super) fn selections_recorded(&self) -> usize {
+        self.recorded.len()
+    }
+
+    /// The operator of each selection recorded from the `from`th on,
+    /// kept or taken back.
+    pub(super) fn selected_operators_from(&self, from: usize) -> &[crate::program::OperatorRef] {
+        self.recorded.get(from..).unwrap_or_default()
+    }
+
+    /// How many directly invoked anonymous bodies are kept (UNIT-8).
+    pub(super) fn direct_bodies(&self) -> usize {
+        self.direct_anonymous.map_or(0, |kept| kept.borrow().len())
+    }
+
+    /// The statements of each directly invoked anonymous body kept from
+    /// the `from`th on ([`Results::record_direct_body`]).
+    pub(super) fn direct_bodies_from(&self, from: usize) -> Vec<Vec<crate::hir::Stmt>> {
+        self.direct_anonymous.map_or_else(Vec::new, |kept| {
+            kept.borrow()
+                .iter()
+                .skip(from)
+                .map(|body| body.statements.clone())
+                .collect()
+        })
     }
 
     /// Records the source arms selected by a concrete pack read (CTRL-16).
