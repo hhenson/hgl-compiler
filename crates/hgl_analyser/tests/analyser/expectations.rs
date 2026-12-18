@@ -941,26 +941,77 @@ fn a_lines_resultless_selection_is_judged_in_its_instance() {
         checked.report
     );
     // GEN-7: the line leaves the selection and what the candidate asks
-    // to the instances (I1, I2), and no use of a result (I3).
+    // to the instances (I1, I2), and no use of a result (I3): `touch`
+    // declares none.
+    assert_eq!(line_entries(&checked, "guard"), ["I1", "I2"]);
+}
+
+/// GEN-7's entries an `expect` line of `name` in module `m` leaves to its
+/// instances, by GEN-7's names ([`hgl_analyser::obligations::Need::Lines`]).
+fn line_entries(checked: &common::Checked, name: &str) -> Vec<&'static str> {
     let module = checked
         .program
         .modules
         .iter()
         .position(|module| module.path == "m")
         .expect("the module");
-    let guard = checked.program.modules[module]
+    let declaration = checked.program.modules[module]
         .declarations
         .iter()
-        .position(|declaration| declaration.name == "guard")
-        .expect("guard");
-    let entries: Vec<&str> = checked
+        .position(|declaration| declaration.name == name)
+        .expect("the declaration");
+    checked
         .program
-        .obligations((module, guard))
+        .obligations((module, declaration))
         .iter()
         .filter(|obligation| obligation.need == hgl_analyser::obligations::Need::Lines)
         .map(|obligation| obligation.entry.name())
-        .collect();
-    assert_eq!(entries, ["I1", "I2"]);
+        .collect()
+}
+
+/// GEN-7: what a line leaves to its instances follows the called
+/// operator's signature, not how the call is admitted. A call of an
+/// operator that declares no result leaves I1 and I2, whether a
+/// membership admits it or a requirement does; a requirement written with
+/// no `->` of an operator that declares one, `add_`, leaves I3 too
+/// (#1919, Astra r6).
+#[test]
+fn a_lines_entries_follow_the_operators_signature() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "operator touch<T>(x: T)\n",
+            "impl const fn touch(x: i64) {}\n",
+            "impl const fn touch(x: f64) {}\n",
+            "const fn member<T>(value: T) -> T\n",
+            "    requires T in {i64, f64}\n",
+            "    expect {\n",
+            "        touch(value)\n",
+            "        true\n",
+            "    } raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn required<T>(value: T) -> T\n",
+            "    requires touch(T)\n",
+            "    expect {\n",
+            "        touch(value)\n",
+            "        true\n",
+            "    } raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> value\n",
+            "test t {\n",
+            "    assert member(1) == 1\n",
+            "    assert required(1.5) == 1.5\n",
+            "    assert summed(1, 0) == 1\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(line_entries(&checked, "member"), ["I1", "I2"]);
+    assert_eq!(line_entries(&checked, "required"), ["I1", "I2"]);
+    assert_eq!(line_entries(&checked, "summed"), ["I1", "I2", "I3"]);
 }
 
 /// FN-20, GEN-7p: a generic graph's and a generic node's line is judged

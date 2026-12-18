@@ -41,10 +41,10 @@ pub(super) struct Results<'a> {
     /// The source region currently being typed.
     pub(super) part: crate::selections::Part,
     changes: RefCell<Vec<Change>>,
-    /// How many selections were recorded, those a reading took back
-    /// among them: a directly invoked anonymous function's are (GEN-7);
-    /// and how many of them with a result of the candidate's.
-    recorded: (usize, usize),
+    /// The operator of each selection recorded, those a reading took
+    /// back among them: a directly invoked anonymous function's are
+    /// (GEN-7).
+    recorded: Vec<crate::program::OperatorRef>,
 }
 
 /// Which of a read's optional sinks are collecting, with the flags a
@@ -124,7 +124,7 @@ impl<'a> Results<'a> {
             reports: None,
             part: crate::selections::Part::Body,
             changes: RefCell::new(Vec::new()),
-            recorded: (0, 0),
+            recorded: Vec::new(),
         }
     }
 
@@ -288,21 +288,21 @@ impl<'a> Results<'a> {
 
     /// Defers the selection of a call to its concrete graph instance (GEN-7).
     pub(super) fn record_selection(&mut self, call: Selecting) {
+        self.recorded.push(call.operator);
         self.selecting.borrow_mut().push(call);
-        self.recorded.1 += usize::from(
-            self.selecting
-                .borrow()
-                .last()
-                .is_some_and(|call| call.result.is_some()),
-        );
         self.changes.get_mut().push(Change::Selection);
-        self.recorded.0 += 1;
     }
 
-    /// How many selections this read has recorded, kept or taken back,
-    /// and how many of them with a result ([`Results::record_selection`]).
-    pub(super) fn selections_recorded(&self) -> (usize, usize) {
-        self.recorded
+    /// How many selections this read has recorded, kept or taken back
+    /// ([`Results::record_selection`]).
+    pub(super) fn selections_recorded(&self) -> usize {
+        self.recorded.len()
+    }
+
+    /// The operator of each selection recorded from the `from`th on,
+    /// kept or taken back.
+    pub(super) fn selected_operators_from(&self, from: usize) -> &[crate::program::OperatorRef] {
+        self.recorded.get(from..).unwrap_or_default()
     }
 
     /// How many directly invoked anonymous bodies are kept (UNIT-8).

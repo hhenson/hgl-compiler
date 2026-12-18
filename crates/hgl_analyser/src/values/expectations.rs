@@ -187,28 +187,32 @@ impl Typer<'_> {
     }
 
     /// GEN-7: what `condition`, read where a generic declaration is,
-    /// leaves to each instance: a call whose candidate each instance
-    /// selects, and what that candidate asks of it (I1, I2); and a use of
-    /// the type the instance's answer gives (I3), that of a requirement's
-    /// operation or of a selected candidate with a result. `from` is the
-    /// count of selections recorded, all and with a result, and of
-    /// directly invoked anonymous bodies kept, before the condition was
-    /// read: such a body's calls are no part of the typed condition, and
-    /// its selections are taken back once it is read (FN-7, UNIT-8).
+    /// leaves to each instance. A call whose candidate each instance
+    /// selects, or whose answer a call of the declaration gives (a
+    /// requirement's operation), leaves the candidate and what it asks of
+    /// the call (I1, I2); one of an operator whose signature declares a
+    /// result leaves the uses of the type the candidate gives too (I3).
+    /// A requirement written with no `->` says nothing of the operator's
+    /// result: its signature does. `from` is the count of selections
+    /// recorded and of directly invoked anonymous bodies kept before the
+    /// condition was read: such a body's calls are no part of the typed
+    /// condition, and its selections are taken back once it is read
+    /// (FN-7, UNIT-8).
     fn instance_answers(
         &self,
         condition: &Expr,
-        ((selected, resulting), direct): ((usize, usize), usize),
+        (selected, direct): (usize, usize),
     ) -> Vec<crate::obligations::Entry> {
         use crate::obligations::Entry;
         if !self.env.instance().is_empty() || self.env.signature.generics.is_empty() {
             return Vec::new();
         }
-        let (now, now_resulting) = self.results.selections_recorded();
-        let mut entries = Vec::new();
-        if now > selected {
-            entries.extend([Entry::Select, Entry::Asks]);
-        }
+        let mut operators: Vec<(usize, usize)> = self
+            .results
+            .selected_operators_from(selected)
+            .iter()
+            .map(|operator| (operator.module, operator.declaration))
+            .collect();
         let mut statements = vec![crate::hir::Stmt::Expr(condition.clone())];
         statements.extend(
             self.results
@@ -216,18 +220,28 @@ impl Typer<'_> {
                 .into_iter()
                 .flatten(),
         );
-        let mut required = false;
         // Calls at any depth, an anonymous function's body's too.
         super::forwarded_packs::walk_nested_calls(&statements, &mut |call| {
-            required |= matches!(
-                &call.kind,
-                ExprKind::Call {
-                    callee: crate::hir::Callee::Required { .. },
-                    ..
-                }
-            );
+            if let ExprKind::Call {
+                callee: crate::hir::Callee::Required { operator, .. },
+                ..
+            } = &call.kind
+            {
+                operators.push(*operator);
+            }
         });
-        if required || now_resulting > resulting {
+        if operators.is_empty() {
+            return Vec::new();
+        }
+        let program = self.env.program;
+        let gives_result = |(module, declaration): (usize, usize)| {
+            matches!(
+                program.modules.get(module).and_then(|unit| unit.details.get(declaration)),
+                Some(crate::Detail::Callable(signature)) if signature.result.is_some()
+            )
+        };
+        let mut entries = vec![Entry::Select, Entry::Asks];
+        if operators.into_iter().any(gives_result) {
             entries.push(Entry::ResultUse);
         }
         entries
