@@ -54,3 +54,7 @@ check that the code shown is the code in its sources
 - [Backtest and live](backtest-and-live/): one entry run as a simulation
   (`eval`) and in real time (`run`), with `run_config` defaults,
   `global_state`, `clock`, and `--arg` / `--config` overrides.
+- [Trading desk](trading-desk/): a desk to play with, run as a backtest
+  and live. A seeded market, orders checked against limits and worked
+  until they fill or expire, a child graph for each instrument, a desk
+  view written each second and a blotter, and each knob an `--arg`.
