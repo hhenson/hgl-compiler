@@ -160,7 +160,9 @@ pub fn monomorphise(
         .collect();
     let mut made: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
     let mut chain = Vec::new();
-    // The roots that reach each instance, by its position in `set.made`.
+    // The roots whose request makes each instance, by its position in
+    // `set.made`; [`Monomorphised::reaching`] adds those that reach a
+    // rejected one through other instances once the search is done.
     let mut reached: Vec<BTreeSet<usize>> = Vec::new();
     while let Some((next, root, parent, from)) = waiting.pop_front() {
         let declaration = (next.module, next.declaration);
@@ -320,6 +322,32 @@ impl Monomorphised {
         }
     }
 
+    /// GEN-7p: the roots that reach the instance at `target` through
+    /// calls at any depth: those `direct` says make it, or make an
+    /// instance whose calls reach it. A request that finds its instance
+    /// made already stops there, so the instances that instance makes
+    /// hear of the root only here. The walk goes back from `target` over
+    /// `callers`, the instances whose calls make each one, and visits
+    /// each once, so it ends on a cycle too.
+    fn reaching(
+        target: usize,
+        direct: &[BTreeSet<usize>],
+        callers: &[Vec<usize>],
+    ) -> BTreeSet<usize> {
+        let mut seen = BTreeSet::from([target]);
+        let mut waiting = VecDeque::from([target]);
+        let mut roots = BTreeSet::new();
+        while let Some(index) = waiting.pop_front() {
+            roots.extend(direct[index].iter().copied());
+            for &caller in &callers[index] {
+                if seen.insert(caller) {
+                    waiting.push_back(caller);
+                }
+            }
+        }
+        roots
+    }
+
     /// Takes the instances made out, in the order first asked for, for
     /// lowering to write. The lookups below still give their positions.
     pub fn take_instances(&mut self) -> Vec<Made> {
@@ -332,7 +360,8 @@ impl Monomorphised {
     /// not where the same report was made already. GEN-7p: the outside
     /// call is the report's location, the failing expression in the
     /// instance is related, and so is each call between them that
-    /// makes an instance, named.
+    /// makes an instance, named. `reached` holds the roots whose
+    /// request makes each instance.
     fn report_faults(
         &self,
         program: &Program,
@@ -340,7 +369,10 @@ impl Monomorphised {
         reached: &[BTreeSet<usize>],
         diagnostics: &mut Diagnostics,
     ) {
-        for (index, (made, reached)) in self.made.iter().zip(reached).enumerate() {
+        // The instances whose calls make each instance, made only once
+        // an instance is found to reject.
+        let mut callers: Option<Vec<Vec<usize>>> = None;
+        for (index, made) in self.made.iter().enumerate() {
             if program.instances().analysed(made.id) {
                 continue;
             }
@@ -348,7 +380,16 @@ impl Monomorphised {
             if instance.state() != InstanceState::Rejected {
                 continue;
             }
-            for &root in reached {
+            let callers = callers.get_or_insert_with(|| {
+                let mut callers = vec![Vec::new(); self.made.len()];
+                for (caller, made) in self.made.iter().enumerate() {
+                    for &(_, next) in &made.makes {
+                        callers[next].push(caller);
+                    }
+                }
+                callers
+            });
+            for root in Self::reaching(index, reached, callers) {
                 let path = self.making_path(roots[root], index);
                 for report in instance.reports() {
                     let mut here = report
