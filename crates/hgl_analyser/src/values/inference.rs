@@ -2433,9 +2433,14 @@ fn infer_tuple(
 }
 
 /// GEN-3 and GEN-10: retain tuple-pack equations in these input
-/// containers. This discovers evidence; infer still performs every binding.
+/// containers, including a named type's generic arguments, such as the
+/// `tuple<...Us, ...Vs>` of `Boxed<tuple<...Us, ...Vs>>`. This discovers
+/// evidence; infer still performs every binding.
 pub(super) fn has_tuple_equation(ty: &Type, generics: &[GenericParameter]) -> bool {
     match ty {
+        Type::Named { arguments, .. } => arguments.iter().any(
+            |argument| matches!(argument, Argument::Type(ty) if has_tuple_equation(ty, generics)),
+        ),
         Type::Tuple(elements) => elements.iter().any(|element| {
             bare_parameter(element, generics)
                 .is_some_and(|index| matches!(generics[index].kind, GenericKind::Pack { .. }))
