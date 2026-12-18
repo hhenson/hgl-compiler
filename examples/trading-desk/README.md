@@ -338,9 +338,8 @@ export fn book(
 
 A wake and an order can land in one cycle: the first handler expires the
 order and does not return, and the second takes the new order. The
-published `Row` holds no `Order?`: the hgraph target does not yet write
-a whole struct with a field of a nullable struct (hgl-compiler#1894), so
-`Book` stays the node's own.
+published `Row` holds what the views read; `Book`, with its `Order?`,
+stays the node's own.
 
 A test plays an order the market does not reach. It is worked at 1s and
 expires at 4s ([TST-7][tests]):

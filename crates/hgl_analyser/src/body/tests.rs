@@ -2066,10 +2066,11 @@ mod dependent_indices {
     fn discarded_callbacks_avoid_module_scans() {
         // FN-7, EXPR-7: skip evidence for an unindexed callback and
         // bound the lookup to the indexed callback's own lexical sites.
+        // A graph discards a direct call's body; value code closes it.
         let program = analyse_module(concat!(
             "module m\n",
-            "const fn plain<T>(src: T?) -> i64 => (fn(i: i64) => i)(0)\n",
-            "const fn indexed<T>(xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
+            "fn plain<T>(src: T?) -> i64 => (fn(i: i64) => i)(0)\n",
+            "fn indexed<T>(xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
         ));
         for (name, expected) in [("plain", 0), ("indexed", 2)] {
             crate::lookup::LEXICAL_LOOKUPS.set(0);
