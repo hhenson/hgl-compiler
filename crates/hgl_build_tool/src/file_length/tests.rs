@@ -285,6 +285,11 @@ fn excluded_checkout(
     fs::write(checkout.join("crates/pkg/src/lib.rs"), "line\n".repeat(8))?;
     let fixture = checkout.join("crates/pkg/tests/fixture");
     make_workspace(&fixture)?;
+    // A fixture may pin a toolchain; that does not make it a project root.
+    fs::write(
+        fixture.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"stable\"\n",
+    )?;
     fs::create_dir_all(fixture.join("src"))?;
     fs::write(fixture.join("src/lib.rs"), "line\n".repeat(8))?;
     Ok((checkout, fixture))
@@ -297,7 +302,7 @@ fn an_outer_workspace_that_excludes_the_checkout_does_not_own_it() -> Result<()>
         test: 100,
     };
     // A git checkout and a source export, each excluded three ways.
-    for marker in [".git", "rust-toolchain.toml"] {
+    for marker in [".git", "AGENTS.md"] {
         let scratch = tempfile::tempdir()?;
         let outer = scratch.path().canonicalize()?;
         let absolute = toml_string(&outer.join("tests/hgl-compiler").to_string_lossy());
