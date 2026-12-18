@@ -3899,3 +3899,20 @@ fn a_declaration_with_no_body_takes_no_expect() {
         "{found:?}"
     );
 }
+
+#[test]
+fn a_parenthesised_condition_on_a_declaration_with_no_body_is_a_clause() {
+    // FN-20, LEX-27: `expect (x > 0) raises ...` on the line after an
+    // operator is a clause, which it takes none of; `expect(1)`, its `(`
+    // directly after the name, is a call.
+    let found = rejected(
+        Entry::Declarations,
+        "operator bump(x: i64) -> i64\nexpect (x > 0) raises \"c\"",
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("FN-20 2:1: an operator's declaration takes no `expect`"),
+        "{found:?}"
+    );
+    declarations("operator bump(x: i64) -> i64\nexpect(1)");
+}

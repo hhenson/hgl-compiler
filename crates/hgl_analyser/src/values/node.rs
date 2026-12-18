@@ -1211,6 +1211,15 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// True while a node's `expect` condition is read (FN-20): it is no
+    /// hook, and reads each input's value as a hook does. A graph's reads
+    /// a connection, which it rejects.
+    pub(super) fn node_condition(&self) -> bool {
+        self.modes.expecting
+            && !self.modes.graph
+            && self.env.declaration.kind.role() == Some(crate::program::Role::Temporal)
+    }
+
     /// True when `local` is a temporal parameter of the node marked `ref`
     /// (FN-16): an endpoint, "not a value".
     pub(super) fn is_reference(&self, local: LocalId) -> bool {
@@ -1285,7 +1294,9 @@ impl<'a> Typer<'a> {
         entry: Option<(&Type, &str)>,
     ) {
         let ty = entry.map_or(&self.flow.locals[local].ty, |(ty, _)| ty);
-        let hook = matches!(self.modes.hook, Some(Hook::When | Hook::Stop));
+        // FN-20: a node's condition reads its inputs' values, as a hook does.
+        let hook = matches!(self.modes.hook, Some(Hook::When | Hook::Stop))
+            || self.node_condition() && !self.modes.type_query;
         // A `ref` one is reported as a `ref` parameter (`ref_read`).
         if !matches!(ty.omission_removed(), Type::Signal)
             || !self.is_temporal_input(local)

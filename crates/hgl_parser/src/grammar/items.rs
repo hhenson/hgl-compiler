@@ -522,10 +522,14 @@ impl Parser<'_> {
     /// FN-20: "A declaration with no body, an operator's or a native one,
     /// takes no `expect`." The clause is read, so what follows it is
     /// read as it would be, and reported once. A line that begins
-    /// `expect(` is a store statement of an application (UNIT-14), which
-    /// may follow the declaration.
+    /// `expect(`, the `(` directly after the name, is a call (LEX-27): a
+    /// store statement of an application (UNIT-14), which may follow the
+    /// declaration. `expect (x > 0) raises ...` is a clause.
     fn no_expect_clauses(&mut self, what: &str) {
-        while self.at_word("expect") && !self.cut() && !(self.broken() && self.nth(1) == LParen) {
+        while self.at_word("expect")
+            && !self.cut()
+            && !(self.broken() && self.nth(1) == LParen && self.adjacent_at(1))
+        {
             self.error(
                 &format!("{what} takes no `expect`: it has no body whose call it guards"),
                 "FN-20",

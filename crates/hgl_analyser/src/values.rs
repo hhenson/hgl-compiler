@@ -455,7 +455,7 @@ pub(crate) fn check(
                     selecting.take();
                     lines
                 }
-                _ => Vec::new(),
+                _ => hir::Expectations::default(),
             };
             expectations.push(lines);
         }

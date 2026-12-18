@@ -85,11 +85,12 @@ When several documented declarations have the same label, the second and
 later use `~2`, `~3`, and so on before `#example-N`, in part and source
 order. Ordinary test selectors keep their `module.path::name` spelling.
 
-## JSON model version 2
+## JSON model version 3
 
 The [JSON Schema](documentation.schema.json) specifies the fields of
-`schemaVersion: 2`. Consumers can select the model contract using
-`schemaVersion`.
+`schemaVersion: 3`. Consumers can select the model contract using
+`schemaVersion`. Version 3 adds each declaration's `expects` (FN-20) to
+version 2, and changes nothing else.
 
 - `modules` gives module paths in lexical order. Each module lists
   `parts` in part order, starting with the unnamed part when present.

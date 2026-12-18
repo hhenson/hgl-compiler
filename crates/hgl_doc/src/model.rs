@@ -6,7 +6,7 @@ use serde::{Serialize, Serializer};
 use crate::view::{self, Markdown, WrittenSignature};
 
 /// The current version of the API documentation model.
-pub(crate) const SCHEMA_VERSION: u32 = 2;
+pub(crate) const SCHEMA_VERSION: u32 = 3;
 
 /// A complete program's documentation.
 #[derive(Serialize)]

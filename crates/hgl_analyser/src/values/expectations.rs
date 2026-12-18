@@ -14,9 +14,8 @@ use hgl_diagnostics::{Category, Location};
 use hgl_lexer::literal::decode_string;
 
 use super::Typer;
-use super::fit::open;
 use crate::body::{Slot, Term, terms::Literal};
-use crate::hir::{Expectation, Expr, ExprKind, ValueCategory};
+use crate::hir::{Expectation, Expectations, Expr, ExprKind, ValueCategory};
 use crate::program::{Declaration, LocalKind, Phase, Program};
 use crate::types::Type;
 use crate::{codes, error};
@@ -43,16 +42,22 @@ impl Typer<'_> {
     ///
     /// The reader is a bare one: the body's reading has already checked
     /// what the declaration's header applies, and reports it once.
-    pub(super) fn expectations(mut self, phase: Option<Phase>) -> Vec<Expectation> {
+    pub(super) fn expectations(mut self, phase: Option<Phase>) -> Expectations {
         let lines = lines(self.env.program, self.env.declaration);
         if lines == 0 {
-            return Vec::new();
+            return Expectations::default();
         }
         self.declare_parameters(phase == Some(Phase::Graph));
         // FN-20: "A condition is no hook": a node's hook mode stays off,
         // and its temporal parameters are read as values.
         self.modes.expecting = true;
-        (0..lines).map(|line| self.expectation(line)).collect()
+        let lines = (0..lines).map(|line| self.expectation(line)).collect();
+        // A condition's own bindings, a block's `let`, are kept with the
+        // lines, after the parameters, as a body keeps its locals.
+        Expectations {
+            lines,
+            locals: std::mem::take(&mut self.flow.locals),
+        }
     }
 
     /// Declares the parameters as the body's reading does, parameters
@@ -135,15 +140,33 @@ impl Typer<'_> {
     /// FN-20: "A graph's are checked where the graph is built, and a
     /// condition there reads only what is fixed then (FN-1): a connection
     /// rejects (`connection.as_constant`)."
+    ///
+    /// A connection read anywhere in the condition rejects, a statement
+    /// of a block among them, and not only one its value depends on.
     fn fixed_condition(&mut self, condition: &Expr) {
-        if !self.modes.graph || self.category(condition) != ValueCategory::Connection {
+        if !self.modes.graph {
             return;
         }
+        let mut read = None;
+        condition.walk(&mut |part| {
+            if read.is_none()
+                && let ExprKind::Local(local) = part.kind
+                && self.flow.locals.get(local).map(|local| local.category)
+                    == Some(ValueCategory::Connection)
+            {
+                read = Some(part.at);
+            }
+        });
+        let Some(at) = read.or_else(|| {
+            (self.category(condition) == ValueCategory::Connection).then_some(condition.at)
+        }) else {
+            return;
+        };
         self.results.diagnostics.emit(
             error(
                 Category::Phase,
                 codes::CONNECTION_AS_CONSTANT,
-                condition.at,
+                at,
                 format!(
                     "an `expect` of `{}` is checked where the graph is built, and this \
                      condition reads a connection",
@@ -182,8 +205,9 @@ impl Typer<'_> {
     /// FN-20: "One that gives a `result<U, E>` of another E takes no
     /// `expect`: the line rejects where it is declared
     /// (`result.propagation_type`)". A value function raises the line's
-    /// `error` as its own failure, and E has no place for it. An E a
-    /// generic parameter stands for is known only in an instance.
+    /// `error` as its own failure, and E has no place for it. `any` is
+    /// such an E (TYPE-8). An E a generic parameter stands for is known
+    /// only in an instance (#1333); one not known has been reported.
     fn failure_of_error(&mut self, at: Location) {
         if self.env.declaration.kind.role() != Some(crate::program::Role::Value) {
             return;
@@ -192,7 +216,11 @@ impl Typer<'_> {
         else {
             return;
         };
-        if open(failure) || **failure == Type::Error {
+        let undecided = failure.any_part(
+            &|part| matches!(part, Type::Unknown | Type::Parameter { .. }),
+            &|_| false,
+        );
+        if undecided || **failure == Type::Error {
             return;
         }
         self.results.diagnostics.emit(

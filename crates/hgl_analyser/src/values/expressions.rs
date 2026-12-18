@@ -968,7 +968,12 @@ impl<'a> Typer<'a> {
         // (FN-16), so a condition that reads one, or a child of one,
         // rejects where it is declared (`ref.read`)". Given to an
         // endpoint operation it is named, and not read.
-        if self.modes.expecting && self.is_reference(local) && self.modes.naming != Some(at) {
+        // A cold `type(low)` reads nothing of it (TYPE-18).
+        if self.modes.expecting
+            && self.is_reference(local)
+            && self.modes.naming != Some(at)
+            && !self.modes.type_query
+        {
             self.ref_read(local, None, RefRead::Value, at);
         }
         // FN-16, proposed: "a read of its value rejects", of `out` of a
@@ -1072,7 +1077,10 @@ impl<'a> Typer<'a> {
             ExprKind::Local(local)
         };
         let endpoint = self.is_temporal_input(local) || Some(local) == self.flow.out;
-        let ty = if self.modes.hook.is_some() && endpoint {
+        // FN-20: a node's condition reads an input as a lifted function's
+        // argument, its payload, as a hook does (FN-12, TYPE-11).
+        let payload = self.modes.hook.is_some() || self.node_condition();
+        let ty = if payload && endpoint {
             hook_payload_type(&ty)
         } else {
             ty

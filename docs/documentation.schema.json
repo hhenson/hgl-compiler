@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "HGL API documentation model version 2",
+  "title": "HGL API documentation model version 3",
   "type": "object",
   "required": ["schemaVersion", "modules"],
   "additionalProperties": false,
   "properties": {
-    "schemaVersion": { "const": 2 },
+    "schemaVersion": { "const": 3 },
     "modules": { "type": "array", "items": { "$ref": "#/$defs/module" } }
   },
   "$defs": {

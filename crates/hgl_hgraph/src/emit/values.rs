@@ -100,7 +100,7 @@ impl Emitter<'_> {
         let Some(line) = self.program.modules[self.module]
             .expectations
             .get(index)
-            .and_then(|lines| lines.first())
+            .and_then(|expectations| expectations.lines.first())
         else {
             return false;
         };

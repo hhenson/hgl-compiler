@@ -357,7 +357,7 @@ parser: done
 
 analyser: partial
 
-- Reads each line where the declaration is: the condition is a `bool` of the parameters, the configuration, the generic value parameters, constants and calls on them. A graph's condition that reads a connection is `connection.as_constant`. A node's condition is no hook: a read of a `ref` parameter or a child of one is `ref.read`, and an endpoint operation is `endpoint.argument`. A value function that gives a `result<U, E>` whose E is not `error` takes no line (`result.propagation_type`). The code is an accepted code of the module (`error_code.unknown`, ERR-16) (`values/expectations.rs`, tested in `expectations.rs`).
+- Reads each line where the declaration is: the condition is a `bool` of the parameters, the configuration, the generic value parameters, constants and calls on them. A graph's condition that reads a connection anywhere, a block's statement included, is `connection.as_constant`. A node's condition is no hook: it reads an input's value as a hook does (a window as its list, a `signal` as no payload), a read of a `ref` parameter or a child of one is `ref.read` (`type(low)` reads nothing), and an endpoint operation is `endpoint.argument`. A value function that gives a `result<U, E>` whose E is not `error`, `any` included, takes no line (`result.propagation_type`); a generic E is left to #1333. The code is an accepted code of the module (`error_code.unknown`, ERR-16) (`values/expectations.rs`, tested in `expectations.rs`).
 - Left: a condition evaluated where a call is compiled, and a generic body's calls judged where declared and in each instance, #1333.
 
 transpiler: planned

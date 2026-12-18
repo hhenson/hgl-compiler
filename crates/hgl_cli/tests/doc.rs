@@ -214,7 +214,7 @@ export enum Choice {
 #[test]
 fn declaration_fixture_preserves_interfaces_and_comment_structure() {
     let model: Value = serde_json::from_slice(&document(&[&fixture("doc")])).unwrap();
-    assert_eq!(model["schemaVersion"], 2);
+    assert_eq!(model["schemaVersion"], 3);
     let api = module(&model, "examples.apidoc");
     assert_eq!(
         api["parts"][0]["documentation"]["summary"],
@@ -841,7 +841,7 @@ run entry()
     // SDOC-10, ERR-16: error codes are not exported, so default output omits
     // them for both modules and applications.
     let public: Value = serde_json::from_slice(&document(&[&root_arg])).unwrap();
-    assert_eq!(public["schemaVersion"], 2);
+    assert_eq!(public["schemaVersion"], 3);
     assert!(
         module(&public, "examples.orders")
             .get("errorCodes")
@@ -854,9 +854,9 @@ run entry()
             .is_none()
     );
 
-    // `--private` publishes module and application error codes under schema v2.
+    // `--private` publishes module and application error codes (schema v2 and later).
     let private: Value = serde_json::from_slice(&document(&[&root_arg, "--private"])).unwrap();
-    assert_eq!(private["schemaVersion"], 2);
+    assert_eq!(private["schemaVersion"], 3);
 
     let orders = module(&private, "examples.orders");
     let codes = orders["errorCodes"].as_array().unwrap();
@@ -892,7 +892,7 @@ run entry()
     assert!(codes[1]["documentation"].is_null());
     assert_eq!(codes[2]["code"], "desk::lot");
 
-    // Modules without an `errors` block omit `errorCodes` (schemaVersion 2).
+    // Modules without an `errors` block omit `errorCodes` (schema v2 and later).
     let plain = module(&private, "examples.plain");
     assert!(plain.get("errorCodes").is_none());
 
