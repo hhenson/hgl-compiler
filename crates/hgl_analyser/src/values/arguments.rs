@@ -788,6 +788,30 @@ impl<'a> Typer<'a> {
         (minimum, maximum): (u64, Option<u64>),
         count: u64,
     ) {
+        // GEN-29a (proposed): the bounds of arguments written out for a
+        // pack that holds the caller's are the most and the least the
+        // caller's pack may hold, the most first.
+        if let Some(least) = maximum
+            && least < minimum
+        {
+            if count != least || count < minimum {
+                let greatest = if minimum == u64::MAX {
+                    "any number".to_string()
+                } else {
+                    minimum.to_string()
+                };
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::PACK_CARDINALITY,
+                    at,
+                    format!(
+                        "the pack `{name}` may hold from {least} to {greatest} types, and {count} written out are not as many for every one of those"
+                    ),
+                    "GEN-29",
+                ));
+            }
+            return;
+        }
         let (bound, direction) = if let Some(maximum) = maximum
             && count > maximum
         {

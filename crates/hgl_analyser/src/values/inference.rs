@@ -1736,7 +1736,7 @@ impl<'a> Typer<'a> {
             .map(|pack| self.settle_shared_pack(list, &shared, pack))
             .collect();
         drop(shared);
-        for (pack, bound_reported) in shared_packs {
+        for (mut pack, bound_reported) in shared_packs {
             // GEN-2, GEN-17 and GEN-10: the first source of the pack in
             // declared order binds it whole, and the others are held to it.
             if !bound_reported {
@@ -1765,6 +1765,24 @@ impl<'a> Typer<'a> {
                             (length, Some(length)),
                             &given,
                         );
+                        // GEN-32 (proposed), condition 3: a named pack of
+                        // the declaration gives the types the expansion
+                        // decided their keys, whether it is matched
+                        // before the expansion or after it.
+                        if input.pack == Some(Pack::Named) && given.len() as u64 == length {
+                            pack.keys = assigned
+                                .iter()
+                                .filter(|entry| entry.slot == Some(slot))
+                                .enumerate()
+                                .map(|(position, entry)| {
+                                    entry
+                                        .name_text()
+                                        .map_or(hir::PackKey::Position(position), |name| {
+                                            hir::PackKey::Name(name.to_string())
+                                        })
+                                })
+                                .collect();
+                        }
                     }
                 }
             }
@@ -2383,16 +2401,15 @@ pub(super) fn bare_parameter(ty: &Type, generics: &[GenericParameter]) -> Option
 /// GEN-10: a pack in a tuple captures a sequence, while an ordinary
 /// type parameter captures one element. A repeated pack keeps one length
 /// and one binding; unresolved distinct packs do not guess a partition.
+/// GEN-31 (proposed): an expansion of a pattern captures as a pack does,
+/// each type it captures matched with the pattern.
 fn infer_tuple(
     patterns: &[Type],
     actuals: &[Type],
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
-    let pack = |ty: &Type| {
-        bare_parameter(ty, generics)
-            .filter(|&index| matches!(generics[index].kind, GenericKind::Pack { .. }))
-    };
+    let pack = |ty: &Type| expanded_pack(ty, generics);
     let mut unknown = Vec::new();
     let mut fixed = 0usize;
     for pattern in patterns {
@@ -2428,7 +2445,16 @@ fn infer_tuple(
                 return;
             };
             if found[index].is_none() {
-                found[index] = Some(Argument::Type(Type::Tuple(types.to_vec())));
+                let captured = match pattern {
+                    Type::Expansion { pattern, .. } => types
+                        .iter()
+                        .map(|actual| infer_each(pattern, actual, index, generics, found))
+                        .collect::<Option<Vec<_>>>(),
+                    _ => Some(types.to_vec()),
+                };
+                if let Some(captured) = captured {
+                    found[index] = Some(Argument::Type(Type::Tuple(captured)));
+                }
             }
             position += length;
         } else {
@@ -2441,6 +2467,56 @@ fn infer_tuple(
     }
 }
 
+/// The types of a struct's generic arguments, where each is a type.
+fn types_of(arguments: &[Argument]) -> Option<Vec<Type>> {
+    arguments
+        .iter()
+        .map(|argument| match argument {
+            Argument::Type(ty) => Some(ty.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The position among `generics` of the type pack an element of a tuple
+/// or of a struct's arguments expands: `...Ts`, held as the pack's
+/// parameter, or a pattern's, `...list<Ts>` (GEN-10, GEN-30).
+fn expanded_pack(ty: &Type, generics: &[GenericParameter]) -> Option<usize> {
+    let index = match ty {
+        Type::Expansion { pack, .. } => generics.iter().position(|generic| generic.at == *pack),
+        _ => bare_parameter(ty, generics),
+    }?;
+    matches!(generics[index].kind, GenericKind::Pack { .. }).then_some(index)
+}
+
+/// GEN-31 (proposed): the type of the pack at `pack` that one element,
+/// `actual`, gives when it is matched with an expansion's `pattern`, in
+/// which the pack is one type. What the match says of other generics is
+/// kept in `found`. `None` where the element does not say it.
+fn infer_each(
+    pattern: &Type,
+    actual: &Type,
+    pack: usize,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) -> Option<Type> {
+    let mut each = generics.to_vec();
+    each[pack].kind = GenericKind::Type;
+    let mut local = found.to_vec();
+    local[pack] = None;
+    infer(pattern, actual, &each, &mut local);
+    let element = match local[pack].take() {
+        Some(Argument::Type(ty)) => Some(ty),
+        _ => None,
+    };
+    for (slot, value) in found.iter_mut().zip(local) {
+        if slot.is_none() {
+            *slot = value;
+        }
+    }
+    element
+}
+
 /// GEN-3 and GEN-10: retain tuple-pack equations in these input
 /// containers, including a named type's generic arguments, such as the
 /// `tuple<...Us, ...Vs>` of `Boxed<tuple<...Us, ...Vs>>`. This discovers
@@ -2451,9 +2527,7 @@ pub(super) fn has_tuple_equation(ty: &Type, generics: &[GenericParameter]) -> bo
             |argument| matches!(argument, Argument::Type(ty) if has_tuple_equation(ty, generics)),
         ),
         Type::Tuple(elements) => elements.iter().any(|element| {
-            bare_parameter(element, generics)
-                .is_some_and(|index| matches!(generics[index].kind, GenericKind::Pack { .. }))
-                || has_tuple_equation(element, generics)
+            expanded_pack(element, generics).is_some() || has_tuple_equation(element, generics)
         }),
         Type::List { element, .. } | Type::Nullable(element) => {
             has_tuple_equation(element, generics)
@@ -2627,6 +2701,15 @@ pub(super) fn infer(
                 ..
             },
         ) if (module, declaration) == (actual_module, actual_declaration) => {
+            // GEN-31 (proposed): a struct's arguments that expand a pack
+            // are matched as a tuple's elements are.
+            if arguments.iter().any(|argument| {
+                matches!(argument, Argument::Type(ty) if expanded_pack(ty, generics).is_some())
+            }) && let (Some(patterns), Some(actuals)) = (types_of(arguments), types_of(actual_arguments))
+            {
+                infer_tuple(&patterns, &actuals, generics, found);
+                return;
+            }
             for pair in arguments.iter().zip(actual_arguments) {
                 match pair {
                     (Argument::Type(pattern), Argument::Type(actual)) => {

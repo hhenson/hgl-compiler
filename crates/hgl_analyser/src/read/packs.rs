@@ -24,7 +24,7 @@ impl<'a> Reader<'a> {
     /// of them is rejected, or cannot be read.
     pub(super) fn check_expansions(&mut self, holder: Use) -> bool {
         let body = self.body();
-        let Term::Apply { head, inputs } = body.term(holder.term) else {
+        let Term::Apply { head, inputs } = body.term(arm_of(body, holder).term) else {
             return true;
         };
         // GEN-10d, condition 2: type arguments are a tuple's types and
@@ -103,7 +103,9 @@ impl<'a> Reader<'a> {
     /// The name `used` writes where it is a lone name of a type pack of
     /// this declaration that no enclosing expansion's pattern takes.
     fn unexpanded_pack(&self, used: Use) -> Option<&'a TokenSite> {
-        if !self.named_type(used) || !self.bare_named_type(used) {
+        // A call's generic argument may be read as a value (GEN-14); a
+        // name bound to a type pack is the pack either way.
+        if !self.bare_named_type(used) {
             return None;
         }
         let pack = self.pack_binding(used)?;
@@ -195,7 +197,7 @@ impl<'a> Reader<'a> {
     /// its `...` (`generic.argument_count`). False where one does.
     pub(super) fn check_call_expansions(&mut self, node: Use, callee: Id) -> bool {
         let body = self.body();
-        let Term::Apply { inputs, .. } = body.term(walk::own(body, node).term) else {
+        let Term::Apply { inputs, .. } = body.term(arm_of(body, node).term) else {
             return true;
         };
         let Some((name, forms)) = self.body_of(callee).map(|(_, declared)| {
@@ -521,5 +523,15 @@ fn input_cardinality(input: &Input) -> Option<crate::body::OriginId> {
     match input.role {
         Role::Param(_, bound) => bound,
         _ => None,
+    }
+}
+
+/// The application `used` writes: of an undecided run, its constructor
+/// reading, as [`super::scan::generic_list`] reads it (GEN-14).
+fn arm_of(body: &crate::body::OwnerBody, used: Use) -> Use {
+    let used = walk::own(body, used);
+    match body.term(used.term) {
+        Term::Select { arms, .. } => arms.first().map_or(used, |arm| walk::own(body, arm.body)),
+        _ => used,
     }
 }

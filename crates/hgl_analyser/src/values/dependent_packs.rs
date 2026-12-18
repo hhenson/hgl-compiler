@@ -13,7 +13,7 @@ use super::candidates::Given;
 use super::function_arguments::CallbackInputs;
 use super::inference::{pack_bounds, type_pack};
 use super::{Candidate, Typer};
-use crate::declared::{substitute_storage, substitute_with_packs, weight};
+use crate::declared::{substitute_storage, weight};
 use crate::hir::{Callee, Expr, ExprKind, PackKey, ReflectedInputs, TypePackArgument};
 use crate::types::{
     Argument as GenericArgument, Constant, ConstantValue, Detail, FunctionType, GenericParameter,
@@ -128,25 +128,15 @@ impl<'p> PackTypes<'p> {
         }
     }
 
-    /// Specialize a written type, including its GEN-17 member types.
+    /// Specialize a written type, including its GEN-17 member types. A
+    /// type pack expands in a struct application's arguments, as in
+    /// `Packed<bool, ...Ts, A>`, as it does in a tuple's elements (GEN-10d).
     pub(crate) fn project(
         &self,
         ty: &Type,
         map: &[(Location, &GenericArgument)],
     ) -> Result<Type, MemberFault> {
         let (ty, faults) = self.project_known(ty, map, &[]);
-        faults.into_iter().next().map_or(Ok(ty), Err)
-    }
-
-    /// Specialize the type a named operator requirement supplies. GEN-10: a
-    /// type pack expands in a struct application's arguments, as in
-    /// `Packed<bool, ...Ts, A>`, as it does in a tuple's elements.
-    pub(super) fn project_operand(
-        &self,
-        ty: &Type,
-        map: &[(Location, &GenericArgument)],
-    ) -> Result<Type, MemberFault> {
-        let (ty, faults) = self.project_in(ty, map, &[], true);
         faults.into_iter().next().map_or(Ok(ty), Err)
     }
 
@@ -160,17 +150,16 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         unresolved: &[Location],
     ) -> (Type, Vec<MemberFault>) {
-        self.project_in(ty, map, unresolved, false)
+        self.project_in(ty, map, unresolved)
     }
 
-    /// [`PackTypes::project_known`], with `applications` saying whether a
-    /// pack also expands in a struct application's arguments.
+    /// [`PackTypes::project_known`]. A pack expands in a struct
+    /// application's arguments as in a tuple's elements (GEN-10d).
     fn project_in(
         &self,
         ty: &Type,
         map: &[(Location, &GenericArgument)],
         unresolved: &[Location],
-        applications: bool,
     ) -> (Type, Vec<MemberFault>) {
         let faults = RefCell::new(Vec::new());
         let member = |at, name: &str, key: &Constant| {
@@ -232,7 +221,7 @@ impl<'p> PackTypes<'p> {
         let expands = ty.any_part(
             &|part| match part {
                 Type::Tuple(elements) => elements.iter().any(names_pack),
-                Type::Named { arguments, .. } if applications => arguments.iter().any(
+                Type::Named { arguments, .. } => arguments.iter().any(
                     |argument| matches!(argument, GenericArgument::Type(ty) if names_pack(ty)),
                 ),
                 _ => false,
@@ -244,11 +233,7 @@ impl<'p> PackTypes<'p> {
         } else {
             self.heaviest
         };
-        let ty = if applications {
-            substitute_storage(ty, map, &member, &sequence, bound).unwrap_or(Type::Unknown)
-        } else {
-            substitute_with_packs(ty, map, &member, &sequence, bound)
-        };
+        let ty = substitute_storage(ty, map, &member, &sequence, bound).unwrap_or(Type::Unknown);
         let ty = if untold_sequence.get() {
             Type::Unknown
         } else {
