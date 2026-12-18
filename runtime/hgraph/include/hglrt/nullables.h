@@ -19,6 +19,7 @@
 #include <optional>
 #include <source_location>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace hglrt {
@@ -54,8 +55,11 @@ nullable_value(const E& input, std::source_location where = std::source_location
 /// (FN-6): two nullables are equal where both hold nothing or both hold
 /// equal values, and a null raises nothing (ERR-15). An input that is not
 /// valid reads as null, as a lifted call's parameter does (FN-11), so the
-/// node runs while only one of them publishes.
-template <class S, bool Equal>
+/// node runs while only one of them publishes. `Same`, where it is given,
+/// is the payload's equality the program selects (OPS-2: "A field, a
+/// position, and a value is equal as `==` of its own type has it"): its
+/// static `same(lhs, rhs)` compares the two optionals in place of C++'s `==`.
+template <class S, bool Equal, class Same = void>
 struct CompareNullable {
     static constexpr auto name = "hgl.compare_nullable";
 
@@ -65,7 +69,13 @@ struct CompareNullable {
         using value_t = schema_value_t<S>;
         const value_t left = fn_valid(lhs) ? value_t{nullable_value(lhs)} : value_t{};
         const value_t right = fn_valid(rhs) ? value_t{nullable_value(rhs)} : value_t{};
-        out.set(Equal ? (left == right) : (left != right));
+        bool same = false;
+        if constexpr (std::is_void_v<Same>) {
+            same = left == right;
+        } else {
+            same = Same::same(left, right);
+        }
+        out.set(Equal ? same : !same);
     }
 };
 

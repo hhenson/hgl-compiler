@@ -208,9 +208,13 @@ transpiler: partial
   fields with composite entries and keyed fields with non-scalar keys), structural
   set and dictionary children of structs and tuples, list parts that are
   sets, dictionaries or atomic structs, nullable
-  aggregate connections outside a bundled struct whose fields (at any depth) are
-  scalars, enums, optional scalars or enums, nested structs or atomic structs
-  (TYPE-14, #965, #1234), non-scalar temporal keys, dictionary values outside
+  aggregate connections other than a bundled struct whose fields (at any depth)
+  are scalars, enums, optional scalars or enums, nested structs or atomic
+  structs, and a nonempty tuple whose positions (at any depth) are scalars other
+  than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums,
+  such bundled structs, or tuples of these (TYPE-14, #965, #1234, #1777); a
+  nullable tuple with a collection or an atomic position is reported, and so is
+  a delta published to one, non-scalar temporal keys, dictionary values outside
   scalars, sets, dictionaries, windows, atomic structs and tuples of supported
   keyed forms, and a trace of a dictionary of atomic structs (TST-5, #1429). The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
@@ -357,17 +361,24 @@ transpiler: partial
   null, applies partial field deltas and refines in a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
-- Writes a nullable tuple whose positions (at any depth) are scalars with a
-  temporal form, enums, optional scalars or enums, such structs or tuples of
-  these as one endpoint, `TS<Optional<std::tuple<...>>>`, that replays,
-  records, tests against null and compares whole in a graph, applies a partial
-  delta position by position, and refines in a graph and a hook (#1777).
+- Writes a nullable tuple whose positions (at any depth) are scalars other
+  than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums,
+  bundled structs a nullable struct may hold, or tuples of these as one
+  endpoint, `TS<Optional<std::tuple<...>>>`, that replays, records, tests
+  against null in a graph, compares two whole by each position's selected
+  `==` with the test candidates in view (OPS-2), and refines in a graph and a
+  hook. It is published whole or null: a delta a declaration writes is
+  reported, and the library publishes a generic instance's delta that gives
+  every position as the whole value, one that gives none as no tick, and
+  fails on one that gives some (TYPE-16, #1777).
 - Left: a nullable of a struct with an optional struct field (deferred in
   `bundle_field` and `nullable_struct_field`) or a list field (at any depth,
   including behind an atomic field), a refined read of one in a graph, and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
-  `TS` source) are declined. A nullable of an empty tuple or of one with a
-  collection position is declined. Lifting T to `T?` is for a scalar and an
+  `TS` source) are declined, as is a connection of a tuple given where its
+  `T?` is expected. A nullable of an empty tuple or of one with a collection
+  or an atomic position, a delta published to one or written as a trace cell,
+  and its `timezone`, `zoned_time` and `any` positions are declined. Lifting T to `T?` is for a scalar and an
   enum. See TYPE-3 for generic applications that would nest nullability.
 
 ## TYPE-15

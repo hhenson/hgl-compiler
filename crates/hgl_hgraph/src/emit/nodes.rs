@@ -81,6 +81,10 @@ pub(super) struct Context {
     pub(super) result: Option<Type>,
     /// A result published in one of the forms a call can take (ERR-15).
     pub(super) result_forms: Option<ResultForms>,
+    /// True where an instance of a generic declaration is written: what
+    /// its body publishes has the type of a type parameter, whose form
+    /// the instance's arguments decide (TYPE-16, `nullables::refuses_tuple_delta`).
+    pub(super) instance: bool,
     /// Reads performed inside the handlers on physical input endpoints.
     pub(super) input_reads: Vec<Reading>,
     /// The delta type when a source can yield both it and a whole value.
@@ -119,6 +123,7 @@ impl Context {
             roles: vec![Role::Plain; locals],
             result: None,
             result_forms: None,
+            instance: false,
             input_reads: Vec::new(),
             mixed_source_delta: None,
             lifted: Vec::new(),
@@ -478,6 +483,7 @@ impl Emitter<'_> {
         let store_keys = super::store::Keys::of(self, index, signature, body);
         context.run_recorder = store_keys.recorder;
         context.result = signature.result.clone();
+        context.instance = instance.is_some();
         // FN-16: a reference result publishes a designation. Its
         // contextual result form is read from the designated endpoint.
         let forms = if signature.reference {
@@ -1905,6 +1911,9 @@ impl Family for Nodes {
                     emitter.unsupported(*at, "a `return` with a value here");
                     return true;
                 };
+                if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at) {
+                    return true;
+                }
                 let written = emitter.expression(scope, value);
                 text.push_str(&emitter.publish_result(&result, &written, *at, &indent));
                 text.push_str(&format!("{indent}return;\n"));
@@ -1925,6 +1934,9 @@ impl Family for Nodes {
                     emitter.unsupported(*at, "this assignment to `out`");
                     return true;
                 };
+                if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at) {
+                    return true;
+                }
                 let written = emitter.expression(scope, value);
                 text.push_str(&emitter.publish_result(&result, &written, *at, &indent));
                 true

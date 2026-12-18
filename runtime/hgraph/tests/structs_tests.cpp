@@ -601,6 +601,22 @@ TEST_CASE("a nullable tuple's delta updates the positions it holds, and a made t
     CHECK(&hglrt::tuple_position<0>(held) == &std::get<0>(held));
     const Inner& kept = hglrt::tuple_position<1>(Pair{3, Inner{4, true}});
     CHECK(kept == Inner{4, true});
+
+    // TYPE-16: a nullable tuple's delta is published only where it gives
+    // every position, the whole value, or none, no tick (#1777 review).
+    using hglrt::detail::delta_extent;
+    using hglrt::detail::extent_of;
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{1, hglrt::delta_t<Inner>{2, false}}) == delta_extent::whole);
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{std::nullopt, std::nullopt}) == delta_extent::none);
+    const hglrt::delta_t<Inner> unchanged{std::nullopt, std::nullopt};
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{std::nullopt, unchanged}) == delta_extent::none);
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{5, std::nullopt}) == delta_extent::part);
+    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{1, hglrt::delta_t<Inner>{std::nullopt, false}}) ==
+          delta_extent::part);
+    // A nullable position set to null is a whole change of it.
+    using Maybe = std::tuple<std::optional<i64>, i64>;
+    CHECK(extent_of<Maybe>(hglrt::delta_t<Maybe>{hglrt::delta_t<std::optional<i64>>{}, 3}) ==
+          delta_extent::whole);
 }
 
 TEST_CASE("a native bundle with list fields packs and reads back (TYPE-9)") {

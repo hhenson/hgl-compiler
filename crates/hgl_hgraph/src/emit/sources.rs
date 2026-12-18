@@ -77,6 +77,11 @@ impl Family for Sources {
                     .temporal
                     .as_ref()
                     .and_then(|context| context.result.clone());
+                if let Some(result) = &result
+                    && super::nullables::refuses_tuple_delta(emitter, result, &value.ty, value.at)
+                {
+                    return true;
+                }
                 let of_payload = result
                     .as_ref()
                     .is_some_and(|result| payload_delta(result, &value.ty));
@@ -227,6 +232,7 @@ impl Emitter<'_> {
         }
         let mut context = Context::new(Kind::Source, body.locals.len(), local_names.clone());
         context.result = Some(result.clone());
+        context.instance = instance.is_some();
         let forms = ResultForms::of(self, result);
         context.result_forms = forms.clone();
         context.mixed_source_delta = mixed.then_some(delta);

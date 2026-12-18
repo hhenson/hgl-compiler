@@ -28,6 +28,7 @@ catalogue! {
     NULLABLE_COMPARISON = "this connection", Some("OPS-2"), None;
     READ_OUTSIDE = "a connection read outside a graph", Some("ERR-12"), None;
     STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
+    NULLABLE_TUPLE_DELTA = "a delta published to `{}`", Some("TYPE-16"), None;
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
@@ -194,7 +195,7 @@ mod tests {
         ];
         let target = value_and_type_writers
             .into_iter()
-            .chain([include_str!("control.rs")]);
+            .chain([include_str!("control.rs"), include_str!("nullables.rs")]);
         check_sites(CATALOGUE, target);
         check_sites(
             WIRE,

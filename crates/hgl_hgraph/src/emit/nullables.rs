@@ -29,6 +29,7 @@
 
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Value};
 use hgl_analyser::{NamedKind, Program, Scalar, Type};
+use hgl_diagnostics::Location;
 use hgl_lower::types::fields_of;
 
 use super::Emitter;
@@ -36,6 +37,7 @@ use super::activity::enumeration;
 use super::forms::Family;
 use super::names;
 use super::nodes::Role;
+use super::reasons;
 use super::statements::Scope;
 use super::structs::{bundled, enumeration as structs_enumeration};
 use crate::runtime;
@@ -167,12 +169,15 @@ fn nullable_struct_field(
 }
 
 /// True where every position of the tuple `ty`, at any depth, is supported
-/// inside a nullable tuple (`TS<Optional<std::tuple<...>>>`): a scalar with
-/// a temporal form, or what a nullable struct's field may otherwise be
-/// ([`nullable_struct_field`]), or a nested tuple of such positions. An
-/// empty tuple, whose endpoint is #1173's, is declined, as is a position
-/// that is a list, a set or a dictionary: `hglrt::detail::apply_part` applies
-/// no collection delta to a held value.
+/// inside a nullable tuple (`TS<Optional<std::tuple<...>>>`): a scalar other
+/// than `timezone`, `zoned_time` and `any`, an enum, an optional scalar or
+/// enum, a struct with a native bundle (`structs::bundled`, at every depth)
+/// whose fields a nullable struct may hold ([`nullable_struct_field`]), or a
+/// nested tuple of such positions. An empty tuple, whose endpoint is
+/// #1173's, is declined, as is a position that is a list, a set or a
+/// dictionary (`hglrt::detail::apply_part` applies no collection delta to a
+/// held value), and an atomic one, whose wrapper C++ erases, so that the
+/// library would derive a struct's delta where TYPE-16 has the whole value.
 fn nullable_tuple_positions(program: &Program, ty: &Type) -> bool {
     nullable_tuple_positions_cached(program, ty, &mut Vec::new(), &mut 0)
 }
@@ -193,9 +198,58 @@ fn nullable_tuple_positions_cached(
             Type::Tuple(_) => {
                 nullable_tuple_positions_cached(program, position, checked, expansions)
             }
-            Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) => false,
+            Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) | Type::Atomic(_) => {
+                false
+            }
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                bundled(program, position).is_some()
+                    && nullable_struct_field(program, position, checked, expansions, None)
+            }
             _ => nullable_struct_field(program, position, checked, expansions, None),
         })
+}
+
+/// True where `given`, the type of a value published to an output of
+/// `result` or written as a cell of a trace of it, is a delta of a nullable
+/// tuple: the nullable's own `delta<tuple<...>?>`, or the payload's
+/// `delta<tuple<...>>`, a tuple of optional positions (TYPE-16). A nullable
+/// tuple is held whole at one endpoint, which keeps neither a position's
+/// validity nor the positions a cycle changed (TYPE-9, TYPE-16, END-3), so
+/// only a whole value or a null is published to it.
+fn tuple_delta(result: &Type, given: &Type) -> bool {
+    let Type::Nullable(inner) = result else {
+        return false;
+    };
+    matches!(inner.as_ref(), Type::Tuple(_))
+        && given != result
+        && given != inner.as_ref()
+        && (matches!(given, Type::Delta(_)) || *given == Type::delta((**inner).clone()))
+}
+
+/// TYPE-9, TYPE-16: reports, at `at`, a delta published to a nullable tuple
+/// ([`tuple_delta`]) by a declaration that writes its type, and gives
+/// whether it did. An instance of a generic one, core's `replay` among
+/// them, publishes what it is given: a whole tuple's delta, which gives
+/// every position, is the whole value, and the library fails on one that
+/// gives some alone (`publisher<TS<Optional<T>>>::change`).
+pub(super) fn refuses_tuple_delta(
+    emitter: &mut Emitter,
+    result: &Type,
+    given: &Type,
+    at: Location,
+) -> bool {
+    let instance = emitter
+        .temporal
+        .as_ref()
+        .is_some_and(|context| context.instance);
+    let refused = !instance && tuple_delta(result, given);
+    if refused {
+        emitter.refuse(at, reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[result]));
+    }
+    refused
 }
 
 /// True where `ty` is a nullable of a struct.
@@ -287,8 +341,15 @@ impl Family for Nullables {
         let written = payload(emitter, ty)?;
         // A null cell is the null it publishes, whatever the type the
         // trace gives its cells.
-        let delta = matches!(value.ty, Type::Delta(_))
-            && !matches!(value.kind, ExprKind::Literal(Value::Null));
+        let null = matches!(value.kind, ExprKind::Literal(Value::Null));
+        // A nullable tuple takes a whole value or a null alone.
+        if !null && tuple_delta(ty, &value.ty) {
+            return Some(emitter.missing_reason(
+                value.at,
+                reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[ty]),
+            ));
+        }
+        let delta = matches!(value.ty, Type::Delta(_)) && !null;
         let value = emitter.expression(scope, value);
         // A struct's or a tuple's delta is no optional of its payload, so
         // its cell is a `Cell<S?>` of the delta, or of the whole value
