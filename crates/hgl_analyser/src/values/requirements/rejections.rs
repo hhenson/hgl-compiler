@@ -5,9 +5,59 @@
 
 use hgl_diagnostics::{Diagnostics, Location, Severity};
 
-use super::{Program, instance_limit, pack_types, unmet_reported};
+use super::{Program, Typer, instance_limit, pack_types, unmet_reported};
 use crate::hir;
 use crate::types::{Argument, Type};
+
+impl Typer<'_> {
+    /// Records that the call or application of `callee` at `at`, given
+    /// `generics` and `type_packs`, is rejected (GEN-3), whether or not
+    /// it is reported: a second application written at a location where
+    /// a `requires.unmet` is reported already is rejected too, though its
+    /// report is left out as a repeat (ERR-9).
+    pub(in crate::values) fn record_rejected(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        generics: &[Argument],
+        type_packs: &[hir::TypePackArgument],
+    ) {
+        self.record_rejection(at, callee, (generics, type_packs), None);
+    }
+
+    /// [`Typer::record_rejected`], of the one reading of the site that
+    /// gave the arguments of types `arguments` (CTRL-12): its arguments
+    /// did not fit the callee.
+    pub(in crate::values) fn record_rejected_reading(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: &[Type],
+    ) {
+        self.record_rejection(at, callee, (generics, type_packs), Some(arguments.to_vec()));
+    }
+
+    fn record_rejection(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: Option<Vec<Type>>,
+    ) {
+        let rejected = crate::program::RejectedInstance {
+            at,
+            callee,
+            generics: generics.to_vec(),
+            type_packs: pack_types(type_packs),
+            arguments,
+        };
+        let mut recorded = self.env.program.rejected_instances.borrow_mut();
+        if !recorded.contains(&rejected) {
+            recorded.push(rejected);
+        }
+    }
+}
 
 /// True where the typer rejected this reading of the call of `callee` at
 /// `at`, given `generics` and `type_packs`: as [`rejected_instance`], or
