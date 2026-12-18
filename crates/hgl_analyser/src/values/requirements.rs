@@ -6158,7 +6158,9 @@ fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
         }),
         Type::Set(inner) => Some(Type::Set(part(*inner)?)),
         Type::Endpoint(inner) => Some(Type::Endpoint(part(*inner)?)),
-        Type::Atomic(inner) => Some(Type::Atomic(part(*inner)?)),
+        // TYPE-9: formed again with what its payload now is, so that
+        // `atomic<strip_null(bool?)>` is a `bool`, as `atomic<bool>` is.
+        Type::Atomic(inner) => Some(Type::atomic(*part(*inner)?)),
         Type::Delta(inner) => Some(Type::Delta(part(*inner)?)),
         Type::Nullable(inner) => Some(Type::Nullable(part(*inner)?)),
         Type::Dict { key, value } => Some(Type::Dict {

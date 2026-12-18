@@ -324,3 +324,39 @@ fn an_unresolved_strip_null_nested_in_an_alternative_leaves_the_rest() {
         checked.report
     );
 }
+
+/// GEN-3d, TYPE-9: `atomic<strip_null(bool?)>` resolves to `bool`, as
+/// `atomic<bool>` and `strip_null(bool?)` do, so the call's `requires`
+/// holds (hgl-compiler#1830). A call whose argument is no `bool` still
+/// does not hold.
+#[test]
+fn an_atomic_of_a_strip_null_normalizes_as_its_payload_does() {
+    let candidate = concat!(
+        "const fn check_atomic<T>(value: T) -> bool requires T == atomic<strip_null(bool?)> => true\n",
+        "const fn check_plain<T>(value: T) -> bool requires T == atomic<bool> => true\n",
+        "const fn check_strip<T>(value: T) -> bool requires T == strip_null(bool?) => true\n",
+    );
+    let held = module(&format!(
+        "{candidate}const fn actual() -> bool => check_atomic(true) && check_plain(true) && check_strip(true)\n"
+    ));
+    assert_eq!(held.summary(), NONE, "{}", held.report);
+    let unmet = module(&format!(
+        "{candidate}const fn actual() -> bool => check_atomic(1)\n"
+    ));
+    assert_eq!(unmet.findings.len(), 1, "{}", unmet.report);
+    assert_eq!(unmet.findings[0].code, "constraint/requires.unmet");
+    assert_eq!(unmet.findings[0].rule, "GEN-3");
+}
+
+/// GEN-3d, GEN-7, TYPE-9: the same `requires` is evidence in the body,
+/// where a `T` and a `bool` are compared in either order, and at each
+/// call (hgl-compiler#1830).
+#[test]
+fn an_atomic_of_a_strip_null_is_evidence_for_mixed_operands() {
+    let checked = module(concat!(
+        "const fn same<T>(value: T, other: bool) -> bool requires T == atomic<strip_null(bool?)> => value == other\n",
+        "const fn same_rev<T>(value: T, other: bool) -> bool requires T == atomic<strip_null(bool?)> => other == value\n",
+        "const fn both() -> bool => same(true, false) && same_rev(true, false)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
