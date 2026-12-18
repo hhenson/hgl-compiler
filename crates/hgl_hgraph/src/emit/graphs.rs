@@ -71,11 +71,8 @@ impl Emitter<'_> {
         let declaration = &program.modules[self.module].declarations[index];
         let at = declaration.at;
         let end = declaration.span().end;
-        // FN-20: an instance has no lines read (#1871), and is declined.
-        let expectations = match instance {
-            None => program.modules[self.module].expectations.get(index),
-            Some(_) => None,
-        };
+        // FN-20: an instance's lines have its arguments in place.
+        let expectations = self.expectations_of(index, instance);
         let Some(text) =
             self.guarded_definition(IMPLEMENTATION, signature, body, (at, end), expectations)
         else {

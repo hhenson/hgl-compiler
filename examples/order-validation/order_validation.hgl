@@ -19,6 +19,8 @@ errors {
     "order.lot",
     /** The limit price is not positive. */
     "order.limit",
+    /** A quantity or a price is below the desk's minimum. */
+    "order.minimum",
 }
 
 /** The number of lots an order is for, or why it is refused. */
@@ -56,6 +58,19 @@ export const fn lots_in(order: Order) -> i64
 
 /** The lots of each order, each evaluation checked by the lines of `lots_in`. */
 export fn sized(order: atomic<Order>) -> i64 => lots_in(order)
+
+/** A quantity or a price of at least `least`: each instance checks the line with its own `>=`. */
+export const fn at_least<T>(value: T, least: T) -> T
+    requires T in {i64, f64}
+    expect value >= least raises "order.minimum"
+=> value
+
+/** An order's size and price, each at least the desk's minimum: a round lot of 100 and 0.5. */
+export const fn ticket(order: Order) -> str =>
+    format("{} x {}", at_least(order.quantity, 100), at_least(order.limit, 0.5))
+
+/** The ticket of each order, each evaluation checked by both instances of `at_least`. */
+export fn tickets(order: atomic<Order>) -> str => ticket(order)
 
 /** The code of an error, or `"uncoded"` where none was set. */
 const fn code_of(refusal: error) -> str {
@@ -161,6 +176,18 @@ test an_expect_line_fails_the_call {
     ]) == [3, 2]
     assert raises("order.limit") {
         eval sized(order: [Order(id: "a5", instrument: "MSFT", quantity: 100, limit: 0.0)])
+    }
+}
+
+test each_instance_checks_its_line {
+    assert eval tickets(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+    ]) == ["300 x 2.5"]
+    assert raises("order.minimum") {
+        eval tickets(order: [Order(id: "a6", instrument: "MSFT", quantity: 50, limit: 2.5)])
+    }
+    assert raises("order.minimum") {
+        eval tickets(order: [Order(id: "a7", instrument: "MSFT", quantity: 100, limit: 0.25)])
     }
 }
 
