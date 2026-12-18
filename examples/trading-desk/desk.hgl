@@ -553,6 +553,7 @@ test a_refusal_leaves_the_working_order_alone {
 /** What happened, as a row tells it. */
 const fn event_of(row: Row) -> str => row.event
 
+/** An expiry and a new order in one cycle are both told (TIME-3, CAP-4, TST-7). */
 test an_expiry_and_an_order_in_one_cycle_are_both_told {
     fn events(mid: i64, order: atomic<Order>) -> str =>
         event_of(instrument(mid, 5, 100, 500, 150000, 25, 2s, order))
@@ -579,12 +580,14 @@ test the_blotter_says_what_happened {
     ]
 }
 
+/** Names keep their written order, and a repeat is found (EXPR-9, EXPR-17). */
 test the_names_are_kept_in_order_and_each_once {
     assert names_of(["MSFT": 41520, "AAPL": 18750]) == ["MSFT", "AAPL"]
     assert distinct(["MSFT", "AAPL"])
     assert !distinct(["AAPL", "MSFT", "AAPL"])
 }
 
+/** The graph build guards its instruments before it builds (FN-20, ERR-5, TST-10). */
 test the_instruments_are_checked_before_the_desk_is_built {
     fn day(const instruments: list<tuple<str, i64>>) -> str {
         let rows = desk_rows(instruments, 71, 15, 5, 1s, 1s, 60, 100, 500, 150000, 25, 3s)
