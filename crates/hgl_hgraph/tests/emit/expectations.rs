@@ -623,7 +623,9 @@ fn a_line_reads_the_inputs_its_function_argument_captures() {
 
 /// FN-20, FN-19: a line's block may hold statements whose value is
 /// discarded, a loop over a pack's keys (whose passes have no value)
-/// and a call that gives no result; each instance writes the line.
+/// and a call that gives no result, also as an `if`'s branch (CTRL-10)
+/// or in the body of a function the line calls (FN-14); each instance
+/// writes the line.
 #[test]
 fn a_line_may_discard_a_statement() {
     let emitted = emit(&[(
@@ -646,9 +648,24 @@ fn a_line_may_discard_a_statement() {
             "        first > zero\n",
             "    } raises \"order.floor\"\n",
             "=> first\n",
+            "const fn branched<T>(first: T, zero: T) -> T\n",
+            "    requires T in {i64, f64}\n",
+            "    expect {\n",
+            "        if first > zero { noted(1) }\n",
+            "        first > zero\n",
+            "    } raises \"order.floor\"\n",
+            "=> first\n",
+            "const fn applied(f: const fn(i64) -> i64, x: i64) -> i64\n",
+            "    expect f(x) > 0 raises \"order.floor\"\n",
+            "=> x\n",
             "test each_once {\n",
             "    assert keyed(1, 2, 3.0) == 1\n",
             "    assert logged(1, 0) == 1\n",
+            "    assert branched(1, 0) == 1\n",
+            "    assert applied(fn(x: i64) -> i64 {\n",
+            "        noted(x)\n",
+            "        return x\n",
+            "    }, 1) == 1\n",
             "}\n",
         ),
     )]);
@@ -668,6 +685,18 @@ fn a_line_may_discard_a_statement() {
     assert!(
         logged.contains("::hgl::demo_hgl::expects_hgl::m_::noted_hgl(1);"),
         "{logged}"
+    );
+    // CTRL-10: a discarded `if` discards its branch's value.
+    let branched = guard_of(unit, "branched", "`i64`");
+    assert!(
+        branched.contains("::hgl::demo_hgl::expects_hgl::m_::noted_hgl(1);"),
+        "{branched}"
+    );
+    // FN-14: an anonymous body's own statement is discarded too.
+    let applied = guard_of(unit, "applied", "anonymous");
+    assert!(
+        applied.contains("::hglrt::fail(\"order.floor\""),
+        "{applied}"
     );
 }
 

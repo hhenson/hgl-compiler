@@ -34,6 +34,7 @@
 //! [`crate::values::Selecting`]).
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
@@ -621,7 +622,7 @@ impl Program {
         // A condition is value code, in a graph too (FN-20).
         crate::values::record(self, &mut body, false);
         let mut open = false;
-        walk_within(&body.statements, &mut |expression, discarded| {
+        walk_within(&body.statements, true, &mut |expression, discarded| {
             open |= open_part(expression, discarded);
         });
         (!open).then(|| lines.with_body(body))
@@ -1116,27 +1117,45 @@ fn selecting(
 
 /// Visits each expression of `statements`, those of an anonymous
 /// function's body written in them included, at any depth. `visit`
-/// also hears whether the expression is a statement of its own within
-/// a block, whose value is discarded: a resultless call or a pack
-/// loop's passes. One of `statements` themselves is not: a line's
-/// condition, or an anonymous body's value.
-fn walk_within(statements: &[Stmt], visit: &mut dyn FnMut(&Expr, bool)) {
-    // The expression of the last nested statement seen: it is the next
-    // expression visited, as a statement comes before what it holds.
-    let mut discarded: Option<*const Expr> = None;
+/// also hears whether the expression's value is discarded: a statement
+/// of its own, a resultless call or a pack loop's passes (FN-7, FN-19),
+/// and the branches of a discarded `if` and the value of a discarded
+/// block (CTRL-10). Where `lines` is true, `statements` are a line's
+/// conditions, whose values are not discarded; an anonymous body's own
+/// statements are, as its value is a `return` (FN-14).
+fn walk_within(statements: &[Stmt], lines: bool, visit: &mut dyn FnMut(&Expr, bool)) {
+    // The expressions found discarded, by address: each is visited
+    // after the statement or the expression that discards it.
+    let mut discarded: HashSet<*const Expr> = HashSet::new();
     walk_statement_nodes(statements, &mut |node| match node {
         // `std::ptr::eq` compares addresses: is this statement one of
-        // `statements`, and is that expression the one it holds?
-        Node::Statement(statement @ Stmt::Expr(expression))
-            if !statements.iter().any(|top| std::ptr::eq(top, statement)) =>
-        {
-            discarded = Some(expression)
+        // `statements`?
+        Node::Statement(statement @ Stmt::Expr(expression)) => {
+            if !(lines && statements.iter().any(|top| std::ptr::eq(top, statement))) {
+                discarded.insert(expression);
+            }
         }
-        Node::Statement(_) => discarded = None,
+        Node::Statement(_) => {}
         Node::Expression(expression) => {
-            let statement = discarded
-                .take()
-                .is_some_and(|at| std::ptr::eq(at, expression));
+            let statement = discarded.contains(&std::ptr::from_ref(expression));
+            if statement {
+                match &expression.kind {
+                    ExprKind::If {
+                        then, otherwise, ..
+                    } => {
+                        discarded.insert(&**then);
+                        if let Some(otherwise) = otherwise {
+                            discarded.insert(&**otherwise);
+                        }
+                    }
+                    ExprKind::Block {
+                        value: Some(value), ..
+                    } => {
+                        discarded.insert(&**value);
+                    }
+                    _ => {}
+                }
+            }
             visit(expression, statement);
             let callee = match &expression.kind {
                 ExprKind::Call { callee, .. } => Some(callee),
@@ -1144,7 +1163,7 @@ fn walk_within(statements: &[Stmt], visit: &mut dyn FnMut(&Expr, bool)) {
                 _ => None,
             };
             if let Some(Callee::Anonymous(function)) = callee {
-                walk_within(&function.body.statements, visit);
+                walk_within(&function.body.statements, false, visit);
             }
         }
     });
