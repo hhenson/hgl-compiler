@@ -724,10 +724,13 @@ pub(crate) fn named_value(
         bound,
         (condition, Form::If),
         branches,
-        Some(Output::Value {
-            name,
-            ty: value.ty.clone(),
-        }),
+        (
+            Some(Output::Value {
+                name,
+                ty: value.ty.clone(),
+            }),
+            false,
+        ),
         value.at,
     ))
 }
@@ -776,7 +779,10 @@ fn reads(statements: &[Stmt], local: usize) -> bool {
 /// in a branch of a temporal `if` makes the graph's result that value
 /// while the branch is selected and the continuation's otherwise": each
 /// branch is its statements and then `rest`, where it reaches them, and
-/// the graph returns what the selection gives.
+/// the graph returns what the selection gives. CTRL-5: "Work after a
+/// conditional early return belongs to the non-returning continuation and
+/// its lifetime": in a graph with no result the selection gives nothing,
+/// and a branch that returns composes nothing after its `return`.
 fn returned(
     site: &Site,
     (key, form): (&Expr, Form),
@@ -792,12 +798,6 @@ fn returned(
             reason: &reasons::UNROLLED_RETURN,
         });
     }
-    let Some(result) = site.result else {
-        return Err(Unwritten {
-            at,
-            reason: &reasons::NO_RESULT,
-        });
-    };
     let branches = branches
         .into_iter()
         .map(|(key, statements)| Pending {
@@ -815,7 +815,10 @@ fn returned(
         site.bound,
         (key, form),
         branches,
-        Some(Output::Returned(result.clone())),
+        (
+            site.result.map(|result| Output::Returned(result.clone())),
+            true,
+        ),
         at,
     )
 }
@@ -878,7 +881,7 @@ fn assigned(
             value: None,
         })
         .collect();
-    selection(site, site.bound, (key, form), branches, None, at)
+    selection(site, site.bound, (key, form), branches, (None, false), at)
 }
 
 /// CTRL-11, CTRL-14: a first binding can cross a child boundary only
@@ -1012,6 +1015,9 @@ pub(crate) fn bind_expression(bound: &mut Cow<'_, [usize]>, value: &Expr) -> boo
 
 /// The selection over the connection `key` of `branches`, giving
 /// the consumed value and escaping connections, or the enclosing return.
+/// Where `continues`, the statements after it are each branch's own
+/// (CTRL-5): its writes stay in the branch, which gives only `result`, the
+/// graph's return where it has one.
 ///
 /// CTRL-7: "Captured temporal connections are bound whole and add no
 /// membership": each branch takes every connection any branch reads that
@@ -1022,10 +1028,11 @@ fn selection(
     entry: &[usize],
     (key, form): (&Expr, Form),
     branches: Vec<Pending>,
-    result: Option<Output>,
+    (result, continues): (Option<Output>, bool),
     at: Location,
 ) -> Result<Selection, Unwritten> {
     let (program, locals) = (site.program, site.locals);
+    // CTRL-14: a branch of a graph with a result returns on every path.
     let returns = matches!(result, Some(Output::Returned(_)));
     let mut gives: Vec<Output> = result.into_iter().collect();
     let mut read = Vec::new();
@@ -1039,7 +1046,7 @@ fn selection(
             value.walk_nodes(&mut visit);
         }
         let writes = assigned_outside(&branch.statements, branch.value.as_ref());
-        if !returns {
+        if !continues {
             assigned.extend_from_slice(&writes);
         }
         branch_writes.push(writes);
@@ -1119,7 +1126,7 @@ fn selection(
                 .collect();
             // The continuation owns its ordinary variables and can rebind
             // them between passes, including through a var parameter.
-            if returns {
+            if continues {
                 declares.extend(
                     captures
                         .configured

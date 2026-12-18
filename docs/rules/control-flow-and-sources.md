@@ -85,8 +85,10 @@ lowering and transpiler: partial
   retain the lowering refusal. The hgraph writer budgets 128 expanded passes per
   graph for the nested selections. A pass counts once for each copy written:
   a guarded pass whose arms both continue writes the later passes in each, so
-  eight such passes exceed the budget at the loop (#1503, CTRL-15). Outputless
-  graphs remain under #1042.
+  eight such passes exceed the budget at the loop (#1503, CTRL-15).
+- In a graph with no result, a bare `return` in a branch of an `if` or a
+  `switch` over a connection ends that branch. The other branches run their
+  statements and then what follows, and the selection gives nothing (#1656).
 - A returning temporal `if` given as an argument of a call, an operator's
   operand included, at any depth of calls, stands as a statement. Its
   returning branch returns. The other runs its statements, then the
@@ -256,8 +258,11 @@ transpiler: partial
   assigned connection or the result of its return and continuation. A return from a wiring-time
   loop can skip its remaining passes. Ordinary `var` assignments under a temporal
   selector and a bare return in a graph with a result reject in the analyser.
+  In an outputless graph a bare return ends its temporal branch; the
+  continuation of each other branch owns its writes, ordinary `var` copies
+  included, and the selection gives nothing (#1656, CTRL-5).
 - Left: Returns from a temporal branch in a loop over ordinary values or an unresolved
-  range, or inside an outputless graph, are reported (#1042, incorporating #986).
+  range are reported (#1042, incorporating #986).
 
 ## CTRL-15
 

@@ -49,7 +49,7 @@ crates/hgl_hgraph/tests/fixtures/demo.categories.hgl	22	compiler	Hgraph instance
 crates/hgl_hgraph/tests/fixtures/demo.comprehension_phases.hgl	13	compiler	Hgraph structural list ports from ordinary loop bindings and instance-specific extents #1634
 crates/hgl_hgraph/tests/fixtures/demo.configuration_parameters.hgl	2	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.configurations.hgl	4	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.control.hgl	19	compiler	baseline 2026-12-06; CTRL-5 returning argument #1656
+crates/hgl_hgraph/tests/fixtures/demo.control.hgl	20	compiler	baseline 2026-12-06; CTRL-5 returning argument and outputless return #1656
 crates/hgl_hgraph/tests/fixtures/demo.endpoint_read_forms.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.engine_time.hgl	8	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.exact_candidates.hgl	4	compiler	baseline 2026-12-06

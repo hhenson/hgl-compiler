@@ -22,6 +22,7 @@ void a_switch_with_no_default_runs_a_case_each_value_has_hgl();
 void a_branch_in_an_unrolled_loop_is_configured_for_its_pass_hgl();
 void a_wiring_time_if_composes_one_branch_hgl();
 void a_returning_argument_skips_the_call_hgl();
+void a_bare_return_skips_what_follows_hgl();
 }  // namespace hgl::demo_hgl::control_hgl::m_::t_
 
 namespace
@@ -46,6 +47,7 @@ const ::hglrt::testing::Registration test_15_{"demo.control::a_switch_with_no_de
 const ::hglrt::testing::Registration test_16_{"demo.control::a_branch_in_an_unrolled_loop_is_configured_for_its_pass", &::hgl::demo_hgl::control_hgl::m_::t_::a_branch_in_an_unrolled_loop_is_configured_for_its_pass_hgl};
 const ::hglrt::testing::Registration test_17_{"demo.control::a_wiring_time_if_composes_one_branch", &::hgl::demo_hgl::control_hgl::m_::t_::a_wiring_time_if_composes_one_branch_hgl};
 const ::hglrt::testing::Registration test_18_{"demo.control::a_returning_argument_skips_the_call", &::hgl::demo_hgl::control_hgl::m_::t_::a_returning_argument_skips_the_call_hgl};
+const ::hglrt::testing::Registration test_19_{"demo.control::a_bare_return_skips_what_follows", &::hgl::demo_hgl::control_hgl::m_::t_::a_bare_return_skips_what_follows_hgl};
 }  // namespace
 
 int main(int argc, char **argv)
