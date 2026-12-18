@@ -331,6 +331,16 @@ impl Monomorphised {
                 let own = self.instanced(program, index, declaration);
                 if let (Some(body), false) = (body, own) {
                     waiting.extend(self.asked(program, layouts, &body.statements));
+                    // FN-20: an `expect` line is a guard as the program
+                    // runs, written with the body, and its condition's
+                    // calls are asked as the body's are.
+                    for line in module
+                        .expectations
+                        .get(declaration)
+                        .map_or(&[][..], |lines| &lines.lines)
+                    {
+                        waiting.extend(self.asked_in(program, layouts, &line.condition));
+                    }
                 }
             }
             for body in module.test_bodies.iter().flatten() {

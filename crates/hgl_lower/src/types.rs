@@ -66,6 +66,13 @@ pub fn read_whole_all_valid(program: &Program, ty: &Type) -> bool {
     }
 }
 
+/// True for an input of `ty` that a lifted function, or an `expect`
+/// line, reads only where it is all valid (FN-12, FN-20): "`all_valid`
+/// where that is a struct, a tuple, a fixed list or a window".
+pub fn admitted_all_valid(program: &Program, ty: &Type) -> bool {
+    read_whole_all_valid(program, ty) || matches!(ty, Type::RollingWindow { .. })
+}
+
 /// True for a concrete struct with no field, `struct Empty {}`, that no
 /// struct inherits from: a temporal value of it has no child, and
 /// publishes its one value whole (TIME-1, TYPE-9).

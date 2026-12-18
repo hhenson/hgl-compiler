@@ -1,0 +1,164 @@
+//! Writes a declaration's `expect` lines as guards as the program runs
+//! (FN-20). Part of the transpiler, the last stage.
+//!
+//! FN-20: "As the program runs the lines are guards, checked in the
+//! order written: the first whose condition is false raises an `error`
+//! of its code, whose message is `expect` and the condition as written
+//! ... and the lines after it are not evaluated." Each line is written
+//! as a block of its own, in the order written, where the place checks
+//! it:
+//!
+//! | HGL | C++ |
+//! | --- | --- |
+//! | A line of a value function | at the top of its body, before its statements: `if (!(places >= 0)) { ::hglrt::fail("numeric.out_of_range", "expect places >= 0"); }`, an execution failure of the call (ERR-1) |
+//! | A line of a value function that gives `result<U, error>` | the same, with `return ::std::unexpected(::hglrt::make_error("expect ...", ::std::string{"..."}));`: the function's own `err(...)` (ERR-5) |
+//! | A line of a value function lifted in a graph (FN-6) | its function's: the node calls the function each time it is evaluated |
+//! | A line of a graph | at the top of its `compose`, a failure of the graph's building |
+//! | A line of a node that reads no input | in its `start`, before the hook's own statements, a failure of the node's start; the node is given a `start` for it |
+//! | A line of a node that reads an input | in its `eval`, before its first `when`, under the validity of each input it reads, `all_valid` of a struct, a tuple, a fixed list or a window (FN-12): a failure of the node |
+//! | A line of a source | in its `start`, as a node's that reads no input: a source has no input (SOURCE-1) |
+//!
+//! A node's line that reads an input is no handler: it subscribes to no
+//! input. It counts in the node's validity by the inputs it reads
+//! (TIME-4, `hgl_lower::nodes::guarded_inputs`), so an input that only a
+//! handler requires is tested by the handler, and the line is checked
+//! at every evaluation where its own inputs are valid.
+//!
+//! Each line's code is given the HGL file and line of the `expect` with
+//! `#line`, so a failure names the line that raised it.
+//!
+//! Not written yet, and reported: a line of an instance of a generic
+//! declaration (GEN-2), whose conditions the analyser reads for the
+//! declaration and not for each instance.
+
+use hgl_analyser::Type;
+use hgl_analyser::hir::{Body, Expectation, Expectations};
+
+use super::Emitter;
+use super::names::{self, LocalNames};
+use super::reasons;
+use super::statements::Scope;
+use super::values::INDENT;
+use crate::runtime;
+
+/// What a false line does, as ERR-5 says for the place (FN-20).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Raising {
+    /// An execution failure (ERR-1) of what checks it: the call of a
+    /// value function, a node's evaluation or start, a graph's building.
+    Fails,
+    /// The value function's own failure, an `err(...)` it returns: one
+    /// that gives `result<U, error>`.
+    Returns,
+}
+
+impl Raising {
+    /// How a value function of `result` raises: [`Raising::Returns`] for
+    /// one that gives `result<U, error>`.
+    pub(super) fn of(result: Option<&Type>) -> Raising {
+        match result {
+            Some(Type::Result { error, .. }) if **error == Type::Error => Raising::Returns,
+            _ => Raising::Fails,
+        }
+    }
+}
+
+/// One line to write, with the C++ of what must hold before it is
+/// checked: the validity of each input a node's line reads. Empty where
+/// it is checked wherever it is reached.
+pub(super) struct Guard<'g> {
+    /// The line.
+    pub(super) line: &'g Expectation,
+    /// What must hold for the line to be checked; the line is passed
+    /// over where one does not.
+    pub(super) admitted: Vec<String>,
+}
+
+impl<'g> Guard<'g> {
+    /// A line checked wherever it is reached.
+    pub(super) fn always(line: &'g Expectation) -> Self {
+        Guard {
+            line,
+            admitted: Vec::new(),
+        }
+    }
+}
+
+impl Emitter<'_> {
+    /// FN-20, GEN-2: the target writes no guard for an `expect` line of
+    /// an instance of a generic declaration yet, whose conditions the
+    /// analyser reads for the declaration alone. It declines one, so no
+    /// line is left unchecked: the instance's piece is broken, and so is
+    /// each that reaches it. True when it declined.
+    pub(super) fn declines_instance_expectations(&mut self, index: usize) -> bool {
+        let Some(line) = self.program.modules[self.module]
+            .expectations
+            .get(index)
+            .and_then(|expectations| expectations.lines.first())
+        else {
+            return false;
+        };
+        self.refuse(line.at, &reasons::EXPECT_INSTANCE);
+        true
+    }
+
+    /// Writes into `text`, `depth` levels in, the guard of each of
+    /// `guards`, lines of `expectations`, in the order given, each
+    /// raising as `raising` says. `names` names the conditions' locals
+    /// (`LocalNames::with_parameters`). The caller holds the context the
+    /// conditions are read in: none for value code, a hook's for a node.
+    pub(super) fn guards(
+        &mut self,
+        expectations: &Expectations,
+        guards: &[Guard<'_>],
+        names: &LocalNames,
+        raising: Raising,
+        depth: usize,
+        text: &mut String,
+    ) {
+        let library = runtime::NAMESPACE;
+        let body = Body {
+            locals: expectations.locals.clone(),
+            statements: Vec::new(),
+        };
+        let mut scope = Scope::with_names(self.program, &body, names.clone());
+        let indent = INDENT.repeat(depth);
+        for guard in guards {
+            let line = guard.line;
+            // FN-20: "whose message is `expect` and the condition as
+            // written".
+            let written = self.program.slice(line.condition.at).unwrap_or_default();
+            let message = names::string(&format!("expect {written}"));
+            let code = names::string(&line.code);
+            let raise = match raising {
+                Raising::Fails => format!("::{library}::fail({code}, {message});"),
+                Raising::Returns => format!(
+                    "return ::std::unexpected(::{library}::make_error({message}, ::std::string{{{code}}}));"
+                ),
+            };
+            let inner = depth + 1;
+            let within = INDENT.repeat(inner);
+            let mut checked = String::new();
+            self.with_statement_prelude(&mut scope, inner, &mut checked, |emitter, scope, out| {
+                let condition = emitter.expression(scope, &line.condition);
+                out.push_str(&format!(
+                    "{within}if (!({condition}))\n{within}{{\n{within}{INDENT}{raise}\n{within}}}\n"
+                ));
+            });
+            let opening = if guard.admitted.is_empty() {
+                format!("{indent}{{\n")
+            } else {
+                format!("{indent}if ({})\n{indent}{{\n", guard.admitted.join(" && "))
+            };
+            let number = self.line_of(line.at);
+            let block = format!("{opening}{checked}{indent}}}\n");
+            text.push_str(&format!("{indent}// expect, line {number} (FN-20)\n"));
+            // The HGL file and line of the `expect`, which a failure of it
+            // names (`stamped`).
+            match self.line_directive(line.at) {
+                Some(directive) => text.push_str(&super::stamped(&directive, &block)),
+                None => text.push_str(&block),
+            }
+        }
+    }
+}

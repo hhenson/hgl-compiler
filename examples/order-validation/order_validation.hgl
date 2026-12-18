@@ -45,6 +45,18 @@ export fn lots_or_null(order: atomic<Order>) -> i64? => checked(order)
 /** The lots of each accepted order; a refusal fails the node. */
 export fn accepted(order: atomic<Order>) -> i64 => checked(order)
 
+/** The lots of an order that should already have passed `checked`: a call that breaks a line fails. */
+export const fn lots_in(order: Order) -> i64
+    expect order.quantity > 0 raises "order.quantity"
+    expect order.limit > 0.0 raises "order.limit"
+{
+    let lot: i64 = get(lots, order.instrument)
+    return order.quantity // lot
+}
+
+/** The lots of each order, each evaluation checked by the lines of `lots_in`. */
+export fn sized(order: atomic<Order>) -> i64 => lots_in(order)
+
 /** The code of an error, or `"uncoded"` where none was set. */
 const fn code_of(refusal: error) -> str {
     let code = refusal.code
@@ -139,6 +151,16 @@ test a_nullable_read_publishes_null {
 test an_unknown_instrument_fails_the_run {
     assert raises("value.missing_key") {
         eval accepted(order: [Order(id: "a4", instrument: "TSLA", quantity: 100, limit: 2.5)])
+    }
+}
+
+test an_expect_line_fails_the_call {
+    assert eval sized(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+    ]) == [3, 2]
+    assert raises("order.limit") {
+        eval sized(order: [Order(id: "a5", instrument: "MSFT", quantity: 100, limit: 0.0)])
     }
 }
 

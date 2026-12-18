@@ -360,9 +360,10 @@ analyser: partial
 - Reads each line where the declaration is: the condition is a `bool` of the parameters, the configuration, the generic value parameters, constants and calls on them. A graph's condition that reads a connection anywhere, a block's statement included, is `connection.as_constant`. A node's condition is no hook: it reads an input's value as a hook does (a window as its list, a `signal` as no payload), a read of a `ref` parameter or a child of one is `ref.read` (`type(low)` reads nothing), and an endpoint operation is `endpoint.argument`. A value function that gives a `result<U, E>` whose E is not `error`, `any` included, takes no line (`result.propagation_type`); a generic E is left to #1333. The code is an accepted code of the module (`error_code.unknown`, ERR-16) (`values/expectations.rs`, tested in `expectations.rs`).
 - Left: a condition evaluated where a call is compiled, and a generic body's calls judged where declared and in each instance, #1333.
 
-transpiler: planned
+transpiler: partial
 
-- The hgraph target declines a declaration with a line (`EXPECT_LINE`), so no line is left unchecked. Runtime guards are #1332.
+- hgraph writes each line as a guard, in the order written, whose false condition raises its code with the message `expect` and the condition as written, at the line: a value function's before its body, at each call and so at each evaluation of its lifted call; one that gives `result<U, error>` returns the error as its `err(...)`; a graph's at the top of `compose`, where it is built; a source's, and a node's that reads no input, in `start` before the hook's own statements; a node's that reads an input in `eval` before the first `when`, where each input it reads is valid (`all_valid` for a struct, a tuple, a fixed list or a window). Such a line subscribes to nothing, and node-wide validity counts it by the inputs it reads (TIME-4, `hgl_lower::nodes::guarded_inputs`). A condition's calls are asked for instances as a body's are (`monomorphise`) (`emit/expectations.rs`, tested in `tests/emit/expectations.rs` and on the SDK in `hgl_cli`'s `hgraph/expect_guards.rs`).
+- Left: an instance of a generic declaration with a line is declined (`EXPECT_INSTANCE`), so no line is left unchecked: the analyser reads no conditions for an instance, #1871. A condition that calls a native of the program's own runs nowhere yet: the target has no provider of one (NATIVE-7).
 
 ## FN-21
 

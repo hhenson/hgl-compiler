@@ -30,6 +30,9 @@ alongside the accepted orders.
   ([ERR-4][errors], [ERR-12][errors]).
 - A module's declared error codes, checked where an `error` is made
   ([ERR-16][errors]).
+- `expect` lines, what a value function expects of each call, checked
+  before its body each time its lifted call is evaluated
+  ([FN-20][functions]).
 - Error isolation with `capture(...)` and `.value` / `.error` read side by
   side ([ERR-7][errors], [ERR-8][errors], [TIME-3][temporal]).
 - Tests of value code ([TST-3][tests]), dense traces with `assert eval`
@@ -180,6 +183,42 @@ test an_unknown_instrument_fails_the_run {
 [ERR-16][errors]): a catalogued execution code, as here, or one the module's
 `errors` block declares, as `assert raises("order.lot")` could.
 
+A function can state what it expects of a call in `expect` lines after its
+signature ([FN-20][functions]). Each line is a guard, checked in the order
+written before the body runs. The first whose condition is false raises an
+`error` with the line's code, whose message is `expect` and the condition as
+written. `lots_in` is for orders that should already have passed `checked`,
+so a bad one is a failure of the call, not a refusal as data:
+
+```hgl
+export const fn lots_in(order: Order) -> i64
+    expect order.quantity > 0 raises "order.quantity"
+    expect order.limit > 0.0 raises "order.limit"
+{
+    let lot: i64 = get(lots, order.instrument)
+    return order.quantity // lot
+}
+
+/** The lots of each order, each evaluation checked by the lines of `lots_in`. */
+export fn sized(order: atomic<Order>) -> i64 => lots_in(order)
+```
+
+`sized` lifts `lots_in` onto the connection ([FN-6][functions]), so its lines
+are checked each time the lifted call is evaluated. An order with a limit of
+`0.0` fails the node with `order.limit`:
+
+```hgl
+test an_expect_line_fails_the_call {
+    assert eval sized(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+    ]) == [3, 2]
+    assert raises("order.limit") {
+        eval sized(order: [Order(id: "a5", instrument: "MSFT", quantity: 100, limit: 0.0)])
+    }
+}
+```
+
 To keep the stream alive when `accepted` fails, wrap the call in `capture`
 ([ERR-7][errors]). A failure ends only that pass of the captured node:
 later orders still run, `.value` stays silent on a refusal, and `.error`
@@ -272,11 +311,12 @@ passed   executable  examples.order_validation::a_refusal_is_a_value
 passed   executable  examples.order_validation::outcomes_are_published_as_data
 passed   executable  examples.order_validation::a_nullable_read_publishes_null
 passed   executable  examples.order_validation::an_unknown_instrument_fails_the_run
+passed   executable  examples.order_validation::an_expect_line_fails_the_call
 passed   executable  examples.order_validation::a_capture_keeps_the_stream_alive
 passed   executable  examples.order_validation::a_capture_reports_each_refusal
 passed   executable  examples.order_validation::a_capture_reads_both_sides_together
 rejection cases: 0 passed, 0 failed
-executable cases: 7 passed, 0 failed, 0 not run
+executable cases: 8 passed, 0 failed, 0 not run
 ```
 
 Run the intake application. Each publication is printed with its time

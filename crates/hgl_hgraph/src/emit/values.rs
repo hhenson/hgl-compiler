@@ -6,7 +6,9 @@
 //! candidate of an operator is one too, an overload of the operator's
 //! name in `c_` (GEN-4). A generic one is written once for each set of
 //! generic arguments it is called with (GEN-2), as `hgl_lower`'s
-//! instances say, each named by its suffix (`names::placed`).
+//! instances say, each named by its suffix (`names::placed`). Its
+//! `expect` lines are guards at the top of its body (FN-20,
+//! `expectations`).
 //!
 //! The copy rule is `hgl_lower::copies`: a `var` is a place, changed
 //! where it is; a `let` and a parameter are references to a value
@@ -26,6 +28,7 @@ use hgl_analyser::{Detail, Signature, Type};
 use hgl_diagnostics::Location;
 
 use super::Emitter;
+use super::expectations::{Guard, Raising};
 use super::names;
 use super::reasons;
 use super::statements::Scope;
@@ -53,7 +56,7 @@ impl Emitter<'_> {
         };
         let instances = self.instances;
         for instance in instances.declared(self.module, index) {
-            if self.declines_expectations(index) {
+            if self.declines_instance_expectations(index) {
                 let piece = self.close();
                 self.instanced.push((index, instance.suffix.clone(), piece));
                 continue;
@@ -79,7 +82,7 @@ impl Emitter<'_> {
             let piece = self.close();
             self.instanced.push((index, instance.suffix.clone(), piece));
         }
-        if instances.instanced(program, self.module, index) || self.declines_expectations(index) {
+        if instances.instanced(program, self.module, index) {
             return;
         }
         let described = format!(
@@ -89,23 +92,6 @@ impl Emitter<'_> {
             kind_of(declaration.kind)
         );
         self.function(index, None, signature, body, &described);
-    }
-
-    /// FN-20: the target writes no guard for an `expect` line yet
-    /// (#1332). It declines a declaration that has one, as it declines
-    /// any form it does not write, so no line is left unchecked: the
-    /// piece is broken, and so is each that reaches it. True when it
-    /// declined.
-    pub(super) fn declines_expectations(&mut self, index: usize) -> bool {
-        let Some(line) = self.program.modules[self.module]
-            .expectations
-            .get(index)
-            .and_then(|expectations| expectations.lines.first())
-        else {
-            return false;
-        };
-        self.refuse(line.at, &reasons::EXPECT_LINE);
-        true
     }
 
     /// Writes into the piece the function `index` of the module, or its
@@ -132,6 +118,21 @@ impl Emitter<'_> {
         // may enter on the signature or on the opening brace.
         let mut text = self.debug_stamp(declaration.at, format!("{head}\n"));
         text.push_str(&self.debug_stamp(declaration.at, "{\n".to_string()));
+        // FN-20: "A value function's lines are checked at each call,
+        // before its body". An instance has none read (#1871).
+        if instance.is_none()
+            && let Some(expectations) = program.modules[self.module].expectations.get(index)
+            && !expectations.lines.is_empty()
+        {
+            let names = names::LocalNames::with_parameters(
+                &local_names,
+                signature.parameters.len(),
+                &expectations.locals,
+            );
+            let guards: Vec<Guard> = expectations.lines.iter().map(Guard::always).collect();
+            let raising = Raising::of(signature.result.as_ref());
+            self.guards(expectations, &guards, &names, raising, 1, &mut text);
+        }
         if self
             .value_body(
                 body,

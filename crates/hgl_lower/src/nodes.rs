@@ -1,9 +1,10 @@
 //! What a node's hooks ask, as the language says it: what each `when`
 //! subscribes to and requires, what the node's handlers ask together,
 //! what wakes it beside its inputs, which of its locals are its inputs,
-//! and which inputs a `ref` result designates and how. Part of
-//! lowering: a transpiler writes each handler's guards and each
-//! designation with these (TIME-3, TIME-4, TIME-9, FN-16).
+//! which inputs a `ref` result designates and how, and which inputs an
+//! `expect` line reads. Part of lowering: a transpiler writes each
+//! handler's guards, each designation and each line's guard with these
+//! (TIME-3, TIME-4, TIME-9, FN-16, FN-20).
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Header, Local, Stmt, Value};
 use hgl_analyser::{LocalKind, NamedKind, Signature, Type};
@@ -134,6 +135,41 @@ pub fn required_inputs(inputs: &[usize], handlers: &[Handler]) -> Vec<usize> {
                 .iter()
                 .all(|handler| handler.required.contains(input))
         })
+        .collect()
+}
+
+/// The inputs among `inputs` that the condition of an `expect` line of
+/// a node reads, in the order of `inputs` (FN-20). An empty list is a
+/// line that reads no input: "checked once, as the node starts". Any
+/// other is "checked each time the node evaluates, before its first
+/// `when` condition ... where every input it reads is valid".
+pub fn guard_inputs(inputs: &[usize], condition: &Expr) -> Vec<usize> {
+    let mut read = Vec::new();
+    condition.walk(&mut |part| {
+        if let ExprKind::Local(local) = part.kind
+            && inputs.contains(&local)
+            && !read.contains(&local)
+        {
+            read.push(local);
+        }
+    });
+    inputs
+        .iter()
+        .copied()
+        .filter(|input| read.contains(input))
+        .collect()
+}
+
+/// `required`, the inputs every handler requires, less each that a
+/// guard among `guards` does not read: each guard is the inputs one
+/// `expect` line that reads an input reads ([`guard_inputs`]). FN-20:
+/// "node-wide validity counts the line with the handlers, by the inputs
+/// it reads (TIME-4), so an input that a handler requires and the line
+/// does not read does not hold the check back."
+pub fn guarded_inputs(required: Vec<usize>, guards: &[Vec<usize>]) -> Vec<usize> {
+    required
+        .into_iter()
+        .filter(|input| guards.iter().all(|read| read.contains(input)))
         .collect()
 }
 
