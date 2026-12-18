@@ -5469,7 +5469,7 @@ test concrete {
             "struct Queried<T, ...Ts> {\n",
             "    element: T\n",
             "    token: Token<type(empty<T>())>\n",
-            "    cells: tuple<Ts>\n",
+            "    cells: tuple<...Ts>\n",
             "}\n",
             "abstract struct Open<...Ts> { cells: tuple<...Ts> }\n",
             "struct Sub : Open<i64> { extra: i64 }\n",

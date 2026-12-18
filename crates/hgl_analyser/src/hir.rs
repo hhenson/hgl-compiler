@@ -77,6 +77,40 @@ pub struct Expectations {
     pub locals: Vec<Local>,
 }
 
+impl Expectations {
+    /// The lines as one body: the locals, and each condition as a
+    /// statement of its own, in the order written. A pass written for a
+    /// body, placing an instance's arguments among them, reads the
+    /// conditions so.
+    pub fn as_body(&self) -> Body {
+        Body {
+            locals: self.locals.clone(),
+            statements: self
+                .lines
+                .iter()
+                .map(|line| Stmt::Expr(line.condition.clone()))
+                .collect(),
+        }
+    }
+
+    /// The lines, each with its condition from the statement of `body`
+    /// at its position, and `body`'s locals: `body` is
+    /// [`Expectations::as_body`] after a pass. A statement that is no
+    /// expression leaves its line's condition as it was.
+    pub fn with_body(&self, body: Body) -> Expectations {
+        let mut lines = self.lines.clone();
+        for (line, statement) in lines.iter_mut().zip(body.statements) {
+            if let Stmt::Expr(condition) = statement {
+                line.condition = condition;
+            }
+        }
+        Expectations {
+            lines,
+            locals: body.locals,
+        }
+    }
+}
+
 /// One `expect` line of a declaration, read where it is declared
 /// (FN-20): `expect places >= 0 raises "numeric.out_of_range"`.
 ///
@@ -1690,6 +1724,18 @@ impl TypePackArgument {
             reflected: None,
             keys,
         }
+    }
+
+    /// A forwarded pack whose source pack still stands among `types`, as
+    /// its marker `Us` or a pattern written for it, `...list<Us>` (GEN-10,
+    /// GEN-30). Such a capture is completed from the source's own types.
+    pub(crate) fn holds_its_source(&self) -> bool {
+        self.forwarded_from.is_some_and(|source| {
+            self.types.iter().any(|ty| {
+                matches!(ty, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
+                    if *at == source)
+            })
+        })
     }
 
     /// Types that also matter if this reflection is forwarded to another template.

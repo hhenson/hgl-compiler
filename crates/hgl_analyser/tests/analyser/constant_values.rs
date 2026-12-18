@@ -1282,7 +1282,9 @@ fn a_local_list_size_checks_omitted_inner_comparison_defaults() {
     let mut patched_core: Vec<(&str, String)> = hgl_analyser::CORE_FILES
         .iter()
         .map(|&(name, text)| {
-            let mut updated = text.to_string();
+            // The core is a submodule checkout, so a Windows checkout may hold CRLF line
+            // breaks; the patterns below span lines and are written with `\n`.
+            let mut updated = text.replace("\r\n", "\n");
             if name == "<core>/native/scalar_operators.hgl" {
                 let eq_orig =
                     "native impl const fn eq_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
@@ -1301,11 +1303,12 @@ fn a_local_list_size_checks_omitted_inner_comparison_defaults() {
             } else if name == "<core>/core/core.hgl" {
                 let ne_core_orig =
                     "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool =>\n    !eq_{abs: abs, rel: rel}(lhs, rhs)";
-                if updated.contains(ne_core_orig) {
-                    let ne_core_new =
-                        "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool =>\n    !eq_(lhs, rhs)";
-                    updated = updated.replace(ne_core_orig, ne_core_new);
-                }
+                // A silent miss would leave the core unpatched and the test red for a
+                // reason it does not name (hgl-compiler#1873).
+                assert!(updated.contains(ne_core_orig));
+                let ne_core_new =
+                    "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool =>\n    !eq_(lhs, rhs)";
+                updated = updated.replace(ne_core_orig, ne_core_new);
             }
             (name, updated)
         })

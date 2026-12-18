@@ -32,7 +32,8 @@ alongside the accepted orders.
   ([ERR-16][errors]).
 - `expect` lines, what a value function expects of each call, checked
   before its body each time its lifted call is evaluated
-  ([FN-20][functions]).
+  ([FN-20][functions]), in each instance of a generic function with the
+  instance's own operators ([GEN-2][generics], [GEN-7][generics]).
 - Error isolation with `capture(...)` and `.value` / `.error` read side by
   side ([ERR-7][errors], [ERR-8][errors], [TIME-3][temporal]).
 - Tests of value code ([TST-3][tests]), dense traces with `assert eval`
@@ -74,6 +75,8 @@ errors {
     "order.lot",
     /** The limit price is not positive. */
     "order.limit",
+    /** A quantity or a price is below the desk's minimum. */
+    "order.minimum",
 }
 ```
 
@@ -219,6 +222,41 @@ test an_expect_line_fails_the_call {
 }
 ```
 
+A generic function's lines are checked in each instance of it
+([GEN-2][generics]). `at_least` is written once for a quantity and a price;
+the membership its `requires` states authorises `>=`, and each instance
+selects its own candidate for it, `i64`'s or `f64`'s ([GEN-7][generics]):
+
+```hgl
+export const fn at_least<T>(value: T, least: T) -> T
+    requires T in {i64, f64}
+    expect value >= least raises "order.minimum"
+=> value
+
+/** An order's size and price, each at least the desk's minimum: a round lot of 100 and 0.5. */
+export const fn ticket(order: Order) -> str =>
+    format("{} x {}", at_least(order.quantity, 100), at_least(order.limit, 0.5))
+
+/** The ticket of each order, each evaluation checked by both instances of `at_least`. */
+export fn tickets(order: atomic<Order>) -> str => ticket(order)
+```
+
+An order below either minimum fails the node with `order.minimum`:
+
+```hgl
+test each_instance_checks_its_line {
+    assert eval tickets(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+    ]) == ["300 x 2.5"]
+    assert raises("order.minimum") {
+        eval tickets(order: [Order(id: "a6", instrument: "MSFT", quantity: 50, limit: 2.5)])
+    }
+    assert raises("order.minimum") {
+        eval tickets(order: [Order(id: "a7", instrument: "MSFT", quantity: 100, limit: 0.25)])
+    }
+}
+```
+
 To keep the stream alive when `accepted` fails, wrap the call in `capture`
 ([ERR-7][errors]). A failure ends only that pass of the captured node:
 later orders still run, `.value` stays silent on a refusal, and `.error`
@@ -312,11 +350,12 @@ passed   executable  examples.order_validation::outcomes_are_published_as_data
 passed   executable  examples.order_validation::a_nullable_read_publishes_null
 passed   executable  examples.order_validation::an_unknown_instrument_fails_the_run
 passed   executable  examples.order_validation::an_expect_line_fails_the_call
+passed   executable  examples.order_validation::each_instance_checks_its_line
 passed   executable  examples.order_validation::a_capture_keeps_the_stream_alive
 passed   executable  examples.order_validation::a_capture_reports_each_refusal
 passed   executable  examples.order_validation::a_capture_reads_both_sides_together
 rejection cases: 0 passed, 0 failed
-executable cases: 8 passed, 0 failed, 0 not run
+executable cases: 9 passed, 0 failed, 0 not run
 ```
 
 Run the intake application. Each publication is printed with its time
@@ -337,6 +376,7 @@ ran examples.order_validation.intake on hgraph: 4 publications
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
+[generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [sources]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md

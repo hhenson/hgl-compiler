@@ -388,6 +388,7 @@ impl Typer<'_> {
                 required: !matches!(ty, Some(Type::Nullable(_))),
                 pack: None,
                 pack_bounds: (0, None),
+                written_out: None,
                 type_pack: None,
                 listed: false,
             })

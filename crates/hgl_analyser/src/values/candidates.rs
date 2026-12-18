@@ -2517,7 +2517,7 @@ impl<'a> Typer<'a> {
                 return written(node);
             };
             let read = program.written_of(node.owner, node.used)?;
-            let ty = placed(packs.project_operand(&read.ty, &map).ok()?, &own);
+            let ty = placed(packs.project(&read.ty, &map).ok()?, &own);
             whole(&ty).then_some(ty)
         };
         let typer = RefCell::new(self);
@@ -4134,30 +4134,33 @@ pub(crate) fn in_instance(signature: &Signature, map: &[(Location, &Argument)]) 
 }
 
 /// Puts in `body`, the body of an instance of `declaration` of `module`
-/// for `generics`, the call of the candidate that each call it
-/// selects for each instance ([`Selecting`]) selects there: as the call
-/// would be read with those types in place (GEN-5). `after` is given
-/// each call so put, for the instance's arguments to be put in place in
-/// what it holds. A call that selects no one candidate is left with no
-/// callee; the analyser has reported it (`instances_hold`).
+/// for `generics`, the call of the candidate that each of `calls`, the
+/// calls it selects for each instance ([`Selecting`]), selects there: as
+/// the call would be read with those types in place (GEN-5). `calls` are
+/// the declaration's body's ([`Module::selecting`]) or its `expect`
+/// lines' ([`Module::expect_selecting`]). `after` is given each call so
+/// put, for the instance's arguments to be put in place in what it
+/// holds. A call that selects no one candidate is left with no callee;
+/// the analyser has reported it (`instances_hold`).
 /// Returns the calls that changed the result type used to check their uses.
+///
+/// [`Module::selecting`]: crate::program::Module::selecting
+/// [`Module::expect_selecting`]: crate::program::Module::expect_selecting
+#[allow(clippy::too_many_arguments)] // Each is one part of the instance.
 pub(crate) fn select_in_instance(
     program: &crate::program::Program,
     (module, declaration): (usize, usize),
     generics: &[Argument],
     packs: &PackTypes<'_>,
     test_candidates: Option<crate::TestCandidateScope>,
+    calls: &[Selecting],
     body: &mut hir::Body,
     after: &dyn Fn(&mut Expr),
 ) -> Vec<Location> {
     let unit = &program.modules[module];
-    let Some(calls) = unit
-        .selecting
-        .get(declaration)
-        .filter(|calls| !calls.is_empty())
-    else {
+    if calls.is_empty() {
         return Vec::new();
-    };
+    }
     let Some(Detail::Callable(declared)) = unit.details.get(declaration) else {
         return Vec::new();
     };

@@ -215,7 +215,7 @@ impl Reader<'_> {
                             // GEN-10 judges a bare name written as a
                             // type: the element a pack may stand in for.
                             let pack = self.named_type(element);
-                            self.type_(
+                            self.type_argument(
                                 element,
                                 Position {
                                     pack,
