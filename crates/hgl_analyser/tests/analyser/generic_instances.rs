@@ -5088,6 +5088,261 @@ const fn text(a: Tag<type("")>) -> Tag<type("")> => contextual("s", a)
     }
 }
 
+/// GEN-7: `marker` gives `i64` for `i64` and `bool` for `str`, and
+/// `i64` for `bool`. A local bound to its call has a provisional type.
+const MARKER: &str = r#"operator marker<A, R>(a: A) -> R
+impl const fn marker<A>(a: A) -> i64 => 42
+impl const fn marker(a: str) -> bool => false
+const fn keep<A, B>(a: A, b: B) -> A => a
+"#;
+
+/// GEN-7 D2/D4, TYPE-18, OPS-2: the query reads a local whose type each
+/// instance selects. Each trial types that local's initializer without
+/// evaluating it, so neither member rejects the comparison (#1846).
+#[test]
+fn tuple_equality_types_a_provisional_local_read_by_a_query() {
+    // The issue's locals, then an initializer with an explicit generic
+    // argument, which the replay reads with each member in place.
+    let reads = [
+        "    let xs = values<T>()\n    let marker_value = marker(v)\n    let tag = Tag<type(descriptor(keep(xs, marker_value)))>(rank: 1)\n",
+        "    let d = descriptor(values<T>())\n    let tag = Tag<type(d)>(rank: 1)\n",
+    ];
+    for read in reads {
+        let declaration = format!(
+            "const fn probe<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> bool\n    requires T in {{i64, str}} {{\n{read}    return (tag, 1) == (a, 1)\n}}\n"
+        );
+        let checked = module(&format!(
+            r#"{TAG_QUERY}{MARKER}{declaration}
+const fn flag(a: Tag<type(true)>) -> bool => probe(1, a)
+const fn text(a: Tag<type("")>) -> bool => probe("s", a)
+const fn flag_body(a: Tag<type(true)>) -> bool => (a, 1) == (a, 1)
+const fn text_body(a: Tag<type("")>) -> bool => (a, 1) == (a, 1)
+"#,
+        ));
+        assert_eq!(checked.summary(), NONE, "{read}{}", checked.report);
+        for (caller, concrete) in [("flag", "flag_body"), ("text", "text_body")] {
+            let instance = instance_called_by(&checked, body(&checked, caller));
+            let equality = called(&checked, body(&checked, concrete));
+            assert!(
+                equality.last().is_some_and(|eq| eq != "none"),
+                "{equality:?}"
+            );
+            assert_eq!(called(&checked, &instance).last(), equality.last());
+        }
+        let fixed = declaration.replace("== (a, 1)", "== (Tag<type(true)>(rank: 1), 1)");
+        rejects_member(&format!("{TAG_QUERY}{MARKER}{fixed}"), "==", "OPS-2", "str");
+    }
+}
+
+/// GEN-7 D2/D4, TYPE-18, OPS-2: the query's result is the type selected
+/// for the local, so only `str` fails against `i64`, in either order.
+/// Through a second selected local, both members give `i64`.
+#[test]
+fn a_query_reads_the_type_each_member_selects_for_a_local() {
+    for order in ["i64, str", "str, i64"] {
+        let declaration = |locals: &str, read: &str| {
+            format!(
+                r#"{TAG_QUERY}{MARKER}const fn probe<T>(v: T) -> bool requires T in {{{order}}} {{
+    let first = marker(v)
+{locals}    let tag = Tag<type({read})>(rank: 1)
+    return (tag, 1) == (Tag<type(0)>(rank: 1), 1)
+}}
+"#
+            )
+        };
+        rejects_member(&declaration("", "first"), "==", "OPS-2", "str");
+        let checked = module(&declaration("    let second = marker(first)\n", "second"));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}
+
+/// TYPE-18, GEN-13: each typed local's query captures the two before it.
+/// Copying each capture whole repeats every earlier one, so the counts
+/// grow as 1, 1, 3, 5, 9, ... The type-size bound stops the copying,
+/// whether the query stands alone, in a list or a tuple, or in a type
+/// value that holds the previous local's type.
+#[test]
+fn chained_query_captures_stay_within_the_type_size_bound() {
+    const LOCALS: usize = 22;
+    for shape in ["plain", "list", "tuple", "type"] {
+        let mut chain = String::new();
+        for local in 0..LOCALS {
+            let operand = if local < 2 {
+                "xs".to_owned()
+            } else {
+                format!("keep(xs, l{}.rank, l{}.rank)", local - 2, local - 1)
+            };
+            let query = format!("type(descriptor({operand}))");
+            let ty = match shape {
+                "plain" => format!("Tag<{query}>"),
+                "list" => format!("Tags<[{query}]>"),
+                "tuple" => format!("Pair<({query}, type(true))>"),
+                _ => {
+                    chain.push_str(&format!("    var q{local}: Tag<{query}>\n"));
+                    format!("Tag<type(q{local})>")
+                }
+            };
+            chain.push_str(&format!("    var l{local}: {ty}\n"));
+        }
+        let checked = module(&format!(
+            r#"{TAG_QUERY}struct Tags<const Ks: list<Type>> {{ rank: i64 }}
+struct Pair<const K: tuple<Type, Type>> {{ rank: i64 }}
+const fn keep<T>(xs: list<T>, x: i64, y: i64) -> list<T> => xs
+const fn probe<T>(xs: list<T>) -> bool requires T in {{i64, str}} {{
+{chain}    return true
+}}
+const fn flag() -> bool => probe(values<i64>())
+"#,
+        ));
+        assert_eq!(checked.summary(), NONE, "{shape}: {}", checked.report);
+        let counts: Vec<usize> = body(&checked, "probe")
+            .locals
+            .iter()
+            .filter(|local| local.name.starts_with('l'))
+            .map(|local| queries_in(&local.ty))
+            .collect();
+        assert_eq!(counts.len(), LOCALS);
+        // A short chain keeps every capture, so a trial can settle it.
+        if shape == "plain" {
+            assert_eq!(counts[..5], [1, 1, 3, 5, 9]);
+        }
+        // Unbounded, the last plain local would hold 35,421 queries.
+        assert!(
+            counts.iter().all(|&count| count <= 10_000),
+            "{shape}: {counts:?}"
+        );
+    }
+}
+
+/// How many deferred type queries `ty` holds, counting those inside the
+/// types each one captured and inside lists, tuples and type values.
+fn queries_in(ty: &hgl_analyser::Type) -> usize {
+    let hgl_analyser::Type::Named { arguments, .. } = ty else {
+        return 0;
+    };
+    arguments
+        .iter()
+        .map(|argument| match argument {
+            Argument::Type(ty) => queries_in(ty),
+            Argument::Constant(constant) => queries_in_constant(&constant.value),
+            Argument::NoResult => 0,
+        })
+        .sum()
+}
+
+/// [`queries_in`] for a constant argument.
+fn queries_in_constant(value: &ConstantValue) -> usize {
+    match value {
+        ConstantValue::InstanceTypeQuery { bindings, .. } => {
+            1 + bindings
+                .iter()
+                .map(|(_, argument)| match argument {
+                    Argument::Type(ty) => queries_in(ty),
+                    _ => 0,
+                })
+                .sum::<usize>()
+        }
+        ConstantValue::Type(ty) => queries_in(ty),
+        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
+            parts.iter().map(queries_in_constant).sum()
+        }
+        _ => 0,
+    }
+}
+
+/// GEN-7, ERR-12: `maybe` gives `i64?` for `i64` and `str?` for `str`.
+/// `describe` gives `bool` for an `i64` and `str` for anything else, a
+/// nullable included, so a null test changes what it selects.
+const MAYBE: &str = r#"operator maybe<A, R>(a: A) -> R
+impl const fn maybe<A>(a: A) -> i64? => 1
+impl const fn maybe(a: str) -> str? => "s"
+operator describe<I, O>(input: I) -> O
+impl const fn describe(input: i64) -> bool => true
+impl const fn describe<A>(input: A) -> str => ""
+"#;
+
+/// GEN-7 D2/D4, ERR-12, TYPE-18, OPS-2: where its type is unknown, the
+/// declaration cannot see that the null test guards `x`. Replaying the
+/// unguarded initializer would give `str` for `i64` and accept the
+/// comparison; the query waits for the instance instead.
+#[test]
+fn a_query_does_not_replay_a_local_a_null_test_may_guard() {
+    let declaration = r#"const fn probe<T>(v: T) -> bool requires T in {i64, str} {
+    let x = maybe(v)
+    if x != null {
+        let tag = Tag<type(describe(x))>(rank: 1)
+        return (tag, 1) == (Tag<type("")>(rank: 1), 1)
+    }
+    return false
+}
+"#;
+    rejects_member(
+        &format!("{TAG_QUERY}{MAYBE}{declaration}"),
+        "==",
+        "OPS-2",
+        "i64",
+    );
+}
+
+/// GEN-7 D2/D4, ERR-12, TYPE-18, OPS-2: `m` reads `p` before the null
+/// test. Replay must not see the test, which would select `bool` for
+/// `i64` and fail only `str`; the query waits for the instance instead.
+#[test]
+fn a_replayed_initializer_does_not_see_a_later_null_test() {
+    let declaration = r#"const fn probe<T>(p: T?) -> bool requires T in {i64, str} {
+    let m = describe(p)
+    if p != null {
+        let tag = Tag<type(m)>(rank: 1)
+        return (tag, 1) == (Tag<type(true)>(rank: 1), 1)
+    }
+    return false
+}
+"#;
+    rejects_member(
+        &format!("{TAG_QUERY}{MAYBE}{declaration}"),
+        "==",
+        "OPS-2",
+        "i64",
+    );
+}
+
+/// GEN-7 D2/D4, ERR-12, TYPE-18, OPS-2: a capture that keeps only the
+/// generic arguments, for a replayed local or past the type-size bound,
+/// must not be read in a trial. There `p` would take its unguarded
+/// signature type and select `str` for `i64`, accepting the comparison.
+#[test]
+fn a_deferred_capture_does_not_read_a_guarded_parameter_unguarded() {
+    let chain: String = (0..22)
+        .map(|local| {
+            let operand = if local < 2 {
+                "xs".to_owned()
+            } else {
+                format!("keep(xs, l{}.rank, l{}.rank)", local - 2, local - 1)
+            };
+            format!("    var l{local}: Tag<type(descriptor({operand}))>\n")
+        })
+        .collect();
+    let ranks: Vec<String> = (0..22).map(|local| format!("l{local}.rank")).collect();
+    let past_bound = format!(
+        "{chain}    if p != null {{\n        let tag = Tag<type(pick(describe(p), {}))>(rank: 1)\n",
+        ranks.join(" + ")
+    );
+    let replayed = "    let m = describe(p)\n    if p != null {\n        let tag = Tag<type(pick(describe(p), m))>(rank: 1)\n";
+    for body in [replayed.to_owned(), past_bound] {
+        let declaration = format!(
+            r#"{TAG_QUERY}{MAYBE}const fn keep<T>(xs: list<T>, x: i64, y: i64) -> list<T> => xs
+const fn pick<A, B>(a: A, b: B) -> A => a
+const fn probe<T>(xs: list<T>, p: T?) -> bool requires T in {{i64, str}} {{
+{body}        return (tag, 1) == (Tag<type("")>(rank: 1), 1)
+    }}
+    return false
+}}
+"#
+        );
+        rejects_member(&declaration, "==", "OPS-2", "i64");
+    }
+}
+
 /// GEN-7 D2: check the failing member at the operator in an uncalled declaration.
 fn rejects_member(source: &str, operator: &str, rule: &str, member: &str) {
     let checked = module(source);
