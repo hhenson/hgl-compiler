@@ -78,7 +78,8 @@ pub(in crate::values) fn past_part_nesting(
         format!(
             "the parts this comparison compares reach the equality `{name}` through a type \
              that keeps growing, past what this compiler follows: {} visits at once, {} in a \
-             row each heavier than the last, or a type heavier than {}",
+             row each heavier than the last, or a type whose weight, or the weight its \
+             substitution is estimated to come to, is past {}",
             crate::values::requirement_solver::REQUIRING,
             crate::values::part_equalities::GROWING,
             crate::declared::WEIGHT

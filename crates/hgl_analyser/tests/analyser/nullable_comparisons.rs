@@ -2907,7 +2907,7 @@ fn a_field_loop_rejection_is_of_its_reading() {
         &'static [(u32, &'static str)],
         bool,
     );
-    let cases: [Case; 5] = [
+    let cases: [Case; 6] = [
         (
             "const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool && judge(U) -> bool => a == b\n",
             "x: Mixed",
@@ -2929,6 +2929,16 @@ fn a_field_loop_rejection_is_of_its_reading() {
             "x: Mixed",
             "same(p.a, item)",
             &[(31, "type/type.mismatch EXPR-5")],
+            true,
+        ),
+        // The error is inside an argument, a call of its own: it rejects
+        // that call, and leaves `same` as it was written (round 5, 1).
+        (
+            "const fn pass_pair(v: tuple<Grade, i64>) -> tuple<Grade, i64> => v\n\
+             const fn same<U>(a: U, b: tuple<Grade, i64>) -> bool requires eq_(U, U) -> bool => true\n",
+            "x: Mixed",
+            "same(p.a, pass_pair(item))",
+            &[(41, "type/type.mismatch EXPR-5")],
             true,
         ),
         // The reading with the part is the one that does not fit.

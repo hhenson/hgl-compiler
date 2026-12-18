@@ -1741,7 +1741,7 @@ impl<'a> Typer<'a> {
             // enclosing candidates are ranked (GEN-5, FN-17).
             let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
             let given = given_types(&arguments);
-            self.note_rejected_reading(reported, at, (module, declaration), (&[], &[]), &given);
+            self.note_rejected_reading(reported, at, (module, declaration), (&[], &[]), &arguments);
             if !self.modes.defer_parts {
                 self.check_call_parts(at, (module, declaration), (&[], &given), &requirements);
             }
@@ -2147,7 +2147,7 @@ impl<'a> Typer<'a> {
             at,
             (module, declaration),
             (&resolved, &type_packs),
-            &given,
+            &arguments,
         );
         if self.modes.defer_parts {
         } else if first_pack.is_none() {
@@ -2598,9 +2598,11 @@ impl<'a> Typer<'a> {
     /// GEN-3, ERR-9, CTRL-12: records this reading of the call of
     /// `callee` at `at`, given `generics` and `type_packs`, as rejected
     /// where it reported an error since `from`, its arguments not fitting
-    /// the callee as one. A part check, and the replay of a kept one, find
-    /// each reading of a site rejected or not by what it gives the callee
-    /// ([`rejected_reading`]).
+    /// the callee as one: not an error inside an argument, which is of the
+    /// call that argument holds, and leaves this one as it was written
+    /// (`same(p.a, pass_pair(item))`, CTRL-12). A part check, and the
+    /// replay of a kept one, find each reading of a site rejected or not
+    /// by what it gives the callee ([`rejected_reading`]).
     ///
     /// [`rejected_reading`]: super::requirements::rejected_reading
     fn note_rejected_reading(
@@ -2609,13 +2611,29 @@ impl<'a> Typer<'a> {
         at: Location,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        arguments: &[Type],
+        arguments: &[hir::Argument],
     ) {
+        let inside = |site: Location| {
+            arguments.iter().any(|argument| {
+                let given = argument.value.at;
+                site != given
+                    && site.file == given.file
+                    && given.span.start <= site.span.start
+                    && site.span.end <= given.span.end
+            })
+        };
         if self.results.diagnostics.as_slice()[from..]
             .iter()
-            .any(|report| report.severity == hgl_diagnostics::Severity::Error)
+            .any(|report| {
+                report.severity == hgl_diagnostics::Severity::Error && !inside(report.primary)
+            })
         {
-            self.record_rejected_reading(at, callee, (generics, type_packs), arguments);
+            self.record_rejected_reading(
+                at,
+                callee,
+                (generics, type_packs),
+                &given_types(arguments),
+            );
         }
     }
 
