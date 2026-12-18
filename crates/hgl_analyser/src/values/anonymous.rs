@@ -357,7 +357,10 @@ impl Typer<'_> {
                         statements,
                     };
                     close(body, first_local, count, specialization != Some(true))
-                });
+                })
+                // FN-7: a direct call whose closed body is not typed is
+                // not its callee; what its body selected is taken back.
+                .filter(|definition| direct_call.is_none() || typed(result, &definition.body));
             if output.is_none() {
                 typer.results.discard_selections(&mark.results);
             }
@@ -450,9 +453,7 @@ impl Typer<'_> {
             Callee::DeferredPackCall
         } else if live_result {
             Callee::UnreadWithConnection
-        } else if let Some(definition) =
-            definition.filter(|definition| typed(&template, &definition.body))
-        {
+        } else if let Some(definition) = definition {
             let AnonymousDefinition {
                 mut body,
                 captures,
@@ -491,16 +492,12 @@ impl Typer<'_> {
 }
 
 /// True where a direct call's closed body can stand as its callee: its
-/// inputs, its result and every local, its captures among them, have a
-/// known type (FN-7). One that names a generic parameter is placed in
-/// each instance, as a static function argument is (GEN-2, FN-17).
-fn typed(template: &FunctionType, body: &Body) -> bool {
-    template
-        .parameters
-        .iter()
-        .all(|parameter| whole(parameter.ty()))
-        && template.result.as_ref().is_some_and(whole)
-        && body.locals.iter().all(|local| whole(&local.ty))
+/// result and every local of the closed body, its inputs and captures
+/// among them, have a known type (FN-7). One that names a generic
+/// parameter is placed in each instance, as a static function argument
+/// is (GEN-2, FN-17).
+fn typed(result: Option<&Type>, body: &Body) -> bool {
+    result.is_some_and(whole) && body.locals.iter().all(|local| whole(&local.ty))
 }
 
 /// Put the anonymous function's inputs and captures first in its own

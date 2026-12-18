@@ -2079,6 +2079,36 @@ mod dependent_indices {
         }
     }
 
+    /// FN-7, GEN-7: a direct call in value code whose result has no type,
+    /// a statement's `(fn(v: T) => pick(v))(x)`, is not closed into its
+    /// callee, so the selection its body deferred to the instance is
+    /// taken back with it; one with a result keeps its own, as the plain
+    /// call does (#1923).
+    #[test]
+    fn a_direct_call_that_is_not_closed_keeps_no_selection() {
+        let program = analyse_module(concat!(
+            "module m\n",
+            "operator pick<T>(x: T) -> T\n",
+            "impl const fn pick(x: i64) -> i64 => x\n",
+            "impl const fn pick(x: str) -> str => x\n",
+            "const fn rejected<T>(x: T) -> i64 requires T in {i64, str} {\n",
+            "    (fn(v: T) => pick(v))(x)\n",
+            "    return 0\n",
+            "}\n",
+            "const fn kept<T>(x: T) -> T requires T in {i64, str} => (fn(v: T) -> T => pick(v))(x)\n",
+            "const fn plain<T>(x: T) -> T requires T in {i64, str} => pick(x)\n",
+        ));
+        let unit = &program.modules[0];
+        for (name, expected) in [("rejected", 0), ("kept", 1), ("plain", 1)] {
+            let position = unit
+                .declarations
+                .iter()
+                .position(|declaration| declaration.name == name)
+                .unwrap_or_else(|| panic!("missing declaration `{name}`"));
+            assert_eq!(unit.selecting[position].len(), expected, "{name}");
+        }
+    }
+
     /// FN-7, EXPR-15: each compound place has two incoming edges. Neither
     /// walk should revisit its index, even when it holds another update.
     #[test]

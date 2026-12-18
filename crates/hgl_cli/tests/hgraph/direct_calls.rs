@@ -12,13 +12,16 @@ const MIXED: &str = "struct Mixed {\n    a: tuple<i64, i64>\n    b: str\n    c: 
 /// given to a fixed receiver, and the same call in a value function, in
 /// a field loop of one, in such a lambda with no loop, with a written
 /// input type, in a generic function (GEN-2), nested, and capturing a
-/// parameter (FN-14). The analyser
-/// accepted each; the target said "does not write this call yet".
+/// parameter (FN-14). The analyser accepted each; the target said
+/// "does not write this call yet". A graph's direct call is not closed
+/// and stays declined, `build/target.unsupported` (FN-7's "Left").
 #[test]
 fn a_direct_anonymous_call_in_value_code_is_written() {
     let root = scratch("direct-anonymous-calls");
     let fixed = "const fn fixed(f: const fn(Mixed) -> bool, x: Mixed) -> bool => f(x)\n";
-    for (name, declarations) in [
+    let declined = "error[build/target.unsupported]: \
+                    the hgraph target does not write this call of connections yet";
+    for (name, declarations, refused) in [
         (
             "issue",
             format!(
@@ -30,10 +33,12 @@ fn a_direct_anonymous_call_in_value_code_is_written() {
                  return hit\n\
                  }}, x)\n"
             ),
+            None,
         ),
         (
             "plain",
             "export const fn probe(x: i64) -> bool => (fn(b) -> bool => true)(x)\n".to_string(),
+            None,
         ),
         (
             "loop",
@@ -45,6 +50,7 @@ fn a_direct_anonymous_call_in_value_code_is_written() {
              return hit\n\
              }\n"
             .to_string(),
+            None,
         ),
         (
             "lambda",
@@ -52,6 +58,7 @@ fn a_direct_anonymous_call_in_value_code_is_written() {
                 "{fixed}export const fn probe(x: Mixed) -> bool => \
                  fixed(fn(p: Mixed) -> bool => (fn(b) -> bool => true)(p.a), x)\n"
             ),
+            None,
         ),
         (
             "written",
@@ -64,18 +71,26 @@ fn a_direct_anonymous_call_in_value_code_is_written() {
                  return hit\n\
                  }}, x)\n"
             ),
+            None,
         ),
         (
             "generic",
             "export const fn probe(x: i64) -> i64 => same(x)\n\
              const fn same<T>(x: T) -> T => (fn(b: T) -> T => b)(x)\n"
                 .to_string(),
+            None,
         ),
         (
             "nested",
             "export const fn probe(n: i64) -> i64 => \
              (fn(m) -> i64 => (fn(q: i64) -> i64 => q + n)(m) * 2)(n)\n"
                 .to_string(),
+            None,
+        ),
+        (
+            "graph",
+            "export fn probe(x: i64) -> i64 => (fn(b) => b + 1)(x)\n".to_string(),
+            Some(declined),
         ),
     ] {
         let file = write(
@@ -97,8 +112,16 @@ fn a_direct_anonymous_call_in_value_code_is_written() {
             &[],
         );
         let stderr = text(&output.stderr);
-        assert_eq!(output.status.code(), Some(0), "{name}: {stderr}");
-        assert!(!stderr.contains("error["), "{name}: {stderr}");
+        match refused {
+            None => {
+                assert_eq!(output.status.code(), Some(0), "{name}: {stderr}");
+                assert!(!stderr.contains("error["), "{name}: {stderr}");
+            }
+            Some(refusal) => {
+                assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+                assert!(stderr.contains(refusal), "{name}: {stderr}");
+            }
+        }
     }
 }
 
