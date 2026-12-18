@@ -162,6 +162,7 @@ fn query_type_with_bindings_inner(
         _ => &empty,
     };
     let map: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
+    let captured: HashMap<Location, &Argument> = map.iter().copied().collect();
     // GEN-7 D2, I3: a replayed initializer's written types and generic
     // arguments see the instance's arguments, as the query's own do.
     let index = if instance
@@ -206,8 +207,8 @@ fn query_type_with_bindings_inner(
             for parameter in &signature.parameters {
                 // ERR-12: a guarded parameter's captured type is already
                 // specialized and more precise than its signature.
-                let ty = match instance.iter().find(|(at, _)| *at == parameter.at) {
-                    Some((_, Argument::Type(ty))) => ty.clone(),
+                let ty = match captured.get(&parameter.at) {
+                    Some(Argument::Type(ty)) => ty.clone(),
                     _ if parameter.pack.is_some() => Type::Unknown,
                     _ => program.specialize_type(&parameter.ty, &map),
                 };
@@ -1195,6 +1196,10 @@ impl<'a> Typer<'a> {
             local: Option<(Location, LocalKind, String, crate::body::Use)>,
         }
         let body = query.body();
+        let bound: HashMap<Location, &Argument> = bindings
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
         let references = |root| {
             crate::body::walk::references(body, root)
                 .collect::<Vec<_>>()
@@ -1239,11 +1244,11 @@ impl<'a> Typer<'a> {
             let Some(name) = crate::body::walk::name(body, reference) else {
                 continue;
             };
-            match bindings.iter().find(|(loc, _)| loc == at) {
-                Some((_, Argument::Type(ty))) => {
+            match bound.get(at) {
+                Some(Argument::Type(ty)) => {
                     self.declare(&name.text, *at, *kind, ty.clone(), true);
                 }
-                Some((_, Argument::NoResult)) if replayed.insert(*at) => {
+                Some(Argument::NoResult) if replayed.insert(*at) => {
                     if let Some(&value) = index.get(&at.span) {
                         pending.push(Replay {
                             references: references(value),
@@ -1459,8 +1464,12 @@ fn alias_chain(length: usize) -> String {
     let aliases: String = (1..=length)
         .map(|alias| format!("    let x{alias} = x{}\n", alias - 1))
         .collect();
+    // Unrelated declarations, each with written types, in the same module.
+    let others: String = (0..length)
+        .map(|other| format!("const fn other{other}(x: i64) -> i64 => x\n"))
+        .collect();
     format!(
-        r#"struct Tag<const K: Type> {{ rank: i64 }}
+        r#"{others}struct Tag<const K: Type> {{ rank: i64 }}
 const fn values<T>() -> list<T> => []
 operator descriptor<I, O>(input: I) -> O
 impl const fn descriptor(input: list<i64>) -> bool => true
@@ -1538,4 +1547,25 @@ fn a_failed_replay_is_not_repeated() {
     // Each read replays each local once: three times the locals, at most
     // three times the replays. Repeated, it would be 2^8 times as many.
     assert!(long <= 3 * short, "{short} {long}");
+}
+
+/// TYPE-18, GEN-7 D2: a projection finds whether each written type or
+/// call lies under the query or a replayed initializer with one search,
+/// so its work grows with the module and the chain, not their product.
+#[test]
+fn a_projection_searches_its_roots_once_per_term() {
+    let probes = |length: usize| {
+        let (diagnostics, probes) = crate::body::tests::analyse_with_core(
+            &alias_chain(length),
+            || super::tables::PROJECTION_PROBES.set(0),
+            || super::tables::PROJECTION_PROBES.get(),
+        );
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        probes
+    };
+    let (short, long) = (probes(10), probes(40));
+    assert!(short > 0);
+    // Four times the declarations and the roots: about three times the
+    // comparisons with a search of the roots, over seven with a scan.
+    assert!(long <= 5 * short, "{short} {long}");
 }

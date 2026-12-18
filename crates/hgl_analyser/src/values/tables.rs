@@ -321,6 +321,42 @@ pub(super) fn field_default<R>(
     )
 }
 
+/// Whether a term lies under one of `roots`. Each root's written subtree
+/// is a preorder range of its owner; nested roots merge into the range
+/// that holds them, so one search answers each term, however many roots
+/// there are (TYPE-18).
+fn subtrees<'r>(roots: &'r [super::Written<'_>]) -> impl Fn(TermKey) -> bool + 'r {
+    let mut ranges: Vec<(crate::body::OwnerId, std::ops::Range<u32>)> = roots
+        .iter()
+        .map(|root| (root.owner, root.store.subtree(root.site())))
+        .collect();
+    ranges.sort_by_key(|(owner, range)| (*owner, range.start, std::cmp::Reverse(range.end)));
+    ranges.dedup_by(|inner, outer| inner.0 == outer.0 && inner.1.end <= outer.1.end);
+    let store = roots.first().map(|root| root.store);
+    move |key| {
+        let Some(store) = store else {
+            return false;
+        };
+        let site = store.term_site(key);
+        let order = store.origin(site).source_order;
+        let after = ranges.partition_point(|(owner, range)| {
+            #[cfg(test)]
+            PROJECTION_PROBES.set(PROJECTION_PROBES.get() + 1);
+            (*owner, range.start) <= (site.owner, order)
+        });
+        after > 0 && {
+            let (owner, range) = &ranges[after - 1];
+            *owner == site.owner && range.contains(&order)
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Root ranges [`subtrees`] compares a term with.
+    pub(crate) static PROJECTION_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// TYPE-18 and TYPE-5: a cold query specializes nested applications,
 /// whereas a field default only substitutes generic parameters. A query
 /// also projects the initializers it replays (GEN-7 D2, I3).
@@ -332,8 +368,8 @@ pub(super) fn project_operand<R>(
     read: impl FnOnce(Tables<'_>) -> R,
 ) -> R {
     let (mut written, mut calls) = tables(owner);
-    let within =
-        |key: TermKey| !map.is_empty() && initialized.iter().any(|root| root.contains_term(key));
+    let within = subtrees(initialized);
+    let within = |key: TermKey| !map.is_empty() && within(key);
     // A written type or call argument in the expression can refer to
     // the struct's generic parameters, just as its local values can.
     let types: Vec<_> = written

@@ -103,11 +103,6 @@ impl<'a> Written<'a> {
         self.body().term(self.own().used.term)
     }
 
-    /// Whether a lexical fact belongs to this subtree, including its root.
-    pub(super) fn contains_term(self, key: crate::body::TermKey) -> bool {
-        self.store.contains_term(self.site(), key)
-    }
-
     /// The exact written occurrence including parentheses.
     pub(super) fn site(self) -> Site {
         Site {
