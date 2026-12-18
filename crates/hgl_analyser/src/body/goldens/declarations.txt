@@ -1,8 +1,8 @@
-file 0 SourceFile@0..1512/229 module shapes.geometry ModuleDecl@0..34/2 part="solids"@28..34
+file 0 SourceFile@0..1750/250 module shapes.geometry ModuleDecl@0..34/2 part="solids"@28..34
   use shapes.core UseDecl@35..67/3 names=["Point"@53..58, "origin"@60..66]
   use shapes.units UseDecl@68..89/2 alias="u"@88..89
-  items=[o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12, o13, o14, o17, o19] examples=[]
-  #0 SourceFile@0..1512/229 order=0
+  items=[o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12, o13, o14, o17, o19, o20] examples=[]
+  #0 SourceFile@0..1750/250 order=0
   #1 ModuleDecl@0..34/2 order=1 keyword="module"@0..6 keyword="part"@23..27 name="solids"@28..34
   #2 ModulePath@7..22/1 order=2 name="shapes"@7..13 dot="."@13..14 name="geometry"@14..22
   #3 UseDecl@35..67/3 order=3 keyword="use"@35..38 qualifier="::"@50..52
@@ -458,3 +458,45 @@ n6 Atom string("\"\"") String@1507..1509/1
   #15 ScalarType@1489..1492/1 order=226 scope=#0 keyword="str"@1489..1492
   #16 OperatorProperty@1496..1509/2 order=227 scope=#0 name="identity"@1496..1504 equals="="@1505..1506
   #17 String@1507..1509/1 order=228 scope=#0 literal="\"\""@1507..1509
+owner o20 shapes.geometry.rounded function file=0 FnDecl@1580..1749/21 name="rounded"@1589..1596 modifier="const"@1580..1585
+  config[0] "places"@1597..1603 type=n0 default=n1
+  param[0] "value"@1614..1619 type=n2
+  result=n3 expect[0]=n4 expect_code[0]=n7 expect[1]=n8 expect_code[1]=n11 body=n12
+n0 Ref builtin(i64) ScalarType@1605..1608/1
+n1 Atom integer("2") Integer@1611..1612/1
+n2 Ref builtin(f64) ScalarType@1621..1624/1
+n3 Ref builtin(f64) ScalarType@1629..1632/1
+n4 Apply identity(ge_) Binary@1644..1655/3 operator=">="@1651..1653
+  left -> n5   right -> n6
+n5 Ref lexical(places) Name@1644..1650/1
+n6 Atom integer("0") Integer@1654..1655/1
+n7 Atom string("\"numeric.out_of_range\"") ExpectClause@1637..1685/4
+n8 Apply identity(le_) Binary@1697..1709/3 operator="<="@1704..1706
+  left -> n9   right -> n10
+n9 Ref lexical(places) Name@1697..1703/1
+n10 Atom integer("15") Integer@1707..1709/1
+n11 Atom string("\"order.lot\"") ExpectClause@1690..1728/4
+n12 Region Block@1729..1749/3 open="{"@1729..1730 close="}"@1748..1749 steps=[n13]
+n13 Leave owner Return@1735..1747/2 value=n14
+n14 Ref lexical(value) Name@1742..1747/1
+  #0 FnDecl@1580..1749/21 order=229 scope=#0 modifier="const"@1580..1585 keyword="fn"@1586..1588 name="rounded"@1589..1596
+  #1 ConfigParamList@1596..1613/4 order=230 scope=#0 open="{"@1596..1597 close="}"@1612..1613
+  #2 Param@1597..1612/3 order=231 scope=#0 name="places"@1597..1603 colon=":"@1603..1604 equals="="@1609..1610
+  #3 ScalarType@1605..1608/1 order=232 scope=#0 keyword="i64"@1605..1608
+  #4 Integer@1611..1612/1 order=233 scope=#0 literal="2"@1611..1612
+  #5 ParamList@1613..1625/3 order=234 scope=#0 open="("@1613..1614 close=")"@1624..1625
+  #6 Param@1614..1624/2 order=235 scope=#0 name="value"@1614..1619 colon=":"@1619..1620
+  #7 ScalarType@1621..1624/1 order=236 scope=#0 keyword="f64"@1621..1624
+  #8 ReturnType@1626..1632/2 order=237 scope=#0 wrapped=#9 arrow="->"@1626..1628
+  #9 ScalarType@1629..1632/1 order=238 scope=#0 keyword="f64"@1629..1632
+  #10 ExpectClause@1637..1685/4 order=239 scope=#0 keyword="expect"@1637..1643 keyword="raises"@1656..1662 literal="\"numeric.out_of_range\""@1663..1685
+  #11 Binary@1644..1655/3 order=240 scope=#0 operator=">="@1651..1653
+  #12 Name@1644..1650/1 order=241 scope=#0 name="places"@1644..1650
+  #13 Integer@1654..1655/1 order=242 scope=#0 literal="0"@1654..1655
+  #14 ExpectClause@1690..1728/4 order=243 scope=#0 keyword="expect"@1690..1696 keyword="raises"@1710..1716 literal="\"order.lot\""@1717..1728
+  #15 Binary@1697..1709/3 order=244 scope=#0 operator="<="@1704..1706
+  #16 Name@1697..1703/1 order=245 scope=#0 name="places"@1697..1703
+  #17 Integer@1707..1709/1 order=246 scope=#0 literal="15"@1707..1709
+  #18 Block@1729..1749/3 order=247 scope=#0 open="{"@1729..1730 close="}"@1748..1749
+  #19 Return@1735..1747/2 order=248 scope=#19 keyword="return"@1735..1741
+  #20 Name@1742..1747/1 order=249 scope=#19 name="value"@1742..1747

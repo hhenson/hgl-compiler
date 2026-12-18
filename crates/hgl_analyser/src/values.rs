@@ -98,6 +98,8 @@ pub(crate) use dependent_packs::PackTypes;
 // The endpoint operations and an `endpoint<T>` parameter's argument (TIME-9).
 mod endpoints;
 mod env;
+// A declaration's `expect` lines, read where it is declared (FN-20).
+mod expectations;
 pub(crate) use endpoints::node_endpoint_reads;
 // A test's block, `assert`, `eval` and traces; a run statement and the store (TST-3, RUN-1).
 mod evals;
@@ -291,6 +293,7 @@ pub(crate) fn check(
         let mut generic_field_loops = Vec::new();
         let mut deferred_list_sizes = Vec::new();
         let mut inferred_keys: HashMap<(usize, usize), Vec<TermKey>> = HashMap::new();
+        let mut expectations = Vec::with_capacity(module.declarations.len());
         for (position, declaration) in module.declarations.iter().enumerate() {
             {
                 let of_struct;
@@ -439,6 +442,22 @@ pub(crate) fn check(
             bodies.push(body);
             selected.push(calls);
             graph_return_checks.push(check_return);
+            // FN-20: the `expect` lines, read where the declaration is.
+            let lines = match module.details.get(position) {
+                Some(Detail::Callable(signature))
+                    if expectations::has_lines(program, declaration) =>
+                {
+                    let lines =
+                        Typer::bare(program, module, declaration, signature, found, diagnostics)
+                            .expectations(module.phases.get(position).copied().flatten());
+                    // GEN-7: the candidate a condition's call selects in an
+                    // instance is no call of the body's.
+                    selecting.take();
+                    lines
+                }
+                _ => hir::Expectations::default(),
+            };
+            expectations.push(lines);
         }
         for &(file_index, owner) in &module.instantiations {
             let body = tree.owner(owner);
@@ -581,6 +600,7 @@ pub(crate) fn check(
         program.modules[index].run_body = run_body;
         program.modules[index].store_body = store_body;
         program.modules[index].defaults = defaults;
+        program.modules[index].expectations = expectations;
         program.modules[index].selecting = selected;
         program.modules[index]
             .direct_anonymous

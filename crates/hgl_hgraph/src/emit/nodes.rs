@@ -330,7 +330,9 @@ impl Emitter<'_> {
         };
         let instances = self.instances;
         for instance in instances.declared(self.module, index) {
-            if let Some(at) = instance.pack_use {
+            if self.declines_expectations(index) {
+                // Declined: the piece is broken (FN-20, #1332).
+            } else if let Some(at) = instance.pack_use {
                 self.unsupported(at, "a read of a pack as a whole");
             } else {
                 self.temporal_piece(
@@ -344,7 +346,7 @@ impl Emitter<'_> {
             let piece = self.close();
             self.instanced.push((index, instance.suffix.clone(), piece));
         }
-        if instances.instanced(program, self.module, index) {
+        if instances.instanced(program, self.module, index) || self.declines_expectations(index) {
             return;
         }
         self.temporal_piece(index, phase, None, signature, body);

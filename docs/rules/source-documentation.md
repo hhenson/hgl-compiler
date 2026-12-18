@@ -47,6 +47,7 @@ docs: done
 - Module contents link to declaration articles; signatures link visible names in their source scope
 - Signature binding sites, initializer locals and iteration patterns stay plain, including both dictionary names and list/pack comprehensions
 - Missing argument tables precede authored sections while introductory prose and explicit table sections keep their order
+- A declaration's `expect` lines stay in its HTML signature, where `expect` links to nothing, and the JSON model lists them as `expects` (`schemaVersion: 3`, FN-20)
 
 ## SDOC-5
 

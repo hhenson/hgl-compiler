@@ -138,7 +138,13 @@ pub(super) fn header(
         // Members, argument labels and struct fields keep their roles
         // even when they share a local spelling. An EXPR-9 dictionary
         // key can refer to a local despite the following colon.
-        let class = if first.span == binding || bindings.sites.contains(&first.span) {
+        // LEX-10: a contextual word the builder read as a keyword, the
+        // `expect` that opens an FN-20 line, refers to nothing: it stays
+        // plain, as a name kept to this header is.
+        let class = if first.span == binding
+            || bindings.sites.contains(&first.span)
+            || *role == TokenRole::Keyword
+        {
             NameClass::Binder
         } else if index > 0 && tokens[index - 1].0 == TokenRole::Dot {
             NameClass::Member

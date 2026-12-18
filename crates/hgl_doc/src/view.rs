@@ -24,6 +24,8 @@ pub(crate) struct DeclarationDocumentation {
     pub result: Option<String>,
     /// The written requirement clause.
     pub requires: Option<String>,
+    /// The written `expect` lines, in order (FN-20).
+    pub expects: Vec<String>,
     /// Written operator property clauses in source order.
     pub properties: Vec<String>,
     /// Whether the struct is marked abstract.
@@ -115,6 +117,7 @@ pub(crate) fn declaration(
         parameters,
         result: view.result.map(text),
         requires: view.requires.map(text),
+        expects: view.expects.into_iter().map(text).collect(),
         properties: view.properties.into_iter().map(text).collect(),
         abstract_struct: view.abstract_struct,
         members,

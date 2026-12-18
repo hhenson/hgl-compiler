@@ -185,6 +185,7 @@ fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
         store: Vec::new(),
         store_body: None,
         defaults: Vec::new(),
+        expectations: Vec::new(),
         phases: Vec::new(),
         sources: Vec::new(),
         written: Vec::new(),

@@ -53,6 +53,11 @@ impl Emitter<'_> {
         };
         let instances = self.instances;
         for instance in instances.declared(self.module, index) {
+            if self.declines_expectations(index) {
+                let piece = self.close();
+                self.instanced.push((index, instance.suffix.clone(), piece));
+                continue;
+            }
             let described = format!(
                 "{}{} ({}), the instance `{}`",
                 declaration.name,
@@ -74,7 +79,7 @@ impl Emitter<'_> {
             let piece = self.close();
             self.instanced.push((index, instance.suffix.clone(), piece));
         }
-        if instances.instanced(program, self.module, index) {
+        if instances.instanced(program, self.module, index) || self.declines_expectations(index) {
             return;
         }
         let described = format!(
@@ -84,6 +89,23 @@ impl Emitter<'_> {
             kind_of(declaration.kind)
         );
         self.function(index, None, signature, body, &described);
+    }
+
+    /// FN-20: the target writes no guard for an `expect` line yet
+    /// (#1332). It declines a declaration that has one, as it declines
+    /// any form it does not write, so no line is left unchecked: the
+    /// piece is broken, and so is each that reaches it. True when it
+    /// declined.
+    pub(super) fn declines_expectations(&mut self, index: usize) -> bool {
+        let Some(line) = self.program.modules[self.module]
+            .expectations
+            .get(index)
+            .and_then(|expectations| expectations.lines.first())
+        else {
+            return false;
+        };
+        self.refuse(line.at, &reasons::EXPECT_LINE);
+        true
     }
 
     /// Writes into the piece the function `index` of the module, or its

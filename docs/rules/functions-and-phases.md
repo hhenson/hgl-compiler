@@ -351,13 +351,18 @@ Left: A computed spread can be declined when its pass condition depends on a con
 
 ## FN-20
 
-parser: planned
+parser: done
 
-- A declaration's `expect` lines, #1331.
+- A function's and an `impl` candidate's `expect` lines, any number, after the signature and its `requires`. `expect` begins a clause only there and is an identifier elsewhere (LEX-10). A line with no `raises` and code is `syntax.expected_token`, and so is a line on an operator's or a native declaration (`grammar/items.rs`, tested in `tests/rules.rs`).
 
-analyser: planned
+analyser: partial
 
-- Checks `expect` where declared and where a call compiles, #1331, #1333. Runtime guards are #1332.
+- Reads each line where the declaration is: the condition is a `bool` of the parameters, the configuration, the generic value parameters, constants and calls on them. A graph's condition that reads a connection anywhere, a block's statement included, is `connection.as_constant`. A node's condition is no hook: it reads an input's value as a hook does (a window as its list, a `signal` as no payload), a read of a `ref` parameter or a child of one is `ref.read` (`type(low)` reads nothing), and an endpoint operation is `endpoint.argument`. A value function that gives a `result<U, E>` whose E is not `error`, `any` included, takes no line (`result.propagation_type`); a generic E is left to #1333. The code is an accepted code of the module (`error_code.unknown`, ERR-16) (`values/expectations.rs`, tested in `expectations.rs`).
+- Left: a condition evaluated where a call is compiled, and a generic body's calls judged where declared and in each instance, #1333.
+
+transpiler: planned
+
+- The hgraph target declines a declaration with a line (`EXPECT_LINE`), so no line is left unchecked. Runtime guards are #1332.
 
 ## FN-21
 

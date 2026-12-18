@@ -47,8 +47,6 @@ const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
-const FUNCTIONS: &str = "hgl_spec/spec/language/functions-and-phases.md";
-
 const SERVICES: &str = "hgl_spec/spec/language/services-and-adaptors.md";
 
 const PENDING: &[Pending] = &[
@@ -86,11 +84,6 @@ const PENDING: &[Pending] = &[
         file: EXPRESSIONS,
         opening: "const fn closed_on(closed: set<date>, day: date) -> bool => day in closed",
         reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
-    },
-    Pending {
-        file: FUNCTIONS,
-        opening: "const fn rounded{places: i64 = 2}(value: f64) -> f64",
-        reason: "FN-20: a declaration's `expect` lines (#1331)",
     },
     Pending {
         file: COLLECTION_OPS,

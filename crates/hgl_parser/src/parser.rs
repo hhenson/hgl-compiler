@@ -129,6 +129,9 @@ pub(crate) enum Choice {
     PackComprehension,
     /// A braced operand contains comma- or colon-delimited entries (EXPR-9).
     BracedCollection,
+    /// A line that begins `expect(` is an `expect` clause: `raises`
+    /// follows its condition (FN-20), rather than a store call.
+    ExpectClause,
 }
 
 /// The opening brackets that directly follow what they apply to (LEX-27).
@@ -859,6 +862,34 @@ impl<'a> Parser<'a> {
         verdict
     }
 
+    /// As [`Parser::choose`], for a probe that reads at another depth
+    /// than the reading it decides: what it learns on the way, a
+    /// verdict, a trial or an unclosed list, depends on how deep it read
+    /// (`Limits::nesting`), and is forgotten with the probe, so that the
+    /// real reading of the same tokens works it out again at its own
+    /// depth. Nothing is kept of the answer either.
+    ///
+    /// The probe reads with empty caches, and what it fills is dropped:
+    /// the caches so far are moved aside, not copied, so each probe costs
+    /// what it reads and no more. FN-20's probe is asked between
+    /// declarations, where no reading is pending that one could hold.
+    pub(crate) fn choose_apart(
+        &mut self,
+        choice: Choice,
+        probe: impl FnOnce(&mut Self) -> Verdict,
+    ) -> Verdict {
+        // `std::mem::take` moves a value out and leaves its empty default
+        // in its place; assigning the saved one back drops the probe's.
+        let decisions = std::mem::take(&mut self.decisions);
+        let unclosed_from = std::mem::take(&mut self.unclosed_from);
+        let comparisons = std::mem::take(&mut self.comparisons);
+        let verdict = self.choose(choice, probe);
+        self.decisions = decisions;
+        self.unclosed_from = unclosed_from;
+        self.comparisons = comparisons;
+        verdict
+    }
+
     // ---- `=` after `>` ----
 
     /// True at `=`, or where a `>=` was split into `>` and `=` (LEX-17).
@@ -1286,4 +1317,47 @@ fn angle_list_keeps_entry_runs_local() {
     });
     assert!(shape.closed);
     assert!(parser.runs.is_empty());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hgl_diagnostics::Diagnostics;
+    use hgl_source::SourceMap;
+
+    /// A probe apart reads with the caches so far moved aside, not
+    /// copied, and leaves them as they were (FN-20's `expect(` probe,
+    /// r6): so a run of such probes costs what each one reads.
+    #[test]
+    fn a_probe_apart_moves_the_caches_aside() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.hgl", "a b").unwrap();
+        let mut diagnostics = Diagnostics::new();
+        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+        let input = Input::new(sources.file(file), &tokens);
+        let mut parser = Parser::new(&input, file, 8);
+        parser
+            .decisions
+            .insert((Choice::Constructor, 1, 0), Verdict::No);
+        parser.unclosed_from.insert(1);
+        let verdict = parser.choose_apart(Choice::ExpectClause, |parser| {
+            assert!(parser.decisions.is_empty());
+            assert!(parser.unclosed_from.is_empty());
+            assert!(parser.comparisons.is_empty());
+            parser
+                .decisions
+                .insert((Choice::Constructor, 2, 0), Verdict::Yes);
+            parser.unclosed_from.insert(2);
+            Verdict::Yes
+        });
+        assert_eq!(verdict, Verdict::Yes);
+        assert_eq!(
+            parser.decisions.keys().copied().collect::<Vec<_>>(),
+            [(Choice::Constructor, 1, 0)]
+        );
+        assert_eq!(
+            parser.unclosed_from.iter().copied().collect::<Vec<_>>(),
+            [1]
+        );
+    }
 }

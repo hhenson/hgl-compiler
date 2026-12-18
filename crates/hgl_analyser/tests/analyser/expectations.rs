@@ -1,0 +1,646 @@
+//! The analyser against FN-20, a declaration's `expect` lines, checked
+//! where the declaration is. Each test cites its rule.
+//!
+//! A finding is written `file:line:column category/code rule`. What a
+//! call of a declaration with lines does is for later stages (#1332,
+//! #1333), and is not checked here.
+
+use crate::common;
+
+use common::check;
+
+/// No lines.
+const NONE: [&str; 0] = [];
+
+/// The module of FN-20's accepted declaration fragments, with the block
+/// of codes it declares (ERR-16).
+const FRAGMENT: &str = r#"module examples.expects
+
+errors { "order.floor", "order.price", "order.lot" }
+
+const fn rounded{places: i64 = 2}(value: f64) -> f64
+    expect places >= 0 raises "numeric.out_of_range"
+    expect places <= 15 raises "numeric.out_of_range"
+{
+    return value
+}
+
+fn clipped(price: f64, floor: f64, const scale: f64 = 1.0) -> f64
+    expect scale > 0.0 raises "numeric.out_of_range"
+    expect floor >= 0.0 raises "order.floor"
+    expect price >= 0.0 raises "order.price"
+{
+    when modified(price) {
+        if price < floor { return floor * scale }
+        return price * scale
+    }
+}
+
+fn floored(price: f64, floor: f64?) -> f64
+    expect floor != null raises "order.floor"
+{
+    when modified(price) && valid(price) { return price }
+}
+
+const fn stepped(step: i64) -> result<i64, error>
+    expect step > 0 raises "numeric.out_of_range"
+{
+    return ok(step)
+}
+
+native const fn allowed(lot: i64) -> bool
+
+const fn sized(lot: i64) -> i64
+    expect lot > 0 raises "numeric.out_of_range"
+    expect allowed(lot) raises "order.lot"
+{
+    return lot
+}
+"#;
+
+/// `module m` with the codes of FN-20's module, then `rest`.
+fn module(rest: &str) -> String {
+    format!("module m\nerrors {{ \"order.floor\", \"order.price\", \"order.lot\" }}\n{rest}")
+}
+
+/// FN-20: the accepted fragments check, in a module that "declares
+/// `errors { "order.floor", "order.price", "order.lot" }`", and each line
+/// is kept, in the order written, with its code.
+#[test]
+fn the_accepted_fragments_check() {
+    let checked = check(&[("expects.hgl", FRAGMENT)]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked
+        .program
+        .modules
+        .iter()
+        .find(|module| module.path == "examples.expects")
+        .expect("the module");
+    let lines: Vec<(&str, Vec<&str>)> = module
+        .declarations
+        .iter()
+        .zip(&module.expectations)
+        .filter(|(_, expectations)| !expectations.lines.is_empty())
+        .map(|(declaration, expectations)| {
+            let codes = expectations
+                .lines
+                .iter()
+                .map(|line| line.code.as_str())
+                .collect();
+            (declaration.name.as_str(), codes)
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (
+                "rounded",
+                vec!["numeric.out_of_range", "numeric.out_of_range"]
+            ),
+            (
+                "clipped",
+                vec!["numeric.out_of_range", "order.floor", "order.price"]
+            ),
+            ("floored", vec!["order.floor"]),
+            ("stepped", vec!["numeric.out_of_range"]),
+            ("sized", vec!["numeric.out_of_range", "order.lot"]),
+        ]
+    );
+}
+
+/// FN-20: "The condition is a `bool` expression of the declaration's
+/// parameters, its configuration and its generic value parameters, of
+/// constants, and of calls of value functions and operators on them."
+/// An `impl` candidate states lines as a function does.
+#[test]
+fn a_condition_reads_the_declarations_scope() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const limit: i64 = 3\n",
+            "const fn small(x: i64) -> bool => x < limit\n",
+            "const fn f<const N: i64>{step: i64 = 1}(x: i64) -> i64\n",
+            "    expect N > 0 && step > 0 && small(x) raises \"order.lot\"\n",
+            "=> x * N\n",
+            "operator bump(x: i64) -> i64\n",
+            "impl const fn bump(x: i64) -> i64\n",
+            "    expect x + 1 > 0 raises \"order.lot\"\n",
+            "=> x + 1\n",
+        )),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-20: the condition is a `bool`, and what it names is the
+/// declaration's: a local of the body is not in its scope.
+#[test]
+fn a_condition_is_a_bool_of_the_declaration() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn f(places: i64) -> i64\n",
+            "    expect places raises \"order.lot\"\n",
+            "    expect later > 0 raises \"order.lot\"\n",
+            "{\n",
+            "    let later = 1\n",
+            "    return places + later\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:12 type/type.mismatch CTRL-10",
+            "m.hgl:5:12 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: "The code is a string literal that is an accepted code of the
+/// module (`error_code.unknown`, ERR-16)": the catalogue's execution
+/// codes and the module's registry.
+#[test]
+fn the_code_a_line_lists_is_accepted() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn f(x: i64) -> i64\n",
+            "    expect x > 0 raises \"numeric.out_of_range\"\n",
+            "    expect x > 1 raises \"order.lot\"\n",
+            "    expect x > 2 raises \"order.lott\"\n",
+            "=> x\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:25 name/error_code.unknown FN-20"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: "A graph's are checked where the graph is built, and a
+/// condition there reads only what is fixed then (FN-1): a connection
+/// rejects (`connection.as_constant`)."
+#[test]
+fn a_graphs_condition_reads_no_connection() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "fn g(price: f64, const n: i64) -> f64\n",
+            "    expect n > 0 raises \"order.price\"\n",
+            "    expect price > 0.0 raises \"order.price\"\n",
+            "{\n",
+            "    return price\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:12 phase/connection.as_constant FN-20"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20's deliberate rejections in a node: "`expect valid(floor) raises
+/// "order.floor"` in `clipped`, an endpoint operation given a parameter
+/// of a condition (`endpoint.argument`); `expect low >= 0.0 raises
+/// "order.floor"` in a node whose parameter is `ref low: f64`, a read of
+/// a `ref` parameter (`ref.read`), and `expect delta_value(low) >= 0.0
+/// raises "order.floor"` there, an endpoint operation in a condition too
+/// (`endpoint.argument`)". A child of a `ref` parameter is read too.
+#[test]
+fn a_nodes_condition_is_no_hook() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "fn clipped(price: f64, floor: f64) -> f64\n",
+            "    expect valid(floor) raises \"order.floor\"\n",
+            "{\n",
+            "    when modified(price) { return price }\n",
+            "}\n",
+            "fn lowered(price: f64, ref low: f64, ref lows: list<f64, 2>) -> f64\n",
+            "    expect low >= 0.0 raises \"order.floor\"\n",
+            "    expect delta_value(low) >= 0.0 raises \"order.floor\"\n",
+            "    expect lows[0] >= 0.0 raises \"order.floor\"\n",
+            "{\n",
+            "    when modified(price) { return price }\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:18 phase/endpoint.argument TIME-9",
+            "m.hgl:9:12 phase/ref.read FN-16",
+            "m.hgl:10:24 phase/endpoint.argument TIME-9",
+            "m.hgl:11:12 phase/ref.read FN-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: a value function "that gives a `result<U, E>` of another E
+/// takes no `expect`: the line rejects where it is declared
+/// (`result.propagation_type`)", FN-20's deliberate rejection
+/// `parse_step`. One that gives a `result<U, error>` takes one.
+#[test]
+fn a_result_of_another_failure_takes_no_expect() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn parse_step(places: i64, text: str) -> result<i64, str>\n",
+            "    expect places >= 0 raises \"numeric.out_of_range\"\n",
+            "{\n",
+            "    return ok(places)\n",
+            "}\n",
+            "const fn stepped(step: i64) -> result<i64, error>\n",
+            "    expect step > 0 raises \"numeric.out_of_range\"\n",
+            "=> ok(step)\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:5 type/result.propagation_type FN-20"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: a graph's condition "reads only what is fixed then": a
+/// connection read anywhere in it rejects, by a statement of a block
+/// whose value is an ordinary `bool` too (r22).
+#[test]
+fn a_graphs_condition_reads_no_connection_in_a_statement() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "fn g(price: f64, const n: i64) -> f64\n",
+            "    expect {\n",
+            "        let ignored = price\n",
+            "        n > 0\n",
+            "    } raises \"order.price\"\n",
+            "{\n",
+            "    return price\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:23 phase/connection.as_constant FN-20"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: "a temporal input is read as the argument of a lifted function
+/// is (FN-12)": a node's window is its list of values there, as in a
+/// hook (TYPE-11).
+#[test]
+fn a_nodes_condition_reads_a_window_as_its_values() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn filled(xs: list<i64>) -> bool => true\n",
+            "fn w(samples: rolling_window<i64, 3>, tick: signal) -> i64\n",
+            "    expect filled(samples) raises \"order.lot\"\n",
+            "{\n",
+            "    when modified(tick) { return 1 }\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-20, TYPE-12: a node's condition reads its inputs' values, and a
+/// `signal` has none, in a statement of a block too.
+#[test]
+fn a_nodes_condition_reads_no_signal_payload() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "fn s(price: f64, tick: signal) -> f64\n",
+            "    expect {\n",
+            "        let ignored = tick\n",
+            "        true\n",
+            "    } raises \"order.price\"\n",
+            "{\n",
+            "    when modified(tick) { return price }\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:23 type/type.not_ordinary TYPE-12"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20, TYPE-18: `type(low)` of a `ref low` reads nothing of it, and is
+/// no `ref.read`; a read of `low` beside it is.
+#[test]
+fn a_type_query_of_a_ref_parameter_reads_nothing() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "fn r(price: f64, ref low: f64) -> f64\n",
+            "    expect type(low) == type(0.0) raises \"order.floor\"\n",
+            "    expect type(low) == type(0.0) && low > 0.0 raises \"order.floor\"\n",
+            "{\n",
+            "    when modified(price) { return price }\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:38 phase/ref.read FN-16"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: a failure that is no `error` takes no line, `any` among them
+/// (TYPE-8). One a generic parameter stands for is judged in an instance
+/// (#1333).
+#[test]
+fn a_result_of_any_takes_no_expect() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn a(x: i64) -> result<i64, any>\n",
+            "    expect true raises \"order.lot\"\n",
+            "=> ok(1)\n",
+            "const fn b<E>(x: i64) -> result<i64, E>\n",
+            "    expect true raises \"order.lot\"\n",
+            "=> ok(1)\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:5 type/result.propagation_type FN-20"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: a condition's own bindings are kept with its lines, after the
+/// parameters, so each local its condition reads has a place.
+#[test]
+fn a_conditions_bindings_are_kept_with_its_lines() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn b(x: i64) -> i64\n",
+            "    expect {\n",
+            "        let saved = x\n",
+            "        saved > 0\n",
+            "    } raises \"order.lot\"\n",
+            "=> x\n",
+        )),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked
+        .program
+        .modules
+        .iter()
+        .find(|module| module.path == "m")
+        .expect("the module");
+    let position = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == "b")
+        .expect("b");
+    let expectations = &module.expectations[position];
+    let names: Vec<&str> = expectations
+        .locals
+        .iter()
+        .map(|local| local.name.as_str())
+        .collect();
+    assert_eq!(names, ["x", "saved"]);
+    let mut read = Vec::new();
+    expectations.lines[0].condition.walk(&mut |part| {
+        if let hgl_analyser::hir::ExprKind::Local(local) = part.kind {
+            read.push(local);
+        }
+    });
+    assert!(!read.is_empty());
+    assert!(read.iter().all(|&local| local < expectations.locals.len()));
+}
+
+/// FN-20: a graph's condition "reads only what is fixed then" and may
+/// call value functions: a temporal call a statement makes is a
+/// connection, bound to a local no one reads too (r22, round 2).
+#[test]
+fn a_graphs_condition_makes_no_connection_in_a_statement() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "fn source(x: i64) -> i64\n",
+            "{\n",
+            "    when modified(x) { return x }\n",
+            "}\n",
+            "const fn small(x: i64) -> bool => x < 10\n",
+            "fn g(price: i64, const n: i64) -> i64\n",
+            "    expect small(n) raises \"order.price\"\n",
+            "    expect {\n",
+            "        let ignored = source(1)\n",
+            "        true\n",
+            "    } raises \"order.price\"\n",
+            "{\n",
+            "    return price\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:23 phase/connection.as_constant FN-20"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: a failure built of a generic parameter, `list<T>`, is no
+/// `error` in any instance, and takes no line where declared (r22,
+/// round 2). One that is the parameter, or `delta<T>`, which TYPE-16
+/// makes `error` where T is (r22, round 3), is judged in an instance.
+#[test]
+fn a_result_of_a_failure_built_of_a_parameter_takes_no_expect() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn f<T>(x: T) -> result<i64, list<T>>\n",
+            "    expect true raises \"numeric.out_of_range\"\n",
+            "=> ok(1)\n",
+            "const fn h<T>(x: T) -> result<i64, T>\n",
+            "    expect true raises \"numeric.out_of_range\"\n",
+            "=> ok(1)\n",
+            "const fn d<T>(x: T) -> result<i64, delta<T>>\n",
+            "    expect true raises \"numeric.out_of_range\"\n",
+            "=> ok(1)\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:5 type/result.propagation_type FN-20"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: a graph's condition reads no connection, in the body of a
+/// function it calls where it writes it too, whose result is a literal
+/// (r6). A cold `type(...)` operand there reads nothing (TYPE-18).
+#[test]
+fn a_graphs_condition_reads_no_connection_in_a_function_it_calls() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "fn g(price: i64) -> i64\n",
+            "    expect (fn() -> bool {\n",
+            "        let ignored = price\n",
+            "        return true\n",
+            "    })() raises \"numeric.out_of_range\"\n",
+            "    expect (fn() -> bool {\n",
+            "        let kind = type(price)\n",
+            "        return true\n",
+            "    })() raises \"numeric.out_of_range\"\n",
+            "=> price\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:23 phase/connection.as_constant FN-20"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: "The condition is a `bool` expression": an `any` is a boxed
+/// value, no `bool` (TYPE-8), and rejects (r6); a type not known is
+/// reported once, where it is written.
+#[test]
+fn a_condition_of_any_is_no_bool() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn f(x: any) -> i64\n",
+            "    expect x raises \"numeric.out_of_range\"\n",
+            "=> 1\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:12 type/type.mismatch FN-20"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20, UNIT-8: a call checks the callee's lines, so a default that
+/// calls a function whose condition needs the default depends on itself
+/// (`default.cycle`, r6); one whose condition supplies the argument does
+/// not.
+#[test]
+fn a_condition_is_part_of_what_a_call_reads() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn f(x: bool = g()) -> bool => x\n",
+            "const fn g() -> bool\n",
+            "    expect f() raises \"numeric.out_of_range\"\n",
+            "=> true\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:22 name/default.cycle UNIT-8"],
+        "{}",
+        checked.report
+    );
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn f(x: bool = g()) -> bool => x\n",
+            "const fn g() -> bool\n",
+            "    expect f(true) raises \"numeric.out_of_range\"\n",
+            "=> true\n",
+        )),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-20, FMT-4: a condition's `format` whose pattern is a constant the
+/// first reading could not yet work out is checked when it can be, as a
+/// body's is (r6).
+#[test]
+fn a_conditions_format_is_checked_once_its_pattern_is_known() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn pat(s: str) -> str => s\n",
+            "const P: str = pat(\"{:x}\")\n",
+            "const fn f() -> i64\n",
+            "    expect format(P, 1.5) == \"\" raises \"numeric.out_of_range\"\n",
+            "=> 1\n",
+        )),
+    )]);
+    let summary = checked.summary();
+    assert!(
+        summary
+            .iter()
+            .any(|found| found.contains("format.specifier")),
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20: each line is read once, in the order written, with its own
+/// code, however many a declaration writes (r6).
+#[test]
+fn many_lines_are_read_in_order() {
+    let lines: String = (0..200)
+        .map(|line| {
+            let code = if line % 2 == 0 {
+                "order.lot"
+            } else {
+                "order.floor"
+            };
+            format!("    expect x > {line} raises \"{code}\"\n")
+        })
+        .collect();
+    let checked = check(&[(
+        "m.hgl",
+        &module(&format!("const fn b(x: i64) -> i64\n{lines}=> x\n")),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked
+        .program
+        .modules
+        .iter()
+        .find(|module| module.path == "m")
+        .expect("the module");
+    let position = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == "b")
+        .expect("b");
+    let read = &module.expectations[position].lines;
+    assert_eq!(read.len(), 200);
+    for (line, expectation) in read.iter().enumerate() {
+        let code = if line % 2 == 0 {
+            "order.lot"
+        } else {
+            "order.floor"
+        };
+        assert_eq!(expectation.code, code, "line {line}");
+    }
+    assert!(
+        read.windows(2)
+            .all(|pair| pair[0].at.span.start < pair[1].at.span.start)
+    );
+}

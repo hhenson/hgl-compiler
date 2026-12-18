@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "HGL API documentation model version 2",
+  "title": "HGL API documentation model version 3",
   "type": "object",
   "required": ["schemaVersion", "modules"],
   "additionalProperties": false,
   "properties": {
-    "schemaVersion": { "const": 2 },
+    "schemaVersion": { "const": 3 },
     "modules": { "type": "array", "items": { "$ref": "#/$defs/module" } }
   },
   "$defs": {
@@ -47,7 +47,7 @@
       "required": [
         "kind", "name", "canonicalName", "role", "exported", "source", "documentation",
         "genericParameters", "configurationParameters", "parameters", "result", "requires",
-        "properties", "parents", "type", "default", "value", "abstractStruct", "members", "candidates"
+        "expects", "properties", "parents", "type", "default", "value", "abstractStruct", "members", "candidates"
       ],
       "additionalProperties": false,
       "properties": {
@@ -69,6 +69,7 @@
         "parameters": { "type": "array", "items": { "$ref": "#/$defs/parameter" } },
         "result": { "anyOf": [{ "$ref": "#/$defs/result" }, { "type": "null" }] },
         "requires": { "$ref": "#/$defs/nullableString" },
+        "expects": { "type": "array", "items": { "type": "string" } },
         "properties": { "type": "array", "items": { "type": "string" } },
         "parents": { "type": "array", "items": { "type": "string" } },
         "type": { "$ref": "#/$defs/nullableString" },

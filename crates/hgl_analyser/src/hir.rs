@@ -65,6 +65,34 @@ pub struct Body {
     pub statements: Vec<Stmt>,
 }
 
+/// The `expect` lines of one declaration, read where it is declared
+/// (FN-20), with the locals their conditions read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Expectations {
+    /// Each line, in the order written. Empty for a declaration with none.
+    pub lines: Vec<Expectation>,
+    /// The parameters, first and in order, as in the declaration's
+    /// [`Body::locals`], and then what each condition binds of its own,
+    /// a block's `let`. A [`LocalId`] of a condition is a position here.
+    pub locals: Vec<Local>,
+}
+
+/// One `expect` line of a declaration, read where it is declared
+/// (FN-20): `expect places >= 0 raises "numeric.out_of_range"`.
+///
+/// Its condition reads its locals by their position in
+/// [`Expectations::locals`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expectation {
+    /// The condition, a `bool`.
+    pub condition: Expr,
+    /// The code the line lists, an accepted code of the module (ERR-16).
+    /// Empty where the line wrote none that could be read.
+    pub code: String,
+    /// The whole line, from `expect` to the code.
+    pub at: Location,
+}
+
 /// A checked constant initializer or default and its own locals (UNIT-7, UNIT-13).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DefaultExpr {
