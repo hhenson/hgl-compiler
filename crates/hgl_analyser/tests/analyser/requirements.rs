@@ -1470,12 +1470,12 @@ fn reflected_member_intersection_keeps_normalizing_open_types() {
         );
     }
     for condition in [
-        "P[k] in {tuple<Us>, str} && P[k] in {tuple<i64, str>, str}",
-        "P[k] in {tuple<i64, str>, str} && P[k] in {tuple<Us>, str}",
+        "P[k] in {tuple<...Us>, str} && P[k] in {tuple<i64, str>, str}",
+        "P[k] in {tuple<i64, str>, str} && P[k] in {tuple<...Us>, str}",
     ] {
         let checked = module(&format!(
             "{base}const fn pack_tuple<...Us, ...P>(f: const fn(...{{P}}) -> i64, \
-             u: tuple<Us>, v: P[k]) -> P[k]\n    requires {condition} => allowed<P[k]>(v)\n\
+             u: tuple<...Us>, v: P[k]) -> P[k]\n    requires {condition} => allowed<P[k]>(v)\n\
              test actual {{ assert pack_tuple(sig_tuple, (2, \"a\"), (3, \"b\")) == (3, \"b\") }}\n"
         ));
         assert_eq!(
@@ -5057,7 +5057,7 @@ fn a_named_requirement_operand_of_a_type_is_accepted() {
         "const fn within<T>(value: T) -> i64 requires T in {i64, str} => 1\n",
         "operator describe<T>(value: T) -> str\n",
         "impl const fn describe(value: i64) -> str => \"i\"\n",
-        "const fn keyed<...Ts, const key: str = \"item\">(value: tuple<Ts>) -> str\n",
+        "const fn keyed<...Ts, const key: str = \"item\">(value: tuple<...Ts>) -> str\n",
         "    requires describe(Ts[key]) -> str => \"k\"\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);

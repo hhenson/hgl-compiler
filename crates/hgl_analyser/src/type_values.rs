@@ -380,7 +380,10 @@ impl StoredTypes {
             | Type::Endpoint(element)
             | Type::Trace { cell: element, .. }
             | Type::RollingWindow { value: element, .. }
-            | Type::StripNull(element) => add(element),
+            | Type::StripNull(element)
+            | Type::Expansion {
+                pattern: element, ..
+            } => add(element),
             Type::Dict { key, value } => {
                 add(key);
                 add(value);
@@ -839,6 +842,7 @@ impl Type {
             Type::Parameter { .. }
             | Type::PackMember { .. }
             | Type::StripNull(_)
+            | Type::Expansion { .. }
             | Type::Unknown => return None,
         })
     }
