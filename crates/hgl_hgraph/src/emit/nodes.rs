@@ -32,7 +32,7 @@ use hgl_lower::nodes::{
     Handler, Timer, guard_inputs, guarded_inputs, is_input, is_out, required_inputs,
     subscribed_inputs,
 };
-use hgl_lower::types::admitted_all_valid;
+use hgl_lower::types::read_with_children;
 
 use super::Emitter;
 use super::expectations::{Guard, Raising};
@@ -867,7 +867,9 @@ impl Emitter<'_> {
         // node evaluates, before its first `when` condition (TIME-3) ...
         // where every input it reads is valid, and `all_valid` where that
         // is a struct, a tuple, a fixed list or a window (FN-12), and is
-        // passed over in an evaluation where one is not."
+        // passed over in an evaluation where one is not." An input is read
+        // "as the argument of a lifted function is": one with children
+        // where it can be read whole, however deep (core's LIFT-11).
         if let Some(expectations) = expectations
             && !evaluated.is_empty()
         {
@@ -881,8 +883,8 @@ impl Emitter<'_> {
                         .map(|&local| {
                             let view = local_names.local(&body.locals, local);
                             let whole =
-                                admitted_all_valid(program, &signature.parameters[local].ty);
-                            let valid = if whole { "fn_all_valid" } else { "fn_valid" };
+                                read_with_children(program, &signature.parameters[local].ty);
+                            let valid = if whole { "fn_admitted" } else { "fn_valid" };
                             format!("::{library}::{valid}({view})")
                         })
                         .collect(),

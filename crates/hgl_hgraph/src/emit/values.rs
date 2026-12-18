@@ -23,7 +23,7 @@
 //! it is read") is a function that gives a reference to one value, made
 //! the first time it is read.
 
-use hgl_analyser::hir::{Body, ExprKind, Raise, walk_statements};
+use hgl_analyser::hir::{Body, Expectations, ExprKind, Raise, walk_statements};
 use hgl_analyser::{Detail, Signature, Type};
 use hgl_diagnostics::Location;
 
@@ -120,25 +120,30 @@ impl Emitter<'_> {
         text.push_str(&self.debug_stamp(declaration.at, "{\n".to_string()));
         // FN-20: "A value function's lines are checked at each call,
         // before its body". An instance has none read (#1871).
-        if instance.is_none()
-            && let Some(expectations) = program.modules[self.module].expectations.get(index)
-            && !expectations.lines.is_empty()
-        {
+        let expectations = match instance {
+            None => program.modules[self.module]
+                .expectations
+                .get(index)
+                .filter(|expectations| !expectations.lines.is_empty()),
+            Some(_) => None,
+        };
+        let guarded = expectations.map(|expectations| {
             let names = names::LocalNames::with_parameters(
                 &local_names,
                 signature.parameters.len(),
                 &expectations.locals,
             );
-            let guards: Vec<Guard> = expectations.lines.iter().map(Guard::always).collect();
-            let raising = Raising::of(signature.result.as_ref());
-            self.guards(expectations, &guards, &names, raising, 1, &mut text);
-        }
+            (expectations, names)
+        });
         if self
-            .value_body(
+            .guarded_value_body(
                 body,
                 &local_names,
                 signature.result.as_ref(),
                 declaration.at,
+                guarded
+                    .as_ref()
+                    .map(|(expectations, names)| (*expectations, names)),
                 &mut text,
             )
             .is_none()
@@ -163,9 +168,27 @@ impl Emitter<'_> {
         at: Location,
         text: &mut String,
     ) -> Option<()> {
+        self.guarded_value_body(body, local_names, result, at, None, text)
+    }
+
+    /// [`Emitter::value_body`], with the guards of the function's
+    /// `expect` lines, `guarded`, with the names of their locals, before
+    /// its statements (FN-20). A condition that raises a contextual
+    /// failure, a `result<T, error>` given where its T is expected,
+    /// returns it as the function's own (ERR-5), as the body's do: the
+    /// guards are inside the same catch.
+    fn guarded_value_body(
+        &mut self,
+        body: &Body,
+        local_names: &names::LocalNames,
+        result: Option<&Type>,
+        at: Location,
+        guarded: Option<(&Expectations, &names::LocalNames)>,
+        text: &mut String,
+    ) -> Option<()> {
         let mut scope = Scope::with_names(self.program, body, local_names.clone());
         let mut propagates = false;
-        walk_statements(&body.statements, &mut |expression| {
+        let mut returned = |expression: &hgl_analyser::hir::Expr| {
             propagates |= matches!(
                 expression.kind,
                 ExprKind::Raised {
@@ -176,18 +199,33 @@ impl Emitter<'_> {
                     ..
                 }
             );
-        });
+        };
+        walk_statements(&body.statements, &mut returned);
+        if let Some((expectations, _)) = guarded {
+            for line in &expectations.lines {
+                line.condition.walk(&mut returned);
+            }
+        }
+        let raising = Raising::of(result);
+        let guard = |emitter: &mut Self, depth: usize, text: &mut String| {
+            if let Some((expectations, names)) = guarded {
+                let guards: Vec<Guard> = expectations.lines.iter().map(Guard::always).collect();
+                emitter.guards(expectations, &guards, names, raising, depth, text);
+            }
+        };
         if propagates && let Some(Type::Result { error, .. }) = result {
             let error = self.written_type(error, at)?;
             let library = runtime::NAMESPACE;
             // ERR-5: only a contextual return becomes the function's
             // error. Execution failures still leave it by their own route.
             text.push_str(&format!("{INDENT}try\n{INDENT}{{\n"));
+            guard(self, 2, text);
             self.statements(&mut scope, &body.statements, 2, text);
             text.push_str(&format!(
                 "{INDENT}}}\n{INDENT}catch (const ::{library}::return_error<{error}>& failure_)\n{INDENT}{{\n{INDENT}{INDENT}return ::std::unexpected(failure_.value);\n{INDENT}}}\n"
             ));
         } else {
+            guard(self, 1, text);
             self.statements(&mut scope, &body.statements, 1, text);
         }
         Some(())

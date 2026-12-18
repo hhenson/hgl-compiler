@@ -86,6 +86,9 @@ pub struct Expectations {
 pub struct Expectation {
     /// The condition, a `bool`.
     pub condition: Expr,
+    /// The condition as written, its grouping kept (EXPR-1): FN-20's
+    /// error message is `expect` and the condition as written.
+    pub written: Location,
     /// The code the line lists, an accepted code of the module (ERR-16).
     /// Empty where the line wrote none that could be read.
     pub code: String,

@@ -12,7 +12,12 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// yet (NATIVE-7), and the guard is the same. `same` is a generic
 /// callee of a condition, whose instance the condition asks for.
 /// `ordered` has two lines of two codes, the second of which would
-/// divide by zero were it evaluated. `counted` is a source, `spread`
+/// divide by zero were it evaluated. `checked` and `divided` give a
+/// `result<i64, error>`: a contextual failure in a condition is their
+/// `err` (ERR-5), and an execution failure stays one. `floored_by`'s
+/// condition passes a callback with a capture (FN-14, FN-17); `copied`'s
+/// block keeps a copy (EXPR-3); `priced` reads a struct whose child is
+/// valid and not all valid (core's LIFT-11). `counted` is a source, `spread`
 /// reads a struct input, and `built` is a graph.
 const SOURCE: &str = r#"module audit.expect_guards
 
@@ -174,6 +179,88 @@ test a_condition_binds_its_own_locals {
     assert raises("order.price") { eval halved(price: [4, 1]) }
 }
 
+const fn checked(r: result<bool, error>) -> result<i64, error>
+    expect r raises "order.price"
+=> ok(1)
+
+const fn give(ok_: bool, fails: bool) -> result<bool, error> {
+    if fails { return err(error(message: "given", code: "numeric.division_by_zero")) }
+    return ok(ok_)
+}
+const fn outcome(ok_: bool, fails: bool) -> str {
+    let r = checked(give(ok_, fails))
+    if is_ok(r) { return "ok" }
+    let code = r.error.code
+    if code == null { return "uncoded" }
+    return code
+}
+
+const fn divided(n: i64) -> result<i64, error>
+    expect 10 // n > 0 raises "order.price"
+=> ok(n)
+const fn divided_of(n: i64) -> bool => is_ok(divided(n))
+
+test a_result_condition_returns_its_own_err {
+    assert outcome(true, false) == "ok"
+    assert outcome(false, false) == "order.price"
+    assert outcome(true, true) == "numeric.division_by_zero"
+    assert divided_of(2)
+    assert raises("numeric.division_by_zero") { divided_of(0) }
+}
+
+const fn apply(f: const fn(i64) -> bool, x: i64) -> bool => f(x)
+const fn floored_by(x: i64, floor: i64) -> i64
+    expect apply(fn(y) => y > floor, x) raises "numeric.out_of_range"
+=> x
+const fn floored_of(x: i64, floor: i64) -> i64 => floored_by(x, floor)
+
+test a_callback_capture_is_an_argument {
+    assert floored_of(3, 1) == 3
+    assert raises("numeric.out_of_range") { floored_of(1, 3) }
+}
+
+const fn copied(n: i64) -> i64
+    expect {
+        var xs: list<i64> = [n]
+        let before = xs
+        xs[0] = 9
+        before[0] == n
+    } raises "order.price"
+=> n
+const fn copied_of(n: i64) -> i64 => copied(n)
+
+test a_condition_follows_the_copy_rule {
+    assert copied_of(1) == 1
+}
+
+struct Inner {
+    bid: f64
+    ask: f64
+}
+struct Outer {
+    price: f64
+    inner: Inner
+}
+
+fn write_outer(step: i64) -> Outer {
+    when {
+        if step == 0 { return delta<Outer>(price: -1.0, inner: delta<Inner>(bid: 1.0)) }
+        return delta<Outer>(price: 2.0, inner: delta<Inner>(ask: 3.0))
+    }
+}
+
+fn priced(outer: Outer) -> f64
+    expect outer.price >= 0.0 raises "order.price"
+{
+    when modified(outer) && valid(outer.price) { return outer.price }
+}
+
+fn nested_price(step: i64) -> f64 => priced(write_outer(step))
+
+test a_nested_struct_holds_the_line_back {
+    assert eval nested_price(step: [0, 1]) == [-1.0, 2.0]
+}
+
 test a_source_checks_its_lines_as_it_starts {
     assert eval counted_by(n: 2) == [_, 2]
     assert raises("numeric.out_of_range") { eval counted_by(n: 0) }
@@ -206,13 +293,14 @@ fn expect_lines_are_guards_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 15 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 19 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
 
 /// FN-20: the error's "message is `expect` and the condition as
-/// written", and the failure names the line that states it: in a value
+/// written", its grouping kept (EXPR-1), and the failure names the line
+/// that states it: in a value
 /// function, where it was raised, and in a node, the node, its phase and
 /// the evaluation time hgraph gives it (ERR-4).
 #[test]
@@ -231,7 +319,7 @@ fn a_false_line_is_reported_with_its_condition_on_the_sdk() {
             "errors { \"order.price\" }\n",
             "\n",
             "const fn ordered(x: i64) -> i64\n",
-            "    expect x > 0 raises \"order.price\"\n",
+            "    expect (x > 0) raises \"order.price\"\n",
             "=> x\n",
             "\n",
             "const fn ordered_of(n: i64) -> i64 => ordered(n)\n",
@@ -258,7 +346,7 @@ fn a_false_line_is_reported_with_its_condition_on_the_sdk() {
         rows[..3],
         [
             "FAILED   executable  audit.expect_reported::in_a_value_function",
-            &format!("    {file}:18:5: order.price: expect x > 0, raised at {file}:6"),
+            &format!("    {file}:18:5: order.price: expect (x > 0), raised at {file}:6"),
             "FAILED   executable  audit.expect_reported::in_a_node",
         ],
         "{stdout}"

@@ -15,7 +15,7 @@
 //! | A line of a value function lifted in a graph (FN-6) | its function's: the node calls the function each time it is evaluated |
 //! | A line of a graph | at the top of its `compose`, a failure of the graph's building |
 //! | A line of a node that reads no input | in its `start`, before the hook's own statements, a failure of the node's start; the node is given a `start` for it |
-//! | A line of a node that reads an input | in its `eval`, before its first `when`, under the validity of each input it reads, `all_valid` of a struct, a tuple, a fixed list or a window (FN-12): a failure of the node |
+//! | A line of a node that reads an input | in its `eval`, before its first `when`, under the validity of each input it reads, one with children where it can be read whole however deep, `::hglrt::fn_admitted` (FN-12, core's LIFT-11): a failure of the node |
 //! | A line of a source | in its `start`, as a node's that reads no input: a source has no input (SOURCE-1) |
 //!
 //! A node's line that reads an input is no handler: it subscribes to no
@@ -32,7 +32,7 @@
 //! declaration and not for each instance.
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Body, Expectation, Expectations};
+use hgl_analyser::hir::{Body, Expectation, Expectations, Stmt};
 
 use super::Emitter;
 use super::names::{self, LocalNames};
@@ -117,9 +117,15 @@ impl Emitter<'_> {
         text: &mut String,
     ) {
         let library = runtime::NAMESPACE;
+        // The copy rule (`hgl_lower::copies`, EXPR-3) reads the
+        // conditions, a block's `let`s and `var`s among them, as a body's
+        // statements.
         let body = Body {
             locals: expectations.locals.clone(),
-            statements: Vec::new(),
+            statements: guards
+                .iter()
+                .map(|guard| Stmt::Expr(guard.line.condition.clone()))
+                .collect(),
         };
         let mut scope = Scope::with_names(self.program, &body, names.clone());
         let indent = INDENT.repeat(depth);
@@ -127,7 +133,7 @@ impl Emitter<'_> {
             let line = guard.line;
             // FN-20: "whose message is `expect` and the condition as
             // written".
-            let written = self.program.slice(line.condition.at).unwrap_or_default();
+            let written = self.program.slice(line.written).unwrap_or_default();
             let message = names::string(&format!("expect {written}"));
             let code = names::string(&line.code);
             let raise = match raising {

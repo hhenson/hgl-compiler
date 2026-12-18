@@ -587,6 +587,30 @@ pub(crate) fn check(
         if let Some(run) = &mut run_body {
             lifting::record_run(program, run);
         }
+        // FN-20, FN-14, FN-17: a condition's calls are finished as a
+        // body's are, its callback captures given as runtime arguments,
+        // before the instances it asks for are made. A condition is value
+        // code, in a graph too: it reads only what is fixed then.
+        for lines in expectations
+            .iter_mut()
+            .filter(|lines| !lines.lines.is_empty())
+        {
+            let mut body = hir::Body {
+                locals: std::mem::take(&mut lines.locals),
+                statements: lines
+                    .lines
+                    .iter()
+                    .map(|line| hir::Stmt::Expr(line.condition.clone()))
+                    .collect(),
+            };
+            lifting::record(program, &mut body, false);
+            for (line, statement) in lines.lines.iter_mut().zip(body.statements) {
+                if let hir::Stmt::Expr(condition) = statement {
+                    line.condition = condition;
+                }
+            }
+            lines.locals = body.locals;
+        }
         for slot in defaults.iter_mut().flatten() {
             if let Some(default) = slot.take() {
                 let mut body = default.into_body();

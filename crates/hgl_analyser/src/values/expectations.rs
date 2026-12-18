@@ -121,20 +121,26 @@ impl Typer<'_> {
         let program = self.env.program;
         let owner = self.env.declaration.typing_owner();
         let written = |root| program.operand_use(owner, root).retain();
-        let condition = match condition.map(written) {
+        let (condition, condition_at) = match condition.map(written) {
             Some(condition) => {
                 let reported = self.results.diagnostics.len();
                 let value = self.condition(&condition);
                 self.boolean_condition(&value);
                 self.fixed_condition(&value, reported);
-                value
+                // EXPR-1: the typed condition's place drops a grouping
+                // written around it; the line keeps the written one.
+                (value, condition.at())
             }
-            None => Expr {
-                kind: ExprKind::Unread,
-                ty: Type::Unknown,
-                at: self.env.declaration.at,
-                category: ValueCategory::Unsettled,
-            },
+            None => {
+                let at = self.env.declaration.at;
+                let unread = Expr {
+                    kind: ExprKind::Unread,
+                    ty: Type::Unknown,
+                    at,
+                    category: ValueCategory::Unsettled,
+                };
+                (unread, at)
+            }
         };
         let (code, at) = match code.map(written) {
             Some(written) => {
@@ -159,6 +165,7 @@ impl Typer<'_> {
         self.failure_of_error(at);
         Expectation {
             condition,
+            written: condition_at,
             code,
             at,
         }

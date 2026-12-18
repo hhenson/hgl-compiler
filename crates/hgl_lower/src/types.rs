@@ -66,11 +66,31 @@ pub fn read_whole_all_valid(program: &Program, ty: &Type) -> bool {
     }
 }
 
-/// True for an input of `ty` that a lifted function, or an `expect`
-/// line, reads only where it is all valid (FN-12, FN-20): "`all_valid`
-/// where that is a struct, a tuple, a fixed list or a window".
+/// True for an input of `ty` that a lifted function reads only where it
+/// is all valid (FN-12): "`all_valid` where that is a struct, a tuple, a
+/// fixed list or a window".
 pub fn admitted_all_valid(program: &Program, ty: &Type) -> bool {
     read_whole_all_valid(program, ty) || matches!(ty, Type::RollingWindow { .. })
+}
+
+/// True for an input of `ty` with children: a struct with a field, a
+/// tuple, a list, a window, a set or a dictionary. An `expect` line reads
+/// one as a lifted function's argument is read (FN-12, FN-20, core's
+/// LIFT-11): where it can be read whole, a child however deep that is
+/// valid and not all valid holding the line back.
+pub fn read_with_children(program: &Program, ty: &Type) -> bool {
+    match ty {
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => !empty_struct(program, ty),
+        Type::Tuple(_)
+        | Type::List { .. }
+        | Type::RollingWindow { .. }
+        | Type::Set(_)
+        | Type::Dict { .. } => true,
+        _ => false,
+    }
 }
 
 /// True for a concrete struct with no field, `struct Empty {}`, that no
