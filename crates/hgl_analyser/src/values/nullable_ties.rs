@@ -1098,9 +1098,10 @@ impl<'t> Proof<'t> {
     /// The inferred type packs a condition of `writer`'s is judged with,
     /// bound to `whole`, with what they take once bound to `read`. A
     /// candidate's are the trial's, and no read of the call changes them.
-    /// An operator's pack that these reads leave as it is keeps what the
-    /// outer reads make of it, where the candidate is tried for a
-    /// requirement ([`Typer::weigh_nested_ties`]).
+    /// Where the candidate is tried for a requirement, an operator's pack
+    /// is what the outer reads make of it, read from the operands
+    /// ([`Typer::weigh_nested_ties`]); one the candidate's parameters give
+    /// would lose a pack of the candidate's that it stands beside.
     fn packs(
         &self,
         writer: Writer,
@@ -1111,12 +1112,11 @@ impl<'t> Proof<'t> {
             Writer::Candidate => Rc::clone(&self.packs),
             Writer::Operator => public_packs_as_read(self.trial.public, whole, read)
                 .into_iter()
-                .map(|pack| match pack.read {
-                    Some(_) => pack,
-                    None => (self.packs.iter())
+                .map(|pack| {
+                    (self.packs.iter())
                         .find(|outer| outer.at == pack.at && outer.length == pack.length)
                         .cloned()
-                        .unwrap_or(pack),
+                        .unwrap_or(pack)
                 })
                 .collect(),
         }

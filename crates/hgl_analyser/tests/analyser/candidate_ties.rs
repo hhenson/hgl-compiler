@@ -2748,6 +2748,35 @@ fn a_nullable_tie_holds_in_a_nested_public_requirement_through_its_pack() {
     }
 }
 
+/// GEN-5, GEN-10, GEN-16, ERR-12: a nested operator's pack keeps the
+/// entries the outer reads give it where its candidate splits the tuple
+/// into a scalar and a pack of its own. `via(tuple<X, bool>)` fails on
+/// `marked(Grade, bool)` whatever the read of `X`, so it does not tie, and
+/// `describe(str)` takes the read `str?`.
+#[test]
+fn a_nested_pack_beside_a_candidate_scalar_keeps_its_untied_entries() {
+    let checked = module(concat!(
+        "struct Grade { label: str }\n",
+        "operator is_str<T>(t: T) -> bool\n",
+        "impl const fn is_str(t: str?) -> bool => true\n",
+        "impl const fn is_str(t: str) -> bool => true\n",
+        "operator marked<X, Y>(x: X, y: Y) -> bool\n",
+        "impl const fn marked<T>(x: Grade, y: T) -> bool requires is_str(T) => true\n",
+        "impl const fn marked<T>(x: T, y: str?) -> bool => false\n",
+        "impl const fn marked(x: Grade, y: str) -> bool => true\n",
+        "operator via<...Ts>(rest: tuple<Ts>) -> bool\n",
+        "    requires each E in types(Ts) { marked(Grade, E) }\n",
+        "impl const fn via<A, ...Us>(rest: tuple<A, Us>) -> bool => true\n",
+        "operator describe<X>(x: X) -> bool\n",
+        "impl const fn describe<X>(x: X) -> bool requires via(tuple<X, bool>) => true\n",
+        "impl const fn describe(x: str) -> bool => true\n",
+        "operator outer<X>(x: X) -> i64\n",
+        "impl const fn outer<X>(x: X) -> i64 requires describe(X) => 31\n",
+        "const fn use_it(x: str?) -> i64? => outer(x)\n",
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
 /// GEN-5, GEN-10, GEN-16: a requirement that spells a type pack in a
 /// struct application ties as it does in a tuple.
 #[test]
