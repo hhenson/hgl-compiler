@@ -15,7 +15,7 @@
 //! | A line of a value function lifted in a graph (FN-6) | its function's: the node calls the function each time it is evaluated |
 //! | A line of a graph | at the top of its `compose`, a failure of the graph's building |
 //! | A line of a node that reads no input | in its `start`, before the hook's own statements, a failure of the node's start; the node is given a `start` for it |
-//! | A line of a node that reads an input | in its `eval`, before its first `when`, under the validity of each input it reads, one with children where it can be read whole however deep, `::hglrt::fn_admitted` (FN-12, core's LIFT-11): a failure of the node |
+//! | A line of a node that reads an input | in its `eval`, before its first `when`, under the validity of each input it reads, one with children where no struct, tuple, fixed list or window in it is valid and not all valid, `::hglrt::fn_admitted` (FN-12, core's LIFT-11): a failure of the node |
 //! | A line of a source | in its `start`, as a node's that reads no input: a source has no input (SOURCE-1) |
 //!
 //! A node's line that reads an input is no handler: it subscribes to no

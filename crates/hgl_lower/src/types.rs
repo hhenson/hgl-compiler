@@ -76,8 +76,8 @@ pub fn admitted_all_valid(program: &Program, ty: &Type) -> bool {
 /// True for an input of `ty` with children: a struct with a field, a
 /// tuple, a list, a window, a set or a dictionary. An `expect` line reads
 /// one as a lifted function's argument is read (FN-12, FN-20, core's
-/// LIFT-11): where it can be read whole, a child however deep that is
-/// valid and not all valid holding the line back.
+/// LIFT-11): a struct, a tuple, a fixed list or a window in it, however
+/// deep, that is valid and not all valid holds the line back.
 pub fn read_with_children(program: &Program, ty: &Type) -> bool {
     match ty {
         Type::Named {

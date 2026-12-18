@@ -574,17 +574,6 @@ void publish_part(const E& view, const V& value, std::source_location where) {
 
 } // namespace detail
 
-/// Whether the input `endpoint` holds what a lifted function's argument
-/// reads (the language's FN-11, FN-12; core's LIFT-11), as an `expect`
-/// line reads its inputs (FN-20): it is valid, and it can be read whole,
-/// a struct, a tuple, a fixed list or a window all valid, and no child of
-/// it, however deep, a struct, a tuple, a fixed list or a window that is
-/// valid and not all valid.
-template <class E>
-bool fn_admitted(const E& endpoint) {
-    return fn_valid(endpoint) && detail::readable(endpoint);
-}
-
 /// The node of a field of an atomic struct's connection: at each
 /// publication of the whole struct it publishes the field, as its form
 /// publishes a whole value (TYPE-9: "`atomic<V>` stops expansion at a

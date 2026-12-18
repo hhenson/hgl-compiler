@@ -869,7 +869,9 @@ impl Emitter<'_> {
         // is a struct, a tuple, a fixed list or a window (FN-12), and is
         // passed over in an evaluation where one is not." An input is read
         // "as the argument of a lifted function is": one with children
-        // where it can be read whole, however deep (core's LIFT-11).
+        // where no struct, tuple, fixed list or window in it, however deep,
+        // is valid and not all valid (core's LIFT-11). A position of an
+        // unsized list that holds no value is read, and fails (FN-12).
         if let Some(expectations) = expectations
             && !evaluated.is_empty()
         {

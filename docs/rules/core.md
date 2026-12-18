@@ -1467,9 +1467,10 @@ transpiler: planned
 
 ## LIFT-11
 
-transpiler: planned
+transpiler: partial
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A node's `expect` line asks it (FN-20), tested in `hgl_cli`'s `hgraph/expect_guards.rs`.
+- Left: a lifted call still asks `fn_all_valid` one level deep (`hgl_lower::wire::lifting`, #1409).
 
 ## LIFT-12
 

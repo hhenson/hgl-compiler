@@ -261,6 +261,26 @@ test a_nested_struct_holds_the_line_back {
     assert eval nested_price(step: [0, 1]) == [-1.0, 2.0]
 }
 
+fn write_list(step: i64) -> list<i64> {
+    when {
+        if step == 0 { return delta<list<i64>>(size_modified: 2, updated: [1: 7]) }
+        return delta<list<i64>>(size_modified: 2, updated: [0: 5, 1: 7])
+    }
+}
+
+fn second(xs: list<i64>) -> i64
+    expect xs[0] >= 0 raises "order.price"
+{
+    when modified(xs) && valid(xs[1]) { return xs[1] }
+}
+
+fn unset_second(step: i64) -> i64 => second(write_list(step))
+
+test an_unset_position_is_read_by_the_line {
+    assert raises("value.unset_read") { eval unset_second(step: [0]) }
+    assert eval unset_second(step: [1]) == [7]
+}
+
 test a_source_checks_its_lines_as_it_starts {
     assert eval counted_by(n: 2) == [_, 2]
     assert raises("numeric.out_of_range") { eval counted_by(n: 0) }
@@ -293,7 +313,7 @@ fn expect_lines_are_guards_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 19 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 20 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
