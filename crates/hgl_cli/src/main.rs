@@ -53,8 +53,8 @@ use hgl_driver::checked::{self, CheckedProgram};
 use hgl_driver::replace::{self, Replacement};
 use hgl_driver::report::{count, print_empty_test_selection, print_report, report};
 use hgl_driver::source::{
-    CORE_MODULE, Parsed, ProgramSources, parse_program, parse_program_as_written, parse_sources,
-    read_source,
+    CORE_MODULE, Parsed, ProgramSources, parse_program, parse_program_as_written,
+    parse_program_examples_apart, parse_sources, read_source,
 };
 use hgl_driver::target::{
     BuildArgs as TargetBuildArgs, BuildFormat as TargetBuildFormat, LimitArgs as TargetLimitArgs,
@@ -675,6 +675,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         sources,
         files: parsed,
         diagnostics: front_end,
+        example_diagnostics,
         supplied,
     } = match parse_program(&arguments.roots, arguments.limits.limits(), true) {
         Ok(program) => program,
@@ -689,7 +690,13 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         passed,
         failed,
         ..
-    } = checked::check(&sources, &parsed, &front_end, Analysis::Tests);
+    } = checked::check(
+        &sources,
+        &parsed,
+        &front_end,
+        &example_diagnostics,
+        Analysis::Tests,
+    );
     if arguments.json {
         diagnostics.sort_by_location();
         if let Err(error) =
@@ -875,14 +882,15 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
         sources,
         files: parsed,
         diagnostics: front_end,
+        example_diagnostics,
         ..
-    } = match parse_program(&arguments.roots, arguments.limits.limits(), true) {
+    } = match parse_program_examples_apart(&arguments.roots, arguments.limits.limits()) {
         Ok(program) => program,
         Err(status) => return status,
     };
     // TST-13: rejection owners are not written (#1940), and each case is
     // checked with the documentation examples, which are not written
-    // either (SDOC-9).
+    // either, and do not reject what is (SDOC-6, SDOC-9).
     let CheckedProgram {
         program,
         diagnostics,
@@ -891,6 +899,7 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
         &sources,
         &parsed,
         &front_end,
+        &example_diagnostics,
         Analysis::TestsWithoutExamples,
     );
     if diagnostics.has_errors() {

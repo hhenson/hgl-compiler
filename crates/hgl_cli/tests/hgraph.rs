@@ -1992,7 +1992,8 @@ fn running_an_application_ignores_documentation_examples() {
         return;
     }
     let root = scratch("application-with-documentation-example");
-    let example = "/** Example.\n\nExamples:\n    ```hgl\n    assert 1\n    ```\n*/\n";
+    // A type error, and a parser error: a helper after the statements.
+    let example = "/** Example.\n\nExamples:\n    ```hgl\n    assert 1\n    const fn late() -> bool => true\n    ```\n*/\n";
     let app = format!(
         "application demo.app\n\n{example}fn echo(const value: i64) -> i64 {{\n    yield 1s: value\n}}\n\neval echo(value: 2)\n"
     );

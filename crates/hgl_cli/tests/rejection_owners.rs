@@ -1035,3 +1035,117 @@ fn json_keeps_expected_entries_in_source_order() {
         "{report}"
     );
 }
+
+/// A module whose documentation example the parser rejects: a helper
+/// after the example's statements (SDOC-9).
+const BROKEN_EXAMPLE: &str = concat!(
+    "module demo.documented\n\n",
+    "/** Doubles.\n\nExamples:\n    ```hgl\n",
+    "    assert twice(2) == 4\n",
+    "    const fn late() -> bool => true\n",
+    "    ```\n*/\n",
+    "export const fn twice(value: i64) -> i64 => value * 2\n",
+);
+
+/// SDOC-6, TST-13: a documentation example the parser rejects rejects
+/// `hgl check`, which reads the examples, and neither a production build
+/// nor `hgl emit`, which do not, with or without a rejection case beside
+/// it; nor does it stop the case, whose unmet annotation still rejects.
+#[test]
+fn a_broken_example_rejects_check_but_not_build_emit_or_a_case() {
+    let missing_sdk = |root: &std::path::Path| argument(&root.join("no-such-sdk"));
+    let build = |root: &std::path::Path| {
+        hgl_with(
+            &["build", &argument(root), "--target", "hgraph"],
+            &[("HGL_HGRAPH_SDK", &missing_sdk(root))],
+        )
+    };
+    let emit = |root: &std::path::Path| {
+        let out = argument(&root.join("emitted"));
+        hgl(&["emit", &argument(root), "--out", &out])
+    };
+    for (name, cases) in [
+        ("broken_example", None),
+        ("broken_example_met", Some(CASES)),
+    ] {
+        let root = scratch(name);
+        write(&root, "documented.hgl", BROKEN_EXAMPLE);
+        if let Some(cases) = cases {
+            write(&root, "ticks.hgl", TICKS);
+            write(&root, "cases.hgl", cases);
+        }
+        let checked = hgl(&["check", &argument(&root)]);
+        assert_eq!(checked.status.code(), Some(1), "{}", text(&checked.stdout));
+        assert!(
+            text(&checked.stderr).contains("a test helper must precede the test's statements"),
+            "{}",
+            text(&checked.stderr)
+        );
+        let built = build(&root);
+        assert_eq!(built.status.code(), Some(2), "{}", text(&built.stderr));
+        assert!(
+            text(&built.stderr).contains("no-such-sdk"),
+            "{}",
+            text(&built.stderr)
+        );
+        let emitted = emit(&root);
+        assert_eq!(emitted.status.code(), Some(0), "{}", text(&emitted.stderr));
+    }
+
+    let root = scratch("broken_example_unmet");
+    write(&root, "documented.hgl", BROKEN_EXAMPLE);
+    write(
+        &root,
+        "other.hgl",
+        concat!(
+            "module demo.other\n\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn correct() -> i64 => 42\n",
+        ),
+    );
+    for output in [build(&root), emit(&root)] {
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("error[type/annotation.unmet]"), "{stderr}");
+        assert!(!stderr.contains("test helper"), "{stderr}");
+    }
+}
+
+/// TST-13: a parser error in the documentation example of a rejection
+/// owner is its case's, for a production build as for `hgl check`: no
+/// annotation expects it, and the case fails.
+#[test]
+fn a_broken_example_of_an_owner_fails_its_case() {
+    let root = scratch("broken_example_owned");
+    write(
+        &root,
+        "owned.hgl",
+        concat!(
+            "module demo.owned\n\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "/** Mixed.\n\nExamples:\n    ```hgl\n",
+            "    assert true\n",
+            "    const fn late() -> bool => true\n",
+            "    ```\n*/\n",
+            "const fn mixed() -> i64 => \"text\"\n",
+        ),
+    );
+    let missing = argument(&root.join("no-such-sdk"));
+    let checked = hgl(&["check", &argument(&root)]);
+    let built = hgl_with(
+        &["build", &argument(&root), "--target", "hgraph"],
+        &[("HGL_HGRAPH_SDK", &missing)],
+    );
+    for output in [checked, built] {
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("a test helper must precede the test's statements"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("reported by the rejection case"),
+            "{stderr}"
+        );
+    }
+}

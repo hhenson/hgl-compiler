@@ -14,7 +14,7 @@
 //! selects cases the same way, through the same [`Discovery`].
 
 use hgl_analyser::{ParsedFile, Program, analyse, analyse_for_rejections, analyse_production};
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Diagnostic, Diagnostics};
 use hgl_source::SourceMap;
 
 use crate::discovery::Discovery;
@@ -65,8 +65,13 @@ impl Checked {
 ///
 /// `files` are the program's parsed files, with nothing left out and
 /// their documentation examples read, and `front_end` holds what the
-/// lexer and parser reported for them. A program with no annotation is
-/// analysed once, as it would be with annotations read as comments.
+/// lexer and parser reported for them. `examples` holds what the parser
+/// reported for the examples, where the caller kept it apart: an error
+/// of it inside a rejection owner is its case's; any other is no error
+/// of the surviving source for an analysis without the examples, which
+/// neither rejects nor stops a case (SDOC-6), and is one for
+/// [`Analysis::Tests`]. A program with no annotation is analysed once, as
+/// it would be with annotations read as comments.
 ///
 /// Each case is checked in the tests' view of the whole surviving
 /// source, whatever `analysis` is: a case may be a test's (TST-13). That
@@ -78,11 +83,31 @@ pub fn check_program(
     sources: &SourceMap,
     files: &[ParsedFile],
     front_end: &Diagnostics,
+    examples: &Diagnostics,
     analysis: Analysis,
 ) -> Checked {
-    let discovery = Discovery::of(sources, files, front_end);
+    let mut read = front_end.clone();
+    for diagnostic in examples.as_slice() {
+        read.emit(diagnostic.clone());
+    }
+    let discovery = Discovery::of(sources, files, &read);
     let surviving_files = discovery.without(files, None);
-    let mut surviving = discovery.surviving_front_end.clone();
+    let mut surviving = match analysis {
+        Analysis::Tests => discovery.surviving_front_end.clone(),
+        Analysis::TestsWithoutExamples | Analysis::Production => {
+            let mut apart: Vec<&Diagnostic> = examples.as_slice().iter().collect();
+            let mut kept = Diagnostics::new();
+            for diagnostic in discovery.surviving_front_end.as_slice() {
+                match apart.iter().position(|of| *of == diagnostic) {
+                    Some(at) => {
+                        apart.swap_remove(at);
+                    }
+                    None => kept.emit(diagnostic.clone()),
+                }
+            }
+            kept
+        }
+    };
     // The tests' view of the whole surviving source is the program
     // `hgl check` reads, and serves the cases too.
     let (program, checks) = match analysis {

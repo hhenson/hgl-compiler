@@ -86,7 +86,10 @@ and invalid metadata (`annotation.invalid`) are errors. A production
 checks test bodies, and leaves out what only tests see, their candidates
 (GEN-6, TST-1), before it drops their artifacts. `emit` analyses it with
 its tests and without its documentation examples. Either checks its cases
-in the tests' view, examples among them (SDOC-9). Where that view rejects
+in the tests' view, examples among them (SDOC-9). The driver keeps what the
+parser reports of the examples apart for them: an error in a rejection
+owner's example is its case's, and any other neither rejects the command
+nor stops a case (SDOC-6). Where that view rejects
 the surviving source and the command's own view does not, the command is
 not rejected by it: each case is still checked, and judged by its own
 errors, not by the surviving source's. The instrumentation commands

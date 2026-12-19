@@ -63,6 +63,7 @@ pub(crate) fn run(arguments: &DocArgs) -> ExitCode {
         &parsed.sources,
         &parsed.files,
         &parsed.diagnostics,
+        &parsed.example_diagnostics,
         Analysis::Tests,
     );
     let status = report(&parsed.sources, diagnostics);

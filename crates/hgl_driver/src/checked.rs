@@ -51,9 +51,10 @@ pub fn check(
     sources: &SourceMap,
     files: &[ParsedFile],
     front_end: &Diagnostics,
+    examples: &Diagnostics,
     analysis: Analysis,
 ) -> CheckedProgram {
-    let checked = check_program(sources, files, front_end, analysis);
+    let checked = check_program(sources, files, front_end, examples, analysis);
     let mut diagnostics = checked.surviving;
     for problem in checked.problems {
         // Every problem the runner finds before selecting is in a file;

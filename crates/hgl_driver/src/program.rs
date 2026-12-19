@@ -13,7 +13,7 @@ use hgl_source::SourceMap;
 use crate::checked::{self, CheckedProgram};
 use crate::replace::{self, Replacements};
 use crate::report::{count, report};
-use crate::source::{Parsed, ProgramSources, parse_sources};
+use crate::source::{Parsed, ProgramSources, parse_sources, parse_sources_examples_apart};
 use crate::{EXIT_FAILED, EXIT_REJECTED};
 
 /// The application `hgl run` runs, by its path: the one `named`, or the
@@ -74,15 +74,21 @@ pub fn prepare_program(
     debug: bool,
     documentation_examples: bool,
 ) -> Result<PreparedProgram, ExitCode> {
+    // SDOC-9: the examples are read whatever is built, as a rejection
+    // case is checked with them (TST-13). A production build analyses
+    // its program without them, and is not rejected by them: what the
+    // parser reports of them is kept apart (SDOC-6).
     let Parsed {
         mut sources,
         files: mut parsed,
         diagnostics: mut front_end,
+        example_diagnostics,
         ..
-    } = parse_sources(inputs, limits, None, true)?;
-    // SDOC-9: the examples are read whatever is built, as a rejection
-    // case is checked with them (TST-13); a production build analyses
-    // its program without them.
+    } = if documentation_examples {
+        parse_sources(inputs, limits, None, true)?
+    } else {
+        parse_sources_examples_apart(inputs, limits)?
+    };
     let analysis = if documentation_examples {
         Analysis::Tests
     } else {
@@ -95,7 +101,13 @@ pub fn prepare_program(
         mut program,
         diagnostics,
         ..
-    } = checked::check(&sources, &parsed, &front_end, analysis);
+    } = checked::check(
+        &sources,
+        &parsed,
+        &front_end,
+        &example_diagnostics,
+        analysis,
+    );
     if diagnostics.has_errors() {
         if running && !debug {
             println!("not run: the program is rejected");
