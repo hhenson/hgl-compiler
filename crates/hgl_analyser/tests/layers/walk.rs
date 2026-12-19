@@ -1,0 +1,1099 @@
+//! The guard's third step: read each function body and record what it uses.
+//!
+//! A *use* is one place where code in one unit names something another unit
+//! defines. Three kinds are seen:
+//!
+//! - a path (`crate::values::Typer`, a name imported with `use`, `Self::new`), followed
+//!   through any re-export to the file that defines the thing;
+//! - a method called on `self`, or on a value whose type is declared (a parameter, a
+//!   field, a function's return), charged to the file whose `impl` defines the method;
+//! - a method called on a value of unknown type, charged only when every method of
+//!   that name in the crate is defined in one unit.
+//!
+//! Types are followed through `let`, patterns, loops, `?` and the usual `Option`,
+//! `Result`, `Vec` and map accessors, and no further: the rest is the third kind.
+//! A field assigned, or changed through a method such as `push`, is also recorded.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use proc_macro2::{TokenStream, TokenTree};
+use syn::punctuated::Punctuated;
+use syn::visit::{self, Visit};
+use syn::{Expr, Pat, Token};
+
+use super::model::{Crate, DefId, Kind, ModId, Scope, Ty, is_test_only, item_attrs};
+use super::resolve::Res;
+
+/// Method names of the standard library, never matched by name alone.
+const STD_METHODS: &[&str] = &[
+    "len",
+    "is_empty",
+    "get",
+    "get_mut",
+    "insert",
+    "push",
+    "pop",
+    "iter",
+    "iter_mut",
+    "into_iter",
+    "clone",
+    "contains",
+    "contains_key",
+    "remove",
+    "extend",
+    "map",
+    "filter",
+    "any",
+    "all",
+    "find",
+    "next",
+    "collect",
+    "unwrap",
+    "expect",
+    "as_ref",
+    "as_mut",
+    "take",
+    "replace",
+    "is_some",
+    "is_none",
+    "first",
+    "last",
+    "keys",
+    "values",
+    "entry",
+    "clear",
+    "retain",
+    "sort",
+    "to_string",
+    "as_str",
+    "eq",
+    "ne",
+    "cmp",
+    "fmt",
+    "hash",
+    "default",
+    "from",
+    "into",
+    "borrow",
+    "borrow_mut",
+    "push_str",
+    "starts_with",
+    "ends_with",
+    "split",
+    "join",
+    "trim",
+    "position",
+    "count",
+    "sum",
+    "min",
+    "max",
+    "rev",
+    "zip",
+    "chain",
+    "skip",
+    "truncate",
+    "drain",
+    "copied",
+    "cloned",
+    "to_owned",
+    "to_vec",
+    "is_ok",
+    "is_err",
+    "ok",
+    "err",
+    "then",
+    "then_some",
+    "and_then",
+    "or_else",
+    "unwrap_or",
+    "unwrap_or_default",
+    "unwrap_or_else",
+    "map_or",
+    "map_err",
+    "set",
+    "with",
+    "new",
+    "start",
+    "end",
+    "index",
+    "name",
+    "kind",
+    "at",
+    "args",
+    "text",
+    "span",
+    "parent",
+    "children",
+    "ty",
+    "value",
+    "key",
+    "id",
+    "add",
+    "sub",
+    "mul",
+    "div",
+    "neg",
+    "not",
+    "deref",
+    "drop",
+    "append",
+    "last_mut",
+    "first_mut",
+    "swap",
+    "reserve",
+    "dedup",
+    "concat",
+    "lines",
+    "chars",
+    "bytes",
+    "find_map",
+    "filter_map",
+    "flat_map",
+    "flatten",
+    "fold",
+    "enumerate",
+    "peekable",
+    "peek",
+    "step_by",
+    "partial_cmp",
+    "to_lowercase",
+    "to_uppercase",
+    "parse",
+    "write",
+    "read",
+    "flush",
+    "finish",
+    "field",
+    "entries",
+    "abs",
+    "pow",
+    "signum",
+    "checked_add",
+    "checked_sub",
+    "checked_mul",
+    "checked_div",
+    "get_or_insert_with",
+    "get_or_init",
+    "extend_from_slice",
+    "split_off",
+    "matches",
+    "strip_prefix",
+    "strip_suffix",
+    "nth",
+    "min_by_key",
+    "max_by_key",
+    "sort_by",
+    "sort_by_key",
+    "sort_unstable",
+    "binary_search",
+    "resize",
+    // Of `rowan`, which the analyser reads the parser's tree through.
+    "descendants",
+    "descendants_with_tokens",
+    "children_with_tokens",
+    "ancestors",
+    "siblings",
+    "first_token",
+    "last_token",
+    "first_child",
+    "last_child",
+    "text_range",
+    "green",
+    "token_at_offset",
+    "covering_element",
+    "next_sibling",
+    "prev_sibling",
+    "preorder",
+];
+
+/// Methods that change their receiver: a field they are called on is written.
+const MUTATORS: &[&str] = &[
+    "push",
+    "insert",
+    "remove",
+    "clear",
+    "extend",
+    "pop",
+    "take",
+    "retain",
+    "truncate",
+    "drain",
+    "entry",
+    "get_mut",
+    "push_str",
+    "append",
+    "sort",
+    "sort_by",
+    "sort_by_key",
+    "set",
+    "replace",
+    "borrow_mut",
+    "iter_mut",
+    "as_mut",
+    "last_mut",
+    "first_mut",
+    "swap",
+    "dedup",
+    "resize",
+    "get_or_insert_with",
+    "push_back",
+    "push_front",
+    "pop_back",
+    "pop_front",
+    "extend_from_slice",
+    "split_off",
+    "values_mut",
+    "swap_remove",
+    "or_default",
+    "or_insert",
+    "or_insert_with",
+    "reserve",
+    "sort_unstable",
+    "sort_unstable_by",
+    "sort_unstable_by_key",
+    "reverse",
+    "shrink_to_fit",
+    "get_or_init",
+];
+
+/// What the walk found.
+#[derive(Default)]
+pub(crate) struct Facts {
+    /// Uses by `(unit using, unit used)`, units named by index.
+    pub(crate) uses: BTreeMap<(usize, usize), u64>,
+    /// For each type, the units that write one of its fields.
+    pub(crate) writers: BTreeMap<DefId, BTreeSet<usize>>,
+    /// Method calls on a value of unknown type that several units could define: not counted.
+    pub(crate) left_out: u64,
+    /// The length, in lines, of each function written inside another's body.
+    pub(crate) nested_lengths: Vec<usize>,
+}
+
+/// The walk's walker: one per function, type or constant.
+struct Walker<'c, 'a> {
+    cx: &'c Crate<'a>,
+    facts: &'c mut Facts,
+    module: ModId,
+    self_ty: Option<DefId>,
+    /// Local names and what is known of their types, innermost last.
+    scopes: Vec<HashMap<String, Ty>>,
+    /// `use` declarations of the blocks being read, innermost last.
+    overlays: Vec<Scope>,
+}
+
+impl<'a> Crate<'a> {
+    /// Walks the whole crate once.
+    pub(crate) fn walk(&self) -> Facts {
+        let mut facts = Facts::default();
+        for b in &self.bodies {
+            Walker::new(self, &mut facts, b.module, b.self_ty).walk_fn(b.sig, b.block);
+        }
+        for t in &self.type_items {
+            let mut w = Walker::new(self, &mut facts, t.module, Some(t.def));
+            match t.item {
+                syn::Item::Trait(tr) => w.trait_header(tr),
+                item => w.visit_item(item),
+            }
+        }
+        for c in &self.consts {
+            let mut w = Walker::new(self, &mut facts, c.module, None);
+            w.visit_type(c.ty);
+            w.infer(c.expr, false);
+        }
+        // The types an `impl` is for and the traits it implements.
+        for im in &self.impls {
+            let owner = match self.ty_of(im.module, None, &[], &im.item.self_ty) {
+                Ty::Def(d) => Some(d),
+                _ => None,
+            };
+            let mut w = Walker::new(self, &mut facts, im.module, owner);
+            w.impl_outside_methods(im.item);
+        }
+        for m in &self.macros {
+            Walker::new(self, &mut facts, m.module, None).visit_macro(&m.item.mac);
+        }
+        facts
+    }
+
+    /// A method name defined by the standard library or another crate.
+    fn is_foreign(&self, name: &str) -> bool {
+        STD_METHODS.contains(&name) || self.foreign_methods.contains(name)
+    }
+}
+
+fn is_lower(s: &str) -> bool {
+    s.chars()
+        .next()
+        .is_some_and(|c| c.is_lowercase() || c == '_')
+}
+
+fn segments(path: &syn::Path) -> Vec<String> {
+    path.segments.iter().map(|s| s.ident.to_string()).collect()
+}
+
+impl<'c, 'a> Walker<'c, 'a> {
+    fn new(cx: &'c Crate<'a>, facts: &'c mut Facts, module: ModId, self_ty: Option<DefId>) -> Self {
+        Walker {
+            cx,
+            facts,
+            module,
+            self_ty,
+            scopes: vec![HashMap::new()],
+            overlays: Vec::new(),
+        }
+    }
+
+    fn unit(&self) -> usize {
+        self.cx.modules[self.module].unit
+    }
+
+    /// Records that this unit uses `to`.
+    fn used(&mut self, to: DefId) {
+        let from = self.unit();
+        let to = self.cx.modules[self.cx.defs[to].module].unit;
+        if from != to {
+            *self.facts.uses.entry((from, to)).or_default() += 1;
+        }
+    }
+
+    fn local(&self, name: &str) -> Option<&Ty> {
+        self.scopes.iter().rev().find_map(|s| s.get(name))
+    }
+
+    fn bind(&mut self, name: String, ty: Ty) {
+        self.scopes.last_mut().expect("a scope").insert(name, ty);
+    }
+
+    /// Records the path `segs` and returns what it names, if all of it resolved.
+    fn record_path(&mut self, segs: &[String]) -> Res {
+        if segs.len() == 1 && (segs[0] == "self" || self.local(&segs[0]).is_some()) {
+            return Res::None;
+        }
+        let (res, used) = self
+            .cx
+            .resolve_from(self.module, self.self_ty, &self.overlays, segs, 0);
+        if let Res::Def(d) = res {
+            self.used(d);
+        }
+        if used == segs.len() { res } else { Res::None }
+    }
+
+    fn bind_pat(&mut self, p: &Pat, ty: Ty) {
+        match p {
+            Pat::Ident(pi) if is_lower(&pi.ident.to_string()) => {
+                self.bind(pi.ident.to_string(), ty);
+                if let Some((_, sub)) = &pi.subpat {
+                    self.visit_pat(sub);
+                }
+            }
+            Pat::Reference(r) => self.bind_pat(&r.pat, ty),
+            Pat::Paren(r) => self.bind_pat(&r.pat, ty),
+            Pat::Guard(g) => {
+                self.bind_pat(&g.pat, ty);
+                self.infer(&g.guard, false);
+            }
+            Pat::Type(pt) => {
+                self.visit_type(&pt.ty);
+                let t = self
+                    .cx
+                    .ty_of(self.module, self.self_ty, &self.overlays, &pt.ty);
+                self.bind_pat(&pt.pat, t);
+            }
+            Pat::TupleStruct(ts)
+                if ts.elems.len() == 1
+                    && ts
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.ident == "Some" || s.ident == "Ok") =>
+            {
+                self.visit_path(&ts.path);
+                let inner = match ty {
+                    Ty::Wrap(n, a) if n == "Option" || n == "Result" => {
+                        a.into_iter().next().unwrap_or(Ty::Unknown)
+                    }
+                    _ => Ty::Unknown,
+                };
+                self.bind_pat(&ts.elems[0], inner);
+            }
+            other => self.visit_pat(other),
+        }
+    }
+
+    /// What a method call on a value of type `recv` returns; records the use.
+    fn call_method(&mut self, recv: &Ty, name: &str) -> Ty {
+        match recv {
+            Ty::Def(t) => match self.cx.methods.get(&(*t, name.to_string())) {
+                Some(&m) => {
+                    self.used(m);
+                    self.cx.defs[m].ret.clone()
+                }
+                None if matches!(
+                    name,
+                    "clone" | "as_ref" | "as_mut" | "borrow" | "borrow_mut" | "to_owned"
+                ) =>
+                {
+                    recv.clone()
+                }
+                None => Ty::Unknown,
+            },
+            Ty::Wrap(wrapper, args) => wrapped_method(wrapper, args, name),
+            Ty::Extern => Ty::Unknown,
+            Ty::Unknown => self.method_by_name(name),
+        }
+    }
+
+    /// A method on a value of unknown type: charged to the one unit that defines
+    /// a method of this name, if the name is not the standard library's.
+    fn method_by_name(&mut self, name: &str) -> Ty {
+        if self.cx.is_foreign(name) {
+            return Ty::Unknown;
+        }
+        let Some(found) = self.cx.by_name.get(name) else {
+            return Ty::Unknown;
+        };
+        let first = found[0];
+        let unit_of = |d: DefId| self.cx.modules[self.cx.defs[d].module].unit;
+        if found.iter().any(|&d| unit_of(d) != unit_of(first)) {
+            self.facts.left_out += 1;
+            return Ty::Unknown;
+        }
+        self.used(first);
+        if found.len() == 1 {
+            self.cx.defs[first].ret.clone()
+        } else {
+            Ty::Unknown
+        }
+    }
+
+    /// The type of `e`; visits everything in it. `write` says the value is assigned
+    /// or borrowed mutably.
+    fn infer(&mut self, e: &Expr, write: bool) -> Ty {
+        match e {
+            Expr::Paren(p) => self.infer(&p.expr, write),
+            Expr::Group(p) => self.infer(&p.expr, write),
+            Expr::Reference(r) => self.infer(&r.expr, write || r.mutability.is_some()),
+            Expr::Unary(u) => {
+                let t = self.infer(&u.expr, write);
+                if matches!(u.op, syn::UnOp::Deref(_)) {
+                    t
+                } else {
+                    Ty::Unknown
+                }
+            }
+            Expr::Try(t) => match self.infer(&t.expr, write) {
+                Ty::Wrap(n, a) if n == "Option" || n == "Result" => {
+                    a.into_iter().next().unwrap_or(Ty::Unknown)
+                }
+                _ => Ty::Unknown,
+            },
+            Expr::Path(p) if p.qself.is_none() => self.infer_path(p),
+            Expr::Path(p) => {
+                let q = p.qself.as_ref().expect("a qualified path");
+                self.qualified(q, &p.path);
+                Ty::Unknown
+            }
+            Expr::Field(f) => self.infer_field(f, write),
+            Expr::MethodCall(m) => {
+                let name = m.method.to_string();
+                let recv = self.infer(&m.receiver, write || MUTATORS.contains(&name.as_str()));
+                if let Some(t) = &m.turbofish {
+                    self.visit_angle_bracketed_generic_arguments(t);
+                }
+                for a in &m.args {
+                    self.infer(a, false);
+                }
+                self.call_method(&recv, &name)
+            }
+            Expr::Call(c) => self.infer_call(c),
+            Expr::Struct(s) => {
+                if let Some(q) = &s.qself {
+                    self.visit_type(&q.ty);
+                }
+                for seg in &s.path.segments {
+                    self.visit_path_arguments(&seg.arguments);
+                }
+                let res = self.record_path(&segments(&s.path));
+                for f in &s.fields {
+                    self.infer(&f.expr, false);
+                }
+                if let Some(rest) = &s.rest {
+                    self.infer(rest, false);
+                }
+                match res {
+                    Res::Def(d) if matches!(self.cx.defs[d].kind, Kind::Struct | Kind::Enum) => {
+                        Ty::Def(d)
+                    }
+                    _ => Ty::Unknown,
+                }
+            }
+            Expr::Cast(c) => {
+                self.infer(&c.expr, false);
+                self.visit_type(&c.ty);
+                self.cx
+                    .ty_of(self.module, self.self_ty, &self.overlays, &c.ty)
+            }
+            Expr::Assign(a) => {
+                self.infer(&a.left, true);
+                self.infer(&a.right, false);
+                Ty::Unknown
+            }
+            Expr::Binary(b) => {
+                use syn::BinOp::{
+                    AddAssign, BitAndAssign, BitOrAssign, BitXorAssign, DivAssign, MulAssign,
+                    RemAssign, ShlAssign, ShrAssign, SubAssign,
+                };
+                let assign = matches!(
+                    b.op,
+                    AddAssign(_)
+                        | SubAssign(_)
+                        | MulAssign(_)
+                        | DivAssign(_)
+                        | RemAssign(_)
+                        | BitXorAssign(_)
+                        | BitAndAssign(_)
+                        | BitOrAssign(_)
+                        | ShlAssign(_)
+                        | ShrAssign(_)
+                );
+                self.infer(&b.left, assign);
+                self.infer(&b.right, false);
+                Ty::Unknown
+            }
+            Expr::Index(i) => {
+                let t = self.infer(&i.expr, write);
+                self.infer(&i.index, false);
+                match t {
+                    Ty::Wrap(n, a) if n == "Vec" || n == "VecDeque" => {
+                        a.into_iter().next().unwrap_or(Ty::Unknown)
+                    }
+                    Ty::Wrap(n, a) if n == "HashMap" || n == "BTreeMap" => {
+                        a.into_iter().nth(1).unwrap_or(Ty::Unknown)
+                    }
+                    _ => Ty::Unknown,
+                }
+            }
+            Expr::If(i) => {
+                // A name `if let` binds is in scope for the condition and the taken branch.
+                self.scopes.push(HashMap::new());
+                self.infer(&i.cond, false);
+                self.visit_block(&i.then_branch);
+                self.scopes.pop();
+                if let Some((_, other)) = &i.else_branch {
+                    self.infer(other, false);
+                }
+                Ty::Unknown
+            }
+            Expr::While(w) => {
+                self.scopes.push(HashMap::new());
+                self.infer(&w.cond, false);
+                self.visit_block(&w.body);
+                self.scopes.pop();
+                Ty::Unknown
+            }
+            Expr::Let(l) => {
+                let t = self.infer(&l.expr, false);
+                self.bind_pat(&l.pat, t);
+                Ty::Unknown
+            }
+            Expr::Match(m) => {
+                let t = self.infer(&m.expr, false);
+                for arm in &m.arms {
+                    if is_test_only(&arm.attrs) {
+                        continue;
+                    }
+                    self.scopes.push(HashMap::new());
+                    self.bind_pat(&arm.pat, t.clone());
+                    self.infer(&arm.body, false);
+                    self.scopes.pop();
+                }
+                Ty::Unknown
+            }
+            Expr::Closure(c) => {
+                self.scopes.push(HashMap::new());
+                for p in &c.inputs {
+                    self.bind_pat(p, Ty::Unknown);
+                }
+                if let syn::ReturnType::Type(_, t) = &c.output {
+                    self.visit_type(t);
+                }
+                self.infer(&c.body, false);
+                self.scopes.pop();
+                Ty::Unknown
+            }
+            Expr::ForLoop(f) => {
+                let t = self.infer(&f.expr, false);
+                self.scopes.push(HashMap::new());
+                let elem = match t {
+                    Ty::Wrap(n, a)
+                        if matches!(n.as_str(), "Vec" | "HashSet" | "BTreeSet" | "VecDeque") =>
+                    {
+                        a.into_iter().next().unwrap_or(Ty::Unknown)
+                    }
+                    _ => Ty::Unknown,
+                };
+                self.bind_pat(&f.pat, elem);
+                self.visit_block(&f.body);
+                self.scopes.pop();
+                Ty::Unknown
+            }
+            Expr::Block(b) => {
+                self.visit_block(&b.block);
+                Ty::Unknown
+            }
+            other => {
+                visit::visit_expr(self, other);
+                Ty::Unknown
+            }
+        }
+    }
+
+    fn infer_path(&mut self, p: &syn::ExprPath) -> Ty {
+        let segs = segments(&p.path);
+        if segs.len() == 1 {
+            if segs[0] == "self" {
+                return self.self_ty.map_or(Ty::Unknown, Ty::Def);
+            }
+            if let Some(t) = self.local(&segs[0]) {
+                return t.clone();
+            }
+        }
+        for s in &p.path.segments {
+            self.visit_path_arguments(&s.arguments);
+        }
+        match self.record_path(&segs) {
+            Res::Def(d) => match self.cx.defs[d].kind {
+                Kind::Const => self.cx.defs[d].ret.clone(),
+                Kind::Struct | Kind::Enum => Ty::Def(d),
+                _ => Ty::Unknown,
+            },
+            _ => Ty::Unknown,
+        }
+    }
+
+    fn infer_field(&mut self, f: &syn::ExprField, write: bool) -> Ty {
+        let base = self.infer(&f.base, write);
+        let name = match &f.member {
+            syn::Member::Named(i) => i.to_string(),
+            syn::Member::Unnamed(i) => i.index.to_string(),
+        };
+        if let Ty::Def(t) = base
+            && let Some(ft) = self.cx.fields.get(&(t, name))
+        {
+            if write {
+                let unit = self.unit();
+                self.facts.writers.entry(t).or_default().insert(unit);
+            }
+            return ft.clone();
+        }
+        Ty::Unknown
+    }
+
+    fn infer_call(&mut self, c: &syn::ExprCall) -> Ty {
+        let mut ret = Ty::Unknown;
+        match &*c.func {
+            Expr::Path(p) if p.qself.is_none() => {
+                let segs = segments(&p.path);
+                for s in &p.path.segments {
+                    self.visit_path_arguments(&s.arguments);
+                }
+                if segs.len() == 1 && self.local(&segs[0]).is_some() {
+                    // A local closure.
+                } else if let Res::Def(d) = self.record_path(&segs) {
+                    ret = match self.cx.defs[d].kind {
+                        Kind::Fn | Kind::Method => self.cx.defs[d].ret.clone(),
+                        Kind::Struct | Kind::Enum => Ty::Def(d),
+                        _ => Ty::Unknown,
+                    };
+                } else if segs.len() == 1
+                    && (segs[0] == "Some" || segs[0] == "Ok")
+                    && c.args.len() == 1
+                {
+                    let inner = self.infer(&c.args[0], false);
+                    return Ty::Wrap("Option".into(), vec![inner]);
+                }
+            }
+            Expr::Path(p) => {
+                let q = p.qself.as_ref().expect("a qualified path");
+                ret = self.qualified(q, &p.path);
+            }
+            other => {
+                self.infer(other, false);
+            }
+        }
+        for a in &c.args {
+            self.infer(a, false);
+        }
+        ret
+    }
+
+    /// Walks a function: its parameters, typed, its generics, its return type and its
+    /// body, in a scope of its own.
+    fn walk_fn(&mut self, sig: &syn::Signature, block: &syn::Block) {
+        let outer = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
+        for input in &sig.inputs {
+            if let syn::FnArg::Typed(pt) = input {
+                self.visit_type(&pt.ty);
+                let t = self
+                    .cx
+                    .ty_of(self.module, self.self_ty, &self.overlays, &pt.ty);
+                self.bind_pat(&pt.pat, t);
+            }
+        }
+        self.visit_generics(&sig.generics);
+        if let syn::ReturnType::Type(_, t) = &sig.output {
+            self.visit_type(t);
+        }
+        self.visit_block(block);
+        self.scopes = outer;
+    }
+
+    /// What an `impl` names besides its methods' bodies: the type, the trait, generics,
+    /// associated constants and types, and macros.
+    fn impl_outside_methods(&mut self, im: &syn::ItemImpl) {
+        self.visit_type(&im.self_ty);
+        self.visit_generics(&im.generics);
+        if let Some((path, _)) = &im.trait_ {
+            self.visit_path(path);
+        }
+        for item in &im.items {
+            match item {
+                syn::ImplItem::Const(c) if !is_test_only(&c.attrs) => {
+                    self.visit_type(&c.ty);
+                    self.infer(&c.expr, false);
+                }
+                syn::ImplItem::Type(t) if !is_test_only(&t.attrs) => {
+                    self.visit_generics(&t.generics);
+                    self.visit_type(&t.ty);
+                }
+                syn::ImplItem::Macro(m) if !is_test_only(&m.attrs) => self.visit_macro(&m.mac),
+                _ => {}
+            }
+        }
+    }
+
+    /// Records the length of a function written inside another's body.
+    fn note_nested(&mut self, sig: &syn::Signature, block: &syn::Block) {
+        let lines = block.brace_token.span.close().end().line - sig.fn_token.span.start().line + 1;
+        self.facts.nested_lengths.push(lines);
+    }
+
+    /// A path with a written type, `<Ty>::item` or `<Ty as Trait>::item`: a use of the
+    /// trait's path, and of the method or constant the type's impl defines.
+    fn qualified(&mut self, q: &syn::QSelf, path: &syn::Path) -> Ty {
+        self.visit_type(&q.ty);
+        let segs = segments(path);
+        let (trait_part, item) = segs.split_at(q.position.min(segs.len()));
+        if !trait_part.is_empty() {
+            self.record_path(trait_part);
+        }
+        for seg in &path.segments {
+            self.visit_path_arguments(&seg.arguments);
+        }
+        let Some(name) = item.first() else {
+            return Ty::Unknown;
+        };
+        let ty = self
+            .cx
+            .ty_of(self.module, self.self_ty, &self.overlays, &q.ty);
+        match &ty {
+            Ty::Def(d) => match self.cx.methods.get(&(*d, name.clone())) {
+                Some(&m) => {
+                    self.used(m);
+                    self.cx.defs[m].ret.clone()
+                }
+                None => Ty::Unknown,
+            },
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// What a trait names outside its default bodies (walked with the functions):
+    /// generics, supertraits, signatures that have no body, associated types and constants.
+    fn trait_header(&mut self, tr: &syn::ItemTrait) {
+        self.visit_generics(&tr.generics);
+        for bound in &tr.supertraits {
+            self.visit_type_param_bound(bound);
+        }
+        for item in &tr.items {
+            match item {
+                syn::TraitItem::Fn(f) if !is_test_only(&f.attrs) && f.default.is_none() => {
+                    self.visit_signature(&f.sig);
+                }
+                syn::TraitItem::Type(t) if !is_test_only(&t.attrs) => self.visit_trait_item_type(t),
+                syn::TraitItem::Const(c) if !is_test_only(&c.attrs) => {
+                    self.visit_type(&c.ty);
+                    if let Some((_, value)) = &c.default {
+                        self.infer(value, false);
+                    }
+                }
+                syn::TraitItem::Macro(m) if !is_test_only(&m.attrs) => self.visit_macro(&m.mac),
+                _ => {}
+            }
+        }
+    }
+
+    /// The names a macro's arguments use, when the arguments are not expressions.
+    fn scan_tokens(&mut self, ts: TokenStream) {
+        let toks: Vec<TokenTree> = ts.into_iter().collect();
+        let punct = |t: Option<&TokenTree>, c: char| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c);
+        let mut i = 0;
+        while i < toks.len() {
+            match &toks[i] {
+                TokenTree::Group(g) => {
+                    self.scan_tokens(g.stream());
+                    i += 1;
+                }
+                TokenTree::Ident(id) => {
+                    let mut segs = vec![id.to_string()];
+                    let mut j = i + 1;
+                    while punct(toks.get(j), ':') && punct(toks.get(j + 1), ':') {
+                        let Some(TokenTree::Ident(n)) = toks.get(j + 2) else {
+                            break;
+                        };
+                        segs.push(n.to_string());
+                        j += 3;
+                    }
+                    let after_dot = i > 0 && punct(toks.get(i - 1), '.');
+                    let call = matches!(toks.get(j), Some(TokenTree::Group(g)) if g.delimiter() == proc_macro2::Delimiter::Parenthesis);
+                    if after_dot {
+                        if call && segs.len() == 1 {
+                            let on_self = i >= 2
+                                && matches!(&toks[i - 2], TokenTree::Ident(s) if s == "self")
+                                && (i < 3 || !punct(toks.get(i - 3), '.'));
+                            let recv = if on_self {
+                                self.self_ty.map_or(Ty::Unknown, Ty::Def)
+                            } else {
+                                Ty::Unknown
+                            };
+                            self.call_method(&recv, &segs[0]);
+                        }
+                    } else if (segs.len() > 1 || !is_lower(&segs[0]) || call)
+                        && !(segs.len() == 1
+                            && matches!(segs[0].as_str(), "Some" | "None" | "Ok" | "Err" | "Self"))
+                    {
+                        self.record_path(&segs);
+                    }
+                    i = j;
+                }
+                _ => i += 1,
+            }
+        }
+    }
+}
+
+/// What a method of a standard container returns, where the guard follows it.
+fn wrapped_method(wrapper: &str, args: &[Ty], name: &str) -> Ty {
+    let inner = args.first().cloned().unwrap_or(Ty::Unknown);
+    let option = |t: Ty| Ty::Wrap("Option".into(), vec![t]);
+    let vec = |t: Ty| Ty::Wrap("Vec".into(), vec![t]);
+    let value = args.get(1).cloned().unwrap_or(Ty::Unknown);
+    match (wrapper, name) {
+        (
+            "Option" | "Result",
+            "unwrap" | "expect" | "unwrap_or_default" | "unwrap_or" | "unwrap_or_else",
+        ) => inner,
+        (
+            "Option" | "Result",
+            "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "clone" | "take" | "cloned"
+            | "copied" | "or" | "or_else" | "filter" | "ok" | "by_ref",
+        ) => option(inner),
+        ("RefCell", "borrow" | "borrow_mut" | "get_mut" | "into_inner" | "take") => inner,
+        ("Cell", "get" | "take" | "into_inner" | "get_mut") => inner,
+        ("OnceCell" | "OnceLock", "get" | "get_mut") => option(inner),
+        (
+            "Vec" | "VecDeque",
+            "last" | "first" | "last_mut" | "first_mut" | "pop" | "get" | "get_mut" | "pop_front"
+            | "pop_back",
+        ) => option(inner),
+        (
+            "Vec" | "HashSet" | "BTreeSet" | "VecDeque",
+            "iter" | "iter_mut" | "into_iter" | "clone" | "as_slice" | "as_ref" | "to_vec"
+            | "drain" | "as_mut" | "as_mut_slice",
+        ) => vec(inner),
+        ("HashMap" | "BTreeMap", "get" | "get_mut" | "remove") => option(value),
+        ("HashMap" | "BTreeMap", "values" | "values_mut" | "into_values") => vec(value),
+        _ => Ty::Unknown,
+    }
+}
+
+/// The body of `matches!(expr, pattern if guard)`.
+struct MatchesBody(Expr, Pat, Option<Expr>);
+
+impl syn::parse::Parse for MatchesBody {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+        let e: Expr = input.parse()?;
+        input.parse::<Token![,]>()?;
+        let p = Pat::parse_multi_with_leading_vert(input)?;
+        let g = if input.peek(Token![if]) {
+            input.parse::<Token![if]>()?;
+            Some(input.parse::<Expr>()?)
+        } else {
+            None
+        };
+        let _ = input.parse::<Option<Token![,]>>()?;
+        if !input.is_empty() {
+            return Err(input.error("rest"));
+        }
+        Ok(MatchesBody(e, p, g))
+    }
+}
+
+impl<'ast> Visit<'ast> for Walker<'_, '_> {
+    fn visit_expr(&mut self, e: &'ast Expr) {
+        self.infer(e, false);
+    }
+
+    fn visit_path(&mut self, p: &'ast syn::Path) {
+        self.record_path(&segments(p));
+        visit::visit_path(self, p);
+    }
+
+    fn visit_pat(&mut self, p: &'ast Pat) {
+        match p {
+            Pat::Ident(pi) => {
+                let name = pi.ident.to_string();
+                if is_lower(&name) {
+                    self.bind(name, Ty::Unknown);
+                } else {
+                    self.record_path(&[name]);
+                }
+                if let Some((_, sub)) = &pi.subpat {
+                    self.visit_pat(sub);
+                }
+            }
+            other => visit::visit_pat(self, other),
+        }
+    }
+
+    fn visit_local(&mut self, l: &'ast syn::Local) {
+        let mut ty = Ty::Unknown;
+        if let Some(init) = &l.init {
+            ty = self.infer(&init.expr, false);
+            if let Some((_, d)) = &init.diverge {
+                self.infer(d, false);
+            }
+        }
+        self.bind_pat(&l.pat, ty);
+    }
+
+    /// A function written inside a block sees the module and the block's `use`, not the
+    /// block's locals, and its parameters are its own.
+    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+        if is_test_only(&f.attrs) {
+            return;
+        }
+        self.note_nested(&f.sig, &f.block);
+        self.walk_fn(&f.sig, &f.block);
+    }
+
+    /// An `impl` written inside a block: its methods are of the type it is for.
+    fn visit_item_impl(&mut self, im: &'ast syn::ItemImpl) {
+        if is_test_only(&im.attrs) {
+            return;
+        }
+        let outer = self.self_ty;
+        self.self_ty = match self
+            .cx
+            .ty_of(self.module, None, &self.overlays, &im.self_ty)
+        {
+            Ty::Def(d) => Some(d),
+            _ => None,
+        };
+        self.impl_outside_methods(im);
+        for item in &im.items {
+            if let syn::ImplItem::Fn(f) = item
+                && !is_test_only(&f.attrs)
+            {
+                self.note_nested(&f.sig, &f.block);
+                self.walk_fn(&f.sig, &f.block);
+            }
+        }
+        self.self_ty = outer;
+    }
+
+    fn visit_block(&mut self, b: &'ast syn::Block) {
+        self.scopes.push(HashMap::new());
+        let mut overlay = Scope::default();
+        let mut has_use = false;
+        for s in &b.stmts {
+            if let syn::Stmt::Item(syn::Item::Use(u)) = s
+                && !is_test_only(&u.attrs)
+            {
+                let mut names = Vec::new();
+                super::model::use_tree(&u.tree, &mut Vec::new(), &mut names, &mut overlay.globs);
+                overlay.imports.extend(names);
+                has_use = true;
+            }
+        }
+        if has_use {
+            self.overlays.push(overlay);
+        }
+        for s in &b.stmts {
+            if !stmt_is_test_only(s) {
+                self.visit_stmt(s);
+            }
+        }
+        if has_use {
+            self.overlays.pop();
+        }
+        self.scopes.pop();
+    }
+
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        let name = m
+            .path
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .unwrap_or_default();
+        self.record_path(&segments(&m.path));
+        if matches!(
+            name.as_str(),
+            "matches" | "assert_matches" | "debug_assert_matches"
+        ) && let Ok(MatchesBody(e, p, g)) = m.parse_body::<MatchesBody>()
+        {
+            self.infer(&e, false);
+            self.scopes.push(HashMap::new());
+            self.visit_pat(&p);
+            if let Some(g) = g {
+                self.infer(&g, false);
+            }
+            self.scopes.pop();
+            return;
+        }
+        if let Ok(exprs) = m.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+            for e in &exprs {
+                self.infer(e, false);
+            }
+            return;
+        }
+        self.scan_tokens(m.tokens.clone());
+    }
+}
+
+/// Whether a statement is under `#[cfg(test)]`.
+fn stmt_is_test_only(s: &syn::Stmt) -> bool {
+    match s {
+        syn::Stmt::Local(l) => is_test_only(&l.attrs),
+        syn::Stmt::Macro(m) => is_test_only(&m.attrs),
+        syn::Stmt::Item(i) => is_test_only(item_attrs(i)),
+        syn::Stmt::Expr(e, _) => is_test_only(expr_attrs(e)),
+    }
+}
+
+/// The attributes of the statement-position expressions that can carry them.
+fn expr_attrs(e: &Expr) -> &[syn::Attribute] {
+    match e {
+        Expr::Call(x) => &x.attrs,
+        Expr::MethodCall(x) => &x.attrs,
+        Expr::Assign(x) => &x.attrs,
+        Expr::Macro(x) => &x.attrs,
+        Expr::Block(x) => &x.attrs,
+        Expr::If(x) => &x.attrs,
+        Expr::Match(x) => &x.attrs,
+        Expr::Unsafe(x) => &x.attrs,
+        Expr::Binary(x) => &x.attrs,
+        _ => &[],
+    }
+}

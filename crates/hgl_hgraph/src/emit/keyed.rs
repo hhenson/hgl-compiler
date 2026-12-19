@@ -30,7 +30,8 @@
 //! family's, a designation of the entry.
 
 use hgl_analyser::hir::{
-    BinaryOperator, EndpointOperation, Expr, ExprKind, Node, Stmt, walk_statement_nodes,
+    BinaryOperator, EndpointOperation, Expr, ExprKind, Node, Publication, Stmt,
+    walk_statement_nodes,
 };
 use hgl_analyser::{NamedKind, Scalar, Type};
 use hgl_diagnostics::Location;
@@ -557,10 +558,11 @@ impl Family for Keyed {
         scope: &mut Scope<'_>,
         ty: &Type,
         value: &Expr,
+        publication: Publication,
     ) -> Option<String> {
         schema(emitter, ty)?;
         let written = emitter.expression(scope, value);
-        if value.ty != *ty {
+        if publication.is_delta() {
             return Some(written);
         }
         let whole = cpp_type(emitter.program, ty)?;

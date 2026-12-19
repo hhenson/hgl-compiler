@@ -1,0 +1,570 @@
+# The analyser's module layers and the dependencies that run against them.
+# Checked by `cargo test -p hgl_analyser --test layers`; read by
+# `hgl_build_tool check-analyser-layers`, which lets the totals only fall
+# (hgl-compiler#1957, stage 0 of #1951). See docs/architecture/analyser-layers.md.
+#
+# A unit is a file under `src` (`values/calls` is `values/calls.rs`), or a family
+# root with its private children.
+
+# Files that hold their private children: one unit each.
+families = ["values/candidates", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "body/build", "body/written"]
+
+# Units allowed to call a higher layer: one forwarding file for each of the three
+# recursions (R1, R2, R3 of #1951). None yet; the stage that makes a door adds it.
+doors = []
+
+# Counts held. Each falls, never rises; `largest_cycle` is recorded, not held.
+[counts]
+flow_writers = 16
+functions_over_150 = 91
+functions_over_400 = 8
+largest_cycle = 100
+modes_writers = 14
+program_writers = 26
+results_writers = 13
+
+# Each unit and its layer, 1 (ground) to 17 (entry); facts flow down.
+[layers]
+# 1 Ground
+"lib" = 1
+# 2 Body tree
+"body" = 2
+"body/build" = 2
+"body/clean" = 2
+"body/dump" = 2
+"body/input" = 2
+"body/origin" = 2
+"body/owner" = 2
+"body/sites" = 2
+"body/terms" = 2
+"body/verify" = 2
+"body/walk" = 2
+# 3 Model
+"types" = 3
+"hir" = 3
+"program" = 3
+"selections" = 3
+"instance_set" = 3
+"canonical" = 3
+"test_candidates" = 3
+"signals" = 3
+"lookup" = 3
+# 4 Names
+"assemble" = 4
+"declare" = 4
+"imports" = 4
+"error_codes" = 4
+"resolve" = 4
+"body/selected" = 4
+# 5 Constants
+"constant" = 5
+"laws" = 5
+# 6 Declarations
+"forms" = 6
+"phases" = 6
+"read" = 6
+"declared" = 6
+"signatures" = 6
+"documentation" = 6
+"key_types" = 6
+"layout_queries" = 6
+"type_values" = 6
+# 7 Typing: state
+"values/env" = 7
+"values/modes" = 7
+"values/read_flow" = 7
+"values/read_results" = 7
+"values/tables" = 7
+"values/written" = 7
+"values/operands" = 7
+"values/requirement_solver" = 7
+"values/selection" = 7
+# 8 Typing: type relations
+"values/fit" = 8
+"values/forms" = 8
+"values/deltas" = 8
+"values/sizes" = 8
+"values/children" = 8
+"values/lifting" = 8
+"values/capabilities" = 8
+"values/type_queries" = 8
+"values/constants" = 8
+# 9 Typing: generic selection
+"values/inference" = 9
+"values/requirements" = 9
+"values/candidates" = 9
+"values/arguments" = 9
+"values/dependent_packs" = 9
+"values/shared_packs" = 9
+"values/provisional_types" = 9
+"values/callback_evidence" = 9
+"values/nullable_ties" = 9
+"values/quantifiers" = 9
+"values/operator_defaults" = 9
+"values/reports" = 9
+"values/law_calls" = 9
+# 10 Typing: calls
+"values/calls" = 10
+"values/operators" = 10
+"values/symbols" = 10
+"values/function_arguments" = 10
+"values/forwarded_packs" = 10
+"values/call_checks" = 10
+"values/format_calls" = 10
+"values/part_equalities" = 10
+"values/braces" = 10
+"values/attribute_reads" = 10
+"values/position_selection" = 10
+# 11 Typing: expressions
+"values/expressions" = 11
+"values/members" = 11
+"values/results" = 11
+"values/anonymous" = 11
+"values/endpoints" = 11
+"values/readings" = 11
+"values/collection_constants" = 11
+# 12 Typing: statements and flow
+"values/statements" = 12
+"values/control" = 12
+"values/node" = 12
+"values/evals" = 12
+"values/expectations" = 12
+"values/graph_instance" = 12
+"values/callback_phases" = 12
+# 13 Typing: driver
+"values" = 13
+"values/instantiations" = 13
+"values/candidate_contracts" = 13
+# 14 Instances
+"instance" = 14
+"const_inputs" = 14
+"obligations" = 14
+"formatting" = 14
+# 15 Whole-program checks
+"cycles" = 15
+"store_keys" = 15
+# 16 Output
+"monomorphise" = 16
+"call_inputs" = 16
+"pack_slots" = 16
+"typed_dump" = 16
+"body/written" = 16
+
+# Each dependency of a unit on a unit in a higher layer, with its uses. A row
+# is written by the unit that has it, to the unit it uses.
+[exceptions."body/build"]
+"hir" = 19
+
+[exceptions."body/input"]
+"program" = 5
+"selections" = 1
+"values/reports" = 3
+
+[exceptions."body/terms"]
+"hir" = 2
+
+[exceptions."canonical"]
+"constant" = 1
+
+[exceptions."const_inputs"]
+"store_keys" = 3
+
+[exceptions."constant"]
+"declared" = 3
+"read" = 8
+"values/type_queries" = 2
+
+[exceptions."declared"]
+"instance" = 1
+"values" = 4
+"values/type_queries" = 3
+
+[exceptions."hir"]
+"constant" = 4
+"declared" = 2
+
+[exceptions."instance_set"]
+"const_inputs" = 1
+"constant" = 1
+"instance" = 8
+"values/forwarded_packs" = 1
+"values/reports" = 1
+
+[exceptions."key_types"]
+"values" = 4
+"values/dependent_packs" = 8
+"values/requirements" = 1
+
+[exceptions."laws"]
+"declared" = 5
+
+[exceptions."layout_queries"]
+"values/type_queries" = 1
+
+[exceptions."lib"]
+"assemble" = 1
+"body" = 1
+"body/selected" = 1
+"cycles" = 1
+"declare" = 1
+"declared" = 1
+"documentation" = 1
+"error_codes" = 1
+"forms" = 1
+"imports" = 1
+"instance_set" = 1
+"key_types" = 1
+"phases" = 2
+"program" = 2
+"read" = 1
+"resolve" = 2
+"signatures" = 1
+"store_keys" = 1
+"test_candidates" = 1
+"values" = 1
+"values/forwarded_packs" = 1
+"values/instantiations" = 1
+"values/reports" = 1
+
+[exceptions."program"]
+"const_inputs" = 5
+"declared" = 2
+"key_types" = 1
+"layout_queries" = 2
+"obligations" = 1
+"type_values" = 1
+"values" = 5
+"values/candidates" = 2
+"values/graph_instance" = 1
+"values/operands" = 1
+"values/part_equalities" = 5
+"values/tables" = 1
+
+[exceptions."read"]
+"values/type_queries" = 2
+
+[exceptions."resolve"]
+"laws" = 2
+"read" = 1
+
+[exceptions."signatures"]
+"values/candidate_contracts" = 1
+"values/evals" = 1
+"values/requirements" = 1
+
+[exceptions."type_values"]
+"values" = 2
+"values/requirements" = 1
+
+[exceptions."types"]
+"constant" = 1
+"type_values" = 5
+
+[exceptions."values"]
+"const_inputs" = 1
+"instance" = 4
+"store_keys" = 2
+
+[exceptions."values/anonymous"]
+"values" = 8
+"values/control" = 5
+"values/expectations" = 1
+"values/statements" = 1
+
+[exceptions."values/arguments"]
+"values" = 7
+"values/call_checks" = 2
+"values/calls" = 5
+"values/endpoints" = 6
+"values/evals" = 3
+"values/expressions" = 4
+"values/forwarded_packs" = 5
+"values/function_arguments" = 3
+"values/results" = 1
+
+[exceptions."values/attribute_reads"]
+"values" = 3
+"values/expressions" = 1
+"values/members" = 4
+
+[exceptions."values/braces"]
+"values" = 3
+"values/expressions" = 1
+
+[exceptions."values/call_checks"]
+"const_inputs" = 1
+"values" = 22
+"values/evals" = 1
+"values/statements" = 5
+
+[exceptions."values/callback_evidence"]
+"values" = 2
+
+[exceptions."values/callback_phases"]
+"instance" = 1
+"values" = 5
+
+[exceptions."values/calls"]
+"values" = 38
+"values/anonymous" = 3
+"values/control" = 1
+"values/endpoints" = 4
+"values/evals" = 2
+"values/expressions" = 6
+"values/node" = 4
+"values/results" = 2
+
+[exceptions."values/candidates"]
+"instance" = 2
+"values" = 33
+"values/braces" = 4
+"values/call_checks" = 4
+"values/candidate_contracts" = 1
+"values/forwarded_packs" = 1
+"values/function_arguments" = 11
+"values/operators" = 20
+"values/part_equalities" = 1
+"values/readings" = 2
+"values/results" = 2
+"values/symbols" = 1
+
+[exceptions."values/capabilities"]
+"values" = 7
+"values/anonymous" = 1
+"values/expressions" = 1
+
+[exceptions."values/children"]
+"values" = 22
+"values/anonymous" = 1
+"values/control" = 1
+"values/endpoints" = 1
+"values/expressions" = 6
+"values/node" = 7
+
+[exceptions."values/collection_constants"]
+"values" = 1
+
+[exceptions."values/constants"]
+"values" = 17
+"values/candidates" = 2
+"values/dependent_packs" = 1
+"values/expressions" = 6
+"values/inference" = 1
+"values/reports" = 2
+"values/requirements" = 1
+
+[exceptions."values/control"]
+"obligations" = 2
+"values" = 19
+
+[exceptions."values/deltas"]
+"obligations" = 2
+"values" = 3
+"values/calls" = 2
+"values/expressions" = 2
+"values/inference" = 1
+
+[exceptions."values/dependent_packs"]
+"values" = 6
+"values/expressions" = 1
+"values/forwarded_packs" = 1
+"values/function_arguments" = 4
+
+[exceptions."values/endpoints"]
+"values" = 5
+"values/control" = 1
+"values/node" = 9
+
+[exceptions."values/env"]
+"values" = 5
+"values/anonymous" = 1
+"values/dependent_packs" = 1
+
+[exceptions."values/evals"]
+"values" = 9
+
+[exceptions."values/expectations"]
+"obligations" = 5
+"values" = 3
+
+[exceptions."values/expressions"]
+"instance" = 2
+"values" = 35
+"values/control" = 20
+"values/evals" = 6
+"values/node" = 13
+"values/statements" = 1
+
+[exceptions."values/fit"]
+"values" = 2
+"values/arguments" = 6
+"values/calls" = 1
+"values/candidates" = 1
+"values/reports" = 1
+"values/requirements" = 1
+"values/shared_packs" = 4
+
+[exceptions."values/format_calls"]
+"formatting" = 48
+"values" = 8
+
+[exceptions."values/forms"]
+"values" = 2
+"values/candidates" = 1
+"values/reports" = 2
+
+[exceptions."values/forwarded_packs"]
+"const_inputs" = 9
+"instance" = 5
+"store_keys" = 2
+"values" = 8
+"values/expressions" = 3
+"values/node" = 6
+
+[exceptions."values/function_arguments"]
+"values" = 12
+"values/anonymous" = 4
+"values/control" = 1
+"values/readings" = 1
+
+[exceptions."values/graph_instance"]
+"values" = 19
+
+[exceptions."values/inference"]
+"values" = 33
+"values/anonymous" = 2
+"values/call_checks" = 2
+"values/calls" = 2
+"values/endpoints" = 1
+"values/evals" = 6
+"values/expressions" = 2
+"values/forwarded_packs" = 2
+"values/function_arguments" = 3
+"values/members" = 1
+
+[exceptions."values/law_calls"]
+"values" = 8
+"values/function_arguments" = 1
+
+[exceptions."values/lifting"]
+"const_inputs" = 2
+"values" = 10
+"values/arguments" = 1
+"values/calls" = 3
+"values/control" = 9
+"values/expressions" = 1
+"values/members" = 5
+"values/operators" = 1
+"values/results" = 3
+"values/symbols" = 1
+
+[exceptions."values/members"]
+"values" = 4
+"values/control" = 2
+"values/node" = 3
+
+[exceptions."values/modes"]
+"values" = 4
+
+[exceptions."values/node"]
+"values" = 18
+
+[exceptions."values/nullable_ties"]
+"values" = 13
+"values/candidate_contracts" = 1
+
+[exceptions."values/operands"]
+"values" = 6
+"values/constants" = 3
+"values/expressions" = 1
+
+[exceptions."values/operator_defaults"]
+"instance" = 5
+"values" = 2
+
+[exceptions."values/operators"]
+"instance" = 2
+"values" = 19
+"values/expressions" = 11
+"values/members" = 1
+"values/readings" = 1
+
+[exceptions."values/part_equalities"]
+"obligations" = 2
+"values" = 3
+
+[exceptions."values/position_selection"]
+"values" = 1
+
+[exceptions."values/provisional_types"]
+"obligations" = 2
+"values" = 2
+"values/members" = 1
+
+[exceptions."values/read_flow"]
+"values" = 3
+"values/children" = 1
+"values/forwarded_packs" = 1
+
+[exceptions."values/read_results"]
+"values" = 2
+"values/candidates" = 7
+"values/reports" = 4
+
+[exceptions."values/readings"]
+"values" = 2
+"values/control" = 2
+
+[exceptions."values/reports"]
+"values" = 3
+"values/expressions" = 4
+
+[exceptions."values/requirements"]
+"const_inputs" = 11
+"formatting" = 1
+"instance" = 10
+"obligations" = 1
+"store_keys" = 2
+"values" = 29
+"values/calls" = 1
+"values/endpoints" = 2
+"values/forwarded_packs" = 3
+"values/members" = 1
+"values/operators" = 26
+"values/part_equalities" = 2
+
+[exceptions."values/results"]
+"values" = 12
+
+[exceptions."values/shared_packs"]
+"values" = 1
+
+[exceptions."values/sizes"]
+"values" = 14
+"values/expressions" = 2
+
+[exceptions."values/statements"]
+"values" = 8
+
+[exceptions."values/symbols"]
+"instance" = 1
+"obligations" = 2
+"values" = 45
+"values/control" = 1
+"values/evals" = 3
+"values/expressions" = 3
+
+[exceptions."values/tables"]
+"instance" = 2
+"values" = 7
+"values/candidates" = 1
+"values/dependent_packs" = 3
+
+[exceptions."values/type_queries"]
+"values" = 5
+"values/expressions" = 1
+
+[exceptions."values/written"]
+"values" = 2
+"values/anonymous" = 1
+"values/capabilities" = 1

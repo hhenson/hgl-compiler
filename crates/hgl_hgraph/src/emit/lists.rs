@@ -27,7 +27,7 @@
 //! reported. FN-11 gives a lifted helper a fixed list only where it
 //! is `all_valid`, which the lifted call's node asks first (`lifting`).
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Publication};
 use hgl_analyser::{ConstantValue, NamedKind, Type};
 use hgl_lower::each::{Each, Over};
 use hgl_lower::types::fixed_list_size;
@@ -589,6 +589,7 @@ impl Family for Lists {
         scope: &mut Scope<'_>,
         ty: &Type,
         value: &Expr,
+        publication: Publication,
     ) -> Option<String> {
         // A list's form alone: a part's is asked of the dispatch point,
         // which asks this family again of no other type (`supported`).
@@ -603,7 +604,7 @@ impl Family for Lists {
         let cell = emitter.expression(scope, value);
         let library = super::names::testing("");
         let library = library.trim_end_matches("::");
-        if value.ty == *ty {
+        if !publication.is_delta() {
             Some(format!(
                 "{library}::Cell<{written}>{{{library}::Whole<{written}>{{{cell}}}}}"
             ))

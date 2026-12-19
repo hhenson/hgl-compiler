@@ -6,6 +6,7 @@ use std::process::{Command, ExitCode, Output};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod analyser_layers;
 mod core_gate;
 mod file_length;
 mod launch;
@@ -62,6 +63,14 @@ enum Mode {
         max_source_lines: usize,
         #[arg(long, default_value_t = file_length::MAX_TEST_LINES)]
         max_test_lines: usize,
+    },
+    /// Hold the analyser's layer table to the base's: its totals may only fall (#1957).
+    CheckAnalyserLayers {
+        /// The base's `layers.toml`, which the change is compared with.
+        #[arg(long)]
+        base: PathBuf,
+        #[arg(long, default_value = "crates/hgl_analyser/layers.toml")]
+        table: PathBuf,
     },
     /// Print the workspace version.
     Version,
@@ -145,6 +154,9 @@ fn run(mode: Mode) -> Result<bool> {
                 test: max_test_lines,
             };
             return file_length::check(&root, limits);
+        }
+        Mode::CheckAnalyserLayers { base, table } => {
+            return analyser_layers::check(&table, &base);
         }
         Mode::Version => println!("{}", release::version()?),
         Mode::NativeKey { target } => println!("{}", release::native_key(target)?),

@@ -13,7 +13,7 @@
 //!
 //! An enum, a nullable and every composite type are not this family's.
 
-use hgl_analyser::hir::Expr;
+use hgl_analyser::hir::{Expr, Publication};
 use hgl_analyser::{Scalar, Type};
 
 use super::Emitter;
@@ -100,6 +100,7 @@ impl Family for Scalars {
         scope: &mut Scope<'_>,
         ty: &Type,
         value: &Expr,
+        _publication: Publication,
     ) -> Option<String> {
         scalar(emitter, ty)?;
         Some(emitter.expression(scope, value))

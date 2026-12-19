@@ -380,6 +380,7 @@ dependencies = [
  "rowan",
  "stacker",
  "syn",
+ "toml",
 ]
 
 [[package]]
