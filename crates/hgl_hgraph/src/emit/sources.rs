@@ -16,7 +16,7 @@
 //! `start`, `stop`; SOURCE-1) add to its node is `scheduling`'s: the
 //! parts it gives are written in their places here.
 
-use hgl_analyser::hir::{Body, Hook, Stmt};
+use hgl_analyser::hir::{Body, Hook, Publication, Stmt};
 use hgl_analyser::{Signature, Type};
 
 use super::Emitter;
@@ -71,25 +71,33 @@ impl Family for Sources {
             // SOURCE-2: "Yield evaluates its time once, then payload once,
             // before target validation": a braced list is evaluated in the
             // order written.
-            Stmt::Yield { time, value, .. } => {
+            Stmt::Yield {
+                time,
+                value,
+                publication,
+                ..
+            } => {
                 let time = emitter.expression(scope, time);
                 let result = emitter
                     .temporal
                     .as_ref()
                     .and_then(|context| context.result.clone());
                 if let Some(result) = &result
-                    && super::nullables::refuses_tuple_delta(emitter, result, &value.ty, value.at)
+                    && super::nullables::refuses_published_delta(
+                        emitter,
+                        result,
+                        *publication,
+                        value.at,
+                    )
                 {
                     return true;
                 }
-                let of_payload = result
-                    .as_ref()
-                    .is_some_and(|result| payload_delta(result, &value.ty));
+                let of_payload = *publication == Publication::PayloadDelta;
                 let alternative = emitter
                     .temporal
                     .as_ref()
-                    .and_then(|context| context.mixed_source_delta.as_ref())
-                    .map(|delta| usize::from(of_payload || value.ty == *delta));
+                    .is_some_and(|context| context.mixed_source_delta)
+                    .then_some(usize::from(publication.is_delta()));
                 let mut value_text = emitter.expression(scope, value);
                 // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
                 // expected": a payload's own delta is the nullable's that
@@ -123,16 +131,6 @@ impl Family for Sources {
     }
 }
 
-/// True where `given` is the delta of the payload of the nullable `result`,
-/// and no payload whole or the nullable's own delta: a struct's, which a
-/// source may yield where `delta<S?>` is expected (TYPE-16).
-fn payload_delta(result: &Type, given: &Type) -> bool {
-    matches!(result, Type::Nullable(inner)
-        if *given == Type::delta((**inner).clone())
-            && given != &**inner
-            && *given != Type::delta(result.clone()))
-}
-
 impl Emitter<'_> {
     /// Writes the source `index`, or its instance `instance`, of
     /// `signature` and `body`, which `shown` describes.
@@ -164,30 +162,33 @@ impl Emitter<'_> {
         // their values are, which is T's delta where every one is a delta
         // and T's is no T, as core's `replay` yields.
         let delta = Type::delta(result.clone());
-        let mut yielded: Vec<Type> = Vec::new();
+        let (mut whole, mut changed) = (false, false);
         hgl_analyser::hir::walk_statement_nodes(&body.statements, &mut |node| {
-            if let hgl_analyser::hir::Node::Statement(Stmt::Yield { value, .. }) = node {
-                // A payload's own delta is the result's (`payload_delta`).
-                let ty = if payload_delta(result, &value.ty) {
-                    &delta
+            if let hgl_analyser::hir::Node::Statement(Stmt::Yield { publication, .. }) = node {
+                // A payload's own delta is the result's.
+                if publication.is_delta() {
+                    changed = true;
                 } else {
-                    &value.ty
-                };
-                if !yielded.contains(ty) {
-                    yielded.push(ty.clone());
+                    whole = true;
                 }
             }
         });
-        let given = match yielded.as_slice() {
-            [only] if *only == delta => &delta,
+        let given = match () {
+            _ if changed && !whole => &delta,
             // "A result of `atomic<V>` takes a V", which is its delta for
             // non-nullable V.
             _ if matches!(result, Type::Atomic(inner) if !matches!(**inner, Type::Nullable(_))) => {
                 &delta
             }
+            // TIME-7: "A result of `rolling_window<V, Max, Min>` takes a V,
+            // which arrives": the delta of a window is its arrival, which
+            // the analyser records as whole.
+            _ if matches!(result, Type::RollingWindow { value, .. } if !matches!(**value, Type::Nullable(_))) => {
+                &delta
+            }
             _ => result,
         };
-        let mixed = delta != *result && yielded.contains(&delta) && yielded.len() > 1;
+        let mixed = delta != *result && changed && whole;
         let payload = if mixed || given == result {
             self.payload_type(result, at)
         } else {
@@ -238,7 +239,7 @@ impl Emitter<'_> {
             && declaration.name == "replay";
         let forms = ResultForms::of(self, result);
         context.result_forms = forms.clone();
-        context.mixed_source_delta = mixed.then_some(delta);
+        context.mixed_source_delta = mixed;
         let mut scope = Scope::with_names(program, body, local_names.clone());
         let mut statements = hooked.prologue.clone();
         self.in_context(&mut context, |emitter| {

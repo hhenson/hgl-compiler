@@ -19,7 +19,8 @@ use super::operands::{ungrouped, written_null};
 use super::{BOOL, Typer};
 use crate::declared::names_parameter;
 use crate::hir::{
-    self, BinaryOperator, Body, Expr, ExprKind, Hook, LocalId, Run, Stmt, Value, ValueCategory,
+    self, BinaryOperator, Body, Expr, ExprKind, Hook, LocalId, Publication, Run, Stmt, Value,
+    ValueCategory,
 };
 use crate::program::{
     Declaration, DeclarationKind, Injectable, LocalKind, RUN_CONFIG, Role, StoreStatement,
@@ -1067,12 +1068,15 @@ impl<'a> Typer<'a> {
                             )
                 );
                 if optional && written_null(&value) {
-                    Some(Expr {
-                        kind: ExprKind::Literal(Value::Null),
-                        ty: cell.clone(),
-                        at: value.at(),
-                        category: ValueCategory::Unsettled,
-                    })
+                    Some((
+                        Expr {
+                            kind: ExprKind::Literal(Value::Null),
+                            ty: cell.clone(),
+                            at: value.at(),
+                            category: ValueCategory::Unsettled,
+                        },
+                        Publication::Whole,
+                    ))
                 } else if let Type::Delta(of) = cell
                     && matches!(
                         **of,
@@ -1102,10 +1106,21 @@ impl<'a> Typer<'a> {
                     Some(self.published(&value, of, "a cell of the trace"))
                 } else {
                     let read = self.expression(&value, Some(cell));
-                    Some(self.fit(read, cell, "a cell of the trace"))
+                    Some((
+                        self.fit(read, cell, "a cell of the trace"),
+                        Publication::Whole,
+                    ))
                 }
             };
-            cells.push(hir::Cell { time, value });
+            let (value, publication) = match value {
+                Some((value, publication)) => (Some(value), publication),
+                None => (None, Publication::Whole),
+            };
+            cells.push(hir::Cell {
+                time,
+                value,
+                publication,
+            });
         }
         // Where the place does not say what a cell is, the cells do:
         // the one type they have, `f64` when some are `i64` and some

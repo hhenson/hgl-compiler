@@ -18,7 +18,8 @@ use super::operands::ungrouped;
 use super::symbols::symbol_span;
 use super::{Fact, Typer, children};
 use crate::hir::{
-    self, Body, ConfigEntry, EndpointOperation, Expr, ExprKind, Hook, LocalId, Stmt, ValueCategory,
+    self, Body, ConfigEntry, EndpointOperation, Expr, ExprKind, Hook, LocalId, Publication, Stmt,
+    ValueCategory,
 };
 use crate::program::{Injectable, LocalKind, RUN_CONFIG};
 use crate::types::{Detail, Scalar, Type};
@@ -170,18 +171,28 @@ impl<'a> Typer<'a> {
         };
         let time = self.yield_time(&time);
         let result = self.env.signature.result.clone();
+        let mut publication = Publication::Whole;
         let value = match &result {
             // TIME-7: "A `ref` result takes no value", and a source has
             // no temporal parameters (SOURCE-1), so a `yield` to one
             // names no endpoint: "A value that names no endpoint rejects
             // there (`type.mismatch`)" (FN-16).
             Some(result) if self.env.signature.reference => self.designation(&value, result),
-            Some(result) => self.published(&value, result, "the source's result"),
+            Some(result) => {
+                let (value, form) = self.published(&value, result, "the source's result");
+                publication = form;
+                value
+            }
             // A source with no result has nothing for a value to be:
             // it is read for what it reports itself.
             None => self.expression(&value, Some(&Type::Unknown)),
         };
-        Stmt::Yield { time, value, at }
+        Stmt::Yield {
+            time,
+            value,
+            publication,
+            at,
+        }
     }
 
     /// SOURCE-2: "A duration is relative to current evaluation time; a
@@ -989,7 +1000,15 @@ impl<'a> Typer<'a> {
     /// complete value is read again as the delta, and stands as that
     /// where it reads clean; otherwise the complete value's reading
     /// stands, with what it reports.
-    pub(super) fn published(&mut self, node: &SourceUse, result: &Type, what: &str) -> Expr {
+    ///
+    /// It gives the value and which of the two it is ([`Publication`]),
+    /// so that no stage after the analyser compares types to find out.
+    pub(super) fn published(
+        &mut self,
+        node: &SourceUse,
+        result: &Type,
+        what: &str,
+    ) -> (Expr, Publication) {
         if let Type::RollingWindow {
             value: arriving, ..
         } = result
@@ -1004,9 +1023,10 @@ impl<'a> Typer<'a> {
                 && !self.admits(arriving, &value.ty)
                 && self.admits(&delta, &value.ty)
             {
-                return value;
+                return (value, Publication::Delta);
             }
-            return self.fit(value, arriving, &format!("what arrives at {what}"));
+            let value = self.fit(value, arriving, &format!("what arrives at {what}"));
+            return (value, Publication::Whole);
         }
         let whole = match result {
             Type::Atomic(value) => (**value).clone(),
@@ -1020,7 +1040,7 @@ impl<'a> Typer<'a> {
             && matches!(whole, Type::Nullable(_))
             && self.unresolved_publication_result(node, &value, mark.results.diagnostics)
         {
-            return value;
+            return (value, Publication::Whole);
         }
         // A delta, read as one whatever was expected of it:
         // `delta_value(input)`, `delta<set<i64>>(added: [1])`.
@@ -1033,10 +1053,11 @@ impl<'a> Typer<'a> {
                 if matches!(whole, Type::Nullable(_)) {
                     self.record_result_read(&value, Some((&whole, what)));
                 }
-                return value;
+                return (value, Publication::Whole);
             }
             if given_delta {
-                return value;
+                let form = change(result, &value.ty);
+                return (value, form);
             }
         }
         // Not a complete value as it reads: as the delta, where the
@@ -1051,13 +1072,14 @@ impl<'a> Typer<'a> {
             // `delta.overlap`), and is a delta all the same: no complete
             // value is asked of it.
             if self.results.diagnostics.len() == mark.results.diagnostics || given_delta {
-                return as_delta;
+                let form = change(result, &as_delta.ty);
+                return (as_delta, form);
             }
             self.take_back(mark, false);
             let value = self.expression(node, Some(&whole));
-            return self.fit(value, &whole, what);
+            return (self.fit(value, &whole, what), Publication::Whole);
         }
-        self.fit(value, &whole, what)
+        (self.fit(value, &whole, what), Publication::Whole)
     }
 
     /// GEN-2 and TIME-7: keep a nullable publication's unresolved bare
@@ -1367,5 +1389,76 @@ impl SourceUse {
                 ..
             }
         )
+    }
+}
+
+/// Which publication a `yield` of `value` is, where the source's result
+/// `result` and the value's type are known in full: what
+/// [`Typer::published`] decides where it reads the value, decided again
+/// for a specialised body, whose yields keep what the generic reading
+/// said while their types came from `T` (GEN-5, TIME-7, TYPE-16). A
+/// `delta<T>` the generic body wrote is the whole of `T` at an instance
+/// where the two are one type, as `delta<atomic<Quote>>` is a `Quote`.
+pub(crate) fn republished(result: &Type, value: &Type) -> Publication {
+    let delta = Type::delta(result.clone());
+    if let Type::RollingWindow {
+        value: arriving, ..
+    } = result
+    {
+        return if delta != **arriving && !fits(arriving, value) && fits(&delta, value) {
+            Publication::Delta
+        } else {
+            Publication::Whole
+        };
+    }
+    let whole = match result {
+        Type::Atomic(inner) => (**inner).clone(),
+        other => other.clone(),
+    };
+    if delta != whole && !fits(&whole, value) && fits(&delta, value) {
+        change(result, value)
+    } else {
+        Publication::Whole
+    }
+}
+
+/// True where a value of the fully known type `ty` is one of `expected`:
+/// the same type, a `T` where a `T?` is expected (TYPE-14), or the
+/// delta forms TYPE-16 admits. The reading of `Typer::admits` for types
+/// with no open part, which has no struct inheritance: a struct that
+/// inherits is no delta, so it reads as the whole either way.
+fn fits(expected: &Type, ty: &Type) -> bool {
+    if expected == ty {
+        return true;
+    }
+    match expected {
+        Type::Nullable(inner) => fits(inner, ty),
+        Type::Delta(of) => match &**of {
+            Type::Nullable(payload) => fits(&Type::delta((**payload).clone()), ty),
+            Type::Atomic(inner) => match &**inner {
+                Type::Nullable(payload) => fits(payload, ty),
+                _ => false,
+            },
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Which change `given` is, where a value of the result `result` is
+/// published as one: the `delta<V>` of the payload of a nullable result
+/// `V?` and no payload whole or the nullable's own delta, which a source
+/// may yield where `delta<V?>` is expected (TYPE-16), or the result's
+/// own.
+fn change(result: &Type, given: &Type) -> Publication {
+    match result {
+        Type::Nullable(inner)
+            if *given == Type::delta((**inner).clone())
+                && given != &**inner
+                && *given != Type::delta(result.clone()) =>
+        {
+            Publication::PayloadDelta
+        }
+        _ => Publication::Delta,
     }
 }
