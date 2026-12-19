@@ -28,6 +28,7 @@ catalogue! {
     NULLABLE_COMPARISON = "this connection", Some("OPS-2"), None;
     READ_OUTSIDE = "a connection read outside a graph", Some("ERR-12"), None;
     STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
+    NULLABLE_TUPLE_DELTA = "a delta published to `{}`", Some("TYPE-16"), None;
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
@@ -36,7 +37,7 @@ catalogue! {
     LIVE_LIST_INDEX = "a child of a connection at a connection", Some("EXPR-7"), None;
     CHILD_CAPABILITY = "a `{name}` read as configuration of a selected branch", Some("CAP-1"), Some(1042);
     VALUE_FUNCTION_BODY = "a value function with no body", Some("FN-1"), None;
-    EXPECT_INSTANCE = "an `expect` line of an instance of a generic declaration", Some("FN-20"), Some(1871);
+    EXPECT_INSTANCE = "an `expect` line that does not read in its instance of a generic declaration", Some("FN-20"), None;
     WHOLE_PACK_READ = "a read of a pack as a whole", Some("GEN-10"), None;
     CONSTANT_VALUE = "a constant with no value", Some("UNIT-13"), None;
     CONSTANT_FAILURE = "a constant whose value propagates a failure", Some("UNIT-13"), None;
@@ -194,7 +195,7 @@ mod tests {
         ];
         let target = value_and_type_writers
             .into_iter()
-            .chain([include_str!("control.rs")]);
+            .chain([include_str!("control.rs"), include_str!("nullables.rs")]);
         check_sites(CATALOGUE, target);
         check_sites(
             WIRE,

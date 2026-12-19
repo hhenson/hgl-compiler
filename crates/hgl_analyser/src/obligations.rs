@@ -21,7 +21,11 @@
 //!   it is declared. The typer records the use at its place, and every
 //!   instance reads it with the selected type. A `requires` of a struct
 //!   applied to such a value (#681), and a membership trial given one
-//!   (#734), are two.
+//!   (#734), are two. An `expect` line's call of what each instance
+//!   answers is a third (FN-20, `values/expectations.rs`): a selection
+//!   (I1, I2), and a use of a result its answer gives (I3). Each
+//!   instance reads its lines again, and not its body for them
+//!   ([`Need::Lines`]).
 //! - **Facts of the body** that only an instance's inputs decide, read
 //!   off the typed declaration ([`Program::obligations`]): what a test's
 //!   candidates select (I1), what a callback asks (I2), the shape a node
@@ -98,6 +102,10 @@ pub enum Need {
     /// An instance whose concrete signature gives a node's endpoint read
     /// a shape its admission depends on (TIME-1, ERR-14, TYPE-11).
     EndpointShape,
+    /// No reading of the body: an `expect` line's use, which every
+    /// instance discharges as it reads its lines again (FN-20,
+    /// `Program::checked_instance`).
+    Lines,
 }
 
 /// One thing a declaration leaves to its instances: the entry, where in
@@ -151,6 +159,7 @@ impl Obligation {
                 declaration,
                 Some(given.signature),
             ),
+            Need::Lines => false,
         }
     }
 }
@@ -180,6 +189,19 @@ impl Program {
         self.defer_origin_to_instances(declaration, (owner, Some(used)), entry, at);
     }
 
+    /// [`Program::defer_to_instances`] for a use in an `expect` line of
+    /// `declaration` (FN-20): each instance reads its lines again, and
+    /// reads its body again for this use nowhere ([`Need::Lines`]).
+    pub(crate) fn defer_line_to_instances(
+        &self,
+        declaration: OwnerId,
+        (owner, used): (OwnerId, Use),
+        entry: Entry,
+        at: Location,
+    ) {
+        self.defer_with_need(declaration, (owner, Some(used)), entry, at, Need::Lines);
+    }
+
     /// [`Program::defer_to_instances`] for a fact of the declaration's
     /// body as a whole, which has no one use to name: the origin is the
     /// declaration's own owner.
@@ -188,7 +210,7 @@ impl Program {
     }
 
     /// Records `origin` among what `declaration` leaves to its instances,
-    /// once for each origin and entry.
+    /// each of which reads its body again for it ([`Need::Always`]).
     fn defer_origin_to_instances(
         &self,
         declaration: OwnerId,
@@ -196,13 +218,26 @@ impl Program {
         entry: Entry,
         at: Location,
     ) {
+        self.defer_with_need(declaration, origin, entry, at, Need::Always);
+    }
+
+    /// Records `origin` among what `declaration` leaves to the instances
+    /// `need` names, once for each origin and entry.
+    fn defer_with_need(
+        &self,
+        declaration: OwnerId,
+        origin: (OwnerId, Option<Use>),
+        entry: Entry,
+        at: Location,
+        need: Need,
+    ) {
         let mut deferred = self.deferred_uses.borrow_mut();
         let uses = deferred.by_declaration.entry(declaration).or_default();
         let obligation = Obligation {
             origin,
             entry,
             at,
-            need: Need::Always,
+            need,
         };
         if !uses
             .iter()

@@ -77,6 +77,11 @@ impl Family for Sources {
                     .temporal
                     .as_ref()
                     .and_then(|context| context.result.clone());
+                if let Some(result) = &result
+                    && super::nullables::refuses_tuple_delta(emitter, result, &value.ty, value.at)
+                {
+                    return true;
+                }
                 let of_payload = result
                     .as_ref()
                     .is_some_and(|result| payload_delta(result, &value.ty));
@@ -227,6 +232,10 @@ impl Emitter<'_> {
         }
         let mut context = Context::new(Kind::Source, body.locals.len(), local_names.clone());
         context.result = Some(result.clone());
+        // CEVAL-2: core's `replay` yields a test's cells (`nullables`).
+        context.replay = instance.is_some()
+            && program.core() == Some(self.module)
+            && declaration.name == "replay";
         let forms = ResultForms::of(self, result);
         context.result_forms = forms.clone();
         context.mixed_source_delta = mixed.then_some(delta);
@@ -289,15 +298,10 @@ impl Emitter<'_> {
         // FN-20: a source has no input (SOURCE-1), so each of its `expect`
         // lines reads none, and is checked once, as the node starts: after
         // its state and caches are initialised (TIME-5), as a node's are,
-        // and before the `start` hook's own statements. An instance has
-        // none read, and is declined (#1871).
+        // and before the `start` hook's own statements. An instance's
+        // have its arguments in place.
         let mut start_guards = String::new();
-        if instance.is_none()
-            && let Some(expectations) = program.modules[self.module]
-                .expectations
-                .get(index)
-                .filter(|expectations| !expectations.lines.is_empty())
-        {
+        if let Some(expectations) = self.expectations_of(index, instance) {
             let mut context = Context::new(
                 Kind::Hook(Hook::Start),
                 body.locals.len(),

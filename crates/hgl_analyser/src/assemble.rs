@@ -205,6 +205,7 @@ fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
         error_codes: Vec::new(),
         accepted_codes: Default::default(),
         selecting: Vec::new(),
+        expect_selecting: Vec::new(),
         direct_anonymous: Vec::new(),
         graph_return_checks: Vec::new(),
     });

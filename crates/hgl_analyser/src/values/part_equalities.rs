@@ -22,7 +22,7 @@
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use crate::hir::{self, Answer, Callee, Expr, ExprKind, Form, ValueCategory};
+use crate::hir::{self, Answer, Callee, Expr, ExprKind, Form, TypePackArgument, ValueCategory};
 use crate::program::Equality;
 use crate::types::{Argument, Detail, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
@@ -111,8 +111,10 @@ impl Typer<'_> {
                 ty: ty.clone(),
                 test_candidates: scope,
                 answer: Answer::Unread,
+                past_size: false,
             });
         }
+        let failures = crate::declared::size_failures();
         let answer = self
             .answers(complement.0, complement.1, &[Argument::Type(ty.clone())])
             .into_iter()
@@ -125,6 +127,7 @@ impl Typer<'_> {
             .find(|equality| equality.ty == ty && equality.test_candidates == scope)
         {
             equality.answer = answer;
+            equality.past_size = crate::declared::size_failures() > failures;
         }
     }
 
@@ -162,12 +165,11 @@ impl Typer<'_> {
         let program = self.env.program;
         // Shared across the roots: each type is walked once, and each
         // unselected part is found once.
-        let mut seen = Vec::new();
-        let mut unselected = Vec::new();
+        let mut walk = PartWalk::default();
         for compared in roots {
-            let before = unselected.len();
-            unselected_parts(&self.env, compared, &mut seen, &mut unselected);
-            for part in &unselected[before..] {
+            let before = walk.found.len();
+            self.unselected_parts(compared, &mut walk);
+            for part in &walk.found[before..] {
                 // GEN-7: a part the declaration reported at this site where
                 // it was read is not reported again by each instance.
                 let owner = self.env.declaration.typing_owner();
@@ -185,6 +187,11 @@ impl Typer<'_> {
                 }
                 self.results.diagnostics.emit(report);
             }
+        }
+        // GEN-13d: a declared equality that keeps reaching a new type is
+        // rejected at the comparison that makes the first of them.
+        if let Some(callee) = walk.past {
+            super::requirements::past_part_nesting(at, callee, program, self.results.diagnostics);
         }
     }
 
@@ -214,11 +221,14 @@ impl Typer<'_> {
     /// program's `same<T>(a: T, b: T) requires eq_(T, T) -> bool`, check
     /// the structural `eq_<T>` that answers its `requirements`, at any
     /// depth: that comparison is made for this call, which is where its
-    /// types are known (OPS-2, GEN-5, GEN-16).
+    /// types are known (OPS-2, GEN-5, GEN-16). A candidate with
+    /// `type_packs` has its requirements answered with them, those it
+    /// states of every pack member included (GEN-10,
+    /// [`Typer::pack_answers`]).
     pub(in crate::values) fn check_structural(
         &mut self,
         (module, declaration): (usize, usize),
-        generics: &[Argument],
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
         requirements: &[Answer],
         at: Location,
     ) {
@@ -229,15 +239,18 @@ impl Typer<'_> {
             {
                 self.check_parts(ty, at);
             }
-        } else {
+        } else if type_packs.is_empty() {
             self.check_answers(requirements, at);
+        } else {
+            let answers = self.pack_answers((module, declaration), generics, type_packs);
+            self.check_answers(&answers, at);
         }
     }
 
     /// True where a structural `==` answers one of `answers`, at any
     /// depth: a call with them compares some type part by part.
-    pub(in crate::values) fn compares_structurally(&self, answers: &[Answer]) -> bool {
-        !structural_answers(self.env.program, answers).is_empty()
+    pub(in crate::values) fn compares_structurally(&mut self, answers: &[Answer]) -> bool {
+        !self.structural_roots(answers).is_empty()
     }
 
     /// [`Typer::check_structural`] of each candidate in `answers`, the
@@ -247,10 +260,196 @@ impl Typer<'_> {
     /// `judge(U, U)` that requires it again, or through two, as
     /// `eq_(A, A)` and `eq_(B, B)`, is reported once.
     pub(in crate::values) fn check_answers(&mut self, answers: &[Answer], at: Location) {
-        let roots = structural_answers(self.env.program, answers);
+        let roots = self.structural_roots(answers);
         self.check_roots(&roots, at);
     }
+
+    /// The parts of `compared`, at any depth, whose `==` selects no one
+    /// candidate, each once, in `walk.found`. `walk.seen` holds the types
+    /// already looked at: each is looked at once, however many places hold
+    /// it, and a type that holds itself ends the walk. A part's declared
+    /// equality reaches the parts of each structural `==` that answers its
+    /// requirements, a type pack's members' included
+    /// ([`Typer::structural_roots`]). GEN-13d: one declared equality is
+    /// walked into no more than [`REQUIRING`] times at once, as a
+    /// requirement is tested, and none [`GROWING`] times over through a
+    /// part each heavier than the last, nor through one heavier than a
+    /// type may be (`declared::WEIGHT`), nor to a part whose answer met
+    /// that bound: past it, as where each type it
+    /// reaches is a new and larger one, `walk.past` names it and the whole
+    /// walk ends, before a type that doubles at each step is built.
+    ///
+    /// [`REQUIRING`]: super::requirement_solver::REQUIRING
+    fn unselected_parts(&mut self, compared: &Type, walk: &mut PartWalk) {
+        if walk.past.is_some() || walk.seen.contains(compared) {
+            return;
+        }
+        walk.seen.push(compared.clone());
+        let program = self.env.program;
+        for part in parts(program, compared) {
+            if self.env.dependent_part(&part) {
+                // Judged where the instance is read (GEN-7, GEN-16).
+                continue;
+            }
+            match part_equality(program, &part, self.env.test_candidates) {
+                // GEN-13d: a part reached through a declared equality whose
+                // answer met the weight bound is past what is followed, not
+                // one no candidate takes: the equality that reached it
+                // keeps growing.
+                PartEquality::Unselected
+                    if !walk.active.is_empty()
+                        && program.equality_past_size(&part, self.env.test_candidates) =>
+                {
+                    walk.past = walk.active.last().map(|(callee, _)| *callee);
+                    return;
+                }
+                PartEquality::Unselected if whole(&part) && !walk.found.contains(&part) => {
+                    walk.found.push(part);
+                }
+                PartEquality::Structural => self.unselected_parts(&part, walk),
+                // GEN-16: a declared equality's requirements may be answered
+                // by the structural `==` of another type, whose parts this
+                // comparison compares as well: those it states of a type
+                // pack's members too (GEN-10).
+                PartEquality::Declared(Answer::Candidate {
+                    module,
+                    declaration,
+                    generics,
+                    type_packs,
+                    requirements,
+                    ..
+                }) => {
+                    let callee = (module, declaration);
+                    let weight = crate::declared::weight(&part);
+                    if walk.keeps_growing(callee, weight) {
+                        walk.past = Some(callee);
+                        return;
+                    }
+                    let answers = if type_packs.is_empty() {
+                        requirements
+                    } else {
+                        self.pack_answers(callee, &generics, &type_packs)
+                    };
+                    walk.active.push((callee, weight));
+                    for compared in self.structural_roots(&answers) {
+                        self.unselected_parts(&compared, walk);
+                    }
+                    walk.active.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The types `T` of each structural `eq_<T>` among `answers` and the
+    /// answers of their candidates' requirements, at any depth
+    /// ([`structural_answers`]). A candidate with a type pack has its
+    /// requirements answered with the pack here, for this check alone,
+    /// those over the pack's members included ([`Typer::pack_answers`]).
+    /// GEN-13: a candidate met again on the way, with the same arguments,
+    /// ends the walk there, and one declaration is walked into no more
+    /// than [`REQUIRING`] times at once, as a requirement is tested.
+    ///
+    /// [`REQUIRING`]: super::requirement_solver::REQUIRING
+    fn structural_roots(&mut self, answers: &[Answer]) -> Vec<Type> {
+        let mut found = Vec::new();
+        self.walk_structural(answers, &mut Vec::new(), &mut found);
+        found
+    }
+
+    /// One level of [`Typer::structural_roots`]: `walking` holds each
+    /// candidate the walk is within.
+    fn walk_structural(
+        &mut self,
+        answers: &[Answer],
+        walking: &mut Vec<WalkedCandidate>,
+        found: &mut Vec<Type>,
+    ) {
+        let program = self.env.program;
+        for answer in answers {
+            let Answer::Candidate {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                requirements,
+                ..
+            } = answer
+            else {
+                continue;
+            };
+            let callee = (*module, *declaration);
+            if structural_equality(program) == Some(callee) {
+                found.extend(structural_answers(program, std::slice::from_ref(answer)));
+                continue;
+            }
+            let instances = walking.iter().filter(|walked| walked.0 == callee).count();
+            if instances >= super::requirement_solver::REQUIRING
+                || walking.iter().any(|walked| {
+                    walked.0 == callee && walked.1 == *generics && walked.2 == *type_packs
+                })
+            {
+                continue;
+            }
+            walking.push((callee, generics.clone(), type_packs.clone()));
+            if type_packs.is_empty() {
+                self.walk_structural(requirements, walking, found);
+            } else {
+                let answered = self.pack_answers(callee, generics, type_packs);
+                self.walk_structural(&answered, walking, found);
+            }
+            walking.pop();
+        }
+    }
 }
+
+/// What [`Typer::unselected_parts`] carries through one walk of the
+/// parts of the types one call compares.
+#[derive(Default)]
+struct PartWalk {
+    /// The types already looked at, each looked at once.
+    seen: Vec<Type>,
+    /// The parts found with no one `==`, each once.
+    found: Vec<Type>,
+    /// The declared equalities the walk is within, each as its declaration
+    /// and the weight of the part that reached it (GEN-13d).
+    active: Vec<((usize, usize), usize)>,
+    /// The declared equality the walk went past the bound in, if any.
+    past: Option<(usize, usize)>,
+}
+
+/// How many declared parts of one equality, each heavier than the last,
+/// the walk follows before it takes the types to grow without end
+/// (GEN-13d): a type that is reached again smaller ends the walk where it
+/// repeats, so only one that keeps growing goes on.
+pub(super) const GROWING: usize = 8;
+
+impl PartWalk {
+    /// True where reaching `callee` through a part of `weight` is past a
+    /// bound (GEN-13d): the part is heavier than a type may be, `callee`
+    /// is walked into [`REQUIRING`] times at once, or the last
+    /// [`GROWING`] parts that reached it, this one included, each weighed
+    /// more than the one before.
+    ///
+    /// [`REQUIRING`]: super::requirement_solver::REQUIRING
+    fn keeps_growing(&self, callee: (usize, usize), weight: usize) -> bool {
+        let reached: Vec<usize> = self
+            .active
+            .iter()
+            .filter(|(active, _)| *active == callee)
+            .map(|(_, weight)| *weight)
+            .collect();
+        let recent = &reached[reached.len().saturating_sub(GROWING - 1)..];
+        weight > crate::declared::WEIGHT
+            || reached.len() >= super::requirement_solver::REQUIRING
+            || (recent.len() == GROWING - 1
+                && recent.iter().chain([&weight]).is_sorted_by(|a, b| a < b))
+    }
+}
+
+/// A candidate [`Typer::walk_structural`] is within, by its declaration,
+/// generic arguments and type packs.
+type WalkedCandidate = ((usize, usize), Vec<Argument>, Vec<TypePackArgument>);
 
 /// The rules cited by the report of a part with no one `==`
 /// ([`Typer::check_parts`]).
@@ -363,37 +562,6 @@ fn qualify(program: &Program, ty: &mut Type) {
 pub(in crate::values) fn is_part_report(report: &Diagnostic) -> bool {
     report.code == hgl_diagnostics::Code::Catalogued(codes::OPERATOR_NO_CANDIDATE)
         && report.rule == Some(PART_RULE)
-}
-
-/// The parts of `compared`, at any depth, whose `==` selects no one
-/// candidate, each once. `seen` holds the types already looked at: each
-/// is looked at once, however many places hold it, and a type that holds
-/// itself ends the walk.
-fn unselected_parts(env: &Env<'_>, compared: &Type, seen: &mut Vec<Type>, found: &mut Vec<Type>) {
-    if seen.contains(compared) {
-        return;
-    }
-    seen.push(compared.clone());
-    let program = env.program;
-    for part in parts(program, compared) {
-        if env.dependent_part(&part) {
-            // Judged where the instance is read (GEN-7, GEN-16).
-            continue;
-        }
-        match part_equality(program, &part, env.test_candidates) {
-            PartEquality::Unselected if whole(&part) && !found.contains(&part) => found.push(part),
-            PartEquality::Structural => unselected_parts(env, &part, seen, found),
-            // GEN-16: a declared equality's requirements may be answered
-            // by the structural `==` of another type, whose parts this
-            // comparison compares as well.
-            PartEquality::Declared(Answer::Candidate { requirements, .. }) => {
-                for compared in structural_answers(program, &requirements) {
-                    unselected_parts(env, &compared, seen, found);
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 /// The types `T` of each structural `eq_<T>` among `answers` and the

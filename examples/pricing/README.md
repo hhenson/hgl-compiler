@@ -203,6 +203,21 @@ test the_opening_reference_publishes_once {
 }
 ```
 
+A feed that has no previous close yet publishes a null reference. The
+pair and the null are one connection of `tuple<f64, str>?`, and a test
+against null publishes on each tick, the null among them
+([TYPE-14, TYPE-15][types]).
+
+```hgl
+/** Whether a feed has a reference: the previous close and its venue, or null while none is known. */
+export fn has_reference(reference: tuple<f64, str>?) -> bool => reference != null
+
+test an_unknown_reference_is_told_from_a_known_one {
+    let known: tuple<f64, str>? = (100.0, "XNYS")
+    assert eval has_reference(reference: [null, known, null]) == [false, true, false]
+}
+```
+
 A feed can update that pair as one delta of a struct. The delta's pair
 compares with a pair written out, which is read as the pair's own type
 ([TYPE-16][types], [OPS-2][core-scalar]).
@@ -248,11 +263,12 @@ passed   executable  examples.pricing::the_price_waits_for_both_sides
 passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows
 passed   executable  examples.pricing::the_midpoint_uses_both_sides_of_the_selected_venue
 passed   executable  examples.pricing::the_opening_reference_publishes_once
+passed   executable  examples.pricing::an_unknown_reference_is_told_from_a_known_one
 passed   executable  examples.pricing::an_update_to_the_reference_pair_is_recognised
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
 rejection cases: 0 passed, 0 failed
-executable cases: 8 passed, 0 failed, 0 not run
+executable cases: 9 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

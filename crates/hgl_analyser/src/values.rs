@@ -61,6 +61,7 @@ pub(crate) use candidates::{Selecting, select_in_instance};
 pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
+pub(crate) use requirements::instance_name;
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;
@@ -294,6 +295,7 @@ pub(crate) fn check(
         let mut deferred_list_sizes = Vec::new();
         let mut inferred_keys: HashMap<(usize, usize), Vec<TermKey>> = HashMap::new();
         let mut expectations = Vec::with_capacity(module.declarations.len());
+        let mut expect_selected = Vec::with_capacity(module.declarations.len());
         for (position, declaration) in module.declarations.iter().enumerate() {
             {
                 let of_struct;
@@ -443,7 +445,7 @@ pub(crate) fn check(
             selected.push(calls);
             graph_return_checks.push(check_return);
             // FN-20: the `expect` lines, read where the declaration is.
-            let lines = match module.details.get(position) {
+            let (lines, calls) = match module.details.get(position) {
                 Some(Detail::Callable(signature))
                     if expectations::has_lines(program, declaration) =>
                 {
@@ -455,13 +457,17 @@ pub(crate) fn check(
                             .record_direct_anonymous(&direct)
                             .expectations(module.phases.get(position).copied().flatten());
                     // GEN-7: the candidate a condition's call selects in an
-                    // instance is no call of the body's.
-                    selecting.take();
-                    lines
+                    // instance is no call of the body's: the lines keep
+                    // their own, which each instance selects as it places
+                    // them (`instance.rs`, #1871).
+                    let mut calls = selecting.take();
+                    candidates::record_tag_tests(&lines.as_body(), &mut calls);
+                    (lines, calls)
                 }
-                _ => hir::Expectations::default(),
+                _ => (hir::Expectations::default(), Vec::new()),
             };
             expectations.push(lines);
+            expect_selected.push(calls);
         }
         for &(file_index, owner) in &module.instantiations {
             let body = tree.owner(owner);
@@ -602,21 +608,9 @@ pub(crate) fn check(
             .iter_mut()
             .filter(|lines| !lines.lines.is_empty())
         {
-            let mut body = hir::Body {
-                locals: std::mem::take(&mut lines.locals),
-                statements: lines
-                    .lines
-                    .iter()
-                    .map(|line| hir::Stmt::Expr(line.condition.clone()))
-                    .collect(),
-            };
+            let mut body = lines.as_body();
             lifting::record(program, &mut body, false);
-            for (line, statement) in lines.lines.iter_mut().zip(body.statements) {
-                if let hir::Stmt::Expr(condition) = statement {
-                    line.condition = condition;
-                }
-            }
-            lines.locals = body.locals;
+            *lines = lines.with_body(body);
         }
         for slot in defaults.iter_mut().flatten() {
             if let Some(default) = slot.take() {
@@ -633,6 +627,7 @@ pub(crate) fn check(
         program.modules[index].defaults = defaults;
         program.modules[index].expectations = expectations;
         program.modules[index].selecting = selected;
+        program.modules[index].expect_selecting = expect_selected;
         program.modules[index]
             .direct_anonymous
             .extend(direct.into_inner());
@@ -705,6 +700,79 @@ pub(crate) fn reread_instance_body(
     project: &dyn Fn(&Type) -> Type,
     diagnostics: &mut Diagnostics,
 ) -> Option<InstanceRead> {
+    in_instance(
+        program,
+        (module, declaration),
+        (signature, map),
+        inputs,
+        project,
+        |env, found, reading| {
+            read_instance_body(
+                program,
+                (module, declaration),
+                env,
+                found,
+                reading,
+                inputs,
+                diagnostics,
+            )
+        },
+    )
+}
+
+/// FN-20, GEN-7: the `expect` lines of `declaration` read again with
+/// the concrete types and inputs of an instance, as
+/// [`reread_instance_body`] reads its body: what only the instance
+/// decides is read and judged there, the type a selected candidate gives
+/// and each use of it (I3), the failure type of its result, a dependent
+/// pattern, the labels of a `switch` and a pack's entries. What reading
+/// them so reports is put in `diagnostics`, and gives `None`.
+pub(crate) fn reread_instance_expectations(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    (signature, map): (&Signature, &[(Location, &crate::Argument)]),
+    inputs: crate::InstanceInputs<'_>,
+    project: &dyn Fn(&Type) -> Type,
+    diagnostics: &mut Diagnostics,
+) -> Option<hir::Expectations> {
+    let phase = program.modules[module]
+        .phases
+        .get(declaration)
+        .copied()
+        .flatten();
+    in_instance(
+        program,
+        (module, declaration),
+        (signature, map),
+        inputs,
+        project,
+        |env, found, _| {
+            let mut reports = Diagnostics::new();
+            let lines = Typer::from_env(env, found.selecting, &mut reports).expectations(phase);
+            let failed = reports.has_errors();
+            for report in reports.as_slice() {
+                if !diagnostics.as_slice().contains(report) {
+                    diagnostics.emit(report.clone());
+                }
+            }
+            (!failed).then_some(lines)
+        },
+    )
+}
+
+/// Gives `read` the environment, the tables and the signature that
+/// read `declaration`'s source with the concrete types of an instance
+/// (GEN-7): its body ([`reread_instance_body`]) or its `expect` lines
+/// ([`reread_instance_expectations`]). A closure takes them because
+/// they borrow what is made here.
+fn in_instance<R>(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    (signature, map): (&Signature, &[(Location, &crate::Argument)]),
+    inputs: crate::InstanceInputs<'_>,
+    project: &dyn Fn(&Type) -> Type,
+    read: impl for<'e> FnOnce(Env<'e>, Tables<'e>, &'e Signature) -> R,
+) -> R {
     let owner = &program.modules[module];
     let declared = &owner.declarations[declaration];
     let store = &program.body_tree;
@@ -763,6 +831,21 @@ pub(crate) fn reread_instance_body(
         ..Env::new(program, owner, declared, &reading, found)
             .with_test_candidates(inputs.test_candidates)
     };
+    read(env, found, &reading)
+}
+
+/// [`reread_instance_body`]'s reading of the body in `env`.
+fn read_instance_body<'e>(
+    program: &'e Program,
+    (module, declaration): (usize, usize),
+    env: Env<'e>,
+    found: Tables<'e>,
+    reading: &Signature,
+    inputs: crate::InstanceInputs<'_>,
+    diagnostics: &'e mut Diagnostics,
+) -> Option<InstanceRead> {
+    let owner = &program.modules[module];
+    let declared = &owner.declarations[declaration];
     // TST-1: observe the equality in the actual reread of a concrete
     // core inequality default, including when that equality is rejected.
     let comparison = inputs
@@ -1000,6 +1083,11 @@ struct Typer<'a> {
     /// to, so a reading taken back, as an overload's trial (GEN-5), is
     /// cut from it ([`Typer::take_back`]).
     deferred_bodies: Vec<(Location, Option<Vec<hir::Stmt>>)>,
+    /// OPS-2, LEX-21: where the operator of each symbol read is written,
+    /// by where the whole symbol is: the site a replayed part check
+    /// reports at, as its reading reports there. Source structure, so a
+    /// reading taken back leaves it as it is.
+    symbol_tokens: HashMap<Location, Location>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -1121,6 +1209,7 @@ impl<'a> Typer<'a> {
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
+            symbol_tokens: HashMap::new(),
             rereads,
             expressing: 0,
             construct: declaration.at,
@@ -1337,6 +1426,15 @@ impl<'a> Typer<'a> {
             scope.immediate_calls.truncate(mark.immediate_calls);
         }
         let local_count = mark.flow.locals.len();
+        // TIME-1: a child lifted into a discarded local is dropped with it,
+        // and a later read of the child takes a local of its own.
+        if let Some(lift) = self
+            .anonymous_flow
+            .as_mut()
+            .and_then(|scope| scope.lift.as_mut())
+        {
+            lift.reads.retain(|child| child.input < local_count);
+        }
         if self.flow.locals.len() > local_count {
             // A later declaration can reuse the number of a discarded local.
             if let Some(known) = self
