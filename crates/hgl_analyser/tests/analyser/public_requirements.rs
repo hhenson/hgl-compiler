@@ -254,12 +254,12 @@ fn a_public_requirement_reads_one_nullable_operand_and_keeps_another_whole() {
 /// generic: the call binds one from its place first, then from the first
 /// public parameter that names it. `a` decides `A`, so `b`'s `Y` is read
 /// for `fallback(Y)`; a `list<str?>` place decides `A`, so `X` is read.
+/// A later `b: Parent` widens the `Child` that `a` decides, so `A ==
+/// Parent` does not rule out reading `a: Child?`; with `b: Child` it does.
 /// A bare `-> A` in a `str?` place does not bind `A`, so `a: X` decides
 /// it there and `A == str?` keeps it whole, as on main (#1834).
 #[test]
 fn a_public_generic_bound_elsewhere_leaves_a_candidate_parameter_read() {
-    let fallback = "operator fallback<T>(x: T) -> bool\n\
-         impl const fn fallback(x: str) -> bool => true\n";
     for (text, accepted) in [
         (
             "operator describe<A>(a: A, b: A) -> i64 requires A == str?\n\
@@ -274,12 +274,37 @@ fn a_public_generic_bound_elsewhere_leaves_a_candidate_parameter_read() {
             true,
         ),
         (
+            "abstract struct Parent {\n    n: i64\n}\n\
+             struct Child: Parent {\n    b: bool\n}\n\
+             operator describe<A>(a: A, b: A) -> i64 requires A == Parent\n\
+             impl const fn describe<X, Y>(a: X, b: Y) -> i64 requires fallback(X) => 31\n\
+             const fn use_it(b: Parent, a: Child?) -> i64? => describe(a, b)\n",
+            true,
+        ),
+        (
+            "abstract struct Parent {\n    n: i64\n}\n\
+             struct Child: Parent {\n    b: bool\n}\n\
+             operator describe<A>(a: A, b: A) -> i64 requires A == Parent\n\
+             impl const fn describe<X, Y>(a: X, b: Y) -> i64 requires fallback(X) => 31\n\
+             const fn use_it(b: Child, a: Child?) -> i64? => describe(a, b)\n",
+            false,
+        ),
+        (
             "operator describe<A>(a: A) -> A requires A == str?\n\
              impl const fn describe<X>(a: X) -> str? requires fallback(X) => null\n\
              const fn use_it(a: str?) -> str? => describe(a)\n",
             false,
         ),
     ] {
+        let taken = if text.contains("Child") {
+            "Child"
+        } else {
+            "str"
+        };
+        let fallback = format!(
+            "operator fallback<T>(x: T) -> bool\n\
+             impl const fn fallback(x: {taken}) -> bool => true\n"
+        );
         let checked = module(&format!("{fallback}{text}"));
         if accepted {
             assert!(!checked.rejected, "{text}: {}", checked.report);

@@ -760,21 +760,62 @@ impl<'a> Typer<'a> {
             let mut by_place = vec![None; public.generics.len()];
             from_place(public, wanted.place, &mut by_place);
             let slots: Vec<Option<usize>> = public.candidate_parameters(signature).collect();
-            let public_names: Vec<(Location, (Location, &str))> = (public.generics.iter())
-                .zip(&by_place)
-                .filter(|(_, placed)| placed.is_none())
-                .filter_map(|(named, _)| {
-                    let (parameter, slot) = (public.parameters.iter().zip(&slots))
-                        .find(|(parameter, _)| mentions(&parameter.ty, &[named.at]))?;
-                    if !matches!(&parameter.ty, Type::Parameter { at, .. } if *at == named.at) {
-                        return None;
+            // The type of the argument a candidate parameter slot takes, and
+            // the forms it can be read as (ERR-12, ERR-15).
+            let argument = |slot: usize| {
+                (given.iter().zip(&bound))
+                    .find(|(_, place)| place.parameter() == Some(slot))
+                    .map(|(given, _)| given.ty())
+            };
+            let readings = |ty: &Type| {
+                let mut forms = vec![ty.clone()];
+                match ty {
+                    Type::Nullable(value) => forms.push(value.as_ref().clone()),
+                    Type::Result { value, .. } => {
+                        forms.push(value.as_ref().clone());
+                        if let Type::Nullable(required) = value.as_ref() {
+                            forms.push(required.as_ref().clone());
+                        }
                     }
-                    let Type::Parameter { at, .. } = &signature.parameters.get((*slot)?)?.ty else {
-                        return None;
-                    };
-                    Some((*at, (named.at, named.name.as_str())))
-                })
-                .collect();
+                    _ => {}
+                }
+                forms
+            };
+            let mut public_names: Vec<(Location, (Location, &str))> = Vec::new();
+            // GEN-2: a later bare public parameter that names the generic
+            // widens a struct the first decides to the abstract struct it
+            // gives. Each such widening, by the candidate parameter and the
+            // form it widens, with what it widens to.
+            let mut widened: Vec<(Location, Type, Type)> = Vec::new();
+            for (named, _) in (public.generics.iter().zip(&by_place)).filter(|(_, p)| p.is_none()) {
+                let mut naming = (public.parameters.iter().zip(&slots))
+                    .filter(|(parameter, _)| mentions(&parameter.ty, &[named.at]));
+                let Some((parameter, Some(slot))) = naming.next() else {
+                    continue;
+                };
+                let bare = |ty: &Type| matches!(ty, Type::Parameter { at, .. } if *at == named.at);
+                let Some(Type::Parameter { at, .. }) =
+                    signature.parameters.get(*slot).map(|p| &p.ty)
+                else {
+                    continue;
+                };
+                if !bare(&parameter.ty) {
+                    continue;
+                }
+                public_names.push((*at, (named.at, named.name.as_str())));
+                let first = argument(*slot).map(readings).unwrap_or_default();
+                for (_, later) in naming.filter(|(parameter, _)| bare(&parameter.ty)) {
+                    let later = later.and_then(argument).map(readings).unwrap_or_default();
+                    for (from, to) in first
+                        .iter()
+                        .flat_map(|from| later.iter().map(move |to| (from, to)))
+                    {
+                        if self.widens(from, to) {
+                            widened.push((*at, from.clone(), to.clone()));
+                        }
+                    }
+                }
+            }
             // The parameters whose read a tie refused: a reading that keeps
             // one whole is tried too.
             let mut kept_whole = vec![false; signature.generics.len()];
@@ -806,10 +847,17 @@ impl<'a> Typer<'a> {
             let rejects_form = |generic: &GenericParameter, ty: &Type| {
                 let own = (condition.as_ref())
                     .is_some_and(|condition| rejects(condition, (generic.at, &generic.name), ty));
+                // A form is ruled out only where each type a later
+                // parameter can widen it to is ruled out too.
                 own || public_condition.as_ref().is_some_and(|condition| {
                     (public_names.iter())
                         .filter(|(at, _)| *at == generic.at)
-                        .any(|&(_, named)| rejects(condition, named, ty))
+                        .any(|&(_, named)| {
+                            rejects(condition, named, ty)
+                                && (widened.iter())
+                                    .filter(|(at, from, _)| *at == generic.at && from == ty)
+                                    .all(|(_, _, to)| rejects(condition, named, to))
+                        })
                 })
             };
             // Each queued alternative chooses one more result read. Try
