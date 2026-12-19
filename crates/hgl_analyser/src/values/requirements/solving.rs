@@ -1405,10 +1405,12 @@ impl<'a> Typer<'a> {
                 asked.clone(),
             )
         });
-        if let Some(answer) = key
-            .as_ref()
-            .and_then(|key| self.solver.known_answer(key, negated))
-        {
+        // A kept answer does not tell whether the requirement ties below
+        // itself for outer reads it was not tested with (#1886, #1902).
+        if let Some(answer) = key.as_ref().and_then(|key| {
+            let reread = negated || !self.nullable_ties.replays(key);
+            self.solver.known_answer(key, reread)
+        }) {
             self.nullable_ties.kept(key.as_ref());
             return answer;
         }

@@ -792,16 +792,29 @@ impl<'a> Typer<'a> {
             // result read; one that keeps a value whole chooses none, so a
             // `T?` kept whole costs no result read. Try lower bounds in
             // order, the queue kept in that order, and stop once they
-            // exceed an admitted read count (ERR-15).
+            // exceed an admitted read count, or one is admitted with none:
+            // no other reads fewer, nor as few otherwise (ERR-15). Each
+            // entry says whether it keeps a `T?` whole that the first
+            // reading reads.
             let mut trials = VecDeque::new();
-            let mut initial = Some((0, Vec::new()));
+            let mut initial = Some((0, Vec::new(), false));
             let mut best: Option<(Vec<usize>, Chosen)> = None;
             let mut possible_reads = None;
-            while let Some((at_least, mut trial)) = initial.take().or_else(|| trials.pop_front()) {
+            // Each parameter kept whole doubles the readings to try, so
+            // those that keep one are bounded as a tie's search is (GEN-5).
+            let mut kept_trials = 0usize;
+            while let Some((at_least, mut trial, kept)) =
+                initial.take().or_else(|| trials.pop_front())
+            {
                 if best
                     .as_ref()
-                    .is_some_and(|(reads, _)| at_least > reads.len())
+                    .is_some_and(|(reads, _)| reads.is_empty() || at_least > reads.len())
                 {
+                    break;
+                }
+                kept_trials += usize::from(kept);
+                if kept_trials > super::nullable_ties::MOST_KEPT_WHOLE_TRIALS {
+                    self.report_tie_search();
                     break;
                 }
                 let mut position = 0;
@@ -812,7 +825,8 @@ impl<'a> Typer<'a> {
                         let mut available = options.into_iter().flatten();
                         let first = available.next().expect("at least one form is available");
                         for alternative in available {
-                            let cost = at_least + usize::from(alternative != ResultBinding::Whole);
+                            let whole = alternative == ResultBinding::Whole;
+                            let cost = at_least + usize::from(!whole);
                             if best.as_ref().is_some_and(|(reads, _)| cost > reads.len()) {
                                 continue;
                             }
@@ -820,9 +834,9 @@ impl<'a> Typer<'a> {
                             next.push(alternative);
                             // After every queued trial of no higher bound.
                             let at = (trials.iter())
-                                .position(|(queued, _)| *queued > cost)
+                                .position(|(queued, ..)| *queued > cost)
                                 .unwrap_or(trials.len());
-                            trials.insert(at, (cost, next));
+                            trials.insert(at, (cost, next, kept || whole));
                         }
                         trial.push(first);
                         first
@@ -998,7 +1012,7 @@ impl<'a> Typer<'a> {
                     self.weigh_nested_ties(&trial, &ties, ties_before);
                     if ties.keep_refused_whole(&mut kept_whole) {
                         trials.clear();
-                        initial = Some((0, Vec::new()));
+                        initial = Some((0, Vec::new(), false));
                     }
                     continue;
                 }
@@ -1088,7 +1102,7 @@ impl<'a> Typer<'a> {
                     self.weigh_nested_ties(&trial, &ties, ties_before);
                     if ties.keep_refused_whole(&mut kept_whole) {
                         trials.clear();
-                        initial = Some((0, Vec::new()));
+                        initial = Some((0, Vec::new(), false));
                     }
                     continue;
                 }

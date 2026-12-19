@@ -1022,7 +1022,8 @@ impl Solver {
 
     /// The cached verdict, repeated candidate rejection, or recursion limit
     /// for a named requirement. No outcome means to read its candidates.
-    pub(super) fn known_answer(&mut self, key: &Tested, negated: bool) -> Option<Option<Answered>> {
+    /// `reread`: the answer another candidate's test kept is not read.
+    pub(super) fn known_answer(&mut self, key: &Tested, reread: bool) -> Option<Option<Answered>> {
         if !self.observers.stack.is_empty() {
             self.note_under_test(key);
         }
@@ -1055,8 +1056,9 @@ impl Solver {
         // the way (GEN-16), which the first test, unnegated, could
         // not see. `negated` is the requirement site's, as
         // `requirement_step` reads it: the operands alone
-        // cannot say, a zero-operand requirement has none.
-        if !negated
+        // cannot say, a zero-operand requirement has none. The caller
+        // says so in `reread`, with other reasons to descend again.
+        if !reread
             && let Some((index, answer)) = self
                 .admission_answered
                 .as_ref()

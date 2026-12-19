@@ -3397,3 +3397,180 @@ fn a_nested_tie_on_one_any_pass_leaves_the_read_another_answers() {
     let checked = check("i64", "Boxed<tuple<A, i64>>", "str?");
     assert!(no_candidate(&checked), "{}", checked.report);
 }
+
+/// `marked` tied on `tuple<str?, i64, bool>` and answered at its read,
+/// `ok_str` of a `str`, and a call of `describe` that requires `asked`
+/// beside `via`, with `a` of the type `argument`.
+fn describe_via(via: &str, asked: &str, argument: &str) -> Checked {
+    let marked = marked_tied_on("tuple<str?, i64, bool>", "tuple<str, i64, bool>");
+    module(&format!(
+        "{marked}operator ok_str<T>(t: T) -> bool\n\
+         impl const fn ok_str(t: str) -> bool => true\n\
+         {via}\
+         operator describe<A>(a: A) -> i64\n\
+         impl const fn describe<A>(a: A) -> i64 requires {asked} => 31\n\
+         const fn use_it(a: {argument}) -> i64 => describe(a)\n"
+    ))
+}
+
+/// GEN-5 A4, A5, A6, GEN-16: a nested tie leaves the outer read only
+/// where the candidate that tied takes the read call. Read, `X` is `str`
+/// from `t`, so `via<X>(t: X, u: list<X>)` takes no `list<str?>`, and
+/// `via<X>(t: X) -> tuple<str?>` gives no `tuple<str>`; the other
+/// candidate answers the read, and the tie refuses it, though the second
+/// disjunct holds there (#1886).
+#[test]
+fn a_nested_tie_holds_where_the_read_call_does_not_admit_its_candidate() {
+    let tied = "(X == str? && marked(Grade, tuple<X, i64, bool>)) || (X == str && ok_str(X))";
+    let by_operand = format!(
+        "operator via<T, U>(t: T, u: U) -> bool\n\
+         impl const fn via<X>(t: X, u: list<X>) -> bool\n    requires {tied} => true\n\
+         impl const fn via(t: str, u: list<str?>) -> bool => true\n"
+    );
+    let by_result = format!(
+        "operator via<T, R>(t: T) -> tuple<R>\n\
+         impl const fn via<X>(t: X) -> tuple<str?>\n    requires {tied} => (null,)\n\
+         impl const fn via(t: str) -> tuple<str> => (t,)\n"
+    );
+    for (via, asked) in [
+        (by_operand.as_str(), "via(A, list<str?>)"),
+        (by_result.as_str(), "via(A) -> tuple<A>"),
+    ] {
+        let checked = describe_via(via, asked, "str?");
+        assert!(no_candidate(&checked), "{asked}: {}", checked.report);
+        let checked = describe_via(via, asked, "str");
+        assert!(!checked.rejected, "{asked}: {}", checked.report);
+    }
+}
+
+/// GEN-3, GEN-5 A6, GEN-16: a parameter that only the candidate's
+/// conditions bind, `K` of `K == T`, is bound by them at the read too.
+/// Read, `K` is `str` and the second disjunct answers the read without
+/// the tie. Where it is `K == i64` instead, the read holds only by the
+/// tied `marked`, and the tie refuses it (#1886).
+#[test]
+fn a_nested_tie_is_judged_with_a_parameter_its_conditions_bind() {
+    let via = |second: &str| {
+        format!(
+            "operator via<U>(t: U) -> bool\n\
+             impl const fn via<T, K>(t: T) -> bool\n    \
+                 requires K == T && ((T != i64 && marked(Grade, tuple<T, i64, bool>)) \
+                 || ({second} && ok_str(K))) => true\n"
+        )
+    };
+    for argument in ["str?", "str"] {
+        let checked = describe_via(&via("K == str"), "via(A)", argument);
+        assert!(!checked.rejected, "{argument}: {}", checked.report);
+    }
+    let checked = describe_via(&via("K == i64"), "via(A)", "str?");
+    assert!(no_candidate(&checked), "{}", checked.report);
+    let checked = describe_via(&via("K == i64"), "via(A)", "str");
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// GEN-5 A6, GEN-10, GEN-16: whether a requirement ties below itself
+/// turns on the outer reads it is asked with, so a kept answer does not
+/// tell it for others. The two passes of `outer_via` ask one `via` whole,
+/// once with its result read and once not, and the verdict does not turn
+/// on which pass comes first. Read, the pass of `tuple<str?>?` holds
+/// without the tie, which answers the `any` (#1886). Under `each`, that
+/// pass fails whole and its read answers it; beside `F == tuple<str>?`,
+/// the relation fails whole on each pass. Either calls for the read
+/// (#1832).
+#[test]
+fn a_kept_nested_tie_is_told_for_the_outer_reads_it_was_asked_with() {
+    let via = |tied: &str| {
+        format!(
+            "operator via<T, R>(t: T) -> tuple<R>?\n\
+             impl const fn via<T, R>(t: T) -> tuple<R>?\n    \
+                 requires {tied} || (R == str? && ok_str(T)) => null\n\
+             impl const fn via(t: str) -> tuple<str>? => null\n"
+        )
+    };
+    let outer = |tied: &str, condition: &str| {
+        format!(
+            "{}operator outer_via<X, ...Ts>(x: X, rest: tuple<...Ts>) -> bool\n\
+             impl const fn outer_via<X, ...Ts>(x: X, rest: tuple<...Ts>) -> bool\n    \
+                 requires {condition} => true\n",
+            via(tied)
+        )
+    };
+    let guarded = "(R == str? && marked(Grade, tuple<T, i64, bool>))";
+    let bare = "marked(Grade, tuple<T, i64, bool>)";
+    for (tied, condition) in [
+        (guarded, "any F in types(Ts) { via(X) -> F }"),
+        (
+            guarded,
+            "any F in types(Ts) { via(X) -> F && F == tuple<str>? }",
+        ),
+        (bare, "each F in types(Ts) { via(X) -> F }"),
+    ] {
+        for asked in [
+            "outer_via(A, tuple<tuple<A>?, tuple<str?>?>)",
+            "outer_via(A, tuple<tuple<str?>?, tuple<A>?>)",
+        ] {
+            let checked = describe_via(&outer(tied, condition), asked, "str?");
+            assert!(
+                !checked.rejected,
+                "{condition}, {asked}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-5 A6, GEN-16, GEN-17, ERR-12: a key of one pack can name an entry
+/// of another. `Ts[k]` on a pass of `arg_keys(Ps)` is the `A` entry of
+/// `Ts` once read, though `Ps` is not read, and its tie refuses the read
+/// (#1903).
+#[test]
+fn a_nullable_tie_holds_in_an_entry_a_key_of_another_pack_names() {
+    let marked = marked_tied_on("str?", "str");
+    let check = |argument: &str| {
+        module(&format!(
+            "{marked}operator via<...Ps, ...Ts>(keys_of: tuple<...Ps>, rest: tuple<...Ts>) -> bool\n    \
+                 requires each k in arg_keys(Ps) {{ marked(Grade, Ts[k]) }}\n\
+             impl const fn via<...Ps, ...Ts>(keys_of: tuple<...Ps>, rest: tuple<...Ts>) -> bool => true\n\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires via(tuple<i64, i64>, tuple<A, bool>) => 31\n\
+             const fn use_it(a: {argument}) -> i64? => describe(a)\n"
+        ))
+    };
+    let checked = check("str?");
+    assert!(no_candidate(&checked), "{}", checked.report);
+    let checked = check("str");
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// ERR-15, GEN-5: readings that keep a `T?` whole are tried only while
+/// they could read fewer results than one admitted. Ten `str?` read are
+/// admitted with no result read, and no other reading is tried; where
+/// none is admitted, trying each kept whole passes the compiler's bound
+/// on a search for readings, which is reported (`type/reading.limit`).
+#[test]
+fn a_search_for_readings_kept_whole_is_bounded() {
+    let join =
+        |each: &dyn Fn(usize) -> String, by: &str| (0..10).map(each).collect::<Vec<_>>().join(by);
+    let generics = join(&|i| format!("T{i}"), ", ");
+    let parameters = join(&|i| format!("a{i}: T{i}"), ", ");
+    let required = join(&|i| format!("fine(T{i})"), " && ");
+    let given = join(&|i| format!("a{i}: str?"), ", ");
+    let passed = join(&|i| format!("a{i}"), ", ");
+    let check = |requirement: &str| {
+        module(&format!(
+            "operator fine<T>(t: T) -> bool\n\
+             impl const fn fine(t: str) -> bool => true\n\
+             operator lots<{generics}>({parameters}) -> i64 requires {requirement}\n\
+             impl const fn lots<{generics}>({parameters}) -> i64 => 1\n\
+             const fn use_it({given}) -> i64 => lots({passed})\n"
+        ))
+    };
+    let checked = check(&required);
+    assert!(!checked.rejected, "{}", checked.report);
+    let checked = check(&format!("{required} && fine(i64)"));
+    assert!(
+        rejected_with(&checked, "type/reading.limit"),
+        "{}",
+        checked.report
+    );
+}

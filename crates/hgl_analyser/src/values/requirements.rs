@@ -6454,7 +6454,7 @@ fn requires_holds(
             let ty = placed(keyed_type(operand, keys)?, &own);
             (whole(&ty) && !names_parameter(&ty)).then_some(ty)
         };
-        let entries: Vec<PackEntry> = keys.iter().filter_map(|key| key.entry).collect();
+        let entries: Vec<PackEntry> = keys.iter().filter_map(|key| key.entry.clone()).collect();
         (place.quantified)(call, &written, &entries)
     };
     // A constant the condition compares an option with is a value of
@@ -7131,7 +7131,7 @@ fn each_holds(
                     name: at,
                     pack,
                     position,
-                    key: true,
+                    key: Some(key.clone()),
                 }),
             });
             // GEN-17: written operands such as Field<key> take this
